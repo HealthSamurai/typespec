@@ -68,6 +68,9 @@
                               (when-let [type (read-schema (first args))]
                                 (t/union type t/nil-t)))
                      :map (malli-map-type read-schema args)
+                     (:sequential :vector :set)
+                     (when (= 1 (count args))
+                       {:t :coll :kind (:val head) :of (or (read-schema (first args)) t/unknown)})
                      nil)))
        nil))))
 

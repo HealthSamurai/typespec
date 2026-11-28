@@ -341,6 +341,36 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-collection-annotations-check-kind-and-elements
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn normalize :- [:vector :string] [words :- [:sequential :string]]
+  (mapv #(subs % 0) words))
+(m/defn tags :- [:set :keyword] [labels :- [:set :keyword]] labels)
+(m/defn invalid :- [:vector :string] [] [42])
+(m/defn opaque [words :- [:vector custom/schema]] words)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/normalize [\"a\"])
+(a/normalize (list \"a\"))
+(a/normalize #{\"a\"})
+(a/normalize [42])
+(a/tags #{:ready})
+(a/tags #{\"ready\"})
+(subs (nth (a/normalize [\"ok\"]) 0 \"unknown\") 0)
+(a/opaque [:custom])
+(a/opaque (list :custom))")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 5 "TSP2322"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 10 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

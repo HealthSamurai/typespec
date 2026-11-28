@@ -9431,11 +9431,24 @@
           t/unknown)
       (let [initial (infer ctx init)
             ct (eff ctx (infer ctx c))
-            entries (mapv kv-reduction-input (t/members (:env ctx) ct))
+            members (t/members (:env ctx) ct)
+            empty-string? #(and (= :lit (:t %)) (= "" (:val %)))
+            invalid (or (unsupported-sequence-member ctx ct)
+                        (some #(when (and (not (empty-string? %))
+                                          (or (= :string (:name %)) (string? (:val %))))
+                                 %)
+                              members))
+            entries (mapv #(kv-reduction-input (if (empty-string? %) t/nil-t %)) members)
             active (remove #(= 0 (second (:bounds %))) entries)]
         (cond
           (or (= :never (:t initial)) (= :never (:t ct)))
           (do (infer ctx f) t/never)
+
+          invalid
+          (if (= t/never (infer ctx f))
+            t/never
+            (do (report! ctx c "TSP2345" (str "reduce-kv cannot read key/value entries from " (t/show invalid)))
+                t/unknown))
 
           (empty? active)
           (do (infer ctx f) initial)

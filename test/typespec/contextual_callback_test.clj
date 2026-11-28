@@ -1139,6 +1139,29 @@
             "string?"]
            (mapv #(main/type-at r "client.clj" % 1) [4 7 8])))))
 
+(deftest reduce-kv-rejects-scalar-sources-that-cannot-supply-entries
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef source :args (s/cat) :ret string?)
+(defn source [] \"nonempty\")")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(reduce-kv (fn [acc _ value] (+ acc value)) 0 {:x 3})
+(reduce-kv (fn [acc _ value] (+ acc value)) 0 [1 2])
+(reduce-kv (fn [acc _ _] acc) :seed \"\")
+(reduce-kv (fn [acc _ _] acc) :seed nil)
+(reduce-kv (fn [acc _ _] acc) :seed (a/source))
+(reduce-kv (fn [acc _ _] acc) :seed 5)
+(reduce-kv (throw (Exception.)) :seed 5)")
+        result (check/check-files [client api] {})]
+    (is (= [[6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["int?" "int?" ":seed" ":seed" "t/never"]
+           (mapv #(main/type-at result "client.clj" % 1) [2 3 4 5 8]))))
+  (let [read-entries (fn [acc k v] (conj acc [k v]))]
+    (is (= [] (reduce-kv read-entries [] "")))
+    (is (= [[:x 3]] (reduce-kv read-entries [] (list (clojure.lang.MapEntry/create :x 3)))))
+    (is (thrown? ClassCastException (reduce-kv read-entries [] "invalid")))))
+
 (deftest reduce-kv-checks-reducer-spec-across-namespaces
   (let [api (parse/parse-string "fold/api.clj"
                                "(ns fold.api (:require [clojure.spec.alpha :as s]))

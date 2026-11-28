@@ -3405,6 +3405,22 @@
         present (map #(if (= :any (:t %)) t/some-t (t/non-nil-leaf %)) members)]
     (t/with-assumption (t/non-nil-leaf (apply t/union present)) (t/assumption value))))
 
+(defn- owned-array-vector [ctx source]
+  (let [members (t/members (:env ctx) source)]
+    (t/with-assumption
+     (apply t/union
+            (for [member members
+                  :let [size (:array-length member)
+                        component (array-component member)
+                        element (cond
+                                  (= 0 size) t/never
+                                  (or (nil? component) (= Object component)) t/unknown
+                                  :else (array-read-type member))]]
+              (length/with-bounds {:t :coll :kind :vector :of element
+                                   :jvm-class "clojure.lang.IPersistentVector"}
+                                  (or size 0) size)))
+     (t/assumption source))))
+
 (defn- java-ret [ctx cname m arg-types]
   (let [base (t/class-type (:ret m))
         shown (java/short-name (:ret m))
@@ -3416,6 +3432,11 @@
                     (some t/may-be-nil-leaf? (t/members (:env ctx) fallback))
                     (java/nullable-return? cname (:name m) (:params m)))]
     (cond
+      (and (= "clojure.lang.LazilyPersistentVector" (:declaring m))
+           (= "createOwning" (:name m))
+           (= ["[Ljava.lang.Object;"] (:params m)))
+      (owned-array-vector ctx (first arg-types))
+
       (and (= "java.util.Objects" (:declaring m)) (= "requireNonNull" (:name m)))
       (java-required-value ctx (first arg-types))
 

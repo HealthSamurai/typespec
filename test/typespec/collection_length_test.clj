@@ -2726,6 +2726,36 @@
            (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest create-owning-retains-array-size-and-component-across-files
+  (let [provider (parse/parse-string "provider.clj"
+                   "(ns provider (:require [clojure.spec.alpha :as s])
+  (:import [clojure.lang LazilyPersistentVector]))
+(defn words [] (LazilyPersistentVector/createOwning (into-array String [\"a\" \"b\"])))
+(defn empty-vector [] (. LazilyPersistentVector createOwning (object-array 0)))
+(s/fdef objects :args (s/cat :items (s/tuple any? any?)) :ret (s/tuple any? any?))
+(defn objects [items] (LazilyPersistentVector/createOwning (object-array items)))
+(s/fdef wrong-size :args (s/cat) :ret (s/tuple any? any?))
+(defn wrong-size [] (LazilyPersistentVector/createOwning (object-array 1)))
+(defn primitive-array [] (LazilyPersistentVector/createOwning (int-array 2)))")
+        client (parse/parse-string "consumer.clj"
+                 "(ns consumer (:require [provider :as p]))
+(let [word (nth (p/words) 1)] (when (some? word) (subs word 0)))
+(p/objects [1 :value])
+(nth (p/words) 2)
+(nth (p/empty-vector) 0)
+(let [word (nth (p/words) 1)] (when (some? word) (inc word)))")
+        issues (:diagnostics (check/check-files [client provider] {}))]
+    (is (= [["consumer.clj" 4 "TSP330-02"] ["consumer.clj" 5 "TSP330-02"] ["consumer.clj" 6 "TSP2345"]
+            ["provider.clj" 8 "TSP330-01"] ["provider.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [array (into-array String ["a" "b"])
+        owned (clojure.lang.LazilyPersistentVector/createOwning array)]
+    (is (= ["a" "b"] owned))
+    (aset array 1 nil)
+    (is (= ["a" nil] owned)))
+  (is (= 33 (count (clojure.lang.LazilyPersistentVector/createOwning (object-array 33))))))
+
 (deftest alength-checks-array-hints-and-returns-int
   (let [r (checked "(let [^bytes body (byte-array 3)] (alength body))
 (let [^objects values (object-array 2)] (alength values))

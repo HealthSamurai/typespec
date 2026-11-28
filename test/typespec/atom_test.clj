@@ -12,6 +12,27 @@
 (defn- locations [result]
   (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
 
+(deftest nil-initializers-leave-lazy-cache-content-open
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defonce cached-var (atom nil))
+(defn initialize [] (reset! cached-var (requiring-resolve 'clojure.core/map)))
+(s/fdef fixed :args (s/cat) :ret (t/atom nil?))
+(defn fixed [] (atom nil))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(bound? (a/initialize))
+(reset! (a/fixed) 3)
+(inc @(atom nil))")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 3 "TSP210-01"] ["client.clj" 3 "TSP2345"]
+            ["client.clj" 4 "TSP2531"]]
+           (locations result))
+        (pr-str (:diagnostics result)))
+    (is (= #{:atom-content} (:reasons (first (:diagnostics result))))))
+  (let [store (atom nil)]
+    (is (nil? @store))
+    (is (identical? #'map (reset! store #'map)))
+    (is (identical? #'map @store))))
+
 (deftest remove-watch-preserves-the-reference-type
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef cell :args (s/cat) :ret (t/atom int?))

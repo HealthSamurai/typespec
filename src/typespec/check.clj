@@ -10011,7 +10011,12 @@
         (when content (atom-write! ctx init ty content))
         (when (odd? (count options))
           (report! ctx node "TSP2554" "atom expects key/value options after its initializer"))
-        (if (= t/never ty) t/never {:t :atom :of (or content (initial-atom-content ty))}))
+        (if (= t/never ty)
+          t/never
+          (let [nil-seed? (= t/nil-t ty)
+                inferred (if nil-seed? t/unknown (initial-atom-content ty))]
+            (cond-> {:t :atom :of (or content inferred)}
+              nil-seed? (vary-meta assoc ::atom-initial-nil true)))))
       (do (report! ctx node "TSP2554" "atom expects an initializer") t/unknown))))
 
 (defmethod special 'vreset! [ctx node _]
@@ -10055,7 +10060,10 @@
         option-types (mapv #(infer ctx %) options)]
     (cond
       (some #{t/never} (cons ty option-types)) t/never
-      (and (seq contents) (empty? options)) (apply t/union contents)
+      (and (seq contents) (empty? options))
+      (if (and (= 'atom (builtin-head ctx target)) (::atom-initial-nil (meta ty)))
+        t/nil-t
+        (apply t/union contents))
       (and reduced? (empty? options))
       (t/with-assumption (apply t/union (map reduced-payload members)) (t/assumption ty))
       (or (not (#{1 3} (count args))) (seq contents) reduced? (and delay? (seq options)))
@@ -10107,6 +10115,9 @@
           (doseq [content contents] (atom-write! ctx (last args) actual content))
           (cond compare? (t/prim :boolean)
                 values? (atom-value-pairs contents (dissoc actual :fresh))
+                (and (seq contents)
+                     (every? #(= :unknown (:t (t/resolve-t (:env ctx) %))) contents))
+                (dissoc actual :fresh)
                 (seq contents) (apply t/union contents)
                 :else t/unknown))))))
 

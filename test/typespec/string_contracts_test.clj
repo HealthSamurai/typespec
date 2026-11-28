@@ -223,6 +223,24 @@
   (is (= "B" (str/replace-first "b" #"(a)?b" (fn [[whole part]] (str/upper-case (or part whole))))))
   (is (thrown? NullPointerException (str/replace "b" #"(a)?b" (fn [[_ part]] (str/trim part))))))
 
+(deftest literal-regex-alternatives-check-maps-used-as-replacements
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn replacements [] {\"\\n\" \"\\\\n\" \"\\t\" \"\\\\t\"})")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.string :as str]))
+(defn replace-escapes [^String text] (str/replace text #\"\\n|\\t\" (a/replacements)))
+(str/replace-first \"a\\n\\tb\" #\"\\n|\\t\" {\"\\n\" \"newline\"})
+(str/replace \"a\\n\\tb\" #\"\\n|\\t\" {\"\\n\" \"newline\"})
+(str/replace \"plain\" #\"\\n\" {})
+(str/replace \"a|b\" #\"a\\|b\" {\"a|b\" \"joined\"})
+(str/replace \"\\n\" #\"\\n\" {\"\\n\" 42})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= "newline\tb" (str/replace-first "\n\tb" #"\n|\t" {"\n" "newline"})))
+  (is (thrown? NullPointerException (str/replace "\n\t" #"\n|\t" {"\n" "newline"})))
+  (is (thrown? ClassCastException (str/replace "\n" #"\n" {"\n" 42}))))
+
 (deftest string-index-contracts-check-search-inputs-and-nullable-results
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
 (s/fdef needle-index :args (s/cat :text some? :needle char?) :ret (s/nilable int?))

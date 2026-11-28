@@ -34,7 +34,7 @@
          finite-map-keys array-component array-read-type append-to-vectors checked-vector-into
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
-         boxed-class-problems bind-pairs)
+         boxed-class-problems bind-pairs spread-map-target? apply-map-lookup)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -3823,6 +3823,30 @@
       (and (some? groups) (= "java.util.regex.Pattern" (:name ret)))
       (assoc :regex-groups groups))))
 
+(defn- literal-regex-alternatives [pattern]
+  (when (and pattern (<= (count pattern) 256))
+    (let [alternatives (re-seq #"(?:\\[\\|.*+?()\[\]{}^$nrtfae]|[^\\|.*+?()\[\]{}^$])+" pattern)]
+      (when (and (seq alternatives) (= pattern (str/join "|" alternatives)))
+        (mapv #(str/replace % #"\\(.)"
+                            (fn [[_ ch]] (get {"n" "\n" "r" "\r" "t" "\t" "f" "\f"
+                                               "a" "\u0007" "e" "\u001b"} ch ch)))
+              alternatives)))))
+
+(defn- regex-replacement-keys [ctx operation pattern text]
+  (when-let [alternatives (literal-regex-alternatives (:pattern pattern))]
+    (let [{:keys [t val]} (t/resolve-t (:env ctx) text)]
+      (if (and (= :lit t) (string? val) (<= (count val) 4096))
+        ;; The restricted pattern contains only literal strings and alternation.
+        (let [matches (re-seq (Pattern/compile (:pattern pattern)) val)]
+          (distinct (if (= operation 'clojure.string/replace-first) (take 1 matches) matches)))
+        (distinct alternatives)))))
+
+(defn- regex-replacement-map-signature [ctx operation pattern text replacement source input]
+  (when (and (= (t/prim :string) input) (spread-map-target? (t/members (:env ctx) source)))
+    (when-let [keys (regex-replacement-keys ctx operation pattern text)]
+      (let [values (map #(apply-map-lookup ctx replacement "replacement map" source [(t/lit %)]) keys)]
+        {:t :fn :arities [{:params [input] :ret (apply t/union values)}]}))))
+
 (doseq [operation '[clojure.string/replace clojure.string/replace-first]]
   (defmethod special operation [ctx node _]
     (let [[text pattern replacement :as args] (args-of node)
@@ -3845,7 +3869,10 @@
                                            arities))))
               expected (when (and input (callback-node? ctx replacement))
                          (direct-callback-context [input] false))
-              replacement-type (infer ctx replacement expected)]
+              replacement-type (infer ctx replacement expected)
+              replacement-type (or (regex-replacement-map-signature ctx operation pattern text-type
+                                                                   replacement replacement-type input)
+                                   replacement-type)]
           (call-fn ctx node (str (:val head)) type args [text-type pattern-type replacement-type]))))))
 
 (defmethod special '. [ctx node _]

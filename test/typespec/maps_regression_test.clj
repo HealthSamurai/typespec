@@ -39,6 +39,29 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest merge-keeps-unknown-keys-and-overwrites-in-open-maps
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn stage [{:keys [source-query] :as query}]
+  (let [current (merge {:kind :default} (dissoc query :source-query))]
+    [(:kind current) (:joins current)]))
+(s/def ::label string?)
+(s/fdef overlay :args (s/cat :input (s/keys :opt-un [::label])))
+(defn overlay [input] (merge {:count 1} input))
+(s/fdef fixed :args (s/cat :input (s/keys :opt-un [::label])))
+(defn fixed [input] (merge {:count 1} input {:count 2}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/stage {:joins [:initial]})
+(inc (:count (a/overlay {:count \"invalid\"})))
+(inc (:count (a/fixed {:count \"ignored\"})))
+(inc (:count (merge {:count 1} {})))
+(inc (:count (merge {} {:count \"invalid\"})))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP210-01"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= {:kind :override :joins [:initial]}
+         (merge {:kind :default} (dissoc {:kind :override :joins [:initial] :source-query {}} :source-query)))))
+
 (deftest get-in-propagates-java-map-values-through-paths
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn environment [] (System/getenv))")

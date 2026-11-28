@@ -5673,6 +5673,21 @@
           (write-map-paths ctx mty key-type paths f arg-types true)
           (do (infer ctx f) (forget-map-keys ctx mty)))))))
 
+(defn- merge-map-shapes [left right]
+  (let [field (fn [shape key]
+                (or (get (:req shape) key) (get (:opt shape) key)
+                    (if (:complete-keys? shape) t/never t/unknown)))
+        keys (distinct (mapcat keys [(:req left) (:req right) (:opt left) (:opt right)]))]
+    (reduce (fn [result key]
+              (let [right-required (get (:req right) key)
+                    required? (or right-required (contains? (:req left) key))
+                    value (or right-required
+                              (let [a (field left key) b (field right key)]
+                                (if (or (= t/unknown a) (= t/unknown b)) t/unknown (t/union a b))))]
+                (assoc-in result [(if required? :req :opt) key] value)))
+            (assoc empty-map-shape :complete-keys? (boolean (and (:complete-keys? left) (:complete-keys? right))))
+            keys)))
+
 (defmethod special 'merge [ctx node _]
   (let [tys (map #(infer ctx %) (args-of node))
         ms (map #(single-map ctx %) tys)]
@@ -5687,16 +5702,7 @@
                                (some t/assumption tys)))
           (some indexed? ms) (t/prim :map)
           :else
-          (reduce (fn [a b]
-                    (let [req (merge (reduce-kv (fn [r k v]
-                                                 (if (contains? r k)
-                                                   (update r k t/union v)
-                                                   r))
-                                               (:req a) (:opt b))
-                                     (:req b))
-                          opt (merge-with t/union (:opt a) (:opt b))]
-                      {:t :map :req req :opt (apply dissoc opt (keys req))}))
-                  ms)))
+          (t/with-assumption (reduce merge-map-shapes ms) (some t/assumption tys))))
       t/unknown)))
 
 (defn- combine-map-fields [ctx f called? left right]

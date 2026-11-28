@@ -4166,8 +4166,8 @@
           t/unknown))))
 
 (defmethod special 'future [ctx node _]
-  (infer-body (dissoc ctx :recur-types) (args-of node))
-  (t/class-type "java.util.concurrent.Future"))
+  (let [value (infer-body (dissoc ctx :recur-types) (args-of node))]
+    (assoc (t/class-type "java.util.concurrent.Future") :future-result (dissoc value :fresh))))
 
 (defmethod special 'with-out-str [ctx node _]
   (let [body (args-of node)
@@ -9823,8 +9823,9 @@
         ty (when target (infer ctx target))
         contents (when ty (atom-contents ctx target ty))
         members (when (and ty (not (seq contents))) (t/members (:env ctx) (eff ctx ty)))
-        reduced? (and (seq members) (every? reduced-type? members))]
-    (run! #(infer ctx %) options)
+        reduced? (and (seq members) (every? reduced-type? members))
+        future-results (when (every? :future-result members) (map :future-result members))
+        option-types (mapv #(infer ctx %) options)]
     (cond
       (= t/never ty) t/never
       (and (seq contents) (empty? options)) (apply t/union contents)
@@ -9835,6 +9836,10 @@
                                            reduced? "deref of Reduced expects one argument"
                                            :else "deref expects 1 or 3 arguments"))
           t/unknown)
+      (seq future-results)
+      (if (some #{t/never} option-types)
+        t/never
+        (t/with-assumption (apply t/union (concat future-results (rest option-types))) (t/assumption ty)))
       :else t/unknown)))
 
 (defn- atom-write-contents [ctx target ty values?]

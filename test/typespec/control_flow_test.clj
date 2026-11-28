@@ -13,6 +13,27 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest future-results-survive-dereferencing-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn work [] (future (inc 2)))
+(defn text [] (future \"value\"))
+(defn failed [] (future (throw (Exception. \"failed\"))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc @(a/work))
+(subs @(a/text) 0)
+(subs @(a/work) 0)
+(inc (deref (a/work) 0 :timeout))
+(a/failed)
+@(a/failed)
+(deref (a/failed) 0 :timeout)
+(deref (a/work) 0 (throw (Exception.)))")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
+           (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
+
 (deftest locking-checks-monitors-and-preserves-the-body-result
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn ready [] (locking (Object.) 2))

@@ -58,6 +58,22 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest proxy-preserves-a-single-jvm-parent-type
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn stream [] (proxy [java.io.ByteArrayOutputStream] []))
+(defn fail [] (proxy [java.io.ByteArrayOutputStream] [(inc \"invalid\")]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(.size ^java.io.ByteArrayOutputStream (a/stream))
+(subs (.size ^java.io.ByteArrayOutputStream (a/stream)) 0)
+(doto (proxy [java.io.ByteArrayOutputStream] []) (.noSuchMethod))
+(doto (proxy [java.io.ByteArrayOutputStream] []) (.write 65))")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 3 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2339"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "java.io.ByteArrayOutputStream" (main/type-at result "client.clj" 5 1))))
+  (is (= [65] (vec (.toByteArray (doto (proxy [java.io.ByteArrayOutputStream] []) (.write 65)))))))
+
 (deftest var-predicate-constrains-specs-and-guarded-branches
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (def ^:dynamic *state* :root)

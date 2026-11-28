@@ -2431,6 +2431,11 @@
   (or (get-in env [:constructor-macros sym])
       (get-in env [:constructor-macros (get-in env [:var-imports sym])])))
 
+(defn- proxy-parent-class [ctx node]
+  (let [[parents arguments] (args-of node)]
+    (when (and (= :vector (:op parents) (:op arguments)) (= 1 (count (:children parents))))
+      (class-symbol-name ctx (first (:children parents))))))
+
 (defn- compiler-knows?
   "Does the Clojure compiler know the class of this expression (so the call is not reflective)?"
   [ctx node]
@@ -2448,6 +2453,7 @@
                (or (and (nil? (namespace (:val h)))
                         (or (str/starts-with? n ".") (str/ends-with? n ".") (= "new" n)
                             (compiler-tagged-fns (:val h))))
+                   (and (= 'proxy (builtin-head ctx node)) (proxy-parent-class ctx node))
                    (java-static? ctx (:val h))
                    (and (not (contains? (:locals ctx) (:val h)))
                         (let [full (:sym (resolve-var (assoc ctx :quiet true) (:val h) h))]
@@ -10403,6 +10409,14 @@
           (doseq [[method {:keys [var arities]}] (sort-by key declared)
                   n arities :when (not (contains? @covered [method n]))]
             (protocol-diagnostic! ctx protocol "TSP430-02" (str "missing implementation of " var " with arity " n))))))))
+
+(defmethod special 'proxy [ctx node _]
+  (let [[_ arguments] (args-of node)
+        inputs (when (= :vector (:op arguments))
+                 (mapv #(infer ctx %) (:children arguments)))]
+    (if (some #{t/never} inputs)
+      t/never
+      (or (some-> (proxy-parent-class ctx node) t/class-type) t/unknown))))
 
 (defmethod special 'reify [ctx node _]
   (doseq [[protocol methods] (method-groups (args-of node) #{:sym})]

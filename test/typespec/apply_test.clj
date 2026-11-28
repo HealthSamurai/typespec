@@ -14,6 +14,29 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest apply-conj-retains-spread-positions-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef appended :args (s/cat :tail (s/tuple string? int?)))
+(defn appended [tail] (apply conj [true] tail))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (nth (a/appended [\"text\" 1]) 1) 0)
+(inc (nth (a/appended [\"text\" 1]) 1))
+(nth (a/appended [\"text\" 1]) 3)
+(inc (first (apply conj nil [\"text\" 2])))
+(inc (apply conj [7]))
+(apply conj [7 :item])
+(apply conj [])")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP330-02"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [true "text" 1] (apply conj [true] ["text" 1])))
+  (is (= '(2 "text") (apply conj nil ["text" 2])))
+  (is (= [] (apply conj [])))
+  (let [result (checked "(def seen (atom #{}))
+(swap! seen conj :item)")]
+    (is (empty? (filter #(= :error (:severity %)) (:diagnostics result))))))
+
 (deftest applies-known-positions-including-prefixes-and-empty-tails
   (let [r (checked "(apply subs [\"abc\" 1])
 (let [pair [1 2]] (clojure.core/apply subs \"abc\" pair))

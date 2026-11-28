@@ -34,7 +34,7 @@
          finite-map-keys array-component array-read-type append-to-vectors checked-vector-into
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
-         boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return!)
+         boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -6450,7 +6450,7 @@
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
             constructor (when exact?
-                          (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge 'dissoc 'assoc}))
+                          (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge 'dissoc 'assoc 'conj}))
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6491,6 +6491,11 @@
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'assoc constructor) (apply-assoc ctx node label nodes types)
+                          (= 'conj constructor)
+                          (let [[target & items] types]
+                            (when (seq items)
+                              (check-spread-collection-target! ctx (first nodes) target "clojure.lang.IPersistentCollection"))
+                            (conj-input-types ctx target (rest nodes) items))
                           (= 'dissoc constructor)
                           (if-let [target (first types)]
                             (do (when (next types)
@@ -9811,23 +9816,26 @@
                                    :of (apply t/union (:of member) (map widen types)))
       :else target)))
 
+(defn- conj-input-types [ctx target nodes inputs]
+  (cond
+    (nil? target) (length/with-bounds (t/tuple []) 0 0)
+    (= t/never target) t/never
+    (empty? nodes) target
+    :else
+    (let [env (:env ctx)
+          types (map #(dissoc % :fresh) inputs)
+          members (t/members env target)
+          nil-target? (some #(= :nil (:t %)) members)
+          present (remove #(= :nil (:t %)) members)
+          result (conj-present ctx (if nil-target? (t/remove-nil env target) target) present nodes types)]
+      (if nil-target?
+        (t/with-assumption (t/union result (constructed-list ctx (reverse types))) (t/assumption target))
+        result))))
+
 (defmethod special 'conj [ctx node _]
   (let [[collection & nodes] (args-of node)
-        target (infer ctx collection)
-        env (:env ctx)]
-    (cond
-      (nil? collection) (length/with-bounds (t/tuple []) 0 0)
-      (= t/never target) t/never
-      (empty? nodes) target
-      :else
-      (let [types (map #(dissoc (infer ctx %) :fresh) nodes)
-            members (t/members env target)
-            nil-target? (some #(= :nil (:t %)) members)
-            present (remove #(= :nil (:t %)) members)
-            result (conj-present ctx (if nil-target? (t/remove-nil env target) target) present nodes types)]
-        (if nil-target?
-          (t/with-assumption (t/union result (constructed-list ctx (reverse types))) (t/assumption target))
-          result)))))
+        target (when collection (infer ctx collection))]
+    (conj-input-types ctx target nodes (map #(infer ctx %) nodes))))
 
 (defn- transducer-element [ctx ty]
   (t/with-assumption

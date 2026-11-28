@@ -1,6 +1,7 @@
 (ns typespec.guards
   "Compile unary guard bodies to bounded recipes over the type of a stable argument."
-  (:require [typespec.types :as t]))
+  (:require [typespec.length :as length]
+            [typespec.types :as t]))
 
 (def ^:private predicates
   {'clojure.core/string? [:string string?] 'clojure.core/keyword? [:keyword keyword?]
@@ -33,6 +34,18 @@
     (when (and (<= (count nodes) 256) (not-any? unsupported? nodes))
       (letfn [(argument? [scope node]
                 (and (= :sym (:op node)) (= :argument (get scope (:val node)))))
+              (count-argument? [scope node]
+                (let [[head argument & more] (:children node)]
+                  (and (= :list (:op node)) (empty? more)
+                       (not (contains? scope (:val head)))
+                       (= 'clojure.core/count (resolve-head node))
+                       (argument? scope argument))))
+              (equality [scope expression literal]
+                (when (literal? literal)
+                  (let [value (:val literal)]
+                    (cond
+                      (argument? scope expression) [:equal value]
+                      (and (integer? value) (count-argument? scope expression)) [:count-equal value]))))
               (recipe [scope node]
                 (cond
                   (literal? node) [:constant (boolean (:val node))]
@@ -70,12 +83,14 @@
                           (result locals (rest args)))
                         [:opaque])
                       (clojure.core/= clojure.core/not=)
-                      (if (and (= 2 (count args))
-                               (or (and (argument? scope a) (literal? b))
-                                   (and (argument? scope b) (literal? a))))
-                        (cond->> [:equal (:val (if (literal? a) a b))]
+                      (if-let [plan (and (= 2 (count args))
+                                         (or (equality scope a b) (equality scope b a)))]
+                        (cond->> plan
                           (= head 'clojure.core/not=) (vector :not))
                         [:opaque])
+                      clojure.core/zero?
+                      (if (and (= 1 (count args)) (count-argument? scope a))
+                        [:count-equal 0] [:opaque])
                       clojure.spec.alpha/valid?
                       (if (and (= 2 (count args)) (= :kw (:op a)) (argument? scope b))
                         [:spec (:val a)] [:opaque])
@@ -86,6 +101,8 @@
                       (if (and (= 1 (count args)) (argument? scope a))
                         (cond
                           (#{'clojure.core/some? 'clojure.core/nil?} head) [:nil (= head 'clojure.core/nil?)]
+                          (= 'clojure.core/empty? head) [:count-equal 0]
+                          (#{'clojure.core/seq 'clojure.core/not-empty} head) [:not [:count-equal 0]]
                           (= 'clojure.core/namespace head) [:namespace]
                           (and (= "clojure.core" (some-> head namespace))
                                (t/qualification-target (symbol (name head))))
@@ -105,7 +122,8 @@
         (tree-seq vector? seq plan)))
 
 (defn useful? [plan]
-  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :equal :class :spec :call} (first %)))
+  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :equal :count-equal :class :spec :call}
+                                   (first %)))
                  (tree-seq vector? seq plan))))
 
 (defn evidence-type?
@@ -239,6 +257,22 @@
       (and (= :prim (:t leaf)) (not (t/sub? env target leaf))) [t/never leaf]
       :else [target leaf])))
 
+(defn count-parts
+  "Split a collection type by an exact count. A nil part is unreachable."
+  [size member]
+  (case (:t member)
+    :never [nil nil]
+    :nil (if (zero? size) [member nil] [nil member])
+    (:coll :map-of)
+    (let [[lo hi] (length/bounds member)]
+      (if (or (< size lo) (and hi (> size hi)))
+        [nil member]
+        (let [shorter (when (< lo size) (length/with-bounds member lo (dec' size)))
+              longer (when (or (nil? hi) (< size hi)) (length/with-bounds member (inc' size) hi))]
+          [(if (= lo hi) member (length/with-bounds member size size))
+           (if (and shorter longer) (t/union shorter longer) (or shorter longer))])))
+    [member member]))
+
 (defn- atoms [env [op value] leaf]
   (case op
     :truth (truth-split leaf)
@@ -249,6 +283,7 @@
     :namespace (namespace-parts env leaf)
     :class (class-split env leaf value)
     :equal (literal-split env leaf value)
+    :count-equal (mapv #(or % t/never) (count-parts value leaf))
     :spec (let [ref (t/ref-t value)]
             (if (evidence-type? env ref) [(if (proves? env leaf ref) leaf ref) leaf] [leaf leaf]))))
 

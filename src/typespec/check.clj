@@ -803,20 +803,6 @@
 (defn- equality-contexts [ctx expr value]
   (refine-path ctx expr #(equality-parts ctx value %)))
 
-(defn- count-parts [size member]
-  (case (:t member)
-    :never [nil nil]
-    :nil (if (zero? size) [member nil] [nil member])
-    (:coll :map-of)
-    (let [[lo hi] (length/bounds member)]
-      (if (or (< size lo) (and hi (> size hi)))
-        [nil member]
-        (let [shorter (when (< lo size) (length/with-bounds member lo (dec' size)))
-              longer (when (or (nil? hi) (< size hi)) (length/with-bounds member (inc' size) hi))]
-          [(if (= lo hi) member (length/with-bounds member size size))
-           (if (and shorter longer) (t/union shorter longer) (or shorter longer))])))
-    [member member]))
-
 (defn- count-source [ctx expr size]
   (let [[source & extra] (rest (:children expr))]
     (when (and (not (:guards-disabled? ctx)) (integer? size)
@@ -825,7 +811,7 @@
 
 (defn- count-equality-contexts [ctx expr size]
   (when-let [source (count-source ctx expr size)]
-    (refine-path ctx source #(count-parts size %))))
+    (refine-path ctx source #(guards/count-parts size %))))
 
 (defn- count-order-parts [cutoff member]
   (case (:t member)
@@ -1087,9 +1073,9 @@
   (let [[source & extra] (rest (:children node))]
     (when (and source (empty? extra))
       (case (builtin-head ctx node)
-        (seq not-empty) (some-> (refine-path ctx source #(count-parts 0 %)) rseq vec)
+        (seq not-empty) (some-> (refine-path ctx source #(guards/count-parts 0 %)) rseq vec)
         empty? (when (and (not some?) (not (:guards-disabled? ctx)))
-                 (refine-path ctx source #(count-parts 0 %)))
+                 (refine-path ctx source #(guards/count-parts 0 %)))
         nil))))
 
 (defn- narrow

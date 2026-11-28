@@ -89,6 +89,45 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest collection-guards-export-length-facts-across-files
+  (let [helper (parse/parse-string "helper.clj"
+                 "(ns helper (:require [clojure.spec.alpha :as s]))
+(s/def ::items (s/nilable (s/coll-of string? :kind vector?)))
+(s/fdef no-items? :args (s/cat :items ::items) :ret boolean?)
+(defn no-items? [items] (= 0 (count items)))
+(s/fdef one? :args (s/cat :items ::items) :ret boolean?)
+(defn one? [items] (= (count items) 1))
+(defn core-empty? [items] (empty? items))
+(defn present [items] (not-empty items))
+(s/fdef zero-items? :args (s/cat :items ::items) :ret boolean?)
+(defn zero-items? [items] (zero? (count items)))
+(defn shadowed [items] (let [count (constantly 0)] (= 0 (count items))))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [helper :as h] [clojure.spec.alpha :as s]))
+(s/def ::items (s/nilable (s/coll-of string? :kind vector?)))
+(s/fdef render :args (s/cat :items ::items) :ret string?)
+(defn render [items] (if (h/no-items? items) \"empty\" (subs (nth items 0) 0)))
+(s/fdef render-second :args (s/cat :items ::items) :ret string?)
+(defn render-second [items] (if (h/core-empty? items) \"empty\" (subs (nth items 0) 0)))
+(s/fdef first-item :args (s/cat :items ::items) :ret (s/nilable string?))
+(defn first-item [items] (when (h/present items) (subs (nth items 0) 0)))
+(s/fdef after-zero :args (s/cat :items ::items) :ret (s/nilable string?))
+(defn after-zero [items] (when-not (h/zero-items? items) (subs (nth items 0) 0)))
+(s/fdef invalid :args (s/cat :items ::items) :ret any?)
+(defn invalid [items] (when (h/one? items) (nth items 1)))
+(s/fdef shadowed-call :args (s/cat :items (s/tuple string?)) :ret any?)
+(defn shadowed-call [items] (when (h/shadowed items) (inc \"reachable\")))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render nil)
+(a/render [\"item\"])
+(a/render-second [\"item\"])
+(a/render [7])")
+        issues (:diagnostics (check/check-files [client api helper] {}))]
+    (is (= [["api.clj" 12 "TSP330-02"] ["api.clj" 14 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest truthy-and-falsy-returns-are-proved-independently
   (let [result (check-source
                 "(defn nonblank? [x] (and (string? x) (not (str/blank? x))))

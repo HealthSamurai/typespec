@@ -4303,6 +4303,8 @@
          (and (= :lit (:t member)) (or (string? value) (ident? value))) (t/lit (symbol value))
          (and (= :prim (:t member)) (#{:keyword :symbol} (:name member)))
          (qualified-name-type :symbol (t/name-qualification member))
+         (seq (:var-symbols member))
+         (apply t/union (map t/lit (:var-symbols member)))
          (and (= :class (:t member)) (= "clojure.lang.Var" (:name member)))
          (qualified-name-type :symbol true))))))
 

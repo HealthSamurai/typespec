@@ -745,7 +745,7 @@
 (symbol 42)
 (symbol)")
         result (check/check-files [api client] {})]
-    (is (= ["\"space\"" "\"local\"" "nil?" "string?"]
+    (is (= ["\"space\"" "\"local\"" "nil?" "\"api\""]
            (mapv #(main/type-at result "client.clj" % 1) (range 2 6))))
     (is (= [[7 "TSP2531"] [8 "TSP2345"] [9 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))

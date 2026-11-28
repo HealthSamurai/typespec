@@ -197,6 +197,18 @@
   (is (= 'clojure.lang.Namespace (:tag (meta #'*ns*))))
   (is (instance? clojure.lang.Namespace *ns*)))
 
+(deftest symbol-preserves-the-name-of-a-known-var
+  (let [result (checked "(def ^String text \"text\")
+(defn reference [] #'text)"
+                        "(subs (namespace (symbol (p/reference))) 0)
+(subs (var-get (find-var (symbol (p/reference)))) 0)
+(inc (var-get (find-var (symbol (p/reference)))))
+(find-var (symbol (var p/text)))")]
+    (is (= [[4 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "clojure.lang.Var" (main/type-at result "consumer.clj" 5 1))))
+  (is (identical? #'map (find-var (symbol #'map)))))
+
 (deftest requiring-resolve-checks-qualification-and-returns-optional-vars
   (let [result (checked "(defn target [] :ready)
 (defmulti dispatch identity)

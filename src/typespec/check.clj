@@ -10047,11 +10047,12 @@
               nil-seed? (vary-meta assoc ::atom-initial-nil true)))))
       (do (report! ctx node "TSP2554" "atom expects an initializer") t/unknown))))
 
-(defmethod special 'vreset! [ctx node _]
-  (let [[inputs result] (core-call-result ctx node)]
-    (if (and (= 2 (count inputs)) (not= t/never result))
-      (peek inputs)
-      result)))
+(doseq [head '[var-set vreset!]]
+  (defmethod special head [ctx node _]
+    (let [[inputs result] (core-call-result ctx node)]
+      (if (and (= 2 (count inputs)) (not= t/never result))
+        (peek inputs)
+        result))))
 
 (defmethod special 'remove-watch [ctx node _]
   (let [[inputs result] (core-call-result ctx node)]

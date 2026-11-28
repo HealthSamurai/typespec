@@ -27,6 +27,23 @@
   (is (= 3 (binding [*print-length* 3] (var-get #'*print-length*))))
   (is (thrown? ClassCastException (var-get 42))))
 
+(def ^:dynamic *var-set-probe* :root)
+
+(deftest var-set-checks-the-var-and-returns-the-new-value
+  (let [result (checked "(def ^:dynamic *value* :root)
+(defn set-text [] (binding [*value* :local] (var-set #'*value* \"text\")))"
+                        "(subs (p/set-text) 1)
+(inc (p/set-text))
+(var-set 42 :value)
+(var-set #'p/*value*)")]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= ["text" "text"] (binding [*var-set-probe* :local]
+                            [(var-set #'*var-set-probe* "text") *var-set-probe*])))
+  (is (= :root *var-set-probe*))
+  (is (thrown? IllegalStateException (var-set #'*var-set-probe* :outside))))
+
 (deftest literal-var-references-preserve-stable-values-across-files
   (let [result (checked "(def ^:const text \"text\")
 (def ^String label \"label\")

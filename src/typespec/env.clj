@@ -665,11 +665,38 @@
           (mapcat #(tree-seq (fn [node] (and (:children node) (not= :quote (:op node))))
                              :children %) body))))
 
-(defn- positional-pattern-type [env file node body delegated-nil?]
+(defn- guard-skips-map-alias-on-nil? [file params pattern body]
+  (when-let [alias (attr-get pattern :as)]
+    (let [pairs (partition 2 (:children pattern))
+          names (parameter-bindings params)
+          file (update file :locals #(into (set %) names))
+          [form] body
+          [_ test then otherwise & extra] (:children form)
+          test (if (= 'and (precondition-head file test)) (second (:children test)) test)
+          fields (disj (set (parameter-bindings pattern)) (:val alias))]
+      (and (= 1 (count body))
+           (= (count names) (count (distinct names)))
+           (= :sym (:op alias))
+           (every? (fn [[key value]]
+                     (or (= :as (:val key))
+                         (and (= :kw (:op key)) (= "keys" (name (:val key)))
+                              (= :vector (:op value))
+                              (every? #(#{:sym :kw} (:op %)) (:children value)))))
+                   pairs)
+           (= :sym (:op test)) (contains? fields (:val test))
+           (case (precondition-head file form)
+             if (and then (empty? extra)
+                     (or (nil? otherwise) (= :nil (:op otherwise))
+                         (and (= :sym (:op otherwise)) (= (:val alias) (:val otherwise)))))
+             when (some? then)
+             false)))))
+
+(defn- positional-pattern-type [env file params node body delegated-nil?]
   (let [type (pattern-type env file node)]
     (if (and (= :map (:t type)) (:inferred type) (empty? (:req type))
              (not (seq (pre-conditions body)))
-             (or delegated-nil? (not (uses-map-alias? node body))))
+             (or delegated-nil? (not (uses-map-alias? node body))
+                 (guard-skips-map-alias-on-nil? file params node body)))
       (t/union type t/nil-t)
       type)))
 
@@ -702,7 +729,7 @@
                                forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]
                      (cond-> {:params (mapv (fn [index node]
                                               (or (when (= :sym (:op node)) (get pre (:val node)))
-                                                  (positional-pattern-type env file node body (forwarded? index))))
+                                                  (positional-pattern-type env file params node body (forwarded? index))))
                                             (range) fixed)
                               :ret (or (:type (return-hint file (:name parts) params)) t/unknown)}
                        (= :map (:op rest)) (assoc :kwargs (pattern-type env file rest))

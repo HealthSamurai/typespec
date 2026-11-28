@@ -464,6 +464,31 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest guarded-map-aliases-accept-nil-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn index-stage [{:keys [aggregation order-by] :as stage}]
+  (if (and aggregation order-by) (update stage :order-by reverse) stage))
+(defn guarded-size [{:keys [aggregation] :as stage}]
+  (when aggregation (.size ^java.util.Map stage)))
+(defn force-size [{:keys [aggregation] :as stage}] (.size ^java.util.Map stage))
+(defn default-size [{:keys [aggregation] :as stage :or {aggregation true}}]
+  (if aggregation (.size ^java.util.Map stage) stage))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/index-stage nil)
+(a/index-stage {:aggregation [1] :order-by [1 2]})
+(a/index-stage :not-a-map)
+(a/guarded-size nil)
+(a/force-size nil)
+(a/default-size nil)")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [index-stage (fn [{:keys [aggregation order-by] :as stage}]
+                      (if (and aggregation order-by) (update stage :order-by reverse) stage))]
+    (is (nil? (index-stage nil)))
+    (is (= {:aggregation [1] :order-by '(2 1)} (index-stage {:aggregation [1] :order-by [1 2]})))))
+
 (deftest destructuring-defaults-run-for-absent-keys-and-preserve-stored-nil
   (let [source "(let [{n :count :or {n 7}} {}] (inc n))
 (let [{n \"count\" :or {n 7}} nil] (inc n))

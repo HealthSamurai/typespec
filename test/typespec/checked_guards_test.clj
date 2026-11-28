@@ -66,6 +66,29 @@
     (is (= "(s/coll-of some? :kind seq?)"
            (main/type-at r "client.clj" 2 36)))))
 
+(deftest checked-guard-excludes-collections-for-fixed-integer-contracts
+  (let [helper (parse/parse-string "helper.clj"
+                 "(ns helper)
+(defn inline? [expression] (and (vector? expression) (= (first expression) :inline)))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s] [helper :as h]))
+(s/fdef adjust :args (s/cat :offset int?) :ret number?)
+(defn adjust [offset] (if (h/inline? offset) (inc \"unreachable\") (inc offset)))
+(s/fdef bounded :args (s/cat :offset (s/int-in 0 7)) :ret number?)
+(defn bounded [offset] (if (h/inline? offset) (inc \"unreachable\") (inc offset)))
+(s/fdef wide :args (s/cat :offset (s/or :fixed int? :inline vector?)) :ret number?)
+(defn wide [offset] (if (h/inline? offset) (inc \"reachable\") 0))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/adjust 2)
+(a/bounded 3)
+(a/wide [:inline 0])
+(a/adjust 2N)")
+        issues (:diagnostics (check/check-files [client api helper] {}))]
+    (is (= [["api.clj" 7 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest truthy-and-falsy-returns-are-proved-independently
   (let [result (check-source
                 "(defn nonblank? [x] (and (string? x) (not (str/blank? x))))

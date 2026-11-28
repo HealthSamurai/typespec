@@ -168,13 +168,15 @@
 (defn- definitely-disjoint? [a b]
   (let [scalars #{:string :keyword :symbol :boolean :number :int :double}
         numbers #{:number :int :double}
-        non-collection-scalars #{:string :keyword :symbol :boolean :double}
         collections #{:map :vector :set :seq :coll}
+        non-collection-scalar? (fn [type kind]
+                                 (or (#{:string :keyword :symbol :boolean :double} kind)
+                                     (and (= :int kind) (or (:fixed-int? type) (:int-range type)))))
         left (value-kind a)
         right (value-kind b)]
     ;; A Number or BigInteger subclass can implement a collection interface.
-    (or (and (non-collection-scalars left) (collections right))
-        (and (collections left) (non-collection-scalars right))
+    (or (and (non-collection-scalar? a left) (collections right))
+        (and (collections left) (non-collection-scalar? b right))
         (and (scalars left) (scalars right) (not= left right)
              (not (and (numbers left) (numbers right)))))))
 

@@ -317,6 +317,16 @@
     (is (= [:vector 2 nil nil] ((juxt :kind :min-count :max-count :counted-max) collection)))
     (is (= [1 2 3] (s/conform (s/coll-of int? :kind seq? :into [] :count 2) (map identity [1 2 3]))))))
 
+(deftest conform-retains-elements-for-sequential-collections
+  (let [context {:aliases {'s 'clojure.spec.alpha}}
+        result (conform/value-result {} context '(s/coll-of string? :kind sequential? :min-count 1))
+        collection (first (filter #(= :coll (:t %)) (t/members {} result)))
+        spec (s/coll-of string? :kind sequential? :min-count 1)]
+    (is (= [:sequential (t/prim :string) 1] ((juxt :kind :of :min-count) collection)))
+    (is (= ["value"] (s/conform spec ["value"])))
+    (is (= '("value") (s/conform spec '("value"))))
+    (is (s/invalid? (s/conform spec #{"value"})))))
+
 (deftest conform-map-of-into-vector-keeps-pair-data-and-entry-identity
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::val (s/or :text string? :count int?))

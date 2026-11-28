@@ -181,7 +181,7 @@
                                    (nil? into) (:kind input)
                                    (and (vector? into) (empty? into)) :vector
                                    (and (set? into) (empty? into)) :set)]
-                        (if (and (= :coll (:t input)) (#{:vector :set :seq} kind))
+                        (if (and (= :coll (:t input)) (#{:vector :set :seq :sequential} kind))
                           (vary-meta (cond-> (assoc (dissoc input :distinct? :counted-max) :kind kind :of (child item))
                                        (some? into) (dissoc :jvm-class :list-kind?)
                                        (= :set kind) (dissoc :min-count))

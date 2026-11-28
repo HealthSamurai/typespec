@@ -519,7 +519,7 @@
         b (atom-content-shape env (:of expected))]
     (if (and a b) (= a b) (inconclusive! :atom-content))))
 
-(defn- positional-kind-fits? [source target]
+(defn- sequence-kind-fits? [source target]
   (or (= (:kind source) (:kind target))
       (and (= :sequential (:kind target))
            (case (:kind source)
@@ -529,6 +529,13 @@
                     (inconclusive! :sequence-kind))
              nil (inconclusive! :sequence-kind)
              false))))
+
+(defn- unknown-sequential-contents? [target]
+  (cond
+    (:items target) (inconclusive! :tuple-length)
+    (length/constrained? target) (inconclusive! :collection-length)
+    (= any (:of target)) true
+    :else (inconclusive! :collection-elements)))
 
 (defn list-kind-status
   "Compatibility of list? and seq? for collection shapes with compatible base kinds."
@@ -587,7 +594,7 @@
                      ;; A known kind never fits a different :kind (set? is not a vector).
                      :coll (if (= :sequential (:kind t))
                              (case (:name s)
-                               :vector (inconclusive! :tuple-length)
+                               :vector (unknown-sequential-contents? t)
                                (:seq :coll) (inconclusive! :sequence-kind)
                                false)
                              (if (= :map (:name s))
@@ -628,7 +635,7 @@
                                   :else (inconclusive! :collection-elements))
                                 (= "clojure.lang.ISeq" (:name s)) (inconclusive! :sequence-kind))
                               (and (= :sequential (:kind t)) (class-sub? (:name s) sequential-class))
-                              (inconclusive! :tuple-length)
+                              (unknown-sequential-contents? t)
                               (and (= :sequential (:kind t)) (class-is-prim? (:name s) :seq))
                               (inconclusive! :sequence-kind)
                               (and (:items t) (class-is-prim? (:name s) :vector))
@@ -666,20 +673,19 @@
       (= :coll st) (case tt
                      :coll (if-let [positions (:items t)]
                              (cond (:items s) (and (length/subset? s t)
-                                                   (positional-kind-fits? s t)
+                                                   (sequence-kind-fits? s t)
                                                    (every? true? (map #(sub? env %1 %2) (:items s) positions)))
                                    (and (length/constrained? s) (not (length/subset? s t))) false
-                                   (and (length/subset? s t) (positional-kind-fits? s t))
+                                   (and (length/subset? s t) (sequence-kind-fits? s t))
                                    (every? #(sub? env (:of s) %) positions)
                                    (= :sequential (:kind t))
-                                   (when (positional-kind-fits? s t)
+                                   (when (sequence-kind-fits? s t)
                                      (inconclusive! :tuple-length))
                                    (#{nil :vector} (:kind s)) (inconclusive! :tuple-length)
                                    :else false)
-                             (if (= :sequential (:kind s))
-                               (when (#{nil :vector :seq} (:kind t))
-                                 (inconclusive! :sequence-kind))
-                               (and (or (nil? (:kind t)) (= (:kind s) (:kind t))
+                             (if (and (= :sequential (:kind s)) (#{nil :vector :seq} (:kind t)))
+                               (inconclusive! :sequence-kind)
+                               (and (or (nil? (:kind t)) (sequence-kind-fits? s t)
                                         (and (:list-kind? t) (nil? (:kind s))))
                                     (length/subset? s t)
                                     (not (length/repeated-item? s t))
@@ -936,7 +942,7 @@
                   ")"))
       :map-of (str "(s/map-of " (show (:k t)) " " (show (:v t)) (show-count-bounds t) ")")
       :coll (cond
-              (= :sequential (:kind t))
+              (and (= :sequential (:kind t)) (:items t))
               (str "(s/spec (s/cat"
                    (apply str (map-indexed #(str " :arg" (inc %1) " " (show %2)) (:items t))) "))")
               (and (:items t) (::tuple-contract (meta t)))
@@ -1526,7 +1532,7 @@
           (recur ctx inner seen))))))
 
 (defn- collection-type [ctx form inner {:keys [kind count distinct] :as opts}]
-  (let [kinds '{coll? nil vector? :vector set? :set list? :seq seq? :seq}
+  (let [kinds '{coll? nil vector? :vector set? :set list? :seq seq? :seq sequential? :sequential}
         kind-name (if kind (core-name ctx kind) 'coll?)
         kind-type (get kinds kind-name)
         map-kind? (= 'map? kind-name)

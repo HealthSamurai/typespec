@@ -18,6 +18,30 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- at [r row] (main/type-at r "length.clj" row 1))
 
+(deftest sequential-collection-contracts-check-kind-size-and-items
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::words (s/coll-of string? :kind sequential? :min-count 1))
+(s/fdef lengths :args (s/cat :words ::words) :ret (s/coll-of int? :kind vector?))
+(defn lengths [words] (mapv count words))
+(s/fdef wrong :args (s/cat :words ::words) :ret number?)
+(defn wrong [words] (inc (first words)))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/lengths [\"hello\" \"world\"])
+(a/lengths (list \"hello\"))
+(a/lengths #{\"hello\"})
+(a/lengths [9])
+(a/lengths [])")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP330-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [spec (s/coll-of string? :kind sequential? :min-count 1)]
+    (is (= [true true false false false]
+           (mapv #(s/valid? spec %) [["hello"] (list "hello") #{"hello"} [9] []])))))
+
 (deftest repeat-preserves-elements-and-uses-the-jvm-long-count
   (let [r (checked "(first (repeat \"word\"))
 (repeat 1.9 \"word\")

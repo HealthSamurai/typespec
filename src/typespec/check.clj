@@ -324,7 +324,7 @@
                                 a))))
 
         (and (= :coll (:t source) (:t target))
-             (or (nil? (:kind target)) (= (:kind source) (:kind target)))
+             (or packed? (nil? (:kind target)) (= (:kind source) (:kind target)))
              (or (length/constrained? target) (and e (length/constrained? source)))
              (not (length/subset? source target)))
         ["TSP330-01" (length-message source target)]

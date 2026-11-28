@@ -25,6 +25,29 @@
            (mapv (juxt (comp :row :pos) :code :type-path) issues))
         (pr-str issues))))
 
+(deftest type-declarations-create-positional-factories-across-namespaces
+  (let [result (checked
+                "(ns records.provider (:require [potemkin :as p] [potemkin.types :as pt] [clojure.spec.alpha :as s]))
+(p/definterface+ IReading (read-value [this]))
+(p/deftype+ Reading [^long n] IReading (read-value [_] n))
+(pt/deftype+ Pair [left right])
+(deftype Label [^String text])
+(s/fdef ->Pair :args (s/cat :left int? :right int?))"
+                "(ns records.client (:require [records.provider :as a]))
+(a/read-value (a/->Reading 2))
+(a/->Reading)
+(a/->Reading \"invalid\")
+(a/->Pair 1 2)
+(a/->Pair 1 :bad)
+(a/->Label :label)
+(a/->Label)
+(a/map->Label {:text \"label\"})")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 3 "TSP2554"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 8 "TSP2554"] ["client.clj" 9 "TSP2305"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest map-record-factories-check-the-exact-primitive-boxes
   (let [result (checked
                 "(ns records.provider (:require [clojure.spec.alpha :as s]))

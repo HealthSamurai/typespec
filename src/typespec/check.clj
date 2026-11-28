@@ -3926,7 +3926,7 @@
 (def ^:private opaque-declarations
   (into '#{ns comment declare require import in-ns defmacro defprotocol defrecord deftype defmulti
            definterface clojure.spec.alpha/def clojure.spec.alpha/fdef}
-        (concat env/potemkin-record-macros env/potemkin-protocol-macros env/potemkin-interface-macros)))
+        (concat env/potemkin-record-macros env/potemkin-protocol-macros env/potemkin-interface-macros env/potemkin-type-macros)))
 
 (doseq [h opaque-declarations]
   (defmethod special h [_ _ _] t/unknown))

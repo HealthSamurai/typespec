@@ -137,17 +137,25 @@
 (def potemkin-interface-macros
   '#{potemkin/definterface+ potemkin.types/definterface+})
 
+(def potemkin-type-macros
+  '#{potemkin/deftype+ potemkin.types/deftype+})
+
 (defn- protocol-declaration? [head]
   (or (= 'defprotocol head) (contains? potemkin-protocol-macros head)))
 
-(defn- record-factories [file form]
+(defn- factory-kind [head]
+  (cond
+    (or (= 'defrecord head) (potemkin-record-macros head)) :record
+    (or (= 'deftype head) (potemkin-type-macros head)) :deftype))
+
+(defn- positional-factories [file form kind]
   (let [[_ target fields] (:children form)]
     (when (and (var-name file target) (= :vector (:op fields))
                (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) (:children fields)))
-      (for [[prefix arity] [["->" (count (:children fields))] ["map->" 1]]]
+      (for [[prefix arity] (cond-> [["->" (count (:children fields))]] (= :record kind) (conj ["map->" 1]))]
         [(symbol (str (:ns file)) (str prefix (:val target)))
          {:file file :pos (:pos target) :factory-arity arity
-          :field-nodes (vec (:children fields)) :record-map? (= "map->" prefix)}]))))
+          :factory-kind kind :field-nodes (vec (:children fields)) :record-map? (= "map->" prefix)}]))))
 
 (defn definition-initializer [form]
   (last (drop 2 (:children form))))
@@ -393,8 +401,8 @@
             (let [[head-node target] (:children form)
                   name (var-name file target)
                   operator (when-not (contains? macros (var-name file head-node)) (head file form))
-                  factories (when (and at-load? (or (= 'defrecord operator) (potemkin-record-macros operator)))
-                              (record-factories file form))
+                  factories (when-let [kind (when at-load? (factory-kind operator))]
+                              (positional-factories file form kind))
                   data? (or (= 'def operator)
                             (and (#{'defonce 'declare} operator)
                                  (or at-load? (namespace (:val head-node)))))
@@ -814,7 +822,9 @@
            opaque (fn [n] (fn [f] (swap! diags conj {:code "TSP9002" :severity :warning :file (:file file) :pos (:pos n)
                                                      :message (str "this spec is opaque to the checker and is treated as t/unknown: "
                                                                    (pr-str f))})))
-           qualify (fn [s] (let [r (resolve-sym file s)] (if (namespace r) r (symbol (str (:ns file)) (name r)))))]
+           qualify (fn [s] (let [r (resolve-sym file s)] (if (namespace r) r (symbol (str (:ns file)) (name r)))))
+           constructor (factory-kind (if (qualified-symbol? h) h
+                                         (t/core-name file (:val (first (:children form))))))]
        (cond
          (= 'clojure.spec.alpha/def h)
          (if-let [[k {:keys [spec-form spec-context] :as entry}] (spec-definition file form)]
@@ -854,15 +864,14 @@
                (assoc-in acc [bucket (symbol (str (:ns file)) (name (:val nm)))] (protocol-methods file forms interface?)))
              acc))
 
-         (or (potemkin-record-macros h)
-             (= 'defrecord (t/core-name file (:val (first (:children form))))))
+         constructor
          (reduce (fn [acc [sym factory]]
                    (let [prior (get-in acc [:defns sym])
                          prior-defn (if (:parts prior) prior (:prior-defn prior))]
                      (-> acc
                          (update-in [:root-definitions sym] (fnil inc 0))
                          (assoc-in [:defns sym] (cond-> factory prior-defn (assoc :prior-defn prior-defn))))))
-                 acc (record-factories file form))
+                 acc (positional-factories file form constructor))
 
          (= 'defmulti (t/core-name file (:val (first (:children form)))))
          (let [[_ target & forms] (:children form)]
@@ -932,7 +941,7 @@
                                                          (default-arity n)))}}
                    (= :protocol kind) (assoc :protocol protocol))]))))
 
-(defn- factory-var [sym {:keys [file pos factory-arity field-nodes record-map?]} fdef diags]
+(defn- factory-var [sym {:keys [file pos factory-arity factory-kind field-nodes record-map?]} fdef diags]
   (let [contracts (get-in fdef [:type :arities])
         return-only (get-in fdef [:type :ret])
         matches? (fn [arity] (and (= factory-arity (count (:params arity)))
@@ -955,10 +964,10 @@
       (note diags fdef fdef "TSP2790"
             (str "s/fdef of " sym " must have the generated factory arity " factory-arity)))
     {:file (:file file) :pos pos :factory-arity factory-arity
-     :source (if use-spec? :fdef :record)
+     :source (if use-spec? :fdef factory-kind)
      :contract (when use-spec? (select-keys fdef [:file :pos]))
      :type {:t :fn :arities (mapv #(cond-> %
-                                     (or check-boxes? (= t/unknown (:ret %)))
+                                     (and (= :record factory-kind) (or check-boxes? (= t/unknown (:ret %))))
                                      (assoc :record-fields fields :record-map? record-map?))
                                   arities)}}))
 

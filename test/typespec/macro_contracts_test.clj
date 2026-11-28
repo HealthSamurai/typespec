@@ -622,6 +622,42 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-equality-annotations-preserve-literal-tuple-tags
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn accept :- :int
+  [[tag n] :- [:tuple [:= :inline] :int]]
+  (case tag :inline n))
+(m/defn flag [value :- [:= false]] value)
+(m/defn absent [value :- [:= nil nil]] value)
+(m/defn invalid :- [:= :inline] [] :other)
+(m/defn lower [value :- [:enum nil :a]] value)
+(m/defn empty-tuple [value :- [:tuple nil]] value)
+(m/defn compared [value :- [:= {} 5]] value)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/accept [:inline 3])
+(a/accept [:other 3])
+(a/flag false)
+(a/flag true)
+(a/absent nil)
+(a/absent false)
+(a/lower :a)
+(a/lower nil)
+(a/empty-tuple [])
+(a/empty-tuple [nil])
+(a/compared 5N)
+(a/compared 5.0)")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 7 "TSP2322"] ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 9 "TSP2345"]
+            ["client.clj" 11 "TSP330-01"] ["client.clj" 13 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

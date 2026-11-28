@@ -74,7 +74,7 @@
       (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
               {:t :map :req {} :opt {} :inferred true} fields))))
 
-(defn- malli-enum-member [node]
+(defn- malli-literal-type [node]
   (when (empty? (:directives node))
     (case (:op node)
       :nil t/nil-t
@@ -116,7 +116,10 @@
         (length/with-bounds type lower upper)))))
 
 (defn- malli-vector-type [read-schema node]
-  (let [[head & args] (:children node)]
+  (let [[head & args] (:children node)
+        args (if (and (= :nil (:op (first args))) (empty? (:directives (first args))))
+               (rest args)
+               args)]
     (when (and (= :kw (:op head)) (empty? (:directives head)))
       (case (:val head)
         :int (when (<= (count args) 1) (malli-int-type (first args)))
@@ -126,7 +129,9 @@
         :or (let [branches (mapv read-schema args)]
               (when (and (seq branches) (every? some? branches))
                 (apply t/union branches)))
-        :enum (let [members (mapv malli-enum-member args)]
+        := (let [children (if (= {} (schema-options (first args))) (rest args) args)]
+             (when (= 1 (count children)) (malli-literal-type (first children))))
+        :enum (let [members (mapv malli-literal-type args)]
                 (when (and (seq members) (every? some? members))
                   (apply t/union members)))
         :map (malli-map-type read-schema args)

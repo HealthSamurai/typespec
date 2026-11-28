@@ -248,6 +248,32 @@
                                 (defn render [event] " body ")"))]
       (is (empty? ds) (pr-str {:body body :diagnostics ds})))))
 
+(deftest predicate-combinations-refine-both-branches
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::value (s/or :string string? :keyword keyword? :integer int?))
+(s/fdef render :args (s/cat :value ::value) :ret string?)
+(defn render [value]
+  (let [named? ((some-fn string? keyword?) value)]
+    (if named? (name value) (str (inc value)))))
+(s/fdef wrong :args (s/cat :value ::value) :ret string?)
+(defn wrong [value]
+  (if ((every-pred some? string?) value) (str (inc value)) \"ok\"))
+(s/fdef shadowed :args (s/cat :value ::value :some-fn any?) :ret string?)
+(defn shadowed [value some-fn]
+  (if ((some-fn string? keyword?) value) (name value) \"ok\"))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render \"text\")
+(a/render :label)
+(a/render 9)
+(a/render nil)")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 9 "TSP2345"] ["api.clj" 12 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (str/includes? (:message (first issues)) "string?"))))
+
 (deftest condp-refines-and-checks-coverage
   (is (empty? (diagnostics "(defn render [event]
                             (condp = (:kind event)

@@ -994,6 +994,7 @@
     (when (or (primitive-predicates head)
               (t/qualification-target head)
               (guard-call ctx node)
+              (env/predicate-combination-test (partial builtin-head ctx) node)
               (#{'some? 'nil? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance?
                  'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
       {:test node
@@ -1151,7 +1152,9 @@
                                     (guards/qualification-parts env target %)))
             [ctx ctx]))
 
-      :else (or (when-let [summary (guard-call ctx test)]
+      :else (or (when-let [expanded (env/predicate-combination-test (partial builtin-head ctx) test)]
+                  (narrow ctx expanded))
+                (when-let [summary (guard-call ctx test)]
                   (refine-path ctx a #(mapv (fn [ty] (when-not (= t/never ty) ty))
                                             (guards/apply-summary env summary %))))
                 (truth-contexts ctx test) [ctx ctx]))))

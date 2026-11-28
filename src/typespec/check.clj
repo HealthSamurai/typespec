@@ -11393,6 +11393,7 @@
                (some literal-directive? (:directives h)))
       (infer ctx h))
     (cond
+      (::macros/malli-schema-declaration node) t/unknown
       (nil? h) {:t :coll :kind :seq :of t/never :jvm-class "clojure.lang.IPersistentList"}
       (= :kw (:op h))
       (let [[source default :as inputs] (mapv #(infer ctx %) args)]

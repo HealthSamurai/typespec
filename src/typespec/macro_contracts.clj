@@ -16,9 +16,12 @@
 (defn- malli-definition? [contract]
   (and (map? contract)
        (= :malli-defn (:shape contract))
-       (every? #{:shape :private? :read-schemas?} (keys contract))
+       (every? #{:shape :private? :read-schemas? :registry-def} (keys contract))
        (boolean? (get contract :private? false))
-       (boolean? (get contract :read-schemas? false))))
+       (boolean? (get contract :read-schemas? false))
+       (or (not (contains? contract :registry-def))
+           (let [registry-def (:registry-def contract)]
+             (and (qualified-symbol? registry-def) (not= "clojure.core" (namespace registry-def)))))))
 
 (defn- setting-definition? [contract]
   (= {:shape :setting-accessors} contract))
@@ -93,39 +96,45 @@
                    {:t :coll :kind kind :of element})]
         (length/with-bounds type lower upper)))))
 
-(defn- malli-schema-type
-  ([node] (malli-schema-type node 0))
-  ([node depth]
-   (when (and (< depth 64) (empty? (:directives node)))
-     (case (:op node)
-       :kw (malli-scalar-types (:val node))
-       :vector (let [[head & args] (:children node)
-                     read-schema #(malli-schema-type % (inc depth))]
-                 (when (and (= :kw (:op head)) (empty? (:directives head)))
-                   (case (:val head)
-                     :maybe (when (= 1 (count args))
-                              (when-let [type (read-schema (first args))]
-                                (t/union type t/nil-t)))
-                     :or (let [branches (mapv read-schema args)]
-                           (when (and (seq branches) (every? some? branches))
-                             (apply t/union branches)))
-                     :enum (let [members (mapv malli-enum-member args)]
-                             (when (and (seq members) (every? some? members))
-                               (apply t/union members)))
-                     :map (malli-map-type read-schema args)
-                     :tuple (when-not (= :map (:op (first args)))
-                              (t/tuple-contract (mapv #(or (read-schema %) t/unknown) args)))
-                     (:map-of :sequential :vector :set)
-                     (malli-collection-type (:val head) read-schema args)
-                     nil)))
-       nil))))
+(defn- malli-vector-type [read-schema node]
+  (let [[head & args] (:children node)]
+    (when (and (= :kw (:op head)) (empty? (:directives head)))
+      (case (:val head)
+        :maybe (when (= 1 (count args))
+                 (when-let [type (read-schema (first args))]
+                   (t/union type t/nil-t)))
+        :or (let [branches (mapv read-schema args)]
+              (when (and (seq branches) (every? some? branches))
+                (apply t/union branches)))
+        :enum (let [members (mapv malli-enum-member args)]
+                (when (and (seq members) (every? some? members))
+                  (apply t/union members)))
+        :map (malli-map-type read-schema args)
+        :tuple (when-not (= :map (:op (first args)))
+                 (t/tuple-contract (mapv #(or (read-schema %) t/unknown) args)))
+        (:map-of :sequential :vector :set)
+        (malli-collection-type (:val head) read-schema args)
+        nil))))
+
+(defn- malli-schema-type [registry root]
+  (let [budget (volatile! 256)]
+    (letfn [(read-schema [node seen depth]
+              (when (and node (< depth 64) (empty? (:directives node)) (not (neg? (vswap! budget dec))))
+                (case (:op node)
+                  :kw (let [key (:val node)]
+                        (or (malli-scalar-types key)
+                            (when-not (seen key)
+                              (read-schema (get registry key) (conj seen key) (inc depth)))))
+                  :vector (malli-vector-type #(read-schema % seen (inc depth)) node)
+                  nil)))]
+      (read-schema root #{} 0))))
 
 (declare ^:private strip-malli-bindings)
 
 (defn- strip-malli-pattern [node]
   (case (:op node)
     :sym (when (simple-symbol? (:val node)) node)
-    :vector (strip-malli-bindings node false)
+    :vector (strip-malli-bindings node nil)
     :map (let [pairs (for [[key value] (partition 2 (:children node))]
                        [(if (#{:vector :map} (:op key)) (strip-malli-pattern key) key) value])]
            (when (every? first pairs)
@@ -133,38 +142,39 @@
     :kw (when (= :as (:val node)) node)
     nil))
 
-(defn- strip-malli-bindings [params read-schemas?]
+(defn- strip-malli-bindings [params read-schema]
   (loop [[binding & more] (:children params) result []]
     (if binding
       (let [[separator schema & tail] more
             annotated? (= :- (:val separator))
             pattern (strip-malli-pattern binding)
-            type (when (and annotated? read-schemas? (not (#{'& :as} (:val (peek result)))))
-                   (malli-schema-type schema))]
+            type (when (and annotated? read-schema (not (#{'& :as} (:val (peek result)))))
+                   (read-schema schema))]
         (when (and pattern (or (not annotated?) (and schema (not (#{'& :as} (:val pattern))))))
           (recur (if annotated? tail more)
                  (conj result (cond-> pattern type (assoc :malli-type type))))))
       (assoc params :children result))))
 
-(defn- malli-arity [read-schemas? [params & body]]
+(defn- malli-arity [read-schema [params & body]]
   (when (= :vector (:op params))
-    (when-let [params (strip-malli-bindings params read-schemas?)]
+    (when-let [params (strip-malli-bindings params read-schema)]
       (into [params] body))))
 
-(defn- malli-declaration [form {:keys [private? read-schemas?]}]
+(defn- malli-declaration [form {:keys [private? read-schemas?]} registry]
   (let [[head name & tail] (:children form)
-        return-type (when (and read-schemas? (= :- (:val (first tail))))
-                      (malli-schema-type (second tail)))
+        read-schema (when read-schemas? (partial malli-schema-type registry))
+        return-type (when (and read-schema (= :- (:val (first tail))))
+                      (read-schema (second tail)))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
         [doc tail] (if (= :str (:op (first tail))) [(first tail) (rest tail)] [nil tail])
         [attr tail] (if (= :map (:op (first tail))) [(first tail) (rest tail)] [nil tail])
         arities (cond
-                  (= :vector (:op (first tail))) (malli-arity read-schemas? tail)
+                  (= :vector (:op (first tail))) (malli-arity read-schema tail)
                   (seq tail) (let [trailing (when (= :map (:op (last tail))) (last tail))
                                    forms (if trailing (butlast tail) tail)
                                    bodies (mapv (fn [arity]
                                                   (when (= :list (:op arity))
-                                                    (when-let [body (malli-arity read-schemas? (:children arity))]
+                                                    (when-let [body (malli-arity read-schema (:children arity))]
                                                       (assoc arity :children body))))
                                                 forms)]
                                (when (and (seq forms) (every? some? bodies))
@@ -213,6 +223,34 @@
                  (cond-> (conj (into [(assoc head :val 'clojure.core/do) description-fn] options) getter)
                    (known-setter? file settings) (conj (generated-accessor target (:pos description) true)))))))))
 
+(defn- declaration-symbol [file form]
+  (let [op (env/head file form)]
+    (if (simple-symbol? op) (symbol (str (:ns file)) (name op)) op)))
+
+(defn- malli-registry-entry [form]
+  (let [[_ key & tail] (:children form)
+        schema (case (count tail)
+                 1 (first tail)
+                 2 (when (= :str (:op (first tail))) (second tail))
+                 nil)]
+    (when (and (= :list (:op form)) (= :kw (:op key)) (qualified-keyword? (:val key)) schema
+               (empty? (:directives form)) (empty? (:directives key)))
+      [(:val key) schema])))
+
+(defn- malli-registries [files definitions]
+  (let [operators (into #{} (comp (filter :read-schemas?) (keep :registry-def)) (vals definitions))]
+    (when (seq operators)
+      (reduce (fn [registries [operator [key schema]]]
+                (update registries operator
+                        (fn [entries] (assoc entries key (when-not (contains? entries key) schema)))))
+              {} (for [file files
+                       form (:forms file)
+                       :let [operator (declaration-symbol file form)]
+                       :when (operators operator)
+                       :let [entry (malli-registry-entry form)]
+                       :when entry]
+                   [operator entry])))))
+
 (defn normalize-definitions
   "Apply inert declaration shapes to top-level forms before building the Var index."
   [files config]
@@ -221,19 +259,21 @@
                                          (and (qualified-symbol? sym)
                                               (not= "clojure.core" (namespace sym))
                                               (or (malli-definition? contract) (setting-definition? contract)))))
-                            config))]
+                            config))
+        registries (malli-registries files definitions)]
     (if (seq definitions)
       (mapv (fn [file]
               (update file :forms
                       (fn [forms]
                         (mapv (fn [form]
-                                (let [op (env/head file form)
-                                      sym (if (simple-symbol? op) (symbol (str (:ns file)) (name op)) op)
+                                (let [sym (declaration-symbol file form)
                                       contract (get definitions sym)]
                                   (case (:shape contract)
-                                    :malli-defn (or (malli-declaration form contract) form)
+                                    :malli-defn (or (malli-declaration form contract (get registries (:registry-def contract))) form)
                                     :setting-accessors (or (setting-declaration file form) form)
-                                    form)))
+                                    (if (and (contains? registries sym) (malli-registry-entry form))
+                                      (assoc form ::malli-schema-declaration true)
+                                      form))))
                               forms))))
             files)
       files)))
@@ -286,7 +326,7 @@
                               :ret (parse (:ret contract))})
               :else
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
-                                   ", {:shape :malli-defn :private? boolean :read-schemas? boolean} (flags optional),"
+                                   ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :setting-accessors}, or {:shape :expression-args}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))

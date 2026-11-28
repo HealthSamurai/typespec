@@ -3,7 +3,8 @@
             [clojure.test :refer :all]
             [typespec.check :as check]
             [typespec.main :as main]
-            [typespec.parse :as parse]))
+            [typespec.parse :as parse]
+            [typespec.types :as t]))
 
 (def contract '{:shape :binding-body :bindings [:app/context map?] :ret (t/or map? nil?)})
 (def contracts {'system/defstart contract
@@ -529,6 +530,43 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-registry-annotations-resolve-across-namespaces
+  (let [registry (parse/parse-string "registry.clj"
+                   "(ns registry (:refer-clojure :exclude [def]))
+(defmacro def [& _] nil)")
+        schema (parse/parse-string "schema.clj"
+                 "(ns schema (:require [registry :as r]))
+(r/def ::mode \"Modes\" [:enum :ready :off])
+(r/def ::label :string)
+(r/def ::entry [:map [:label ::label] [:mode ::mode]])
+(r/def ::ambiguous :string)
+(r/def ::ambiguous :int)
+(r/def ::recursive ::recursive)")
+        source (parse/parse-string "api.clj"
+                 "(ns api (:require [schema :as s] [malli.experimental :as m]))
+(m/defn render :- :string [{:keys [label mode]} :- ::s/entry]
+  (str (subs label 0) (case mode :ready \"!\" :off \".\")))
+(m/defn incomplete :- :string [mode :- ::s/mode] (case mode :ready \"ready\"))
+(m/defn ambiguous [value :- ::s/ambiguous] value)
+(m/defn recursive [value :- ::s/recursive] value)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render {:label \"Start\" :mode :ready})
+(a/render {:label 42 :mode :ready})
+(a/render {:label \"Start\" :mode :wrong})
+(a/render {:mode :off})")
+        result (check/check-files [client source schema registry]
+                                  {:macro-contracts
+                                   '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                             :registry-def registry/def}}})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 4 "TSP8001"] ["client.clj" 3 "TSP2322"]
+            ["client.clj" 4 "TSP2322"] ["client.clj" 5 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (doseq [sym ['api/ambiguous 'api/recursive]]
+      (is (= t/unknown (get-in result [:env :vars sym :type :arities 0 :params 0]))))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"
@@ -677,6 +715,7 @@ api/delayed")
               {'system/defstart (assoc contract :ret '(t/or map? :missing/type))}
               {'system/defstart {:shape :malli-defn :private? :yes}}
               {'system/defstart {:shape :malli-defn :read-schemas? :yes}}
+              {'system/defstart {:shape :malli-defn :registry-def 'unqualified}}
               {'system/defstart {:shape :malli-defn :expand 'evil/run}}
               {'clojure.core/let contract}]]
     (is (contains? (codes (checked "" cs)) "TSP9004") (pr-str cs))))

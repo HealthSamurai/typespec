@@ -464,6 +464,25 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest preconditions-narrow-destructured-locals-and-export-result-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/fdef label :args (s/cat :options (s/keys :opt-un [::label])) :ret string?)
+(defn label [{:keys [label]}] {:pre [(some? label)]} (subs label 0))
+(defn display [{:keys [label]}] {:pre [(string? label)]} label)
+(defn broken [{:keys [label]}] {:pre [(string? label)]} (inc label))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/label {:label \"name\"}) 0)
+(subs (a/display {:label \"name\"}) 0)
+(inc (a/display {:label \"name\"}))")
+        result (check/check-files [api client] {})]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [render (fn [{:keys [label]}] {:pre [(string? label)]} (subs label 0))]
+    (is (= "name" (render {:label "name"})))
+    (is (thrown? AssertionError (render {})))))
+
 (deftest guarded-map-aliases-accept-nil-across-files
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn index-stage [{:keys [aggregation order-by] :as stage}]

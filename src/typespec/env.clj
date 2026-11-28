@@ -591,12 +591,12 @@
       [[(:val b) (t/ref-t (:val a)) test]])))
 
 (defn pre-facts
-  "Facts about fixed parameters with their source conditions from supported :pre forms."
+  "Facts about parameter bindings with their source conditions from supported :pre forms."
   [file params body]
   (when-let [tests (seq (pre-conditions body))]
-    (let [file (update file :locals #(into (set %) (parameter-bindings params)))
-          fixed (into #{} (keep #(when (= :sym (:op %)) (:val %))) (:fixed (split-params params)))]
-      (filter #(fixed (first %)) (mapcat #(condition-facts file %) tests)))))
+    (let [bindings (frequencies (parameter-bindings params))
+          file (update file :locals #(into (set %) (keys bindings)))]
+      (filter #(= 1 (get bindings (first %))) (mapcat #(condition-facts file %) tests)))))
 
 (defn- precondition-domain [ty]
   (case (:t ty)
@@ -635,16 +635,17 @@
     :else previous))
 
 (defn- pre-types [env file params body conflict!]
-  (reduce (fn [facts [param type test]]
-            (let [previous (get facts param)
-                  next-type (cond
-                              (nil? previous) type
-                              (= t/never previous) previous
-                              :else (intersect-precondition env previous type))]
-              (when (and previous (= t/never next-type) (not= t/never previous))
-                (conflict! test param previous type))
-              (assoc facts param next-type)))
-          {} (pre-facts file params body)))
+  (let [fixed (into #{} (keep #(when (= :sym (:op %)) (:val %))) (:fixed (split-params params)))]
+    (reduce (fn [facts [param type test]]
+              (let [previous (get facts param)
+                    next-type (cond
+                                (nil? previous) type
+                                (= t/never previous) previous
+                                :else (intersect-precondition env previous type))]
+                (when (and previous (= t/never next-type) (not= t/never previous))
+                  (conflict! test param previous type))
+                (assoc facts param next-type)))
+            {} (filter #(fixed (first %)) (pre-facts file params body)))))
 
 (defn pattern-type
   "Type a parameter must have, as far as its hint or destructuring pattern says."

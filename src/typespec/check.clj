@@ -2393,7 +2393,9 @@
                                                                   (:kwargs a) t/unknown))
                                           c)
                                       a (if (and infer-return? (= :unknown (:t (:ret a))))
-                                          (let [facts (when spec-bodies (seq (env/pre-facts (:pfile v) params body)))
+                                          (let [facts (when (seq (env/pre-conditions body))
+                                                        (let [file (assoc (:pfile v) :locals (set (keys (:locals fctx))))]
+                                                          (seq (env/pre-facts file params body))))
                                                 ret (binding [*types* nil *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
                                                       (infer-body (apply-preconditions c facts) (if facts (next body) body)))]
                                             (assoc a :ret (widen (dissoc ret :fresh) true) :inferred true))
@@ -10565,15 +10567,17 @@
 (defn- apply-preconditions [ctx facts]
   (let [env (:env ctx)]
     (reduce (fn [ctx [param type]]
-              (update-in ctx [:locals param]
-                         (fn [current]
-                           (cond
-                             (#{:unknown :any} (:t current)) type
-                             (= t/some-t type) (let [present (t/remove-nil env current)]
-                                                 (if (= t/never present) current present))
-                             (t/sub? env current type) current
-                             (t/sub? env type current) type
-                             :else current))))
+              (cond-> ctx
+                (contains? (:locals ctx) param)
+                (update-in [:locals param]
+                           (fn [current]
+                             (cond
+                               (#{:unknown :any} (:t current)) type
+                               (= t/some-t type) (let [present (t/remove-nil env current)]
+                                                   (if (= t/never present) current present))
+                               (t/sub? env current type) current
+                               (t/sub? env type current) type
+                               :else current)))))
             ctx facts)))
 
 (defn- check-defn [ctx node]
@@ -10632,7 +10636,7 @@
                      (hint-conflicts? env (:ret declared) ret-hint))
             (report! ctx ret-tag "TSP2322"
                      (str "hint " (t/show ret-hint) " contradicts the signature: " (t/show (:ret declared)))))
-          (let [facts (when (#{:sig :fdef} (:source v))
+          (let [facts (when (and (#{:sig :fdef :hints} (:source v)) (seq (env/pre-conditions body)))
                         (seq (env/pre-facts (assoc file :locals (set (keys (:locals ctx)))) params body)))
                 forms (if facts
                         (do (infer ctx' (first body)) (next body))

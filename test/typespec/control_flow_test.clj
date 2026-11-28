@@ -58,6 +58,31 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest deref-checks-proven-incompatible-receivers
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef pending :args (s/cat) :ret java.util.concurrent.Future)
+(defn pending [] (future 3))
+(s/fdef label :args (s/cat) :ret string?)
+(defn label [] \"value\")")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+@(a/pending)
+(deref (a/pending) 0 :timeout)
+@(a/label)
+@nil
+@[1 2]
+@(atom 7)
+@(delay 8)
+@(reduced 9)
+(deref (reify clojure.lang.IBlockingDeref (deref [_ _ _] :value)) 0 :timeout)")
+        result (check/check-files [client api] {})]
+    (is (= [[4 "TSP2345" :error] [5 "TSP2345" :error] [6 "TSP2345" :error]]
+           (mapv (juxt (comp :row :pos) :code :severity) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["int?" "8" "9"] (mapv #(main/type-at result "client.clj" % 1) [7 8 9]))))
+  (is (= :value (deref (reify clojure.lang.IBlockingDeref (deref [_ _ _] :value)) 0 :timeout)))
+  (is (thrown? ClassCastException @[1 2]))
+  (is (thrown? NullPointerException @nil)))
+
 (deftest timed-deref-checks-numeric-milliseconds-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef pending :args (s/cat) :ret java.util.concurrent.Future)

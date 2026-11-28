@@ -9826,6 +9826,24 @@
         (if (= t/never ty) t/never {:t :atom :of (or content (initial-atom-content ty))}))
       (do (report! ctx node "TSP2554" "atom expects an initializer") t/unknown))))
 
+(defn- check-deref-target! [ctx target type members timed?]
+  (let [^Class reference (if timed? clojure.lang.IBlockingDeref clojure.lang.IDeref)
+        future java.util.concurrent.Future
+        literal-collection? (and (#{:vector :map :set} (:op target))
+                                 (empty? (:directives target))
+                                 (not (env/tag-node target)))
+        invalid (some (fn [member]
+                        (when (or literal-collection?
+                                  (and timed? (= :atom (:t member)))
+                                  (when-let [^Class cls (known-object-class ctx nil member)]
+                                    (and (not (.isAssignableFrom reference cls))
+                                         (not (.isAssignableFrom future cls)))))
+                          member))
+                      members)
+        expected (t/union (t/class-type (.getName reference)) (t/class-type (.getName future)))]
+    (when invalid
+      (assignable! ctx target (if (= :nil (:t invalid)) type invalid) expected))))
+
 (defmethod special 'deref [ctx node _]
   (let [[target & options :as args] (args-of node)
         ty (when target (infer ctx target))
@@ -9848,6 +9866,7 @@
           t/unknown)
       :else
       (do
+        (check-deref-target! ctx target ty members (boolean (seq options)))
         (when-let [timeout (first options)]
           (let [actual (eff ctx (first option-types))
                 expected (t/prim :number)]

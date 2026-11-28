@@ -38,7 +38,7 @@
     (keyword-options (:children node))))
 
 (defn- schema-metadata-key? [key]
-  (or (#{:description :title :error/message :default :json-schema} key)
+  (or (#{:description :title :error/message :error/fn :default :json-schema} key)
       (#{"decode" "encode" "json-schema"} (namespace key))))
 
 (defn- malli-schema-children [args]
@@ -98,6 +98,22 @@
       (:quote :list) (some-> (parse/quoted-symbol node) t/lit)
       nil)))
 
+(defn- malli-multi-branch [read-schema entry]
+  (let [[tag & data] (:children entry)
+        [schema & extra] (malli-schema-children data)]
+    (when (and (= :vector (:op entry)) (empty? (:directives entry)) schema (empty? extra))
+      (when-let [key (malli-literal-type tag)]
+        (when-let [type (read-schema schema)]
+          [(:val key) type])))))
+
+(defn- malli-multi-type [read-schema [properties & entries]]
+  (when-let [options (schema-options properties)]
+    (when (and (#{:sym :kw :list :set :map :var :fn-lit :vector} (:op (:dispatch options)))
+               (every? #(or (= :dispatch %) (schema-metadata-key? %)) (keys options)))
+      (let [branches (mapv (partial malli-multi-branch read-schema) entries)]
+        (when (and (seq branches) (every? some? branches) (apply distinct? (map first branches)))
+          (vary-meta (apply t/union (map second branches)) assoc ::t/unchecked-contract true))))))
+
 (defn- malli-length-bounds [properties]
   (if-not properties
     [0 nil]
@@ -150,6 +166,7 @@
                                         (and (= :kw (:op child)) (qualified-keyword? (:val child)))))
                            (read-schema child)))
         :and (t/predicate-intersection (keep read-schema children))
+        :multi (malli-multi-type read-schema args)
         :maybe (when (= 1 (count children))
                  (when-let [type (read-schema (first children))]
                    (t/union type t/nil-t)))

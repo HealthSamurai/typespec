@@ -520,6 +520,42 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-multi-annotations-preserve-known-branch-types
+  (let [schemas (parse/parse-string "rules.clj"
+                  "(ns rules (:require [demo.registry :as reg]))
+(reg/def ::label [:map [:kind [:= :label]] [:text :string]])
+(reg/def ::counter [:map [:kind [:= :counter]] [:count :int]])
+(reg/def ::event
+  [:multi {:dispatch :kind :error/fn (fn [_ _] \"invalid event\")}
+   [:label {:title \"Label\"} ::label]
+   [:counter ::counter]])")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [rules :as r] [malli.experimental :as m]))
+(m/defn display :- :string [event :- ::r/event]
+  (if (= (:kind event) :label) (subs (:text event) 0) (str (inc (:count event)))))
+(m/defn bad-return :- ::r/event [] {:kind :counter :count \"wrong\"})
+(m/defn with-default [x :- [:multi {:dispatch (fn [v] (if (string? v) :text :other))}
+                           [:text :string] [:malli.core/default :boolean]]] x)
+(m/defn opaque [x :- [:multi {:dispatch :kind} [:label ::r/label] [:other [:fn custom/validator]]]] x)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/display {:kind :label :text \"ok\"})
+(a/display {:kind :counter :count 7})
+(a/display {:kind :label :text 7})
+(a/display {:kind :wrong :text \"ok\"})
+(a/with-default \"ok\")
+(a/with-default false)
+(a/with-default 42)
+(a/opaque {:kind :other})")
+        issues (:diagnostics
+                (check/check-files [client schemas api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}}))]
+    (is (= [["api.clj" 4 "TSP2322"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

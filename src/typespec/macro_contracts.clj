@@ -1,7 +1,7 @@
 (ns typespec.macro-contracts
   "Source-derived Spec checks and opt-in, trusted binding-body assumptions.
-  No macros are loaded, expanded or executed. Contracts describe only body locals
-  and its expected return, or the shape of a function declaration.
+  No macros are loaded, expanded or executed. Contracts describe argument expressions,
+  body bindings, or the shape of function declarations.
   :macro-contracts {qualified/macro {:shape :binding-body
                                    :bindings [type-at-index-0 ...] :ret type}}.
   Only a first argument vector of distinct simple symbols is supported; remaining
@@ -175,7 +175,8 @@
             (when (built-in? sym)
               (throw (ex-info "this form already has a built-in rule" {})))
             (cond
-              (or (malli-definition? contract) (setting-definition? contract)) (assoc acc sym contract)
+              (or (malli-definition? contract) (setting-definition? contract)
+                  (= {:shape :expression-args} contract)) (assoc acc sym contract)
               (and (map? contract)
                    (= #{:shape :bindings :ret} (set (keys contract)))
                    (= :binding-body (:shape contract))
@@ -186,7 +187,7 @@
               :else
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
                                    ", {:shape :malli-defn :private? boolean} (private? is optional),"
-                                   " or {:shape :setting-accessors}") {})))
+                                   " {:shape :setting-accessors}, or {:shape :expression-args}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))

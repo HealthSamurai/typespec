@@ -20,6 +20,22 @@
                       {:macro-contracts cs})))
 (defn codes [r] (set (map :code (:diagnostics r))))
 
+(deftest configured-macro-expression-arguments-retain-caller-types
+  (let [framework (parse/parse-string "framework.clj" "(ns framework)
+(defmacro tracef [enabled & args] `(when ~enabled (str ~@args)))")
+        facade (parse/parse-string "facade.clj" "(ns facade (:require [framework :as f] [potemkin :as p]))
+(p/import-macro f/tracef trace)")
+        client (parse/parse-string "client.clj" "(ns client (:require [framework :as f] [facade :as l]))
+(let [n 1] (f/tracef true \"value\" [(inc n)]))
+(let [n \"invalid\"] (l/trace true \"value\" (inc n)))")
+        files [client facade framework]
+        configured (check/check-files files {:macro-contracts '{framework/tracef {:shape :expression-args}}})]
+    (is (= ["TSP7031" "TSP7031"] (mapv :code (:diagnostics (check/check-files files {})))))
+    (is (= [["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics configured)))
+        (pr-str (:diagnostics configured)))
+    (is (= "t/unknown" (main/type-at configured "client.clj" 2 12)))))
+
 (deftest configured-setting-macros-index-generated-accessors-and-specs
   (let [framework (parse/parse-string "framework.clj" "(ns framework)
 (defmacro defsetting [& forms] (throw (Exception. \"checker must not run this macro\")))")

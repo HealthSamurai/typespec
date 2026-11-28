@@ -10458,6 +10458,11 @@
   ;; A trusted body contract says nothing about the expansion's expression type.
   t/unknown)
 
+(defn- check-macro-expressions [ctx args]
+  (let [ctx (dissoc ctx :load-time? :recur-types)]
+    (run! #(infer ctx %) args))
+  t/unknown)
+
 (defn- check-spec-macro [ctx node sym {:keys [spec index arity]} args]
   (if (= arity (count args))
     (doseq [[i arg] (map-indexed vector args)]
@@ -10596,7 +10601,7 @@
             contract (or (get-in ctx [:env :macro-contracts contract-sym])
                          (when origin
                            (let [original (get-in ctx [:env :macro-contracts origin])]
-                             (when (= :binding-body (:shape original)) original))))
+                             (when (#{:binding-body :expression-args} (:shape original)) original))))
             spec-contract (when-not (:guards-disabled? ctx)
                             (or (get-in ctx [:env :spec-macro-contracts contract-sym])
                                 (when origin (get-in ctx [:env :spec-macro-contracts origin]))))
@@ -10614,6 +10619,7 @@
                                  (str "macro " sym " does not match the supported top-level setting declaration")
                                  :severity :warning)
                         t/unknown)
+                    (= :expression-args (:shape contract)) (check-macro-expressions ctx args)
                     contract (check-macro-body ctx node contract)
                     has-rule? (special ctx node head)
                     import-forwarder? (special ctx node 'potemkin/import-vars)

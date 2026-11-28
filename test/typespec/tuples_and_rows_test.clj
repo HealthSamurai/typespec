@@ -65,6 +65,28 @@
   (is (= {:n 5 :other "word"} (merge-with + {:n 2 :other "word"} {:n 3})))
   (is (thrown? ClassCastException (merge-with + {:n 2} {:n "bad"}))))
 
+(deftest spread-merge-with-checks-collisions-and-preserves-other-fields
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef sum :args (s/cat :left int? :right int?) :ret int?)
+(defn sum [left right] (+ left right))
+(defn maps [] [{:n 2 :other \"word\"} {:n 3}])")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(defn combine [] (apply merge-with a/sum (a/maps)))
+(inc (:n (combine)))
+(subs (:other (combine)) 0)
+(inc (:other (combine)))
+(apply merge-with a/sum [{:n 2} {:n \"bad\"}])
+(apply merge-with [nil {:x 1} {:y 2}])
+(apply merge-with [nil {:x 1} {:x 2}])
+(apply merge-with [])")
+        result (check/check-files [api client] {})]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [8 "TSP2345"] [9 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= {:n 5 :other "word"}
+         (apply merge-with + [{:n 2 :other "word"} {:n 3}])))
+  (is (= {:x 1 :y 2} (apply merge-with [nil {:x 1} {:y 2}]))))
+
 (deftest rename-keys-reads-original-fields-and-preserves-swaps
   (let [r (checked "(get (clojure.set/rename-keys {:a 2 :b \"word\"} {:a :b :b :a}) :a)
 (get (clojure.set/rename-keys {:a 2 :b \"word\"} {:a :b :b :a}) :b)

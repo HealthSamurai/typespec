@@ -5976,14 +5976,13 @@
          (apply t/union (map #(merge-input-types ctx (cond-> inputs (seq (:req %)) (conj %))) members))
          (t/assumption tail))))))
 
-(defn- combine-map-fields [ctx f called? left right]
+(defn- combine-map-fields [combine left right]
   (reduce (fn [shape [k value]]
             (let [required? (contains? (:req right) k)
                   old-required? (contains? (:req shape) k)
                   old (or (get (:req shape) k) (get (:opt shape) k))
                   value (if (and old (not= t/never old))
-                          (let [_ (vreset! called? true)
-                                combined (apply-fn-node ctx f [old value])]
+                          (let [combined (combine old value)]
                             (apply t/union combined
                                    (cond-> []
                                      (not required?) (conj old)
@@ -5994,24 +5993,29 @@
                 (assoc-in shape [:opt k] (dissoc value :fresh)))))
           left (concat (:req right) (remove (comp #{t/never} val) (:opt right)))))
 
-(defmethod special 'merge-with [ctx node _]
-  (let [[f & args] (args-of node)
-        types (mapv #(t/resolve-t (:env ctx) (eff ctx (infer ctx %))) args)]
+(defn- merge-with-input-types [ctx types combine]
+  (let [types (mapv #(t/resolve-t (:env ctx) (eff ctx %)) types)]
     (cond
-      (nil? f) (do (report! ctx node "TSP2554" "merge-with expects a function") t/unknown)
-      (some #{t/never} types) (do (infer ctx f) t/never)
-      (every? #(or (= t/nil-t %) (= (t/lit false) %)) types) (do (infer ctx f) t/nil-t)
-      (= 1 (count types)) (do (infer ctx f) (first types))
+      (some #{t/never} types) t/never
+      (every? #(or (= t/nil-t %) (= (t/lit false) %)) types) t/nil-t
+      (= 1 (count types)) (first types)
       :else
       (let [maps (remove #{t/nil-t} types)]
-        (cond
-          (empty? maps) (do (infer ctx f) t/nil-t)
-          (every? :complete-keys? maps)
-          (let [called? (volatile! false)
-                result (reduce #(combine-map-fields ctx f called? %1 %2) maps)]
-            (when-not @called? (infer ctx f))
-            (t/with-assumption result (some t/assumption types)))
-          :else (do (infer ctx f) t/unknown))))))
+        (if (every? :complete-keys? maps)
+          (t/with-assumption (reduce (partial combine-map-fields combine) maps) (some t/assumption types))
+          t/unknown)))))
+
+(defmethod special 'merge-with [ctx node _]
+  (if-let [[f & args] (seq (args-of node))]
+    (let [called? (volatile! false)
+          result (merge-with-input-types
+                  ctx (mapv #(infer ctx %) args)
+                  (fn [old value]
+                    (vreset! called? true)
+                    (apply-fn-node ctx f [old value])))]
+      (when-not @called? (infer ctx f))
+      result)
+    (do (report! ctx node "TSP2554" "merge-with expects a function") t/unknown)))
 
 (defn- known-renames [env ty]
   (cond
@@ -6352,6 +6356,22 @@
       (or (callable-data-result ctx node nil label type arg-nodes args)
           (apply-type ctx type args node label true)))))
 
+(defn- apply-merge-with [ctx node label nodes [callback & maps]]
+  (if callback
+    (let [f (first nodes)
+          type (t/resolve-t (:env ctx) (eff ctx callback))
+          type (or (referenced-var-value ctx f type) type)]
+      (if (= t/never type)
+        t/never
+        (merge-with-input-types
+         ctx maps
+         (fn [old value]
+           (if (noncallable-scalar? type)
+             (do (report! ctx f "TSP2345" (str "callback expects a callable value, got " (t/show type)))
+                 t/unknown)
+             (call-inferred-target ctx f {:type type :label (parse/unparse f)} [old value]))))))
+    (apply-arity! ctx node label ["1+"] 0)))
+
 (defn- run-deferred-call [ctx node {:keys [op stages target defaults]} args]
   (case op
     :juxt (constructed-vector ctx (mapv #(call-inferred-target ctx node % args) stages))
@@ -6462,7 +6482,8 @@
             spreads (spread-tail-types ctx tail tail-members)
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
-            constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge 'dissoc 'assoc 'conj})
+            constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
+                                                    'merge 'merge-with 'dissoc 'assoc 'conj})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6505,6 +6526,7 @@
                           (#{'hash-map 'array-map} constructor) (constructed-map ctx node label types)
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'merge constructor) (merge-input-types ctx types)
+                          (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
                           (= 'assoc constructor) (apply-assoc ctx node label nodes types)
                           (= 'conj constructor)
                           (let [[target & items] types]

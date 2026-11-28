@@ -176,6 +176,42 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest keyword-tag-guards-narrow-spec-maps-in-transducers
+  (let [helper (parse/parse-string "helper.clj"
+                 "(ns helper)
+(defn label? [token] (= (:kind token) :label))
+(defn not-label? [token] (not= :label (get token :kind)))
+(defn shadowed? [token] (let [get (constantly :label)] (= :label (get token :kind))))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [helper :as h] [clojure.spec.alpha :as s]))
+(s/def :label/kind #{:label})
+(s/def :counter/kind #{:counter})
+(s/def ::k string?)
+(s/def ::amount int?)
+(s/def ::label (s/keys :req-un [:label/kind ::k]))
+(s/def ::counter (s/keys :req-un [:counter/kind ::amount]))
+(s/def ::token (s/or :word string? :label ::label :counter ::counter))
+(s/def ::tokens (s/coll-of ::token :kind vector?))
+(s/fdef labels :args (s/cat :tokens ::tokens) :ret (s/coll-of string? :kind set?))
+(defn labels [tokens] (into #{} (comp (filter h/label?) (map :k)) tokens))
+(s/fdef invalid :args (s/cat :tokens ::tokens) :ret (s/coll-of int? :kind set?))
+(defn invalid [tokens] (into #{} (comp (remove h/not-label?) (map :k)) tokens))
+(s/fdef inline :args (s/cat :tokens ::tokens) :ret (s/coll-of string? :kind vector?))
+(defn inline [tokens] (mapv :k (filter #(= (get % :kind) :label) tokens)))
+(s/fdef incomplete :args (s/cat :tokens ::tokens) :ret any?)
+(defn incomplete [tokens] (mapv :k (filter h/shadowed? tokens)))
+(s/fdef optional :args (s/cat :token (s/keys :opt-un [:label/kind])) :ret keyword?)
+(defn optional [token] (if (h/label? token) (:kind token) :other))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/labels [\"word\" {:kind :label :k \"value\"} {:kind :counter :amount 1}])
+(a/labels [{:kind :label :k 7}])
+(a/optional {})")
+        issues (:diagnostics (check/check-files [client api helper] {:strict-nil true}))]
+    (is (= [["api.clj" 13 "TSP2322"] ["api.clj" 17 "TSP2339"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest truthy-and-falsy-returns-are-proved-independently
   (let [result (check-source
                 "(defn nonblank? [x] (and (string? x) (not (str/blank? x))))

@@ -40,12 +40,22 @@
                        (not (contains? scope (:val head)))
                        (= 'clojure.core/count (resolve-head node))
                        (argument? scope argument))))
+              (argument-key [scope node]
+                (when (= :list (:op node))
+                  (let [[head a b & more] (:children node)]
+                    (cond
+                      (and (= :kw (:op head)) (nil? b) (argument? scope a)) (:val head)
+                      (and (= :kw (:op b)) (empty? more) (argument? scope a)
+                           (not (contains? scope (:val head)))
+                           (= 'clojure.core/get (resolve-head node))) (:val b)))))
               (equality [scope expression literal]
                 (when (literal? literal)
                   (let [value (:val literal)]
-                    (cond
-                      (argument? scope expression) [:equal value]
-                      (and (integer? value) (count-argument? scope expression)) [:count-equal value]))))
+                    (or (when (argument? scope expression) [:equal value])
+                        (when (and (integer? value) (count-argument? scope expression)) [:count-equal value])
+                        (when (keyword? value)
+                          (when-let [key (argument-key scope expression)]
+                            [:key-equal {:key key :value value}]))))))
               (recipe [scope node]
                 (cond
                   (literal? node) [:constant (boolean (:val node))]
@@ -122,7 +132,7 @@
         (tree-seq vector? seq plan)))
 
 (defn useful? [plan]
-  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :equal :count-equal :class :spec :call}
+  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :equal :count-equal :key-equal :class :spec :call}
                                    (first %)))
                  (tree-seq vector? seq plan))))
 
@@ -283,6 +293,41 @@
       (and (= :prim (:t leaf)) (not (t/sub? env target leaf))) [t/never leaf]
       :else [target leaf])))
 
+(defn- scalar-without-keys? [leaf]
+  (case (:t leaf)
+    :nil true
+    :lit (let [value (:val leaf)]
+           (or (string? value) (boolean? value) (keyword? value) (symbol? value) (char? value) (int? value)))
+    :prim (or (#{:string :boolean :keyword :symbol :char} (:name leaf)) (:fixed-int? leaf) (:int-range leaf))
+    false))
+
+(defn- keyword-field-split [env leaf key value]
+  (let [required (get-in leaf [:req key])
+        field (or required (get-in leaf [:opt key]))]
+    (cond
+      field
+      (let [members (vec (take 65 (t/members env (input-type field))))]
+        (if (> (count members) 64)
+          [leaf leaf]
+          (let [parts (map (fn [member]
+                             (if (scalar-without-keys? member)
+                               (literal-split env member value)
+                               [member member]))
+                           members)
+                yes (apply t/union (map first parts))
+                no (apply t/union (map second parts))]
+            [(if (= t/never yes)
+               t/never
+               (-> leaf (update :opt dissoc key) (assoc-in [:req key] yes)))
+             (if (and required (= t/never no))
+               t/never
+               (assoc-in leaf [(if required :req :opt) key] no))])))
+
+      (or (scalar-without-keys? leaf) (and (:complete-keys? leaf) (not (:map-index leaf))))
+      [t/never leaf]
+
+      :else [leaf leaf])))
+
 (defn count-parts
   "Split a collection type by an exact count. A nil part is unreachable."
   [size member]
@@ -309,6 +354,7 @@
     :namespace (namespace-parts env leaf)
     :class (class-split env leaf value)
     :equal (literal-split env leaf value)
+    :key-equal (keyword-field-split env leaf (:key value) (:value value))
     :count-equal (mapv #(or % t/never) (count-parts value leaf))
     :spec (let [ref (t/ref-t value)]
             (if (evidence-type? env ref) [(if (proves? env leaf ref) leaf ref) leaf] [leaf leaf]))))

@@ -37,6 +37,8 @@
              (every? (comp empty? :directives) (:children node)))
     (keyword-options (:children node))))
 
+(def ^:private schema-metadata-keys #{:description :title :error/message})
+
 (def ^:private malli-builtin-types
   {:string (t/prim :string)
    :int t/fixed-integer-type
@@ -96,13 +98,20 @@
 (defn- malli-int-type [properties]
   (when-let [options (if properties (schema-options properties) {})]
     (let [bounds (select-keys options [:min :max])]
-      (when (and (every? #{:min :max :description :title :error/message} (keys options))
+      (when (and (every? #(or (contains? bounds %) (schema-metadata-keys %)) (keys options))
                  (every? (comp integer? :val) (vals bounds)))
         (if (seq bounds)
           (let [lower (max Long/MIN_VALUE (get-in bounds [:min :val] Long/MIN_VALUE))
                 upper (min Long/MAX_VALUE (get-in bounds [:max :val] Long/MAX_VALUE))]
             (t/fixed-int-range lower (inc' upper)))
           t/fixed-integer-type)))))
+
+(defn- malli-and-type [read-schema args]
+  (let [children (if (= :map (:op (first args)))
+                   (when-let [options (schema-options (first args))]
+                     (when (every? schema-metadata-keys (keys options)) (rest args)))
+                   args)]
+    (t/predicate-intersection (keep read-schema children))))
 
 (defn- malli-collection-type [kind read-schema args]
   (let [[properties schemas] (if (= :map (:op (first args))) [(first args) (rest args)] [nil args])
@@ -123,6 +132,7 @@
     (when (and (= :kw (:op head)) (empty? (:directives head)))
       (case (:val head)
         :int (when (<= (count args) 1) (malli-int-type (first args)))
+        :and (malli-and-type read-schema args)
         :maybe (when (= 1 (count args))
                  (when-let [type (read-schema (first args))]
                    (t/union type t/nil-t)))

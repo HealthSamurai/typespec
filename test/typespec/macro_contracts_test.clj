@@ -658,6 +658,34 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-and-annotations-preserve-known-conjuncts
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn display :- :string
+  [{:keys [label]} :- [:and {:error/message \"input\"} [:map [:label :string]] [:fn some?]]]
+  (subs label 0))
+(m/defn bounded [value :- [:and [:int {:min 1 :max 8}] [:int {:min 3 :max 5}]]] value)
+(m/defn enriched [value :- [:and :map [:map [:label :string]]]] value)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/display {:label \"ok\"})
+(a/display {})
+(a/display {:label :bad})
+(a/bounded 3)
+(a/bounded 5)
+(a/bounded 2)
+(a/bounded 6)
+(a/enriched {})
+(a/enriched {:label \"ok\"})")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 3 "TSP2741"] ["client.clj" 4 "TSP2322"] ["client.clj" 7 "TSP2345"]
+            ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

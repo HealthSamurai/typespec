@@ -1113,6 +1113,18 @@
       (and (seq predicates) (= :prim (:t refined)) (#{:int :double :number} (:name refined)))
       (assoc :numeric-predicates predicates))))
 
+(defn predicate-intersection
+  "Keep the modeled constraints of predicates that check the same input."
+  [types]
+  (when-let [types (seq types)]
+    (vary-meta
+     (reduce (fn [left right]
+               (if (and (#{:map :map-of :coll} (:t right)) (sub? {} right left))
+                 right
+                 (refine-predicate-type left right)))
+             types)
+     assoc ::unchecked-contract true)))
+
 (defn- predicate-expression-type [ctx parameter? expression]
   (when (seq? expression)
     (let [[head arg value & more] expression
@@ -1133,8 +1145,7 @@
                 (when-let [opaque (:fail ctx)]
                   (doseq [[clause type] checks :when (nil? type)]
                     (opaque clause)))
-                (vary-meta (reduce refine-predicate-type known)
-                           assoc ::unchecked-contract true)))
+                (predicate-intersection known)))
         or (let [branches (mapv #(predicate-expression-type ctx parameter? %) (rest expression))]
              (when (and (seq branches) (every? some? branches))
                (apply union branches)))
@@ -1180,7 +1191,7 @@
                           (let [types (mapv #(callable-predicate-type ctx %) predicates)]
                             (when (every? some? types)
                               (case combinator
-                                every-pred (vary-meta (reduce refine-predicate-type types) assoc ::unchecked-contract true)
+                                every-pred (predicate-intersection types)
                                 some-fn (apply union types)))))
                         (or (partial-instance-type ctx form) (predicate-spec-type ctx form)))))))
 

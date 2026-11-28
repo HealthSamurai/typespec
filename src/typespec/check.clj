@@ -4169,6 +4169,24 @@
   (infer-body (dissoc ctx :recur-types) (args-of node))
   (t/class-type "java.util.concurrent.Future"))
 
+(defmethod special 'with-out-str [ctx node _]
+  (let [body (args-of node)
+        result (infer-body (dissoc ctx :recur-types) body)]
+    (cond
+      (= t/never result) result
+      (empty? body) (t/lit "")
+      :else (t/prim :string))))
+
+(defmethod special 'with-in-str [ctx node _]
+  (if-let [[input & body] (seq (args-of node))]
+    (let [type (infer ctx input)]
+      (assignable! ctx input type (t/prim :string))
+      (if (= t/never type)
+        t/never
+        (infer-body (dissoc ctx :recur-types) body)))
+    (do (report! ctx node "TSP2554" "with-in-str expects an input string")
+        t/unknown)))
+
 (defmethod special 'clojure.test/with-test [ctx node _]
   (let [[definition & body] (args-of node)]
     (if definition

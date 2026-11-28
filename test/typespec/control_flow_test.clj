@@ -13,6 +13,30 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest stream-wrappers-check-bodies-and-export-their-result-types
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn render [^String message] (with-out-str (println message)))
+(defn compute [] (with-in-str \"input\" (inc 2)))
+(defn bad-output [] (with-out-str (inc \"invalid\")))
+(defn bad-input [] (with-in-str 42 :ignored))
+(defn halt [] (with-out-str (throw (Exception.))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/render \"value\") 0)
+(inc (a/compute))
+(inc (a/render \"value\"))
+(with-in-str)
+(with-out-str)
+(a/halt)")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 4 "TSP2345"] ["api.clj" 5 "TSP2345"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"\"" "t/never"] (mapv #(main/type-at result "client.clj" % 1) [6 7]))))
+  (is (= "value\n" (with-out-str (println "value"))))
+  (is (= 3 (with-in-str "input" (inc 2))))
+  (is (thrown? ClassCastException (with-in-str 42 :ignored))))
+
 (deftest exception-accessors-expose-nullable-result-types-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef message :args (s/cat :value any?) :ret (s/nilable string?))

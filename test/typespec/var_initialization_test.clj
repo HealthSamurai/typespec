@@ -14,6 +14,24 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest ns-resolve-checks-the-namespace-and-refines-the-result
+  (let [result (checked "(defn lookup [] (ns-resolve 'clojure.core 'clojure.core/map))
+(defn maybe-bound [] (when-let [v (lookup)] (bound? v)))"
+                        "(p/maybe-bound)
+(bound? (p/lookup))
+(when-let [v (ns-resolve 'clojure.core 'String)] (bound? v))
+(ns-resolve :core 'map)
+(ns-resolve 'clojure.core :map)
+(ns-resolve 'clojure.core)
+(when-let [v (ns-resolve 'clojure.core {} 'clojure.core/map)] (bound? v))")]
+    (is (= [[3 "TSP2531"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable boolean?)" (main/type-at result "consumer.clj" 2 1))))
+  (is (identical? #'map (ns-resolve (find-ns 'clojure.core) 'clojure.core/map)))
+  (is (= String (ns-resolve 'clojure.core 'String)))
+  (is (nil? (ns-resolve 'clojure.core {'map :local} 'map))))
+
 (deftest class-predicate-narrows-the-successful-branch-after-resolve
   (let [result (checked "(clojure.spec.alpha/fdef inspect :args (clojure.spec.alpha/cat :name symbol?) :ret string?)
 (defn inspect [name]

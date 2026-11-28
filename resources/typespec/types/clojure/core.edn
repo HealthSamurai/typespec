@@ -117,6 +117,8 @@
  clojure.core/find-var    [symbol? :-> (s/nilable clojure.lang.Var)]
  clojure.core/resolve     ([symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))]
                            [any? symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))])
+ clojure.core/ns-resolve  ([(t/or symbol? clojure.lang.Namespace) symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))]
+                           [(t/or symbol? clojure.lang.Namespace) any? symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))])
  clojure.core/volatile!  [any? :-> clojure.lang.Volatile]
  clojure.core/volatile?  [any? :-> boolean?]
  clojure.core/vreset!    [clojure.lang.Volatile any? :-> t/unknown]

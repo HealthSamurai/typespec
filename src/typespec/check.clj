@@ -4132,16 +4132,17 @@
       (report! ctx (first (args-of node)) "TSP2345" "find-var expects a namespace-qualified symbol"))
     result))
 
-(defmethod special 'resolve [ctx node _]
-  (let [[inputs result] (core-call-result ctx node)
-        env (:env ctx)
-        variable (t/union (t/class-type "clojure.lang.Var") t/nil-t)]
-    (if (and (#{1 2} (count inputs)) (not= t/never result))
-      (refine-unary-result ctx (peek inputs) result
-                           #(when (and (true? (t/name-qualification %))
-                                       (t/sub? env % (t/prim :symbol)))
-                              variable))
-      result)))
+(doseq [[head arities] '{resolve #{1 2} ns-resolve #{2 3}}]
+  (defmethod special head [ctx node _]
+    (let [[inputs result] (core-call-result ctx node)
+          env (:env ctx)
+          variable (t/union (t/class-type "clojure.lang.Var") t/nil-t)]
+      (if (and (arities (count inputs)) (not= t/never result))
+        (refine-unary-result ctx (peek inputs) result
+                             #(when (and (true? (t/name-qualification %))
+                                         (t/sub? env % (t/prim :symbol)))
+                                variable))
+        result))))
 
 (defmethod special 'force [ctx node _]
   (core-unary-result ctx node

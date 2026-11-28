@@ -464,6 +464,27 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest preconditions-narrow-map-alias-projections-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/fdef display :args (s/cat :settings (s/keys :opt-un [::label])))
+(defn display [{:keys [label] :as settings}] {:pre [(some? label)]} (:label settings))
+(s/fdef defaulted :args (s/cat :settings (s/keys :opt-un [::label])))
+(defn defaulted [{:keys [label] :as settings :or {label \"fallback\"}}]
+  {:pre [(some? label)]} (:label settings))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/display {:label \"ok\"}) 0)
+(inc (a/display {:label \"ok\"}))
+(subs (a/defaulted {}) 0)")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [display (fn [{:keys [label] :as m}] {:pre [(some? label)]} (:label m))
+        defaulted (fn [{:keys [label] :as m :or {label "fallback"}}] {:pre [(some? label)]} (:label m))]
+    (is (= "ok" (display {:label "ok"})))
+    (is (nil? (defaulted {})))))
+
 (deftest preconditions-require-fields-of-unannotated-map-parameters
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn display [{:keys [label]}] {:pre [(string? label)]} (subs label 0))

@@ -10566,18 +10566,21 @@
 
 (defn- apply-preconditions [ctx facts]
   (let [env (:env ctx)]
-    (reduce (fn [ctx [param type]]
-              (cond-> ctx
-                (contains? (:locals ctx) param)
-                (update-in [:locals param]
-                           (fn [current]
-                             (cond
-                               (#{:unknown :any} (:t current)) type
-                               (= t/some-t type) (let [present (t/remove-nil env current)]
-                                                   (if (= t/never present) current present))
-                               (t/sub? env current type) current
-                               (t/sub? env type current) type
-                               :else current)))))
+    (reduce (fn [ctx [param type test]]
+              (let [ctx (or (when (seq (get-in ctx [:projections param :path]))
+                              (first (narrow ctx test)))
+                            ctx)]
+                (cond-> ctx
+                  (contains? (:locals ctx) param)
+                  (update-in [:locals param]
+                             (fn [current]
+                               (cond
+                                 (#{:unknown :any} (:t current)) type
+                                 (= t/some-t type) (let [present (t/remove-nil env current)]
+                                                     (if (= t/never present) current present))
+                                 (t/sub? env current type) current
+                                 (t/sub? env type current) type
+                                 :else current))))))
             ctx facts)))
 
 (defn- check-defn [ctx node]

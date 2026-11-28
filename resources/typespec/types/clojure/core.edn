@@ -115,6 +115,7 @@
  clojure.core/volatile?  [any? :-> boolean?]
  clojure.core/vreset!    [clojure.lang.Volatile any? :-> t/unknown]
  clojure.core/add-watch  [clojure.lang.IRef any? (s/nilable clojure.lang.IFn) :-> clojure.lang.IRef]
+ clojure.core/remove-watch [clojure.lang.IRef any? :-> clojure.lang.IRef]
  clojure.core/realized?  [clojure.lang.IPending :-> boolean?]
  clojure.core/bound-fn*  [clojure.lang.IFn :-> fn?]
  clojure.core/get-thread-bindings  [:-> (s/map-of clojure.lang.Var any?)]

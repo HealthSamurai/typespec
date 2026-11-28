@@ -9968,6 +9968,12 @@
       (peek inputs)
       result)))
 
+(defmethod special 'remove-watch [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)]
+    (if (and (= 2 (count inputs)) (not= t/never result))
+      (first inputs)
+      result)))
+
 (defn- check-deref-target! [ctx target type members timed?]
   (let [^Class reference (if timed? clojure.lang.IBlockingDeref clojure.lang.IDeref)
         future java.util.concurrent.Future

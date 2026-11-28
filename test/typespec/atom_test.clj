@@ -12,6 +12,26 @@
 (defn- locations [result]
   (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
 
+(deftest remove-watch-preserves-the-reference-type
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef cell :args (s/cat) :ret (t/atom int?))
+(defn cell [] (atom 0))
+(defn cleaned [] (remove-watch (cell) :watch))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc @(a/cleaned))
+(subs @(a/cleaned) 0)
+(remove-watch 42 :invalid)
+(remove-watch (a/cell))")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
+           (locations result))
+        (pr-str (:diagnostics result))))
+  (let [cell (atom 0) calls (atom 0)]
+    (add-watch cell :watch (fn [& _] (swap! calls inc)))
+    (is (identical? cell (remove-watch cell :watch)))
+    (reset! cell 1)
+    (is (zero? @calls))))
+
 (deftest add-watch-checks-callbacks-using-atom-content
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef measured :args (s/cat) :ret (t/atom int?))

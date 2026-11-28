@@ -507,13 +507,14 @@
             (partition 2 (:children m))))))
 
 (def ^:private pre-preds
-  '{string? :string int? :int number? :number keyword? :keyword boolean? :boolean
+  '{string? :string number? :number keyword? :keyword boolean? :boolean
     map? :map vector? :vector uuid? :uuid})
 
 (defn- precondition-predicate-type [head]
   (case head
     some? t/some-t
     nil? t/nil-t
+    int? t/fixed-integer-type
     integer? t/integer-type
     (when-let [primitive (pre-preds head)] (t/prim primitive))))
 

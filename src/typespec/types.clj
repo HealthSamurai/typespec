@@ -34,7 +34,7 @@
 ;; These facts do not change the nominal type.
 (defn strip [t]
   (dissoc t :platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box?
-          :regex-groups :java-element-class :java-map-classes :var-symbols))
+          :regex-groups :java-element-class :java-map-classes :var-symbols :fixed-int?))
 
 (defn union [& ts]
   (let [[flat nullable?]
@@ -54,6 +54,7 @@
                                     (:platform x) (assoc :platform true)
                                     (not (:generic-failure x)) (dissoc :generic-failure)
                                     (not (:exact-array? x)) (dissoc :exact-array?)
+                                    (not (:fixed-int? x)) (dissoc :fixed-int?)
                                     (not= (:array-length %) (:array-length x)) (dissoc :array-length)
                                     (not= (:regex-groups %) (:regex-groups x)) (dissoc :regex-groups)
                                     (not= (:java-element-class %) (:java-element-class x)) (dissoc :java-element-class)
@@ -167,6 +168,8 @@
 (def integer-type
   (assoc (union (prim :int) (class-type "clojure.lang.BigInt") (class-type "java.math.BigInteger"))
          :as "integer?"))
+
+(def fixed-integer-type (assoc (prim :int) :fixed-int? true))
 
 (defn platform
   "A type that came from a hint or from Java: nil is not checked. `shown` is how it is printed."
@@ -305,11 +308,10 @@
   [ranges]
   (fixed-int-range (apply max (map first ranges)) (apply min (map second ranges))))
 
-(defn- literal-in-int-range? [{:keys [val ambiguous-number-box?]} [start end :as expected]]
-  (or (nil? expected)
+(defn- integer-literal-fits? [{:keys [val ambiguous-number-box?]} {:keys [int-range fixed-int?]}]
+  (or (not (or fixed-int? int-range))
       (and (integer? val)
-           (<= start val)
-           (< val end)
+           (or (nil? int-range) (let [[start end] int-range] (and (<= start val) (< val end))))
            (if ambiguous-number-box?
              (inconclusive! :integer-representation)
              (int? val)))))
@@ -570,7 +572,7 @@
       (= :lit st) (if (= :lit tt)
                     (= (:val s) (:val t))
                     (and (numeric-literal-fits? s (:numeric-predicates t))
-                         (literal-in-int-range? s (:int-range t))
+                         (integer-literal-fits? s t)
                          (sub1? env (cond-> (lit-prim (:val s))
                                       (contains? t :qualified?) (assoc :qualified? (name-qualification s)))
                                 (dissoc t :int-range))))
@@ -958,7 +960,7 @@
 ;; ---- reading the type language ----
 
 (def ^:private pred-prims
-  '{string? :string int? :int
+  '{string? :string
     double? :double float? :double number? :number
     keyword? :keyword
     symbol? :symbol boolean? :boolean uuid? :uuid inst? :inst
@@ -976,6 +978,7 @@
       any? any
       some? some-t
       nil? nil-t
+      int? fixed-integer-type
       integer? integer-type
       seqable? seqable-type
       sequential? (assoc (class-type sequential-class) :as "sequential?")

@@ -49,6 +49,38 @@
     (is (= [true true true true true true false false] (mapv integer? values)))
     (is (= [true true true true false false false false] (mapv int? values)))))
 
+(deftest fixed-integer-contracts-check-known-jvm-representations
+  (let [source (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::fixed int?)
+(s/def ::whole integer?)
+(s/fdef fixed :args (s/cat :n ::fixed) :ret ::fixed)
+(defn fixed [n] n)
+(s/fdef whole :args (s/cat :n ::whole) :ret ::whole)
+(defn whole [n] n)
+(defn pre-fixed [n] {:pre [(int? n)]} n)
+(s/fdef other :args (s/cat) :ret ::fixed)
+(defn other [] 5N)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/fixed 5)
+(a/fixed 5N)
+(a/whole 5N)
+(a/pre-fixed 5)
+(a/pre-fixed 5N)
+(a/fixed (java.math.BigInteger. \"5\"))
+(defn ambiguous [flag] (a/fixed (if flag 5 5N)))")
+        issues (:diagnostics (check/check-files [source client] {}))]
+    (is (= [["api.clj" 10 "TSP2322"] ["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (some-> (last issues) :reasons (contains? :integer-representation))))
+  (let [require-fixed (fn [n] {:pre [(int? n)]} n)]
+    (is (= 5 (require-fixed 5)))
+    (is (thrown? AssertionError (require-fixed 5N))))
+  (let [wide (t/prim :int)]
+    (is (= wide (t/union t/fixed-integer-type wide) (t/union wide t/fixed-integer-type)))
+    (is (= t/fixed-integer-type (t/union t/fixed-integer-type t/fixed-integer-type)))))
+
 (deftest integer-range-specs-check-bounds-and-fixed-precision
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::limit (s/int-in 1 5))

@@ -1138,8 +1138,8 @@
     (is (= #{#{:sibling :get} #{:sibling :post}}
            (set (map #(set (keys (get-in % [:req :routes :req]))) branches))))
     (is (= #{(t/lit :kept)} (set (map #(get-in % [:req :routes :req :sibling]) branches)))))
-  (is (= (t/prim :int) (infer-type "(let [path [:route :count]]
-                                    (get-in (update-in {:route {:count 3}} path inc) path))")))
+  (is (= t/fixed-integer-type (infer-type "(let [path [:route :count]]
+                                           (get-in (update-in {:route {:count 3}} path inc) path))")))
   (let [schema (parse/parse-string "schema.clj" "(ns schema (:require [clojure.spec.alpha :as s]))
 (s/def ::handler string?)
 (s/def ::path (s/tuple #{:routes} #{::handler}))")
@@ -1203,7 +1203,7 @@
            ["(get-in (assoc-in {} [\"outer\" :inner] nil) [\"outer\" :inner] :missing)"
             t/nil-t]
            ["(get-in (update-in {:headers {\"count\" 2}} [:headers \"count\"] inc) [:headers \"count\"])"
-            (t/prim :int)]
+            t/fixed-integer-type]
            ["(get-in (update-in {:headers {}} [:headers \"count\"] (fn [old n] (if-some [x old] (+ x n) n)) 1) [:headers \"count\"])"
             (t/lit 1)]]]
     (is (= expected (infer-type source)) source)))
@@ -1340,8 +1340,8 @@
 (deftest computed-key-update-retains-each-possible-shape
   (let [result (infer-type "(update {\"a\" 1 \"b\" 2 \"keep\" :sibling} key inc)"
                            {'key (t/union (t/lit "a") (t/lit "b"))})]
-    (is (= #{{"a" (t/prim :int) "b" (t/lit 2) "keep" (t/lit :sibling)}
-             {"a" (t/lit 1) "b" (t/prim :int) "keep" (t/lit :sibling)}}
+    (is (= #{{"a" t/fixed-integer-type "b" (t/lit 2) "keep" (t/lit :sibling)}
+             {"a" (t/lit 1) "b" t/fixed-integer-type "keep" (t/lit :sibling)}}
            (set (map :req (alternatives result))))))
   (is (= (t/prim :map)
          (infer-type "(update {} key identity)"

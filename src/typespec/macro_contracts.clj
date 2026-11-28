@@ -23,7 +23,7 @@
 
 (def ^:private malli-scalar-types
   {:string (t/prim :string)
-   :int (t/prim :int)
+   :int t/fixed-integer-type
    :boolean (t/prim :boolean)
    :keyword (t/prim :keyword)
    :symbol (t/prim :symbol)

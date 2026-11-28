@@ -675,7 +675,7 @@
         output (conform/tagged-result env nil :conformed/payload)
         payload (some #(get-in % [:items 1]) (t/members env output))]
     (is (empty? (:diagnostics r)))
-    (is (= #{{:id (t/prim :int)} {:label (t/prim :string)}}
+    (is (= #{{:id t/fixed-integer-type} {:label (t/prim :string)}}
            (set (map :req (t/members env payload)))))))
 
 (deftest tag-and-payload-changes-reach-other-namespaces

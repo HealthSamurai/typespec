@@ -1032,16 +1032,25 @@
   (when (and (seq? value) (= 'quote (first value)) (= 2 (count value)) (symbol? (second value)))
     (second value)))
 
+(defn- literal-set-values [form allow-bare-symbols? quoted?]
+  (when (and (set? form)
+             (every? #(or (literal-set-member? %)
+                          (and allow-bare-symbols? (symbol? %))
+                          (and (not quoted?) (quoted-set-symbol %)))
+                     form))
+    (if quoted? form (map #(or (quoted-set-symbol %) %) form))))
+
+(defn- runtime-literal-set-values [form]
+  (if (and (seq? form) (= 'quote (first form)) (= 2 (count form)))
+    (literal-set-values (second form) true true)
+    (literal-set-values form false false)))
+
 (defn- parse-literal-set [ctx form quoted?]
-  (when (every? #(or (literal-set-member? %)
-                     (and (symbol? %) (or quoted? (not (:spec? ctx))))
-                     (and (not quoted?) (quoted-set-symbol %)))
-                form)
-    (let [values (if quoted? form (map #(or (quoted-set-symbol %) %) form))]
-      (cond
-        ;; A set predicate returns the member itself.
-        (:spec? ctx) (literal-set-type (filter identity values))
-        (and (seq values) (not-any? nil? values)) (literal-set-type values)))))
+  (when-let [values (literal-set-values form (or quoted? (not (:spec? ctx))) quoted?)]
+    (cond
+      ;; A set predicate returns the member itself.
+      (:spec? ctx) (literal-set-type (filter identity values))
+      (and (seq values) (not-any? nil? values)) (literal-set-type values))))
 
 (defn- instance-predicate-type [ctx class-form]
   (when (and (symbol? class-form) (not (primitives (str class-form)))
@@ -1078,9 +1087,13 @@
     (let [[head arg value & more] expression
           op (core-name ctx head)]
       (case op
-        contains? (when (and (set? arg) (every? literal-set-member? arg)
-                             (parameter? value) (empty? more))
-                    (literal-set-type arg))
+        contains? (when (and (parameter? value) (empty? more))
+                    (when-let [values (runtime-literal-set-values arg)]
+                      (when-not (and (::reader-fn ctx)
+                                     (some #(and (simple-symbol? %)
+                                                 (re-matches #"%(?:&|[0-9]+)?" (name %)))
+                                           values))
+                        (literal-set-type values))))
         instance? (when (and (parameter? value) (empty? more))
                     (instance-predicate-type ctx arg))
         and (let [checks (mapv (fn [clause] [clause (predicate-expression-type ctx parameter? clause)])
@@ -1110,7 +1123,9 @@
     (when (and (or reader-fn? (= 'fn* head) (= 'fn (core-name ctx head)))
                (simple-symbol? param) (= 1 (count params)) (empty? more)
                (not-any? (comp :typespec.parse/source-meta meta) [param params]))
-      (predicate-expression-type (update ctx :defined-symbols (fnil conj #{}) param)
+      (predicate-expression-type (-> ctx
+                                     (update :defined-symbols (fnil conj #{}) param)
+                                     (assoc ::reader-fn reader-fn?))
                                  (fn [argument] (or (= param argument) (and reader-fn? (= '%1 argument))))
                                  body))))
 

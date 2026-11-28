@@ -260,6 +260,36 @@
 (s/def ::command #{value 'stop})")]
     (is (= ["TSP9002"] (mapv :code (:diagnostics (check/check-files [source] {})))))))
 
+(deftest contains-predicate-checks-quoted-symbol-membership
+  (let [source (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::state #(contains? '#{start stop false nil} %))
+(s/def ::command (fn [x] (contains? #{'pause 'resume} x)))
+(s/fdef launch :args (s/cat :state ::state) :ret ::state)
+(s/fdef control :args (s/cat :command ::command) :ret ::command)
+(defn launch [state] state)
+(defn control [command] command)
+(s/def ::reader-generated #(contains? '#{%} %))
+(s/def ::double-quoted (fn [x] (contains? '#{'pause} x)))
+(def computed 'pause)
+(s/def ::dynamic #(contains? #{computed 'resume} %))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/launch 'start)
+(a/launch false)
+(a/launch nil)
+(a/launch 'typo)
+(a/control 'resume)
+(a/control :resume)")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 8 "TSP9002"] ["api.clj" 9 "TSP9002"] ["api.clj" 11 "TSP9002"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= [true true true false]
+         (mapv #(s/valid? (fn [x] (contains? '#{start stop false nil} x)) %)
+               ['start false nil 'typo])))
+  (is (= [true false]
+         (mapv #(s/valid? (fn [x] (contains? #{'pause 'resume} x)) %) ['resume :resume]))))
+
 (deftest preserves-literal-sets-and-conformed-payload-types
   (let [env (:env (check/check-files [api] {}))
         maybe (t/ref-t :api/maybe)

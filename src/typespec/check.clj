@@ -9448,7 +9448,7 @@
     :prim (when (= :map (:name ty)) {:t :map-of :k t/unknown :v t/unknown})
     nil))
 
-(defn- conj-map-input [ctx f ty]
+(defn- conj-map-input [ctx f operation ty]
   (let [[lo hi] (length/bounds ty)
         vector? (vector-member? ty)]
     (or (map-conj-domain ty)
@@ -9459,11 +9459,11 @@
           (let [[k v] (or (:items ty) (repeat 2 (:of ty)))] {:t :map-of :k k :v v})
           (or (= :lit (:t ty)) (contains? scalar-primitives (:name ty))
               (and vector? (or (> lo 2) (and hi (< hi 2)))))
-          (do (report! ctx f "TSP2345" (str "conj cannot add " (t/show ty) " to a map")) t/never)
+          (do (report! ctx f "TSP2345" (str operation " cannot add " (t/show ty) " to a map")) t/never)
           :else nil))))
 
-(defn- conj-map-step [ctx f target items]
-  (let [branches (mapv #(mapv (partial conj-map-input ctx f) (t/members (:env ctx) %)) items)
+(defn- conj-map-step [ctx f target items & [operation]]
+  (let [branches (mapv #(mapv (partial conj-map-input ctx f (or operation "conj")) (t/members (:env ctx) %)) items)
         domains (cons target (remove #{t/never} (mapcat identity branches)))]
     (cond
       (some #(every? #{t/never} %) branches) t/never
@@ -10338,7 +10338,16 @@
           (unchecked-hof! ctx xf "into: transducer input and output types not checked" :unsupported-function)
           nil))))
 
-(defn- into-transformed [ctx target out & [{:keys [lower upper] :or {lower 0} :as output}]]
+(defn- into-transformed-map [ctx target {:keys [node element lower]}]
+  (let [domain (map-conj-domain target)
+        result (conj-map-step ctx node domain [(eff ctx element)] "into")]
+    (cond
+      (= t/never result) (if (pos? lower) t/never (dissoc target :fresh))
+      (and (= :map-of (:t result)) (or (= :map-of (:t target)) (= t/never (:k domain))))
+      (t/with-assumption result (or (t/assumption target) (t/assumption element)))
+      :else (t/prim :map))))
+
+(defn- into-transformed [ctx target out & [{:keys [node lower upper] :or {lower 0} :as output}]]
   (if (= t/never out)
     (dissoc target :fresh)
     (let [out (widen (dissoc out :fresh))]
@@ -10356,11 +10365,14 @@
                              (length/with-bounds result minimum
                                                  (when (and target-max upper) (+' target-max upper))))
                            result))
-                 (:map :map-of) (t/prim :map)
+                 (:map :map-of) (if node (into-transformed-map ctx m output) (t/prim :map))
                  :nil (t/union t/nil-t
                                (cond-> (coll-of :seq out)
                                  output (length/with-bounds 1 upper)))
-                 :prim (if (#{:vector :set :seq :map :coll} (:name m)) m t/unknown)
+                 :prim (cond
+                         (and node (= :map (:name m))) (into-transformed-map ctx m output)
+                         (#{:vector :set :seq :map :coll} (:name m)) m
+                         :else t/unknown)
                  :never t/never
                  :any t/any
                  t/unknown))))))
@@ -10408,7 +10420,8 @@
                 :else (dissoc target :fresh)))
       3 (let [target (infer ctx to)
               source (infer ctx from)
-              output (apply-transducer ctx second-arg (transducer-source ctx from (eff ctx source)))
+              output (some-> (apply-transducer ctx second-arg (transducer-source ctx from (eff ctx source)))
+                             (assoc :node second-arg))
               out (get output :element t/unknown)]
           (when-let [bad (unsupported-sequence-member ctx source)]
             (report! ctx from "TSP2345" (str "into cannot reduce " (t/show bad))))

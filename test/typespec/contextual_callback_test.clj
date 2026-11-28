@@ -53,6 +53,35 @@
             "(s/coll-of t/never :kind vector?)"]
            (mapv #(main/type-at result "callbacks.clj" % 1) (range start (+ start (count forms))))))))
 
+(deftest into-map-transducers-check-entry-shapes-and-value-types
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::rows (s/coll-of (s/tuple keyword? string?) :kind vector?))
+(s/fdef indexed :args (s/cat :rows ::rows) :ret (s/map-of keyword? string?))
+(defn indexed [rows] (into {} (map (fn [[key value]] [key (subs value 0)])) rows))
+(s/fdef mismatched :args (s/cat :rows ::rows) :ret (s/map-of keyword? string?))
+(defn mismatched [rows] (into {} (map (fn [[key value]] [key (count value)])) rows))
+(s/fdef malformed :args (s/cat :rows ::rows) :ret any?)
+(defn malformed [rows] (into {} (map (fn [[key _]] [key])) rows))
+(s/fdef scalar :args (s/cat :rows ::rows) :ret any?)
+(defn scalar [rows] (into {:existing \"value\"} (map first) rows))
+(defn skipped [] (into {} (map (fn [_] :invalid)) []))
+(defn empty-entry [] (into {} (map (constantly \"\")) [1]))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(subs (get (a/indexed [[:a \"valid\"]]) :a \"\") 0)
+(a/indexed [[:a 1]])
+(a/malformed [[:a \"valid\"]])
+(a/scalar [[:a \"valid\"]])
+(a/skipped)
+(a/empty-entry)
+(inc (get (into {} (map (fn [[k v]] [k v])) [[:a \"value\"]]) :a 0))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 6 "TSP2322"] ["api.clj" 8 "TSP2345"] ["api.clj" 10 "TSP2345"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest into-reports-incorrect-callbacks-and-keeps-opaque-transducers-incomplete
   (let [result (check-source "(into [] (map inc) [\"bad\"])
 (into [] (filter (fn [x y] true)) [1])

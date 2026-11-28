@@ -635,17 +635,25 @@
     :else previous))
 
 (defn- pre-types [env file params body conflict!]
-  (let [fixed (into #{} (keep #(when (= :sym (:op %)) (:val %))) (:fixed (split-params params)))]
-    (reduce (fn [facts [param type test]]
-              (let [previous (get facts param)
-                    next-type (cond
-                                (nil? previous) type
-                                (= t/never previous) previous
-                                :else (intersect-precondition env previous type))]
-                (when (and previous (= t/never next-type) (not= t/never previous))
-                  (conflict! test param previous type))
-                (assoc facts param next-type)))
-            {} (filter #(fixed (first %)) (pre-facts file params body)))))
+  (when-let [conditions (seq (pre-facts file params body))]
+    (let [fixed (into #{}
+                      (mapcat (fn [pattern]
+                                (case (:op pattern)
+                                  :sym [(:val pattern)]
+                                  :map (when-not (attr-get pattern :or)
+                                         (map (comp symbol name first) (map-pattern-keys pattern)))
+                                  nil)))
+                      (:fixed (split-params params)))]
+      (reduce (fn [facts [param type test]]
+                (let [previous (get facts param)
+                      next-type (cond
+                                  (nil? previous) type
+                                  (= t/never previous) previous
+                                  :else (intersect-precondition env previous type))]
+                  (when (and previous (= t/never next-type) (not= t/never previous))
+                    (conflict! test param previous type))
+                  (assoc facts param next-type)))
+              {} (filter #(fixed (first %)) conditions)))))
 
 (defn pattern-type
   "Type a parameter must have, as far as its hint or destructuring pattern says."
@@ -701,6 +709,19 @@
       (t/union type t/nil-t)
       type)))
 
+(defn- require-precondition-fields [env pattern type pre]
+  (if (and (seq pre) (= :map (:t type)) (:inferred type) (not (attr-get pattern :or)))
+    (reduce-kv (fn [shape key current]
+                 (let [fact (get pre (symbol (name key)))]
+                   (if (and fact (= :mismatch (:status (t/sub-result env t/nil-t fact))))
+                     (let [field (if (= :unknown (:t current))
+                                   fact
+                                   (intersect-precondition env (t/remove-nil env current) fact))]
+                       (-> shape (assoc-in [:req key] field) (update :opt dissoc key)))
+                     shape)))
+               type (:opt type))
+    type))
+
 (defn- delegated-nil-positions [env file parts]
   (let [target (var-name file (:name parts))]
     (when (and (next (:arities parts)) (= 1 (get-in env [:root-definitions target]))
@@ -730,7 +751,8 @@
                                forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]
                      (cond-> {:params (mapv (fn [index node]
                                               (or (when (= :sym (:op node)) (get pre (:val node)))
-                                                  (positional-pattern-type env file params node body (forwarded? index))))
+                                                  (let [type (positional-pattern-type env file params node body (forwarded? index))]
+                                                    (require-precondition-fields env node type pre))))
                                             (range) fixed)
                               :ret (or (:type (return-hint file (:name parts) params)) t/unknown)}
                        (= :map (:op rest)) (assoc :kwargs (pattern-type env file rest))

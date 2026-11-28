@@ -464,6 +464,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest preconditions-require-fields-of-unannotated-map-parameters
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn display [{:keys [label]}] {:pre [(string? label)]} (subs label 0))
+(defn with-default [{:keys [label] :or {label \"fallback\"}}] {:pre [(string? label)]} label)
+(defn flagged [{:keys [ready]}] {:pre [(some? ready)]} ready)
+(s/def ::name (s/nilable string?))
+(defn named [{:api/keys [name]}] {:pre [(some? name)]} name)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/display {:label \"ok\"}) 0)
+(a/display {})
+(a/display {:label 4})
+(a/display {:label nil})
+(subs (a/with-default {}) 0)
+(a/flagged {:ready false})
+(a/flagged {})
+(a/named {:api/name \"ok\"})
+(a/named {:api/name nil})")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 3 "TSP2741"] ["client.clj" 4 "TSP2322"] ["client.clj" 5 "TSP2322"]
+            ["client.clj" 8 "TSP2741"] ["client.clj" 10 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [display (fn [{:keys [label]}] {:pre [(string? label)]} label)
+        flagged (fn [{:keys [ready]}] {:pre [(some? ready)]} ready)]
+    (is (thrown? AssertionError (display {})))
+    (is (false? (flagged {:ready false})))))
+
 (deftest preconditions-narrow-destructured-locals-and-export-result-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

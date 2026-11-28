@@ -109,6 +109,7 @@
  clojure.core/future-cancelled? [java.util.concurrent.Future :-> boolean?]
  clojure.core/future-done? [java.util.concurrent.Future :-> boolean?]
  clojure.core/future?    [any? :-> boolean?]
+ clojure.core/delay?     [any? :-> boolean?]
  clojure.core/realized?  [clojure.lang.IPending :-> boolean?]
  clojure.core/bound-fn*  [clojure.lang.IFn :-> fn?]
  clojure.core/get-thread-bindings  [:-> (s/map-of clojure.lang.Var any?)]

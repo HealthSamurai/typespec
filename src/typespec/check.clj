@@ -862,6 +862,10 @@
 
 (def ^:private scalar-primitives #{:int :double :number :string :keyword :boolean :symbol})
 
+(def ^:private jvm-type-predicates
+  '{future? "java.util.concurrent.Future"
+    delay? "clojure.lang.Delay"})
+
 (defn- predicate-parts [ctx head target leaf]
   (let [tag (:t leaf)
         env (:env ctx)
@@ -1099,8 +1103,8 @@
             (refine-path ctx b #(instance-parts ctx c %)))
           [ctx ctx])
 
-      (and (= 'future? h) (= 1 (count args)))
-      (or (refine-path ctx a #(instance-parts ctx "java.util.concurrent.Future" %)) [ctx ctx])
+      (and (jvm-type-predicates h) (= 1 (count args)))
+      (or (refine-path ctx a #(instance-parts ctx (jvm-type-predicates h) %)) [ctx ctx])
 
       (and (= 'clojure.spec.alpha/valid? h) (= 2 (count args)) (= :kw (:op a)))
       (let [expected (t/ref-t (:val a))

@@ -980,6 +980,7 @@
       bytes? (class-type "[B")
       class? (class-type "java.lang.Class")
       future? (class-type "java.util.concurrent.Future")
+      delay? (class-type "clojure.lang.Delay")
       true? (lit true)
       false? (lit false)
       nil)))

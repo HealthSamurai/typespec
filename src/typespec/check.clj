@@ -5692,22 +5692,30 @@
             (assoc empty-map-shape :complete-keys? (boolean (and (:complete-keys? left) (:complete-keys? right))))
             keys)))
 
+(defn- merge-map-branch [members]
+  (let [[left & overlays :as maps] (remove #(= :nil (:t %)) members)
+        indexed? #(or (:map-index %) (= :map-of (:t %)))]
+    (cond
+      (nil? left) t/nil-t
+      (empty? overlays) left
+      (and (indexed? left) (every? #(and (:complete-keys? %) (empty? (:opt %))) overlays))
+      (let [base (if (= :map-of (:t left)) (indexed-map-shape left) left)]
+        (reduce #(reduce-kv assoc-map-key %1 (:req %2)) base overlays))
+      (some indexed? maps) (t/prim :map)
+      :else (reduce merge-map-shapes
+                    (map #(if (= :prim (:t %)) (assoc empty-map-shape :complete-keys? false) %) maps)))))
+
 (defmethod special 'merge [ctx node _]
-  (let [tys (map #(infer ctx %) (args-of node))
-        ms (map #(single-map ctx %) tys)]
-    (if (and (seq ms) (every? some? ms))
-      (let [[left & overlays] ms
-            indexed? #(or (:map-index %) (= :map-of (:t %)))]
-        (cond
-          (empty? overlays) left
-          (and (indexed? left) (every? #(and (:complete-keys? %) (empty? (:opt %))) overlays))
-          (let [base (if (= :map-of (:t left)) (indexed-map-shape left) left)]
-            (t/with-assumption (reduce #(reduce-kv assoc-map-key %1 (:req %2)) base overlays)
-                               (some t/assumption tys)))
-          (some indexed? ms) (t/prim :map)
-          :else
-          (t/with-assumption (reduce merge-map-shapes ms) (some t/assumption tys))))
-      t/unknown)))
+  (let [env (:env ctx)
+        inputs (mapv #(infer ctx %) (args-of node))]
+    (if (some #{t/never} inputs)
+      t/never
+      (let [domains (mapv #(t/members env %) inputs)
+            supported? #(or (#{:nil :map :map-of} (:t %)) (= (t/prim :map) (t/strip %)))
+            branches (when (every? supported? (mapcat identity domains)) (bounded-combinations [domains]))]
+        (if branches
+          (t/with-assumption (apply t/union (map merge-map-branch branches)) (some t/assumption inputs))
+          t/unknown)))))
 
 (defn- combine-map-fields [ctx f called? left right]
   (reduce (fn [shape [k value]]

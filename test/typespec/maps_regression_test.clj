@@ -39,6 +39,28 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest merge-preserves-shapes-through-nil-overlays-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::limit int?)
+(s/fdef options :args (s/cat :extra? boolean?) :ret (s/keys :req-un [::limit]))
+(defn options [extra?] (merge {:limit 1} (when extra? {:limit 2})))
+(s/fdef broken :args (s/cat :extra? boolean?) :ret (s/keys :req-un [::limit]))
+(defn broken [extra?] (merge {:limit 1} (when extra? {:limit \"invalid\"})))
+(defn defaults [] (merge nil {:limit 1} nil))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (:limit (a/options false)))
+(inc (:limit (a/defaults)))
+(subs (:limit (a/defaults)) 0)
+(merge)
+(merge nil nil)")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 6 "TSP2322"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["nil?" "nil?"] (mapv #(main/type-at result "client.clj" % 1) [5 6]))))
+  (is (= {:limit 1} (merge nil {:limit 1} nil)))
+  (is (nil? (merge nil nil))))
+
 (deftest merge-keeps-unknown-keys-and-overwrites-in-open-maps
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn stage [{:keys [source-query] :as query}]

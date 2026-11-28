@@ -58,6 +58,32 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest future-status-and-cancellation-check-the-jvm-interface
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef result :args (s/cat) :ret java.util.concurrent.Future)
+(defn result [] (future 3))
+(defn completed [] (java.util.concurrent.CompletableFuture/completedFuture :value))
+(defn cancel-result [] (future-cancel (result)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(future-done? (a/completed))
+(future-cancelled? (a/result))
+(a/cancel-result)
+(inc (a/cancel-result))
+(future-cancel 42)
+(future-cancelled? nil)
+(future-done?)")
+        result (check/check-files [client api] {})]
+    (is (= [[5 "TSP2345" :error] [6 "TSP2345" :error] [7 "TSP2345" :error] [8 "TSP2554" :error]]
+           (mapv (juxt (comp :row :pos) :code :severity) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["boolean?" "boolean?" "boolean?"]
+           (mapv #(main/type-at result "client.clj" % 1) [2 3 4]))))
+  (let [pending (java.util.concurrent.CompletableFuture.)]
+    (is (not (future-done? pending)))
+    (is (future-cancel pending))
+    (is (future-done? pending))
+    (is (future-cancelled? pending))))
+
 (deftest deref-checks-proven-incompatible-receivers
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef pending :args (s/cat) :ret java.util.concurrent.Future)

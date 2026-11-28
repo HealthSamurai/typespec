@@ -10745,6 +10745,26 @@
           t/never
           (or (callable-data-result ctx node target label type args inputs) t/unknown))))))
 
+(defmethod special 'vswap! [ctx node _]
+  (let [[target callback & arguments :as args] (args-of node)]
+    (if (nil? callback)
+      (do (run! #(infer ctx %) args)
+          (report! ctx node "TSP2554" "vswap! expects a volatile and a callback")
+          t/unknown)
+      (let [reference (infer ctx target)
+            inputs (into [t/unknown] (map #(infer ctx %) arguments))
+            expected (when (callback-node? ctx callback) (direct-callback-context inputs false))
+            callable (infer ctx callback expected)
+            env (:env ctx)]
+        (if (some #{t/never} (into [reference callable] inputs))
+          t/never
+          (do
+            (doseq [[at actual contract] [[target reference (t/class-type "clojure.lang.Volatile")]
+                                          [callback callable (t/class-type "clojure.lang.IFn")]]
+                    :when (= :mismatch (:status (t/sub-result env (eff ctx actual) contract)))]
+              (assignable! ctx at actual contract))
+            (call-typed-value ctx callback callback (eff ctx callable) (cons target arguments) inputs)))))))
+
 (defmethod special 'with-bindings* [ctx node _]
   (let [[bindings callback & arguments :as args] (args-of node)]
     (if (nil? callback)

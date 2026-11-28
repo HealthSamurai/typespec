@@ -58,6 +58,27 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest vswap-checks-the-callback-and-preserves-the-written-value
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn updated [] (vswap! (volatile! 3) (constantly \"updated\")))
+(defn bad-arity [] (vswap! (volatile! 3) inc 1))
+(defn bad-receiver [] (vswap! (atom 3) identity))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/updated) 0)
+(inc (a/updated))
+(vswap! (volatile! nil) (fn [_ n] (inc n)) 3)
+(vswap! (volatile! nil) (fn [_ n] (subs n 0)) 3)
+(vswap! (volatile! nil) 42)
+(vswap! (volatile! nil))")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 3 "TSP2554"] ["api.clj" 4 "TSP2345"] ["client.clj" 3 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [v (volatile! nil)]
+    (is (= "updated" (vswap! v (constantly "updated")) @v))
+    (is (= 4 (vswap! v (fn [_ n] (inc n)) 3) @v))))
+
 (deftest volatile-writes-check-the-receiver-and-preserve-the-value
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef state :args (s/cat) :ret volatile?)

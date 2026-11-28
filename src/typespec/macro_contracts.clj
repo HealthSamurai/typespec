@@ -84,6 +84,9 @@
                              (when (and (seq members) (every? some? members))
                                (apply t/union members)))
                      :map (malli-map-type read-schema args)
+                     :map-of (when (and (= 2 (count args)) (not= :map (:op (first args))))
+                               (let [[key value] (map #(or (read-schema %) t/unknown) args)]
+                                 {:t :map-of :k key :v value}))
                      :tuple (when-not (= :map (:op (first args)))
                               (t/tuple-contract (mapv #(or (read-schema %) t/unknown) args)))
                      (:sequential :vector :set)

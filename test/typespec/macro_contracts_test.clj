@@ -463,6 +463,37 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-map-of-annotations-check-keys-values-and-lookups
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn count-points :- :int [scores :- [:map-of :keyword :int]]
+  (int (inc (get scores :points 0))))
+(m/defn flags :- [:map-of :string :boolean] [request-id :- :string]
+  {request-id true})
+(m/defn invalid :- [:map-of :string :int] [] {1 2})
+(m/defn partial [values :- [:map-of :keyword custom/schema]] values)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/count-points {:points 2})
+(a/count-points {})
+(a/count-points {\"points\" 2})
+(a/count-points {:points \"wrong\"})
+(a/count-points nil)
+(when (get (a/flags \"req\") \"req\" false) :ok)
+(inc (get (a/flags \"req\") \"req\" false))
+(a/partial {:key :custom})
+(a/partial {\"bad-key\" :custom})")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 6 "TSP2322"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"] ["client.clj" 10 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

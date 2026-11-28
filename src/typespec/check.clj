@@ -5944,9 +5944,8 @@
       :else (reduce merge-map-shapes
                     (map #(if (= :prim (:t %)) (assoc empty-map-shape :complete-keys? false) %) maps)))))
 
-(defmethod special 'merge [ctx node _]
-  (let [env (:env ctx)
-        inputs (mapv #(infer ctx %) (args-of node))]
+(defn- merge-input-types [ctx inputs]
+  (let [env (:env ctx)]
     (if (some #{t/never} inputs)
       t/never
       (let [domains (mapv #(t/members env %) inputs)
@@ -5955,6 +5954,9 @@
         (if branches
           (t/with-assumption (apply t/union (map merge-map-branch branches)) (some t/assumption inputs))
           t/unknown)))))
+
+(defmethod special 'merge [ctx node _]
+  (merge-input-types ctx (mapv #(infer ctx %) (args-of node))))
 
 (defn- combine-map-fields [ctx f called? left right]
   (reduce (fn [shape [k value]]
@@ -6427,7 +6429,7 @@
             spreads (spread-tail-types ctx tail tail-members)
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
-            constructor (when exact? (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set}))
+            constructor (when exact? (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge}))
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6466,6 +6468,7 @@
                           (= 'list constructor) (constructed-list ctx types)
                           (#{'hash-map 'array-map} constructor) (constructed-map ctx node label types)
                           (= 'hash-set constructor) (constructed-set types)
+                          (= 'merge constructor) (merge-input-types ctx types)
                           selector (checked-key-selection ctx node label nodes types)
                           (or (some? positional-index) (some? entry-index))
                           (if (= 1 (count types))

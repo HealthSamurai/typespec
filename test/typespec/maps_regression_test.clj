@@ -39,6 +39,29 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest apply-merge-uses-known-spread-maps-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(def ^:private defaults {:host \"db\"})
+(alter-var-root #'defaults merge {:port 5432})
+(defn settings [overlays] (apply merge {:host \"db\"} overlays))
+(s/fdef settings :args (s/cat :overlays (s/tuple nil? (s/keys :req-un [::port] :opt-un [::host]))))
+(s/def ::host string?)
+(s/def ::port int?)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/def ::host string?)
+(s/def ::port int?)
+(defn connect [m] m)
+(s/fdef connect :args (s/cat :config (s/keys :req-un [::host ::port])) :ret map?)
+(connect (a/settings [nil {:port 5432}]))
+(subs (:host (a/settings [nil {:port 5432}])) 0)
+(inc (:host (a/settings [nil {:port 5432}])))")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= {:host "db" :port 5432}
+         (apply merge {:host "db"} [nil {:port 5432}]))))
+
 (deftest merge-preserves-shapes-through-nil-overlays-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::limit int?)

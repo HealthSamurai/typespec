@@ -6,6 +6,8 @@
 {clojure.core/str        [& any? :-> string?]
  clojure.core/identity   [any? :-> any?]
  clojure.core/constantly [any? :-> [& any? :-> any?]]
+ ;; merge can preserve a single truthy value or conjoin map entries.
+ clojure.core/merge      [& any? :-> t/unknown]
  clojure.core/format     [string? & any? :-> string?]
  clojure.core/boolean    [any? :-> boolean?]
  clojure.core/long       [(t/or number? java.lang.Character) :-> int?]

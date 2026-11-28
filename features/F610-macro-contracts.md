@@ -101,6 +101,8 @@ origin: Typespec
 
 `[:sequential schema]`, `[:vector schema]` и `[:set schema]` проверяют вид коллекции и тип её элементов. Для `:sequential` подходят и векторы, и списки.
 
+`[:or first second ...]` объединяет типы, если все альтернативы распознаны. Обычные условия Clojure уточняют такое объединение в теле функции.
+
 ## Аксессоры из макросов настроек
 
 Форма `{:shape :setting-accessors}` описывает верхнеуровневый `(defsetting name description :option value ...)`. Чекер регистрирует `name` с нулевой арностью и `name!` с одним аргументом, когда сеттер следует из литеральных опций. `:setter :none` и неопределённый `:base` без явного сеттера не создают `name!`. Поддерживается мапа в конце опций. `check` проверяет выражения описания и опций, а типы параметра и результата берёт из `s/fdef`, если он есть. Для Metabase настройка применяется к `metabase.settings.core/defsetting` и `metabase.settings.models.setting/defsetting`.

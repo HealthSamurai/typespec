@@ -371,6 +371,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-or-annotations-preserve-supported-alternatives
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn display :- :string [value :- [:or :string :int]]
+  (if (string? value) (subs value 0) (str (inc value))))
+(m/defn nullable :- [:or :nil :keyword] [flag :- :boolean]
+  (when flag :ready))
+(m/defn invalid :- [:or :string :int] [] :bad)
+(m/defn opaque [value :- [:or :string custom/schema]] value)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/display \"value\")
+(a/display 7)
+(a/display :wrong)
+(let [x (a/nullable true)] (when (some? x) (name x)))
+(a/display 7N)
+(a/opaque :unknown)")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 6 "TSP2322"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

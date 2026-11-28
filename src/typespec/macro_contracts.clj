@@ -67,6 +67,9 @@
                      :maybe (when (= 1 (count args))
                               (when-let [type (read-schema (first args))]
                                 (t/union type t/nil-t)))
+                     :or (let [branches (mapv read-schema args)]
+                           (when (and (seq branches) (every? some? branches))
+                             (apply t/union branches)))
                      :map (malli-map-type read-schema args)
                      (:sequential :vector :set)
                      (when (= 1 (count args))

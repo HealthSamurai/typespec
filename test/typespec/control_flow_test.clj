@@ -13,6 +13,30 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest locking-checks-monitors-and-preserves-the-body-result
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn ready [] (locking (Object.) 2))
+(defn wrong-body [] (locking (Object.) (inc \"invalid\")))
+(defn wrong-lock [] (locking nil (inc \"unreachable\")))
+(s/fdef maybe :args (s/cat :lock (s/nilable string?)) :ret string?)
+(defn maybe [lock] (locking lock (subs lock 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/ready))
+(subs (a/ready) 0)
+(locking)
+(locking false :value)
+(a/wrong-lock)")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 3 "TSP2345"] ["api.clj" 4 "TSP2345"] ["api.clj" 6 "TSP2531"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= [":value" "t/never"] (mapv #(main/type-at result "client.clj" % 1) [5 6]))))
+  (let [monitor (Object.)]
+    (is (locking monitor (Thread/holdsLock monitor)))
+    (is (not (Thread/holdsLock monitor))))
+  (is (thrown? NullPointerException (locking nil :ignored))))
+
 (deftest stream-wrappers-check-bodies-and-export-their-result-types
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn render [^String message] (with-out-str (println message)))

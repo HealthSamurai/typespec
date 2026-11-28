@@ -4187,6 +4187,18 @@
     (do (report! ctx node "TSP2554" "with-in-str expects an input string")
         t/unknown)))
 
+(defmethod special 'locking [ctx node _]
+  (if-let [[monitor & body] (seq (args-of node))]
+    (let [type (infer ctx monitor)
+          env (:env ctx)]
+      (assignable! ctx monitor type t/some-t)
+      (if (= t/never (t/remove-nil env type))
+        t/never
+        (let [locked (or (first (some-contexts ctx monitor)) ctx)]
+          (infer-body (dissoc locked :recur-types) body))))
+    (do (report! ctx node "TSP2554" "locking expects a monitor")
+        t/unknown)))
+
 (defmethod special 'clojure.test/with-test [ctx node _]
   (let [[definition & body] (args-of node)]
     (if definition

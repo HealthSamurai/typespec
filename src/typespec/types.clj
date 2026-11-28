@@ -34,7 +34,7 @@
 ;; These facts do not change the nominal type.
 (defn strip [t]
   (dissoc t :platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box?
-          :regex-groups :java-element-class :java-map-classes))
+          :regex-groups :java-element-class :java-map-classes :var-symbols))
 
 (defn union [& ts]
   (let [[flat nullable?]
@@ -58,6 +58,8 @@
                                     (not= (:regex-groups %) (:regex-groups x)) (dissoc :regex-groups)
                                     (not= (:java-element-class %) (:java-element-class x)) (dissoc :java-element-class)
                                     (not= (:java-map-classes %) (:java-map-classes x)) (dissoc :java-map-classes)
+                                    (and (:var-symbols %) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
+                                    (not (:var-symbols x)) (dissoc :var-symbols)
                                     (not= (literal-number-class %) (literal-number-class x))
                                     (assoc :ambiguous-number-box? true)))
                          nullable?)

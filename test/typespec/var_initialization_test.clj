@@ -27,6 +27,42 @@
   (is (= 3 (binding [*print-length* 3] (var-get #'*print-length*))))
   (is (thrown? ClassCastException (var-get 42))))
 
+(deftest literal-var-references-preserve-stable-values-across-files
+  (let [result (checked "(def ^:const text \"text\")
+(def ^String label \"label\")
+(defn reference [] #'label)
+(defn read-text [] (var-get (var text)))
+(defn alternatives [choice] (if choice #'label #'text))"
+                        "(subs (p/read-text) 0)
+(inc (p/read-text))
+(subs @(p/reference) 0)
+(inc @(p/reference))
+(subs (var-get (p/alternatives nil)) 0)
+(deref #'p/label 10 :timeout)
+(with-redefs [p/label 3] @#'p/label)
+(defn pick [choice ^clojure.lang.Var other] (if choice #'p/label other))
+(var-get (pick nil #'p/label))")]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (doseq [row [8 10]]
+      (is (= "t/unknown" (main/type-at result "consumer.clj" row 1))))))
+
+(deftest var-object-reads-account-for-initialization-and-mutation
+  (let [result (checked "(declare pending)
+(def ^:dynamic ^String *label* \"label\")
+(def ^String label \"label\")
+(defn change! [] (alter-var-root #'label (constantly 8)))"
+                        "(var p/pending)
+(var-get #'p/pending)
+(binding [p/*label* 3] @#'p/*label*)
+@#'p/label")]
+    (is (= [[3 "TSP721-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (doseq [row [3 4 5]]
+      (is (= "t/unknown" (main/type-at result "consumer.clj" row 1))))))
+
 (deftest current-namespace-uses-the-built-in-var-hint
   (let [result (checked "(defn current [] *ns*)"
                         "(ns-name (p/current))

@@ -2095,15 +2095,18 @@
       (when-not (:private? entry)
         (swap! *var-uses* conj {:var sym :kind kind :file (get-in ctx [:file :file]) :pos (:pos node)})))))
 
+(defn- report-unbound-var! [ctx node sym]
+  (report! ctx node "TSP721-01" (str "Var " sym " may be unbound at this read")
+           :severity (if (:strict (:opts ctx)) :error :warning)
+           :reasons #{:possibly-unbound-var}))
+
 (defn- read-var [ctx sym node kind]
   (let [{full :sym :as resolved} (resolve-var ctx sym node)
         {:keys [tracks-root? initializers]} (get-in ctx [:env :var-declarations full])]
     (record-var-use! ctx full node kind)
     (if (and tracks-root? (not (root-initialized? ctx full initializers node)))
       (do (when-not (contains? (:possible-bindings ctx) sym)
-            (report! ctx node "TSP721-01" (str "Var " full " may be unbound at this read")
-                     :severity (if (:strict (:opts ctx)) :error :warning)
-                     :reasons #{:possibly-unbound-var}))
+            (report-unbound-var! ctx node full))
           (assoc resolved :type t/unknown))
       resolved)))
 
@@ -4022,14 +4025,34 @@
           (report! ctx node "TSP2554" "s/invalid? expects one argument")
           t/unknown))))
 
+(defn- var-object-type [sym]
+  (assoc (t/class-type "clojure.lang.Var") :var-symbols #{sym}))
+
 (defn- var-reference [ctx [target & more]]
   (if (and (= :sym (:op target)) (empty? more))
-    (do (record-var-use! ctx (:sym (resolve-var (assoc ctx :var-reference? true) (:val target) target)) target :var)
-        (t/class-type "clojure.lang.Var"))
+    (let [{:keys [sym]} (resolve-var (assoc ctx :var-reference? true) (:val target) target)]
+      (record-var-use! ctx sym target :var)
+      (var-object-type sym))
     t/unknown))
 
 (defmethod special 'var [ctx node _]
   (var-reference ctx (args-of node)))
+
+(defn- known-var-value [ctx node sym]
+  (let [env (:env ctx)
+        {:keys [dynamic? tracks-root? initializers root-may-change?]} (get-in env [:var-declarations sym])
+        definition (get-in env [:vars sym])]
+    (when-not (or dynamic? (dynamic-definition? definition))
+      (cond
+        (and tracks-root? (not (root-initialized? ctx sym initializers node)))
+        (do (report-unbound-var! ctx node sym) t/unknown)
+
+        (and (not root-may-change?) (= 1 (get-in env [:root-definitions sym])))
+        (var-type ctx sym)))))
+
+(defn- referenced-var-value [ctx node member]
+  (when (and (:var-symbols member) (not (:guards-disabled? ctx)))
+    (apply t/union (map #(or (known-var-value ctx node %) t/unknown) (:var-symbols member)))))
 
 (defn- list-value-type [ctx items]
   (assoc (t/tuple items (literal-element-type ctx items))
@@ -4127,6 +4150,9 @@
 
 (defmethod special 'identity [ctx node _]
   (core-unary-result ctx node identity))
+
+(defmethod special 'var-get [ctx node _]
+  (core-unary-result ctx node #(referenced-var-value ctx node %)))
 
 (defmethod special 'find-var [ctx node _]
   (let [[inputs result] (core-call-result ctx node)
@@ -10080,9 +10106,13 @@
                 expected (t/prim :number)]
             (when (= :mismatch (:status (t/sub-result (:env ctx) actual expected)))
               (assignable! ctx timeout actual expected))))
-        (if (and (seq delayed-results) (every? some? delayed-results))
-          (t/with-assumption (apply t/union (concat delayed-results (rest option-types))) (t/assumption ty))
-          t/unknown)))))
+        (if (seq options)
+          (if (and (seq delayed-results) (every? some? delayed-results))
+            (t/with-assumption (apply t/union (concat delayed-results (rest option-types))) (t/assumption ty))
+            t/unknown)
+          (refine-unary-result ctx ty t/unknown
+                               #(or (:future-result %) (:delay-result %)
+                                    (referenced-var-value ctx node %))))))))
 
 (defn- atom-write-contents [ctx target ty values?]
   (or (atom-contents ctx target ty)

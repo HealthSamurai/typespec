@@ -450,6 +450,7 @@
                   by-name (reduce (fn [acc sym]
                                     (cond-> acc
                                       data? (assoc-in [sym :tracks-root?] true)
+                                      (and data? (= sym name) (dynamic-var? target)) (assoc-in [sym :dynamic?] true)
                                       conditional-function? (update sym merge {:tracks-root? true :conditional-function? true})
                                       init? (update-in [sym :initializers] (fnil conj [])
                                                        initializer)))

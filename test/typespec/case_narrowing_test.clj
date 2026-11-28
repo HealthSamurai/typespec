@@ -422,6 +422,33 @@
   (is (= (short 5) 5N))
   (is (not (= Long/MAX_VALUE 9223372036854775808N))))
 
+(deftest int-predicate-keeps-only-possible-jvm-representations
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef keep-fixed :args (s/cat :n int?) :ret int?)
+(defn keep-fixed [n] (if (int? n) n (subs n 0)))
+(defn literal-big [] (if (int? 5N) (inc \"unreachable\") 0))
+(defn class-big [] (let [n (java.math.BigInteger. \"5\")] (if (int? n) (inc \"unreachable\") 0)))
+(defn uncertain [flag] (let [n (if flag 5 5N)] (if (int? n) (inc \"reachable\") 0)))
+(defn fixed? [n] (int? n))
+(s/fdef guard-fixed :args (s/cat :n int?) :ret int?)
+(defn guard-fixed [n] (if (fixed? n) n (subs n 0)))
+(s/fdef guarded-branch :args (s/cat :n (s/or :fixed int? :big java.math.BigInteger)) :ret int?)
+(defn guarded-branch [n] (if (fixed? n) n 0))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/keep-fixed 5)
+(a/keep-fixed 5N)
+(a/guard-fixed 7)
+(a/guarded-branch (java.math.BigInteger. \"5\"))")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (int? (byte 5)))
+  (is (not (int? 5N)))
+  (is (not (int? (biginteger 5)))))
+
 (deftest condp-refines-and-checks-coverage
   (is (empty? (diagnostics "(defn render [event]
                             (condp = (:kind event)

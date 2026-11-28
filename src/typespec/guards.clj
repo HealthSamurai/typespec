@@ -210,10 +210,32 @@
     :prim (if (= :boolean (:name leaf)) [(t/lit true) (t/lit false)] [leaf t/never])
     [leaf t/never]))
 
+(defn fixed-integer-parts [{:keys [t name val fixed-int? int-range ambiguous-number-box?] :as leaf}]
+  (let [possible [t/fixed-integer-type leaf]
+        accepted [leaf t/never]
+        rejected [t/never leaf]]
+    (case t
+      :never [leaf leaf]
+      :nil rejected
+      :lit (cond
+             fixed-int? accepted
+             (and ambiguous-number-box? (integer? val)) [(t/fixed-integer-match val t/fixed-integer-type) leaf]
+             (int? val) accepted
+             :else rejected)
+      :prim (cond
+              (or fixed-int? int-range) accepted
+              (#{:int :number :inst} name) possible
+              :else rejected)
+      :class (if-let [^Class cls (t/load-class name)]
+               (if (some #(.isAssignableFrom cls %) [Byte Short Integer Long]) possible rejected)
+               possible)
+      (:coll :map :map-of :atom :fn) rejected
+      possible)))
+
 (defn- predicate-split [env leaf [name predicate] head]
   (let [target (t/prim name)]
     (cond
-      (and (= head 'clojure.core/int?) (or (integer? (:val leaf)) (= :int (:name leaf)))) [leaf leaf]
+      (= head 'clojure.core/int?) (fixed-integer-parts leaf)
       (#{:lit :nil} (:t leaf)) (if (predicate (:val leaf)) [leaf t/never] [t/never leaf])
       (proves? env leaf target) [leaf t/never]
       (definitely-disjoint? leaf target) [t/never leaf]

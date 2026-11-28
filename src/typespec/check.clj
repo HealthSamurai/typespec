@@ -870,13 +870,9 @@
         env (:env ctx)
         pred (second (primitive-predicates head))]
     (cond
+      (= 'int? head) (mapv #(when-not (= t/never %) %) (guards/fixed-integer-parts leaf))
       (= :never tag) [nil nil]
       (#{:unknown :any} tag) [target leaf]
-      ;; Specs compare numeric literals by value; int? and instance? can
-      ;; distinguish representations of the same number.
-      (and (= 'int? head)
-           (or (and (= :lit tag) (integer? (:val leaf))) (= :int (:name leaf))))
-      [leaf leaf]
       (and (finite-value? leaf) pred)
       (if (pred (:val leaf)) [leaf nil] [nil leaf])
       (= :nil tag) [nil leaf]
@@ -2983,6 +2979,12 @@
       (= :lit (:t member)) (t/lit (namespace (:val member)))
       :else (t/prim :string))))
 
+(defn- fixed-int-result [member]
+  (let [[yes no] (guards/fixed-integer-parts member)]
+    (cond
+      (= t/never yes) (t/lit false)
+      (= t/never no) (t/lit true))))
+
 (defn- parsed-string-member [parse result-type member]
   (when (and (= :lit (:t member)) (string? (:val member)))
     (if-some [value (parse (:val member))]
@@ -2994,6 +2996,7 @@
 
 (def ^:private unary-callback-refiners
   {'namespace namespace-member-result
+   'int? fixed-int-result
    'identity identity
    'parse-long (partial parsed-string-member parse-long t/lit)
    'parse-double (partial parsed-string-member parse-double parsed-double-type)
@@ -4328,7 +4331,7 @@
                              (t/assumption value))))
       fallback)))
 
-(doseq [head '[parse-long parse-double parse-boolean parse-uuid]]
+(doseq [head '[int? parse-long parse-double parse-boolean parse-uuid]]
   (defmethod special head [ctx node _]
     (core-unary-result ctx node (unary-callback-refiners head))))
 

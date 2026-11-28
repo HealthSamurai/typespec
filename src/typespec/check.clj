@@ -6470,6 +6470,33 @@
     (let [args (vec (args-of node))]
       (constructed-map ctx node head (mapv #(infer ctx %) args) args))))
 
+(defn- sorted-key-kind [type]
+  (when (= :lit (:t type))
+    (let [value (:val type)]
+      (cond
+        (number? value) :number
+        (or (ident? value) (string? value) (boolean? value)) (:name (t/lit-prim value))))))
+
+(defn- constructed-sorted-map [ctx node label inputs arg-nodes]
+  (let [keys (for [[at type] (map vector (take-nth 2 arg-nodes) (take-nth 2 inputs))
+                   :let [type (t/resolve-t (:env ctx) (eff ctx type))
+                         kind (sorted-key-kind type)]
+                   :when kind]
+               [at type kind])
+        [_ _ kind] (first keys)
+        [at type] (when (and (even? (count inputs)) (not-any? #{t/never} inputs))
+                    (first (remove #(= kind (nth % 2)) (rest keys))))]
+    (if at
+      (do (report! ctx at "TSP2345" (str label " cannot compare " (t/show type) " with " (t/show (second (first keys)))))
+          t/never)
+      (let [result (constructed-map ctx node label inputs arg-nodes)]
+        (cond-> result
+          (#{:map :map-of} (:t result)) (assoc :jvm-class "clojure.lang.PersistentTreeMap"))))))
+
+(defmethod special 'sorted-map [ctx node _]
+  (let [args (args-of node)]
+    (constructed-sorted-map ctx node 'sorted-map (mapv #(infer ctx %) args) args)))
+
 (defn- constructed-set [types]
   (if (some #{t/never} types)
     t/never
@@ -6526,7 +6553,7 @@
             exact? (some? known-spreads)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
                                                     'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat
-                                                    'map 'juxt 'sorted-map-by})
+                                                    'map 'juxt 'sorted-map 'sorted-map-by})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6568,6 +6595,7 @@
                           (= 'list constructor) (constructed-list ctx types)
                           (#{'hash-map 'array-map} constructor) (constructed-map ctx node label types)
                           (= 'hash-set constructor) (constructed-set types)
+                          (= 'sorted-map constructor) (constructed-sorted-map ctx node label types nodes)
                           (= 'sorted-map-by constructor) (sorted-map-by-result ctx node label (first nodes) types true)
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'concat constructor) (checked-concat ctx nodes types)

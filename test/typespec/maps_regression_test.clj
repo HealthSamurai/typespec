@@ -39,6 +39,26 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest sorted-map-preserves-fields-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn settings [] (sorted-map :host \"db\" :port 5432))
+(defn empty-settings [] (sorted-map))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (:host (a/settings)) 0)
+(inc (:host (a/settings)))
+(inc (:port (into (a/empty-settings) [[:port 5432]])))
+(apply sorted-map [:host])
+(sorted-map :host 1 \"text\" 2)
+(sorted-map nil :nil \"text\" :text)
+(sorted-map 1 :old 1N :new)")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2554"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [:host :port] (vec (keys (sorted-map :port 5432 :host "db")))))
+  (is (= [nil "text"] (vec (keys (sorted-map "text" 1 nil 2)))))
+  (is (thrown? ClassCastException (sorted-map :host 1 "text" 2))))
+
 (deftest sorted-map-by-checks-the-comparator-and-known-pairs
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn settings [& kvs] (apply sorted-map-by compare kvs))")

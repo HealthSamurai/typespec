@@ -503,6 +503,35 @@
     (is (= [:api/title :schema/alias :schema/maybe-title]
            (get dependencies :schema/maybe-title)))))
 
+(deftest primitive-casts-check-inputs-and-export-result-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef numeric-code :args (s/cat :value (t/or number? char?)) :ret int?)
+(defn numeric-code [value] (long value))
+(defn approximate [^long value] (double value))
+(s/fdef consume-double :args (s/cat :value double?) :ret double?)
+(defn consume-double [value] value)
+(s/fdef character :args (s/cat :value number?) :ret char?)
+(defn character [value] (char value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/numeric-code \\a))
+(a/consume-double (a/approximate 2))
+(a/character 65)
+(inc (short \\a))
+(inc (float 2/3))
+(long \"invalid\")
+(double \\a)
+(float \\a)
+(char \"invalid\")")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= [97 97 \A] [(long \a) (short \a) (char 65)]))
+  (is (double? (double 2/3)))
+  (is (instance? Float (float 2/3)))
+  (is (thrown? ClassCastException (float \a))))
+
 (deftest arithmetic-preserves-guaranteed-floating-point-results
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn radians ^double [^double degrees] (* degrees (/ Math/PI 180.0)))

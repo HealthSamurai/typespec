@@ -41,6 +41,7 @@ origin: TypeScript
 
 `clojure.core/boolean` принимает одно значение, включая `nil`, и возвращает `boolean?`. Этот тип виден в проверке `s/fdef` и обычных вызовов.
 `clojure.core/ex-info` допускает `nil` для сообщения, мапы данных и причины. Ненулевая причина должна быть `Throwable`. Результат имеет тип `clojure.lang.ExceptionInfo`.
+`long`, `int`, `short`, `byte` и `char` принимают число или `Character`. `double` и `float` принимают числа. Каталог сохраняет точно известный результат `double` и `char`, целочисленный результат остальных целочисленных преобразований и общий `number?` для `float`.
 Сигнатура `clojure.core/count` использует `t/count-input`. В этот тип входят `nil`, `Counted`, Clojure-коллекции, `CharSequence`, JVM-массивы, Java-коллекции, мапы и `Map.Entry`. Контракт также действует при передаче `count` как callback.
 
 `clojure.core/re-matcher` проверяет `Pattern` и `CharSequence`, включая `StringBuilder`, и передаёт тип результата `Matcher` в Java interop и возвращаемые значения `s/fdef`.

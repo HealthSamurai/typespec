@@ -10759,6 +10759,26 @@
           t/never
           (or (callable-data-result ctx node target label type args inputs) t/unknown))))))
 
+(defmethod special 'deliver [ctx node _]
+  (let [[target value :as args] (args-of node)]
+    (if (not= 2 (count args))
+      (second (core-call-result ctx node))
+      (let [head (first (:children node))
+            {:keys [type]} (read-var ctx (:val head) head :call)
+            value-type (infer ctx value)
+            expected (when (callback-node? ctx target) (direct-callback-context [value-type] false))
+            reference (eff ctx (infer ctx target expected))
+            result (call-fn ctx node (str (:val head)) type args [reference value-type])]
+        (if (or (= t/never result) (::callback-arity-error (meta reference)))
+          result
+          (t/with-assumption
+           (apply t/union
+                  (for [member (t/members (:env ctx) reference)]
+                    (if (= (:name promise-type) (:name member))
+                      (if (= 'promise (builtin-head ctx target)) member (t/union member t/nil-t))
+                      (call-typed-value ctx target target member [value] [value-type]))))
+           (t/assumption reference)))))))
+
 (defmethod special 'add-watch [ctx node _]
   (let [[target key callback :as args] (args-of node)]
     (if (not= 3 (count args))

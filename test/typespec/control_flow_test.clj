@@ -58,6 +58,30 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest deliver-checks-callable-targets-and-preserves-promise-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn delivered [] (deliver :name {:name \"value\"}))
+(s/fdef saved :args (s/cat) :ret clojure.lang.IPending)
+(defn saved [] (deliver (promise) 3))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/delivered) 0)
+(inc (a/delivered))
+(realized? (a/saved))
+(deliver 42 :wrong)
+(deliver inc)
+(deliver (fn [] :wrong) 42)
+(let [p (promise)] (deliver p 3))")
+        result (check/check-files [client api] {})]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"] [7 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable clojure.lang.IBlockingDeref)" (main/type-at result "client.clj" 8 1))))
+  (let [p (promise)]
+    (is (identical? p (deliver p :first)))
+    (is (nil? (deliver p :second)))
+    (is (= :first @p)))
+  (is (= "value" (deliver :name {:name "value"}))))
+
 (deftest promise-preserves-its-jvm-interfaces-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn pending [] (promise))

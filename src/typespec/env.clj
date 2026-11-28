@@ -575,6 +575,21 @@
     (when (and complement (= :sym (:op arg)) (empty? more))
       [[(:val arg) complement test]])))
 
+(defn- predicate-combination-facts [file test subject]
+  (when (and (= :list (:op test)) (empty? (:directives test)))
+    (let [combination (first (:children test))
+          predicates (rest (:children combination))
+          logical (case (precondition-head file combination)
+                    some-fn 'clojure.core/or
+                    every-pred 'clojure.core/and
+                    nil)]
+      (when (and logical (seq predicates))
+        ;; For one argument the truth of these calls is the corresponding logical test.
+        (condition-facts file
+                         (assoc test :children
+                                (into [{:op :sym :val logical :pos (:pos combination)}]
+                                      (map #(assoc test :children [% subject]) predicates))))))))
+
 (defn- condition-facts [file test]
   (let [head (precondition-head file test)
         args (rest (:children test))
@@ -588,7 +603,8 @@
       (and type (= :sym (:op a))) [[(:val a) type test]]
       (and class (= :sym (:op b))) [[(:val b) class test]]
       (and (= 'clojure.spec.alpha/valid? head) (= :kw (:op a)) (= :sym (:op b)) (empty? more))
-      [[(:val b) (t/ref-t (:val a)) test]])))
+      [[(:val b) (t/ref-t (:val a)) test]]
+      (and (= :sym (:op a)) (nil? b)) (predicate-combination-facts file test a))))
 
 (defn pre-facts
   "Facts about parameter bindings with their source conditions from supported :pre forms."

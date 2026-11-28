@@ -204,6 +204,42 @@
     (is (thrown? AssertionError (f -1)))
     (is (thrown? AssertionError (f :wrong)))))
 
+(deftest preconditions-read-inline-predicate-combinations
+  (let [api (parse/parse-string "api.clj" "(ns api
+  (:refer-clojure :rename {some-fn either}))
+(defn driver [id]
+  {:pre [((either keyword? string?) id)]}
+  (name id))
+(defn text [x]
+  {:pre [((every-pred string? seq) x)]}
+  (subs x 1))
+(defn label [{:keys [title] :as options}]
+  {:pre [((either string? nil?) title)]}
+  (when (some? (:title options)) (subs (:title options) 0)))
+(defn shadowed [either x] {:pre [((either keyword? string?) x)]} x)
+(defn opaque [x] {:pre [((either string? identity) x)]} x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/driver :pg)
+(a/driver \"pg\")
+(a/driver 7)
+(a/text \"text\")
+(a/text nil)
+(a/label {:title \"label\"})
+(a/label {})
+(a/label {:title 1})
+(a/shadowed (fn [_ _] identity) 7)
+(a/opaque 7)")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 9 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [driver (fn [x] {:pre [((some-fn keyword? string?) x)]} (name x))
+        text (fn [x] {:pre [((every-pred string? seq) x)]} (subs x 1))]
+    (is (= "pg" (driver :pg) (driver "pg")))
+    (is (= "ext" (text "text")))
+    (is (thrown? AssertionError (driver 7)))
+    (is (thrown? AssertionError (text nil)))))
+
 (deftest later-preconditions-eliminate-disjoint-union-alternatives
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn choose [x]

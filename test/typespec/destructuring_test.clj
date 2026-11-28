@@ -464,6 +464,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest preconditions-check-supplied-fields-with-defaults
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn with-default [{:keys [label] :or {label \"fallback\"}}] {:pre [(string? label)]} label)
+(defn must-provide [{:keys [size] :or {size :missing}}] {:pre [(int? size)]} size)
+(defn computed [fallback {:keys [label] :or {label fallback}}] {:pre [(string? label)]} label)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/with-default {}) 0)
+(a/with-default {:label 1})
+(a/with-default {:label nil})
+(inc (a/must-provide {:size 2}))
+(a/must-provide {})
+(subs (a/computed \"default\" {}) 0)
+(a/computed \"default\" {:label false})")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2322"] ["client.clj" 6 "TSP2741"]
+            ["client.clj" 8 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [with-default (fn [{:keys [label] :or {label "fallback"}}] {:pre [(string? label)]} label)
+        must-provide (fn [{:keys [size] :or {size :missing}}] {:pre [(int? size)]} size)]
+    (is (= "fallback" (with-default {})))
+    (is (thrown? AssertionError (with-default {:label nil})))
+    (is (thrown? AssertionError (must-provide {})))))
+
 (deftest preconditions-narrow-map-alias-projections-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

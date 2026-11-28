@@ -109,6 +109,7 @@
  clojure.core/future-cancelled? [java.util.concurrent.Future :-> boolean?]
  clojure.core/future-done? [java.util.concurrent.Future :-> boolean?]
  clojure.core/future?    [any? :-> boolean?]
+ clojure.core/bound-fn*  [clojure.lang.IFn :-> fn?]
  clojure.core/range      ([:-> (s/coll-of int?)]
                           [number? :-> (s/coll-of int?)]
                           [int? number? :-> (s/coll-of int?)]

@@ -58,6 +58,28 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest bound-fn-star-preserves-a-wrapped-contract
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef get-name :args (s/cat :text string?) :ret string?)
+(defn get-name [text] (subs text 0))
+(defn callback [] (bound-fn* get-name))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs ((a/callback) \"valid\") 0)
+((a/callback) 42)
+((a/callback))
+((a/callback) \"too\" \"many\")
+(inc ((a/callback) \"valid\"))
+(bound-fn* 42)
+(bound-fn*)
+(bound-fn* :name)")
+        result (check/check-files [client api] {})]
+    (is (= [[3 "TSP2345"] [4 "TSP2554"] [5 "TSP2554"]
+            [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= "value" ((bound-fn* subs) "value" 0)))
+  (is (= "value" ((bound-fn* :name) {:name "value"}))))
+
 (deftest bound-fn-checks-the-function-body-and-exported-arities
   (let [api (parse/parse-string "api.clj" "(ns api)
 (def ^:dynamic *message* \"root\")

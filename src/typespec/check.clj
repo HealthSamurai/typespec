@@ -4097,6 +4097,9 @@
                        (or (:delay-result member)
                            (when (or (#{:lit :nil} (:t member)) (:future-result member)) member)))))
 
+(defmethod special 'bound-fn* [ctx node _]
+  (core-unary-result ctx node #(when (#{:fn :all} (:t %)) %)))
+
 (defmethod special 'constantly [ctx node _]
   (let [[inputs fallback] (core-call-result ctx node)]
     (if (= 1 (count inputs))

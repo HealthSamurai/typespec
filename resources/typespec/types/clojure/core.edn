@@ -116,6 +116,7 @@
  clojure.core/thread-bound? [& clojure.lang.Var :-> boolean?]
  clojure.core/var-get     [clojure.lang.Var :-> t/unknown]
  clojure.core/var-set     [clojure.lang.Var any? :-> t/unknown]
+ clojure.core/alter-var-root [clojure.lang.Var clojure.lang.IFn & any? :-> t/unknown]
  clojure.core/find-var    [symbol? :-> (s/nilable clojure.lang.Var)]
  clojure.core/find-ns     [symbol? :-> (s/nilable clojure.lang.Namespace)]
  clojure.core/the-ns      [(t/or symbol? clojure.lang.Namespace) :-> clojure.lang.Namespace]

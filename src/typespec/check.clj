@@ -10914,6 +10914,22 @@
               (assignable! ctx at actual contract))
             (call-typed-value ctx callback callback (eff ctx callable) (cons target arguments) inputs)))))))
 
+(defmethod special 'alter-var-root [ctx node _]
+  (let [[variable callback & arguments :as args] (args-of node)]
+    (if (nil? callback)
+      (second (core-call-result ctx node))
+      (let [head (first (:children node))
+            {:keys [type]} (read-var ctx (:val head) head :call)
+            reference (infer ctx variable)
+            explicit-inputs (mapv #(infer ctx %) arguments)
+            inputs (into [t/unknown] explicit-inputs)
+            expected (when (callback-node? ctx callback) (direct-callback-context inputs false))
+            callable (eff ctx (infer ctx callback expected))
+            result (call-fn ctx node (str (:val head)) type args (into [reference callable] explicit-inputs))]
+        (if (or (= t/never result) (::callback-arity-error (meta callable)))
+          result
+          (call-typed-value ctx callback callback callable (cons variable arguments) inputs))))))
+
 (defmethod special 'with-bindings* [ctx node _]
   (let [[bindings callback & arguments :as args] (args-of node)]
     (if (nil? callback)

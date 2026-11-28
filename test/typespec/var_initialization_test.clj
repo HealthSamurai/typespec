@@ -44,6 +44,33 @@
   (is (= :root *var-set-probe*))
   (is (thrown? IllegalStateException (var-set #'*var-set-probe* :outside))))
 
+(deftest alter-var-root-checks-callbacks-and-exports-the-new-type
+  (let [result (checked "(def ^:dynamic *value* :root)
+(defn replace-value [_ next] next)
+(clojure.spec.alpha/fdef replace-value :args (clojure.spec.alpha/cat :old any? :new string?) :ret string?)
+(defn set-text [] (alter-var-root #'*value* replace-value \"text\"))"
+                        "(subs (p/set-text) 1)
+(inc (p/set-text))
+(alter-var-root 42 identity)
+(alter-var-root #'p/*value* 42)
+(alter-var-root #'p/*value* p/replace-value :wrong)
+(alter-var-root #'p/*value* (fn [] :wrong))
+(alter-var-root #'p/*value*)
+(alter-var-root #'p/*value* (fn [_ value] (subs value 0)) \"text\")
+(alter-var-root #'p/*value* (fn [_ value] (subs value 0)) 42)")]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"]
+            [7 "TSP2554"] [8 "TSP2554"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [n (create-ns (gensym "typespec.alter-probe"))]
+    (try
+      (let [v (.setDynamic ^clojure.lang.Var (intern n 'value :root))]
+        (is (= [[:root :extra] :local]
+               (with-bindings {v :local} [(alter-var-root v vector :extra) @v])))
+        (is (= [:root :extra] @v))
+        (is (thrown? clojure.lang.ArityException (alter-var-root v (fn [] :wrong)))))
+      (finally (remove-ns (ns-name n))))))
+
 (deftest literal-var-references-preserve-stable-values-across-files
   (let [result (checked "(def ^:const text \"text\")
 (def ^String label \"label\")

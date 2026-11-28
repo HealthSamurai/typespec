@@ -10463,6 +10463,15 @@
     (run! #(infer ctx %) args))
   t/unknown)
 
+(defn- forwarded-expression-contract [env target]
+  (loop [sym target, seen #{}]
+    (when (and sym (not (contains? seen sym)))
+      (let [origin (get-in env [:var-imports sym])
+            contract (or (get-in env [:macro-contracts sym]) (get-in env [:macro-contracts origin]))]
+        (if contract
+          (when (= :expression-args (:shape contract)) contract)
+          (recur (get-in env [:expression-argument-forwarders (or origin sym)]) (conj seen sym)))))))
+
 (defn- check-spec-macro [ctx node sym {:keys [spec index arity]} args]
   (if (= arity (count args))
     (doseq [[i arg] (map-indexed vector args)]
@@ -10601,7 +10610,9 @@
             contract (or (get-in ctx [:env :macro-contracts contract-sym])
                          (when origin
                            (let [original (get-in ctx [:env :macro-contracts origin])]
-                             (when (#{:binding-body :expression-args} (:shape original)) original))))
+                             (when (#{:binding-body :expression-args} (:shape original)) original)))
+                         (when-let [target (get-in ctx [:env :expression-argument-forwarders (or origin contract-sym)])]
+                           (forwarded-expression-contract (:env ctx) target)))
             spec-contract (when-not (:guards-disabled? ctx)
                             (or (get-in ctx [:env :spec-macro-contracts contract-sym])
                                 (when origin (get-in ctx [:env :spec-macro-contracts origin]))))

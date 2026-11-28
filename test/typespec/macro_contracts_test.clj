@@ -20,6 +20,24 @@
                       {:macro-contracts cs})))
 (defn codes [r] (set (map :code (:diagnostics r))))
 
+(deftest literal-macro-wrappers-inherit-expression-argument-contracts
+  (let [framework (parse/parse-string "framework.clj" "(ns framework)
+(defmacro logf [level & args] `(str ~level ~@args))
+(defmacro tracef [& args] `(logf :trace ~@args))
+(defmacro infof [& args] `(tracef \"info\" ~@args))
+(defmacro computed [& args] `(logf (identity :debug) ~@args))
+(defmacro loop-a [& args] `(loop-b ~@args))
+(defmacro loop-b [& args] `(loop-a ~@args))")
+        client (parse/parse-string "client.clj" "(ns client (:require [framework :as f]))
+(f/tracef (inc 1))
+(f/infof (inc \"invalid\"))
+(f/computed (inc \"opaque\"))
+(f/loop-a 1)")
+        result (check/check-files [client framework] {:macro-contracts '{framework/logf {:shape :expression-args}}})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP7031"] ["client.clj" 5 "TSP7031"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest configured-macro-expression-arguments-retain-caller-types
   (let [framework (parse/parse-string "framework.clj" "(ns framework)
 (defmacro tracef [enabled & args] `(when ~enabled (str ~@args)))")

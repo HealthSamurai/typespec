@@ -374,18 +374,33 @@
           {:arity (count fixed-names) :variadic? (some? rest-name) :arguments arguments
            :class (t/resolve-class (:imports file) (symbol (subs (name ctor) 0 (dec (count (name ctor))))))})))))
 
+(defn- expression-argument-forwarder [file form]
+  (let [{[{params :params [quoted & body] :body} & more] :arities} (env/defn-parts form)
+        [ampersand tail & extra] (:children params)
+        [head & arguments] (:children (:syntax-template quoted))
+        splice (last arguments)
+        target (when (= :sym (:op head)) (env/resolve-sym file (:val head)))]
+    (when (and target (empty? more) (empty? body) (empty? extra) (empty? (:meta params))
+               (= '& (:val ampersand)) (binding-name tail)
+               (= :unquote-splicing (:op splice)) (= 1 (count (:children splice)))
+               (= (:val tail) (binding-name (first (:children splice))))
+               (every? #(#{:str :num :char :kw :bool :nil} (:op %)) (butlast arguments)))
+      (if (qualified-symbol? target) target (symbol (str (:ns file)) (name target))))))
+
 (defn infer-source-contracts
   "Recognize supported syntax-quoted macro templates without evaluating source."
   [env]
   (reduce-kv (fn [contracts sym [[_ file form] & more]]
                (if (or (seq more) (get-in env [:root-definitions sym]))
                  contracts
-                 (if-let [contract (spec-template-contract env file form)]
-                   (assoc-in contracts [:spec-macro-contracts sym] contract)
-                   (if-let [binder (let-result-binding env file form)]
-                     (assoc-in contracts [:let-result-macros sym] binder)
-                     (if-let [constructor (constructor-template-contract env file form)]
-                       (assoc-in contracts [:constructor-macros sym] constructor)
-                       contracts)))))
-             {:spec-macro-contracts {} :let-result-macros {} :constructor-macros {}}
+                 (or (when-let [contract (spec-template-contract env file form)]
+                       (assoc-in contracts [:spec-macro-contracts sym] contract))
+                     (when-let [binder (let-result-binding env file form)]
+                       (assoc-in contracts [:let-result-macros sym] binder))
+                     (when-let [constructor (constructor-template-contract env file form)]
+                       (assoc-in contracts [:constructor-macros sym] constructor))
+                     (when-let [target (expression-argument-forwarder file form)]
+                       (assoc-in contracts [:expression-argument-forwarders sym] target))
+                     contracts)))
+             {:spec-macro-contracts {} :let-result-macros {} :constructor-macros {} :expression-argument-forwarders {}}
              (:macro-definitions env)))

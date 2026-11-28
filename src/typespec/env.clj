@@ -189,24 +189,26 @@
 (declare ^:private parameter-bindings)
 
 (defn- load-time-declarations [file form]
-  (letfn [(visit [form captured locals wrapped?]
+  (letfn [(visit [form captured locals wrapped? conditional?]
             (when (= :list (:op form))
               (let [[operator bindings & body] (:children form)
                     h (head file form)]
                 (cond
-                  (= h 'clojure.test/with-test) (visit bindings captured locals wrapped?)
+                  (= h 'clojure.test/with-test) (visit bindings captured locals wrapped? conditional?)
                   (= h (t/core-name (assoc file :locals locals) (:val operator)))
                   (case h
-                    do (mapcat #(visit % captured locals true) (rest (:children form)))
+                    do (mapcat #(visit % captured locals true conditional?) (rest (:children form)))
+                    (if if-not when when-not) (mapcat #(visit % captured locals true true) body)
                     let (when (and (= :vector (:op bindings)) (even? (count (:children bindings))))
                           (let [locals (into locals (mapcat parameter-bindings)
                                              (take-nth 2 (:children bindings)))]
-                            (mapcat #(visit % (conj captured bindings) locals true) body)))
+                            (mapcat #(visit % (conj captured bindings) locals true conditional?) body)))
                     (defn defn-) (when wrapped?
-                                   [{:kind :function :form form :bindings captured :locals locals}])
-                    defmacro [{:kind :macro :form form :locals locals}]
+                                   [{:kind :function :form form :bindings captured :locals locals
+                                     :conditional? conditional?}])
+                    defmacro (when-not conditional? [{:kind :macro :form form :locals locals}])
                     nil)))))]
-    (visit form [] #{} false)))
+    (visit form [] #{} false false)))
 
 (declare ^:private protocol-methods)
 
@@ -393,12 +395,14 @@
                   data? (or (= 'def operator)
                             (and (#{'defonce 'declare} operator)
                                  (or at-load? (namespace (:val head-node)))))
-                  function-init? (and (#{'defn 'defn-} operator)
-                                      (or at-load? (contains? (::wrapped-functions file) (:pos form))))
+                  wrapped-function (get (::wrapped-functions file) (:pos form))
+                  conditional-function? (:conditional? wrapped-function)
+                  function-init? (and (#{'defn 'defn-} operator) (not conditional-function?)
+                                      (or at-load? wrapped-function))
                   names (cond
                           (seq factories) (map first factories)
                           (and data? (= 'declare operator)) (keep #(var-name file %) (rest (:children form)))
-                          (and name (or data? function-init?)) [name])
+                          (and name (or data? function-init? conditional-function?)) [name])
                   data-initializer (when (and at-load? (#{'def 'defonce} operator))
                                      (initialized-var file form))
                   value (when (#{'def 'defonce} operator) (definition-initializer form))
@@ -422,6 +426,7 @@
                   by-name (reduce (fn [acc sym]
                                     (cond-> acc
                                       data? (assoc-in [sym :tracks-root?] true)
+                                      conditional-function? (update sym merge {:tracks-root? true :conditional-function? true})
                                       init? (update-in [sym :initializers] (fnil conj [])
                                                        initializer)))
                                   by-name names)]
@@ -833,18 +838,19 @@
          (let [parts (defn-parts form)
                sig-node (some-> (:attr parts) (attr-get :t/sig))
                sym (qualify (:val (:name parts)))
-               capture (get (::wrapped-functions file) (:pos form))]
+               capture (get (::wrapped-functions file) (:pos form))
+               declaration {:file (cond-> file capture (assoc :locals (:locals capture)))
+                            :parts parts :pos (:pos (:name parts)) :bindings (:bindings capture)
+                            :definition form
+                            :sig-pos (:pos sig-node)
+                            :sig (when sig-node
+                                   (t/parse-type (assoc (type-ctx file (fail sig-node))
+                                                        :operator-error (operator-errors diags file (:pos sig-node)))
+                                                 (parse/node->data sig-node true)))}]
            (-> acc
                (update-in [:root-definitions sym] (fnil inc 0))
-               (assoc-in [:defns sym]
-                         {:file (cond-> file capture (assoc :locals (:locals capture)))
-                          :parts parts :pos (:pos (:name parts)) :bindings (:bindings capture)
-                          :definition form
-                          :sig-pos (:pos sig-node)
-                          :sig (when sig-node
-                                 (t/parse-type (assoc (type-ctx file (fail sig-node))
-                                                      :operator-error (operator-errors diags file (:pos sig-node)))
-                                               (parse/node->data sig-node true)))})))
+               (cond-> (:conditional? capture) (update :conditional-defns (fnil conj []) [sym declaration])
+                       (not (:conditional? capture)) (assoc-in [:defns sym] declaration))))
 
          (and (#{'def 'defonce} h) (= :sym (:op (second (:children form)))))
          (let [target (second (:children form))
@@ -1006,7 +1012,11 @@
                                                                   (not (contains? (:root-definitions acc) sym)))]
                                                    [sym dispatch]))
                    :key-nss (set (keep namespace (keys (:specs acc)))))
-        vars (into {}
+        conditional-vars (mapv (fn [[sym d]] [sym (function-var env operator-env sym d (get-in acc [:fdefs sym]) diags)])
+                               (:conditional-defns acc))
+        conditional-sites (into {} (map (fn [[sym v]] [[(:file v) (:pos (:definition v))] (assoc v :sym sym)]))
+                                conditional-vars)
+        vars (into (into {} (filter (fn [[sym _]] (= 1 (get-in acc [:root-definitions sym])))) conditional-vars)
                    (for [[sym d] (:defns acc)
                          :let [fd (get-in acc [:fdefs sym])]]
                      [sym (if (contains? d :factory-arity)
@@ -1018,7 +1028,7 @@
                     [sym (cond-> {:type (:type fd) :source :fdef :file (:file fd) :pos (:pos fd)}
                            (:opaque-args? fd) (assoc :complete? false))])]
     (let [vars (merge (into vars only-fdef) (protocol-vars (:protocols acc) (:fdefs acc) diags))
-          [env ext-diags] (externs/merge-contracts (assoc env :vars vars) contracts)
+          [env ext-diags] (externs/merge-contracts (assoc env :vars vars :conditional-functions conditional-sites) contracts)
           {:keys [diagnostics] :as recursion} (recursive/analyze (:specs env))]
       [(assoc env :recursive-types (dissoc recursion :diagnostics))
        (into (into @diags ext-diags) diagnostics)]))))

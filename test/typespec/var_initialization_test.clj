@@ -105,6 +105,25 @@ clojure.core/global-hierarchy")
         (pr-str issues))
     (is (= "int" (main/type-at result "consumer.clj" 2 1)))))
 
+(deftest conditional-top-level-functions-are-checked-without-assuming-initialization
+  (let [result (checked "(when (= \"enabled\" (System/getProperty \"demo.functions\"))
+  (defn size [^String value] (.length value))
+  (defn caller [] (size \"ok\"))
+  (defn broken ^String [] 42)
+  (size 42))
+(if (= \"a\" (System/getProperty \"demo.branch\"))
+  (defn choice [^String x] (.length x))
+  (defn choice [] :other))"
+                        "#'p/size
+(p/size \"text\")
+#'p/choice")
+        issues (:diagnostics result)]
+    (is (= [["consumer.clj" 3 "TSP721-01"] ["provider.clj" 5 "TSP2322"]
+            ["provider.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "clojure.lang.Var" (main/type-at result "consumer.clj" 4 1)))))
+
 (deftest scalar-const-vars-preserve-literal-types-at-consumers
   (let [result (checked "(def ^:const mode :auto)
 (def ^{:const true} wrong \"123\")

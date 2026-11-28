@@ -2334,6 +2334,8 @@
                                 (not (get-in v [:type :arities 0 :kwargs]))
                                 (= 1 (count (get-in v [:type :arities 0 :params]))))]
       (cond
+        (and (not stable?) (#{:hints :sig} (:source v)) (get-in ctx [:env :var-declarations sym :conditional-function?]))
+        t/unknown
         (not (or infer-return? shape-candidate?)) (:type v)
         (contains? @*rets* sym) (get @*rets* sym)
         :else
@@ -2536,9 +2538,13 @@
                 (bind-pattern ctx p (t/with-assumption (apply t/union elements) (t/assumption source))))))
           ctx (partition 2 (:children bindings))))
 
+(defn- conditional-function [ctx form]
+  (get-in ctx [:env :conditional-functions [(get-in ctx [:file :file]) (:pos form)]]))
+
 (defn- body-initializers [ctx form]
   (case (builtin-head ctx form)
     (def defonce) (when-let [name (env/initialized-var (:file ctx) form)] [name])
+    (defn defn-) (when-let [name (:sym (conditional-function ctx form))] [name])
     do (mapcat #(body-initializers ctx %) (args-of form))
     time (let [[expr & more] (args-of form)]
            (when (and expr (empty? more)) (body-initializers ctx expr)))
@@ -9944,7 +9950,9 @@
         parts (env/defn-parts node)
         nm (:name parts)
         sym (symbol (str (:ns file)) (str (:val nm)))
-        v (get-in env [:vars sym])
+        conditional (conditional-function ctx node)
+        ctx (cond-> ctx conditional (update :initialized-vars (fnil conj #{}) sym))
+        v (or conditional (get-in env [:vars sym]))
         v (or (:prior-defn v) v)
         ftype (if (= :all (:t (:type v))) (solver/open-rigid (:type v)) (:type v))
         bodies (:arities parts)

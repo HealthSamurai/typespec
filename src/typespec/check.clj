@@ -914,7 +914,10 @@
            (or (not= :class tag) (t/load-class (:name leaf)))
            (t/sub? env leaf t/integer-type)) [leaf nil]
       (and (= :prim tag) (= :number (:name leaf))) [t/integer-type leaf]
-      (#{:prim :coll :map :map-of :atom :fn} tag) [nil leaf]
+      (or (= :atom tag)
+          (and (= :prim tag) (#{:string :keyword :symbol :boolean :double :uuid} (:name leaf))))
+      [nil leaf]
+      ;; A BigInteger subclass can implement collection and callable interfaces.
       :else [leaf leaf])))
 
 (defn- instance-parts [ctx class-name leaf]

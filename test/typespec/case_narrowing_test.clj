@@ -297,6 +297,28 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest integer-predicate-keeps-possible-collection-overlap
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef size :args (s/cat :value vector?) :ret string?)
+(defn size [value] (if (integer? value) (str (inc \"defect\")) \"vector\"))
+(s/fdef string-size :args (s/cat :value string?) :ret string?)
+(defn string-size [value] (if (integer? value) (str (inc \"unreachable\")) value))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/size [:value])
+(a/string-size \"text\")
+(a/size 1.5)")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [number-vector (proxy [java.math.BigInteger clojure.lang.IPersistentVector] ["3"]
+                        (count [] 1))]
+    (is (integer? number-vector))
+    (is (vector? number-vector))
+    (is (= 1 (count number-vector)))))
+
 (deftest condp-refines-and-checks-coverage
   (is (empty? (diagnostics "(defn render [event]
                             (condp = (:kind event)

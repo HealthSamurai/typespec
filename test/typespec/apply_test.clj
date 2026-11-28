@@ -14,6 +14,25 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest closures-export-nilable-rest-sequences
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn collector [] (fn [ignored & rest] rest))
+(defn reader-collector [] #(identity %&))
+(defn default-label [] (fn [k & {:keys [label]}] (or label k)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(count ((a/collector) :ignore))
+(subs ((a/collector) :ignore 1) 0)
+(count ((a/reader-collector) 1))
+(subs ((a/reader-collector) 1) 0)
+((a/default-label) :default :label \"ok\")")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [collector #(identity %&)]
+    (is (nil? (collector)))
+    (is (= [1 2] (vec (collector 1 2))))))
+
 (deftest defn-returns-a-nilable-sequence-from-rest-parameters
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn collect [ignored & rest] rest)

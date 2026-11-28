@@ -2680,9 +2680,10 @@
         tail {:t :coll :kind :seq :of rest-of :min-count 1}
         c (if rest
             (bind-pattern c rest (cond kwargs kwargs
-                                       (not (seq contracts)) t/unknown
                                        (= t/never rest-of) t/nil-t
-                                       (some #(= (count fixed) (t/arity-minimum %)) contracts) (t/union tail t/nil-t)
+                                       (or (empty? contracts)
+                                           (some #(= (count fixed) (t/arity-minimum %)) contracts))
+                                       (t/union tail t/nil-t)
                                        :else tail))
             c)]
     (cond-> {:params (if (seq contracts)

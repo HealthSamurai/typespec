@@ -4219,6 +4219,27 @@
     (do (report! ctx node "TSP2554" "with-in-str expects an input string")
         t/unknown)))
 
+(defmethod special 'with-bindings [ctx node _]
+  (if-let [[bindings & body] (seq (args-of node))]
+    (let [env (:env ctx)
+          type (eff ctx (infer ctx bindings))
+          expected (t/class-type "clojure.lang.Associative")
+          var-type (t/class-type "clojure.lang.Var")]
+      (when (= :mismatch (:status (t/sub-result env type expected)))
+        (assignable! ctx bindings type expected))
+      (doseq [member (t/members env type)
+              :let [keys (case (:t member)
+                           :map (apply t/union (map (comp t/lit key) (concat (:req member) (:opt member))))
+                           :map-of (:k member)
+                           nil)]
+              :when (and keys (= :mismatch (:status (t/sub-result env keys var-type))))]
+        (assignable! ctx bindings keys var-type))
+      (if (= t/never type)
+        t/never
+        (infer-body (dissoc ctx :recur-types) body)))
+    (do (report! ctx node "TSP2554" "with-bindings expects a binding map")
+        t/unknown)))
+
 (defmethod special 'locking [ctx node _]
   (if-let [[monitor & body] (seq (args-of node))]
     (let [type (infer ctx monitor)

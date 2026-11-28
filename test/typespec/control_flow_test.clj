@@ -58,6 +58,30 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest with-bindings-checks-the-body-and-exports-its-result
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(def ^:dynamic *state* :root)
+(defn value [] (with-bindings {#'*state* :temporary} 3))
+(defn broken [] (with-bindings {} (inc \"invalid\")))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/value))
+(subs (a/value) 0)
+(with-bindings 10 :wrong)
+(with-bindings nil :wrong)
+(with-bindings {:not-a-var :value} :wrong)
+(with-bindings)
+(with-bindings [] :empty)
+(with-bindings {})")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 4 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= [":empty" "nil?"] (mapv #(main/type-at result "client.clj" % 1) [8 9]))))
+  (is (= 1 (with-bindings {#'*print-length* 1} *print-length*)))
+  (is (= :empty (with-bindings [] :empty)))
+  (is (thrown? ClassCastException (with-bindings {:not-a-var :value} :wrong))))
+
 (deftest java-future-get-preserves-the-computed-value
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn pending [] (future 3))

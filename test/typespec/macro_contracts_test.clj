@@ -481,11 +481,32 @@ api/delayed")
 (inc (a/answer))
 (subs (a/answer) 0)
 (m/match [:left \"bad\"] [:left value] (inc value) :else 0)
-(let [expected :right] (m/match [:left] [expected] (inc \"opaque\") :else :else))
+(let [expected :right] (m/match [:left] [expected] (inc \"unreachable\") :else :else))
 (m/match [:left :right] [x x] (inc \"opaque\") :else :else)")
         ds (:diagnostics (check/check-files [client api] {}))]
-    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
-            ["client.clj" 5 "TSP7031"] ["client.clj" 6 "TSP7031"]]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP7031"]]
+           (mapv (juxt :file (comp :row :pos) :code) ds))
+        (pr-str ds))))
+
+(deftest core-match-compares-an-existing-local-without-rebinding
+  (let [api (parse/parse-string
+             "api.clj"
+             "(ns api (:require [clojure.core.match :as m]))
+(defn count-matching []
+  (let [expected :left]
+    (m/match [:left 42] [expected n] n :else (inc \"unreachable\"))))")
+        client (parse/parse-string
+                "client.clj"
+                "(ns client (:require [api :as a] [clojure.core.match :as m]))
+(inc (a/count-matching))
+(subs (a/count-matching) 0)
+(let [expected :left] (m/match [:left] [expected] (inc \"bad\") :else 0))
+(let [expected nil] (m/match [nil] [expected] 0 :else (inc \"unreachable\")))
+(defn unknown-tag [flag]
+  (let [expected (if flag :left :right)]
+    (m/match [:left] [expected] 0 :else (inc \"reachable\"))))")
+        ds (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 8 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 

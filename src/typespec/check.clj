@@ -4445,8 +4445,8 @@
     (cond
       (= '_ value) '_
       (match-literal? pattern) #{value}
-      (and (= :sym (:op pattern)) (simple-symbol? value) (not= '& value)
-           (not (contains? (:locals ctx) value))) value
+      (and (= :sym (:op pattern)) (simple-symbol? value) (not= '& value))
+      (if (contains? (:locals ctx) value) {:local value} value)
       (= :vector (:op pattern))
       (let [elements (mapv #(match-pattern ctx %) (group-match-patterns (:children pattern)))]
         (when (every? some? elements) elements))
@@ -4553,6 +4553,21 @@
       (when-let [matched (match-column ctx positive pattern)]
         (update matched :certain? #(and % (not-any? (fn [[_ no]] (and no (not= t/never no))) parts)))))))
 
+(defn- match-literals [ctx actual values]
+  (let [members (mapcat expand-boolean (t/members (:env ctx) (eff ctx actual)))
+        matches (fn [type] (and (finite-value? type) (contains? values (:val type))))]
+    (when (some #(or (matches %) (not (finite-value? %))) members)
+      {:certain? (every? matches members)})))
+
+(defn- match-local [ctx actual local]
+  (let [type (get-in ctx [:locals local])
+        members (mapcat expand-boolean (t/members (:env ctx) (eff ctx type)))]
+    (if (and (seq members) (every? finite-value? members))
+      (let [values (into #{} (map :val) members)]
+        (some-> (match-literals ctx actual values)
+                (update :certain? #(and % (= 1 (count values))))))
+      {:certain? false})))
+
 (defn- match-column [ctx actual pattern]
   (cond
     (= '_ pattern) {:certain? true}
@@ -4560,10 +4575,8 @@
     (vector? pattern) (match-alternatives ctx actual #(match-vector-member ctx % pattern))
     (:fields pattern) (match-alternatives ctx actual #(match-map-member ctx % (:fields pattern)))
     (:guard pattern) (match-guard ctx actual pattern)
-    :else (let [members (t/members (:env ctx) (eff ctx actual))
-                matches (fn [type] (and (finite-value? type) (contains? pattern (:val type))))]
-            (when (some #(or (matches %) (not (finite-value? %))) members)
-              {:certain? (every? matches members)}))))
+    (:local pattern) (match-local ctx actual (:local pattern))
+    :else (match-literals ctx actual pattern)))
 
 (defn- match-columns [ctx state patterns]
   (let [columns (mapv #(match-column ctx %1 %2) state patterns)]

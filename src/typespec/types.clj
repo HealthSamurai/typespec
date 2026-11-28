@@ -1003,7 +1003,9 @@
     map? :map vector? :vector set? :set seq? :seq coll? :coll
     fn? :fn ifn? :fn})
 
-(defn- builtin-predicate-type [predicate]
+(defn builtin-predicate-type
+  "Read a recognized core predicate by its resolved unqualified name."
+  [predicate]
   (or (when-let [[primitive] (numeric-predicate-rules predicate)]
         (with-meta (assoc (prim primitive) :numeric-predicates #{predicate})
           {::unchecked-contract true}))

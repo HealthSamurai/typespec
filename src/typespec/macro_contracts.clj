@@ -48,7 +48,8 @@
     (or args [])))
 
 (def ^:private malli-builtin-types
-  {:string (t/prim :string)
+  {:any t/any
+   :string (t/prim :string)
    :int t/fixed-integer-type
    :boolean (t/prim :boolean)
    :keyword (t/prim :keyword)
@@ -166,18 +167,31 @@
         (malli-collection-type kind read-schema args)
         (when (and children (empty? children)) (malli-builtin-types kind))))))
 
-(defn- malli-schema-type [registry root]
+(defn- malli-predicate-type [context sym]
+  (let [predicate (t/core-name context sym)]
+    (case predicate
+      nat-int? (t/fixed-int-range 0 (inc' Long/MAX_VALUE))
+      pos-int? (t/fixed-int-range 1 (inc' Long/MAX_VALUE))
+      neg-int? (t/fixed-int-range Long/MIN_VALUE 0)
+      (any? some? nil? true? false? string? keyword? symbol? boolean? uuid? int? integer? number?
+        char? map? vector? set? sequential? seq? coll? list?)
+      (t/builtin-predicate-type predicate)
+      (t/qualification-target predicate))))
+
+(defn- malli-schema-type [registry context root]
   (let [budget (volatile! 256)]
-    (letfn [(read-schema [node seen depth]
+    (letfn [(read-schema [context node seen depth]
               (when (and node (< depth 64) (empty? (:directives node)) (not (neg? (vswap! budget dec))))
                 (case (:op node)
                   :kw (let [key (:val node)]
                         (or (malli-builtin-types key)
                             (when-not (seen key)
-                              (read-schema (get registry key) (conj seen key) (inc depth)))))
-                  :vector (malli-vector-type #(read-schema % seen (inc depth)) node)
+                              (when-let [{:keys [context schema]} (get registry key)]
+                                (read-schema context schema (conj seen key) (inc depth))))))
+                  :sym (malli-predicate-type context (:val node))
+                  :vector (malli-vector-type #(read-schema context % seen (inc depth)) node)
                   nil)))]
-      (read-schema root #{} 0))))
+      (read-schema context root #{} 0))))
 
 (declare ^:private strip-malli-bindings)
 
@@ -210,9 +224,9 @@
     (when-let [params (strip-malli-bindings params read-schema)]
       (into [params] body))))
 
-(defn- malli-declaration [form {:keys [private? read-schemas?]} registry]
+(defn- malli-declaration [file form {:keys [private? read-schemas?]} registry]
   (let [[head name & tail] (:children form)
-        read-schema (when read-schemas? (partial malli-schema-type registry))
+        read-schema (when read-schemas? (partial malli-schema-type registry (env/type-ctx file nil)))
         return-type (when (and read-schema (= :- (:val (first tail))))
                       (read-schema (second tail)))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
@@ -290,16 +304,17 @@
 (defn- malli-registries [files definitions]
   (let [operators (into #{} (comp (filter :read-schemas?) (keep :registry-def)) (vals definitions))]
     (when (seq operators)
-      (reduce (fn [registries [operator [key schema]]]
+      (reduce (fn [registries [operator key entry]]
                 (update registries operator
-                        (fn [entries] (assoc entries key (when-not (contains? entries key) schema)))))
+                        (fn [entries] (assoc entries key (when-not (contains? entries key) entry)))))
               {} (for [file files
+                       :let [context (env/type-ctx file nil)]
                        form (:forms file)
                        :let [operator (declaration-symbol file form)]
                        :when (operators operator)
-                       :let [entry (malli-registry-entry form)]
-                       :when entry]
-                   [operator entry])))))
+                       :let [[key schema] (malli-registry-entry form)]
+                       :when schema]
+                   [operator key {:schema schema :context context}])))))
 
 (defn normalize-definitions
   "Apply inert declaration shapes to top-level forms before building the Var index."
@@ -309,23 +324,32 @@
                                          (and (qualified-symbol? sym)
                                               (not= "clojure.core" (namespace sym))
                                               (or (malli-definition? contract) (setting-definition? contract)))))
-                            config))
-        registries (malli-registries files definitions)]
+                            config))]
     (if (seq definitions)
-      (mapv (fn [file]
-              (update file :forms
-                      (fn [forms]
-                        (mapv (fn [form]
-                                (let [sym (declaration-symbol file form)
-                                      contract (get definitions sym)]
-                                  (case (:shape contract)
-                                    :malli-defn (or (malli-declaration form contract (get registries (:registry-def contract))) form)
-                                    :setting-accessors (or (setting-declaration file form) form)
-                                    (if (and (contains? registries sym) (malli-registry-entry form))
-                                      (assoc form ::malli-schema-declaration true)
-                                      form))))
-                              forms))))
-            files)
+      (let [defined-names (when (some :read-schemas? (vals definitions))
+                            (reduce (fn [names file]
+                                      (update names (:ns file) (fnil into #{}) (env/top-level-vars file)))
+                                    {} files))
+            files (if defined-names
+                    (mapv #(update % :defined-symbols (fnil into #{}) (get defined-names (:ns %))) files)
+                    files)
+            registries (malli-registries files definitions)]
+        (mapv (fn [file]
+                (update file :forms
+                        (fn [forms]
+                          (mapv (fn [form]
+                                  (let [sym (declaration-symbol file form)
+                                        contract (get definitions sym)]
+                                    (case (:shape contract)
+                                      :malli-defn (or (malli-declaration file form contract
+                                                                        (get registries (:registry-def contract)))
+                                                     form)
+                                      :setting-accessors (or (setting-declaration file form) form)
+                                      (if (and (contains? registries sym) (malli-registry-entry form))
+                                        (assoc form ::malli-schema-declaration true)
+                                        form))))
+                                forms))))
+              files))
       files)))
 
 (defn compile-contracts

@@ -227,7 +227,9 @@
 
 (declare ^:private protocol-methods)
 
-(defn- top-level-vars [file]
+(defn top-level-vars
+  "Collect source names introduced by top-level declarations."
+  [file]
   (into #{}
         (mapcat (fn [form]
                   (let [[h nm & forms] (:children form)]

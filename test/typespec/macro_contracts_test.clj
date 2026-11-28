@@ -477,6 +477,49 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-predicate-schemas-resolve-in-the-declaration-namespace
+  (let [schemas (parse/parse-string "rules.clj"
+                  "(ns rules (:refer-clojure :rename {string? text?}) (:require [demo.registry :as r]))
+(r/def ::version nat-int?)
+(r/def ::label text?)
+(r/def ::id clojure.core/keyword?)
+(r/def ::value :any)")
+        shadow (parse/parse-string "shadow.clj"
+                  "(ns shadow (:require [demo.registry :as r]))
+(defn string? [value] (number? value))
+(r/def ::custom string?)")
+        api (parse/parse-string "api.clj"
+              "(ns api (:refer-clojure :exclude [nat-int?])
+  (:require [rules :as r] [shadow :as sh] [malli.experimental :as m]))
+(defn nat-int? [value] (keyword? value))
+(m/defn version :- ::r/version [value :- ::r/version] value)
+(m/defn label :- :string [value :- ::r/label] (subs value 0))
+(m/defn identifier [value :- ::r/id] value)
+(m/defn custom [value :- ::sh/custom] value)
+(m/defn value :- ::r/value [value :- ::r/value] value)
+(m/defn local-predicate :- nat-int? [] :allowed)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/version 0)
+(a/version -1)
+(a/version 1N)
+(a/label \"ok\")
+(a/label 1)
+(a/identifier :label)
+(a/identifier \"label\")
+(a/custom 1)
+(a/value false)
+(a/value nil)")
+        issues (:diagnostics
+                (check/check-files [client schemas shadow api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

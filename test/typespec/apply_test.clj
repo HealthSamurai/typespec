@@ -14,6 +14,23 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest apply-concat-checks-sequence-items-and-result-bounds
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef flattened :args (s/cat :pieces (s/tuple (s/tuple string?) (s/tuple string? string?))))
+(defn flattened [pieces] (apply concat pieces))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (nth (a/flattened [[\"a\"] [\"b\" \"c\"]]) 2) 0)
+(inc (nth (a/flattened [[\"a\"] [\"b\" \"c\"]]) 2))
+(nth (a/flattened [[\"a\"] [\"b\" \"c\"]]) 3)
+(apply concat [[1] 42])
+(apply concat [])")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP330-02"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= ["a" "b" "c"] (vec (apply concat [["a"] ["b" "c"]]))))
+  (is (thrown? IllegalArgumentException (doall (apply concat [[1] 42])))))
+
 (deftest apply-conj-retains-spread-positions-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef appended :args (s/cat :tail (s/tuple string? int?)))

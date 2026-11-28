@@ -34,7 +34,8 @@
          finite-map-keys array-component array-read-type append-to-vectors checked-vector-into
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
-         boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types)
+         boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
+         checked-concat)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -6499,7 +6500,7 @@
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in})
+                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6542,6 +6543,7 @@
                           (#{'hash-map 'array-map} constructor) (constructed-map ctx node label types)
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'merge constructor) (merge-input-types ctx types)
+                          (= 'concat constructor) (checked-concat ctx nodes types)
                           (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
                           (#{'update 'update-in} constructor)
                           (apply-update ctx node label nodes types (= 'update-in constructor))
@@ -8474,13 +8476,16 @@
                          (when (every? :upper parts) (reduce +' 0 (map :upper parts))))
      (some t/assumption sources))))
 
-(defmethod special 'concat [ctx node _]
-  (let [args (args-of node)
-        sources (mapv #(eff ctx (infer ctx %)) args)]
+(defn- checked-concat [ctx nodes types]
+  (let [sources (mapv #(eff ctx %) types)]
     (cond
       (some #{t/never} sources) t/never
-      (report-invalid-sequence-args! ctx 'concat args sources) t/unknown
+      (report-invalid-sequence-args! ctx 'concat nodes sources) t/unknown
       :else (concatenated-sequences ctx sources))))
+
+(defmethod special 'concat [ctx node _]
+  (let [args (args-of node)]
+    (checked-concat ctx args (mapv #(infer ctx %) args))))
 
 (defn- flatten-kind [member]
   (case (:t member)

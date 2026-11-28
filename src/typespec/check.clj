@@ -9978,6 +9978,14 @@
                              :else current))))
             ctx facts)))
 
+(defn- possible-java-return-downcast? [ctx actual expected]
+  (let [env (dissoc (:env ctx) :strict-nil)
+        actual (t/resolve-t env actual)]
+    (and (:platform actual) (= :class (:t actual) (:t expected))
+         (not= (:name actual) (:name expected))
+         (t/sub? env expected actual)
+         (not (t/sub? env actual expected)))))
+
 (defn- check-defn [ctx node]
   (let [file (:file ctx) env (:env ctx)
         parts (env/defn-parts node)
@@ -10040,8 +10048,13 @@
                         (do (infer ctx' (first body)) (next body))
                         body)
                 body-ctx (apply-preconditions ctx' facts)
-                rty (infer-bound-body body-ctx forms (:ret declared))]
-            (when (seq forms) (check-return! body-ctx (last forms) rty (:ret declared)))))))
+                expected (:ret declared)
+                rty (infer-bound-body body-ctx forms expected)]
+            (when (seq forms)
+              (if (and (= :hints (:source v)) ret-hint (possible-java-return-downcast? body-ctx rty expected))
+                (let [[code message details] (incomplete-problem body-ctx rty expected {:reasons #{:java-downcast}})]
+                  (apply report! body-ctx (last forms) code message (mapcat identity details)))
+                (check-return! body-ctx (last forms) rty expected)))))))
     t/unknown))
 
 (defmethod special 'defn [ctx node _] (check-defn ctx node))

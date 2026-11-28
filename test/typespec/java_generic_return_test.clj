@@ -15,6 +15,29 @@
 (def ^:private builder (str owner "$Builder"))
 (def ^:private product (str owner "$Product"))
 
+(deftest return-hints-can-narrow-platform-references-with-an-incomplete-proof
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn hinted ^java.util.AbstractList []
+  (java.util.Arrays/asList (into-array String [\"value\"])))
+(s/fdef declared :args (s/cat) :ret java.util.AbstractList)
+(defn declared []
+  (java.util.Arrays/asList (into-array String [\"value\"])))
+(defn wrong ^String []
+  (java.util.Arrays/asList (into-array String [\"value\"])))
+(defn wrong-exact ^java.util.ArrayList [] (java.util.LinkedList.))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef size :args (s/cat :value java.util.AbstractList) :ret int?)
+(defn size [value] (count value))
+(size (a/hinted))
+(size \"invalid\")")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 3 "TSP210-01" :warning] ["api.clj" 6 "TSP2322" :error]
+            ["api.clj" 8 "TSP2322" :error] ["api.clj" 9 "TSP2322" :error]
+            ["client.clj" 5 "TSP2345" :error]]
+           (mapv (juxt :file (comp :row :pos) :code :severity) issues))
+        (pr-str issues))
+    (is (= #{:java-downcast} (:reasons (first issues))))))
+
 (deftest java-require-non-null-preserves-its-argument-type
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
   (:import [java.util Objects]))

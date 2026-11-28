@@ -1541,6 +1541,26 @@
             ":missing" ":missing" "t/never"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest apply-checks-key-selection-with-tuple-and-nonempty-tails
+  (let [provider (parse/parse-string "provider.clj" "(ns provider (:require [clojure.spec.alpha :as s]))
+(s/def ::score number?)
+(s/def ::row (s/keys :req-un [::score]))
+(s/fdef low :args (s/cat :rows (s/tuple ::row ::row)) :ret ::row)
+(defn low [rows] (apply min-key :score rows))
+(s/fdef high :args (s/cat :rows (s/coll-of ::row :kind vector? :min-count 1)) :ret ::row)
+(defn high [rows] (apply max-key :score rows))")
+        client (parse/parse-string "client.clj" "(ns client (:require [provider :as p]))
+(inc (:score (p/low [{:score 1} {:score 2}])))
+(inc (:score (p/high [{:score 1} {:score 2}])))
+(apply max-key 42 [:single])
+(apply min-key :score [])
+(apply max-key :score [{:score \"invalid\"} {:score 2}])")
+        result (check/check-files [client provider] {})]
+    (is (= [["client.clj" 5 "TSP2554"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ":single" (main/type-at result "client.clj" 4 1)))))
+
 (deftest max-key-checks-numeric-keys-and-returns-a-candidate
   (let [r (checked "(max-key 42 :only)
 (max-key count \"a\" \"bb\")

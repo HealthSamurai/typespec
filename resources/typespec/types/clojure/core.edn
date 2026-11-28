@@ -29,6 +29,8 @@
  clojure.core/>=         [number? & number? :-> boolean?]
  clojure.core/min        ([int? & int? :-> int?] [number? & number? :-> number?])
  clojure.core/max        ([int? & int? :-> int?] [number? & number? :-> number?])
+ clojure.core/min-key    [t/unknown t/unknown & t/unknown :-> t/unknown]
+ clojure.core/max-key    [t/unknown t/unknown & t/unknown :-> t/unknown]
  clojure.core/quot       ([int? int? :-> int?] [number? number? :-> number?])
  clojure.core/rem        ([int? int? :-> int?] [number? number? :-> number?])
  clojure.core/mod        ([int? int? :-> int?] [number? number? :-> number?])

@@ -6147,6 +6147,33 @@
 (defmethod special 'hash-set [ctx node _]
   (constructed-set (mapv #(infer ctx %) (args-of node))))
 
+(defn- checked-key-selection [ctx node label [key-node & values] [key-type & types]]
+  (let [infer-key #(or key-type (when key-node (infer ctx key-node)))]
+    (cond
+      (empty? values)
+      (do (infer-key)
+          (report! ctx node "TSP2554" (str label " expects a key function and at least one value"))
+          t/unknown)
+
+      (some #{t/never} types) (do (infer-key) t/never)
+      (= t/never key-type) t/never
+      (empty? (rest values)) (if (= t/never (infer-key)) t/never (first types))
+
+      :else
+      (let [value (apply t/union types)
+            score (if (and key-type (:synthetic key-node))
+                    (call-inferred-target ctx key-node {:type key-type :label label} [value])
+                    (apply-fn-node ctx key-node [value]))
+            number (t/prim :number)]
+        (when (= :mismatch (:status (t/sub-result (:env ctx) (eff ctx score) number)))
+          (assignable! ctx key-node score number))
+        (if (= t/never score) t/never value)))))
+
+(doseq [head '[min-key max-key]]
+  (defmethod special head [ctx node _]
+    (let [[_ & values :as args] (args-of node)]
+      (checked-key-selection ctx node head args (cons nil (mapv #(infer ctx %) values))))))
+
 (defmethod special 'apply [ctx node _]
   (let [[f & args] (args-of node)]
     (if (empty? args)
@@ -6162,6 +6189,7 @@
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
             constructor (when exact? (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set}))
+            selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
             unary-refiner (when exact? (core-callback-refiner ctx f))
@@ -6197,6 +6225,7 @@
                           (= 'list constructor) (constructed-list ctx types)
                           (#{'hash-map 'array-map} constructor) (constructed-map ctx node label types)
                           (= 'hash-set constructor) (constructed-set types)
+                          selector (checked-key-selection ctx node label nodes types)
                           (or (some? positional-index) (some? entry-index))
                           (if (= 1 (count types))
                             (if (some? positional-index)
@@ -6225,9 +6254,12 @@
             (t/with-assumption
              (apply t/union
                     (for [{:keys [items exact?]} candidates]
-                      (let [nodes (if exact? (spread-tail-nodes tail items) (repeat (count items) element-node))]
-                        (call-fn ctx node label (if exact? shape general) (into prefix nodes)
-                                 (into prefix-types items)))))
+                      (let [nodes (if exact? (spread-tail-nodes tail items) (repeat (count items) element-node))
+                            nodes (into prefix nodes)
+                            types (into prefix-types items)]
+                        (if selector
+                          (checked-key-selection ctx node label nodes types)
+                          (call-fn ctx node label (if exact? shape general) nodes types)))))
              (t/assumption tail-type)))
 
           :else
@@ -8776,33 +8808,6 @@
            :else (length/with-bounds {:t :map-of :k (:element key-shape) :v (:element value-shape)}
                                      lower upper))
          (or (t/assumption keys) (t/assumption values)))))))
-
-(defn- check-key-extremum [ctx node head]
-  (let [[f & values] (args-of node)
-        candidates (mapv #(infer ctx %) values)]
-    (cond
-      (empty? candidates)
-      (do (when f (infer ctx f))
-          (report! ctx node "TSP2554" (str head " expects a key function and at least one value"))
-          t/unknown)
-
-      (some #{t/never} candidates) (do (infer ctx f) t/never)
-
-      (= 1 (count candidates))
-      (if (= t/never (infer ctx f)) t/never (first candidates))
-
-      :else
-      (let [value (apply t/union candidates)
-            key-type (apply-fn-node ctx f [value])]
-        (when (= :mismatch (:status (t/sub-result (:env ctx) (eff ctx key-type) (t/prim :number))))
-          (assignable! ctx f key-type (t/prim :number)))
-        (if (= t/never key-type) t/never value)))))
-
-(defmethod special 'max-key [ctx node _]
-  (check-key-extremum ctx node 'max-key))
-
-(defmethod special 'min-key [ctx node _]
-  (check-key-extremum ctx node 'min-key))
 
 (defn- literal-collection-count [node]
   (cond

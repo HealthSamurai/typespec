@@ -503,6 +503,29 @@
     (is (= [:api/title :schema/alias :schema/maybe-title]
            (get dependencies :schema/maybe-title)))))
 
+(deftest arithmetic-preserves-guaranteed-floating-point-results
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn radians ^double [^double degrees] (* degrees (/ Math/PI 180.0)))
+(s/fdef combine :args (s/cat :x number?) :ret double?)
+(defn combine [x] (+ x 1.25))
+(defn adjust [^double x] (- 2M x))
+(s/fdef approximate :args (s/cat :x double?) :ret double?)
+(defn approximate [x] x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/approximate (a/radians 1.0))
+(a/approximate (a/combine 1M))
+(a/approximate (a/adjust 1.0))
+(a/approximate (/ 1 2))
+(a/approximate (+ 1M 2))
+(+ \"invalid\" 1.0)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (double? (* 1.0 (/ Math/PI 180.0))))
+  (is (double? (+ 1M 1.25)))
+  (is (ratio? (/ 1 2))))
+
 (deftest ratios-and-big-decimals-do-not-satisfy-floating-point-contracts
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef approximate :args (s/cat :x double?) :ret double?)

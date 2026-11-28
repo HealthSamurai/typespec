@@ -4023,6 +4023,16 @@
         inputs (infer-call-arguments ctx node args (matching-arities type (count args)))]
     [inputs (call-fn ctx node (str sym) type args inputs)]))
 
+(doseq [head '[+ - * /]]
+  (defmethod special head [ctx node _]
+    (let [[inputs result] (core-call-result ctx node)
+          env (:env ctx)]
+      (if (and (= (t/prim :number) (t/strip result))
+               (some #(guards/proves? env % (t/prim :double)) inputs)
+               (every? #(guards/proves? env % (t/prim :number)) inputs))
+        (t/with-assumption (t/prim :double) (or (t/assumption result) (some t/assumption inputs)))
+        result))))
+
 (doseq [[head class-name] '{file-seq "clojure.lang.LazySeq"
                             iterator-seq "clojure.lang.LazySeq"
                             enumeration-seq "clojure.lang.EnumerationSeq"}]

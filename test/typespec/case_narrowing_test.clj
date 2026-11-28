@@ -45,6 +45,40 @@
     (is (= String (type tagged)))
     (is (not= String (class tagged)))))
 
+(deftest equality-with-quoted-symbol-refines-a-spec-variant
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def :text/kind '#{label})
+(s/def :text/value string?)
+(s/def :count/kind '#{count})
+(s/def :count/value int?)
+(s/def ::text (s/keys :req-un [:text/kind :text/value]))
+(s/def ::count (s/keys :req-un [:count/kind :count/value]))
+(s/def ::event (s/or :text ::text :count ::count))
+(s/fdef render :args (s/cat :event ::event) :ret string?)
+(defn render [{:keys [kind value]}]
+  (if (= kind 'label) (subs value 0) (str (inc value))))
+(s/fdef render-again :args (s/cat :event ::event) :ret string?)
+(defn render-again [event]
+  (if (not= (quote label) (:kind event))
+    (str (inc (:value event)))
+    (subs (:value event) 0)))
+(s/fdef wrong :args (s/cat :event ::event) :ret any?)
+(defn wrong [{:keys [kind value]}] (when (= kind 'label) (inc value)))
+(s/fdef conditional :args (s/cat :event ::event :label symbol?) :ret any?)
+(defn conditional [{:keys [kind value]} label]
+  (if (= kind label) (inc value) 0))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render {:kind 'label :value \"hello\"})
+(a/render-again {:kind 'count :value 1})
+(a/render {:kind 'label :value 1})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 18 "TSP2345"] ["api.clj" 21 "TSP2345"]
+            ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (defn- checked [source]
   (check/check-files [(parse/parse-string "events.clj" (str specs source))] {:strict true :strict-nil true}))
 

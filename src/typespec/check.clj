@@ -735,6 +735,17 @@
 (defn- literal-type [v]
   (if (nil? v) t/nil-t (t/lit v)))
 
+(defn- reader-parameter-token? [value]
+  ;; The reader can replace these tokens inside an anonymous function.
+  (boolean (re-matches #"%(?:&|[0-9]+)?" (name value))))
+
+(defn- equality-literal-type [node]
+  (if (literal-node? node)
+    (literal-type (:val node))
+    (let [value (stable-map-key node)]
+      (when (and (symbol? value) (not (reader-parameter-token? value)))
+        (t/lit value)))))
+
 (defn- finite-value? [ty]
   (#{:lit :nil} (:t ty)))
 
@@ -1085,14 +1096,18 @@
       (= 'or h) (logical-contexts ctx args false)
 
       (and (#{'= 'not=} h) (= 2 (count args)))
-      (let [branches (or (class-equality-contexts ctx a b)
+      (let [literal-a (equality-literal-type a)
+            literal-b (equality-literal-type b)
+            value-a (:val literal-a)
+            value-b (:val literal-b)
+            branches (or (class-equality-contexts ctx a b)
                          (class-equality-contexts ctx b a)
-                         (cond (and (literal-node? a) (literal-node? b))
-                               (if (= (:val a) (:val b)) [ctx nil] [nil ctx])
-                               (literal-node? b) (or (count-equality-contexts ctx a (:val b))
-                                                     (equality-contexts ctx a (:val b)))
-                               (literal-node? a) (or (count-equality-contexts ctx b (:val a))
-                                                     (equality-contexts ctx b (:val a))))
+                         (cond (and literal-a literal-b)
+                               (if (= value-a value-b) [ctx nil] [nil ctx])
+                               literal-b (or (count-equality-contexts ctx a value-b)
+                                             (equality-contexts ctx a value-b))
+                               literal-a (or (count-equality-contexts ctx b value-a)
+                                             (equality-contexts ctx b value-a)))
                          [ctx ctx])]
         (if (= '= h) branches (vec (reverse branches))))
 
@@ -4668,8 +4683,7 @@
 (defn- case-label? [node]
   (or (literal-node? node)
       (and (= :sym (:op node)) (empty? (:directives node)) (not (env/tag-node node))
-           ;; The reader can replace these tokens inside an anonymous function.
-           (not (re-matches #"%(?:&|[0-9]+)?" (name (:val node)))))))
+           (not (reader-parameter-token? (:val node))))))
 
 (defn- case-tag-type? [int-mode? {:keys [t val]}]
   (or (= :nil t)

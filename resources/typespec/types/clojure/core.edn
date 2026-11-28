@@ -111,6 +111,7 @@
  clojure.core/future?    [any? :-> boolean?]
  clojure.core/delay?     [any? :-> boolean?]
  clojure.core/var?       [any? :-> boolean?]
+ clojure.core/class?     [any? :-> boolean?]
  clojure.core/bound?     [& clojure.lang.Var :-> boolean?]
  clojure.core/thread-bound? [& clojure.lang.Var :-> boolean?]
  clojure.core/find-var    [symbol? :-> (s/nilable clojure.lang.Var)]

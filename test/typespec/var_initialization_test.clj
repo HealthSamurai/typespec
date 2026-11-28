@@ -14,6 +14,25 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest class-predicate-narrows-the-successful-branch-after-resolve
+  (let [result (checked "(clojure.spec.alpha/fdef inspect :args (clojure.spec.alpha/cat :name symbol?) :ret string?)
+(defn inspect [name]
+  (let [klass (resolve name)]
+    (when-not (clojure.core/class? klass) (throw (IllegalArgumentException.)))
+    (.getCanonicalName ^Class klass)))"
+                        "(subs (p/inspect 'String) 0)
+(inc (p/inspect 'String))
+(p/inspect nil)")]
+    (is (= [["consumer.clj" 3 "TSP2345"] ["consumer.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [class-name (fn [sym]
+                     (let [klass (resolve sym)]
+                       (when-not (class? klass) (throw (IllegalArgumentException.)))
+                       (.getCanonicalName ^Class klass)))]
+    (is (= "java.lang.String" (class-name 'String)))
+    (is (thrown? IllegalArgumentException (class-name 'clojure.core/map)))))
+
 (deftest resolve-distinguishes-qualified-symbols-from-class-names
   (let [result (checked "(defn lookup [] (resolve 'clojure.core/map))
 (defn maybe-bound [] (when-let [v (lookup)] (bound? v)))"

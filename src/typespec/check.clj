@@ -865,6 +865,7 @@
 (def ^:private jvm-type-predicates
   '{future? "java.util.concurrent.Future"
     delay? "clojure.lang.Delay"
+    class? "java.lang.Class"
     var? "clojure.lang.Var"
     volatile? "clojure.lang.Volatile"})
 

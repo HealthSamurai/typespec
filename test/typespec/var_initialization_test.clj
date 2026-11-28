@@ -14,6 +14,25 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest current-namespace-uses-the-built-in-var-hint
+  (let [result (checked "(defn current [] *ns*)"
+                        "(ns-name (p/current))
+(.getName clojure.core/*ns*)
+(.getName *ns*)
+(inc (p/current))
+(let [*ns* 3] (inc *ns*))")]
+    (is (= [[5 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "symbol?" (main/type-at result "consumer.clj" 2 1))))
+  (let [shadow (parse/parse-string "shadow.clj"
+                                  "(ns shadow (:refer-clojure :exclude [*ns*]))
+(def ^String *ns* \"value\")
+(subs *ns* 0)
+(.length *ns*)")]
+    (is (empty? (codes (check/check-files [shadow] {})))))
+  (is (= 'clojure.lang.Namespace (:tag (meta #'*ns*))))
+  (is (instance? clojure.lang.Namespace *ns*)))
+
 (deftest requiring-resolve-checks-qualification-and-returns-optional-vars
   (let [result (checked "(defn target [] :ready)
 (defmulti dispatch identity)

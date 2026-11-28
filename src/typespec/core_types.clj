@@ -78,6 +78,10 @@
   "Built-in declarations as types: var symbol -> parsed signature."
   (:table declarations))
 
+(def root-classes
+  "JVM type hints on the roots of built-in Vars."
+  '{clojure.core/*ns* "clojure.lang.Namespace"})
+
 (def ^:private metadata-namespaces
   '#{clojure.core clojure.string clojure.set clojure.walk clojure.edn
      clojure.pprint clojure.test clojure.spec.alpha})

@@ -2051,7 +2051,9 @@
   (or (var-type ctx sym)
       (when-let [source (get-in ctx [:env :var-imports sym])]
         (or (var-type ctx source) (get core/table source)))
-      (get core/table sym)))
+      (get core/table sym)
+      (when-let [class-name (get core/root-classes sym)]
+        (t/platform (t/class-type class-name) class-name))))
 
 (defn- resolve-var
   "Resolve a Var name without reading its root."
@@ -2121,8 +2123,12 @@
     (let [file (:file ctx)
           resolved (env/resolve-sym file sym)
           full (if (qualified-symbol? resolved) resolved (symbol (str (:ns file)) (name resolved)))
-          {:keys [constant hint]} (env/unique-var-initializer (:env ctx) full)]
-      (or (:class constant) (:class hint)))))
+          {:keys [constant hint]} (env/unique-var-initializer (:env ctx) full)
+          core-root (if (or (qualified-symbol? resolved)
+                            (contains? (get-in ctx [:env :ns-defs (:ns file)]) resolved))
+                      full
+                      (symbol "clojure.core" (name resolved)))]
+      (or (:class constant) (:class hint) (get core/root-classes core-root)))))
 
 (defn- java-field-type [class-name]
   (let [value-class (if (= "char" class-name) "java.lang.Character" class-name)]

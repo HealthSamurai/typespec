@@ -59,6 +59,8 @@ origin: TypeScript
 `find-ns` принимает символ и возвращает `Namespace` или `nil`.
 `the-ns` и `ns-name` принимают символ или `Namespace`. При успешном
 вызове результатом служит соответственно `Namespace` или символ.
+`intern` принимает символ namespace или объект `Namespace`, простое
+имя и необязательное начальное значение. Возвращает объект `Var`.
 `ns-publics`, `ns-interns` и `ns-refers` возвращают карты символов в `Var`.
 `ns-imports` и `ns-aliases` сохраняют типы `Class` и `Namespace` соответственно.
 В `ns-map` значения имеют объединённый тип `Var` или `Class`.

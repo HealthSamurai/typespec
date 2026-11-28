@@ -120,6 +120,8 @@
  clojure.core/find-ns     [symbol? :-> (s/nilable clojure.lang.Namespace)]
  clojure.core/the-ns      [(t/or symbol? clojure.lang.Namespace) :-> clojure.lang.Namespace]
  clojure.core/ns-name     [(t/or symbol? clojure.lang.Namespace) :-> symbol?]
+ clojure.core/intern      ([(t/or symbol? clojure.lang.Namespace) simple-symbol? :-> clojure.lang.Var]
+                           [(t/or symbol? clojure.lang.Namespace) simple-symbol? any? :-> clojure.lang.Var])
  clojure.core/ns-publics  [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? clojure.lang.Var)]
  clojure.core/ns-interns  [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? clojure.lang.Var)]
  clojure.core/ns-refers   [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? clojure.lang.Var)]

@@ -149,6 +149,28 @@
     (is (identical? #'map (get (ns-publics n) 'map)))
     (is (= String (get (ns-imports n) 'String)))))
 
+(deftest intern-exposes-the-var-type-across-files
+  (let [result (checked "(defn marker [] (intern *ns* 'marker 3))"
+                        "(bound? (p/marker))
+(inc (p/marker))
+(intern 'provider 'empty-marker)
+(intern *ns* :marker)
+(intern *ns* 'provider/marker)
+(intern :bogus 'marker 2)
+(intern *ns*)")]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [n (create-ns (gensym "typespec.intern-probe"))]
+    (try
+      (let [v (intern n 'marker)]
+        (is (var? v))
+        (is (not (bound? v)))
+        (is (identical? v (intern (ns-name n) 'marker 3)))
+        (is (= 3 @v)))
+      (is (thrown? IllegalArgumentException (intern n 'other/marker)))
+      (finally (remove-ns (ns-name n))))))
+
 (deftest namespace-accessors-export-namespace-and-symbol-types
   (let [result (checked "(defn core-ns [] (the-ns 'clojure.core))
 (defn ns-label [] (ns-name (core-ns)))"

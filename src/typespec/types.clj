@@ -599,6 +599,9 @@
                      false)
       (= :class st) (case tt
                       :class (or (class-sub? (:name s) (:name t))
+                                 (and (:future-result s)
+                                      (#{"clojure.lang.IPending" "clojure.lang.IDeref"
+                                         "clojure.lang.IBlockingDeref"} (:name t)))
                                  (when (= "clojure.lang.ISeq" (:name s))
                                    (inconclusive-sequence-kind! :seq (:name t))))
                       :atom (and (class-sub? (:name s) "clojure.lang.Atom")

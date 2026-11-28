@@ -44,6 +44,10 @@ origin: TypeScript
 `ex-data`, `ex-message` и `ex-cause` принимают произвольное значение и возвращают соответственно мапу, строку и `Throwable` с возможным `nil`.
 `future-cancel`, `future-cancelled?` и `future-done?` принимают JVM `Future`
 и возвращают `boolean?`, включая работу с `CompletableFuture`.
+`realized?` принимает `clojure.lang.IPending` и возвращает `boolean?`.
+Известные значения `delay`, `future` и `future-call` поддерживают этот
+интерфейс. Для произвольного JVM `Future` требуется доказательство
+совместимости с `IPending`.
 `get-thread-bindings` возвращает карту с ключами `Var`.
 `push-thread-bindings` принимает `Associative`, а обе операции изменения
 стека привязок возвращают `nil`.

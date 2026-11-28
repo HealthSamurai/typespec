@@ -58,6 +58,33 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest realized-checks-the-pending-interface
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn deferred [] (delay 3))
+(defn pending [] (future 3))
+(defn started [] (future-call (constantly :value)))
+(defn delayed? [] (realized? (deferred)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(realized? (a/pending))
+(realized? (a/started))
+(mapv realized? [(a/pending) (a/deferred)])
+(inc (a/delayed?))
+(realized? 42)
+(realized? (java.util.concurrent.CompletableFuture.))
+(realized?)")
+        result (check/check-files [client api] {})]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["boolean?" "boolean?"] (mapv #(main/type-at result "client.clj" % 1) [2 3]))))
+  (let [d (delay 3)
+        f (future 3)]
+    (is (false? (realized? d)))
+    (is (= 3 @d @f))
+    (is (realized? d))
+    (is (realized? f)))
+  (is (thrown? ClassCastException (realized? (java.util.concurrent.CompletableFuture.)))))
+
 (deftest with-bindings-star-checks-and-returns-the-callback-call
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef length :args (s/cat :text string?) :ret int?)

@@ -6224,6 +6224,23 @@
            (str label " expects " (str/join " or " expected) " argument(s), got " actual))
   t/unknown)
 
+(defn- sorted-map-by-result [ctx node label at [comparator & pairs :as inputs] fixed?]
+  (cond
+    (nil? comparator) (apply-arity! ctx node label ["1+"] 0)
+    (some #{t/never} inputs) t/never
+    (and fixed? (odd? (count pairs)))
+    (do (report! ctx node "TSP2554" (str label " expects complete key/value pairs")) t/unknown)
+    :else
+    (let [contract (t/union (t/prim :fn) (t/class-type "java.util.Comparator"))
+          contract (if (< (count pairs) 4) (t/union contract t/nil-t) contract)]
+      (when (= :mismatch (:status (t/sub-result (:env ctx) (eff ctx comparator) contract)))
+        (assignable! ctx at comparator contract))
+      (t/class-type "clojure.lang.PersistentTreeMap"))))
+
+(defmethod special 'sorted-map-by [ctx node _]
+  (let [args (args-of node)]
+    (sorted-map-by-result ctx node "sorted-map-by" (first args) (mapv #(infer ctx %) args) true)))
+
 (defn- check-spread-collection-target! [ctx node type class-name]
   (let [expected (t/union t/nil-t (t/class-type class-name))]
     (when (= :mismatch (:status (t/sub-result (:env ctx) (eff ctx type) expected)))
@@ -6509,7 +6526,7 @@
             exact? (some? known-spreads)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
                                                     'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat
-                                                    'map 'juxt})
+                                                    'map 'juxt 'sorted-map-by})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6551,6 +6568,7 @@
                           (= 'list constructor) (constructed-list ctx types)
                           (#{'hash-map 'array-map} constructor) (constructed-map ctx node label types)
                           (= 'hash-set constructor) (constructed-set types)
+                          (= 'sorted-map-by constructor) (sorted-map-by-result ctx node label (first nodes) types true)
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'concat constructor) (checked-concat ctx nodes types)
                           (= 'map constructor) (apply-map-sequences ctx node label nodes types)
@@ -6603,6 +6621,9 @@
 
           (and (= 'juxt constructor) (every? #(#{:coll :nil} (:t %)) tail-members))
           (spread-juxt-type ctx prefix prefix-types tail tail-type)
+
+          (and (= 'sorted-map-by constructor) (seq prefix))
+          (sorted-map-by-result ctx node (str "apply " (parse/unparse f)) (first prefix) prefix-types false)
 
           candidates
           (let [label (str "apply " (parse/unparse f))

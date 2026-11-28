@@ -39,6 +39,29 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest sorted-map-by-checks-the-comparator-and-known-pairs
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn settings [& kvs] (apply sorted-map-by compare kvs))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(ex-info \"test\" (a/settings :a 1))
+(inc (a/settings :a 1))
+(sorted-map-by (fn [x y] (compare x y)) :a 1 :b 2)
+(sorted-map-by (java.util.Comparator/naturalOrder) :a 1 :b 2)
+(sorted-map-by nil :a 1)
+(sorted-map-by 42 :a 1)
+(sorted-map-by nil :a 1 :b 2)
+(sorted-map-by compare :a)
+(apply sorted-map-by [compare :a])
+(apply sorted-map-by [])")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]
+            ["client.clj" 9 "TSP2554"] ["client.clj" 10 "TSP2554"] ["client.clj" 11 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (instance? clojure.lang.PersistentTreeMap (sorted-map-by nil :a 1)))
+  (is (= ["aa"] (keys (sorted-map-by #(compare (count %1) (count %2)) "aa" 1 "bb" 2))))
+  (is (thrown? NullPointerException (sorted-map-by nil :a 1 :b 2))))
+
 (deftest apply-update-in-checks-a-tuple-path-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::count int?)

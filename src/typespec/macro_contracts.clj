@@ -47,6 +47,9 @@
       (when (every? schema-metadata-key? (keys options)) (rest args)))
     (or args [])))
 
+(def ^:private malli-open-map
+  (with-meta {:t :map :req {} :opt {} :inferred true} {::plain-map true}))
+
 (def ^:private malli-builtin-types
   {:any t/any
    :string (t/prim :string)
@@ -57,7 +60,7 @@
    :qualified-keyword (t/qualification-target 'qualified-keyword?)
    :qualified-symbol (t/qualification-target 'qualified-symbol?)
    :uuid (t/prim :uuid)
-   :map (t/prim :map)
+   :map (with-meta (t/prim :map) {::plain-map true})
    :some t/some-t
    :nil t/nil-t})
 
@@ -87,7 +90,26 @@
       (let [fields (mapv (partial malli-map-entry read-schema) entries)]
         (when (and (every? some? fields) (= (count fields) (count (into #{} (map second) fields))))
           (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
-                  {:t :map :req {} :opt {} :inferred true} fields))))))
+                  malli-open-map fields))))))
+
+(defn- merge-malli-maps [left right]
+  (let [fields (for [section [:req :opt]
+                     [key type] (get right section)]
+                 [section key type])]
+    (reduce (fn [shape [section key right-type]]
+              (let [left-type (or (get-in shape [:req key]) (get-in shape [:opt key]))
+                    type (if (and (-> left-type meta ::plain-map) (-> right-type meta ::plain-map))
+                           (merge-malli-maps left-type right-type)
+                           right-type)
+                    other (if (= :req section) :opt :req)]
+                (-> shape (update other dissoc key) (assoc-in [section key] type))))
+            (assoc malli-open-map :req (get left :req {}) :opt (get left :opt {}))
+            fields)))
+
+(defn- malli-merge-type [read-schema children]
+  (let [types (mapv read-schema children)]
+    (when (and (seq types) (every? (comp ::plain-map meta) types))
+      (reduce merge-malli-maps types))))
 
 (defn- malli-literal-type [node]
   (when (empty? (:directives node))
@@ -131,8 +153,9 @@
       (let [branches (mapv (partial malli-multi-branch read-schema) entries)]
         (when (and (seq branches) (every? some? branches) (apply distinct? (map first branches)))
           (let [dispatch (when (= :kw (:op (:dispatch options))) (:val (:dispatch options)))]
-            (vary-meta (apply t/union (map (partial malli-dispatch-branch dispatch) branches))
-                       assoc ::t/unchecked-contract true)))))))
+            (-> (apply t/union (map (partial malli-dispatch-branch dispatch) branches))
+                (vary-meta dissoc ::plain-map)
+                (vary-meta assoc ::t/unchecked-contract true))))))))
 
 (defn- malli-length-bounds [properties]
   (if-not properties
@@ -185,14 +208,15 @@
                                     (or (= :schema kind)
                                         (and (= :kw (:op child)) (qualified-keyword? (:val child)))))
                            (read-schema child)))
-        :and (t/predicate-intersection (keep read-schema children))
+        :and (some-> (t/predicate-intersection (keep read-schema children)) (vary-meta dissoc ::plain-map))
+        :merge (malli-merge-type read-schema children)
         :multi (malli-multi-type read-schema args)
         :maybe (when (= 1 (count children))
                  (when-let [type (read-schema (first children))]
                    (t/union type t/nil-t)))
         :or (let [branches (mapv read-schema children)]
               (when (and (seq branches) (every? some? branches))
-                (apply t/union branches)))
+                (vary-meta (apply t/union branches) dissoc ::plain-map)))
         := (when (= 1 (count children)) (malli-literal-type (first children)))
         :enum (let [members (mapv malli-literal-type children)]
                 (when (and (seq members) (every? some? members))

@@ -591,6 +591,45 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-merge-maps-use-right-requiredness-and-merge-nested-schemas
+  (let [schemas (parse/parse-string "rules.clj"
+                  "(ns rules (:require [demo.registry :as reg]))
+(reg/def ::base [:map [:label :string] [:port :int] [:meta [:map [:region :string] [:owner :keyword]]]])
+(reg/def ::settings
+  [:merge {:title \"connection\"} [:ref ::base]
+   [:map [:port {:optional true} :string] [:meta [:map [:revision :int] [:owner :string]]]]])")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [rules :as r] [malli.experimental :as m]))
+(m/defn display :- :string [{:keys [label port meta]} :- ::r/settings]
+  (str (subs label 0) (or port \"\") (subs (:owner meta) 0) (inc (:revision meta))))
+(m/defn bad-return :- ::r/settings [] {:label \"ok\" :meta {:region \"west\" :owner :bad :revision 1}})
+(m/defn right-required [v :- [:merge [:map [:host {:optional true} :string]] [:map [:host :keyword]]]] v)
+(m/defn opaque [v :- [:merge [:map [:name :string]] [custom/schema]]] v)
+(m/defn opaque-or [v :- [:merge [:or [:map [:a :int]] [:map [:a :int]]] [:map [:b :int]]]] v)
+(m/defn bare-map [v :- [:merge [:map [:meta [:map [:region :string]]]] [:map [:meta :map]]]] v)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/display {:label \"ok\" :meta {:region \"west\" :owner \"H\" :revision 1}})
+(a/display {:label \"ok\" :port \"5432\" :meta {:region \"west\" :owner \"H\" :revision 1}})
+(a/display {:label \"ok\" :port 5432 :meta {:region \"west\" :owner \"H\" :revision 1}})
+(a/display {:label \"ok\" :meta {:owner \"H\" :revision 1}})
+(a/display {:label \"ok\" :meta {:region \"west\" :owner \"H\"}})
+(a/right-required {:host :eu})
+(a/right-required {})
+(a/opaque {})
+(a/opaque-or {})
+(a/bare-map {:meta {:region \"west\"}})
+(a/bare-map {:meta {}})")
+        issues (:diagnostics
+                (check/check-files [client schemas api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}}))]
+    (is (= [["api.clj" 4 "TSP2322"] ["client.clj" 4 "TSP2322"] ["client.clj" 5 "TSP2322"]
+            ["client.clj" 6 "TSP2322"] ["client.clj" 8 "TSP2741"] ["client.clj" 12 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

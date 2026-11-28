@@ -10260,6 +10260,12 @@
       (do (record! ctx xf (t/prim :fn))
           (assoc input :lower (min 1 lower)))
 
+      (and (= 'medley.core/distinct-by head) f (empty? more)
+           (not (contains? (get-in ctx [:env :ns-defs 'medley.core]) 'distinct-by)))
+      (do (record! ctx xf (t/prim :fn))
+          (if (= t/never element) (infer ctx f) (apply-fn-node ctx f [element]))
+          (assoc input :lower (min 1 lower)))
+
       (and (= 'partition-all head) f (empty? more))
       (let [output (partition-all-transducer-output ctx f input)]
         (record! ctx xf (t/prim :fn))

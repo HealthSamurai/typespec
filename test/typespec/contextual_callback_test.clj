@@ -551,6 +551,35 @@
            (mapv (juxt :file (comp :row :pos) :code :message) ds))
         (pr-str ds))))
 
+(deftest into-medley-distinct-by-preserves-nonempty-input
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s] [medley.core :as m]))
+(s/def ::labels (s/coll-of string? :kind vector? :min-count 1))
+(s/fdef labels :args (s/cat :xs ::labels) :ret ::labels)
+(defn labels [xs] (into [] (comp (map #(subs % 0)) (m/distinct-by count)) xs))
+(s/fdef invalid :args (s/cat :xs ::labels) :ret any?)
+(defn invalid [xs] (into [] (m/distinct-by inc) xs))
+(s/fdef impossible :args (s/cat :xs (s/tuple string? string?)) :ret (s/tuple string? string?))
+(defn impossible [xs] (into [] (m/distinct-by count) xs))
+(defn empty-source [] (into [:seed] (m/distinct-by inc) []))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/labels [\"a\" \"b\" \"cat\"])
+(a/labels [])
+(a/labels [7])
+(a/empty-source)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 6 "TSP2345"] ["api.clj" 8 "TSP330-01"]
+            ["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [source (parse/parse-string "medley/core.clj" "(ns medley.core) (defn distinct-by [f] (map f))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [medley.core :as m]))
+(into [] (m/distinct-by count) [\"word\"])")
+        issues (:diagnostics (check/check-files [source client] {}))]
+    (is (= ["TSP210-01"] (mapv :code issues)) (pr-str issues))))
+
 (deftest into-transducers-preserve-proven-output-lengths
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [clojure.spec.alpha :as s]))

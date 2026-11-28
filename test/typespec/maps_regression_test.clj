@@ -39,6 +39,26 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest apply-assoc-types-pairs-from-contracts-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef add-settings :args (s/cat :pair (s/tuple #{:host} string?)))
+(defn add-settings [pair] (apply assoc {:port 5432} pair))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (:host (a/add-settings [:host \"db\"])) 0)
+(inc (:host (a/add-settings [:host \"db\"])))
+(inc (nth (apply assoc [1 \"x\"] [1 2]) 1))
+(subs (:host (apply assoc nil [:host \"db\"])) 0)
+(apply assoc [1 :key 2])
+(apply assoc [nil :key])
+(apply assoc [nil :key 1 :odd])")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2554"] ["client.clj" 8 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [1 2] (apply assoc [1 "x"] [1 2])))
+  (is (thrown? IllegalArgumentException (apply assoc [nil :key 1 :odd]))))
+
 (deftest apply-dissoc-keeps-other-keys-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::keep string?)

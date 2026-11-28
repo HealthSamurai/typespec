@@ -6211,6 +6211,16 @@
     (when (= :mismatch (:status (t/sub-result (:env ctx) (eff ctx type) expected)))
       (assignable! ctx node type expected))))
 
+(defn- apply-assoc [ctx node label nodes inputs]
+  (let [arity (count inputs)]
+    (cond
+      (< arity 3) (apply-arity! ctx node label ["3+"] arity)
+      (even? arity) (do (report! ctx node "TSP2554" "apply assoc expects complete key/value pairs") t/unknown)
+      :else (let [target (first inputs)]
+              (check-spread-collection-target! ctx (first nodes) target "clojure.lang.Associative")
+              (assoc-entries ctx target
+                             (map vector (partition 2 (rest nodes)) (partition 2 (rest inputs))))))))
+
 (defn- apply-key-lookup [ctx node label key args]
   (let [[source not-found] args
         not-found (or not-found t/nil-t)
@@ -6439,7 +6449,8 @@
             spreads (spread-tail-types ctx tail tail-members)
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
-            constructor (when exact? (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge 'dissoc}))
+            constructor (when exact?
+                          (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge 'dissoc 'assoc}))
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6479,6 +6490,7 @@
                           (#{'hash-map 'array-map} constructor) (constructed-map ctx node label types)
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'merge constructor) (merge-input-types ctx types)
+                          (= 'assoc constructor) (apply-assoc ctx node label nodes types)
                           (= 'dissoc constructor)
                           (if-let [target (first types)]
                             (do (when (next types)

@@ -106,13 +106,33 @@
         (when-let [type (read-schema schema)]
           [(:val key) type])))))
 
+(defn- malli-dispatch-branch [dispatch [tag branch]]
+  (if (and (keyword? dispatch) (keyword? tag) (not= :malli.core/default tag))
+    (let [tag-type (t/lit tag)]
+      (apply t/union
+             (for [member (t/members {} branch)]
+               (cond
+                 (= (t/prim :map) member)
+                 {:t :map :req {dispatch tag-type} :opt {} :inferred true}
+
+                 (= :map (:t member))
+                 (let [declared (or (get-in member [:req dispatch]) (get-in member [:opt dispatch]))]
+                   (if (and declared (= :mismatch (:status (t/sub-result {} tag-type declared))))
+                     t/never
+                     (-> member (assoc-in [:req dispatch] tag-type) (update :opt dissoc dispatch))))
+
+                 :else member))))
+    branch))
+
 (defn- malli-multi-type [read-schema [properties & entries]]
   (when-let [options (schema-options properties)]
     (when (and (#{:sym :kw :list :set :map :var :fn-lit :vector} (:op (:dispatch options)))
                (every? #(or (= :dispatch %) (schema-metadata-key? %)) (keys options)))
       (let [branches (mapv (partial malli-multi-branch read-schema) entries)]
         (when (and (seq branches) (every? some? branches) (apply distinct? (map first branches)))
-          (vary-meta (apply t/union (map second branches)) assoc ::t/unchecked-contract true))))))
+          (let [dispatch (when (= :kw (:op (:dispatch options))) (:val (:dispatch options)))]
+            (vary-meta (apply t/union (map (partial malli-dispatch-branch dispatch) branches))
+                       assoc ::t/unchecked-contract true)))))))
 
 (defn- malli-length-bounds [properties]
   (if-not properties

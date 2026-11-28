@@ -556,6 +556,41 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-keyword-dispatch-checks-implicit-map-tags
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [malli.experimental :as m]))
+(m/defn render :- :string
+  [event :- [:multi {:dispatch :kind}
+             [:text [:map [:text :string]]]
+             [:count [:map [:count :int]]]
+             [:impossible [:map [:kind [:= :other]] [:opaque :boolean]]]]]
+  (if (= (:kind event) :text)
+    (subs (:text event) 0)
+    (str (inc (:count event)))))
+(m/defn plain [x :- [:multi {:dispatch :kind} [:row :map]]] x)
+(m/defn fallback [x :- [:multi {:dispatch :kind}
+                         [:row [:map [:label :string]]]
+                         [:malli.core/default [:map [:number :int]]]]] x)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render {:kind :text :text \"ok\"})
+(a/render {:kind :count :count 7})
+(a/render {:kind :text :count 7})
+(a/render {:text \"ok\"})
+(a/render {:kind :other :opaque true})
+(a/plain {:kind :row})
+(a/plain {})
+(a/plain {:kind :other})
+(a/fallback {:number 7})
+(a/fallback {:kind :other :number 7})")
+        issues (:diagnostics (check/check-files [client api]
+                                                {:macro-contracts
+                                                 '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 8 "TSP2741"] ["client.clj" 9 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

@@ -4422,8 +4422,17 @@
       (when (and (seq leaves) (every? finite-value? leaves))
         (distinct (map :val leaves))))))
 
+(defn- match-scalar-literal? [pattern]
+  (contains? #{:kw :str :bool :nil :num :char} (:op pattern)))
+
 (defn- match-literal? [pattern]
-  (contains? #{:kw :str :bool :nil} (:op pattern)))
+  (or (match-scalar-literal? pattern)
+      (and (= :set (:op pattern)) (every? match-scalar-literal? (:children pattern)))))
+
+(defn- match-literal-value [pattern]
+  (if (= :set (:op pattern))
+    (into #{} (map :val) (:children pattern))
+    (:val pattern)))
 
 (defn- group-match-patterns [nodes]
   (loop [[pattern & rest] nodes, patterns []]
@@ -4444,7 +4453,7 @@
   (let [value (:val pattern)]
     (cond
       (= '_ value) '_
-      (match-literal? pattern) #{value}
+      (match-literal? pattern) #{(match-literal-value pattern)}
       (and (= :sym (:op pattern)) (simple-symbol? value) (not= '& value))
       (if (contains? (:locals ctx) value) {:local value} value)
       (= :vector (:op pattern))
@@ -4461,7 +4470,7 @@
             alternatives (rest children)]
         (cond
           (and (= :or (:val head)) (seq alternatives) (every? match-literal? alternatives))
-          (into #{} (map :val) alternatives)
+          (into #{} (map match-literal-value) alternatives)
 
           (and (= :guard (:val marker)) (empty? extra))
           (when-let [guard (match-guard-head ctx predicate)]
@@ -4553,16 +4562,35 @@
       (when-let [matched (match-column ctx positive pattern)]
         (update matched :certain? #(and % (not-any? (fn [[_ no]] (and no (not= t/never no))) parts)))))))
 
+(defn- comparable-literal? [{:keys [val] :as type}]
+  (and (finite-value? type) (not (and (number? val) (Double/isNaN (double val))))))
+
+(defn- match-literal-type [env type]
+  (cond
+    (comparable-literal? type) type
+    (= :set (:kind type))
+    (let [[minimum maximum] (length/bounds type)]
+      (if (= 0 minimum maximum)
+        (t/lit #{})
+        (let [elements (t/members env (:of type))
+              values (into #{} (map :val) elements)]
+          (when (and (= minimum maximum (count values)) (every? comparable-literal? elements))
+            (t/lit values)))))))
+
 (defn- match-literals [ctx actual values]
-  (let [members (mapcat expand-boolean (t/members (:env ctx) (eff ctx actual)))
-        matches (fn [type] (and (finite-value? type) (contains? values (:val type))))]
-    (when (some #(or (matches %) (not (finite-value? %))) members)
+  (let [env (:env ctx)
+        members (map #(match-literal-type env %)
+                     (mapcat expand-boolean (t/members env (eff ctx actual))))
+        matches (fn [type] (and type (contains? values (:val type))))]
+    (when (some #(or (nil? %) (matches %)) members)
       {:certain? (every? matches members)})))
 
 (defn- match-local [ctx actual local]
-  (let [type (get-in ctx [:locals local])
-        members (mapcat expand-boolean (t/members (:env ctx) (eff ctx type)))]
-    (if (and (seq members) (every? finite-value? members))
+  (let [env (:env ctx)
+        type (get-in ctx [:locals local])
+        members (map #(match-literal-type env %)
+                     (mapcat expand-boolean (t/members env (eff ctx type))))]
+    (if (and (seq members) (every? some? members))
       (let [values (into #{} (map :val) members)]
         (some-> (match-literals ctx actual values)
                 (update :certain? #(and % (= 1 (count values))))))

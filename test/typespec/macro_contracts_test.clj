@@ -488,6 +488,26 @@ api/delayed")
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest core-match-set-patterns-compare-the-whole-set
+  (let [api (parse/parse-string
+             "api.clj"
+             "(ns api (:require [clojure.core.match :as m]))
+(defn label []
+  (m/match [#{:left :right}] [#{:left :right}] \"match\" :else 42))")
+        client (parse/parse-string
+                "client.clj"
+                "(ns client (:require [api :as a] [clojure.core.match :as m]))
+(subs (a/label) 0)
+(inc (a/label))
+(m/match [:left] [#{:left :right}] (inc \"unreachable\") :else 0)
+(m/match [#{}] [#{}] 0 :else (inc \"unreachable\"))
+(m/match [7N] [7] (inc \"numeric\") :else 0)
+(m/match [\\a] [\\a] 0 :else 1)")
+        ds (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) ds))
+        (pr-str ds))))
+
 (deftest core-match-compares-an-existing-local-without-rebinding
   (let [api (parse/parse-string
              "api.clj"

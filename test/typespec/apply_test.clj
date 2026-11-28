@@ -14,6 +14,24 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest apply-concat-combines-outer-and-inner-count-bounds
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pieces (s/coll-of (s/coll-of string? :kind vector? :min-count 2 :max-count 3) :kind vector? :min-count 2))
+(s/fdef flattened :args (s/cat :pieces ::pieces))
+(defn flattened [pieces] (apply concat [\"prefix\"] pieces))
+(s/fdef broken :args (s/cat :pieces (s/coll-of int? :kind vector? :min-count 1)))
+(defn broken [pieces] (apply concat pieces))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (nth (a/flattened [[\"a\" \"b\"] [\"c\" \"d\"]]) 4) 0)
+(inc (nth (a/flattened [[\"a\" \"b\"] [\"c\" \"d\"]]) 4))")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/coll-of string? :kind seq? :min-count 5)"
+           (main/type-at result "api.clj" 4 26))))
+  (is (= "d" (nth (apply concat ["prefix"] [["a" "b"] ["c" "d"]]) 4))))
+
 (deftest apply-concat-checks-sequence-items-and-result-bounds
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef flattened :args (s/cat :pieces (s/tuple (s/tuple string?) (s/tuple string? string?))))

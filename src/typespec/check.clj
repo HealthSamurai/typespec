@@ -35,7 +35,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         checked-concat)
+         checked-concat concatenated-spread)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -6578,6 +6578,9 @@
                                   t/unknown)))))
                     known-spreads)))
 
+          (and (= 'concat constructor) (every? #(#{:coll :nil} (:t %)) tail-members))
+          (concatenated-spread ctx prefix prefix-types tail tail-type tail-members)
+
           candidates
           (let [label (str "apply " (parse/unparse f))
                 element-node {:op :spread :pos (:pos tail) :synthetic true
@@ -8482,6 +8485,25 @@
       (some #{t/never} sources) t/never
       (report-invalid-sequence-args! ctx 'concat nodes sources) t/unknown
       :else (concatenated-sequences ctx sources))))
+
+(defn- concatenated-spread [ctx nodes inputs tail tail-type members]
+  (let [prefix (checked-concat ctx nodes inputs)]
+    (if (#{:unknown :never} (:t prefix))
+      prefix
+      (t/with-assumption
+       (apply t/union
+              (for [outer members
+                    :let [{source :element lo :lower hi :upper} (sequence-summary ctx outer)]]
+                (cond
+                  (= 0 hi) prefix
+                  (report-invalid-sequence-args! ctx 'concat [tail] [source]) t/unknown
+                  (not-every? spread-seqable? (t/members (:env ctx) source)) t/unknown
+                  :else
+                  (let [{:keys [element lower upper]} (sequence-summary ctx source)
+                        maximum (cond (= 0 upper) 0 (and hi upper) (*' hi upper))
+                        suffix (length/with-bounds (coll-of :seq element) (*' lo lower) maximum)]
+                    (concatenated-sequences ctx [prefix suffix])))))
+       (t/assumption tail-type)))))
 
 (defmethod special 'concat [ctx node _]
   (let [args (args-of node)]

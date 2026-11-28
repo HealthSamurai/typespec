@@ -10838,14 +10838,23 @@
     t/unknown))
 
 (defn- call-typed-value [ctx node target type args arg-types]
-  (let [type (if (= :ref (:t type)) (t/resolve-t (:env ctx) type) type)
+  (let [env (:env ctx)
+        type (if (= :ref (:t type)) (t/resolve-t env type) type)
+        value (referenced-var-value ctx target type)
+        type (or value type)
         label (parse/unparse target)]
     (if (or (#{:fn :all} (:t type)) (seq (:arities type)))
       (call-fn ctx node label type args arg-types)
       (let [inputs (or arg-types (mapv #(infer ctx %) args))]
         (if (some #(= :never (:t %)) (cons type inputs))
           t/never
-          (or (callable-data-result ctx node target label type args inputs) t/unknown))))))
+          (or (callable-data-result ctx node target label type args inputs)
+              (do
+                (when value
+                  (let [expected (t/class-type "clojure.lang.IFn")]
+                    (when (= :mismatch (:status (t/sub-result env value expected)))
+                      (assignable! ctx target value expected))))
+                t/unknown)))))))
 
 (defmethod special 'deliver [ctx node _]
   (let [[target value :as args] (args-of node)]

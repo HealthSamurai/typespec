@@ -158,6 +158,24 @@
         (pr-str (:diagnostics result)))
     (is (= "(s/nilable clojure.lang.Var)" (main/type-at result "consumer.clj" 4 1)))))
 
+(deftest invoking-a-var-uses-its-known-function-contract
+  (let [result (checked "(defn service [x] (str x))
+(clojure.spec.alpha/fdef service :args (clojure.spec.alpha/cat :input int?) :ret string?)
+(def ^:const selector :label)
+(def ^:const text \"data\")"
+                        "(subs (#'p/service 1) 0)
+(#'p/service :wrong)
+((requiring-resolve 'provider/service))
+(let [f (var p/service)] (inc (f 2)))
+(subs (#'p/selector {:label \"name\"}) 0)
+(#'p/text 1)
+(with-redefs [p/service (constantly nil)] (#'p/service :anything))")]
+    (is (= [[3 "TSP2345"] [4 "TSP2554"] [5 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= :root ((var identity) :root)))
+  (is (thrown? clojure.lang.ArityException ((var identity)))))
+
 (deftest namespace-maps-preserve-their-entry-types
   (let [result (checked "(defn vars [] (ns-publics 'clojure.core))
 (defn classes [] (ns-imports (the-ns 'clojure.core)))"

@@ -464,6 +464,29 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest nil-accepting-preconditions-still-check-present-fields
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn absent [{:keys [label]}] {:pre [(nil? label)]} label)
+(defn absent-or-string [{:keys [label]}] {:pre [(or (nil? label) (string? label))]} label)
+(defn explicit-nil [{:keys [label] :or {label \"fallback\"}}] {:pre [(nil? label)]} label)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/absent {})
+(a/absent {:label nil})
+(a/absent {:label \"wrong\"})
+(a/absent-or-string {:label \"ok\"})
+(a/absent-or-string {:label 42})
+(a/explicit-nil {:label nil})
+(a/explicit-nil {})")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 4 "TSP2322"] ["client.clj" 6 "TSP2322"] ["client.clj" 8 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [absent (fn [{:keys [label]}] {:pre [(nil? label)]} label)
+        explicit (fn [{:keys [label] :or {label "fallback"}}] {:pre [(nil? label)]} label)]
+    (is (nil? (absent {})))
+    (is (nil? (explicit {:label nil})))
+    (is (thrown? AssertionError (explicit {})))))
+
 (deftest preconditions-check-supplied-fields-with-defaults
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn with-default [{:keys [label] :or {label \"fallback\"}}] {:pre [(string? label)]} label)

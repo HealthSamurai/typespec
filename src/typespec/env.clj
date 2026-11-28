@@ -721,14 +721,16 @@
       (reduce-kv (fn [shape key current]
                    (let [local (symbol (name key))
                          fact (get pre local)]
-                     (if (and fact (= :mismatch (:status (t/sub-result env t/nil-t fact))))
+                     (if (and fact (not (#{:unknown :any} (:t fact))))
                        (let [default (get defaults local)
-                             default-type (literal-default-type default)
-                             required? (or (nil? default)
-                                           (and default-type (= :mismatch (:status (t/sub-result env default-type fact)))))
+                             absent (if default (literal-default-type default) t/nil-t)
+                             required? (and absent (= :mismatch (:status (t/sub-result env absent fact))))
+                             current (if (= :mismatch (:status (t/sub-result env t/nil-t fact)))
+                                       (t/remove-nil env current)
+                                       current)
                              field (if (= :unknown (:t current))
                                      fact
-                                     (intersect-precondition env (t/remove-nil env current) fact))]
+                                     (intersect-precondition env current fact))]
                          (if required?
                            (-> shape (assoc-in [:req key] field) (update :opt dissoc key))
                            (assoc-in shape [:opt key] field)))

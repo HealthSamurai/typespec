@@ -95,6 +95,12 @@
                           [map? (t/or java.lang.Class clojure.lang.Named) clojure.lang.Named :-> map?])
  clojure.core/isa?       ([any? any? :-> boolean?]
                           [any? any? any? :-> boolean?])
+ clojure.core/parents    ([any? :-> (s/nilable (s/coll-of any? :kind set? :min-count 1))]
+                          [any? any? :-> (s/nilable (s/coll-of any? :kind set? :min-count 1))])
+ clojure.core/ancestors  ([any? :-> (s/nilable (s/coll-of any? :kind set? :min-count 1))]
+                          [any? any? :-> (s/nilable (s/coll-of any? :kind set? :min-count 1))])
+ clojure.core/descendants ([any? :-> (s/nilable (s/coll-of any? :kind set? :min-count 1))]
+                           [any? any? :-> (s/nilable (s/coll-of any? :kind set? :min-count 1))])
  clojure.core/=          [any? & any? :-> boolean?]
  clojure.core/not=       [any? & any? :-> boolean?]
  clojure.core/println    [& any? :-> nil?]

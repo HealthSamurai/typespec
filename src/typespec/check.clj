@@ -4173,6 +4173,15 @@
         (report! ctx arg "TSP2345" (str "derive in the global hierarchy expects a namespace-qualified " role " name"))))
     result))
 
+(defmethod special 'descendants [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)
+        env (:env ctx)]
+    (when (and (#{1 2} (count inputs)) (not= t/never result)
+               (some #(guards/proves? env % (t/class-type "java.lang.Class"))
+                     (t/members env (eff ctx (peek inputs)))))
+      (report! ctx (peek (args-of node)) "TSP2345" "descendants does not accept a Class as its tag"))
+    result))
+
 (defn- known-interned-var? [ctx sym node]
   (let [ns-sym (symbol (namespace sym))
         initializers (get-in ctx [:env :var-declarations sym :initializers])]

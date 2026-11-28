@@ -158,6 +158,26 @@
   (is (false? (isa? [Object :x] [String :x])))
   (is (true? (isa? nil :same :same))))
 
+(deftest hierarchy-readers-return-nullable-nonempty-sets
+  (let [result (checked "(defn direct-parents [] (parents String))"
+                        "(if-let [p (p/direct-parents)] (count p) 0)
+(inc (p/direct-parents))
+(when-let [p (ancestors String)] (count p))
+(descendants (make-hierarchy) :tag)
+(descendants String)
+(parents)
+(ancestors nil :tag :extra)")]
+    (is (= [[3 "TSP2345"] [6 "TSP2345"] [7 "TSP2554"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable (s/coll-of any? :kind set? :min-count 1))"
+           (main/type-at result "consumer.clj" 5 1))))
+  (is (contains? (parents String) Object))
+  (is (contains? (ancestors String) Object))
+  (is (nil? (descendants nil :tag)))
+  (is (= #{:child} (descendants (derive (make-hierarchy) :child :parent) :parent)))
+  (is (thrown? UnsupportedOperationException (descendants String))))
+
 (deftest current-namespace-uses-the-built-in-var-hint
   (let [result (checked "(defn current [] *ns*)"
                         "(ns-name (p/current))

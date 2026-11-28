@@ -567,6 +567,33 @@
     (doseq [sym ['api/ambiguous 'api/recursive]]
       (is (= t/unknown (get-in result [:env :vars sym :type :arities 0 :params 0]))))))
 
+(deftest malli-builtin-annotations-preserve-maps-and-qualified-names
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn key-namespace :- :string [data :- :map value :- :qualified-keyword]
+  (subs (namespace value) 0))
+(m/defn symbol-namespace :- :string [value :- :qualified-symbol]
+  (subs (namespace value) 0))
+(m/defn wrong :- :map [] [])
+(m/defn present :- :some [value :- :some] value)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/key-namespace {} :app/start)
+(a/key-namespace [] :app/start)
+(a/key-namespace {} :start)
+(a/symbol-namespace 'app/start)
+(a/symbol-namespace 'start)
+(a/present false)
+(a/present nil)")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 6 "TSP2322"] ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

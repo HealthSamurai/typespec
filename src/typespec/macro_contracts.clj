@@ -32,13 +32,17 @@
       (when (every? #(= :kw (:op (first %))) pairs)
         (into {} (map (fn [[key value]] [(:val key) value])) pairs)))))
 
-(def ^:private malli-scalar-types
+(def ^:private malli-builtin-types
   {:string (t/prim :string)
    :int t/fixed-integer-type
    :boolean (t/prim :boolean)
    :keyword (t/prim :keyword)
    :symbol (t/prim :symbol)
+   :qualified-keyword (t/qualification-target 'qualified-keyword?)
+   :qualified-symbol (t/qualification-target 'qualified-symbol?)
    :uuid (t/prim :uuid)
+   :map (t/prim :map)
+   :some t/some-t
    :nil t/nil-t})
 
 (defn- malli-optional-field [node]
@@ -122,7 +126,7 @@
               (when (and node (< depth 64) (empty? (:directives node)) (not (neg? (vswap! budget dec))))
                 (case (:op node)
                   :kw (let [key (:val node)]
-                        (or (malli-scalar-types key)
+                        (or (malli-builtin-types key)
                             (when-not (seen key)
                               (read-schema (get registry key) (conj seen key) (inc depth)))))
                   :vector (malli-vector-type #(read-schema % seen (inc depth)) node)

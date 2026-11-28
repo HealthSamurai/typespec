@@ -55,7 +55,7 @@ Solver теперь ограниченно раскрывает env specs и п�
 
 `:macro-contracts` в typespec.edn позволяет явно доверить схему `{:shape :binding-body :bindings [type ...] :ret type}` qualified non-core макросу. Проверяется первое vector-binding из различных простых символов и оставшееся тело. Без macroexpand/eval; деструктуризация/rest не поддержаны. Некорректная конфигурация — TSP9004, форма вызова — TSP7032. Контракт не устанавливает тип результата macro expression или generated Vars. Пример: examples/context-web-pg/typespec.edn.
 
-Форма `{:shape :malli-defn}` включает проверку объявлений функций с парами `:- schema`. Для приватного варианта добавьте `:private? true`. Флаг `:read-schemas? true` даёт типы стандартных скалярных схем фиксированным аргументам и результату. [Настройка для Metabase](../features/F610-macro-contracts.md)
+Форма `{:shape :malli-defn}` включает проверку объявлений функций с парами `:- schema`. Для приватного варианта добавьте `:private? true`. Флаг `:read-schemas? true` читает поддержанные аннотации фиксированных аргументов и результата. [Настройка для Metabase](../features/F610-macro-contracts.md)
 
 Общий набор после расширения: 75 тестов / 386 assertions плюс golden/CLI PASS. Web+PG статически: 0 errors/0 warnings, negative fixtures: два TSP2345.
 

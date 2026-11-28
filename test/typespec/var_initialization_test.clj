@@ -14,6 +14,23 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest resolve-distinguishes-qualified-symbols-from-class-names
+  (let [result (checked "(defn lookup [] (resolve 'clojure.core/map))
+(defn maybe-bound [] (when-let [v (lookup)] (bound? v)))"
+                        "(p/maybe-bound)
+(bound? (p/lookup))
+(when-let [v (resolve 'String)] (bound? v))
+(resolve :wrong)
+(resolve)
+(when-let [v (resolve {} 'clojure.core/map)] (bound? v))")]
+    (is (= [[3 "TSP2531"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable boolean?)" (main/type-at result "consumer.clj" 2 1))))
+  (is (identical? #'map (resolve 'clojure.core/map)))
+  (is (= String (resolve 'String)))
+  (is (nil? (resolve {'clojure.core/map :shadowed} 'clojure.core/map))))
+
 (deftest find-var-preserves-nullable-vars-across-namespaces
   (let [result (checked "(defn lookup [] (find-var 'clojure.core/map))
 (defn maybe-bound [] (when-let [v (lookup)] (bound? v)))"

@@ -204,7 +204,7 @@
     (is (= [[6 "TSP2345" "mapcat cannot reduce callback result 42"]]
            (mapv (juxt (comp :row :pos) :code :message) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of string? :kind vector?)"
+    (is (= ["(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of java.lang.Character :kind vector?)"
             "(s/coll-of keyword? :kind vector?)"
             "nil?"]
@@ -226,6 +226,38 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest into-flat-transducers-check-output-cardinality-across-namespaces
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labels (s/coll-of string? :kind vector? :min-count 1))
+(s/def ::pair (s/tuple string? string?))
+(s/fdef flatten-labels :args (s/cat :words ::labels) :ret ::labels)
+(defn flatten-labels [words]
+  (into [] (comp (mapcat (fn [word] (if (seq word) [word] [\"untitled\"]))) (distinct)) words))
+(s/fdef twice :args (s/cat :words (s/tuple string?)) :ret ::pair)
+(defn twice [words] (into [] (mapcat (fn [word] [(subs word 0) word])) words))
+(s/fdef wrong-size :args (s/cat :words (s/tuple string?)) :ret (s/tuple string?))
+(defn wrong-size [words] (into [] (mapcat (fn [word] [word word])) words))
+(s/fdef maybe-zero :args (s/cat :words ::labels) :ret ::labels)
+(defn maybe-zero [words] (into [] (mapcat (fn [word] (when (seq word) [word]))) words))
+(s/fdef concatenate :args (s/cat :pairs (s/tuple ::pair ::pair)) :ret (s/coll-of string? :kind vector? :count 4))
+(defn concatenate [pairs] (into [] cat pairs))
+(s/fdef invalid :args (s/cat :values (s/coll-of int? :kind vector? :min-count 1)) :ret any?)
+(defn invalid [values] (into [] cat values))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/flatten-labels [\"word\" \"\"])
+(a/flatten-labels [])
+(a/twice [\"word\"])
+(a/twice [7])
+(a/concatenate [[\"a\" \"b\"] [\"c\" \"d\"]])
+(a/concatenate [[\"a\"] [\"c\" \"d\"]])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 10 "TSP330-01"] ["api.clj" 12 "TSP330-01"] ["api.clj" 16 "TSP2345"]
+            ["client.clj" 3 "TSP330-01"] ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest into-cat-flattens-one-level-and-checks-input
   (let [result (check-source "(into [] cat [[1 2] nil [3]])
 (into [] (comp (map (fn [v] [v])) clojure.core/cat (map str/upper-case)) [\"a\"])
@@ -238,8 +270,8 @@
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
     (is (= "cat cannot reduce input int?" (:message (first ds))))
-    (is (= ["(s/coll-of int? :kind vector?)"
-            "(s/coll-of string? :kind vector?)"
+    (is (= ["(s/coll-of int? :kind vector? :max-count 6)"
+            "(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of java.lang.Character :kind vector?)"
             "nil?"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 8])))))

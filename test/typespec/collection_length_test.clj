@@ -1010,7 +1010,7 @@
             "(s/coll-of (t/or 0 int?) :kind set? :min-count 1 :max-count 3)"
             "(s/nilable (s/coll-of int? :kind seq? :min-count 1 :max-count 2))"
             "nil?"
-            "(s/coll-of int? :kind vector? :min-count 1)"
+            "(s/coll-of int? :kind vector? :min-count 3 :max-count 3)"
             "0"]
            (mapv #(at r %) (range 2 8))))))
 

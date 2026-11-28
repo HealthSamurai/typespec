@@ -10164,7 +10164,7 @@
      {:element t/never :lower 0 :upper 0}
      {:element element :lower lower :upper upper})))
 
-(defn- transducer-source [ctx node source]
+(defn- transducer-bounds [ctx source]
   (let [bounds (for [member (t/members (:env ctx) source)
                      :let [[lower upper] (case (:t member)
                                            :never [0 0]
@@ -10172,8 +10172,12 @@
                                            (sequence-member-bounds member))]]
                  [(if (:platform member) 0 lower) upper])
         upper (when (every? (comp some? second) bounds) (apply max 0 (map second bounds)))]
+    [(if (:platform source) 0 (apply min (map first bounds))) upper]))
+
+(defn- transducer-source [ctx node source]
+  (let [[lower upper] (transducer-bounds ctx source)]
     (transducer-output (transducer-element ctx source)
-                       (if (:platform source) 0 (apply min (map first bounds)))
+                       lower
                        (or upper (list-expression-length ctx node)))))
 
 (defn- literal-transducer-limit [node]
@@ -10184,12 +10188,15 @@
         (<= n 1) 1
         (integer? n) n))))
 
-(defn- flatten-transducer-element [ctx node message input]
-  (let [input (eff ctx input)]
-    (if-let [bad (unsupported-sequence-member ctx input)]
+(defn- flatten-transducer-output [ctx node message {:keys [lower upper] :or {lower 0}} group]
+  (let [group (eff ctx group)]
+    (if-let [bad (unsupported-sequence-member ctx group)]
       (do (report! ctx node "TSP2345" (str message (t/show bad)))
-          t/unknown)
-      (transducer-element ctx input))))
+          (transducer-output t/unknown nil))
+      (let [[group-lower group-upper] (transducer-bounds ctx group)]
+        (transducer-output (transducer-element ctx group)
+                           (*' lower group-lower)
+                           (when (and upper group-upper) (*' upper group-upper)))))))
 
 (defn- predicate-transducer-element [ctx head f input]
   (let [[ret yes no] (apply-predicate ctx f input true)
@@ -10240,7 +10247,7 @@
            (= 'cat (t/core-name (:file ctx) (:val xf)))
            (empty? (:directives xf)) (not (env/tag-node xf)))
       (do (record! ctx xf (t/prim :fn))
-          (transducer-output (flatten-transducer-element ctx xf "cat cannot reduce input " element) nil))
+          (flatten-transducer-output ctx xf "cat cannot reduce input " input element))
 
       (= 'comp head)
       (let [out (reduce (fn [current stage]
@@ -10320,11 +10327,11 @@
                       (predicate-transducer-element ctx head f element))
                 output (case head
                          (keep keep-indexed) (t/remove-nil (:env ctx) (eff ctx out))
-                         mapcat (flatten-transducer-element ctx f "mapcat cannot reduce callback result " out)
                          partition-by (length/with-bounds (coll-of :vector element) 1 nil)
                          out)]
-            (transducer-output output (if (#{'map 'map-indexed} head) lower 0)
-                               (when-not (= 'mapcat head) upper)))))
+            (if (= 'mapcat head)
+              (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out)
+              (transducer-output output (if (#{'map 'map-indexed} head) lower 0) upper)))))
 
       :else
       (do (infer ctx xf)

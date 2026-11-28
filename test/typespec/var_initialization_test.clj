@@ -14,6 +14,24 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest namespace-accessors-export-namespace-and-symbol-types
+  (let [result (checked "(defn core-ns [] (the-ns 'clojure.core))
+(defn ns-label [] (ns-name (core-ns)))"
+                        "(name (p/ns-label))
+(inc (p/ns-label))
+(ns-name 42)
+(the-ns :bogus)
+(the-ns)
+(ns-resolve (p/core-ns) 'clojure.core/map)")]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable clojure.lang.Var)" (main/type-at result "consumer.clj" 7 1))))
+  (let [known (find-ns 'clojure.core)]
+    (is (identical? known (the-ns 'clojure.core)))
+    (is (identical? known (the-ns known)))
+    (is (= 'clojure.core (ns-name known) (ns-name 'clojure.core)))))
+
 (deftest find-ns-preserves-a-nullable-namespace
   (let [result (checked "(defn core-ns [] (find-ns 'clojure.core))
 (defn lookup [] (when-let [space (core-ns)] (ns-resolve space 'clojure.core/map)))"

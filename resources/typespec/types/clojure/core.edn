@@ -116,6 +116,8 @@
  clojure.core/thread-bound? [& clojure.lang.Var :-> boolean?]
  clojure.core/find-var    [symbol? :-> (s/nilable clojure.lang.Var)]
  clojure.core/find-ns     [symbol? :-> (s/nilable clojure.lang.Namespace)]
+ clojure.core/the-ns      [(t/or symbol? clojure.lang.Namespace) :-> clojure.lang.Namespace]
+ clojure.core/ns-name     [(t/or symbol? clojure.lang.Namespace) :-> symbol?]
  clojure.core/resolve     ([symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))]
                            [any? symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))])
  clojure.core/ns-resolve  ([(t/or symbol? clojure.lang.Namespace) symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))]

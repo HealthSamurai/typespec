@@ -9,6 +9,7 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [typespec.env :as env]
+            [typespec.length :as length]
             [typespec.parse :as parse]
             [typespec.types :as t]))
 
@@ -21,6 +22,12 @@
 
 (defn- setting-definition? [contract]
   (= {:shape :setting-accessors} contract))
+
+(defn- keyword-options [nodes]
+  (when (even? (count nodes))
+    (let [pairs (partition 2 nodes)]
+      (when (every? #(= :kw (:op (first %))) pairs)
+        (into {} (map (fn [[key value]] [(:val key) value])) pairs)))))
 
 (def ^:private malli-scalar-types
   {:string (t/prim :string)
@@ -64,6 +71,28 @@
       (:quote :list) (some-> (parse/quoted-symbol node) t/lit)
       nil)))
 
+(defn- malli-collection-bounds [properties]
+  (if-not properties
+    [0 nil]
+    (when (and (empty? (:directives properties)) (every? (comp empty? :directives) (:children properties)))
+      (when-let [options (keyword-options (:children properties))]
+        (when (and (every? #{:min :max} (keys options))
+                   (every? #(and (integer? (:val %)) (<= 0 (:val %) Integer/MAX_VALUE)) (vals options)))
+          (let [lower (get-in options [:min :val] 0)
+                upper (get-in options [:max :val])]
+            (when (or (nil? upper) (<= lower upper)) [lower upper])))))))
+
+(defn- malli-collection-type [kind read-schema args]
+  (let [[properties schemas] (if (= :map (:op (first args))) [(first args) (rest args)] [nil args])
+        [lower upper] (malli-collection-bounds properties)
+        map-of? (= kind :map-of)]
+    (when (and (some? lower) (= (if map-of? 2 1) (count schemas)))
+      (let [[element value] (map #(or (read-schema %) t/unknown) schemas)
+            type (if map-of?
+                   {:t :map-of :k element :v value}
+                   {:t :coll :kind kind :of element})]
+        (length/with-bounds type lower upper)))))
+
 (defn- malli-schema-type
   ([node] (malli-schema-type node 0))
   ([node depth]
@@ -84,14 +113,10 @@
                              (when (and (seq members) (every? some? members))
                                (apply t/union members)))
                      :map (malli-map-type read-schema args)
-                     :map-of (when (and (= 2 (count args)) (not= :map (:op (first args))))
-                               (let [[key value] (map #(or (read-schema %) t/unknown) args)]
-                                 {:t :map-of :k key :v value}))
                      :tuple (when-not (= :map (:op (first args)))
                               (t/tuple-contract (mapv #(or (read-schema %) t/unknown) args)))
-                     (:sequential :vector :set)
-                     (when (= 1 (count args))
-                       {:t :coll :kind (:val head) :of (or (read-schema (first args)) t/unknown)})
+                     (:map-of :sequential :vector :set)
+                     (malli-collection-type (:val head) read-schema args)
                      nil)))
        nil))))
 
@@ -149,12 +174,6 @@
             name (cond-> name return-type (assoc :malli-return-type return-type))
             prefix (cond-> [head name] doc (conj doc) attr (conj attr))]
         (assoc form :children (into prefix arities))))))
-
-(defn- keyword-options [nodes]
-  (when (even? (count nodes))
-    (let [pairs (partition 2 nodes)]
-      (when (every? #(= :kw (:op (first %))) pairs)
-        (into {} (map (fn [[key value]] [(:val key) value])) pairs)))))
 
 (defn- setting-options [nodes]
   (if (and (odd? (count nodes)) (= :map (:op (last nodes))))

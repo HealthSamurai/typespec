@@ -494,6 +494,41 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-collection-annotations-preserve-min-and-max
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn first-label :- :string
+  [words :- [:sequential {:min 1 :max 2} :string]]
+  (subs (nth words 0) 0))
+(m/defn one-entry :- :int
+  [scores :- [:map-of {:min 1 :max 1} :keyword :int]]
+  (int (count scores)))
+(m/defn empty-labels :- [:vector {:min 1} :string] [] [])
+(m/defn empty-set [labels :- [:set {:max 0} :string]] labels)
+(def upper 2)
+(m/defn dynamic-bounds [labels :- [:vector {:max upper} :string]] labels)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/first-label [\"one\"])
+(a/first-label (list \"one\" \"two\"))
+(a/first-label [])
+(a/first-label [\"one\" \"two\" \"three\"])
+(a/one-entry {:score 1})
+(a/one-entry {:score 1 :total 2})
+(a/empty-set #{})
+(a/empty-set #{\"one\"})
+(a/dynamic-bounds [\"one\"])")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 8 "TSP330-01"] ["client.clj" 4 "TSP330-01"] ["client.clj" 5 "TSP330-01"]
+            ["client.clj" 7 "TSP330-01"] ["client.clj" 9 "TSP330-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

@@ -93,6 +93,8 @@
  clojure.core/make-hierarchy [:-> map?]
  clojure.core/derive     ([(t/or java.lang.Class clojure.lang.Named) clojure.lang.Named :-> nil?]
                           [map? (t/or java.lang.Class clojure.lang.Named) clojure.lang.Named :-> map?])
+ clojure.core/isa?       ([any? any? :-> boolean?]
+                          [any? any? any? :-> boolean?])
  clojure.core/=          [any? & any? :-> boolean?]
  clojure.core/not=       [any? & any? :-> boolean?]
  clojure.core/println    [& any? :-> nil?]

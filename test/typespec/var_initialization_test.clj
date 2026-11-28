@@ -141,6 +141,23 @@
   (is (isa? (derive (make-hierarchy) :child 'parent) :child 'parent))
   (is (thrown? AssertionError (derive :child :typespec.test/parent))))
 
+(deftest isa-predicate-exports-boolean-results
+  (let [result (checked "(defn parent-class? [] (isa? String Object))
+(defn related? [] (isa? (derive (make-hierarchy) :child :parent) :child :parent))"
+                        "(if (p/parent-class?) :yes :no)
+(inc (p/related?))
+(isa? [String :x] [Object :x])
+(isa? nil :same :same)
+(isa? :x)
+(isa? nil :x :y :other)")]
+    (is (= [[3 "TSP2345"] [6 "TSP2554"] [7 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "boolean?" (main/type-at result "consumer.clj" 4 1))))
+  (is (true? (isa? [String :x] [Object :x])))
+  (is (false? (isa? [Object :x] [String :x])))
+  (is (true? (isa? nil :same :same))))
+
 (deftest current-namespace-uses-the-built-in-var-hint
   (let [result (checked "(defn current [] *ns*)"
                         "(ns-name (p/current))

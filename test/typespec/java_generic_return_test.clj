@@ -38,6 +38,20 @@
         (pr-str issues))
     (is (= #{:java-downcast} (:reasons (first issues))))))
 
+(deftest reduce-kv-uses-java-map-key-and-value-classes
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn variables [] (System/getenv))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(reduce-kv (fn [acc key value] (str acc (subs key 0) (subs value 0))) \"\" (a/variables))
+(reduce-kv (fn [acc key _] (+ acc key)) 0 (a/variables))
+(reduce-kv (fn [acc _ value] (+ acc value)) 0 (a/variables))")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= "namevalue" (reduce-kv (fn [acc key value] (str acc key value))
+                               "" (java.util.HashMap. {"name" "value"})))))
+
 (deftest argument-hints-can-require-a-jvm-downcast
   (let [api (parse/parse-string "api.clj" "(ns api
   (:require [clojure.spec.alpha :as s])

@@ -9339,6 +9339,11 @@
       :coll (if (= :vector (:kind member))
               {:bounds (length/bounds member) :key (t/prim :int) :value (:of member)}
               opaque)
+      :class (let [key-class (first (:java-map-classes member))
+                   value (java-map-value-type member)]
+               (cond-> opaque
+                 key-class (assoc :key (t/platform (t/class-type key-class) (java/short-name key-class)))
+                 value (assoc :value value)))
       :prim (cond-> opaque (= :vector (:name member)) (assoc :key (t/prim :int)))
       opaque)))
 

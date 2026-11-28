@@ -22,6 +22,33 @@
 (s/fdef middleware :args (s/cat :x ::middleware) :ret any?)
 (defn middleware [x] x)"))
 
+(deftest integer-contracts-accept-arbitrary-precision-across-files
+  (let [source (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::id integer?)
+(s/fdef spec-id :args (s/cat :x ::id) :ret ::id)
+(defn spec-id [x] x)
+(defn pre-id [{:keys [x]}] {:pre [(integer? x)]} x)
+(s/fdef fixed-id :args (s/cat :x int?) :ret int?)
+(defn fixed-id [x] x)
+(defn impossible [x] {:pre [(integer? x) (string? x)]} x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/spec-id (java.math.BigInteger. \"17\")))
+(inc (a/spec-id (clojure.lang.BigInt/fromLong 17)))
+(a/spec-id 17)
+(a/spec-id 1.5)
+(inc (a/pre-id {:x (java.math.BigInteger. \"17\")}))
+(a/pre-id {:x :wrong})
+(a/pre-id {})
+(a/fixed-id (java.math.BigInteger. \"17\"))")
+        issues (:diagnostics (check/check-files [source client] {}))]
+    (is (= [["api.clj" 8 "TSP114-01"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 7 "TSP2322"] ["client.clj" 8 "TSP2741"] ["client.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [values [(byte 17) (short 17) (int 17) 17 (biginteger 17) (bigint 17) 1.5 17M]]
+    (is (= [true true true true true true false false] (mapv integer? values)))
+    (is (= [true true true true false false false false] (mapv int? values)))))
+
 (deftest integer-range-specs-check-bounds-and-fixed-precision
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::limit (s/int-in 1 5))

@@ -507,13 +507,14 @@
             (partition 2 (:children m))))))
 
 (def ^:private pre-preds
-  '{string? :string int? :int integer? :int number? :number keyword? :keyword boolean? :boolean
+  '{string? :string int? :int number? :number keyword? :keyword boolean? :boolean
     map? :map vector? :vector uuid? :uuid})
 
 (defn- precondition-predicate-type [head]
   (case head
     some? t/some-t
     nil? t/nil-t
+    integer? t/integer-type
     (when-let [primitive (pre-preds head)] (t/prim primitive))))
 
 (defn- precondition-head [file test]
@@ -622,6 +623,8 @@
             (:int :double :number) :number
             (:string :keyword :symbol :boolean :uuid :inst) (:name ty)
             nil)
+    :class (when-let [^Class cls (t/load-class (:name ty))]
+             (when (.isAssignableFrom Number cls) :number))
     nil))
 
 (defn- incompatible-preconditions? [env left right]

@@ -164,6 +164,10 @@
         (= n "java.lang.Object") any
         :else (if-let [p (class->prim n)] (prim p) {:t :class :name n})))
 
+(def integer-type
+  (assoc (union (prim :int) (class-type "clojure.lang.BigInt") (class-type "java.math.BigInteger"))
+         :as "integer?"))
+
 (defn platform
   "A type that came from a hint or from Java: nil is not checked. `shown` is how it is printed."
   [t shown]
@@ -954,7 +958,7 @@
 ;; ---- reading the type language ----
 
 (def ^:private pred-prims
-  '{string? :string int? :int integer? :int
+  '{string? :string int? :int
     double? :double float? :double number? :number
     keyword? :keyword
     symbol? :symbol boolean? :boolean uuid? :uuid inst? :inst
@@ -972,6 +976,7 @@
       any? any
       some? some-t
       nil? nil-t
+      integer? integer-type
       seqable? seqable-type
       sequential? (assoc (class-type sequential-class) :as "sequential?")
       counted? (assoc (class-type counted-class) :as "counted?")

@@ -865,7 +865,8 @@
 (def ^:private jvm-type-predicates
   '{future? "java.util.concurrent.Future"
     delay? "clojure.lang.Delay"
-    var? "clojure.lang.Var"})
+    var? "clojure.lang.Var"
+    volatile? "clojure.lang.Volatile"})
 
 (defn- predicate-parts [ctx head target leaf]
   (let [tag (:t leaf)
@@ -9960,6 +9961,12 @@
           (report! ctx node "TSP2554" "atom expects key/value options after its initializer"))
         (if (= t/never ty) t/never {:t :atom :of (or content (initial-atom-content ty))}))
       (do (report! ctx node "TSP2554" "atom expects an initializer") t/unknown))))
+
+(defmethod special 'vreset! [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)]
+    (if (and (= 2 (count inputs)) (not= t/never result))
+      (peek inputs)
+      result)))
 
 (defn- check-deref-target! [ctx target type members timed?]
   (let [^Class reference (if timed? clojure.lang.IBlockingDeref clojure.lang.IDeref)

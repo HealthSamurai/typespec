@@ -58,6 +58,30 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest volatile-writes-check-the-receiver-and-preserve-the-value
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef state :args (s/cat) :ret volatile?)
+(defn state [] (volatile! nil))
+(defn save [] (vreset! (state) \"value\"))
+(defn guarded [state] (when (volatile? state) (vreset! state :yes)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/save) 0)
+(inc (a/save))
+(vreset! (atom nil) \"wrong\")
+(vreset! (a/state))
+(volatile!)
+(vreset! (a/state) nil)
+(a/guarded :nothing)")
+        result (check/check-files [client api] {})]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2554"] [6 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "nil?" (main/type-at result "client.clj" 7 1))))
+  (let [state (volatile! nil)]
+    (is (= "value" (vreset! state "value") @state))
+    (is (nil? (vreset! state nil))))
+  (is (thrown? ClassCastException (vreset! (atom nil) :wrong))))
+
 (deftest proxy-preserves-a-single-jvm-parent-type
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn stream [] (proxy [java.io.ByteArrayOutputStream] []))

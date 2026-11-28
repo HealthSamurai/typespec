@@ -5869,16 +5869,17 @@
               (dissoc shape :fresh) keys)
       shape)))
 
-(defmethod special 'dissoc [ctx node _]
-  (let [[m & ks] (args-of node)
-        mty (infer ctx m)
-        env (:env ctx)
+(defn- dissoc-input-types [ctx mty ks typed-keys]
+  (let [env (:env ctx)
         members (t/members env mty)
         map-shapes? (every? #(#{:map :map-of :nil} (:t %)) members)
         keys (mapv #(if (= :kw (:op %)) (:val %) (stable-map-key %)) ks)]
-    (if (and map-shapes? (every? some? keys))
+    (cond
+      (empty? ks) mty
+      (and map-shapes? (every? some? keys))
       (apply t/union (map #(dissoc-map-keys % keys false) members))
-      (let [key-types (mapv #(eff ctx (infer ctx %)) ks)
+      :else
+      (let [key-types (mapv #(eff ctx %) (or typed-keys (map #(infer ctx %) ks)))
             choices (when map-shapes?
                       (mapv (fn [key ty] (if key [key] (finite-map-keys env ty))) keys key-types))
             variants (when (and choices (every? seq choices))
@@ -5889,6 +5890,10 @@
                     (apply t/union (map (fn [[member & keys]] (dissoc-map-keys member keys true)) variants))
                     (or (t/assumption mty) (some t/assumption key-types)))
           :else (apply t/union (map #(or (map-index-domain %) (forget-map-keys ctx %)) members)))))))
+
+(defmethod special 'dissoc [ctx node _]
+  (let [[m & keys] (args-of node)]
+    (dissoc-input-types ctx (infer ctx m) keys nil)))
 
 (defn- map-update-paths [ctx source node key-type]
   (if-let [key (stable-map-key node)]
@@ -6201,6 +6206,11 @@
            (str label " expects " (str/join " or " expected) " argument(s), got " actual))
   t/unknown)
 
+(defn- check-spread-collection-target! [ctx node type class-name]
+  (let [expected (t/union t/nil-t (t/class-type class-name))]
+    (when (= :mismatch (:status (t/sub-result (:env ctx) (eff ctx type) expected)))
+      (assignable! ctx node type expected))))
+
 (defn- apply-key-lookup [ctx node label key args]
   (let [[source not-found] args
         not-found (or not-found t/nil-t)
@@ -6429,7 +6439,7 @@
             spreads (spread-tail-types ctx tail tail-members)
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
-            constructor (when exact? (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge}))
+            constructor (when exact? (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge 'dissoc}))
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6469,6 +6479,12 @@
                           (#{'hash-map 'array-map} constructor) (constructed-map ctx node label types)
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'merge constructor) (merge-input-types ctx types)
+                          (= 'dissoc constructor)
+                          (if-let [target (first types)]
+                            (do (when (next types)
+                                  (check-spread-collection-target! ctx (first nodes) target "clojure.lang.IPersistentMap"))
+                                (dissoc-input-types ctx target (rest nodes) (subvec types 1)))
+                            (apply-arity! ctx node label ["1+"] 0))
                           selector (checked-key-selection ctx node label nodes types)
                           (or (some? positional-index) (some? entry-index))
                           (if (= 1 (count types))

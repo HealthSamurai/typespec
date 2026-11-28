@@ -39,6 +39,32 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest apply-dissoc-keeps-other-keys-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::keep string?)
+(s/def ::drop int?)
+(s/fdef cleaned :args (s/cat :source (s/keys :req-un [::keep ::drop]) :keys (s/tuple #{:drop})))
+(defn cleaned [source keys] (apply dissoc source keys))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (:keep (a/cleaned {:keep \"label\" :drop 42} [:drop])) 0)
+(inc (:keep (a/cleaned {:keep \"label\" :drop 42} [:drop])))
+(inc (get (apply dissoc {:keep 2 :drop \"x\"} [:drop]) :drop 1))
+(inc (apply dissoc [3]))
+(apply dissoc [3 :drop])
+(apply dissoc [])")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= {:keep "label"} (apply dissoc {:keep "label" :drop 42} [:drop])))
+  (is (= 3 (apply dissoc [3])))
+  (is (thrown? ClassCastException (apply dissoc [3 :drop])))
+  (let [source (parse/parse-string "callback.clj" "(ns callback)
+(def entries (atom {}))
+(swap-vals! entries dissoc :entry)")
+        result (check/check-files [source] {})]
+    (is (empty? (filter #(= :error (:severity %)) (:diagnostics result))))))
+
 (deftest apply-merge-uses-known-spread-maps-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (def ^:private defaults {:host \"db\"})

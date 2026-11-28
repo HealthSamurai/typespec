@@ -965,7 +965,7 @@
 (let [assert (fn [_] :local)] (assert 42))
 (clojure.core/assert true)")]
     (is (empty? (:diagnostics result)))
-    (is (= ["keyword?" ":local" "nil?"]
+    (is (= ["simple-keyword?" ":local" "nil?"]
            (mapv #(main/type-at result "flow.clj" % 1) [3 4 5])))))
 
 (deftest finally-affects-normal-continuation

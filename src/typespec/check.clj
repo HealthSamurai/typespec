@@ -2174,15 +2174,21 @@
 (defn- quietly [ctx node]
   (probe ctx #(infer % node)))
 
-(defn- widen [ty]
-  (cond-> (case (:t ty)
-            ;; Spec results carry validated alternatives through inferred returns.
-            :lit (if (or (= conform/invalid-key (:val ty)) (::conform/literal-result (meta ty)))
-                   ty
-                   (t/with-assumption (t/lit-prim (:val ty)) (t/assumption ty)))
-            :union (apply t/union (map widen (:types ty)))
-            ty)
-    (:platform ty) (assoc :platform true)))
+(defn- widen
+  ([ty] (widen ty false))
+  ([ty preserve-qualification?]
+   (cond-> (case (:t ty)
+             ;; Spec results carry validated alternatives through inferred returns.
+             :lit (if (or (= conform/invalid-key (:val ty)) (::conform/literal-result (meta ty)))
+                    ty
+                    (let [value (:val ty)
+                          widened (cond-> (t/lit-prim value)
+                                    (and preserve-qualification? (ident? value))
+                                    (assoc :qualified? (t/name-qualification ty)))]
+                      (t/with-assumption widened (t/assumption ty))))
+             :union (apply t/union (map #(widen % preserve-qualification?) (:types ty)))
+             ty)
+     (:platform ty) (assoc :platform true))))
 
 (defn- direct-callback-context
   ([types] (direct-callback-context types true))
@@ -2388,7 +2394,7 @@
                                           (let [facts (when spec-bodies (seq (env/pre-facts (:pfile v) params body)))
                                                 ret (binding [*types* nil *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
                                                       (infer-body (apply-preconditions c facts) (if facts (next body) body)))]
-                                            (assoc a :ret (widen (dissoc ret :fresh)) :inferred true))
+                                            (assoc a :ret (widen (dissoc ret :fresh) true) :inferred true))
                                           a)
                                       param (first fixed)
                                       expr (first body)

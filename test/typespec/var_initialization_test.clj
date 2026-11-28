@@ -209,6 +209,21 @@
     (is (= "clojure.lang.Var" (main/type-at result "consumer.clj" 5 1))))
   (is (identical? #'map (find-var (symbol #'map)))))
 
+(deftest inferred-identifiers-retain-qualification-across-namespaces
+  (let [result (checked "(defn qualified [] (symbol \"provider\" \"label\"))
+(defn simple [] :label)
+(defn display [s] (str s))
+(clojure.spec.alpha/fdef display :args (clojure.spec.alpha/cat :value qualified-symbol?) :ret string?)"
+                        "(p/display (p/qualified))
+(subs (namespace (p/qualified)) 0)
+(subs (namespace (p/simple)) 0)
+(p/display (p/simple))")]
+    (is (= [[4 "TSP2531"] [5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "qualified-symbol?" (main/type-at result "consumer.clj" 3 18)))
+    (is (= "nil?" (main/type-at result "consumer.clj" 4 7)))))
+
 (deftest requiring-resolve-checks-qualification-and-returns-optional-vars
   (let [result (checked "(defn target [] :ready)
 (defmulti dispatch identity)

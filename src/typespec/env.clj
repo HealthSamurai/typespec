@@ -134,6 +134,9 @@
 (def potemkin-protocol-macros
   '#{potemkin/defprotocol+ potemkin.types/defprotocol+})
 
+(def potemkin-interface-macros
+  '#{potemkin/definterface+ potemkin.types/definterface+})
+
 (defn- protocol-declaration? [head]
   (or (= 'defprotocol head) (contains? potemkin-protocol-macros head)))
 
@@ -219,7 +222,7 @@
                     (when (and (= :list (:op form)) (= :sym (:op h)) (= :sym (:op nm))
                                (.startsWith (name (:val h)) "def"))
                       (cons (:val nm)
-                            (when (protocol-declaration? (head file form))
+                            (when (or (protocol-declaration? (head file form)) (potemkin-interface-macros (head file form)))
                               (keys (protocol-methods file forms))))))))
         (declaration-forms file)))
 
@@ -690,19 +693,26 @@
   (fn [code form message]
     (note diags file {:pos (or (:typespec/pos (meta form)) pos)} code message)))
 
-(defn- protocol-methods [file forms]
-  (into {}
-        (for [form forms
-              :when (= :list (:op form))
-              :let [[method & parts] (:children form)]
-              :when (and (= :sym (:op method)) (simple-symbol? (:val method)))
-              :let [arities (into (sorted-set)
-                                  (for [params parts :when (= :vector (:op params))
-                                        :let [{:keys [fixed rest]} (split-params params)]
-                                        :when (and (seq fixed) (nil? rest))]
-                                    (count fixed)))]]
-          [(:val method) {:var (symbol (str (:ns file)) (name (:val method)))
-                          :file (:file file) :pos (:pos method) :arities arities}])))
+(defn- protocol-methods
+  ([file forms] (protocol-methods file forms false))
+  ([file forms interface?]
+   (into {}
+         (for [form forms
+               :when (= :list (:op form))
+               :let [[method & parts] (:children form)]
+               :when (and (= :sym (:op method)) (simple-symbol? (:val method)))
+               :let [parameters (for [params parts :when (= :vector (:op params))
+                                      :let [{:keys [fixed rest]} (split-params params)]
+                                      :when (and (seq fixed) (nil? rest))]
+                                  [params fixed])
+                     arities (into (sorted-set) (map (comp count second)) parameters)]]
+           [(:val method) (cond-> {:var (symbol (str (:ns file)) (name (:val method)))
+                                   :file (:file file) :pos (:pos method) :arities arities}
+                            interface? (assoc :hint-arities
+                                              (into {} (for [[params fixed] parameters]
+                                                         [(count fixed)
+                                                          {:params (mapv #(or (hint-type file %) t/unknown) fixed)
+                                                           :ret (or (hint-type file params) t/unknown)}]))))]))))
 
 (defn- dispatch-function [file dispatch]
   (if (= :fn-lit (:op dispatch))
@@ -836,10 +846,12 @@
                  (not opaque?) (update :opaque-fdefs dissoc sym)))
              acc))
 
-         (protocol-declaration? h)
+         (or (protocol-declaration? h) (potemkin-interface-macros h))
          (let [[_ nm & forms] (:children form)]
            (if (and (= :sym (:op nm)) (simple-symbol? (:val nm)))
-             (assoc-in acc [:protocols (symbol (str (:ns file)) (name (:val nm)))] (protocol-methods file forms))
+             (let [interface? (contains? potemkin-interface-macros h)
+                   bucket (if interface? :interfaces :protocols)]
+               (assoc-in acc [bucket (symbol (str (:ns file)) (name (:val nm)))] (protocol-methods file forms interface?)))
              acc))
 
          (or (potemkin-record-macros h)
@@ -894,13 +906,14 @@
            (sort-by (comp (juxt :row :col) :pos) (concat forms (map :form wrapped)))
            forms))))
 
-(defn- protocol-vars [protocols fdefs diags]
+(defn- protocol-vars [protocols fdefs diags kind]
   (into {}
         (for [[protocol methods] (sort-by key protocols)
-              [_ {:keys [var file pos arities]}] methods
+              [_ {:keys [var file pos arities hint-arities]}] methods
               :let [fd (get fdefs var)
+                    default-arity #(or (get hint-arities %) {:params (vec (repeat % t/unknown)) :ret t/unknown})
                     contracts (if-let [ret (get-in fd [:type :ret])]
-                                (for [n arities] {:params (vec (repeat n t/unknown)) :ret ret})
+                                (for [n arities] (assoc (default-arity n) :ret ret))
                                 (get-in fd [:type :arities]))
                     valid? (fn [arity]
                              (and (contains? arities (count (:params arity)))
@@ -911,12 +924,13 @@
             (when (some (complement valid?) contracts)
               (note diags fd fd "TSP430-01"
                     (str "s/fdef of " var " has an arity outside " protocol " " arities)))
-            [var {:file file :pos pos :protocol protocol :contract (select-keys fd [:file :pos])
-                  :source (if fd :fdef :protocol)
-                  :contract-arities (vec valid)
-                  :type {:t :fn :arities (into (vec valid)
-                                              (for [n arities :when (not (contains? covered n))]
-                                                {:params (vec (repeat n t/unknown)) :ret t/unknown}))}}]))))
+            [var (cond-> {:file file :pos pos :contract (select-keys fd [:file :pos])
+                           :source (if fd :fdef kind)
+                           :contract-arities (vec valid)
+                           :type {:t :fn :arities (into (vec valid)
+                                                       (for [n arities :when (not (contains? covered n))]
+                                                         (default-arity n)))}}
+                   (= :protocol kind) (assoc :protocol protocol))]))))
 
 (defn- factory-var [sym {:keys [file pos factory-arity field-nodes record-map?]} fdef diags]
   (let [contracts (get-in fdef [:type :arities])
@@ -1051,7 +1065,9 @@
         only-fdef (for [[sym fd] (:fdefs acc) :when (not (contains? vars sym))]
                     [sym (cond-> {:type (:type fd) :source :fdef :file (:file fd) :pos (:pos fd)}
                            (:opaque-args? fd) (assoc :complete? false))])]
-    (let [vars (merge (into vars only-fdef) (protocol-vars (:protocols acc) (:fdefs acc) diags))
+    (let [vars (merge (into vars only-fdef)
+                      (protocol-vars (:interfaces acc) (:fdefs acc) diags :interface)
+                      (protocol-vars (:protocols acc) (:fdefs acc) diags :protocol))
           [env ext-diags] (externs/merge-contracts (assoc env :vars vars :conditional-functions conditional-sites) contracts)
           {:keys [diagnostics] :as recursion} (recursive/analyze (:specs env))]
       [(assoc env :recursive-types (dissoc recursion :diagnostics))

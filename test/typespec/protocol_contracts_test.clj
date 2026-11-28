@@ -159,3 +159,26 @@
         r (check/check-files [f] {})]
     (is (= [["wrong.clj" "TSP430-01"] ["wrong.clj" "TSP2554"]]
            (mapv (juxt :file :code) (:diagnostics r))) (pr-str (:diagnostics r)))))
+
+(deftest potemkin-interfaces-expose-hinted-method-wrappers
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [potemkin :as p] [potemkin.types :as pt]
+  [clojure.spec.alpha :as s]))
+(p/definterface+ IBuffer
+  (render ^String [this] ^String [this ^String prefix] \"Render buffer\"))
+(defn buffer [] (reify IBuffer (render [_] \"ready\") (render [_ prefix] (str prefix \"ready\"))))
+(pt/definterface+ ICounter (size [this]) (advance [this amount]))
+(defn counter [] (reify ICounter (size [_] 1) (advance [_ amount] amount)))
+(s/fdef size :ret int?)
+(s/fdef advance :args (s/cat :this any? :amount int?) :ret int?)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a :refer [render]]))
+(subs (render (a/buffer)) 0)
+(subs (a/render (a/buffer) \"label\") 0)
+(a/render (a/buffer) 42)
+(a/render)
+(inc (a/size (a/counter)))
+(inc (a/advance (a/counter) 1))
+(a/advance (a/counter) \"bad\")")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))

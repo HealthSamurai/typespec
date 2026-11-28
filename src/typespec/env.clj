@@ -92,6 +92,26 @@
   (let [[fixed more] (split-with #(not (and (= :sym (:op %)) (= '& (:val %)))) (:children params))]
     {:fixed (vec fixed) :rest (second more)}))
 
+(defn hinted-var-function
+  "A function contract from a class hint and literal :arglists metadata on def."
+  [file target]
+  (when-let [result (:type (return-hint file target nil))]
+    (let [arglists (some #(when (= :map (:op %)) (attr-get % :arglists)) (:meta target))
+          signatures (first (:children arglists))]
+      (when (and (= :quote (:op arglists)) (= :list (:op signatures)) (seq (:children signatures)))
+        (let [arities (mapv (fn [params]
+                              (let [[fixed [ampersand rest & extra]] (split-with #(not= '& (:val %))
+                                                                             (:children params))]
+                                (when (and (= :vector (:op params)) (empty? extra)
+                                           (or (nil? ampersand) (and rest (not= '& (:val rest))))
+                                           (every? #(#{:sym :vector :map} (:op %)) (cond-> (vec fixed) rest (conj rest))))
+                                  (cond-> {:params (vec (repeat (count fixed) t/unknown))
+                                           :ret (or (:type (return-hint file target params)) result)}
+                                    rest (assoc :rest t/unknown)))))
+                            (:children signatures))]
+          (when (every? some? arities)
+            {:t :fn :arities arities}))))))
+
 (defn- var-name [file node]
   (when (and (= :sym (:op node)) (simple-symbol? (:val node)))
     (symbol (str (:ns file)) (name (:val node)))))
@@ -386,13 +406,15 @@
                                 (= 'alter-var-root operator) (literal-var-name file target)
                                 (and (= 'def operator) value (not at-load?)) name)
                   init? (or function-init? (seq factories) data-initializer)
-                  hint (when data-initializer (hint-type file target))
+                  hinted-function (when data-initializer (hinted-var-function file target))
+                  hint (when (and data-initializer (not hinted-function)) (hint-type file target))
                   constant (when data-initializer (constant-initializer file target value))
                   regex-initializer? (and data-initializer
                                           (or (= :regex (:op value)) (= 're-pattern (head file value)))
                                           (not (dynamic-var? target)) (empty? (:directives value))
                                           (not (tag-node value)))
                   initializer (cond-> {:file (:file file) :pos (:pos form)}
+                                hinted-function (assoc :hinted-function hinted-function)
                                 hint (assoc :hint {:type hint :class (hint-class file (tag-node target))})
                                 constant (assoc :constant constant)
                                 regex-initializer? (assoc :regex-initializer {:node value :file file}))

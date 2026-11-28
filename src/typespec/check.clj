@@ -34,7 +34,7 @@
          finite-map-keys array-component array-read-type append-to-vectors checked-vector-into
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
-         boxed-class-problems bind-pairs spread-map-target? apply-map-lookup)
+         boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return!)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -2371,7 +2371,7 @@
               (let [ty (quietly {:env (:env ctx) :file file :opts (:opts ctx) :locals {} :load-time? true} node)]
                 (swap! *rets* assoc sym ty)
                 ty)))
-      (let [{:keys [constant hint regex-initializer]} (env/unique-var-initializer (:env ctx) sym)]
+      (let [{:keys [constant hint hinted-function regex-initializer]} (env/unique-var-initializer (:env ctx) sym)]
         (or (:type constant)
             (when-let [node (:node constant)]
               (or (get @*rets* sym)
@@ -2380,6 +2380,7 @@
                         type (vary-meta (dissoc (quietly context node) :fresh) assoc ::literal-var true)]
                     (swap! *rets* assoc sym type)
                     type)))
+            hinted-function
             (:type hint)
             (when (and regex-initializer (not (:guards-disabled? ctx))
                        (not (get-in ctx [:env :var-declarations sym :root-may-change?])))
@@ -2424,6 +2425,7 @@
                    (and (not (contains? (:locals ctx) (:val h)))
                         (let [full (:sym (resolve-var (assoc ctx :quiet true) (:val h) h))]
                           (or (:class (source-constructor (:env ctx) full))
+                              (:hinted-function (env/unique-var-initializer (:env ctx) full))
                               (core/stdlib-tagged? full)
                               (get-in (:env ctx) [:vars full :tagged?]))))))))))))
 
@@ -4156,12 +4158,26 @@
       (do (report! ctx node "TSP2554" "with-test expects a definition")
           t/unknown))))
 
+(defn- function-arities-and-results [env type]
+  (apply t/union
+         (for [member (t/members env type)]
+           (if (= :fn (:t member))
+             (update member :arities
+                     (fn [arities]
+                       (mapv (fn [{:keys [params rest] :as arity}]
+                               (cond-> (assoc arity :params (vec (repeat (count params) t/unknown)))
+                                 rest (assoc :rest t/unknown)))
+                             arities)))
+             member))))
+
 (doseq [h '[def defonce]]
   (defmethod special h [ctx node _]
     (when-let [init (env/definition-initializer node)]
       (let [actual (infer ctx init)
             target (second (:children node))]
-        (check-hint! ctx target actual "type of the initializer")))
+        (if-let [signature (env/hinted-var-function (:file ctx) target)]
+          (check-return! ctx init (function-arities-and-results (:env ctx) actual) signature)
+          (check-hint! ctx target actual "type of the initializer"))))
     t/unknown))
 
 (defmethod special 'let [ctx node _]

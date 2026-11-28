@@ -86,6 +86,25 @@ clojure.core/global-hierarchy")
         (pr-str diagnostics))
     (is (= "t/unknown" (main/type-at result "consumer.clj" 5 1)))))
 
+(deftest arglists-distinguish-a-hinted-function-var-from-a-hinted-value
+  (let [result (checked "(def ^String ^{:arglists '([text])} render
+  (if (= \"enabled\" (System/getProperty \"demo.render\")) identity (constantly \"\")))
+(def ^String ^{:arglists '([])} broken (fn [] 42))
+(def ^String ^{:arglists '([text & more])} join-text (fn [^String text & more] (str text more)))
+(def ^String ordinary 42)"
+                        "(.length (p/render \"ok\"))
+(p/render)
+(p/render \"one\" \"two\")
+(.length (p/join-text \"one\" \"two\"))
+(p/join-text)")
+        issues (:diagnostics result)]
+    (is (= [["consumer.clj" 3 "TSP2554"] ["consumer.clj" 4 "TSP2554"]
+            ["consumer.clj" 6 "TSP2554"] ["provider.clj" 4 "TSP2322"]
+            ["provider.clj" 6 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "int" (main/type-at result "consumer.clj" 2 1)))))
+
 (deftest scalar-const-vars-preserve-literal-types-at-consumers
   (let [result (checked "(def ^:const mode :auto)
 (def ^{:const true} wrong \"123\")

@@ -30,16 +30,46 @@
    :uuid (t/prim :uuid)
    :nil t/nil-t})
 
-(defn- malli-schema-type [node]
-  (loop [node node nullable? false]
-    (when (empty? (:directives node))
-      (case (:op node)
-        :kw (when-let [type (malli-scalar-types (:val node))]
-              (if nullable? (t/union type t/nil-t) type))
-        :vector (let [[head child & extra] (:children node)]
-                  (when (and (= :maybe (:val head)) (empty? (:directives head)) child (empty? extra))
-                    (recur child true)))
-        nil))))
+(defn- malli-optional-field [node]
+  (when (and (= :map (:op node)) (empty? (:directives node)))
+    (case (count (:children node))
+      0 false
+      2 (let [[key value] (:children node)]
+          (when (and (= :optional (:val key)) (= :bool (:op value)))
+            (:val value)))
+      nil)))
+
+(defn- malli-map-entry [read-schema entry]
+  (let [[key & args] (:children entry)
+        [properties schema] (case (count args) 1 [nil (first args)] 2 args nil)
+        optional? (when properties (malli-optional-field properties))]
+    (when (and (= :vector (:op entry)) (empty? (:directives entry)) (= :kw (:op key))
+               (not= :malli.core/default (:val key)) schema
+               (or (nil? properties) (some? optional?)))
+      [(if optional? :opt :req) (:val key) (or (read-schema schema) t/unknown)])))
+
+(defn- malli-map-type [read-schema entries]
+  (let [fields (mapv (partial malli-map-entry read-schema) entries)]
+    (when (and (every? some? fields) (= (count fields) (count (into #{} (map second) fields))))
+      (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
+              {:t :map :req {} :opt {} :inferred true} fields))))
+
+(defn- malli-schema-type
+  ([node] (malli-schema-type node 0))
+  ([node depth]
+   (when (and (< depth 64) (empty? (:directives node)))
+     (case (:op node)
+       :kw (malli-scalar-types (:val node))
+       :vector (let [[head & args] (:children node)
+                     read-schema #(malli-schema-type % (inc depth))]
+                 (when (and (= :kw (:op head)) (empty? (:directives head)))
+                   (case (:val head)
+                     :maybe (when (= 1 (count args))
+                              (when-let [type (read-schema (first args))]
+                                (t/union type t/nil-t)))
+                     :map (malli-map-type read-schema args)
+                     nil)))
+       nil))))
 
 (declare ^:private strip-malli-bindings)
 

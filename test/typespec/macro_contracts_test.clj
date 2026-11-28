@@ -309,6 +309,38 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-map-annotations-check-fields-and-destructuring
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn display :- :string
+  [{:keys [port note]} :- [:map [:port :int] [:note {:optional true} :string]]]
+  (str (inc port) \":\" (or note \"\")))
+(m/defn nested :- :int [payload :- [:map [:options [:map [:port :int]]]]]
+  (get-in payload [:options :port]))
+(m/defn incomplete :- [:map [:port :int]] [] {})
+(m/defn opaque [payload :- [:map [:known :string] [:opaque custom/schema]]] payload)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/display {:port 2})
+(a/display {:port 2 :note \"ok\" :more :extra})
+(a/display {})
+(a/display {:port \"2\"})
+(a/display {:port 2 :note nil})
+(a/nested {:options {:port 3}})
+(a/nested {:options {}})
+(a/opaque {:known \"ok\" :opaque :value})
+(a/opaque {:known \"ok\"})")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 7 "TSP2741"] ["client.clj" 4 "TSP2741"] ["client.clj" 5 "TSP2322"]
+            ["client.clj" 6 "TSP2322"] ["client.clj" 8 "TSP2322"] ["client.clj" 10 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

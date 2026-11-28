@@ -111,6 +111,8 @@
  clojure.core/future?    [any? :-> boolean?]
  clojure.core/delay?     [any? :-> boolean?]
  clojure.core/var?       [any? :-> boolean?]
+ clojure.core/bound?     [& clojure.lang.Var :-> boolean?]
+ clojure.core/thread-bound? [& clojure.lang.Var :-> boolean?]
  clojure.core/volatile!  [any? :-> clojure.lang.Volatile]
  clojure.core/volatile?  [any? :-> boolean?]
  clojure.core/vreset!    [clojure.lang.Volatile any? :-> t/unknown]

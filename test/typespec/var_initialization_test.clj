@@ -14,6 +14,27 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest binding-predicates-check-var-arguments-and-return-booleans
+  (let [result (checked "(def ^:dynamic *value* 3)
+(defn root-bound [] (bound? #'*value*))
+(defn thread-bound [] (thread-bound? #'*value*))"
+                        "(p/root-bound)
+(p/thread-bound)
+(inc (p/root-bound))
+(bound?)
+(thread-bound?)
+(bound? #'p/*value* #'p/*value*)
+(bound? :wrong)
+(thread-bound? nil)")]
+    (is (= [[4 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["boolean?" "boolean?"] (mapv #(main/type-at result "consumer.clj" % 1) [2 3]))))
+  (is (and (bound?) (thread-bound?)))
+  (is (bound? #'*print-length*))
+  (is (binding [*print-length* 1] (thread-bound? #'*print-length*)))
+  (is (thrown? ClassCastException (bound? :not-a-var))))
+
 (deftest distinguishes-a-var-from-its-root-value
   (let [result (checked "(defn init [] (def context :ready))"
                         "#'p/context\n(var p/context)\np/context\np/contex")]

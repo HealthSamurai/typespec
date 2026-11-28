@@ -48,6 +48,8 @@ origin: TypeScript
 Известные значения `delay`, `future` и `future-call` поддерживают этот
 интерфейс. Для произвольного JVM `Future` требуется доказательство
 совместимости с `IPending`.
+`bound?` и `thread-bound?` принимают любое число аргументов типа `Var`
+и возвращают `boolean?`.
 `get-thread-bindings` возвращает карту с ключами `Var`.
 `push-thread-bindings` принимает `Associative`, а обе операции изменения
 стека привязок возвращают `nil`.

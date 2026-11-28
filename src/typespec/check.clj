@@ -6980,12 +6980,11 @@
                                        field-type))))
         value-type))))
 
-(defn- inferred-array-type [ctx node ^Class component n]
+(defn- inferred-array-type [ctx node ^Class component n exact?]
   (try
-    (let [^Class cls (or component Object)]
-      (cond-> (t/class-type (.getName (.arrayType cls)))
-        component (assoc :exact-array? true)
-        (some? n) (assoc :array-length n)))
+    (cond-> (t/class-type (.getName (.arrayType component)))
+      exact? (assoc :exact-array? true)
+      (some? n) (assoc :array-length n))
     (catch IllegalArgumentException _
       (report! ctx node "TSP2345" "into-array exceeds the JVM limit of 255 array dimensions")
       t/never)))
@@ -7009,17 +7008,22 @@
         :else (array-read-type member)))
     (elem-type ctx member)))
 
+(defn- implicit-array-component [ctx form member]
+  (if-let [exact (known-object-class ctx form member)]
+    [exact true]
+    [(or (when (= :class (:t member)) (t/load-class (:name member))) Object) false]))
+
 (defn- implicit-into-array-member [ctx arg member]
   (let [env (:env ctx)
         items (:items member)
         forms (array-input-vector-forms arg)
         n (array-input-length member)]
     (if (= 0 n)
-      (inferred-array-type ctx arg Object 0)
+      (inferred-array-type ctx arg Object 0 true)
       (let [element (when-not items (array-input-element ctx member))
             first-type (if items (first items) element)
-            classes (distinct (cond-> (mapv #(known-object-class ctx (first forms) %) (t/members env first-type))
-                                (and (nil? n) (zero? (first (length/bounds member)))) (conj Object)))
+            components (distinct (cond-> (mapv #(implicit-array-component ctx (first forms) %) (t/members env first-type))
+                                   (and (nil? n) (zero? (first (length/bounds member)))) (conj [Object true])))
             tail (cond
                    items (map-indexed (fn [i item] [(get forms (inc i)) item]) (rest items))
                    (= 1 n) []
@@ -7029,8 +7033,8 @@
             (report-store-problem!
              ctx (or form arg)
              (mapcat #(reference-store-problems ctx 'into-array (or form arg) actual %)
-                     (filter #(and % (not= Object %)) classes)))))
-        (apply t/union (map #(inferred-array-type ctx arg % n) classes))))))
+                     (for [[component exact?] components :when (and exact? (not= Object component))] component)))))
+        (apply t/union (map (fn [[component exact?]] (inferred-array-type ctx arg component n exact?)) components))))))
 
 (defn- into-array-primitive-problems [ctx node form ty component]
   (let [env (:env ctx)
@@ -7124,7 +7128,7 @@
             (if (.isPrimitive cls)
               (check-primitive-into-array! ctx arg members cls)
               (check-reference-into-array! ctx arg members cls))
-            (cond-> (inferred-array-type ctx component cls n)
+            (cond-> (inferred-array-type ctx component cls n true)
               (some? n) (t/with-assumption (t/assumption source))))
 
           :else t/unknown)))))

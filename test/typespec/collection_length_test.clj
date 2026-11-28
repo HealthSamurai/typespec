@@ -2043,6 +2043,29 @@
         (pr-str (:diagnostics r)))
     (is (= "2" (main/type-at r "consumer.clj" 3 1)))))
 
+(deftest implicit-into-array-preserves-covariant-classes-across-namespaces
+  (let [provider (parse/parse-string "provider.clj" "(ns provider (:require [clojure.spec.alpha :as s])
+  (:import [java.nio.file StandardWatchEventKinds WatchEvent$Kind]))
+(defn kinds []
+  (into-array [StandardWatchEventKinds/ENTRY_CREATE StandardWatchEventKinds/ENTRY_MODIFY]))
+(s/fdef maybe-kinds :args (s/cat :kinds (s/coll-of WatchEvent$Kind :kind vector?)))
+(defn maybe-kinds [kinds] (into-array kinds))")
+        consumer (parse/parse-string "consumer.clj" "(ns consumer (:require [provider :as p] [clojure.spec.alpha :as s])
+  (:import [java.nio.file StandardWatchEventKinds WatchEvent$Kind]))
+(s/fdef count-kinds :args (s/cat :kinds #(instance? WatchEvent$Kind/1 %)) :ret int?)
+(defn count-kinds [kinds] (alength kinds))
+(count-kinds (p/kinds))
+(count-kinds (into-array [\"invalid\"]))
+(aset (p/kinds) 0 \"invalid\")
+(aset (p/kinds) 1 StandardWatchEventKinds/ENTRY_DELETE)
+(count-kinds (p/maybe-kinds []))")
+        result (check/check-files [provider consumer] {})]
+    (is (= [["consumer.clj" 6 "TSP2345"] ["consumer.clj" 7 "TSP2345"]
+            ["consumer.clj" 8 "TSP210-01"] ["consumer.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "[Ljava.nio.file.WatchEvent$Kind;" (main/type-at result "consumer.clj" 5 14)))))
+
 (deftest explicit-primitive-into-array-checks-casts-and-boxed-values
   (let [r (checked "(into-array Integer/TYPE [(byte 1) \\b])
 (into-array Byte/TYPE [127])

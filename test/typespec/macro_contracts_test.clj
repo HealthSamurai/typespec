@@ -342,6 +342,40 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-open-map-annotations-allow-schema-and-field-metadata
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn labels :- :string
+  [{:keys [label note]} :- [:map {:description \"Labels\" :closed false
+                                 :decode/normalize identity :encode/example identity :default {}}
+                           [:label {:title \"Label\" :optional nil} :string]
+                           [:note {:optional true :json-schema/example \"note\"} :string]]]
+  (str (subs label 0) (or note \"\")))
+(m/defn open [m :- [:map {:closed nil} [:label :string]]] m)
+(m/defn closed [m :- [:map {:closed true} [:label :string]]] m)
+(m/defn local-registry [m :- [:map {:registry {:int :string}} [:label :int]]] m)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/labels {:label \"Start\"})
+(a/labels {:label \"Start\" :note \"More\" :extra 1})
+(a/labels {})
+(a/labels {:label :wrong})
+(a/labels {:label \"Start\" :note nil})
+(a/open {:label \"Start\" :extra 1})
+(a/open {})
+(a/closed {:label \"Start\"})
+(a/local-registry {:label \"Start\"})")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 4 "TSP2741"] ["client.clj" 5 "TSP2322"]
+            ["client.clj" 6 "TSP2322"] ["client.clj" 8 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

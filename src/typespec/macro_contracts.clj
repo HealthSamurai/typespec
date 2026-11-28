@@ -37,7 +37,9 @@
              (every? (comp empty? :directives) (:children node)))
     (keyword-options (:children node))))
 
-(def ^:private schema-metadata-keys #{:description :title :error/message})
+(defn- schema-metadata-key? [key]
+  (or (#{:description :title :error/message :default} key)
+      (#{"decode" "encode" "json-schema"} (namespace key))))
 
 (def ^:private malli-builtin-types
   {:string (t/prim :string)
@@ -53,13 +55,11 @@
    :nil t/nil-t})
 
 (defn- malli-optional-field [node]
-  (when (and (= :map (:op node)) (empty? (:directives node)))
-    (case (count (:children node))
-      0 false
-      2 (let [[key value] (:children node)]
-          (when (and (= :optional (:val key)) (= :bool (:op value)))
-            (:val value)))
-      nil)))
+  (when-let [options (schema-options node)]
+    (let [optional (:optional options)]
+      (when (and (every? #(or (= :optional %) (schema-metadata-key? %)) (keys options))
+                 (contains? #{nil :nil :bool} (:op optional)))
+        (true? (:val optional))))))
 
 (defn- malli-map-entry [read-schema entry]
   (let [[key & args] (:children entry)
@@ -70,11 +70,17 @@
                (or (nil? properties) (some? optional?)))
       [(if optional? :opt :req) (:val key) (or (read-schema schema) t/unknown)])))
 
-(defn- malli-map-type [read-schema entries]
-  (let [fields (mapv (partial malli-map-entry read-schema) entries)]
-    (when (and (every? some? fields) (= (count fields) (count (into #{} (map second) fields))))
-      (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
-              {:t :map :req {} :opt {} :inferred true} fields))))
+(defn- malli-map-type [read-schema args]
+  (let [[options entries] (if (= :map (:op (first args)))
+                            [(schema-options (first args)) (rest args)]
+                            [{} args])
+        closed (:closed options)]
+    (when (and options (every? #(or (= :closed %) (schema-metadata-key? %)) (keys options))
+               (contains? #{nil :nil :bool} (:op closed)) (not (true? (:val closed))))
+      (let [fields (mapv (partial malli-map-entry read-schema) entries)]
+        (when (and (every? some? fields) (= (count fields) (count (into #{} (map second) fields))))
+          (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
+                  {:t :map :req {} :opt {} :inferred true} fields))))))
 
 (defn- malli-literal-type [node]
   (when (empty? (:directives node))
@@ -98,7 +104,7 @@
 (defn- malli-int-type [properties]
   (when-let [options (if properties (schema-options properties) {})]
     (let [bounds (select-keys options [:min :max])]
-      (when (and (every? #(or (contains? bounds %) (schema-metadata-keys %)) (keys options))
+      (when (and (every? #(or (contains? bounds %) (schema-metadata-key? %)) (keys options))
                  (every? (comp integer? :val) (vals bounds)))
         (if (seq bounds)
           (let [lower (max Long/MIN_VALUE (get-in bounds [:min :val] Long/MIN_VALUE))
@@ -109,7 +115,7 @@
 (defn- malli-and-type [read-schema args]
   (let [children (if (= :map (:op (first args)))
                    (when-let [options (schema-options (first args))]
-                     (when (every? schema-metadata-keys (keys options)) (rest args)))
+                     (when (every? schema-metadata-key? (keys options)) (rest args)))
                    args)]
     (t/predicate-intersection (keep read-schema children))))
 

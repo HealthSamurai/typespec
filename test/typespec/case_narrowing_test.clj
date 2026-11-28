@@ -274,6 +274,29 @@
         (pr-str issues))
     (is (str/includes? (:message (first issues)) "string?"))))
 
+(deftest integer-predicate-narrows-ordinary-and-arbitrary-precision-values
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def :payload/value (s/or :integer integer? :text string?))
+(s/def ::input (s/keys :req-un [:payload/value]))
+(s/fdef render :args (s/cat :input ::input) :ret string?)
+(defn render [{:keys [value] :as input}]
+  (let [whole? (integer? value)]
+    (if whole? (str (inc (:value input))) (subs (:value input) 0))))
+(defn canonical [value] (when (integer? value) (int value)))
+(s/fdef wrong :args (s/cat :input ::input) :ret any?)
+(defn wrong [input] (when (integer? (:value input)) (subs (:value input) 0)))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render {:value (java.math.BigInteger. \"17\")})
+(a/render {:value \"label\"})
+(a/render {:value 1.5})
+(a/canonical (clojure.lang.BigInt/fromLong 17))")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 10 "TSP2345"] ["client.clj" 4 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest condp-refines-and-checks-coverage
   (is (empty? (diagnostics "(defn render [event]
                             (condp = (:kind event)

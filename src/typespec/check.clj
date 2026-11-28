@@ -903,6 +903,20 @@
       [nil leaf]
       :else [target leaf])))
 
+(defn- integer-predicate-parts [ctx leaf]
+  (let [tag (:t leaf)
+        env (:env ctx)]
+    (cond
+      (= :never tag) [nil nil]
+      (finite-value? leaf) (if (integer? (:val leaf)) [leaf nil] [nil leaf])
+      (#{:unknown :any} tag) [t/integer-type leaf]
+      (and (#{:prim :class} tag)
+           (or (not= :class tag) (t/load-class (:name leaf)))
+           (t/sub? env leaf t/integer-type)) [leaf nil]
+      (and (= :prim tag) (= :number (:name leaf))) [t/integer-type leaf]
+      (#{:prim :coll :map :map-of :atom :fn} tag) [nil leaf]
+      :else [leaf leaf])))
+
 (defn- instance-parts [ctx class-name leaf]
   (if (= "java.lang.Object" class-name)
     [(when-not (#{:nil :never} (:t leaf)) leaf)
@@ -995,7 +1009,7 @@
               (t/qualification-target head)
               (guard-call ctx node)
               (env/predicate-combination-test (partial builtin-head ctx) node)
-              (#{'some? 'nil? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance?
+              (#{'some? 'nil? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                  'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
       {:test node
        :head head
@@ -1141,6 +1155,9 @@
 
       (and (= 'clojure.spec.alpha/invalid? h) (= 1 (count args)))
       (or (refine-path ctx a #(invalid-parts ctx %)) [ctx ctx])
+
+      (and (= 'integer? h) (= 1 (count args)))
+      (or (refine-path ctx a #(integer-predicate-parts ctx %)) [ctx ctx])
 
       (and (primitive-predicates h) (= 1 (count args)))
       (let [target (t/prim (first (primitive-predicates h)))]

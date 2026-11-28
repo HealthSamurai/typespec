@@ -84,6 +84,8 @@
                              (when (and (seq members) (every? some? members))
                                (apply t/union members)))
                      :map (malli-map-type read-schema args)
+                     :tuple (when-not (= :map (:op (first args)))
+                              (t/tuple-contract (mapv #(or (read-schema %) t/unknown) args)))
                      (:sequential :vector :set)
                      (when (= 1 (count args))
                        {:t :coll :kind (:val head) :of (or (read-schema (first args)) t/unknown)})

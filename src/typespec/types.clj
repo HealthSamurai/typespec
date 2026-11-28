@@ -114,6 +114,9 @@
   ([items] (tuple items (apply union items)))
   ([items element] {:t :coll :kind :vector :items items :of element}))
 
+(defn tuple-contract [items]
+  (with-meta (tuple items) {::tuple-contract true}))
+
 (defn map-entry-type [key-type value-type]
   (assoc (tuple [key-type value-type])
          :map-entry? true :jvm-class "clojure.lang.IMapEntry"))
@@ -1645,7 +1648,7 @@
         :s/map-of (if-let [options (when (nnext form) (spec-option-map (drop 3 form)))]
                     (map-of-type ctx form options)
                     (fail))
-        :s/tuple (with-meta (tuple (mapv p (rest form))) {::tuple-contract true})
+        :s/tuple (tuple-contract (mapv p (rest form)))
         :s/fspec (if-let [{:keys [args ret]} (when-not (:inside-all ctx) (spec-option-map (rest form)))]
                    (let [r (if ret (p ret) unknown)]
                      {:t :fn :arities (spec-args->arities ctx args r) :ret r})

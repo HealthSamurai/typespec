@@ -428,6 +428,41 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-tuple-annotations-check-width-and-positions-across-files
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn render :- :string [[label amount] :- [:tuple :string :int]]
+  (str (subs label 0) (inc amount)))
+(m/defn pair :- [:tuple :string :int] [label :- :string]
+  [label 2])
+(m/defn invalid :- [:tuple :string :int] [] [\"only\"])
+(m/defn empty-tuple :- [:tuple] [] [])
+(m/defn with-properties [value :- [:tuple {:title \"test\"} :string]] value)
+(m/defn partial [value :- [:tuple :string custom/schema]] value)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render [\"text\" 2])
+(a/render [\"text\"])
+(a/render [2 \"text\"])
+(a/render (list \"text\" 2))
+(subs (nth (a/pair \"ok\") 0) 0)
+(inc (nth (a/pair \"ok\") 1))
+(nth (a/empty-tuple) 0)
+(a/with-properties [\"text\"])
+(a/partial [\"text\" :custom])
+(a/partial [:wrong :custom])")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 6 "TSP330-01"] ["client.clj" 3 "TSP330-01"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 8 "TSP330-02"] ["client.clj" 11 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

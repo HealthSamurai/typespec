@@ -6356,21 +6356,34 @@
       (or (callable-data-result ctx node nil label type arg-nodes args)
           (apply-type ctx type args node label true)))))
 
+(defn- invoke-spread-callback [ctx f callback inputs]
+  (let [type (t/resolve-t (:env ctx) (eff ctx callback))
+        type (or (referenced-var-value ctx f type) type)]
+    (cond
+      (some #{t/never} (cons type inputs)) t/never
+      (noncallable-scalar? type)
+      (do (report! ctx f "TSP2345" (str "callback expects a callable value, got " (t/show type)))
+          t/unknown)
+      :else (call-inferred-target ctx f {:type type :label (parse/unparse f)} inputs))))
+
 (defn- apply-merge-with [ctx node label nodes [callback & maps]]
   (if callback
-    (let [f (first nodes)
-          type (t/resolve-t (:env ctx) (eff ctx callback))
-          type (or (referenced-var-value ctx f type) type)]
-      (if (= t/never type)
-        t/never
-        (merge-with-input-types
-         ctx maps
-         (fn [old value]
-           (if (noncallable-scalar? type)
-             (do (report! ctx f "TSP2345" (str "callback expects a callable value, got " (t/show type)))
-                 t/unknown)
-             (call-inferred-target ctx f {:type type :label (parse/unparse f)} [old value]))))))
+    (merge-with-input-types ctx maps #(invoke-spread-callback ctx (first nodes) callback [%1 %2]))
     (apply-arity! ctx node label ["1+"] 0)))
+
+(defn- apply-update [ctx node label [_ key-node f] [source key-type callback & args :as inputs]]
+  (if callback
+    (let [key-type (quoted-map-key-type key-node key-type)
+          paths (map-update-paths ctx source key-node key-type)
+          writes (prepare-map-path-writes ctx source paths)]
+      (if (seq writes)
+        (let [previous (apply t/union (map second writes))
+              value (invoke-spread-callback ctx f callback (into [previous] args))]
+          (if (= t/never value)
+            t/never
+            (store-map-path-writes ctx source key-type f value writes)))
+        t/unknown))
+    (apply-arity! ctx node label ["3+"] (count inputs))))
 
 (defn- run-deferred-call [ctx node {:keys [op stages target defaults]} args]
   (case op
@@ -6483,7 +6496,7 @@
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'conj})
+                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6527,6 +6540,7 @@
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
+                          (= 'update constructor) (apply-update ctx node label nodes types)
                           (= 'assoc constructor) (apply-assoc ctx node label nodes types)
                           (= 'conj constructor)
                           (let [[target & items] types]

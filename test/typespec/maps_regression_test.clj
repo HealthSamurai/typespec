@@ -39,6 +39,25 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest apply-update-checks-spread-callbacks-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::count int?)
+(s/def ::label string?)
+(s/fdef changed :args (s/cat :value (s/keys :req-un [::count ::label]) :by (s/tuple int?)))
+(defn changed [value by] (apply update value :count + by))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (:count (a/changed {:count 1 :label \"ok\"} [2])))
+(inc (:label (a/changed {:count 1 :label \"ok\"} [2])))
+(apply update {:count 1} :count + [\"bad\"])
+(apply update [{:count 1} :count])
+(inc (:count (apply update {} :count (fnil + 0) [2])))")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= {:count 2} (apply update {} :count (fnil + 0) [2])))
+  (is (thrown? ClassCastException (apply update {:count 1} :count + ["bad"]))))
+
 (deftest apply-assoc-types-pairs-from-contracts-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef add-settings :args (s/cat :pair (s/tuple #{:host} string?)))

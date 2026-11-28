@@ -14,6 +14,22 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest find-var-preserves-nullable-vars-across-namespaces
+  (let [result (checked "(defn lookup [] (find-var 'clojure.core/map))
+(defn maybe-bound [] (when-let [v (lookup)] (bound? v)))"
+                        "(p/maybe-bound)
+(bound? (p/lookup))
+(find-var 'map)
+(find-var :map)
+(find-var)")]
+    (is (= [[3 "TSP2531"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable boolean?)" (main/type-at result "consumer.clj" 2 1))))
+  (is (identical? #'map (find-var 'clojure.core/map)))
+  (is (nil? (find-var 'clojure.core/__typespec_missing_var)))
+  (is (thrown? IllegalArgumentException (find-var 'map))))
+
 (deftest binding-predicates-check-var-arguments-and-return-booleans
   (let [result (checked "(def ^:dynamic *value* 3)
 (defn root-bound [] (bound? #'*value*))

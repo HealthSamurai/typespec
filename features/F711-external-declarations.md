@@ -50,6 +50,8 @@ origin: TypeScript
 совместимости с `IPending`.
 `bound?` и `thread-bound?` принимают любое число аргументов типа `Var`
 и возвращают `boolean?`.
+`find-var` возвращает `Var` или `nil` и диагностирует заведомо
+неквалифицированный символ.
 `get-thread-bindings` возвращает карту с ключами `Var`.
 `push-thread-bindings` принимает `Associative`, а обе операции изменения
 стека привязок возвращают `nil`.

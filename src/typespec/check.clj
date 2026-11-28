@@ -4121,6 +4121,16 @@
 (defmethod special 'identity [ctx node _]
   (core-unary-result ctx node identity))
 
+(defmethod special 'find-var [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)
+        env (:env ctx)]
+    (when (and (= 1 (count inputs))
+               (some #(and (false? (t/name-qualification %))
+                           (t/sub? env % (t/prim :symbol)))
+                     (t/members env (first inputs))))
+      (report! ctx (first (args-of node)) "TSP2345" "find-var expects a namespace-qualified symbol"))
+    result))
+
 (defmethod special 'force [ctx node _]
   (core-unary-result ctx node
                      (fn [member]

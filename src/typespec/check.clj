@@ -1569,7 +1569,7 @@
 (defn- hinted-value-type [env original hint]
   (let [members (t/members env original)
         present (remove #(= :nil (:t %)) members)
-        [facts & others] (distinct (map #(select-keys % [:java-element-class :java-map-classes]) present))
+        [facts & others] (distinct (map #(select-keys % [:java-element-class :java-map-classes :future-result]) present))
         hint (cond-> hint
                (and (= :class (:t hint)) (seq facts) (empty? others)
                     (every? #(t/sub? env % hint) present))
@@ -3589,7 +3589,12 @@
                       (for [method candidates
                             :let [element (when (= "java.lang.Object" (:ret method))
                                             (java-read-element ctx receiver cname mname (:params method)))
-                                  result (java-ret ctx cname (cond-> method element (assoc :ret element)) arg-types)]]
+                                  future-value (when (and (= "java.lang.Object" (:ret method))
+                                                          (= "get" mname)
+                                                          (#{[] ["long" "java.util.concurrent.TimeUnit"]} (:params method)))
+                                                 (java-receiver-fact ctx receiver cname "java.util.concurrent.Future" :future-result))
+                                  result (or future-value
+                                             (java-ret ctx cname (cond-> method element (assoc :ret element)) arg-types))]]
                         (if (and element (= "getOrDefault" mname))
                           (t/union result (second arg-types))
                           result)))]

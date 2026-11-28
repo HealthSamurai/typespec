@@ -58,6 +58,30 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest java-future-get-preserves-the-computed-value
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn pending [] (future 3))
+(defn failed [] (future-call (fn [] (throw (IllegalStateException.)))))
+(defn nullable [] (future nil))")
+        client (parse/parse-string "client.clj" "(ns client
+  (:require [api :as a])
+  (:import [java.util.concurrent Future TimeUnit]))
+(inc (.get ^Future (a/pending)))
+(subs (.get ^Future (a/pending)) 0)
+(inc (.get ^Future (a/pending) 1 TimeUnit/SECONDS))
+(subs (.get ^Future (a/pending) 1 TimeUnit/SECONDS) 0)
+(.get ^Future (a/failed))
+(.get ^Future (a/nullable))
+(.get ^Future (a/pending) 1 :wrong-unit)")
+        result (check/check-files [client api] {})]
+    (is (= [[5 "TSP2345"] [7 "TSP2345"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["t/never" "nil?"] (mapv #(main/type-at result "client.clj" % 1) [8 9]))))
+  (let [^java.util.concurrent.Future ready (future 3)]
+    (is (= 3 (.get ready)))
+    (is (= 3 (.get ready 1 java.util.concurrent.TimeUnit/SECONDS)))))
+
 (deftest bound-fn-star-preserves-a-wrapped-contract
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef get-name :args (s/cat :text string?) :ret string?)

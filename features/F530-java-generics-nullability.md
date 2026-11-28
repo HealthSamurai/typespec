@@ -61,6 +61,9 @@ Java `Stream<T>` тоже передаёт тип элемента через `.
 Заведомый `nil` даёт `t/never`. У `Objects.requireNonNullElse`
 тип второго объекта учитывается, если первый может быть `nil`.
 Форма с обоими аргументами `nil` также имеет тип `t/never`.
+`Future.get()` и `Future.get(long, TimeUnit)` используют известный тип
+успешного результата `future` или `future-call`. Совместимый hint
+`^Future` сохраняет его при вызове из другого namespace.
 
 - `java/methods-named` сохраняет стёртые параметры перегрузок и использует
   `getGenericReturnType` для подстановки результата. При совпадающих

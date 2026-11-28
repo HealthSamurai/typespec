@@ -82,6 +82,31 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest into-transducers-preserve-map-source-key-and-value-types
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labels (s/map-of keyword? string?))
+(s/fdef names :args (s/cat :labels ::labels) :ret (s/coll-of string? :kind vector?))
+(defn names [labels] (into [] (map (fn [[_ value]] (subs value 0))) labels))
+(s/fdef invalid :args (s/cat :labels ::labels) :ret any?)
+(defn invalid [labels] (into [] (map (fn [[_ value]] (inc value))) labels))
+(s/fdef pairs :args (s/cat :labels ::labels) :ret ::labels)
+(defn pairs [labels] (into {} (map (fn [entry] [(key entry) (subs (val entry) 0)])) labels))
+(defn literal [] (into [] (map (fn [[_ value]] (subs value 0))) {:label \"literal\"}))
+(defn empty-source [] (into [] (map (fn [[_ value]] (inc value))) {}))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/names {:label \"valid\"})
+(a/names {:label 42})
+(a/pairs {:label \"valid\"})
+(a/pairs {:label 42})
+(a/literal)
+(a/empty-source)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest into-reports-incorrect-callbacks-and-keeps-opaque-transducers-incomplete
   (let [result (check-source "(into [] (map inc) [\"bad\"])
 (into [] (filter (fn [x y] true)) [1])
@@ -585,7 +610,7 @@
             "(s/coll-of int? :kind vector? :max-count 1)"
             "nil?"
             "nil?"
-            "(s/coll-of vector? :kind vector? :max-count 1)"
+            "(s/coll-of (s/coll-of #{:key 1} :kind vector?) :kind vector? :max-count 1)"
             "(s/coll-of int? :kind vector? :max-count 1)"
             "(s/coll-of int? :kind vector? :max-count 1)"
             "(s/coll-of int? :kind vector? :max-count 1)"]

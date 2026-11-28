@@ -10150,11 +10150,8 @@
   (t/with-assumption
    (apply t/union
           (for [member (t/members (:env ctx) ty)]
-            (case (:t member)
-              :never t/never
-              :map (if (and (:complete-keys? member) (empty? (:req member)) (empty? (:opt member)))
-                     t/never (t/prim :vector))
-              (elem-type ctx member))))
+            (or (:of (map-entry-sequence member))
+                (if (= :map (:t member)) (t/prim :vector) (member-element member)))))
    (t/assumption ty)))
 
 (defn- transducer-output

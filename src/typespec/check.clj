@@ -40,11 +40,7 @@
 (defn- static-map-key [node]
   (case (:op node)
     (:kw :str) (:val node)
-    :quote (let [value (first (:children node))]
-             (when (= :sym (:op value)) (:val value)))
-    :list (let [[head value & more] (:children node)]
-            (when (and (= 'quote (:val head)) (= :sym (:op value)) (empty? more))
-              (:val value)))
+    (:quote :list) (parse/quoted-symbol node)
     nil))
 
 (defn- integer-map-key [node]

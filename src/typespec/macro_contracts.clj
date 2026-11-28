@@ -9,6 +9,7 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [typespec.env :as env]
+            [typespec.parse :as parse]
             [typespec.types :as t]))
 
 (defn- malli-definition? [contract]
@@ -54,6 +55,15 @@
       (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
               {:t :map :req {} :opt {} :inferred true} fields))))
 
+(defn- malli-enum-member [node]
+  (when (empty? (:directives node))
+    (case (:op node)
+      :nil t/nil-t
+      (:str :kw :bool) (t/lit (:val node))
+      :num (let [value (:val node)] (when-not (Double/isNaN (double value)) (t/lit value)))
+      (:quote :list) (some-> (parse/quoted-symbol node) t/lit)
+      nil)))
+
 (defn- malli-schema-type
   ([node] (malli-schema-type node 0))
   ([node depth]
@@ -70,6 +80,9 @@
                      :or (let [branches (mapv read-schema args)]
                            (when (and (seq branches) (every? some? branches))
                              (apply t/union branches)))
+                     :enum (let [members (mapv malli-enum-member args)]
+                             (when (and (seq members) (every? some? members))
+                               (apply t/union members)))
                      :map (malli-map-type read-schema args)
                      (:sequential :vector :set)
                      (when (= 1 (count args))

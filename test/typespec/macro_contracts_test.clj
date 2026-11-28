@@ -398,6 +398,36 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-enum-annotations-check-calls-and-case-coverage
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn render :- :string [mode :- [:enum :ready (quote waiting) false nil]]
+  (case mode :ready \"ready\" waiting \"waiting\" false \"off\" nil \"unset\"))
+(m/defn incomplete :- :string [mode :- [:enum :ready :waiting]]
+  (case mode :ready \"ready\"))
+(m/defn digits [number :- [:enum 5]] number)
+(def tag :custom)
+(m/defn opaque [mode :- [:enum tag :ready]] mode)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render :ready)
+(a/render 'waiting)
+(a/render false)
+(a/render nil)
+(a/render :unknown)
+(a/digits 5N)
+(a/digits 5.0)
+(a/opaque :custom)")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 5 "TSP8001"] ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

@@ -186,6 +186,16 @@
 
 (defn parse-file [file] (parse-string (str file) (slurp file)))
 
+(defn quoted-symbol
+  "Return the literal symbol from a quote node or explicit quote form."
+  [node]
+  (let [[head value & extra] (:children node)
+        subject (case (:op node)
+                  :quote head
+                  :list (when (and (= 'quote (:val head)) (empty? extra)) value)
+                  nil)]
+    (when (= :sym (:op subject)) (:val subject))))
+
 (defn reader-fn-parameters
   "Parameter nodes for a reader function within Clojure's fixed arity limit."
   [node]

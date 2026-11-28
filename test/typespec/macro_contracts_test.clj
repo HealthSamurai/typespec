@@ -610,6 +610,23 @@ api/delayed")
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest core-match-checks-supported-rows-alongside-opaque-rows
+  (let [file (parse/parse-string
+              "client.clj"
+              "(ns client (:require [clojure.core.match :as m] [clojure.string :as s]))
+(m/match [\"key\"]
+  [_ :guard s/blank?] (inc \"opaque\")
+  [\"key\"] (inc \"bad\")
+  :else 0)
+(m/match [\"key\"]
+  [\"key\"] 0
+  [_ :guard s/blank?] (inc \"unreachable\")
+  :else 0)")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[2 "TSP7031"] [4 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) ds))
+        (pr-str ds))))
+
 (deftest core-match-map-patterns-use-spec-fields-and-key-presence
   (let [api (parse/parse-string
              "api.clj"

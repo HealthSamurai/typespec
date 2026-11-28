@@ -4631,20 +4631,28 @@
       {:certain? (every? :certain? columns)
        :bindings (into {} (mapcat :bindings) columns)})))
 
-(defn- infer-match-branches [ctx actual rows]
+(defn- report-match-skip! [ctx node]
+  (report! ctx (first (:children node)) "TSP7031"
+           "match uses unsupported patterns: result branches were skipped" :severity :warning))
+
+(defn- infer-match-branches [ctx node actual rows]
   (let [domains (mapv #(mapcat expand-boolean (t/members (:env ctx) (eff ctx %))) actual)
         states (or (bounded-combinations [domains]) [actual])]
-    (loop [[[patterns result] & more] rows, remaining states, results []]
+    (loop [[[patterns result] & more] rows, remaining states, results [], skipped? false]
       (if (and result (seq remaining))
-        (let [matched (keep (fn [state]
-                              (when-let [match (match-columns ctx state patterns)]
-                                (assoc match :state state)))
-                            remaining)
-              certain (into #{} (comp (filter :certain?) (map :state)) matched)
-              bindings (apply merge-with t/union (map :bindings matched))]
-          (recur more (remove certain remaining)
-                 (cond-> results (seq matched) (conj (infer (reduce-kv bind ctx bindings) result)))))
-        (apply t/union results)))))
+        (if patterns
+          (let [matched (keep (fn [state]
+                                (when-let [match (match-columns ctx state patterns)]
+                                  (assoc match :state state)))
+                              remaining)
+                certain (into #{} (comp (filter :certain?) (map :state)) matched)
+                bindings (apply merge-with t/union (map :bindings matched))]
+            (recur more (remove certain remaining)
+                   (cond-> results (seq matched) (conj (infer (reduce-kv bind ctx bindings) result)))
+                   skipped?))
+          (recur more remaining results true))
+        (do (when skipped? (report-match-skip! ctx node))
+            (apply t/union (cond-> results skipped? (conj t/unknown))))))))
 
 (defmethod special 'clojure.core.match/match [ctx node _]
   (let [[input & clauses] (args-of node)
@@ -4659,14 +4667,12 @@
 
       (some #{t/never} types) t/never
 
-      (and (seq occurrences) (or (not vector-input?) (even? (count clauses))) (every? first rows)
+      (and (seq occurrences) (or (not vector-input?) (even? (count clauses)))
            (not-any? #(= :else (:val (first %))) (butlast pairs)))
-      (infer-match-branches ctx types rows)
+      (infer-match-branches ctx node types rows)
 
       :else
-      (do (report! ctx (first (:children node)) "TSP7031"
-                   "match uses unsupported patterns: its result branches are not checked" :severity :warning)
-          t/unknown))))
+      (do (report-match-skip! ctx node) t/unknown))))
 
 (defn- condp-clauses [nodes]
   (loop [[test branch result & more :as left] nodes out []]

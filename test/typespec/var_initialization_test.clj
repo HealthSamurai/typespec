@@ -124,6 +124,25 @@ clojure.core/global-hierarchy")
         (pr-str issues))
     (is (= "clojure.lang.Var" (main/type-at result "consumer.clj" 4 1)))))
 
+(deftest scalar-casts-in-const-initializers-preserve-types-across-namespaces
+  (let [result (checked "(def ^:const scale (double (/ 5 2)))
+(def ^:const limit (long 8.5))
+(def ^:const label (char 65))
+(def ^:const changed (double 2))
+(def changed :runtime)"
+                        "(clojure.spec.alpha/fdef needs-double :args (clojure.spec.alpha/cat :value double?) :ret double?)
+(defn needs-double [value] value)
+(needs-double p/scale)
+(inc p/limit)
+(needs-double p/limit)
+(subs p/label 0)
+p/changed")
+        issues (:diagnostics result)]
+    (is (= [["consumer.clj" 6 "TSP2345"] ["consumer.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "t/unknown" (main/type-at result "consumer.clj" 8 1)))))
+
 (deftest scalar-const-vars-preserve-literal-types-at-consumers
   (let [result (checked "(def ^:const mode :auto)
 (def ^{:const true} wrong \"123\")

@@ -2377,12 +2377,15 @@
       (let [{:keys [constant hint hinted-function regex-initializer]} (env/unique-var-initializer (:env ctx) sym)]
         (or (:type constant)
             (when-let [node (:node constant)]
-              (or (get @*rets* sym)
-                  (let [context {:env (:env ctx) :file (:file constant) :opts (:opts ctx)
-                                 :locals {} :preserve-literals? true}
-                        type (vary-meta (dissoc (quietly context node) :fresh) assoc ::literal-var true)]
-                    (swap! *rets* assoc sym type)
-                    type)))
+              (when (or (:literal? constant) (not (get-in ctx [:env :var-declarations sym :root-may-change?])))
+                (or (get @*rets* sym)
+                    (do (swap! *rets* assoc sym t/unknown)
+                        (let [context {:env (:env ctx) :file (:file constant) :opts (:opts ctx)
+                                       :locals {} :preserve-literals? true :load-time? true}
+                              type (dissoc (quietly context node) :fresh)
+                              type (cond-> type (:literal? constant) (vary-meta assoc ::literal-var true))]
+                          (swap! *rets* assoc sym type)
+                          type)))))
             hinted-function
             (:type hint)
             (when (and regex-initializer (not (:guards-disabled? ctx))

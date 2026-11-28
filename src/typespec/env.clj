@@ -388,17 +388,25 @@
                        {:val true}
                        (attr-get metadata :const)))
                    (:meta target))]
-    (when (and (true? (:val flag)) (literal-constant? initializer))
-      (let [value (:val initializer)]
-        (case (:op initializer)
-          (:kw :str :num :bool) {:type (t/lit value) :class (.getName ^Class (class value))}
-          :char {:type (t/class-type "java.lang.Character") :class "java.lang.Character"}
-          :nil {:type t/nil-t}
-          {:node initializer :file file
-           :class (case (:op initializer)
-                    :map "java.util.Map"
-                    :vector "java.util.List"
-                    :set "java.util.Set")})))))
+    (when (true? (:val flag))
+      (cond
+        (literal-constant? initializer)
+        (let [value (:val initializer)]
+          (case (:op initializer)
+            (:kw :str :num :bool) {:type (t/lit value) :class (.getName ^Class (class value))}
+            :char {:type (t/class-type "java.lang.Character") :class "java.lang.Character"}
+            :nil {:type t/nil-t}
+            {:node initializer :file file :literal? true
+             :class (case (:op initializer)
+                      :map "java.util.Map"
+                      :vector "java.util.List"
+                      :set "java.util.Set")}))
+
+        (and (not (dynamic-var? target)) (= :list (:op initializer))
+             (= 2 (count (:children initializer))) (empty? (:directives initializer)) (not (tag-node initializer))
+             (#{'boolean 'byte 'short 'int 'long 'double 'float 'char}
+              (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (get-in initializer [:children 0 :val]))))
+        {:node initializer :file file}))))
 
 (defn- var-declarations [files macros]
   (letfn [(collect [by-name file form at-load?]

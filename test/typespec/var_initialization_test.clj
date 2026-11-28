@@ -14,6 +14,22 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest find-ns-preserves-a-nullable-namespace
+  (let [result (checked "(defn core-ns [] (find-ns 'clojure.core))
+(defn lookup [] (when-let [space (core-ns)] (ns-resolve space 'clojure.core/map)))"
+                        "(p/lookup)
+(ns-resolve (p/core-ns) 'map)
+(find-ns :core)
+(find-ns)
+(find-ns 'clojure.core 'user)")]
+    (is (= [[3 "TSP2531"] [4 "TSP2345"] [5 "TSP2554"] [6 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable clojure.lang.Var)" (main/type-at result "consumer.clj" 2 1))))
+  (is (instance? clojure.lang.Namespace (find-ns 'clojure.core)))
+  (is (nil? (find-ns 'typespec.fixture.__missing_ns)))
+  (is (thrown? ClassCastException (find-ns :core))))
+
 (deftest ns-resolve-checks-the-namespace-and-refines-the-result
   (let [result (checked "(defn lookup [] (ns-resolve 'clojure.core 'clojure.core/map))
 (defn maybe-bound [] (when-let [v (lookup)] (bound? v)))"

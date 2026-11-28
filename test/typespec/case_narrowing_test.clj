@@ -319,6 +319,39 @@
     (is (vector? number-vector))
     (is (= 1 (count number-vector)))))
 
+(deftest literal-set-guards-refine-only-truthy-members
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::kind #{:query :native})
+(s/fdef normalized :args (s/cat :value (s/nilable keyword?)) :ret (s/nilable ::kind))
+(defn normalized [value] (when (#{:query :native} value) value))
+(s/fdef safe :args (s/cat :value (s/or :kind ::kind :flag boolean? :absent nil?))
+  :ret (s/nilable ::kind))
+(defn safe [value]
+  (let [recognized (#{:query :native false nil} value)]
+    (when recognized value)))
+(s/fdef inverse :args (s/cat :value (s/or :kind ::kind :number int?)) :ret number?)
+(defn inverse [value] (if (#{:query :native} value) 0 (inc value)))
+(s/fdef wrong :args (s/cat :value (s/or :kind ::kind :number int?)) :ret number?)
+(defn wrong [value] (if (#{:query :native} value) (inc value) 0))
+(def chosen 2)
+(s/fdef computed :args (s/cat :value int?) :ret number?)
+(defn computed [value] (if (#{chosen :query} value) (inc \"reachable\") value))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/normalized :query)
+(a/normalized nil)
+(a/safe false)
+(a/safe :native)
+(a/safe :unknown)
+(a/inverse 2)")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 13 "TSP2345"] ["api.clj" 16 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= [:query nil nil nil]
+         (mapv #(when (#{:query false nil} %) %) [:query false nil :unknown]))))
+
 (deftest condp-refines-and-checks-coverage
   (is (empty? (diagnostics "(defn render [event]
                             (condp = (:kind event)

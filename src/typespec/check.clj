@@ -990,23 +990,46 @@
                                     (presence-parts env key member)))))
       (computed-presence-contexts ctx source key-node))))
 
-(defn- logical-contexts [ctx args and?]
+(defn- short-circuit-contexts [ctx args branch-contexts and?]
   (let [proceed (if and? first second)
         stop (if and? second first)
         [last-path stopped] (reduce (fn [[active stopped] arg]
                                       (if active
-                                        (let [branches (narrow active arg)]
+                                        (let [branches (branch-contexts active arg)]
                                           [(proceed branches) (conj stopped (stop branches))])
                                         (reduced [nil stopped])))
                                     [ctx []] args)
         stopped (join-contexts ctx stopped)]
     (if and? [last-path stopped] [stopped last-path])))
 
+(defn- logical-contexts [ctx args and?]
+  (short-circuit-contexts ctx args narrow and?))
+
+(defn- literal-set-guard [node]
+  (let [[operator subject & more] (:children node)
+        members (:children operator)]
+    (when (and (= :list (:op node)) (= :set (:op operator)) subject (empty? more)
+               (empty? (:directives node)) (empty? (:directives operator))
+               (not (env/tag-node node)) (not (env/tag-node operator))
+               (<= (count members) map-path-budget))
+      (let [literals (mapv equality-literal-type members)]
+        (when (and (every? some? literals) (not-any? (comp number? :val) literals))
+          [subject (filter identity (map :val literals))])))))
+
+(defn- literal-set-contexts [ctx node]
+  (when-let [[subject values] (literal-set-guard node)]
+    ;; A set returns the found value, so nil and false both fall through.
+    (short-circuit-contexts ctx values
+                            (fn [active value]
+                              (or (equality-contexts active subject value) [active active]))
+                            false)))
+
 (defn- condition-capture [ctx node]
   (let [head (builtin-head ctx node)]
     (when (or (primitive-predicates head)
               (t/qualification-target head)
               (guard-call ctx node)
+              (literal-set-guard node)
               (env/predicate-combination-test (partial builtin-head ctx) node)
               (#{'some? 'nil? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                  'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
@@ -1168,7 +1191,8 @@
                                     (guards/qualification-parts env target %)))
             [ctx ctx]))
 
-      :else (or (when-let [expanded (env/predicate-combination-test (partial builtin-head ctx) test)]
+      :else (or (literal-set-contexts ctx test)
+                (when-let [expanded (env/predicate-combination-test (partial builtin-head ctx) test)]
                   (narrow ctx expanded))
                 (when-let [summary (guard-call ctx test)]
                   (refine-path ctx a #(mapv (fn [ty] (when-not (= t/never ty) ty))

@@ -44,6 +44,9 @@ origin: TypeScript
 `ex-data`, `ex-message` и `ex-cause` принимают произвольное значение и возвращают соответственно мапу, строку и `Throwable` с возможным `nil`.
 `future-cancel`, `future-cancelled?` и `future-done?` принимают JVM `Future`
 и возвращают `boolean?`, включая работу с `CompletableFuture`.
+`get-thread-bindings` возвращает карту с ключами `Var`.
+`push-thread-bindings` принимает `Associative`, а обе операции изменения
+стека привязок возвращают `nil`.
 `long`, `int`, `short`, `byte` и `char` принимают число или `Character`. `double` и `float` принимают числа. Каталог сохраняет точно известный результат `double` и `char`, целочисленный результат остальных целочисленных преобразований и общий `number?` для `float`.
 Сигнатура `clojure.core/count` использует `t/count-input`. В этот тип входят `nil`, `Counted`, Clojure-коллекции, `CharSequence`, JVM-массивы, Java-коллекции, мапы и `Map.Entry`. Контракт также действует при передаче `count` как callback.
 

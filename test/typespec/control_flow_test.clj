@@ -58,6 +58,30 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest thread-binding-operations-expose-their-jvm-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef bindings :args (s/cat) :ret (s/map-of clojure.lang.Var any?))
+(defn bindings [] (get-thread-bindings))
+(defn entered [] (push-thread-bindings (bindings)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/entered)
+(pop-thread-bindings)
+(push-thread-bindings [])
+(push-thread-bindings 10)
+(pop-thread-bindings :extra)
+(get-thread-bindings :extra)")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2554"] ["client.clj" 7 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["nil?" "nil?" "nil?"] (mapv #(main/type-at result "client.clj" % 1) [2 3 4]))))
+  (let [snapshot (get-thread-bindings)]
+    (is (every? var? (keys snapshot)))
+    (let [result (push-thread-bindings snapshot)]
+      (try
+        (is (nil? result))
+        (finally (is (nil? (pop-thread-bindings))))))))
+
 (deftest with-bindings-checks-the-body-and-exports-its-result
   (let [api (parse/parse-string "api.clj" "(ns api)
 (def ^:dynamic *state* :root)

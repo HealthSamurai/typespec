@@ -48,6 +48,31 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest broad-maps-satisfy-unconstrained-inferred-options-across-namespaces
+  (let [api (parse/parse-string
+             "api.clj"
+             "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::limit int?)
+(defn stages [{:keys [stages]}] stages)
+(defn inferred-limit [{:keys [::limit]}] limit)
+(s/fdef checked-limit :args (s/cat :opts (s/keys :opt-un [::limit])) :ret (s/nilable int?))
+(defn checked-limit [{:keys [limit]}] limit)")
+        client (parse/parse-string
+                "client.clj"
+                "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef checked-stages :args (s/cat :opts map?))
+(defn checked-stages [opts] (a/stages opts))
+(defn hinted-stages [^clojure.lang.IPersistentMap opts] (a/stages opts))
+(s/fdef checked-by-spec :args (s/cat :opts map?))
+(defn checked-by-spec [opts] (a/checked-limit opts))
+(defn checked-by-field [^clojure.lang.IPersistentMap opts] (a/inferred-limit opts))
+(a/checked-limit {})
+(a/checked-limit {:limit \"bad\"})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"] ["client.clj" 9 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest java-map-string-destructuring-preserves-the-value-type
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn environment [] (System/getenv))")

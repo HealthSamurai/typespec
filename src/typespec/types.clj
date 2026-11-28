@@ -383,6 +383,14 @@
            (or (:complete-keys? source) (inconclusive! :unsupported))))
     true))
 
+(defn- unconstrained-inferred-map? [target]
+  (and (:inferred target)
+       (empty? (:req target))
+       (nil? (:map-index target))
+       (not (:complete-keys? target))
+       (not (length/constrained? target))
+       (every? #{unknown any} (vals (:opt target)))))
+
 (defn- map-sub? [env s t]
   (let [required (fn [[k tv]] (when-let [sv (get (:req s) k)] (sub? env sv tv)))
         optional (fn [[k tv]]
@@ -583,6 +591,7 @@
                                           (length/constrained? t) (inconclusive! :collection-length)
                                           *strict-shapes* (inconclusive! :unsupported)
                                           :else true))))
+                     :map (and (= :map (:name s)) (unconstrained-inferred-map? t))
                      :map-of (and (= :map (:name s))
                                   (cond (length/constrained? t) (inconclusive! :collection-length)
                                         *strict-shapes* (inconclusive! :unsupported)
@@ -595,6 +604,7 @@
                       :atom (and (class-sub? (:name s) "clojure.lang.Atom")
                                  (inconclusive! :atom-content))
                       :prim (class-is-prim? (:name s) (:name t))
+                      :map (and (class-is-prim? (:name s) :map) (unconstrained-inferred-map? t))
                       :map-of (and (length/constrained? t) (class-is-prim? (:name s) :map)
                                    (inconclusive! :collection-length))
                       :coll (cond

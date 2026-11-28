@@ -113,6 +113,7 @@
  clojure.core/get-thread-bindings  [:-> (s/map-of clojure.lang.Var any?)]
  clojure.core/push-thread-bindings [clojure.lang.Associative :-> nil?]
  clojure.core/pop-thread-bindings  [:-> nil?]
+ clojure.core/with-bindings* [clojure.lang.Associative clojure.lang.IFn & any? :-> t/unknown]
  clojure.core/range      ([:-> (s/coll-of int?)]
                           [number? :-> (s/coll-of int?)]
                           [int? number? :-> (s/coll-of int?)]

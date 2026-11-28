@@ -58,6 +58,32 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest with-bindings-star-checks-and-returns-the-callback-call
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef length :args (s/cat :text string?) :ret int?)
+(defn length [text] (.length ^String text))
+(defn good [] (with-bindings* {} length \"value\"))
+(defn wrong [] (with-bindings* {} length 3))
+(defn arity [] (with-bindings* {} length))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/good))
+(subs (a/good) 0)
+(with-bindings* nil (fn [] :invalid))
+(with-bindings* {:wrong 1} (fn [] :invalid))
+(with-bindings* {} :lookup {:lookup :value})
+(with-bindings* {} (fn [x] (inc x)) 3)
+(with-bindings* {} 42)
+(with-bindings* {})")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 5 "TSP2345"] ["api.clj" 6 "TSP2554"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= [":value" "int?"] (mapv #(main/type-at result "client.clj" % 1) [6 7]))))
+  (is (= :value (with-bindings* {} :lookup {:lookup :value})))
+  (is (= 1 (with-bindings* {#'*print-length* 1} (fn [] *print-length*)))))
+
 (deftest thread-binding-operations-expose-their-jvm-contracts
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef bindings :args (s/cat) :ret (s/map-of clojure.lang.Var any?))

@@ -4219,21 +4219,25 @@
     (do (report! ctx node "TSP2554" "with-in-str expects an input string")
         t/unknown)))
 
+(defn- check-thread-binding-keys! [ctx bindings type]
+  (let [env (:env ctx)
+        var-type (t/class-type "clojure.lang.Var")]
+    (doseq [member (t/members env type)
+            :let [keys (case (:t member)
+                         :map (apply t/union (map (comp t/lit key) (concat (:req member) (:opt member))))
+                         :map-of (:k member)
+                         nil)]
+            :when (and keys (= :mismatch (:status (t/sub-result env keys var-type))))]
+      (assignable! ctx bindings keys var-type))))
+
 (defmethod special 'with-bindings [ctx node _]
   (if-let [[bindings & body] (seq (args-of node))]
     (let [env (:env ctx)
           type (eff ctx (infer ctx bindings))
-          expected (t/class-type "clojure.lang.Associative")
-          var-type (t/class-type "clojure.lang.Var")]
+          expected (t/class-type "clojure.lang.Associative")]
       (when (= :mismatch (:status (t/sub-result env type expected)))
         (assignable! ctx bindings type expected))
-      (doseq [member (t/members env type)
-              :let [keys (case (:t member)
-                           :map (apply t/union (map (comp t/lit key) (concat (:req member) (:opt member))))
-                           :map-of (:k member)
-                           nil)]
-              :when (and keys (= :mismatch (:status (t/sub-result env keys var-type))))]
-        (assignable! ctx bindings keys var-type))
+      (check-thread-binding-keys! ctx bindings type)
       (if (= t/never type)
         t/never
         (infer-body (dissoc ctx :recur-types) body)))
@@ -10707,6 +10711,23 @@
         (if (some #(= :never (:t %)) (cons type inputs))
           t/never
           (or (callable-data-result ctx node target label type args inputs) t/unknown))))))
+
+(defmethod special 'with-bindings* [ctx node _]
+  (let [[bindings callback & arguments :as args] (args-of node)]
+    (if (nil? callback)
+      (second (core-call-result ctx node))
+      (let [head (first (:children node))
+            {:keys [type]} (read-var ctx (:val head) head :call)
+            bindings-type (eff ctx (infer ctx bindings))
+            inputs (mapv #(infer ctx %) arguments)
+            expected (when (callback-node? ctx callback) (direct-callback-context inputs false))
+            callable (eff ctx (infer ctx callback expected))
+            result (call-fn ctx node (str (:val head)) type args (into [bindings-type callable] inputs))]
+        (if (= t/never result)
+          t/never
+          (do
+            (check-thread-binding-keys! ctx bindings bindings-type)
+            (call-typed-value ctx callback callback callable arguments inputs)))))))
 
 (defmethod special 'future-call [ctx node _]
   (let [[callback :as args] (args-of node)]

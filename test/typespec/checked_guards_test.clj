@@ -128,6 +128,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest checked-guards-accept-any-slots-in-declared-inputs
+  (let [helper (parse/parse-string "helper.clj"
+                 "(ns helper (:require [clojure.spec.alpha :as s]))
+(s/def ::items (s/nilable (s/coll-of any? :kind vector?)))
+(s/fdef empty-items? :args (s/cat :items ::items) :ret boolean?)
+(defn empty-items? [items] (zero? (count items)))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [helper :as h] [clojure.spec.alpha :as s]))
+(s/def ::items (s/nilable (s/coll-of string? :kind vector?)))
+(s/fdef label :args (s/cat :items ::items) :ret string?)
+(defn label [items] (if (h/empty-items? items) \"empty\" (subs (nth items 0) 0)))
+(s/fdef bad-index :args (s/cat :items ::items) :ret any?)
+(defn bad-index [items] (when (h/empty-items? items) (nth items 0)))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/label nil)
+(a/label [\"text\"])
+(a/label [7])")
+        issues (:diagnostics (check/check-files [client api helper] {}))]
+    (is (= [["api.clj" 6 "TSP330-02"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [strings (t/tuple [(t/prim :string)])
+        any-items (t/tuple [t/any])]
+    (is (guards/proves? {} strings any-items))
+    (is (not (guards/proves? {} any-items strings)))))
+
 (deftest truthy-and-falsy-returns-are-proved-independently
   (let [result (check-source
                 "(defn nonblank? [x] (and (string? x) (not (str/blank? x))))

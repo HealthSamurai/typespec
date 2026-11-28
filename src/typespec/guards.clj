@@ -128,25 +128,27 @@
 
 (defn evidence-type?
   "A source type can support an independent proof when expansion has no unchecked leaves."
-  [env ty]
-  (let [budget (volatile! 256)]
-    (letfn [(known? [ty seen]
-              (and (not (neg? (vswap! budget dec)))
-                   (case (:t ty)
-                     (:prim :lit :nil :never) true
-                     :class (some? (t/load-class (:name ty)))
-                     :ref (let [k (:name ty) entry (get-in env [:specs k])]
-                            (and entry (not= :extern (:source entry)) (not (seen k))
-                                 (known? (:type entry) (conj seen k))))
-                     (:union :merge) (every? #(known? % seen) (:types ty))
-                     :map (every? #(known? % seen) (concat (vals (:req ty)) (vals (:opt ty))))
-                     :map-of (every? #(known? % seen) [(:k ty) (:v ty)])
-                     :coll (known? (:of ty) seen)
-                     false)))]
-      (boolean (known? ty #{})))))
+  ([env ty] (evidence-type? env ty false))
+  ([env ty allow-any?]
+   (let [budget (volatile! 256)]
+     (letfn [(known? [ty seen]
+               (and (not (neg? (vswap! budget dec)))
+                    (case (:t ty)
+                      (:prim :lit :nil :never) true
+                      :any allow-any?
+                      :class (some? (t/load-class (:name ty)))
+                      :ref (let [k (:name ty) entry (get-in env [:specs k])]
+                             (and entry (not= :extern (:source entry)) (not (seen k))
+                                  (known? (:type entry) (conj seen k))))
+                      (:union :merge) (every? #(known? % seen) (:types ty))
+                      :map (every? #(known? % seen) (concat (vals (:req ty)) (vals (:opt ty))))
+                      :map-of (every? #(known? % seen) [(:k ty) (:v ty)])
+                      :coll (known? (:of ty) seen)
+                      false)))]
+       (boolean (known? ty #{}))))))
 
 (defn proves? [env actual expected]
-  (and (evidence-type? env actual) (evidence-type? env expected)
+  (and (evidence-type? env actual) (evidence-type? env expected true)
        (binding [t/*strict-shapes* true]
          (letfn [(proof [actual expected depth]
                    (and (< depth 16)

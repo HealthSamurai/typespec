@@ -12,6 +12,30 @@
 (defn- locations [result]
   (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
 
+(deftest add-watch-checks-callbacks-using-atom-content
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef measured :args (s/cat) :ret (t/atom int?))
+(defn measured [] (atom 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(add-watch (a/measured) :valid (fn [_ _ old new] (+ old new)))
+(add-watch (a/measured) :bad (fn [_ _ old new] (subs new 0)))
+(add-watch (a/measured) :arity (fn [_] :value))
+(add-watch 42 :reference (constantly nil))
+(add-watch (a/measured) :disabled nil)
+(inc @(add-watch (a/measured) :valid (constantly nil)))
+(defn unknown-cell [initial]
+  (add-watch (atom initial) :watch (fn [_ _ _ _] nil)))")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2554"] ["client.clj" 5 "TSP2345"]]
+           (locations result))
+        (pr-str (:diagnostics result))))
+  (let [cell (atom 0)
+        observed (atom nil)]
+    (is (identical? cell (add-watch cell :disabled nil)))
+    (is (identical? cell (add-watch cell :watch (fn [k ref old new] (reset! observed [k ref old new])))))
+    (reset! cell 3)
+    (is (= [:watch cell 0 3] @observed))))
+
 (deftest atom-constructor-uses-supplied-content-type
   (let [result (checked "(s/def ::cache (s/map-of keyword? string?))
 (s/fdef make-cache :args (s/cat) :ret (t/atom ::cache))

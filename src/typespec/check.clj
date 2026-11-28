@@ -10745,6 +10745,33 @@
           t/never
           (or (callable-data-result ctx node target label type args inputs) t/unknown))))))
 
+(defmethod special 'add-watch [ctx node _]
+  (let [[target key callback :as args] (args-of node)]
+    (if (not= 3 (count args))
+      (second (core-call-result ctx node))
+      (let [env (:env ctx)
+            head (first (:children node))
+            {:keys [type]} (read-var ctx (:val head) head :call)
+            reference (infer ctx target)
+            key-type (infer ctx key)
+            members (t/members env (eff ctx reference))
+            content (if (every? #(= :atom (:t %)) members)
+                      (apply t/union (map :of members))
+                      t/unknown)
+            inputs [key-type reference content content]
+            expected (when (callback-node? ctx callback) (direct-callback-context inputs false))
+            callable (infer ctx callback expected)
+            result (call-fn ctx node (str (:val head)) type args [reference key-type callable])]
+        (if (= t/never result)
+          t/never
+          (do
+            (doseq [member (t/members env (eff ctx callable))
+                    :when (and (not= :nil (:t member))
+                               (not (::callback-arity-error (meta member)))
+                               (not (and expected (seq (matching-arities member (count inputs))))))]
+              (call-typed-value ctx callback callback member [key target callback callback] inputs))
+            reference))))))
+
 (defmethod special 'vswap! [ctx node _]
   (let [[target callback & arguments :as args] (args-of node)]
     (if (nil? callback)

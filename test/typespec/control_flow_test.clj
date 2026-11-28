@@ -13,6 +13,26 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest exception-info-uses-nullable-inputs-and-a-concrete-result
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef failure :args (s/cat :data (s/nilable map?)) :ret clojure.lang.ExceptionInfo)
+(defn failure [data] (ex-info \"failed\" data))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/failure nil)
+(ex-info nil nil nil)
+(throw (ex-info \"wrapped\" {} (a/failure {:x 1})))
+(ex-info \"invalid data\" 42)
+(ex-info \"invalid cause\" {} :cause)
+(ex-info :message {})")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "clojure.lang.ExceptionInfo" (main/type-at result "client.clj" 3 1))))
+  (is (= {} (ex-data (ex-info "failed" nil))))
+  (is (nil? (ex-message (ex-info nil nil nil))))
+  (is (thrown? ClassCastException (ex-info "wrong cause" {} :cause))))
+
 (deftest throw-checks-the-operand-and-arity
   (let [source "(ns flow)
 (throw (ex-info \"stop\" {}))

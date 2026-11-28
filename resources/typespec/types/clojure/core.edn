@@ -91,7 +91,8 @@
  ;; Sources, targets, and options are open to IOFactory extensions.
  clojure.core/slurp      [any? & any? :-> string?]
  clojure.core/spit       [any? any? & any? :-> nil?]
- clojure.core/ex-info    ([string? map? :-> java.lang.Exception] [string? map? any? :-> java.lang.Exception])
+ clojure.core/ex-info    ([(s/nilable string?) (s/nilable map?) :-> clojure.lang.ExceptionInfo]
+                          [(s/nilable string?) (s/nilable map?) (s/nilable java.lang.Throwable) :-> clojure.lang.ExceptionInfo])
  clojure.core/range      ([:-> (s/coll-of int?)]
                           [number? :-> (s/coll-of int?)]
                           [int? number? :-> (s/coll-of int?)]

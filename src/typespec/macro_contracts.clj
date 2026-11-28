@@ -277,6 +277,50 @@
                (= (:val tail) (binding-name (first (:children splice)))))
       symbol)))
 
+(defn- constructor-argument [ctx parameters rest-name node]
+  (if-let [expression (unquoted-node node)]
+    (let [parameter (binding-name expression)
+          [_ rest-arg] (:children expression)]
+      (cond
+        (contains? parameters parameter) [:parameter (parameters parameter)]
+        (and rest-name (core-call? ctx 'vec 1 expression) (= rest-name (binding-name rest-arg)))
+        [:rest-vector]))
+    (when (#{:str :num :char :kw :bool :nil :map} (:op node))
+      [:literal node])))
+
+(defn- macro-validation-call? [env file names form]
+  (let [[head & args] (:children form)
+        sym (when (= :list (:op form)) (binding-name head))
+        target (when sym (symbol (str (:ns file)) (name sym)))]
+    (and target (not (contains? names sym))
+         (= sym (env/resolve-sym file sym))
+         (get-in env [:vars target :parts])
+         (= 1 (get-in env [:root-definitions target]))
+         (not (contains? (:macros env) target))
+         (every? #(contains? names (binding-name %)) args))))
+
+(defn- constructor-template-contract [env file form]
+  (let [{[{params :params body :body} & more] :arities} (env/defn-parts form)
+        [fixed rest-params] (split-with #(not= '& (:val %)) (:children params))
+        rest-name (binding-name (second rest-params))
+        fixed-names (mapv binding-name fixed)
+        names (cond-> fixed-names rest-name (conj rest-name))
+        template (:syntax-template (last body))
+        [head & args] (:children template)
+        ctor (:val head)]
+    (when (and (empty? more) (empty? (:meta params)) (every? some? names)
+               (= (count names) (count (set names)))
+               (or (empty? rest-params) (and (= 2 (count rest-params)) rest-name))
+               (= :sym (:op head)) (simple-symbol? ctor) (str/ends-with? (name ctor) ".")
+               (> (count (name ctor)) 1)
+               (every? #(macro-validation-call? env file (set names) %) (butlast body)))
+      (let [ctx (assoc (env/type-ctx file nil) :defined-symbols (into (get-in env [:ns-defs (:ns file)] #{}) names))
+            params-by-name (zipmap fixed-names (range))
+            arguments (mapv #(constructor-argument ctx params-by-name rest-name %) args)]
+        (when (every? some? arguments)
+          {:arity (count fixed-names) :variadic? (some? rest-name) :arguments arguments
+           :class (t/resolve-class (:imports file) (symbol (subs (name ctor) 0 (dec (count (name ctor))))))})))))
+
 (defn infer-source-contracts
   "Recognize supported syntax-quoted macro templates without evaluating source."
   [env]
@@ -287,6 +331,8 @@
                    (assoc-in contracts [:spec-macro-contracts sym] contract)
                    (if-let [binder (let-result-binding env file form)]
                      (assoc-in contracts [:let-result-macros sym] binder)
-                     contracts))))
-             {:spec-macro-contracts {} :let-result-macros {}}
+                     (if-let [constructor (constructor-template-contract env file form)]
+                       (assoc-in contracts [:constructor-macros sym] constructor)
+                       contracts)))))
+             {:spec-macro-contracts {} :let-result-macros {} :constructor-macros {}}
              (:macro-definitions env)))

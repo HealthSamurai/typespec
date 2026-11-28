@@ -2399,6 +2399,10 @@
 
 (def ^:private compiler-tagged-fns '#{str subs name format})
 
+(defn- source-constructor [env sym]
+  (or (get-in env [:constructor-macros sym])
+      (get-in env [:constructor-macros (get-in env [:var-imports sym])])))
+
 (defn- compiler-knows?
   "Does the Clojure compiler know the class of this expression (so the call is not reflective)?"
   [ctx node]
@@ -2419,7 +2423,8 @@
                    (java-static? ctx (:val h))
                    (and (not (contains? (:locals ctx) (:val h)))
                         (let [full (:sym (resolve-var (assoc ctx :quiet true) (:val h) h))]
-                          (or (core/stdlib-tagged? full)
+                          (or (:class (source-constructor (:env ctx) full))
+                              (core/stdlib-tagged? full)
                               (get-in (:env ctx) [:vars full :tagged?]))))))))))))
 
 (def ^:private array-constructors
@@ -10403,6 +10408,22 @@
     (do (report! ctx node "TSP2554" (str (parse/unparse (first (:children node))) " expects at least one argument"))
         t/unknown)))
 
+(defn- check-constructor-macro [ctx node {:keys [arity variadic? arguments class]} args]
+  (let [arity-ok? (if variadic? (<= arity (count args)) (= arity (count args)))]
+    (if arity-ok?
+      (let [synthetic (assoc (select-keys node [:pos]) :synthetic true)
+            forwarded (mapv (fn [[kind value]]
+                              (case kind
+                                :parameter (nth args value)
+                                :rest-vector (assoc synthetic :op :vector :children (subvec args arity))
+                                :literal (merge value synthetic)))
+                            arguments)]
+        (constructor-call ctx node class forwarded))
+      (do (report! ctx node "TSP2554"
+                   (str (parse/unparse (first (:children node))) " expects " (when variadic? "at least ")
+                        arity " argument(s), got " (count args)))
+          t/unknown))))
+
 (defn- check-unknown-call [ctx args]
   (let [binding-vector (first args)
         bindings (:children binding-vector)
@@ -10511,6 +10532,7 @@
                                 (when origin (get-in ctx [:env :spec-macro-contracts origin]))))
             let-result-binding (or (get-in ctx [:env :let-result-macros contract-sym])
                                    (when origin (get-in ctx [:env :let-result-macros origin])))
+            constructor (source-constructor (:env ctx) contract-sym)
             import-forwarder? (contains? (get-in ctx [:env :import-vars-forwarders]) contract-sym)
             r (cond (= :malli-defn (:shape contract))
                     (do (report! ctx h "TSP7031"
@@ -10522,6 +10544,7 @@
                     import-forwarder? (special ctx node 'potemkin/import-vars)
                     spec-contract (check-spec-macro ctx node contract-sym spec-contract args)
                     let-result-binding (check-let-result-macro ctx node let-result-binding args)
+                    constructor (check-constructor-macro ctx node constructor args)
                     ;; a macro of Clojure itself without a rule yet: its body is not checked
                     (and (not own?) (not extern?) (core/stdlib-macro? core-sym)) t/unknown
                     :else ::none)

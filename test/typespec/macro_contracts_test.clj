@@ -20,6 +20,32 @@
                       {:macro-contracts cs})))
 (defn codes [r] (set (map :code (:diagnostics r))))
 
+(deftest syntax-quoted-constructors-check-only-forwarded-runtime-expressions
+  (let [api (parse/parse-string "api.clj" "(ns api (:import [java.util ArrayList]))
+(defn validate [forms] (assert (sequential? forms)))
+(defmacro pack [& forms]
+  (validate forms)
+  `(ArrayList. ~(vec forms)))
+(defmacro label [initial ignored] `(StringBuilder. ~initial))
+(defmacro record-like [value & args] `(MissingRecord. ~value ~(vec args) {}))
+(defmacro computed [value] `(StringBuilder. ~(str value)))
+(defmacro empty-label [] `(StringBuilder.))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [potemkin :as p]))
+(p/import-macro a/pack packed)
+(inc (.size (packed 1 \"ok\")))
+(subs (.toString (a/label \"ok\" (inc \"ignored\"))) 0)
+(packed (inc \"bad\"))
+(a/label true :ignored)
+(a/label \"missing\")
+(a/record-like (inc \"bad\") :ok)
+(a/computed :syntax)
+(inc (.length (a/empty-label)))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2554"] ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP7031"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest potemkin-imports-preserve-cross-namespace-contracts-and-macro-status
   (let [origin (parse/parse-string "origin.clj" "(ns origin (:require [clojure.spec.alpha :as s]))
 (s/fdef size :args (s/cat :text string?) :ret int?)

@@ -67,6 +67,8 @@
       {:op tag :pos pos
        :children (mapv #(template-node % opts (dec depth))
                        (remove #(skip-tags (n/tag %)) (n/children node)))}
+      (and (= :map tag) (every? #(skip-tags (n/tag %)) (n/children node)))
+      {:op :map :pos pos :children []}
       :else {:op :opaque :pos pos})))
 
 (defn- qualify-map-key [scope {:keys [op val] :as node}]

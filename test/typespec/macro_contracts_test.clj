@@ -20,6 +20,34 @@
                       {:macro-contracts cs})))
 (defn codes [r] (set (map :code (:diagnostics r))))
 
+(deftest configured-setting-macros-index-generated-accessors-and-specs
+  (let [framework (parse/parse-string "framework.clj" "(ns framework)
+(defmacro defsetting [& forms] (throw (Exception. \"checker must not run this macro\")))")
+        api (parse/parse-string "api.clj" "(ns api (:require [framework :refer [defsetting]] [clojure.spec.alpha :as s]))
+(s/fdef level! :args (s/cat :value (s/nilable string?)) :ret string?)
+(defsetting level (str \"level\") :default \"info\")
+(defsetting read-only \"fixed\" :base {:setter :none})
+(defsetting overridden \"custom\" :base unknown-base :setter (fn [x] x))
+(defsetting custom \"custom\" :base {:setter :none} {:setter (fn [x] x)})
+(defsetting broken (inc \"wrong\"))
+(defsetting invalid \"invalid\" :default)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/level)
+(subs (a/level! \"debug\") 0)
+(a/level! 42)
+(a/level! \"one\" \"two\")
+(a/overridden! 22)
+(a/custom! 22)
+(a/read-only! :invalid)")
+        result (check/check-files [client api framework]
+                                  {:macro-contracts '{framework/defsetting {:shape :setting-accessors}}})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 7 "TSP2345"] ["api.clj" 8 "TSP7031"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 5 "TSP2554"] ["client.clj" 8 "TSP2305"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "t/unknown" (main/type-at result "client.clj" 2 1)))))
+
 (deftest syntax-quoted-constructors-check-only-forwarded-runtime-expressions
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.util ArrayList]))
 (defn validate [forms] (assert (sequential? forms)))

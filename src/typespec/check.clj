@@ -2326,7 +2326,8 @@
           missing-return? (some #(= :unknown (:t (:ret %))) arities)
           spec-bodies (when (and missing-return? (= :fdef (:source v)) stable?)
                         (spec-inference-bodies v arities))
-          infer-return? (and missing-return? (or (= :hints (:source v)) (some some? spec-bodies)))
+          infer-return? (and missing-return? (not (:generated-declaration? (:definition v)))
+                             (or (= :hints (:source v)) (some some? spec-bodies)))
           shape-candidate? (and (#{:hints :sig :fdef} (:source v))
                                 stable?
                                 (= 1 (count arities) (count bodies))
@@ -10561,6 +10562,11 @@
             r (cond (= :malli-defn (:shape contract))
                     (do (report! ctx h "TSP7031"
                                  (str "macro " sym " does not match the supported top-level Malli declaration")
+                                 :severity :warning)
+                        t/unknown)
+                    (= :setting-accessors (:shape contract))
+                    (do (report! ctx h "TSP7031"
+                                 (str "macro " sym " does not match the supported top-level setting declaration")
                                  :severity :warning)
                         t/unknown)
                     contract (check-macro-body ctx node contract)

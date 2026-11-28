@@ -17,6 +17,9 @@
        (every? #{:shape :private?} (keys contract))
        (boolean? (get contract :private? false))))
 
+(defn- setting-definition? [contract]
+  (= {:shape :setting-accessors} contract))
+
 (declare ^:private strip-malli-bindings)
 
 (defn- strip-malli-pattern [node]
@@ -66,6 +69,50 @@
             prefix (cond-> [head name] doc (conj doc) attr (conj attr))]
         (assoc form :children (into prefix arities))))))
 
+(defn- keyword-options [nodes]
+  (when (even? (count nodes))
+    (let [pairs (partition 2 nodes)]
+      (when (every? #(= :kw (:op (first %))) pairs)
+        (into {} (map (fn [[key value]] [(:val key) value])) pairs)))))
+
+(defn- setting-options [nodes]
+  (if (and (odd? (count nodes)) (= :map (:op (last nodes))))
+    (when-let [prefix (keyword-options (butlast nodes))]
+      (when-let [tail (keyword-options (:children (last nodes)))]
+        (merge prefix tail)))
+    (keyword-options nodes)))
+
+(defn- known-setter? [file options]
+  (let [base (:base options)
+        base-options (when (= :map (:op base)) (keyword-options (:children base)))
+        setter (if (contains? options :setter) (:setter options) (:setter base-options))]
+    (cond
+      setter (or (and (= :kw (:op setter)) (not= :none (:val setter)))
+                 (#{:fn-lit :var} (:op setter))
+                 (and (= :list (:op setter)) (= 'fn (t/core-name file (:val (first (:children setter)))))))
+      :else (or (nil? base) (= :nil (:op base)) (some? base-options)))))
+
+(defn- generated-accessor [target position setter?]
+  (let [sym (if setter? (symbol (str (:val target) "!")) (:val target))
+        parameters (if setter? [{:op :sym :val 'new-value :pos position :synthetic true}] [])]
+    {:op :list :pos position :synthetic true :generated-declaration? true
+     :children [{:op :sym :val 'clojure.core/defn :pos position :synthetic true}
+                (assoc target :val sym :synthetic true)
+                {:op :vector :children parameters :pos position :synthetic true}]}))
+
+(defn- setting-declaration [file form]
+  (let [[head target description & options] (:children form)
+        sym (:val target)]
+    (when (and (= :sym (:op target)) (simple-symbol? sym) (not (str/includes? (name sym) "!")) description)
+      (when-let [settings (setting-options options)]
+        (let [description-fn {:op :list :pos (:pos description) :synthetic true
+                              :children [{:op :sym :val 'clojure.core/fn :synthetic true}
+                                         {:op :vector :children [] :synthetic true} description]}
+              getter (generated-accessor target (:pos target) false)]
+          (assoc form :children
+                 (cond-> (conj (into [(assoc head :val 'clojure.core/do) description-fn] options) getter)
+                   (known-setter? file settings) (conj (generated-accessor target (:pos description) true)))))))))
+
 (defn normalize-definitions
   "Apply inert declaration shapes to top-level forms before building the Var index."
   [files config]
@@ -73,16 +120,20 @@
                       (into {} (filter (fn [[sym contract]]
                                          (and (qualified-symbol? sym)
                                               (not= "clojure.core" (namespace sym))
-                                              (malli-definition? contract))))
+                                              (or (malli-definition? contract) (setting-definition? contract)))))
                             config))]
     (if (seq definitions)
       (mapv (fn [file]
               (update file :forms
                       (fn [forms]
                         (mapv (fn [form]
-                                (if-let [contract (get definitions (env/head file form))]
-                                  (or (malli-declaration form (:private? contract)) form)
-                                  form))
+                                (let [op (env/head file form)
+                                      sym (if (simple-symbol? op) (symbol (str (:ns file)) (name op)) op)
+                                      contract (get definitions sym)]
+                                  (case (:shape contract)
+                                    :malli-defn (or (malli-declaration form (:private? contract)) form)
+                                    :setting-accessors (or (setting-declaration file form) form)
+                                    form)))
                               forms))))
             files)
       files)))
@@ -124,7 +175,7 @@
             (when (built-in? sym)
               (throw (ex-info "this form already has a built-in rule" {})))
             (cond
-              (malli-definition? contract) (assoc acc sym contract)
+              (or (malli-definition? contract) (setting-definition? contract)) (assoc acc sym contract)
               (and (map? contract)
                    (= #{:shape :bindings :ret} (set (keys contract)))
                    (= :binding-body (:shape contract))
@@ -134,7 +185,8 @@
                               :ret (parse (:ret contract))})
               :else
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
-                                   " or {:shape :malli-defn :private? boolean} (private? is optional)") {})))
+                                   ", {:shape :malli-defn :private? boolean} (private? is optional),"
+                                   " or {:shape :setting-accessors}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))

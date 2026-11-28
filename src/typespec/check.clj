@@ -6581,6 +6581,12 @@
           (and (= 'concat constructor) (every? #(#{:coll :nil} (:t %)) tail-members))
           (concatenated-spread ctx prefix prefix-types tail tail-type tail-members)
 
+          (and (= 'vector constructor) (every? spread-seqable? tail-members))
+          (let [base (constructed-vector ctx prefix-types)]
+            (t/with-assumption
+             (apply t/union (map #(append-to-vectors ctx base [base] %) tail-members))
+             (t/assumption tail-type)))
+
           candidates
           (let [label (str "apply " (parse/unparse f))
                 element-node {:op :spread :pos (:pos tail) :synthetic true

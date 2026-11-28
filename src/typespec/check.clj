@@ -35,7 +35,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type)
+         checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -6389,9 +6389,17 @@
         t/unknown))
     (apply-arity! ctx node label ["3+"] (count inputs))))
 
-(defn- run-deferred-call [ctx node {:keys [op stages target defaults]} args]
+(defn- run-deferred-call [ctx node {:keys [op stages spread target defaults]} args]
   (case op
-    :juxt (constructed-vector ctx (mapv #(call-inferred-target ctx node % args) stages))
+    :juxt (let [prefix (constructed-vector ctx (mapv #(call-inferred-target ctx node % args) stages))]
+            (if (or (nil? spread) (= t/never prefix))
+              prefix
+              (let [{:keys [callback lower upper]} spread
+                    value (call-inferred-target ctx node callback args)]
+                (if (= t/never value)
+                  (if (pos? lower) t/never prefix)
+                  (let [suffix (length/with-bounds (coll-of :vector value) lower upper)]
+                    (append-to-vectors ctx prefix [prefix] suffix))))))
     :fnil (let [env (:env ctx)
                 inputs (mapv (fn [i argument]
                                (if-let [default (get defaults i)]
@@ -6592,6 +6600,9 @@
             (t/with-assumption
              (apply t/union (map #(append-to-vectors ctx base [base] %) tail-members))
              (t/assumption tail-type)))
+
+          (and (= 'juxt constructor) (every? #(#{:coll :nil} (:t %)) tail-members))
+          (spread-juxt-type ctx prefix prefix-types tail tail-type)
 
           candidates
           (let [label (str "apply " (parse/unparse f))
@@ -8605,13 +8616,24 @@
 (defn- inferred-call-target [ctx head function]
   (checked-call-target ctx head function (infer ctx function)))
 
-(defn- juxt-type [stages]
-  (if (some #(= t/never (:type %)) stages)
-    t/never
-    (t/with-assumption
-     {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
-                       :deferred-call {:op :juxt :stages stages}}]}
-     (some (comp t/assumption :type) stages))))
+(defn- juxt-type
+  ([stages] (juxt-type stages nil))
+  ([stages spread]
+   (if (some #(= t/never (:type %)) stages)
+     t/never
+     (t/with-assumption
+      {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
+                        :deferred-call (cond-> {:op :juxt :stages stages} spread (assoc :spread spread))}]}
+      (or (some (comp t/assumption :type) stages) (t/assumption (get-in spread [:callback :type])))))))
+
+(defn- spread-juxt-type [ctx prefix inputs tail source]
+  (let [{:keys [element lower upper]} (sequence-summary ctx (eff ctx source))]
+    (if (or (seq prefix) (pos? lower))
+      (let [stages (mapv #(checked-call-target ctx 'juxt %1 %2) prefix inputs)
+            spread (when-not (= 0 upper)
+                     {:callback (checked-call-target ctx 'juxt tail element) :lower lower :upper upper})]
+        (t/with-assumption (juxt-type stages spread) (t/assumption source)))
+      t/unknown)))
 
 (defmethod special 'juxt [ctx node head]
   (if-let [functions (seq (args-of node))]

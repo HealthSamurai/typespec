@@ -14,6 +14,24 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest apply-juxt-checks-callback-arity-and-retains-result-length
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::projector (s/fspec :args (s/cat :id int?) :ret string?))
+(s/fdef expose :args (s/cat :projectors (s/coll-of ::projector :kind vector? :min-count 2)))
+(defn expose [projectors] (apply juxt projectors))
+(s/fdef label :args (s/cat :id int?) :ret string?)
+(defn label [id] (str id))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (nth ((a/expose [a/label a/label]) 3) 1) 0)
+(inc (nth ((a/expose [a/label a/label]) 3) 1))
+((a/expose [a/label a/label]) \"bad\")
+((a/expose [a/label a/label]))")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [3 3] ((apply juxt (repeat 2 inc)) 2))))
+
 (deftest apply-juxt-preserves-callbacks-and-result-positions-across-files
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn projector [] (apply juxt [first second]))")

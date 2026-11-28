@@ -296,7 +296,9 @@
                        ((or (when ambiguous-number-box? magnitude) exact) val)))
                    predicates))))
 
-(defn- fixed-int-range [start end]
+(defn fixed-int-range
+  "Fixed-precision integer type with an inclusive start and exclusive end."
+  [start end]
   (when (and (integer? start) (integer? end))
     (if (< start end)
       (assoc (prim :int) :int-range [start end])

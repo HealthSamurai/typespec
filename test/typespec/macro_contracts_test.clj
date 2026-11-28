@@ -594,6 +594,34 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-int-annotations-check-inclusive-numeric-bounds
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn port :- [:int {:min 0 :max 7 :error/message \"port outside bounds\"}]
+  [value :- [:int {:min 0 :max 7}]]
+  value)
+(m/defn below :- [:int {:max -1}] [value :- [:int {:max -1}]] value)
+(m/defn invalid :- [:int {:min 0 :max 7}] [] 8)
+(m/defn top [value :- [:int {:min 9223372036854775807}]] value)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/port 0)
+(a/port 7)
+(a/port -1)
+(a/port 8)
+(a/port 5N)
+(a/below -1)
+(a/below 0)
+(a/top 9223372036854775807)")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 6 "TSP2322"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

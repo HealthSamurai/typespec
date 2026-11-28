@@ -103,6 +103,17 @@
   (is (nil? (requiring-resolve 'clojure.core/__typespec_missing_var)))
   (is (thrown? IllegalArgumentException (requiring-resolve 'map))))
 
+(deftest requiring-resolve-retains-the-fully-qualified-var
+  (let [result (checked "(def ^String label \"label\")
+(defn reference [] (requiring-resolve 'provider/label))"
+                        "(subs (var-get (p/reference)) 0)
+(inc @(p/reference))
+(requiring-resolve 'p/label)")]
+    (is (= [[3 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable clojure.lang.Var)" (main/type-at result "consumer.clj" 4 1)))))
+
 (deftest namespace-maps-preserve-their-entry-types
   (let [result (checked "(defn vars [] (ns-publics 'clojure.core))
 (defn classes [] (ns-imports (the-ns 'clojure.core)))"

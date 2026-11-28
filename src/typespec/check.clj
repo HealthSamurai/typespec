@@ -4170,14 +4170,16 @@
      ctx node
      (fn [member]
        (when (and (= :lit (:t member)) (qualified-symbol? (:val member)))
-         (let [sym (env/resolve-sym (:file ctx) (:val member))
+         (let [sym (:val member)
                ns-sym (symbol (namespace sym))
                initializers (get-in env [:var-declarations sym :initializers])]
-           (when (or (root-initialized? ctx sym initializers node)
-                     (and (not= ns-sym (get-in ctx [:file :ns]))
-                          (contains? (:var-imports env) sym))
-                     (contains? (core/stdlib-publics ns-sym) (symbol (name sym))))
-             (t/class-type "clojure.lang.Var"))))))))
+           ;; A quoted alias is looked up through the caller's dynamic *ns*.
+           (when (and (= sym (env/resolve-sym (:file ctx) sym))
+                      (or (root-initialized? ctx sym initializers node)
+                          (and (not= ns-sym (get-in ctx [:file :ns]))
+                               (contains? (:var-imports env) sym))
+                          (contains? (core/stdlib-publics ns-sym) (symbol (name sym)))))
+             (var-object-type sym))))))))
 
 (doseq [[head arities] '{resolve #{1 2} ns-resolve #{2 3}}]
   (defmethod special head [ctx node _]

@@ -14,18 +14,32 @@
 (defn- malli-definition? [contract]
   (and (map? contract)
        (= :malli-defn (:shape contract))
-       (every? #{:shape :private?} (keys contract))
-       (boolean? (get contract :private? false))))
+       (every? #{:shape :private? :read-schemas?} (keys contract))
+       (boolean? (get contract :private? false))
+       (boolean? (get contract :read-schemas? false))))
 
 (defn- setting-definition? [contract]
   (= {:shape :setting-accessors} contract))
+
+(def ^:private malli-scalar-types
+  {:string (t/prim :string)
+   :int (t/prim :int)
+   :boolean (t/prim :boolean)
+   :keyword (t/prim :keyword)
+   :symbol (t/prim :symbol)
+   :uuid (t/prim :uuid)
+   :nil t/nil-t})
+
+(defn- malli-schema-type [node]
+  (when (and (= :kw (:op node)) (empty? (:directives node)))
+    (malli-scalar-types (:val node))))
 
 (declare ^:private strip-malli-bindings)
 
 (defn- strip-malli-pattern [node]
   (case (:op node)
     :sym (when (simple-symbol? (:val node)) node)
-    :vector (strip-malli-bindings node)
+    :vector (strip-malli-bindings node false)
     :map (let [pairs (for [[key value] (partition 2 (:children node))]
                        [(if (#{:vector :map} (:op key)) (strip-malli-pattern key) key) value])]
            (when (every? first pairs)
@@ -33,39 +47,45 @@
     :kw (when (= :as (:val node)) node)
     nil))
 
-(defn- strip-malli-bindings [params]
+(defn- strip-malli-bindings [params read-schemas?]
   (loop [[binding & more] (:children params) result []]
     (if binding
       (let [[separator schema & tail] more
             annotated? (= :- (:val separator))
-            pattern (strip-malli-pattern binding)]
+            pattern (strip-malli-pattern binding)
+            type (when (and annotated? read-schemas? (not (#{'& :as} (:val (peek result)))))
+                   (malli-schema-type schema))]
         (when (and pattern (or (not annotated?) (and schema (not (#{'& :as} (:val pattern))))))
-          (recur (if annotated? tail more) (conj result pattern))))
+          (recur (if annotated? tail more)
+                 (conj result (cond-> pattern type (assoc :malli-type type))))))
       (assoc params :children result))))
 
-(defn- malli-arity [[params & body]]
+(defn- malli-arity [read-schemas? [params & body]]
   (when (= :vector (:op params))
-    (when-let [params (strip-malli-bindings params)]
+    (when-let [params (strip-malli-bindings params read-schemas?)]
       (into [params] body))))
 
-(defn- malli-declaration [form private?]
+(defn- malli-declaration [form {:keys [private? read-schemas?]}]
   (let [[head name & tail] (:children form)
+        return-type (when (and read-schemas? (= :- (:val (first tail))))
+                      (malli-schema-type (second tail)))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
         [doc tail] (if (= :str (:op (first tail))) [(first tail) (rest tail)] [nil tail])
         [attr tail] (if (= :map (:op (first tail))) [(first tail) (rest tail)] [nil tail])
         arities (cond
-                  (= :vector (:op (first tail))) (malli-arity tail)
+                  (= :vector (:op (first tail))) (malli-arity read-schemas? tail)
                   (seq tail) (let [trailing (when (= :map (:op (last tail))) (last tail))
                                    forms (if trailing (butlast tail) tail)
                                    bodies (mapv (fn [arity]
                                                   (when (= :list (:op arity))
-                                                    (when-let [body (malli-arity (:children arity))]
+                                                    (when-let [body (malli-arity read-schemas? (:children arity))]
                                                       (assoc arity :children body))))
                                                 forms)]
                                (when (and (seq forms) (every? some? bodies))
                                  (cond-> bodies trailing (conj trailing)))))]
     (when (and (= :sym (:op name)) (simple-symbol? (:val name)) arities)
       (let [head (assoc head :val (if private? 'clojure.core/defn- 'clojure.core/defn))
+            name (cond-> name return-type (assoc :malli-return-type return-type))
             prefix (cond-> [head name] doc (conj doc) attr (conj attr))]
         (assoc form :children (into prefix arities))))))
 
@@ -131,7 +151,7 @@
                                       sym (if (simple-symbol? op) (symbol (str (:ns file)) (name op)) op)
                                       contract (get definitions sym)]
                                   (case (:shape contract)
-                                    :malli-defn (or (malli-declaration form (:private? contract)) form)
+                                    :malli-defn (or (malli-declaration form contract) form)
                                     :setting-accessors (or (setting-declaration file form) form)
                                     form)))
                               forms))))
@@ -186,7 +206,7 @@
                               :ret (parse (:ret contract))})
               :else
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
-                                   ", {:shape :malli-defn :private? boolean} (private? is optional),"
+                                   ", {:shape :malli-defn :private? boolean :read-schemas? boolean} (flags optional),"
                                    " {:shape :setting-accessors}, or {:shape :expression-args}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))

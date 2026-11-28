@@ -247,6 +247,40 @@
     (is (true? (get-in result [:env :vars 'api/label :private?])))
     (is (nil? (find-ns 'schema.declarations)))))
 
+(deftest malli-scalar-annotations-check-bodies-and-callers
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m] [clojure.spec.alpha :as s]))
+(m/defn label :- :string [value :- :string] (subs value 0))
+(m/defn size :- :int
+  ([] 0)
+  ([value :- :string] (count value))
+  ([x :- :string y :- :string] (+ (count x) (count y))))
+(m/defn wrong :- :int [] \"wrong\")
+(m/defn flag :- :boolean [value :- :boolean] value)
+(m/defn opaque [value :- :schema/custom] value)
+(s/fdef known :args (s/cat :value string?) :ret string?)
+(m/defn known :- custom/schema [value :- custom/schema] (subs value 0))")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(subs (a/label \"ok\") 0)
+(a/label 42)
+(inc (a/size \"a\" \"b\"))
+(a/size \"a\" :bad)
+(a/flag false)
+(a/flag nil)
+(a/opaque :custom)
+(a/known \"ok\")")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 7 "TSP2322"] ["client.clj" 3 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"
@@ -394,6 +428,7 @@ api/delayed")
               {'system/defstart (assoc contract :ret :missing/type)}
               {'system/defstart (assoc contract :ret '(t/or map? :missing/type))}
               {'system/defstart {:shape :malli-defn :private? :yes}}
+              {'system/defstart {:shape :malli-defn :read-schemas? :yes}}
               {'system/defstart {:shape :malli-defn :expand 'evil/run}}
               {'clojure.core/let contract}]]
     (is (contains? (codes (checked "" cs)) "TSP9004") (pr-str cs))))

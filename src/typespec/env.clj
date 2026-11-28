@@ -789,11 +789,14 @@
                                pre (pre-types env file params body conflict!)
                                forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]
                      (cond-> {:params (mapv (fn [index node]
-                                              (or (when (= :sym (:op node)) (get pre (:val node)))
+                                              (or (:malli-type node)
+                                                  (when (= :sym (:op node)) (get pre (:val node)))
                                                   (let [type (positional-pattern-type env file params node body (forwarded? index))]
                                                     (precondition-map-fields env node type pre))))
                                             (range) fixed)
-                              :ret (or (:type (return-hint file (:name parts) params)) t/unknown)}
+                              :ret (or (:malli-return-type (:name parts))
+                                       (:type (return-hint file (:name parts) params))
+                                       t/unknown)}
                        (= :map (:op rest)) (assoc :kwargs (pattern-type env file rest))
                        (and rest (not= :map (:op rest))) (assoc :rest t/unknown))))}))
 

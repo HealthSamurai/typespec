@@ -2325,7 +2325,7 @@
                 :else (or (get bodies [n false]) (when (and variadic-prefix (<= variadic-prefix n)) variadic-body)))))
           arities)))
 
-(defn- spec-inference-tail [ctx prefix {:keys [params rest rest-min kwargs]}]
+(defn- arity-body-tail [ctx prefix {:keys [params rest rest-min kwargs]}]
   (cond
     kwargs (if (some #(empty? (:req %)) (map-members ctx kwargs)) (t/union kwargs t/nil-t) kwargs)
     rest
@@ -2388,7 +2388,8 @@
                                 (let [{:keys [fixed rest]} (env/split-params params)
                                       c (reduce (fn [c [p ty]] (bind-pattern c p ty)) fctx (map vector fixed (:params a)))
                                       c (if rest
-                                          (bind-pattern c rest (or (when spec-bodies (spec-inference-tail c (count fixed) a))
+                                          (bind-pattern c rest (or (when (or spec-bodies (:rest a))
+                                                                     (arity-body-tail c (count fixed) a))
                                                                   (:kwargs a) t/unknown))
                                           c)
                                       a (if (and infer-return? (= :unknown (:t (:ret a))))

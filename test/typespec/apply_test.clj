@@ -14,6 +14,26 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest defn-returns-a-nilable-sequence-from-rest-parameters
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn collect [ignored & rest] rest)
+(defn tagged [& args] (apply vector :tag args))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(count (a/collect :ignore))
+(subs (a/collect :ignore 1) 0)
+(a/tagged 1)
+(assoc (a/tagged 1) 0 :replacement)
+(inc (a/tagged))")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(t/or (s/coll-of keyword? :kind vector?) (s/coll-of t/unknown :kind vector? :min-count 2))"
+           (main/type-at result "client.clj" 4 1))))
+  (let [collect (fn [& args] args)]
+    (is (nil? (collect)))
+    (is (seq? (collect 1)))))
+
 (deftest apply-juxt-checks-callback-arity-and-retains-result-length
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::projector (s/fspec :args (s/cat :id int?) :ret string?))

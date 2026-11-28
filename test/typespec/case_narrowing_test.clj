@@ -265,6 +265,27 @@
                               (let [present (some? event)]
                                 (if present (str/upper-case event) \"missing\")))"))))
 
+(deftest case-checks-symbol-enum-coverage
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::state '#{ready running})
+(s/fdef incomplete :args (s/cat :state ::state) :ret keyword?)
+(defn incomplete [state] (case state ready :ready))
+(s/fdef complete :args (s/cat :state ::state) :ret keyword?)
+(defn complete [state] (case state ready :ready running :running typo :bad))
+(s/def ::marker '#{quote ready})
+(s/fdef grouped :args (s/cat :marker ::marker) :ret string?)
+(defn grouped [marker] (case marker 'ready \"match\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/complete 'running)
+(subs (a/grouped 'quote) 0)
+(subs (a/grouped 'ready) 0)")
+        ds (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 4 "TSP8001"] ["api.clj" 6 "TSP2678"]]
+           (mapv (juxt :file (comp :row :pos) :code) ds))
+        (pr-str ds)))
+  (is (= :match (case 'quote 'ready :match :other)))
+  (is (= :match (case 'alias/work alias/work :match :other))))
+
 (deftest new-spec-variant-updates-coverage
   (let [source "(s/def :reset/kind #{:reset})
                 (s/def ::reset (s/keys :req-un [:reset/kind]))

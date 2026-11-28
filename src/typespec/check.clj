@@ -4659,10 +4659,22 @@
 (defn- case-int? [v]
   (and (integer? v) (<= Integer/MIN_VALUE v Integer/MAX_VALUE)))
 
+(defn- case-labels [node]
+  (case (:op node)
+    :list (:children node)
+    :quote (cons {:op :sym :val 'quote :pos (:pos node)} (:children node))
+    [node]))
+
+(defn- case-label? [node]
+  (or (literal-node? node)
+      (and (= :sym (:op node)) (empty? (:directives node)) (not (env/tag-node node))
+           ;; The reader can replace these tokens inside an anonymous function.
+           (not (re-matches #"%(?:&|[0-9]+)?" (name (:val node)))))))
+
 (defn- case-tag-type? [int-mode? {:keys [t val]}]
   (or (= :nil t)
       (and (= :lit t)
-           (or (keyword? val) (string? val) (boolean? val)
+           (or (ident? val) (string? val) (boolean? val)
                ;; Hash-based case can distinguish equal numbers by JVM representation.
                (and int-mode? (case-int? val))))))
 
@@ -4672,9 +4684,8 @@
         tty (infer ctx test)
         default? (odd? (count clauses))
         pairs (partition 2 clauses)
-        lits (fn [n] (if (= :list (:op n)) (:children n) [n]))
-        labels (mapcat (comp lits first) pairs)
-        literal-labels? (every? literal-node? labels)
+        labels (mapcat (comp case-labels first) pairs)
+        literal-labels? (every? case-label? labels)
         subject (stable-path ctx test)
         int-mode? (every? #(case-int? (:val %)) labels)
         paths (when (and subject literal-labels?)
@@ -4705,9 +4716,9 @@
            (concat
             (for [[c branch] pairs]
               (if closed?
-                (infer-variant (set (map :val (lits c))) branch)
-                (infer (if (and local (every? literal-node? (lits c)))
-                         (assoc-in ctx [:locals local] (apply t/union (map (comp literal-type :val) (lits c))))
+                (infer-variant (set (map :val (case-labels c))) branch)
+                (infer (if (and local (every? case-label? (case-labels c)))
+                         (assoc-in ctx [:locals local] (apply t/union (map (comp literal-type :val) (case-labels c))))
                          ctx)
                        branch)))
             (when default?

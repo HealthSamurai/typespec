@@ -85,6 +85,28 @@
         result (check/check-files [source] {})]
     (is (empty? (filter #(= :error (:severity %)) (:diagnostics result))))))
 
+(deftest apply-merge-uses-the-entries-of-a-final-map
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn options [] (apply merge {:host \"old\"} {:host \"db\" :port 5432}))
+(defn optional [include-port?] (apply merge {:host \"db\"} (if include-port? {:port 5432} {})))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (:port (a/options)))
+(subs (:host (a/options)) 0)
+(inc (:host (a/options)))
+(inc (get (a/optional false) :port 0))
+(apply merge nil {})
+(apply merge {:port 1})")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "nil?" (main/type-at result "client.clj" 6 1)))
+    (is (= "t/unknown" (main/type-at result "client.clj" 7 1))))
+  (is (= {:host "db" :port 5432}
+         (apply merge {:host "old"} {:host "db" :port 5432})))
+  (is (nil? (apply merge nil {})))
+  (is (map-entry? (apply merge {:port 1}))))
+
 (deftest apply-merge-uses-known-spread-maps-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (def ^:private defaults {:host \"db\"})

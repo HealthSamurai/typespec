@@ -5963,6 +5963,19 @@
 (defmethod special 'merge [ctx node _]
   (merge-input-types ctx (mapv #(infer ctx %) (args-of node))))
 
+(defn- merge-spread-maps [ctx inputs tail]
+  (when (seq inputs)
+    (let [members (t/members (:env ctx) (eff ctx tail))]
+      (when (and (seq members)
+                 (every? #(and (= :map (:t %)) (:complete-keys? %)
+                               (empty? (:opt %)) (nil? (:map-index %)))
+                         members))
+        ;; With a map accumulator, conjoining each entry has the same effect
+        ;; as merging the tail once. An empty tail contributes no argument.
+        (t/with-assumption
+         (apply t/union (map #(merge-input-types ctx (cond-> inputs (seq (:req %)) (conj %))) members))
+         (t/assumption tail))))))
+
 (defn- combine-map-fields [ctx f called? left right]
   (reduce (fn [shape [k value]]
             (let [required? (contains? (:req right) k)
@@ -6449,8 +6462,7 @@
             spreads (spread-tail-types ctx tail tail-members)
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
-            constructor (when exact?
-                          (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge 'dissoc 'assoc 'conj}))
+            constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set 'merge 'dissoc 'assoc 'conj})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6462,6 +6474,7 @@
                       (or (referenced-var-value ctx f type) type)))
             shape (call-shape ftype)
             candidates (when-not exact? (spread-call-candidates ctx shape (count prefix) tail-members spreads))
+            merged-maps (when (= 'merge constructor) (merge-spread-maps ctx prefix-types tail-type))
             invalid-tail (or (unsupported-sequence-member ctx tail-type)
                              (impossible-spread-member tail-members))]
         (cond
@@ -6472,6 +6485,8 @@
           invalid-tail
           (do (report! ctx tail "TSP2345" (str "apply cannot spread " (t/show invalid-tail)))
               t/unknown)
+
+          merged-maps merged-maps
 
           exact?
           (let [label (str "apply " (parse/unparse f))]

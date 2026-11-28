@@ -58,6 +58,30 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest doto-checks-methods-and-functions-on-the-original-receiver
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef append-text :args (s/cat :text string? :suffix string?) :ret string?)
+(defn append-text [text suffix] (.concat ^String text suffix))
+(defn builder [] (doto (StringBuilder.) (.append \"value\")))
+(defn broken [] (doto (StringBuilder.) (.setLength \"invalid\")))
+(defn attribute [^org.w3c.dom.Node node]
+  (doto ^org.w3c.dom.Element node (.setAttribute \"x\" \"value\")))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(.length ^StringBuilder (a/builder))
+(doto \"value\" (a/append-text \"!\") identity)
+(doto \"value\" (a/append-text 42))
+(doto (StringBuilder.) (.noSuchMethod 1))
+(doto)
+(doto (throw (Exception.)) (.unreachable))")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 5 "TSP2345"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 5 "TSP2339"] ["client.clj" 6 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"value\"" "t/never"] (mapv #(main/type-at result "client.clj" % 1) [3 7]))))
+  (is (= "value!" (str (doto (StringBuilder.) (.append "value") (.append "!")))))
+  (is (thrown? ClassCastException (doto (StringBuilder.) (.setLength "invalid")))))
+
 (deftest delay-predicate-constrains-specs-and-guarded-branches
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::deferred delay?)

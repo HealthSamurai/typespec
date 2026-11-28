@@ -5010,10 +5010,17 @@
       (infer-bound-body analysis body nil))))
 
 (defmethod special 'doto [ctx node _]
-  (let [[x & forms] (args-of node)
-        ty (infer ctx x)]
-    (run! (fn [f] (run! #(infer ctx %) (rest (:children f)))) (filter #(= :list (:op %)) forms))
-    ty))
+  (if-let [[receiver & forms] (seq (args-of node))]
+    (let [type (java-receiver-type ctx receiver)
+          display (parse/unparse receiver)
+          hinted? (compiler-knows? ctx receiver)
+          body-ctx (dissoc ctx :recur-types)]
+      (if (or (= t/never type)
+              (some #(= t/never (threaded-step body-ctx % true receiver display type hinted?)) forms))
+        t/never
+        type))
+    (do (report! ctx node "TSP2554" "doto expects a receiver")
+        t/unknown)))
 
 (defmethod special 'as-> [ctx node _]
   (let [[x nm & forms] (args-of node)]

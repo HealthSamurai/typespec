@@ -140,13 +140,17 @@
 (def potemkin-type-macros
   '#{potemkin/deftype+ potemkin.types/deftype+})
 
+(def potemkin-map-type-macros
+  '#{potemkin/def-map-type potemkin.collections/def-map-type})
+
 (defn- protocol-declaration? [head]
   (or (= 'defprotocol head) (contains? potemkin-protocol-macros head)))
 
 (defn- factory-kind [head]
   (cond
     (or (= 'defrecord head) (potemkin-record-macros head)) :record
-    (or (= 'deftype head) (potemkin-type-macros head)) :deftype))
+    (or (= 'deftype head) (potemkin-type-macros head)) :deftype
+    (potemkin-map-type-macros head) :map-type))
 
 (defn- positional-factories [file form kind]
   (let [[_ target fields] (:children form)]
@@ -957,9 +961,10 @@
                  [t/unknown]
                  (mapv (fn [[_ coerced]] (if coerced (t/prim :number) t/unknown)) fields))
         check-boxes? (and record-map? (some second fields))
+        default-result (if (= :map-type factory-kind) (t/prim :map) t/unknown)
         arities (if (seq valid)
                   valid
-                  [{:params params :ret (or return-only t/unknown)}])]
+                  [{:params params :ret (or return-only default-result)}])]
     (when (and fdef (some (complement matches?) contracts))
       (note diags fdef fdef "TSP2790"
             (str "s/fdef of " sym " must have the generated factory arity " factory-arity)))

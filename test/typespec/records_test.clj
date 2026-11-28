@@ -48,6 +48,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest potemkin-map-types-produce-map-factories-across-namespaces
+  (let [result (checked
+                "(ns records.provider (:require [potemkin :as p]))
+(declare ->Wrapped)
+(p/def-map-type Wrapped [value]
+  (get [_ key fallback] (clojure.core/get value key fallback))
+  (assoc [_ key entry] (->Wrapped (clojure.core/assoc value key entry)))
+  (dissoc [_ key] (->Wrapped (clojure.core/dissoc value key)))
+  (keys [_] (clojure.core/keys value))
+  (meta [_] nil)
+  (with-meta [this _] this)
+  clojure.lang.Counted
+  (count [_] (clojure.core/count value)))"
+                "(ns records.client (:require [records.provider :as a] [clojure.spec.alpha :as s]))
+(s/fdef size :args (s/cat :data map?) :ret int?)
+(defn size [data] (count data))
+(size (a/->Wrapped {:key :value}))
+(a/->Wrapped)
+(a/map->Wrapped {:value {}})")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 5 "TSP2554"] ["client.clj" 6 "TSP2305"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest map-record-factories-check-the-exact-primitive-boxes
   (let [result (checked
                 "(ns records.provider (:require [clojure.spec.alpha :as s]))

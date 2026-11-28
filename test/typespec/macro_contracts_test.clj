@@ -571,6 +571,26 @@ api/delayed")
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest core-match-set-guards-use-the-truth-of-the-looked-up-element
+  (let [api (parse/parse-string
+             "api.clj"
+             "(ns api (:require [clojure.core.match :as m]))
+(defn label [value]
+  (m/match [value] [text :guard #{\"ok\" \"ready\"}] (subs text 0) :else \"fallback\"))")
+        client (parse/parse-string
+                "client.clj"
+                "(ns client (:require [api :as a] [clojure.core.match :as m]))
+(subs (a/label :other) 0)
+(inc (a/label \"ok\"))
+(m/match [false] [_ :guard #{false nil :ok}] (inc \"unreachable\") :else 0)
+(m/match [nil] [_ :guard #{false nil :ok}] (inc \"unreachable\") :else 0)
+(m/match [:ok] [_ :guard #{false nil :ok}] (inc \"bad\") :else 0)
+(m/match [:ok] [_ :guard #{}] (inc \"unreachable\") :else 0)")
+        ds (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) ds))
+        (pr-str ds))))
+
 (deftest core-match-map-patterns-use-spec-fields-and-key-presence
   (let [api (parse/parse-string
              "api.clj"

@@ -4443,11 +4443,14 @@
           (recur rest (conj patterns pattern))))
       patterns)))
 
-(defn- match-guard-head [ctx predicate]
-  (let [head (builtin-head ctx {:op :list :children [predicate]})]
-    (when (and (not (:guards-disabled? ctx)) (or (primitive-predicates head) (#{'nil? 'some?} head))
-               (= head (t/core-name (:file ctx) (:val predicate))))
-      head)))
+(defn- match-guard-operator [ctx predicate]
+  (if-let [values (literal-set-members predicate)]
+    ;; A set returns the element itself. A hit on false or nil still fails the guard.
+    (into #{} (filter identity) values)
+    (let [head (builtin-head ctx {:op :list :children [predicate]})]
+      (when (and (not (:guards-disabled? ctx)) (or (primitive-predicates head) (#{'nil? 'some?} head))
+                 (= head (t/core-name (:file ctx) (:val predicate))))
+        head))))
 
 (defn- match-pattern [ctx pattern]
   (let [value (:val pattern)]
@@ -4473,7 +4476,7 @@
           (into #{} (map match-literal-value) alternatives)
 
           (and (= :guard (:val marker)) (empty? extra))
-          (when-let [guard (match-guard-head ctx predicate)]
+          (when-let [guard (match-guard-operator ctx predicate)]
             (when-let [inner (match-pattern ctx head)]
               {:guard guard :pattern inner})))))))
 
@@ -4550,13 +4553,25 @@
         {:certain? (and known-lookup? (every? :certain? matches))
          :bindings (into {} (mapcat :bindings) matches)}))))
 
+(defn- match-set-guard-parts [ctx values member]
+  (reduce (fn [[yes no] value]
+            (if no
+              (let [[hit miss] (equality-parts ctx value no)]
+                [(t/union yes hit) miss])
+              (reduced [yes nil])))
+          [t/never member] values))
+
 (defn- match-guard [ctx actual {:keys [guard pattern]}]
   (let [env (:env ctx)
-        parts (if (#{'nil? 'some?} guard)
+        members (t/members env (eff ctx actual))
+        parts (cond
+                (set? guard) (map #(match-set-guard-parts ctx guard %) members)
+                (#{'nil? 'some?} guard)
                 (let [parts [(nil-part env actual) (t/remove-nil env actual)]]
                   [(if (= 'nil? guard) parts (rseq parts))])
+                :else
                 (let [target (t/prim (first (primitive-predicates guard)))]
-                  (map #(predicate-parts ctx guard target %) (t/members env (eff ctx actual)))))
+                  (map #(predicate-parts ctx guard target %) members)))
         positive (apply t/union (keep first parts))]
     (when-not (= t/never positive)
       (when-let [matched (match-column ctx positive pattern)]

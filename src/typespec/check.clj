@@ -6371,17 +6371,20 @@
     (merge-with-input-types ctx maps #(invoke-spread-callback ctx (first nodes) callback [%1 %2]))
     (apply-arity! ctx node label ["1+"] 0)))
 
-(defn- apply-update [ctx node label [_ key-node f] [source key-type callback & args :as inputs]]
+(defn- apply-update [ctx node label [_ selector f] [source selector-type callback & args :as inputs] nested?]
   (if callback
-    (let [key-type (quoted-map-key-type key-node key-type)
-          paths (map-update-paths ctx source key-node key-type)
+    (let [selector-type (eff ctx (quoted-map-key-type selector selector-type))
+          paths (if nested?
+                  (let [paths (fixed-map-key-sequences ctx selector selector-type path-write-key-type?)]
+                    (when (every? seq paths) paths))
+                  (map-update-paths ctx source selector selector-type))
           writes (prepare-map-path-writes ctx source paths)]
       (if (seq writes)
         (let [previous (apply t/union (map second writes))
               value (invoke-spread-callback ctx f callback (into [previous] args))]
           (if (= t/never value)
             t/never
-            (store-map-path-writes ctx source key-type f value writes)))
+            (store-map-path-writes ctx source selector-type f value writes)))
         t/unknown))
     (apply-arity! ctx node label ["3+"] (count inputs))))
 
@@ -6496,7 +6499,7 @@
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update})
+                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6540,7 +6543,8 @@
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
-                          (= 'update constructor) (apply-update ctx node label nodes types)
+                          (#{'update 'update-in} constructor)
+                          (apply-update ctx node label nodes types (= 'update-in constructor))
                           (= 'assoc constructor) (apply-assoc ctx node label nodes types)
                           (= 'conj constructor)
                           (let [[target & items] types]

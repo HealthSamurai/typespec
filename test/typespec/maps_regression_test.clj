@@ -39,6 +39,28 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest apply-update-in-checks-a-tuple-path-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::count int?)
+(s/def ::note string?)
+(s/def ::stats (s/keys :req-un [::count ::note]))
+(s/fdef changed :args (s/cat :value (s/keys :req-un [::stats]) :path (s/tuple #{:stats} #{:count}) :by (s/tuple int?)))
+(defn changed [value path by] (apply update-in value path + by))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(let [updated (a/changed {:stats {:count 1 :note \"ok\"}} [:stats :count] [2])]
+  (inc (get-in updated [:stats :count]))
+  (subs (get-in updated [:stats :note]) 0)
+  (subs (get-in updated [:stats :count]) 0))
+(apply update-in {:stats {:count 1}} [:stats :count] + [\"bad\"])
+(apply update-in [{:stats {:count 1}} [:stats :count]])
+(inc (get-in (apply update-in nil [:stats :count] (fnil + 0) [2]) [:stats :count]))")
+        result (check/check-files [api client] {})]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= {:stats {:count 2}} (apply update-in nil [:stats :count] (fnil + 0) [2])))
+  (is (= {nil 2} (apply update-in {} [] (fnil + 0) [2]))))
+
 (deftest apply-update-checks-spread-callbacks-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::count int?)

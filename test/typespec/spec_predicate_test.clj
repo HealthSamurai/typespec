@@ -234,6 +234,32 @@
            (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
     (is (every? #(= "client.clj" (:file %)) issues))))
 
+(deftest symbol-set-specs-check-membership-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::command '#{start stop})
+(s/def ::second-command #{'pause 'resume})
+(defn execute [command] (name command))
+(defn execute-second [command] (name command))
+(s/fdef execute :args (s/cat :command ::command) :ret string?)
+(s/fdef execute-second :args (s/cat :command ::second-command) :ret string?)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/execute 'start) 0)
+(a/execute 'suspend)
+(a/execute :stop)
+(a/execute-second 'pause)
+(a/execute-second 'stop)")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (s/valid? '#{start stop} 'start))
+  (is (s/valid? #{'pause 'resume} 'pause))
+  (is (not (s/valid? '#{start stop} :start)))
+  (let [source (parse/parse-string "dynamic.clj" "(ns dynamic (:require [clojure.spec.alpha :as s]))
+(def value 'start)
+(s/def ::command #{value 'stop})")]
+    (is (= ["TSP9002"] (mapv :code (:diagnostics (check/check-files [source] {})))))))
+
 (deftest preserves-literal-sets-and-conformed-payload-types
   (let [env (:env (check/check-files [api] {}))
         maybe (t/ref-t :api/maybe)

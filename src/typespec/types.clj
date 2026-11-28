@@ -1028,6 +1028,21 @@
 (defn- literal-set-type [values]
   (apply union (map #(if (nil? %) nil-t (lit %)) (sort-by pr-str values))))
 
+(defn- quoted-set-symbol [value]
+  (when (and (seq? value) (= 'quote (first value)) (= 2 (count value)) (symbol? (second value)))
+    (second value)))
+
+(defn- parse-literal-set [ctx form quoted?]
+  (when (every? #(or (literal-set-member? %)
+                     (and (symbol? %) (or quoted? (not (:spec? ctx))))
+                     (and (not quoted?) (quoted-set-symbol %)))
+                form)
+    (let [values (if quoted? form (map #(or (quoted-set-symbol %) %) form))]
+      (cond
+        ;; A set predicate returns the member itself.
+        (:spec? ctx) (literal-set-type (filter identity values))
+        (and (seq values) (not-any? nil? values)) (literal-set-type values)))))
+
 (defn- instance-predicate-type [ctx class-form]
   (when (and (symbol? class-form) (not (primitives (str class-form)))
              (not (contains? (:locals ctx) class-form))
@@ -1562,20 +1577,16 @@
                              (if-let [c (when-not (:inside-all ctx) (resolve-class (:imports ctx) nm))]
                                (class-type c)
                                (fail)))))
-      (set? form) (if (:spec? ctx)
-                    ;; A set used as a predicate returns the member itself.
-                    (if (every? literal-set-member? form)
-                      (literal-set-type (filter identity form))
-                      (fail))
-                    (if (and (seq form) (not (contains? form nil)) (every? literal-set-member? form))
-                      (literal-set-type form)
-                      (fail)))
+      (set? form) (or (parse-literal-set ctx form false) (fail))
       (vector? form) (if (and (:inside-all ctx) (some #{'&} form)) (fail) (parse-sig ctx form))
       (seq? form)
       (case (type-form-op ctx (first form))
         :t/all (parse-all ctx form)
         :t/atom (if (= 2 (count form)) {:t :atom :of (p (second form))} (fail))
-        :quote (p (second form))
+        :quote (let [value (second form)]
+                 (if (set? value)
+                   (or (parse-literal-set ctx value true) (fail))
+                   (p value)))
         :s/nilable (vary-meta (union (p (second form)) nil-t) assoc ::shape-form 's/nilable)
         :s/or (vary-meta (apply union (map p (take-nth 2 (drop 2 form))))
                          assoc ::shape-form 's/or ::spec-tags (vec (take-nth 2 (rest form))))

@@ -14,6 +14,24 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest namespace-maps-preserve-their-entry-types
+  (let [result (checked "(defn vars [] (ns-publics 'clojure.core))
+(defn classes [] (ns-imports (the-ns 'clojure.core)))"
+                        "(when-let [v (get (p/vars) 'map)] (bound? v))
+(when-let [k (get (p/classes) 'String)] (class? k))
+(when-let [k (get (p/classes) 'String)] (bound? k))
+(ns-interns 3)
+(ns-aliases)
+(when-let [n (get (ns-aliases 'clojure.core) 's)] (ns-name n))
+(when-let [v (get (ns-refers 'clojure.core) 'map)] (bound? v))
+(when-let [v (get (ns-map 'clojure.core) 'map)] (bound? v))")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [n (the-ns 'clojure.core)]
+    (is (identical? #'map (get (ns-publics n) 'map)))
+    (is (= String (get (ns-imports n) 'String)))))
+
 (deftest namespace-accessors-export-namespace-and-symbol-types
   (let [result (checked "(defn core-ns [] (the-ns 'clojure.core))
 (defn ns-label [] (ns-name (core-ns)))"

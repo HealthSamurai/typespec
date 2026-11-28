@@ -118,6 +118,12 @@
  clojure.core/find-ns     [symbol? :-> (s/nilable clojure.lang.Namespace)]
  clojure.core/the-ns      [(t/or symbol? clojure.lang.Namespace) :-> clojure.lang.Namespace]
  clojure.core/ns-name     [(t/or symbol? clojure.lang.Namespace) :-> symbol?]
+ clojure.core/ns-publics  [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? clojure.lang.Var)]
+ clojure.core/ns-interns  [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? clojure.lang.Var)]
+ clojure.core/ns-refers   [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? clojure.lang.Var)]
+ clojure.core/ns-imports  [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? java.lang.Class)]
+ clojure.core/ns-aliases  [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? clojure.lang.Namespace)]
+ clojure.core/ns-map      [(t/or symbol? clojure.lang.Namespace) :-> (s/map-of symbol? (t/or clojure.lang.Var java.lang.Class))]
  clojure.core/resolve     ([symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))]
                            [any? symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))])
  clojure.core/ns-resolve  ([(t/or symbol? clojure.lang.Namespace) symbol? :-> (s/nilable (t/or clojure.lang.Var java.lang.Class))]

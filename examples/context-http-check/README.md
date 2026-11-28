@@ -171,7 +171,7 @@ reads the same Var from another namespace. It verifies the old and new
 snapshot types and rejects numeric writes through `reset-vals!`,
 `swap-vals!`, and `compare-and-set!`.
 
-The current acceptance has **0 errors and 42 warnings**. The unary
+The current acceptance has **0 errors and 44 warnings**. The unary
 `keyword` contract accepts every input and removes the unchecked input
 warnings at `http.clj:73:73` and `http/routing.clj:126:46`.
 `format` supplies a string to `ex-info` at `http/formats.clj:138:26`,
@@ -184,6 +184,8 @@ The `count` call at `http/routing.clj:127:41` adds `TSP210-01` for the
 untyped `params` argument of `find-url`.
 The `long` calls at `http.clj:404:12` and `http.clj:405:12` add
 `TSP210-01` for the untyped thread counts passed to `make-pool`.
+The `ns-interns` calls at `http.clj:163:20` and `http/mcp.clj:68:20`
+add `TSP210-01` for untyped namespace arguments.
 
 To review a future checker change, first run plain `run.sh`, inspect
 `current/` against the immutable baseline and existing expected snapshot,

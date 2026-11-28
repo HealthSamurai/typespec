@@ -10579,6 +10579,22 @@
           t/never
           (or (callable-data-result ctx node target label type args inputs) t/unknown))))))
 
+(defmethod special 'future-call [ctx node _]
+  (let [[callback :as args] (args-of node)]
+    (if (not= 1 (count args))
+      (second (core-call-result ctx node))
+      (let [head (first (:children node))
+            {:keys [type]} (read-var ctx (:val head) head :call)
+            expected (when (callback-node? ctx callback) (direct-callback-context [] false))
+            callable (eff ctx (infer ctx callback expected))
+            future-type (call-fn ctx node (str (:val head)) type args [callable])]
+        (if (= t/never future-type)
+          t/never
+          (let [value (apply t/union
+                             (map #(call-typed-value ctx callback callback % [] [])
+                                  (t/members (:env ctx) callable)))]
+            (assoc future-type :future-result (dissoc value :fresh))))))))
+
 (defmethod special 'clojure.string/split [ctx node _]
   (let [[inputs result] (core-call-result ctx node)
         {:keys [t val]} (when (= 3 (count inputs)) (single-member ctx (peek inputs)))]

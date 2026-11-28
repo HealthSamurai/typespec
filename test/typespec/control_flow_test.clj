@@ -58,6 +58,34 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest future-call-runs-a-zero-argument-callback-and-preserves-its-result
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn calculate [] 3)
+(defn pending [] (future-call calculate))
+(defn failed [] (future-call (fn [] (throw (Exception.)))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc @(a/pending))
+(subs @(a/pending) 0)
+(subs @(clojure.core/future-call #(str :value)) 0)
+(future-call inc)
+(future-call 42)
+(future-call :lookup)
+(future-call)
+(future-call (throw (Exception.)))
+(a/failed)
+@(a/failed)")
+        result (check/check-files [client api] {})]
+    (is (= [[3 "TSP2345" :error] [5 "TSP2554" :error] [6 "TSP2345" :error]
+            [7 "TSP2554" :error] [8 "TSP2554" :error]]
+           (mapv (juxt (comp :row :pos) :code :severity) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["t/never" "java.util.concurrent.Future" "t/never"]
+           (mapv #(main/type-at result "client.clj" % 1) [9 10 11]))))
+  (is (= 3 @(future-call (constantly 3))))
+  (is (instance? clojure.lang.ArityException
+                 (try @(future-call inc)
+                      (catch java.util.concurrent.ExecutionException cause (.getCause cause))))))
+
 (deftest locking-checks-monitors-and-preserves-the-body-result
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn ready [] (locking (Object.) 2))

@@ -14,6 +14,27 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest requiring-resolve-checks-qualification-and-returns-optional-vars
+  (let [result (checked "(defn target [] :ready)
+(defmulti dispatch identity)
+(defn lookup [] (requiring-resolve 'clojure.core/__typespec_missing_var))
+(defn available [] (when-let [v (lookup)] (bound? v)))"
+                        "(p/available)
+(bound? (p/lookup))
+(requiring-resolve 'map)
+(requiring-resolve :map)
+(requiring-resolve)
+(bound? (requiring-resolve 'provider/target))
+(bound? (requiring-resolve 'provider/dispatch))
+(bound? (requiring-resolve 'clojure.core/map))")]
+    (is (= [[3 "TSP2531"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable boolean?)" (main/type-at result "consumer.clj" 2 1))))
+  (is (identical? #'map (requiring-resolve 'clojure.core/map)))
+  (is (nil? (requiring-resolve 'clojure.core/__typespec_missing_var)))
+  (is (thrown? IllegalArgumentException (requiring-resolve 'map))))
+
 (deftest namespace-maps-preserve-their-entry-types
   (let [result (checked "(defn vars [] (ns-publics 'clojure.core))
 (defn classes [] (ns-imports (the-ns 'clojure.core)))"

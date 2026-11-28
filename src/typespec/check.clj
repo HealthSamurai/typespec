@@ -4132,6 +4132,21 @@
       (report! ctx (first (args-of node)) "TSP2345" "find-var expects a namespace-qualified symbol"))
     result))
 
+(defmethod special 'requiring-resolve [ctx node _]
+  (let [env (:env ctx)]
+    (core-unary-result
+     ctx node
+     (fn [member]
+       (when (and (= :lit (:t member)) (qualified-symbol? (:val member)))
+         (let [sym (env/resolve-sym (:file ctx) (:val member))
+               ns-sym (symbol (namespace sym))
+               initializers (get-in env [:var-declarations sym :initializers])]
+           (when (or (root-initialized? ctx sym initializers node)
+                     (and (not= ns-sym (get-in ctx [:file :ns]))
+                          (contains? (:var-imports env) sym))
+                     (contains? (core/stdlib-publics ns-sym) (symbol (name sym))))
+             (t/class-type "clojure.lang.Var"))))))))
+
 (doseq [[head arities] '{resolve #{1 2} ns-resolve #{2 3}}]
   (defmethod special head [ctx node _]
     (let [[inputs result] (core-call-result ctx node)

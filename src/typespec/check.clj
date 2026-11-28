@@ -4447,10 +4447,13 @@
   (if-let [values (literal-set-members predicate)]
     ;; A set returns the element itself. A hit on false or nil still fails the guard.
     (into #{} (filter identity) values)
-    (let [head (builtin-head ctx {:op :list :children [predicate]})]
-      (when (and (not (:guards-disabled? ctx)) (or (primitive-predicates head) (#{'nil? 'some?} head))
+    (when-not (:guards-disabled? ctx)
+      (let [head (builtin-head ctx {:op :list :children [predicate]})]
+        (if (and (or (primitive-predicates head) (#{'nil? 'some?} head))
                  (= head (t/core-name (:file ctx) (:val predicate))))
-        head))))
+          head
+          (let [summary (get-in ctx [:env :guards (guard-symbol ctx predicate)])]
+            (when (= :checked (:mode summary)) summary)))))))
 
 (defn- match-pattern [ctx pattern]
   (let [value (:val pattern)]
@@ -4566,6 +4569,7 @@
         members (t/members env (eff ctx actual))
         parts (cond
                 (set? guard) (map #(match-set-guard-parts ctx guard %) members)
+                (map? guard) [(guards/apply-summary env guard (eff ctx actual))]
                 (#{'nil? 'some?} guard)
                 (let [parts [(nil-part env actual) (t/remove-nil env actual)]]
                   [(if (= 'nil? guard) parts (rseq parts))])

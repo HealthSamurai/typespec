@@ -14,6 +14,19 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest var-get-requires-a-var
+  (let [result (checked "(def ^:dynamic *value* :root)
+(defn variable [] #'*value*)"
+                        "(var-get (p/variable))
+(var-get 42)
+(var-get nil)
+(var-get)")]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= 3 (binding [*print-length* 3] (var-get #'*print-length*))))
+  (is (thrown? ClassCastException (var-get 42))))
+
 (deftest current-namespace-uses-the-built-in-var-hint
   (let [result (checked "(defn current [] *ns*)"
                         "(ns-name (p/current))

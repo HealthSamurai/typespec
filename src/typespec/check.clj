@@ -334,6 +334,15 @@
         (and map-source (not (length/subset? map-source target)))
         ["TSP330-01" (length-message map-source target)]))))
 
+(defn- possible-java-downcast? [ctx actual expected]
+  (let [env (dissoc (:env ctx) :strict-nil)
+        actual (t/resolve-t env actual)
+        expected (t/resolve-t env expected)]
+    (and (:platform actual) (= :class (:t actual) (:t expected))
+         (not= (:name actual) (:name expected))
+         (t/sub? env expected actual)
+         (not (t/sub? env actual expected)))))
+
 (defn- problems
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
@@ -357,6 +366,9 @@
                                       (get-in ctx [:why (:val node)])
                                       (why-of ctx node actual))]
                          (str ": " w)))]]
+      (and (or (env/tag-node node) (::explicit-hint (meta actual)))
+           (possible-java-downcast? ctx actual expected))
+      [(incomplete-problem ctx actual expected {:reasons #{:java-downcast}})]
       :else
       (if-let [[k opt?] (missing-req ctx actual expected)]
         [["TSP2741" (str "required key " k " is missing in " (t/show actual) (when opt? " (it is optional there)"))]]
@@ -1617,6 +1629,7 @@
                 use-hint? (and h (or (#{:unknown :any} (:t (t/resolve-t env ty)))
                                      (not (t/sub? env (t/remove-nil env (eff ctx ty)) h))))
                 value-type (if use-hint? (hinted-value-type env ty h) ty)
+                value-type (cond-> value-type h (vary-meta assoc ::explicit-hint true))
                 [c origin path] (if (and projection (not use-hint?)) (track-path ctx projection) [ctx])]
             (cond-> (bind c (:val pattern) value-type
                           :why (when (or (not use-hint?)
@@ -10077,14 +10090,6 @@
                              :else current))))
             ctx facts)))
 
-(defn- possible-java-return-downcast? [ctx actual expected]
-  (let [env (dissoc (:env ctx) :strict-nil)
-        actual (t/resolve-t env actual)]
-    (and (:platform actual) (= :class (:t actual) (:t expected))
-         (not= (:name actual) (:name expected))
-         (t/sub? env expected actual)
-         (not (t/sub? env actual expected)))))
-
 (defn- check-defn [ctx node]
   (let [file (:file ctx) env (:env ctx)
         parts (env/defn-parts node)
@@ -10150,7 +10155,7 @@
                 expected (:ret declared)
                 rty (infer-bound-body body-ctx forms expected)]
             (when (seq forms)
-              (if (and (= :hints (:source v)) ret-hint (possible-java-return-downcast? body-ctx rty expected))
+              (if (and (= :hints (:source v)) ret-hint (possible-java-downcast? body-ctx rty expected))
                 (let [[code message details] (incomplete-problem body-ctx rty expected {:reasons #{:java-downcast}})]
                   (apply report! body-ctx (last forms) code message (mapcat identity details)))
                 (check-return! body-ctx (last forms) rty expected)))))))

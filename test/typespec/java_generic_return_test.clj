@@ -38,6 +38,29 @@
         (pr-str issues))
     (is (= #{:java-downcast} (:reasons (first issues))))))
 
+(deftest argument-hints-can-require-a-jvm-downcast
+  (let [api (parse/parse-string "api.clj" "(ns api
+  (:require [clojure.spec.alpha :as s])
+  (:import [java.util.concurrent Callable] [clojure.lang IFn]))
+(defn wrap [^Callable task] {:pre [(some? task)]} (bound-fn* task))
+(s/fdef declared :args (s/cat :task Callable))
+(defn declared [task] (bound-fn* task))
+(defn safe [^IFn task] (bound-fn* task))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+((a/wrap (fn [] :result)))
+((a/safe (fn [] :result)))
+(a/safe \"not callable\")")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 4 "TSP210-01" :warning] ["api.clj" 6 "TSP2345" :error]
+            ["client.clj" 4 "TSP2345" :error]]
+           (mapv (juxt :file (comp :row :pos) :code :severity) issues))
+        (pr-str issues))
+    (is (= #{:java-downcast} (:reasons (first issues)))))
+  (let [wrap (fn [^java.util.concurrent.Callable task] (bound-fn* task))]
+    (is (= :result ((wrap (fn [] :result)))))
+    (is (thrown? ClassCastException
+                 ((wrap (reify java.util.concurrent.Callable (call [_] :result))))))))
+
 (deftest java-require-non-null-preserves-its-argument-type
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
   (:import [java.util Objects]))

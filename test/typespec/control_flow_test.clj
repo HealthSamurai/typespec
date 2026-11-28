@@ -58,6 +58,28 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest timed-deref-checks-numeric-milliseconds-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef pending :args (s/cat) :ret java.util.concurrent.Future)
+(defn pending [] (future 3))
+(s/fdef deadline :args (s/cat :enabled? boolean?) :ret (s/nilable number?))
+(defn deadline [enabled?] (when enabled? 5))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(deref (a/pending) 1.5 :timeout)
+(deref (a/pending) 1/2 :timeout)
+(deref (a/pending) \"invalid\" :timeout)
+(deref (a/pending) nil :timeout)
+(deref (a/pending) (a/deadline false) :timeout)
+(deref (a/pending) (throw (Exception.)) :timeout)")
+        result (check/check-files [client api] {})]
+    (is (= [[4 "TSP2345" :error] [5 "TSP2345" :error] [6 "TSP2531" :error]]
+           (mapv (juxt (comp :row :pos) :code :severity) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "t/never" (main/type-at result "client.clj" 7 1))))
+  (let [ready (java.util.concurrent.CompletableFuture/completedFuture 3)]
+    (is (= 3 (deref ready 1.5 :timeout)))
+    (is (thrown? ClassCastException (deref ready "invalid" :timeout)))))
+
 (deftest future-call-runs-a-zero-argument-callback-and-preserves-its-result
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn calculate [] 3)

@@ -9836,7 +9836,7 @@
         delay? (some #(= "clojure.lang.Delay" (:name %)) members)
         option-types (mapv #(infer ctx %) options)]
     (cond
-      (= t/never ty) t/never
+      (some #{t/never} (cons ty option-types)) t/never
       (and (seq contents) (empty? options)) (apply t/union contents)
       (and reduced? (empty? options))
       (t/with-assumption (apply t/union (map reduced-payload members)) (t/assumption ty))
@@ -9846,11 +9846,16 @@
                                            delay? "deref of Delay expects one argument"
                                            :else "deref expects 1 or 3 arguments"))
           t/unknown)
-      (and (seq delayed-results) (every? some? delayed-results))
-      (if (some #{t/never} option-types)
-        t/never
-        (t/with-assumption (apply t/union (concat delayed-results (rest option-types))) (t/assumption ty)))
-      :else t/unknown)))
+      :else
+      (do
+        (when-let [timeout (first options)]
+          (let [actual (eff ctx (first option-types))
+                expected (t/prim :number)]
+            (when (= :mismatch (:status (t/sub-result (:env ctx) actual expected)))
+              (assignable! ctx timeout actual expected))))
+        (if (and (seq delayed-results) (every? some? delayed-results))
+          (t/with-assumption (apply t/union (concat delayed-results (rest option-types))) (t/assumption ty))
+          t/unknown)))))
 
 (defn- atom-write-contents [ctx target ty values?]
   (or (atom-contents ctx target ty)

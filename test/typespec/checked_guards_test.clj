@@ -155,6 +155,27 @@
     (is (guards/proves? {} strings any-items))
     (is (not (guards/proves? {} any-items strings)))))
 
+(deftest class-guards-preserve-known-collection-elements-and-length
+  (let [helper (parse/parse-string "helper.clj"
+                 "(ns helper (:import [java.util List]))
+(defn java-list? [value] (instance? List value))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [helper :as h] [clojure.spec.alpha :as s]))
+(s/fdef labels :args (s/cat :items (s/coll-of string? :kind vector?)) :ret (s/coll-of string? :kind vector?))
+(defn labels [items] (if (h/java-list? items) (mapv #(subs % 0) items) []))
+(s/fdef wrong :args (s/cat :items (s/coll-of int? :kind vector?)) :ret any?)
+(defn wrong [items] (when (h/java-list? items) (mapv #(subs % 0) items)))
+(s/fdef bad-index :args (s/cat :items (s/tuple string?)) :ret any?)
+(defn bad-index [items] (when (h/java-list? items) (nth items 1)))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/labels [\"ok\"])
+(a/labels [7])")
+        issues (:diagnostics (check/check-files [client api helper] {}))]
+    (is (= [["api.clj" 5 "TSP2345"] ["api.clj" 7 "TSP330-02"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest truthy-and-falsy-returns-are-proved-independently
   (let [result (check-source
                 "(defn nonblank? [x] (and (string? x) (not (str/blank? x))))

@@ -247,6 +247,8 @@
       (= "java.lang.Object" class) [leaf (if (vague-tags (:t leaf)) t/nil-t t/never)]
       (and (or (= :class (:t leaf)) (#{:string :keyword :boolean :symbol} (:name target)))
            (proves? env leaf target)) [leaf t/never]
+      (and (#{:coll :map :map-of} (:t leaf)) (t/sub? env leaf target))
+      [leaf leaf]
       :else [target leaf])))
 
 (defn- literal-split [env leaf value]

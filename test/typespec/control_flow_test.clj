@@ -58,6 +58,31 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest bound-fn-checks-the-function-body-and-exported-arities
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(def ^:dynamic *message* \"root\")
+(defn callback [] (binding [*message* \"value\"] (bound-fn [^String x] (str *message* (.substring x 0)))))
+(defn invalid [] (bound-fn [] (inc \"invalid\")))
+(defn multiple [] (bound-fn ([] 3) ([x] (str x))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs ((a/callback) \"ok\") 0)
+((a/callback) 12)
+((a/callback))
+(inc ((a/multiple)))
+(subs ((a/multiple) :ok) 0)
+(inc ((a/multiple) :bad))
+(subs (first (map (bound-fn [x] (inc x)) [1])) 0)
+(inc (first (map (bound-fn [x] (inc x)) [1])))")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 4 "TSP2345"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2554"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [callback (binding [*print-length* 1] (bound-fn ([] *print-length*) ([x] (pr-str x))))]
+    (is (= 1 (callback)))
+    (is (= "[1 ...]" (callback [1 2])))))
+
 (deftest future-predicate-constrains-specs-and-guarded-branches
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::job future?)

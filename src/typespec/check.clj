@@ -1819,7 +1819,7 @@
 
 (defn- inline-callback? [ctx node]
   (or (= :fn-lit (:op node))
-      (#{'fn 'fn*} (builtin-head ctx (dissoc node :directives :meta)))))
+      (#{'fn 'fn* 'bound-fn} (builtin-head ctx (dissoc node :directives :meta)))))
 
 (defn- callback-signature [ctx expected]
   (let [members (remove #(= :nil (:t %)) (t/members (:env ctx) expected))
@@ -4824,6 +4824,7 @@
 
 (defmethod special 'fn [ctx node _] (infer-fn ctx node nil))
 (defmethod special 'fn* [ctx node _] (infer-fn ctx node nil))
+(defmethod special 'bound-fn [ctx node _] (infer-fn ctx node nil))
 
 (defmethod special 'try [ctx node _]
   (let [forms (args-of node)

@@ -789,12 +789,14 @@
         [(branch 0) (branch 1)]))))
 
 (defn- equality-parts [ctx value leaf]
-  (let [literal (literal-type value)]
+  (let [literal (literal-type value)
+        integer-match (t/fixed-integer-match value leaf)]
     (cond
       (finite-value? leaf) (if (= value (:val leaf)) [leaf nil] [nil leaf])
       (= :never (:t leaf)) [nil nil]
       (boolean-type? leaf)
       (if (boolean? value) [literal (t/lit (not value))] [nil leaf])
+      integer-match [(when-not (= t/never integer-match) integer-match) leaf]
       (and (= :prim (:t leaf)) (not (t/sub? (:env ctx) literal leaf))) [nil leaf]
       :else [literal leaf])))
 

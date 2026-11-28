@@ -385,6 +385,43 @@
   (is (thrown? IndexOutOfBoundsException
                (case (count ["one"]) 1 (nth ["one"] 1) nil))))
 
+(deftest equality-refines-fixed-integers-by-value-across-representations
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::small (s/int-in 0 7))
+(s/fdef render :args (s/cat :x int?) :ret number?)
+(defn render [x] (if (= x 5N) (inc \"defect\") 0))
+(s/fdef bounded :args (s/cat :x ::small) :ret number?)
+(defn bounded [x] (if (= 5N x) (inc \"defect\") 0))
+(s/fdef unreachable :args (s/cat :x int?) :ret number?)
+(defn unreachable [x] (if (= x 9223372036854775808N) (inc \"unreachable\") 0))
+(s/fdef identity-five :args (s/cat :x #{5}) :ret #{5})
+(defn identity-five [x] x)
+(s/fdef fixed :args (s/cat :x int?) :ret int?)
+(defn fixed [x] x)
+(s/fdef match-five :args (s/cat :x int?) :ret #{0 5})
+(defn match-five [x] (if (= x 5N) (identity-five x) 0))
+(defn five? [x] (= x 5N))
+(s/fdef via-guard :args (s/cat :x int?) :ret int?)
+(defn via-guard [x] (if (five? x) (fixed x) 0))
+(s/fdef wrong-guard :args (s/cat :x int?) :ret number?)
+(defn wrong-guard [x] (if (five? x) (inc \"defect\") 0))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render 0)
+(a/bounded 3)
+(a/unreachable 5)
+(a/match-five 5)
+(a/match-five 5N)
+(a/via-guard 5)")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 4 "TSP2345"] ["api.clj" 6 "TSP2345"] ["api.clj" 19 "TSP2345"]
+            ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= (short 5) 5N))
+  (is (not (= Long/MAX_VALUE 9223372036854775808N))))
+
 (deftest condp-refines-and-checks-coverage
   (is (empty? (diagnostics "(defn render [event]
                             (condp = (:kind event)

@@ -230,10 +230,12 @@
       :else [target leaf])))
 
 (defn- literal-split [env leaf value]
-  (let [target (literal-type value)]
+  (let [target (literal-type value)
+        integer-match (t/fixed-integer-match value leaf)]
     (cond
       (#{:lit :nil} (:t leaf)) (if (= value (:val leaf)) [leaf t/never] [t/never leaf])
       (and (= :boolean (:name leaf)) (boolean? value)) [target (t/lit (not value))]
+      integer-match [integer-match leaf]
       (and (= :prim (:t leaf)) (not (t/sub? env target leaf))) [t/never leaf]
       :else [target leaf])))
 

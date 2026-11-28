@@ -311,13 +311,25 @@
   [ranges]
   (fixed-int-range (apply max (map first ranges)) (apply min (map second ranges))))
 
-(defn- integer-literal-fits? [{:keys [val ambiguous-number-box?]} {:keys [int-range fixed-int?]}]
+(defn- integer-literal-fits? [{:keys [val ambiguous-number-box?] :as actual} {:keys [int-range fixed-int?]}]
   (or (not (or fixed-int? int-range))
       (and (integer? val)
            (or (nil? int-range) (let [[start end] int-range] (and (<= start val) (< val end))))
-           (if ambiguous-number-box?
-             (inconclusive! :integer-representation)
-             (int? val)))))
+           (or (:fixed-int? actual)
+               (if ambiguous-number-box?
+                 (inconclusive! :integer-representation)
+                 (int? val))))))
+
+(defn fixed-integer-match
+  "Narrow a fixed integer by Clojure equality while retaining possible JVM boxes."
+  [value {:keys [t name fixed-int? int-range] :as input}]
+  (when (and (= :prim t) (= :int name) (or fixed-int? int-range) (integer? value))
+    (if (<= Long/MIN_VALUE value Long/MAX_VALUE)
+      (let [literal (lit (long value))]
+        (if (integer-literal-fits? literal input)
+          (assoc literal :fixed-int? true :ambiguous-number-box? true)
+          never))
+      never)))
 
 (defn- int-range-sub? [actual [start end :as expected]]
   (or (nil? expected)

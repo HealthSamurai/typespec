@@ -35,7 +35,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         checked-concat concatenated-spread)
+         checked-concat concatenated-spread apply-map-sequences)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -6500,7 +6500,7 @@
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat})
+                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat 'map})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6544,6 +6544,7 @@
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'concat constructor) (checked-concat ctx nodes types)
+                          (= 'map constructor) (apply-map-sequences ctx node label nodes types)
                           (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
                           (#{'update 'update-in} constructor)
                           (apply-update ctx node label nodes types (= 'update-in constructor))
@@ -8661,6 +8662,29 @@
                                                   (repeat (count inputs) callback) inputs))
                      positions))))))))
 
+(defn- shortest-sequence-bounds [parts]
+  [(apply min (map :lower parts))
+   (when-let [maxima (seq (keep :upper parts))] (apply min maxima))])
+
+(defn- apply-map-sequences [ctx node label [f & colls] [callback & inputs]]
+  (let [sources (mapv #(eff ctx %) inputs)]
+    (cond
+      (nil? callback) (apply-arity! ctx node label ["1+"] 0)
+      (empty? sources) t/unknown
+      (some #{t/never} sources) t/never
+      (report-invalid-sequence-args! ctx 'map colls sources) t/unknown
+      :else
+      (let [parts (mapv #(sequence-summary ctx %) sources)
+            [minimum maximum] (shortest-sequence-bounds parts)
+            arguments (mapv :element parts)
+            element (cond
+                      (= 0 maximum) t/never
+                      (core-callback-head ctx f #{'vector}) (constructed-vector ctx arguments)
+                      :else (invoke-spread-callback ctx f callback arguments))]
+        (t/with-assumption
+         (assoc (length/with-bounds (coll-of :seq element) minimum maximum) :jvm-class "clojure.lang.LazySeq")
+         (or (some t/assumption sources) (t/assumption element)))))))
+
 (doseq [[head kind] {'map :seq 'mapv :vector 'pmap :seq}]
   (defmethod special head [ctx node _]
     (let [[f & colls] (args-of node)
@@ -8684,9 +8708,7 @@
 
         :else
         (let [parts (mapv #(sequence-summary ctx %) sources)
-              minimum (apply min (map :lower parts))
-              known-maxima (seq (keep :upper parts))
-              maximum (when known-maxima (apply min known-maxima))
+              [minimum maximum] (shortest-sequence-bounds parts)
               positions (map-lookup-positions ctx f sources maximum)
               element (cond
                         (= 0 maximum) (do (infer ctx f) t/never)

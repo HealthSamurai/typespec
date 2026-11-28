@@ -14,6 +14,29 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest apply-map-checks-a-callback-against-collection-elements
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef combine :args (s/cat :x int? :y int?) :ret string?)
+(defn combine [x y] (str (+ x y)))
+(defn rows [] (apply map combine [[1 2] [10 20 30]]))
+(defn pairs [] (apply map vector [[\"a\"] [1]]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (nth (a/rows) 1) 0)
+(inc (nth (a/rows) 1))
+(nth (a/rows) 2)
+(inc (second (first (a/pairs))))
+(subs (second (first (a/pairs))) 0)
+(apply map a/combine [[1] [\"bad\"]])
+(apply map [42 [] [1]])
+(apply map [])")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP330-02"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 9 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [11 22] (vec (apply map + [[1 2] [10 20 30]]))))
+  (is (empty? (apply map [42 [] [1]]))))
+
 (deftest apply-vector-preserves-an-open-tail-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef fields :args (s/cat :parts (s/coll-of string? :kind vector? :min-count 2)))

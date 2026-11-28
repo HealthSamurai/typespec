@@ -212,6 +212,28 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest inline-keyword-tag-tests-allow-nil-for-non-map-inputs
+  (let [result (check-source
+                "(s/def ::kind #{:label})
+(s/def ::text string?)
+(s/def ::token (s/or :text string? :label (s/keys :req-un [::kind ::text])))
+(s/def ::tokens (s/coll-of ::token :kind vector?))
+(s/fdef labels :args (s/cat :tokens ::tokens) :ret (s/coll-of string? :kind vector?))
+(defn labels [tokens] (mapv :text (filter #(= (:kind %) :label) tokens)))
+(s/fdef label :args (s/cat :token ::token) :ret string?)
+(defn label [token] (if (not= :label (:kind token)) \"not a label\" (subs (:text token) 0)))
+(s/fdef invalid :args (s/cat :token ::token) :ret any?)
+(defn invalid [token] (when (= :label (:kind token)) (inc (:text token))))
+(s/fdef shadowed :args (s/cat :token ::token) :ret any?)
+(defn shadowed [token] (let [= (constantly true)] (= (:kind token) :label)))
+(s/fdef misuse :args (s/cat :token ::token) :ret any?)
+(defn misuse [token] (:kind token))
+(= (:label #{:label}) :label)")
+        issues (:diagnostics result)]
+    (is (= [[11 "TSP2345"] [13 "TSP2339"] [15 "TSP2339"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest truthy-and-falsy-returns-are-proved-independently
   (let [result (check-source
                 "(defn nonblank? [x] (and (string? x) (not (str/blank? x))))

@@ -803,6 +803,19 @@
 (defn- equality-contexts [ctx expr value]
   (refine-path ctx expr #(equality-parts ctx value %)))
 
+(defn- keyword-tag-lookup [node value]
+  (let [[key receiver & extra] (:children node)]
+    (when (and (keyword? value) (= :list (:op node)) (= :kw (:op key)) receiver (empty? extra)
+               (literal-node? key) (empty? (:directives node)) (not (env/tag-node node)))
+      [key receiver])))
+
+(defn- keyword-tag-contexts [ctx expr value]
+  (when-not (:guards-disabled? ctx)
+    (when-let [[key receiver] (keyword-tag-lookup expr value)]
+      (let [plan [:key-equal {:key (:val key) :value value}]]
+        (refine-path ctx receiver #(mapv (fn [part] (when-not (= t/never part) part))
+                                        (guards/split (:env ctx) plan %)))))))
+
 (defn- count-source [ctx expr size]
   (let [[source & extra] (rest (:children expr))]
     (when (and (not (:guards-disabled? ctx)) (integer? size)
@@ -1126,9 +1139,11 @@
                          (cond (and literal-a literal-b)
                                (if (= value-a value-b) [ctx nil] [nil ctx])
                                literal-b (or (count-equality-contexts ctx a value-b)
-                                             (equality-contexts ctx a value-b))
+                                             (equality-contexts ctx a value-b)
+                                             (keyword-tag-contexts ctx a value-b))
                                literal-a (or (count-equality-contexts ctx b value-a)
-                                             (equality-contexts ctx b value-a)))
+                                             (equality-contexts ctx b value-a)
+                                             (keyword-tag-contexts ctx b value-a)))
                          [ctx ctx])]
         (if (= '= h) branches (vec (reverse branches))))
 
@@ -4172,6 +4187,15 @@
         {:keys [type]} (read-var ctx sym head :call)
         inputs (infer-call-arguments ctx node args (matching-arities type (count args)))]
     [inputs (call-fn ctx node (str sym) type args inputs)]))
+
+(doseq [head '[= not=]]
+  (defmethod special head [ctx node _]
+    (let [[a b & extra] (args-of node)
+          tag-read (when (and b (empty? extra))
+                     (cond
+                       (and (literal-node? b) (keyword-tag-lookup a (:val b))) a
+                       (and (literal-node? a) (keyword-tag-lookup b (:val a))) b))]
+      (second (core-call-result (cond-> ctx tag-read (assoc ::tag-read tag-read)) node)))))
 
 (doseq [head '[+ - * /]]
   (defmethod special head [ctx node _]
@@ -11401,6 +11425,9 @@
           (not (#{1 2} (count inputs))) (apply-arity! ctx node (parse/unparse h) [1 2] (count inputs))
           (some #(= :never (:t %)) inputs) t/never
           default (read-key ctx source (:val h) h default t/unknown)
+          (= node (::tag-read ctx))
+          (let [{:keys [type optional?]} (literal-path-step ctx (eff ctx source) h (:val h))]
+            (t/with-assumption (if optional? (t/union type t/nil-t) type) (t/assumption source)))
           :else (read-key ctx source (:val h) h)))
       (not= :sym (:op h))
       (let [types (when (inline-callback? ctx h) (mapv #(infer ctx %) args))

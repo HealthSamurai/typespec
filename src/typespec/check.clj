@@ -4156,6 +4156,15 @@
 (defmethod special 'var-get [ctx node _]
   (core-unary-result ctx node #(referenced-var-value ctx node %)))
 
+(defmethod special 'derive [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)]
+    (when (and (= 2 (count inputs)) (not= t/never result))
+      (doseq [[arg type role] (map vector (args-of node) inputs ["child" "parent"])
+              :when (some #(false? (t/name-qualification %))
+                          (t/members (:env ctx) (eff ctx type)))]
+        (report! ctx arg "TSP2345" (str "derive in the global hierarchy expects a namespace-qualified " role " name"))))
+    result))
+
 (defn- known-interned-var? [ctx sym node]
   (let [ns-sym (symbol (namespace sym))
         initializers (get-in ctx [:env :var-declarations sym :initializers])]

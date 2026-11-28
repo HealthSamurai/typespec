@@ -107,6 +107,28 @@
     (doseq [row [3 4 5]]
       (is (= "t/unknown" (main/type-at result "consumer.clj" row 1))))))
 
+(deftest derive-distinguishes-explicit-and-global-hierarchies
+  (let [result (checked "(defn hierarchy [] {:parents {} :ancestors {} :descendants {}})
+(defn local-derive [] (derive (hierarchy) :child 'parent))"
+                        "(assoc (p/local-derive) :info true)
+(inc (p/local-derive))
+(derive String :consumer/parent)
+(derive :consumer/child :consumer/parent)
+(derive :child :consumer/parent)
+(derive :consumer/child :parent)
+(derive 8 :consumer/parent)
+(derive (p/hierarchy) String Object)
+(derive (p/hierarchy) String :parent)
+(derive :consumer/child)")]
+    (is (= [[3 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"]
+            [9 "TSP2345"] [11 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "nil?" (main/type-at result "consumer.clj" 4 1))))
+  (is (isa? (derive (make-hierarchy) String :parent) String :parent))
+  (is (isa? (derive (make-hierarchy) :child 'parent) :child 'parent))
+  (is (thrown? AssertionError (derive :child :typespec.test/parent))))
+
 (deftest current-namespace-uses-the-built-in-var-hint
   (let [result (checked "(defn current [] *ns*)"
                         "(ns-name (p/current))

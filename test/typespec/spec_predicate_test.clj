@@ -503,6 +503,31 @@
     (is (= [:api/title :schema/alias :schema/maybe-title]
            (get dependencies :schema/maybe-title)))))
 
+(deftest ratios-and-big-decimals-do-not-satisfy-floating-point-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef approximate :args (s/cat :x double?) :ret double?)
+(defn approximate [x] {:pre [(double? x)]} x)
+(s/fdef exact :args (s/cat :x number?) :ret number?)
+(defn exact [x] x)
+(defn ratio [] 2/3)
+(defn decimal [] 1.25M)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/approximate 1.25)
+(a/exact 2/3)
+(a/exact 1.25M)
+(a/approximate 2/3)
+(a/approximate 1.25M)
+(a/approximate (a/ratio))
+(a/approximate (a/decimal))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (s/valid? double? 1.25))
+  (is (not (s/valid? double? 2/3)))
+  (is (not (s/valid? double? 1.25M))))
+
 (deftest numeric-spec-predicates-check-known-values
   (let [domain (parse/parse-string "domain.clj" "(ns domain (:require [clojure.spec.alpha :as s]))
 (s/def ::id pos-int?)

@@ -86,7 +86,7 @@
 
 (defn lit-prim [v]
   (prim (cond (string? v) :string (keyword? v) :keyword (integer? v) :int
-              (number? v) :double (boolean? v) :boolean :else :symbol)))
+              (float? v) :double (number? v) :number (boolean? v) :boolean :else :symbol)))
 
 (defn name-qualification [ty]
   (case (:t ty)

@@ -16,6 +16,10 @@ flags: strict strict-nil
 векторов и множеств. Обе директивы записываются через reader discard,
 поэтому Clojure выполняет обычное выражение.
 
+Литералы `Ratio` и `BigDecimal` принимаются по `number?`. Они не
+удовлетворяют контракту `double?`, в том числе после вывода результата
+функции в другом namespace.
+
 ```clojure example
 (ns example
   (:require [clojure.spec.alpha :as s]))

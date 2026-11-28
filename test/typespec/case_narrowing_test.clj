@@ -352,6 +352,39 @@
   (is (= [:query nil nil nil]
          (mapv #(when (#{:query false nil} %) %) [:query false nil :unknown]))))
 
+(deftest case-on-count-refines-branches-and-the-default-length
+  (let [source (parse/parse-string "api.clj"
+                 "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::many (s/coll-of string? :kind sequential? :min-count 2))
+(s/fdef combine :args (s/cat :items ::many) :ret string?)
+(defn combine [items] (subs (nth items 0) 0))
+(s/def ::input (s/nilable (s/coll-of string? :kind vector?)))
+(s/fdef render :args (s/cat :items ::input) :ret string?)
+(defn render [items]
+  (case (count items) 0 \"none\" 1 (subs (nth items 0) 0) (combine items)))
+(s/fdef grouped :args (s/cat :items ::input) :ret string?)
+(defn grouped [items] (case (count items) (0 1) \"few\" (combine items)))
+(s/fdef wrong :args (s/cat :items ::input) :ret any?)
+(defn wrong [items] (case (count items) 0 nil 1 (nth items 1) :many))
+(s/fdef finite :args (s/cat :items (s/or :empty (s/coll-of int? :kind vector? :count 0)
+                                        :one (s/tuple string?))) :ret string?)
+(defn finite [items] (case (count items) 0 \"\" 1 (subs (nth items 0) 0)))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render nil)
+(a/render [\"item\"])
+(a/render [\"first\" \"second\"])
+(a/grouped [\"first\" \"second\"])
+(a/render [7])
+(a/finite [\"one\"])")
+        issues (:diagnostics (check/check-files [client source] {}))]
+    (is (= [["api.clj" 12 "TSP330-02"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= :empty (case (count nil) 0N :empty :other)))
+  (is (thrown? IndexOutOfBoundsException
+               (case (count ["one"]) 1 (nth ["one"] 1) nil))))
+
 (deftest condp-refines-and-checks-coverage
   (is (empty? (diagnostics "(defn render [event]
                             (condp = (:kind event)

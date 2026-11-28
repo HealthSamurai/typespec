@@ -4756,6 +4756,12 @@
                ;; Hash-based case can distinguish equal numbers by JVM representation.
                (and int-mode? (case-int? val))))))
 
+(defn- case-count-contexts [ctx test sizes]
+  (short-circuit-contexts ctx sizes
+                          (fn [active size]
+                            (or (count-equality-contexts active test size) [active active]))
+                          false))
+
 (defmethod special 'case [ctx node _]
   (let [[test & clauses] (args-of node)
         env (:env ctx)
@@ -4766,6 +4772,7 @@
         literal-labels? (every? case-label? labels)
         subject (stable-path ctx test)
         int-mode? (every? #(case-int? (:val %)) labels)
+        count-test? (and literal-labels? int-mode? (some? (count-source ctx test 0)))
         paths (when (and subject literal-labels?)
                 (for [[member rebuild] (path-alternatives ctx (:type subject) (:path subject))
                       leaf (expand-boolean member)]
@@ -4777,10 +4784,12 @@
         handled (set (map :val labels))
         missing (remove #(contains? handled (:val %)) members)
         local (plain-local ctx test)
-        infer-variant (fn [labels branch]
-                        (if-let [branch-ctx (if variants
-                                             (refine-alternatives ctx subject variants #(when (contains? labels (:val %)) %))
-                                             (when (some #(contains? labels (:val %)) members) ctx))]
+        infer-variant (fn [base labels branch]
+                        (if-let [branch-ctx (cond
+                                             (or (nil? base) (not closed?)) base
+                                             variants (refine-alternatives base subject variants
+                                                                           #(when (contains? labels (:val %)) %))
+                                             (some #(contains? labels (:val %)) members) base)]
                           (infer branch-ctx branch)
                           t/never))]
     (when closed?
@@ -4792,17 +4801,18 @@
                                         (if (next missing) " are" " is") " not handled"))))
     (apply t/union
            (concat
-            (for [[c branch] pairs]
-              (if closed?
-                (infer-variant (set (map :val (case-labels c))) branch)
-                (infer (if (and local (every? case-label? (case-labels c)))
-                         (assoc-in ctx [:locals local] (apply t/union (map (comp literal-type :val) (case-labels c))))
-                         ctx)
-                       branch)))
+            (for [[c branch] pairs
+                  :let [branch-labels (case-labels c)
+                        values (map :val branch-labels)
+                        branch-ctx (cond
+                                     count-test? (first (case-count-contexts ctx test values))
+                                     (and local (not closed?) (every? case-label? branch-labels))
+                                     (assoc-in ctx [:locals local] (apply t/union (map literal-type values)))
+                                     :else ctx)]]
+              (infer-variant branch-ctx (set values) branch))
             (when default?
-              [(if closed?
-                 (infer-variant (set (map :val missing)) (last clauses))
-                 (infer ctx (last clauses)))])))))
+              [(infer-variant (if count-test? (second (case-count-contexts ctx test (map :val labels))) ctx)
+                              (set (map :val missing)) (last clauses))])))))
 
 (defn- literal-domain [ctx expr]
   (when-let [{:keys [type path]} (stable-path ctx expr)]

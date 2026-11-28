@@ -442,6 +442,41 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-metadata-preserves-tuples-literal-tags-and-alternatives
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [malli.experimental :as m]))
+(m/defn tuple :- [:tuple {:description \"label pair\"} :string :int] [] [:wrong 2])
+(m/defn one-id [mode :- [:= {:decode/normalize identity} :ready]] mode)
+(m/defn render :- :string [mode :- [:enum {:error/message \"invalid mode\"} :on :off]]
+  (case mode :on \"yes\"))
+(m/defn show [v :- [:or {:title \"string or int\"} :string :int]] (str v))
+(m/defn trim [v :- [:maybe {:description \"optional label\"} :string]] (when (some? v) (subs v 0)))
+(m/defn flag [v :- [:boolean {:title \"flag\"}]] v)
+(m/defn custom [v :- [:tuple {:registry {:string :int}} :string]] v)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/one-id :ready)
+(a/one-id :wrong)
+(a/render :on)
+(a/render :unknown)
+(a/show 7)
+(a/show \"7\")
+(a/show :wrong)
+(a/trim nil)
+(a/trim \"ok\")
+(a/trim :wrong)
+(a/flag false)
+(a/flag :wrong)
+(a/custom [2])")
+        issues (:diagnostics (check/check-files [client api]
+                                                {:macro-contracts
+                                                 '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 2 "TSP2322"] ["api.clj" 5 "TSP8001"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 8 "TSP2345"]
+            ["client.clj" 11 "TSP2345"] ["client.clj" 13 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

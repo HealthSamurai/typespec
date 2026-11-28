@@ -45,7 +45,7 @@
   (if (= :map (:op (first args)))
     (when-let [options (schema-options (first args))]
       (when (every? schema-metadata-key? (keys options)) (rest args)))
-    args))
+    (or args [])))
 
 (def ^:private malli-builtin-types
   {:string (t/prim :string)
@@ -119,9 +119,6 @@
             (t/fixed-int-range lower (inc' upper)))
           t/fixed-integer-type)))))
 
-(defn- malli-and-type [read-schema args]
-  (t/predicate-intersection (keep read-schema (malli-schema-children args))))
-
 (defn- malli-collection-type [kind read-schema args]
   (let [[properties schemas] (if (= :map (:op (first args))) [(first args) (rest args)] [nil args])
         [lower upper] (malli-length-bounds properties)
@@ -135,38 +132,39 @@
 
 (defn- malli-vector-type [read-schema node]
   (let [[head & args] (:children node)
+        kind (:val head)
         args (if (and (= :nil (:op (first args))) (empty? (:directives (first args))))
                (rest args)
-               args)]
+               args)
+        children (malli-schema-children args)]
     (when (and (= :kw (:op head)) (empty? (:directives head)))
-      (case (:val head)
+      (case kind
         :string (when (<= (count args) 1)
                   (when-let [[lower upper] (malli-length-bounds (first args))]
                     (length/with-bounds (t/prim :string) lower upper)))
         :int (when (<= (count args) 1) (malli-int-type (first args)))
-        (:schema :ref) (let [[child & more] (malli-schema-children args)]
+        (:schema :ref) (let [[child & more] children]
                          (when (and child (empty? more)
-                                    (or (= :schema (:val head))
+                                    (or (= :schema kind)
                                         (and (= :kw (:op child)) (qualified-keyword? (:val child)))))
                            (read-schema child)))
-        :and (malli-and-type read-schema args)
-        :maybe (when (= 1 (count args))
-                 (when-let [type (read-schema (first args))]
+        :and (t/predicate-intersection (keep read-schema children))
+        :maybe (when (= 1 (count children))
+                 (when-let [type (read-schema (first children))]
                    (t/union type t/nil-t)))
-        :or (let [branches (mapv read-schema args)]
+        :or (let [branches (mapv read-schema children)]
               (when (and (seq branches) (every? some? branches))
                 (apply t/union branches)))
-        := (let [children (if (= {} (schema-options (first args))) (rest args) args)]
-             (when (= 1 (count children)) (malli-literal-type (first children))))
-        :enum (let [members (mapv malli-literal-type args)]
+        := (when (= 1 (count children)) (malli-literal-type (first children)))
+        :enum (let [members (mapv malli-literal-type children)]
                 (when (and (seq members) (every? some? members))
                   (apply t/union members)))
         :map (malli-map-type read-schema args)
-        :tuple (when-not (= :map (:op (first args)))
-                 (t/tuple-contract (mapv #(or (read-schema %) t/unknown) args)))
+        :tuple (when children
+                 (t/tuple-contract (mapv #(or (read-schema %) t/unknown) children)))
         (:map-of :sequential :vector :set)
-        (malli-collection-type (:val head) read-schema args)
-        nil))))
+        (malli-collection-type kind read-schema args)
+        (when (and children (empty? children)) (malli-builtin-types kind))))))
 
 (defn- malli-schema-type [registry root]
   (let [budget (volatile! 256)]

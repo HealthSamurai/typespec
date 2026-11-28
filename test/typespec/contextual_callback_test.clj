@@ -1139,6 +1139,22 @@
             "string?"]
            (mapv #(main/type-at r "client.clj" % 1) [4 7 8])))))
 
+(deftest reduce-kv-reads-key-and-value-types-from-map-entry-sequences
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn entries [] (seq {:n \"text\"}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(reduce-kv (fn [acc key value] (str acc (name key) (subs value 0))) \"\" (a/entries))
+(reduce-kv (fn [acc _ value] (+ acc value)) 0 (a/entries))
+(reduce-kv (fn [acc] acc) :seed '())
+(reduce-kv (fn [acc index _] (+ acc index)) 0 [(first (a/entries))])")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= [":seed" "int?"] (mapv #(main/type-at result "client.clj" % 1) [4 5]))))
+  (is (= [[:n "text"]] (reduce-kv (fn [acc key value] (conj acc [key value])) [] (seq {:n "text"}))))
+  (is (= :seed (reduce-kv (fn [acc] acc) :seed '()))))
+
 (deftest reduce-kv-with-assoc-preserves-map-and-vector-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef flat :args (s/cat :rows (s/map-of string? int?))

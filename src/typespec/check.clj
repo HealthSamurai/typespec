@@ -9478,6 +9478,16 @@
                           (if (zero? minimum) (t/union items t/nil-t) items)))))))
          (t/assumption source))))))
 
+(defn- kv-entry-sequence-input [ctx source]
+  (when (and (= :coll (:t source)) (#{:seq :sequential :set} (:kind source)))
+    (let [bounds (length/bounds source)
+          element (or (:of (map-entry-sequence source)) (:of source))
+          members (when element (t/members (:env ctx) element))]
+      (cond
+        (= 0 (second bounds)) {:bounds bounds}
+        (and (seq members) (every? :map-entry? members))
+        {:bounds bounds :key (positional-type ctx element 0) :value (positional-type ctx element 1)}))))
+
 (defmethod special 'reduce-kv [ctx node _]
   (let [[f init c :as args] (args-of node)]
     (if (not= 3 (count args))
@@ -9493,7 +9503,9 @@
                                           (or (= :string (:name %)) (string? (:val %))))
                                  %)
                               members))
-            entries (mapv #(kv-reduction-input (if (empty-string? %) t/nil-t %)) members)
+            entries (mapv #(or (kv-entry-sequence-input ctx %)
+                               (kv-reduction-input (if (empty-string? %) t/nil-t %)))
+                          members)
             active (remove #(= 0 (second (:bounds %))) entries)]
         (cond
           (or (= :never (:t initial)) (= :never (:t ct)))

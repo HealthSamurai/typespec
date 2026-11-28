@@ -5581,28 +5581,34 @@
                         members)))))]
       (walk root keys))))
 
-(defn- write-map-paths [ctx mty selector-type paths value arg-types update?]
+(defn- prepare-map-path-writes [ctx mty paths]
   (let [budget (volatile! map-path-budget)
-        writes (vec (for [keys paths
-                          [previous rebuild] (path-writes ctx mty keys budget)]
-                      [(:val (second (peek keys))) previous rebuild]))
+        writes (for [keys paths
+                     [previous rebuild] (path-writes ctx mty keys budget)]
+                 [(:val (second (peek keys))) previous rebuild])]
+    (vec writes)))
+
+(defn- store-map-path-writes [ctx mty selector-type value vty writes]
+  (let [env (:env ctx)
+        stored (into {} (for [k (distinct (map first writes))]
+                         (let [spec (when (get-in env [:specs k]) (t/ref-t k))]
+                           (check-key-value! ctx k value vty)
+                           [k (if (and spec (not (t/sub? env (eff ctx vty) spec)))
+                                spec
+                                (dissoc vty :fresh))])))]
+    (t/with-assumption
+     (apply t/union (map (fn [[k _ rebuild]] (rebuild (get stored k))) writes))
+     (or (t/assumption mty) (t/assumption selector-type)))))
+
+(defn- write-map-paths [ctx mty selector-type paths value arg-types update?]
+  (let [writes (prepare-map-path-writes ctx mty paths)
         vty (if (and update? (seq writes))
               (apply-fn-node ctx value (into [(apply t/union (map second writes))] arg-types))
               (infer ctx value))]
     (cond
       (some #{t/never} (into [mty selector-type vty] arg-types)) t/never
       (nil? paths) t/unknown
-      :else
-      (let [env (:env ctx)
-            stored (into {} (for [k (distinct (map first writes))]
-                              (let [spec (when (get-in env [:specs k]) (t/ref-t k))]
-                                (check-key-value! ctx k value vty)
-                                [k (if (and spec (not (t/sub? env (eff ctx vty) spec)))
-                                     spec
-                                     (dissoc vty :fresh))])))]
-        (t/with-assumption
-         (apply t/union (map (fn [[k _ rebuild]] (rebuild (get stored k))) writes))
-         (or (t/assumption mty) (t/assumption selector-type)))))))
+      :else (store-map-path-writes ctx mty selector-type value vty writes))))
 
 (defn- write-path [ctx node update?]
   (let [[m path value & args :as arguments] (args-of node)
@@ -8905,7 +8911,8 @@
   (let [expected {:t :fn :arities (mapv #(hash-map :params % :ret t/unknown) calls)}
         ty (if (callback-node? ctx f) (infer ctx f expected) (infer ctx f))
         reducer (when (= :unknown (:t ty))
-                  (get '{clojure.core/conj conj clojure.core/into into} (reducer-var ctx f)))]
+                  (get '{clojure.core/conj conj clojure.core/into into clojure.core/assoc-in assoc-in}
+                       (reducer-var ctx f)))]
     (cond
       (= :ref (:t ty)) (t/resolve-t (:env ctx) ty)
       reducer (with-meta collection-reducer-type {::collection-reducer reducer})
@@ -8985,10 +8992,22 @@
           t/unknown))
     t/unknown))
 
+(defn- assoc-in-reducer-step [ctx f [target path value :as args]]
+  (if (not= 3 (count args))
+    (apply-arity! ctx f "assoc-in" [3] (count args))
+    (if-let [invalid (unsupported-sequence-member ctx path)]
+      (do (report! ctx f "TSP2345" (str "assoc-in cannot read a path from " (t/show invalid)))
+          t/never)
+      (let [paths (fixed-map-key-sequences ctx f (eff ctx path) path-write-key-type?)]
+        (if (and (seq paths) (every? seq paths))
+          (store-map-path-writes ctx target path f value (prepare-map-path-writes ctx target paths))
+          t/unknown)))))
+
 (defn- reduction-result [ctx f ty args]
   (case (::collection-reducer (meta ty))
     conj (conj-reducer-step ctx f args)
     into (into-reducer-step ctx f args)
+    assoc-in (assoc-in-reducer-step ctx f args)
     (if (or (= :all (:t ty)) (seq (:arities ty)))
       (eff ctx (apply-type ctx ty args f (parse/unparse f)))
       t/unknown)))

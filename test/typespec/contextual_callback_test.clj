@@ -1139,6 +1139,28 @@
             "string?"]
            (mapv #(main/type-at r "client.clj" % 1) [4 7 8])))))
 
+(deftest reduce-kv-with-assoc-in-preserves-nested-map-shapes
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::path (s/tuple symbol? symbol?))
+(s/fdef grouped :args (s/cat :rows (s/map-of ::path int?))
+       :ret (s/map-of symbol? (s/map-of symbol? int?)))
+(defn grouped [rows] (reduce-kv assoc-in {} rows))
+(defn group-one [] (reduce-kv assoc-in {} {[:a :b] 3}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(inc (get-in (a/group-one) [:a :b]))
+(subs (get-in (a/group-one) [:a :b]) 0)
+(a/grouped {['a 'b] 3 ['c 'd] 4})
+(reduce-kv assoc-in {} {false 3})
+(s/def ::number int?)
+(reduce-kv assoc-in {} {[::number] \"invalid\"})")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 7 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= {:a {:b 3} :c {:d 4}} (reduce-kv assoc-in {} {[:a :b] 3 [:c :d] 4})))
+  (is (thrown? IllegalArgumentException (reduce-kv assoc-in {} {false 3}))))
+
 (deftest reduce-kv-rejects-scalar-sources-that-cannot-supply-entries
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef source :args (s/cat) :ret string?)

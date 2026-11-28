@@ -58,6 +58,26 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest promise-preserves-its-jvm-interfaces-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn pending [] (promise))
+(s/fdef bounded :args (s/cat) :ret clojure.lang.IBlockingDeref)
+(defn bounded [] (promise))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(realized? (a/pending))
+(deref (a/bounded) 0 :fallback)
+(future-cancel (a/pending))
+(promise :extra)")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "boolean?" (main/type-at result "client.clj" 2 1))))
+  (let [p (promise)]
+    (is (false? (realized? p)))
+    (is (= :fallback (deref p 0 :fallback)))
+    (is (thrown? ClassCastException (future-cancel p)))))
+
 (deftest vswap-checks-the-callback-and-preserves-the-written-value
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn updated [] (vswap! (volatile! 3) (constantly \"updated\")))

@@ -264,7 +264,7 @@
 (random-sample 1 42)
 (random-sample)")]
     (is (= ["\"word\"" "nil?" "nil?" "(s/coll-of int? :kind seq? :max-count 2)"
-            "(s/coll-of t/never :kind vector?)" "(s/coll-of int? :kind vector? :max-count 2)"]
+            "(s/coll-of t/never :kind vector?)" "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"]
            (mapv #(at r %) (range 2 8))))
     (is (= [[8 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))

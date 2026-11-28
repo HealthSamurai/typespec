@@ -10157,21 +10157,23 @@
               (elem-type ctx member))))
    (t/assumption ty)))
 
-(defn- transducer-output [element upper]
-  (if (or (= t/never element) (= 0 upper))
-    {:element t/never :upper 0}
-    {:element element :upper upper}))
+(defn- transducer-output
+  ([element upper] (transducer-output element 0 upper))
+  ([element lower upper]
+   (if (or (= t/never element) (= 0 upper))
+     {:element t/never :lower 0 :upper 0}
+     {:element element :lower lower :upper upper})))
 
 (defn- transducer-source [ctx node source]
-  (let [upper (reduce (fn [maximum member]
-                        (let [bound (case (:t member)
-                                      :never 0
-                                      :map (when (:complete-keys? member)
-                                             (+ (count (:req member)) (count (:opt member))))
-                                      (or (:array-length member) (second (sequence-member-bounds member))))]
-                          (if (some? bound) (max maximum bound) (reduced nil))))
-                      0 (t/members (:env ctx) source))]
+  (let [bounds (for [member (t/members (:env ctx) source)
+                     :let [[lower upper] (case (:t member)
+                                           :never [0 0]
+                                           :map (length/bounds (t/map-length member))
+                                           (sequence-member-bounds member))]]
+                 [(if (:platform member) 0 lower) upper])
+        upper (when (every? (comp some? second) bounds) (apply max 0 (map second bounds)))]
     (transducer-output (transducer-element ctx source)
+                       (if (:platform source) 0 (apply min (map first bounds)))
                        (or upper (list-expression-length ctx node)))))
 
 (defn- literal-transducer-limit [node]
@@ -10229,8 +10231,8 @@
                            groups-upper)))))
 
 (defn- apply-transducer
-  "Infer the emitted element type and its upper count bound. Nil denotes an opaque stage."
-  [ctx xf {:keys [element upper] :as input}]
+  "Infer the emitted element type and its count bounds. Nil denotes an opaque stage."
+  [ctx xf {:keys [element lower upper] :or {lower 0} :as input}]
   (let [[f & more :as args] (args-of xf)
         head (when (empty? (:directives (first (:children xf)))) (builtin-head ctx xf))]
     (cond
@@ -10252,7 +10254,7 @@
 
       (and (#{'distinct 'dedupe} head) (empty? args))
       (do (record! ctx xf (t/prim :fn))
-          input)
+          (assoc input :lower (min 1 lower)))
 
       (and (= 'partition-all head) f (empty? more))
       (let [output (partition-all-transducer-output ctx f input)]
@@ -10271,7 +10273,10 @@
         (when (and (not= t/never element)
                    (= :mismatch (:status (t/sub-result (:env ctx) p (t/prim :number)))))
           (assignable! ctx f p (t/prim :number)))
-        (if (= :none (random-sample-mode ctx p)) (transducer-output t/never 0) input))
+        (case (random-sample-mode ctx p)
+          :none (transducer-output t/never 0)
+          :all input
+          (assoc input :lower 0)))
 
       (and (= 'take-nth head) f (empty? more))
       (let [amount (eff ctx (infer ctx f))
@@ -10318,14 +10323,15 @@
                          mapcat (flatten-transducer-element ctx f "mapcat cannot reduce callback result " out)
                          partition-by (length/with-bounds (coll-of :vector element) 1 nil)
                          out)]
-            (transducer-output output (when-not (= 'mapcat head) upper)))))
+            (transducer-output output (if (#{'map 'map-indexed} head) lower 0)
+                               (when-not (= 'mapcat head) upper)))))
 
       :else
       (do (infer ctx xf)
           (unchecked-hof! ctx xf "into: transducer input and output types not checked" :unsupported-function)
           nil))))
 
-(defn- into-transformed [ctx target out & [{:keys [upper] :as output}]]
+(defn- into-transformed [ctx target out & [{:keys [lower upper] :or {lower 0} :as output}]]
   (if (= t/never out)
     (dissoc target :fresh)
     (let [out (widen (dissoc out :fresh))]
@@ -10335,8 +10341,12 @@
                  :coll (let [result (update (dissoc (forget-list-kind m) :fresh :items :min-count :max-count :entry-map)
                                             :of t/union out)]
                          (if output
-                           (let [[target-min target-max] (length/bounds m)]
-                             (length/with-bounds result target-min
+                           (let [[target-min target-max] (length/bounds m)
+                                 minimum (case (:kind m)
+                                           :vector (+' target-min lower)
+                                           :set (max target-min (min 1 lower))
+                                           target-min)]
+                             (length/with-bounds result minimum
                                                  (when (and target-max upper) (+' target-max upper))))
                            result))
                  (:map :map-of) (t/prim :map)

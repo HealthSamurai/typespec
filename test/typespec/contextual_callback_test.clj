@@ -44,8 +44,8 @@
         result (check-source (str/join "\n" forms))
         start (inc (count (str/split-lines spec-source)))]
     (is (empty? (codes result)) (pr-str (:diagnostics result)))
-    (is (= ["(s/coll-of string? :kind vector? :max-count 2)"
-            "(s/coll-of (t/or keyword? string?) :kind vector? :min-count 1 :max-count 2)"
+    (is (= ["(s/coll-of string? :kind vector? :min-count 2 :max-count 2)"
+            "(s/coll-of (t/or keyword? string?) :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of string? :kind set? :max-count 2)"
             "(s/coll-of string? :kind vector? :max-count 2)"
             "(s/coll-of t/never :kind vector?)"
@@ -135,10 +135,10 @@
     (is (= [[9 "TSP2345"] [10 "TSP2554"] [11 "TSP2554"] [12 "TSP2554"] [13 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of string? :kind vector? :max-count 1)"
+    (is (= ["(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of string? :kind vector? :max-count 2)"
             "(s/coll-of keyword? :kind vector?)"
-            "(s/coll-of string? :kind vector? :max-count 1)"]
+            "(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"]
            (mapv #(main/type-at result "callbacks.clj" % 1) (range 5 9))))
     (is (= "nil?" (main/type-at result "callbacks.clj" 14 1)))))
 
@@ -440,9 +440,9 @@
                         {:strict-nil true})
         ds (:diagnostics r)]
     (is (= [[9 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))
-    (is (= ["(s/coll-of (s/nilable boolean?) :kind vector? :max-count 5)"
-            "(s/coll-of (s/nilable boolean?) :kind vector? :max-count 5)"
-            "(s/coll-of int? :kind vector? :max-count 4)"
+    (is (= ["(s/coll-of (s/nilable boolean?) :kind vector? :min-count 1 :max-count 5)"
+            "(s/coll-of (s/nilable boolean?) :kind vector? :min-count 1 :max-count 5)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 4)"
             "nil?"]
            (mapv #(main/type-at r "callbacks.clj" % 1) (range 5 9))))))
 
@@ -464,6 +464,36 @@
             ["client.clj" 5 "TSP2345" "inc takes number?, but gets string?"]]
            (mapv (juxt :file (comp :row :pos) :code :message) ds))
         (pr-str ds))))
+
+(deftest into-transducers-preserve-proven-output-lengths
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::strings (s/coll-of string? :kind vector? :min-count 1))
+(s/fdef normalized :args (s/cat :xs (s/nilable ::strings)) :ret (s/nilable ::strings))
+(defn normalized [xs] (when (seq xs) (into [] (comp (map #(subs % 0)) (distinct)) xs)))
+(s/fdef exact :args (s/cat :xs (s/tuple string? string?)) :ret (s/tuple string? string?))
+(defn exact [xs] (into [] (map-indexed (fn [_ word] (subs word 0))) xs))
+(s/fdef filtered :args (s/cat :xs ::strings) :ret ::strings)
+(defn filtered [xs] (into [] (filter (constantly false)) xs))
+(s/fdef deduped :args (s/cat :xs (s/tuple string? string?)) :ret (s/tuple string? string?))
+(defn deduped [xs] (into [] (comp (map identity) (dedupe)) xs))
+(s/fdef sampled :args (s/cat :xs ::strings) :ret ::strings)
+(defn sampled [xs] (into [] (comp (map identity) (random-sample 0.5)) xs))
+(s/fdef labels :args (s/cat :xs ::strings) :ret (s/coll-of string? :kind set? :min-count 1))
+(defn labels [xs] (into #{} (map identity) xs))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/normalized [\"alpha\"])
+(a/normalized nil)
+(a/normalized [])
+(a/exact [\"a\" \"b\"])
+(a/exact [\"a\"])
+(a/labels [\"a\" \"a\"])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP330-01"] ["api.clj" 10 "TSP330-01"] ["api.clj" 12 "TSP330-01"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP330-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
 
 (deftest into-interpose-includes-the-separator-when-the-input-can-repeat
   (let [r (check-source "(into [] (interpose nil) [1 2])
@@ -534,10 +564,10 @@
         result (check-source (str/join "\n" forms))
         start (inc (count (str/split-lines spec-source)))]
     (is (empty? (codes result)) (pr-str (:diagnostics result)))
-    (is (= ["(s/coll-of string? :kind vector? :max-count 2)"
+    (is (= ["(s/coll-of string? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of int? :kind set? :max-count 2)"
             "(s/coll-of int? :kind vector? :max-count 1)"
-            "(s/coll-of int? :kind vector? :max-count 2)"
+            "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of int? :kind vector?)"
             "(s/coll-of t/never :kind vector?)"]
            (mapv #(main/type-at result "callbacks.clj" % 1) (range start (+ start (count forms))))))))

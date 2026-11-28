@@ -1169,20 +1169,20 @@
             (vary-meta type assoc ::referenced-specs #{name})))))))
 
 (defn- callable-predicate-type [ctx form]
-  (cond
-    (symbol? form) (let [predicate (core-name ctx form)]
-                     (or (qualification-target predicate) (builtin-predicate-type predicate)))
-    (and (set? form) (every? literal-set-member? form)) (literal-set-type (filter identity form))
-    (seq? form) (let [[head & predicates] form
-                      combinator (core-name ctx head)]
-                  (if (#{'every-pred 'some-fn} combinator)
-                    (when (seq predicates)
-                      (let [types (mapv #(callable-predicate-type ctx %) predicates)]
-                        (when (every? some? types)
-                          (case combinator
-                            every-pred (vary-meta (reduce refine-predicate-type types) assoc ::unchecked-contract true)
-                            some-fn (apply union types)))))
-                    (or (partial-instance-type ctx form) (predicate-spec-type ctx form))))))
+  (or (some->> (runtime-literal-set-values form) (filter identity) literal-set-type)
+      (cond
+        (symbol? form) (let [predicate (core-name ctx form)]
+                         (or (qualification-target predicate) (builtin-predicate-type predicate)))
+        (seq? form) (let [[head & predicates] form
+                          combinator (core-name ctx head)]
+                      (if (#{'every-pred 'some-fn} combinator)
+                        (when (seq predicates)
+                          (let [types (mapv #(callable-predicate-type ctx %) predicates)]
+                            (when (every? some? types)
+                              (case combinator
+                                every-pred (vary-meta (reduce refine-predicate-type types) assoc ::unchecked-contract true)
+                                some-fn (apply union types)))))
+                        (or (partial-instance-type ctx form) (predicate-spec-type ctx form)))))))
 
 (defn- transparent-predicate-type [ctx form seen]
   (cond

@@ -180,6 +180,39 @@
     (is (= [true true false false false]
            (mapv #(s/valid? runtime-predicate %) ["custom" :auto false nil :wrong])))))
 
+(deftest some-fn-spec-reads-quoted-symbol-sets
+  (let [source (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::status (some-fn string? '#{open closed false nil}))
+(s/def ::alternate (some-fn string? #{'open 'closed}))
+(s/def ::nested (s/or :state ::status :number int?))
+(s/fdef render :args (s/cat :pair (s/tuple ::status int?)) :ret string?)
+(defn render [[status n]] (str (name status) n))
+(s/fdef alt :args (s/cat :status ::alternate) :ret string?)
+(defn alt [status] (name status))
+(def configured 'open)
+(s/def ::dynamic (some-fn string? #{configured}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render [\"custom\" 1])
+(a/render ['open 2])
+(a/render ['typo 3])
+(a/render [false 4])
+(a/render [nil 5])
+(a/alt 'closed)
+(a/alt :closed)")
+        {:keys [diagnostics env]} (check/check-files [source client] {})
+        nested (conform/tagged-result env nil :api/nested)
+        state (some #(when (= :state (get-in % [:items 0 :val])) (get-in % [:items 1]))
+                    (t/members env nested))]
+    (is (= [["api.clj" 10 "TSP9002"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (t/sub? env (t/lit 'open) state))
+    (is (= :mismatch (:status (t/sub-result env (t/lit 'typo) state)))))
+  (let [predicate (some-fn string? '#{open closed false nil})]
+    (is (= [true true true false false false]
+           (mapv #(s/valid? predicate %) ["custom" 'open 'closed 'typo false nil])))))
+
 (deftest spec-integer-parity-predicates-check-tuple-elements
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::even (s/and pos-int? even?))

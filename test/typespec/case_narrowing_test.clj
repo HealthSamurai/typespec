@@ -263,6 +263,30 @@
                               :count (str (inc (:payload event)))
                               (str/upper-case (:payload event))))"))))
 
+(deftest condp-refines-and-checks-quoted-symbols
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::status '#{ready waiting})
+(s/fdef render :args (s/cat :status ::status) :ret string?)
+(defn render [status]
+  (condp = status 'ready \"ready\" (quote waiting) :>> (fn [matched] (if matched \"waiting\" 0))))
+(s/fdef incomplete :args (s/cat :status ::status) :ret string?)
+(defn incomplete [status] (condp = status 'ready \"ready\"))
+(s/fdef fallback :args (s/cat :status ::status) :ret '#{waiting})
+(defn fallback [status] (condp = status 'ready 'waiting status))
+(s/fdef computed :args (s/cat :status ::status :label symbol?) :ret ::status)
+(defn computed [status label] (condp = status label status))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/render 'ready)
+(a/fallback 'waiting)
+(a/render 'missing)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 7 "TSP8001"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (str/includes? (:message (first issues)) "waiting"))))
+
 (deftest contains-preserves-present-nil
   (doseq [[field sources] [["string?" ["(if (contains? event :note) (str/upper-case (:note event)) \"missing\")"
                                       "(let [{:keys [note]} event]

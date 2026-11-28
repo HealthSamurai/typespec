@@ -5011,7 +5011,7 @@
         expr-type (infer ctx expr)
         equality? (= '= (builtin-head ctx {:op :list :children [pred]}))
         {:keys [pairs default]} (condp-clauses clauses)
-        finite? (and equality? (every? #(literal-node? (first %)) pairs) (seq (literal-domain ctx expr)))]
+        finite? (and equality? (every? (comp equality-literal-type first) pairs) (seq (literal-domain ctx expr)))]
     (loop [ctx ctx [[test result invoke?] & more] pairs out []]
       (cond
         (nil? ctx) (apply t/union out)
@@ -5023,8 +5023,8 @@
                           (apply t/union out)))
         :else (let [test-type (infer ctx test)
                     matched (apply-type ctx pred-type [test-type expr-type] test "condp predicate")
-                    [yes no] (or (when (and equality? (literal-node? test))
-                                  (equality-contexts ctx expr (:val test)))
+                    [yes no] (or (when-let [literal (and equality? (equality-literal-type test))]
+                                  (equality-contexts ctx expr (:val literal)))
                                 [ctx ctx])
                     present (truth-part (:env ctx) matched true)
                     absent (truth-part (:env ctx) matched false)

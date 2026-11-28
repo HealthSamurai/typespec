@@ -48,6 +48,28 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest direct-arity-delegation-admits-nil-and-checks-aliased-options
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn render
+  ([value] (render value nil))
+  ([value {:keys [mode] :as opts}] (get opts :mode value)))
+(s/fdef require-map :args (s/cat :options map?) :ret map?)
+(defn require-map [opts] {:pre [(map? opts)]} opts)
+(defn broken
+  ([] (broken nil))
+  ([{:keys [mode] :as opts}] (require-map opts)))
+(s/fdef declared :args (s/alt :short (s/cat) :long (s/cat :options map?)))
+(defn declared ([] (declared nil)) ([{:keys [mode] :as opts}] opts))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render :default)
+(a/render :default nil)
+(a/render :default {:mode :custom})
+(a/declared nil)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 9 "TSP2531"] ["api.clj" 11 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest broad-maps-satisfy-unconstrained-inferred-options-across-namespaces
   (let [api (parse/parse-string
              "api.clj"

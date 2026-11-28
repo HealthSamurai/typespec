@@ -640,24 +640,48 @@
           (mapcat #(tree-seq (fn [node] (and (:children node) (not= :quote (:op node))))
                              :children %) body))))
 
-(defn- positional-pattern-type [env file node body]
+(defn- positional-pattern-type [env file node body delegated-nil?]
   (let [type (pattern-type env file node)]
     (if (and (= :map (:t type)) (:inferred type) (empty? (:req type))
-             (not (seq (pre-conditions body))) (not (uses-map-alias? node body)))
+             (not (seq (pre-conditions body)))
+             (or delegated-nil? (not (uses-map-alias? node body))))
       (t/union type t/nil-t)
       type)))
 
+(defn- delegated-nil-positions [env file parts]
+  (let [target (var-name file (:name parts))]
+    (when (and (next (:arities parts)) (= 1 (get-in env [:root-definitions target]))
+               (not (dynamic-var? (:name parts))))
+      (into #{}
+            (for [{:keys [params body]} (:arities parts)
+                  :let [[call] body
+                        [head & args] (:children call)
+                        operator (:val head)
+                        resolved (when (= :sym (:op head)) (resolve-sym file operator))
+                        bound (into (set (:locals file)) (parameter-bindings params))]
+                  :when (and (= 1 (count body)) (= :list (:op call)) resolved
+                             (not (contains? bound operator))
+                             (= target (if (simple-symbol? resolved) (var-name file head) resolved))
+                             (not (:rest (split-params params)))
+                             (< (count (:children params)) (count args)))
+                  [index argument] (map-indexed vector args)
+                  :when (and (= :nil (:op argument)) (empty? (:meta argument)) (empty? (:directives argument)))]
+              [(count args) index])))))
+
 (defn- hints-sig [env file parts conflict!]
-  {:t :fn
-   :arities (vec (for [{:keys [params body]} (:arities parts)
-                       :let [{:keys [fixed rest]} (split-params params)
-                             pre (pre-types env file params body conflict!)]]
-                   (cond-> {:params (mapv #(or (when (= :sym (:op %)) (get pre (:val %)))
-                                               (positional-pattern-type env file % body))
-                                          fixed)
-                            :ret (or (:type (return-hint file (:name parts) params)) t/unknown)}
-                     (= :map (:op rest)) (assoc :kwargs (pattern-type env file rest))
-                     (and rest (not= :map (:op rest))) (assoc :rest t/unknown))))})
+  (let [delegated-nil (delegated-nil-positions env file parts)]
+    {:t :fn
+     :arities (vec (for [{:keys [params body]} (:arities parts)
+                         :let [{:keys [fixed rest]} (split-params params)
+                               pre (pre-types env file params body conflict!)
+                               forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]
+                     (cond-> {:params (mapv (fn [index node]
+                                              (or (when (= :sym (:op node)) (get pre (:val node)))
+                                                  (positional-pattern-type env file node body (forwarded? index))))
+                                            (range) fixed)
+                              :ret (or (:type (return-hint file (:name parts) params)) t/unknown)}
+                       (= :map (:op rest)) (assoc :kwargs (pattern-type env file rest))
+                       (and rest (not= :map (:op rest))) (assoc :rest t/unknown))))}))
 
 (defn- note [diags file node code msg]
   (swap! diags conj {:code code :file (:file file) :pos (:pos node) :message msg}))

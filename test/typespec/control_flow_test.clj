@@ -58,6 +58,25 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest var-predicate-constrains-specs-and-guarded-branches
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(def ^:dynamic *state* :root)
+(s/def ::variable var?)
+(s/fdef as-var :args (s/cat :x ::variable) :ret clojure.lang.Var)
+(defn as-var [x] x)
+(defn guarded [x] (when (clojure.core/var? x) (as-var x)))
+(defn shadowed [var? x] (when (var? x) (as-var x)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/as-var #'a/*state*)
+(a/as-var :not-a-var)
+(a/guarded :not-a-var)")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 7 "TSP210-01" :warning] ["client.clj" 3 "TSP2345" :error]]
+           (mapv (juxt :file (comp :row :pos) :code :severity) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (var? #'*print-length*))
+  (is (false? (var? '*print-length*))))
+
 (deftest doto-checks-methods-and-functions-on-the-original-receiver
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef append-text :args (s/cat :text string? :suffix string?) :ret string?)

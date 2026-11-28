@@ -864,7 +864,8 @@
 
 (def ^:private jvm-type-predicates
   '{future? "java.util.concurrent.Future"
-    delay? "clojure.lang.Delay"})
+    delay? "clojure.lang.Delay"
+    var? "clojure.lang.Var"})
 
 (defn- predicate-parts [ctx head target leaf]
   (let [tag (:t leaf)

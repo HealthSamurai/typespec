@@ -981,6 +981,7 @@
       class? (class-type "java.lang.Class")
       future? (class-type "java.util.concurrent.Future")
       delay? (class-type "clojure.lang.Delay")
+      var? (class-type "clojure.lang.Var")
       true? (lit true)
       false? (lit false)
       nil)))

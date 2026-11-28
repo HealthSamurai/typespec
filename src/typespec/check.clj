@@ -35,7 +35,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         checked-concat concatenated-spread apply-map-sequences)
+         checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -6500,7 +6500,8 @@
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat 'map})
+                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat
+                                                    'map 'juxt})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -6545,6 +6546,10 @@
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'concat constructor) (checked-concat ctx nodes types)
                           (= 'map constructor) (apply-map-sequences ctx node label nodes types)
+                          (= 'juxt constructor)
+                          (if (seq types)
+                            (juxt-type (mapv #(checked-call-target ctx 'juxt %1 %2) nodes types))
+                            (apply-arity! ctx node label ["1+"] 0))
                           (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
                           (#{'update 'update-in} constructor)
                           (apply-update ctx node label nodes types (= 'update-in constructor))
@@ -8587,8 +8592,8 @@
   (t/parse-type {:fail #(throw (ex-info "Invalid comp identity signature" {:form %}))}
                 '(t/all [a] [a :-> a])))
 
-(defn- inferred-call-target [ctx head function]
-  (let [type (t/resolve-t (:env ctx) (eff ctx (infer ctx function)))
+(defn- checked-call-target [ctx head function inferred-type]
+  (let [type (t/resolve-t (:env ctx) (eff ctx inferred-type))
         index (positional-callback-index ctx function)
         entry-index (when-not (:guards-disabled? ctx) (entry-callback-index ctx function))]
     (when (noncallable-scalar? type)
@@ -8597,15 +8602,20 @@
       (some? index) (assoc :projection [:sequence index])
       (some? entry-index) (assoc :projection [:entry entry-index]))))
 
+(defn- inferred-call-target [ctx head function]
+  (checked-call-target ctx head function (infer ctx function)))
+
+(defn- juxt-type [stages]
+  (if (some #(= t/never (:type %)) stages)
+    t/never
+    (t/with-assumption
+     {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
+                       :deferred-call {:op :juxt :stages stages}}]}
+     (some (comp t/assumption :type) stages))))
+
 (defmethod special 'juxt [ctx node head]
   (if-let [functions (seq (args-of node))]
-    (let [stages (mapv #(inferred-call-target ctx head %) functions)]
-      (if (some #(= t/never (:type %)) stages)
-        t/never
-        (t/with-assumption
-         {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
-                           :deferred-call {:op :juxt :stages stages}}]}
-         (some (comp t/assumption :type) stages))))
+    (juxt-type (mapv #(inferred-call-target ctx head %) functions))
     (do (report! ctx node "TSP2554" "juxt expects at least one function") t/unknown)))
 
 (defmethod special 'fnil [ctx node head]

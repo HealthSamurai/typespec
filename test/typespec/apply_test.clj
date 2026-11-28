@@ -14,6 +14,23 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest apply-juxt-preserves-callbacks-and-result-positions-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn projector [] (apply juxt [first second]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(defn pair [] ((a/projector) [\"a\" 2]))
+(subs (first (pair)) 0)
+(inc (second (pair)))
+(inc (first (pair)))
+(apply juxt [])
+(apply juxt [42])")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2554"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= ["a" 2] ((apply juxt [first second]) ["a" 2])))
+  (is (thrown? clojure.lang.ArityException (apply juxt []))))
+
 (deftest apply-map-checks-a-callback-against-collection-elements
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef combine :args (s/cat :x int? :y int?) :ret string?)

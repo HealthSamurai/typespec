@@ -281,6 +281,34 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-maybe-annotations-preserve-nilability-across-files
+  (let [source (parse/parse-string
+                 "api.clj"
+                 "(ns api (:require [malli.experimental :as m]))
+(m/defn normalize :- :string [value :- [:maybe :string]]
+  (if (nil? value) \"\" (subs value 0)))
+(m/defn result :- [:maybe [:maybe :string]] [flag :- :boolean]
+  (when-not flag \"value\"))
+(m/defn invalid :- [:maybe :string] [] 42)
+(m/defn opaque [value :- [:maybe custom/schema]] value)")
+        client (parse/parse-string
+                 "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/normalize nil)
+(a/normalize \"ok\")
+(a/normalize :wrong)
+(let [value (a/result false)] (when (some? value) (subs value 0)))
+(inc (a/result false))
+(a/opaque nil)
+(a/opaque 7)")
+        issues (:diagnostics
+                (check/check-files [client source]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 6 "TSP2322"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-core-defn-keeps-its-rule-with-a-local-malli-defn
   (let [source (parse/parse-string
                 "source.clj"

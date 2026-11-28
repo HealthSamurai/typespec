@@ -31,8 +31,15 @@
    :nil t/nil-t})
 
 (defn- malli-schema-type [node]
-  (when (and (= :kw (:op node)) (empty? (:directives node)))
-    (malli-scalar-types (:val node))))
+  (loop [node node nullable? false]
+    (when (empty? (:directives node))
+      (case (:op node)
+        :kw (when-let [type (malli-scalar-types (:val node))]
+              (if nullable? (t/union type t/nil-t) type))
+        :vector (let [[head child & extra] (:children node)]
+                  (when (and (= :maybe (:val head)) (empty? (:directives head)) child (empty? extra))
+                    (recur child true)))
+        nil))))
 
 (declare ^:private strip-malli-bindings)
 

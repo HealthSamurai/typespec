@@ -408,6 +408,40 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-schema-and-ref-wrappers-preserve-cross-namespace-contracts
+  (let [schemas (parse/parse-string "rules.clj"
+                  "(ns rules (:require [demo.registry :as reg]))
+(reg/def ::row [:map [:label :string]])
+(reg/def ::labels [:schema {:decode/normalize vec} [:vector :string]])
+(reg/def ::recursive [:ref ::recursive])")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [rules :as r] [malli.experimental :as m]))
+(m/defn label :- :string [{:keys [label]} :- [:ref ::r/row]] (subs label 0))
+(m/defn labels :- ::r/labels [words :- ::r/labels] (mapv #(subs % 0) words))
+(m/defn pair :- [:schema {:title \"pair\"} [:tuple :string :int]] [] [\"ok\" 2])
+(m/defn bad-pair :- [:schema nil [:tuple :string :int]] [] [2 \"wrong\"])
+(m/defn recursive [data :- [:ref ::r/recursive]] data)
+(m/defn local-registry [data :- [:schema {:registry {:string :keyword}} :string]] data)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/label {:label \"ok\"})
+(a/label {:label :wrong})
+(a/label {})
+(a/labels [\"ok\"])
+(a/labels [:wrong])
+(inc (nth (a/pair) 1))
+(a/recursive :unknown)
+(a/local-registry :opaque)")
+        issues (:diagnostics
+                (check/check-files [client schemas api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}}))]
+    (is (= [["api.clj" 5 "TSP2322"] ["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2741"]
+            ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

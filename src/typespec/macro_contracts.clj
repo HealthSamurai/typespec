@@ -41,6 +41,12 @@
   (or (#{:description :title :error/message :default :json-schema} key)
       (#{"decode" "encode" "json-schema"} (namespace key))))
 
+(defn- malli-schema-children [args]
+  (if (= :map (:op (first args)))
+    (when-let [options (schema-options (first args))]
+      (when (every? schema-metadata-key? (keys options)) (rest args)))
+    args))
+
 (def ^:private malli-builtin-types
   {:string (t/prim :string)
    :int t/fixed-integer-type
@@ -114,11 +120,7 @@
           t/fixed-integer-type)))))
 
 (defn- malli-and-type [read-schema args]
-  (let [children (if (= :map (:op (first args)))
-                   (when-let [options (schema-options (first args))]
-                     (when (every? schema-metadata-key? (keys options)) (rest args)))
-                   args)]
-    (t/predicate-intersection (keep read-schema children))))
+  (t/predicate-intersection (keep read-schema (malli-schema-children args))))
 
 (defn- malli-collection-type [kind read-schema args]
   (let [[properties schemas] (if (= :map (:op (first args))) [(first args) (rest args)] [nil args])
@@ -142,6 +144,11 @@
                   (when-let [[lower upper] (malli-length-bounds (first args))]
                     (length/with-bounds (t/prim :string) lower upper)))
         :int (when (<= (count args) 1) (malli-int-type (first args)))
+        (:schema :ref) (let [[child & more] (malli-schema-children args)]
+                         (when (and child (empty? more)
+                                    (or (= :schema (:val head))
+                                        (and (= :kw (:op child)) (qualified-keyword? (:val child)))))
+                           (read-schema child)))
         :and (malli-and-type read-schema args)
         :maybe (when (= 1 (count args))
                  (when-let [type (read-schema (first args))]

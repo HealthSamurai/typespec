@@ -1,5 +1,5 @@
 (ns typespec.length
-  "Cardinality intervals for immutable collections. A nil upper bound is unbounded.")
+  "Length intervals for immutable collections and strings. A nil upper bound is unbounded.")
 
 (defn bounds [ty]
   (if-let [items (:items ty)]

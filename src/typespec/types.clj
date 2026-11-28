@@ -339,6 +339,11 @@
         (and (<= start actual-start) (<= actual-end end))
         (inconclusive! :integer-range))))
 
+(defn- string-length-sub? [source target]
+  (or (not (and (= :string (:name target)) (length/constrained? target)))
+      (length/subset? source target)
+      (and (not (length/constrained? source)) (inconclusive! :string-length))))
+
 (defn map-of-entry [env ty k]
   (when (and (not= 0 (:max-count ty))
              (not= :mismatch (:status (sub-result env (if (nil? k) nil-t (lit k)) (:k ty)))))
@@ -597,13 +602,17 @@
                     (= (:val s) (:val t))
                     (and (numeric-literal-fits? s (:numeric-predicates t))
                          (integer-literal-fits? s t)
-                         (sub1? env (cond-> (lit-prim (:val s))
-                                      (contains? t :qualified?) (assoc :qualified? (name-qualification s)))
+                         (sub1? env (let [value (:val s)
+                                          size (when (and (string? value) (length/constrained? t)) (count value))]
+                                      (cond-> (lit-prim value)
+                                        (contains? t :qualified?) (assoc :qualified? (name-qualification s))
+                                        (some? size) (length/with-bounds size size)))
                                 (dissoc t :int-range))))
       (= :lit tt) false
       (= :prim st) (case tt
                      :prim (and (prim-sub? (:name s) (:name t))
                                 (int-range-sub? (:int-range s) (:int-range t))
+                                (string-length-sub? s t)
                                 (or (not (contains? t :qualified?))
                                     (= (:qualified? s) (:qualified? t))))
                      :class (or (prim-is-class? (:name s) (:name t))
@@ -638,7 +647,7 @@
                                    (inconclusive-sequence-kind! :seq (:name t))))
                       :atom (and (class-sub? (:name s) "clojure.lang.Atom")
                                  (inconclusive! :atom-content))
-                      :prim (class-is-prim? (:name s) (:name t))
+                      :prim (and (class-is-prim? (:name s) (:name t)) (string-length-sub? s t))
                       :map (and (class-is-prim? (:name s) :map) (unconstrained-inferred-map? t))
                       :map-of (and (length/constrained? t) (class-is-prim? (:name s) :map)
                                    (inconclusive! :collection-length))
@@ -908,11 +917,15 @@
        (when max-count (str " :max-count " max-count))))
 
 (defn- show-primitive [{primitive :name :keys [numeric-predicates int-range] :as ty}]
-  (let [base (if-let [[start end] int-range]
-               (str "(s/int-in " (pr-str start) " " (pr-str end) ")")
-               (str (when (contains? ty :qualified?)
-                      (if (:qualified? ty) "qualified-" "simple-"))
-                    (name primitive) "?"))]
+  (let [base (cond
+               int-range (let [[start end] int-range] (str "(s/int-in " (pr-str start) " " (pr-str end) ")"))
+               (and (= :string primitive) (length/constrained? ty))
+               (pr-str [:string (cond-> {}
+                                  (:min-count ty) (assoc :min (:min-count ty))
+                                  (:max-count ty) (assoc :max (:max-count ty)))])
+               :else (str (when (contains? ty :qualified?)
+                            (if (:qualified? ty) "qualified-" "simple-"))
+                          (name primitive) "?"))]
     (if-let [[predicate & more] (seq (sort numeric-predicates))]
       (if (and (nil? int-range) (empty? more) (= primitive (first (numeric-predicate-rules predicate))))
         (str predicate)
@@ -1106,6 +1119,13 @@
         refined (if (and ranges (= :prim (:t refined)) (= :int (:name refined)))
                   (let [overlap (intersect-int-ranges ranges)]
                     (if (= never overlap) never (assoc refined :int-range (:int-range overlap))))
+                  refined)
+        refined (if (and (= :prim (:t left) (:t right)) (= :string (:name left) (:name right)))
+                  (let [lower (max (get left :min-count 0) (get right :min-count 0))
+                        upper (when-let [bounds (seq (keep :max-count [left right]))] (apply min bounds))]
+                    (if (and upper (> lower upper))
+                      never
+                      (length/with-bounds refined lower upper)))
                   refined)
         predicates (into (:numeric-predicates refined #{})
                          (concat (:numeric-predicates left) (:numeric-predicates right)))]

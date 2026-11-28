@@ -342,6 +342,38 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-string-annotations-check-utf16-length-bounds
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [malli.experimental :as m]))
+(m/defn label :- [:string {:min 2 :max 4}] [value :- [:string {:min 2 :max 4}]] value)
+(m/defn invalid :- [:string {:min 8 :max 8}] [] \"short\")
+(m/defn empty-label :- [:and {:json-schema {:minLength 1}} [:string {:min 1}] [:fn some?]] [] \"\")
+(m/defn unknown-size [value :- :string] (label value))
+(m/defn fixed-size :- [:string {:min 2 :max 2}] [] \"ok\")
+(m/defn overlap [value :- [:and [:string {:min 1 :max 7}] [:string {:min 2 :max 4}]]] value)
+(m/defn bounded-map [m :- [:map [:label [:string {:max 4}]]]] m)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/label \"ok\")
+(a/label \"four\")
+(a/label \"😀\")
+(a/label \"x\")
+(a/label \"extra\")
+(a/label :wrong)
+(a/label (a/fixed-size))
+(a/overlap \"extra\")
+(a/bounded-map {:label \"extra\"})")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 3 "TSP2322"] ["api.clj" 4 "TSP2322"] ["api.clj" 5 "TSP210-01"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= #{:string-length} (:reasons (nth issues 2))))))
+
 (deftest malli-open-map-annotations-allow-schema-and-field-metadata
   (let [source (parse/parse-string
                  "api.clj"

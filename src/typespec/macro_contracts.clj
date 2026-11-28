@@ -38,7 +38,7 @@
     (keyword-options (:children node))))
 
 (defn- schema-metadata-key? [key]
-  (or (#{:description :title :error/message :default} key)
+  (or (#{:description :title :error/message :default :json-schema} key)
       (#{"decode" "encode" "json-schema"} (namespace key))))
 
 (def ^:private malli-builtin-types
@@ -91,15 +91,16 @@
       (:quote :list) (some-> (parse/quoted-symbol node) t/lit)
       nil)))
 
-(defn- malli-collection-bounds [properties]
+(defn- malli-length-bounds [properties]
   (if-not properties
     [0 nil]
     (when-let [options (schema-options properties)]
-      (when (and (every? #{:min :max} (keys options))
-                 (every? #(and (integer? (:val %)) (<= 0 (:val %) Integer/MAX_VALUE)) (vals options)))
-        (let [lower (get-in options [:min :val] 0)
-              upper (get-in options [:max :val])]
-          (when (or (nil? upper) (<= lower upper)) [lower upper]))))))
+      (let [bounds (select-keys options [:min :max])]
+        (when (and (every? #(or (contains? bounds %) (schema-metadata-key? %)) (keys options))
+                   (every? #(and (integer? (:val %)) (<= 0 (:val %) Integer/MAX_VALUE)) (vals bounds)))
+          (let [lower (get-in bounds [:min :val] 0)
+                upper (get-in bounds [:max :val])]
+            (when (or (nil? upper) (<= lower upper)) [lower upper])))))))
 
 (defn- malli-int-type [properties]
   (when-let [options (if properties (schema-options properties) {})]
@@ -121,7 +122,7 @@
 
 (defn- malli-collection-type [kind read-schema args]
   (let [[properties schemas] (if (= :map (:op (first args))) [(first args) (rest args)] [nil args])
-        [lower upper] (malli-collection-bounds properties)
+        [lower upper] (malli-length-bounds properties)
         map-of? (= kind :map-of)]
     (when (and (some? lower) (= (if map-of? 2 1) (count schemas)))
       (let [[element value] (map #(or (read-schema %) t/unknown) schemas)
@@ -137,6 +138,9 @@
                args)]
     (when (and (= :kw (:op head)) (empty? (:directives head)))
       (case (:val head)
+        :string (when (<= (count args) 1)
+                  (when-let [[lower upper] (malli-length-bounds (first args))]
+                    (length/with-bounds (t/prim :string) lower upper)))
         :int (when (<= (count args) 1) (malli-int-type (first args)))
         :and (malli-and-type read-schema args)
         :maybe (when (= 1 (count args))

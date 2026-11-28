@@ -4156,6 +4156,14 @@
 (defmethod special 'var-get [ctx node _]
   (core-unary-result ctx node #(referenced-var-value ctx node %)))
 
+(defmethod special 'make-hierarchy [ctx node _]
+  (let [[inputs fallback] (core-call-result ctx node)]
+    (if (empty? inputs)
+      (assoc empty-map-shape :req {:parents empty-map-shape
+                                  :descendants empty-map-shape
+                                  :ancestors empty-map-shape})
+      fallback)))
+
 (defmethod special 'derive [ctx node _]
   (let [[inputs result] (core-call-result ctx node)]
     (when (and (= 2 (count inputs)) (not= t/never result))

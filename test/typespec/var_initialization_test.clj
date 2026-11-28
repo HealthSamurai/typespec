@@ -107,6 +107,18 @@
     (doseq [row [3 4 5]]
       (is (= "t/unknown" (main/type-at result "consumer.clj" row 1))))))
 
+(deftest make-hierarchy-preserves-its-map-across-files
+  (let [result (checked "(defn hierarchy [] (make-hierarchy))"
+                        "(derive (p/hierarchy) :child :parent)
+(mapv #(assoc % :entry #{}) ((juxt :parents :descendants :ancestors) (p/hierarchy)))
+(inc (p/hierarchy))
+(inc (:parents (p/hierarchy)))
+(make-hierarchy 3)")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= {:parents {} :descendants {} :ancestors {}} (make-hierarchy))))
+
 (deftest derive-distinguishes-explicit-and-global-hierarchies
   (let [result (checked "(defn hierarchy [] {:parents {} :ancestors {} :descendants {}})
 (defn local-derive [] (derive (hierarchy) :child 'parent))"

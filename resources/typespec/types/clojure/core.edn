@@ -90,6 +90,7 @@
  clojure.core/instance?  [any? any? :-> boolean?]
  clojure.core/empty?     [any? :-> boolean?]
  clojure.core/contains?  [any? any? :-> boolean?]
+ clojure.core/make-hierarchy [:-> map?]
  clojure.core/derive     ([(t/or java.lang.Class clojure.lang.Named) clojure.lang.Named :-> nil?]
                           [map? (t/or java.lang.Class clojure.lang.Named) clojure.lang.Named :-> map?])
  clojure.core/=          [any? & any? :-> boolean?]

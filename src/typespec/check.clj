@@ -8911,7 +8911,8 @@
   (let [expected {:t :fn :arities (mapv #(hash-map :params % :ret t/unknown) calls)}
         ty (if (callback-node? ctx f) (infer ctx f expected) (infer ctx f))
         reducer (when (= :unknown (:t ty))
-                  (get '{clojure.core/conj conj clojure.core/into into clojure.core/assoc-in assoc-in}
+                  (get '{clojure.core/conj conj clojure.core/into into
+                         clojure.core/assoc assoc clojure.core/assoc-in assoc-in}
                        (reducer-var ctx f)))]
     (cond
       (= :ref (:t ty)) (t/resolve-t (:env ctx) ty)
@@ -8992,6 +8993,22 @@
           t/unknown))
     t/unknown))
 
+(defn- assoc-reducer-step [ctx f [target key value :as args]]
+  (if (not= 3 (count args))
+    (apply-arity! ctx f "assoc" [3] (count args))
+    (let [env (:env ctx)
+          base (if (seq (finite-map-keys env key))
+                 target
+                 (t/with-assumption
+                  (apply t/union
+                         (for [member (t/members env target)]
+                           (case (:t member)
+                             :nil {:t :map-of :k t/never :v t/never}
+                             (:map :prim) (or (map-conj-domain member) member)
+                             member)))
+                  (t/assumption target)))]
+      (assoc-entries ctx base [[[f f] [key value]]]))))
+
 (defn- assoc-in-reducer-step [ctx f [target path value :as args]]
   (if (not= 3 (count args))
     (apply-arity! ctx f "assoc-in" [3] (count args))
@@ -9007,6 +9024,7 @@
   (case (::collection-reducer (meta ty))
     conj (conj-reducer-step ctx f args)
     into (into-reducer-step ctx f args)
+    assoc (assoc-reducer-step ctx f args)
     assoc-in (assoc-in-reducer-step ctx f args)
     (if (or (= :all (:t ty)) (seq (:arities ty)))
       (eff ctx (apply-type ctx ty args f (parse/unparse f)))

@@ -1139,6 +1139,28 @@
             "string?"]
            (mapv #(main/type-at r "client.clj" % 1) [4 7 8])))))
 
+(deftest reduce-kv-with-assoc-preserves-map-and-vector-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef flat :args (s/cat :rows (s/map-of string? int?))
+       :ret (s/map-of string? int?))
+(defn flat [rows] (reduce-kv assoc {} rows))
+(defn one [] (reduce-kv assoc nil {:count 3}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (:count (a/one)))
+(subs (:count (a/one)) 0)
+(a/flat {\"count\" 3})
+(reduce-kv assoc [0] {\"bad\" 42})
+(reduce-kv assoc [0 0] [1 2])
+(reduce-kv assoc nil {})")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "nil?" (main/type-at result "client.clj" 7 1))))
+  (is (= {:count 3} (reduce-kv assoc nil {:count 3})))
+  (is (= [1 2] (reduce-kv assoc [0 0] [1 2])))
+  (is (thrown? IllegalArgumentException (reduce-kv assoc [0] {"bad" 42}))))
+
 (deftest reduce-kv-with-assoc-in-preserves-nested-map-shapes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::path (s/tuple symbol? symbol?))

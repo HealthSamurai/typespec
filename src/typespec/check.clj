@@ -4156,15 +4156,27 @@
 (defmethod special 'var-get [ctx node _]
   (core-unary-result ctx node #(referenced-var-value ctx node %)))
 
+(defn- known-interned-var? [ctx sym node]
+  (let [ns-sym (symbol (namespace sym))
+        initializers (get-in ctx [:env :var-declarations sym :initializers])]
+    (or (root-initialized? ctx sym initializers node)
+        (contains? (core/stdlib-publics ns-sym) (symbol (name sym))))))
+
 (defmethod special 'find-var [ctx node _]
   (let [[inputs result] (core-call-result ctx node)
         env (:env ctx)]
-    (when (and (= 1 (count inputs))
-               (some #(and (false? (t/name-qualification %))
-                           (t/sub? env % (t/prim :symbol)))
-                     (t/members env (first inputs))))
-      (report! ctx (first (args-of node)) "TSP2345" "find-var expects a namespace-qualified symbol"))
-    result))
+    (if (= 1 (count inputs))
+      (let [input (first inputs)]
+        (when (some #(and (false? (t/name-qualification %))
+                          (t/sub? env % (t/prim :symbol)))
+                    (t/members env input))
+          (report! ctx (first (args-of node)) "TSP2345" "find-var expects a namespace-qualified symbol"))
+        (refine-unary-result ctx input result
+                             #(let [sym (:val %)]
+                                (when (and (= :lit (:t %)) (qualified-symbol? sym)
+                                           (known-interned-var? ctx sym node))
+                                  (var-object-type sym)))))
+      result)))
 
 (defmethod special 'requiring-resolve [ctx node _]
   (let [env (:env ctx)]
@@ -4173,14 +4185,12 @@
      (fn [member]
        (when (and (= :lit (:t member)) (qualified-symbol? (:val member)))
          (let [sym (:val member)
-               ns-sym (symbol (namespace sym))
-               initializers (get-in env [:var-declarations sym :initializers])]
+               ns-sym (symbol (namespace sym))]
            ;; A quoted alias is looked up through the caller's dynamic *ns*.
            (when (and (= sym (env/resolve-sym (:file ctx) sym))
-                      (or (root-initialized? ctx sym initializers node)
+                      (or (known-interned-var? ctx sym node)
                           (and (not= ns-sym (get-in ctx [:file :ns]))
-                               (contains? (:var-imports env) sym))
-                          (contains? (core/stdlib-publics ns-sym) (symbol (name sym)))))
+                               (contains? (:var-imports env) sym))))
              (var-object-type sym))))))))
 
 (doseq [[head arities] '{resolve #{1 2} ns-resolve #{2 3}}]

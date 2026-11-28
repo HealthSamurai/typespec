@@ -318,7 +318,7 @@
   (is (nil? (resolve {'clojure.core/map :shadowed} 'clojure.core/map))))
 
 (deftest find-var-preserves-nullable-vars-across-namespaces
-  (let [result (checked "(defn lookup [] (find-var 'clojure.core/map))
+  (let [result (checked "(defn lookup [] (find-var 'clojure.core/__typespec_missing_var))
 (defn maybe-bound [] (when-let [v (lookup)] (bound? v)))"
                         "(p/maybe-bound)
 (bound? (p/lookup))
@@ -332,6 +332,18 @@
   (is (identical? #'map (find-var 'clojure.core/map)))
   (is (nil? (find-var 'clojure.core/__typespec_missing_var)))
   (is (thrown? IllegalArgumentException (find-var 'map))))
+
+(deftest find-var-retains-the-interned-value-for-full-names
+  (let [result (checked "(def ^String label \"label\")
+(defn lookup [] (find-var 'provider/label))"
+                        "(bound? (p/lookup))
+(subs (var-get (p/lookup)) 0)
+(inc @(p/lookup))
+(bound? (find-var 'clojure.core/map))
+(find-var 'p/label)")]
+    (is (= [[4 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable clojure.lang.Var)" (main/type-at result "consumer.clj" 6 1)))))
 
 (deftest binding-predicates-check-var-arguments-and-return-booleans
   (let [result (checked "(def ^:dynamic *value* 3)

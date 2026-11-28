@@ -13,6 +13,29 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest exception-accessors-expose-nullable-result-types-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef message :args (s/cat :value any?) :ret (s/nilable string?))
+(defn message [value] (ex-message value))
+(s/fdef cause :args (s/cat :value any?) :ret (s/nilable java.lang.Throwable))
+(defn cause [value] (ex-cause value))
+(defn details [value] (ex-data value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(when-some [text (a/message nil)] (subs text 0))
+(assoc (a/details (ex-info \"message\" {:key 1})) :other 2)
+(inc (a/details nil))
+(ex-message)
+(ex-data :keyword)")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable map?)" (main/type-at result "client.clj" 6 1))))
+  (let [cause (Exception. "cause")
+        e (ex-info "message" {:key 1} cause)]
+    (is (= [{:key 1} "message" cause] ((juxt ex-data ex-message ex-cause) e))))
+  (is (= [nil nil nil] ((juxt ex-data ex-message ex-cause) :keyword))))
+
 (deftest exception-info-uses-nullable-inputs-and-a-concrete-result
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef failure :args (s/cat :data (s/nilable map?)) :ret clojure.lang.ExceptionInfo)

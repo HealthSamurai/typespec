@@ -98,6 +98,9 @@
  clojure.core/spit       [any? any? & any? :-> nil?]
  clojure.core/ex-info    ([(s/nilable string?) (s/nilable map?) :-> clojure.lang.ExceptionInfo]
                           [(s/nilable string?) (s/nilable map?) (s/nilable java.lang.Throwable) :-> clojure.lang.ExceptionInfo])
+ clojure.core/ex-data    [any? :-> (s/nilable map?)]
+ clojure.core/ex-message [any? :-> (s/nilable string?)]
+ clojure.core/ex-cause   [any? :-> (s/nilable java.lang.Throwable)]
  clojure.core/range      ([:-> (s/coll-of int?)]
                           [number? :-> (s/coll-of int?)]
                           [int? number? :-> (s/coll-of int?)]

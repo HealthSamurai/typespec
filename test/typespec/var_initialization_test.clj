@@ -176,6 +176,19 @@
   (is (= :root ((var identity) :root)))
   (is (thrown? clojure.lang.ArityException ((var identity)))))
 
+(deftest apply-uses-the-known-contract-behind-a-var
+  (let [result (checked "(defn service [x y] (str x y))
+(clojure.spec.alpha/fdef service :args (clojure.spec.alpha/cat :x int? :y string?) :ret string?)"
+                        "(subs (apply #'p/service 1 [\"text\"]) 0)
+(apply (requiring-resolve 'provider/service) [1 :wrong])
+(apply #'p/service [1])
+(inc (apply (var p/service) [1 \"text\"]))
+(apply #'p/service 1 (take 1 [\"text\"]))")]
+    (is (= [[3 "TSP2345"] [4 "TSP2554"] [5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= "12" (apply (requiring-resolve 'clojure.core/str) 1 [2]))))
+
 (deftest namespace-maps-preserve-their-entry-types
   (let [result (checked "(defn vars [] (ns-publics 'clojure.core))
 (defn classes [] (ns-imports (the-ns 'clojure.core)))"

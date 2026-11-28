@@ -4052,7 +4052,9 @@
 
 (defn- referenced-var-value [ctx node member]
   (when (and (:var-symbols member) (not (:guards-disabled? ctx)))
-    (apply t/union (map #(or (known-var-value ctx node %) t/unknown) (:var-symbols member)))))
+    (let [value (apply t/union (map #(or (known-var-value ctx node %) t/unknown) (:var-symbols member)))]
+      (when-not (= :unknown (:t value))
+        (t/with-assumption value (t/assumption member))))))
 
 (defn- list-value-type [ctx items]
   (assoc (t/tuple items (literal-element-type ctx items))
@@ -6388,7 +6390,9 @@
             unary-refiner (when exact? (core-callback-refiner ctx f))
             callback? (and exact? (callback-node? ctx f))
             spread-context (fn [items] (direct-callback-context (into prefix-types items) false))
-            ftype (when-not callback? (t/resolve-t (:env ctx) (infer ctx f)))
+            ftype (when-not callback?
+                    (let [type (t/resolve-t (:env ctx) (infer ctx f))]
+                      (or (referenced-var-value ctx f type) type)))
             shape (call-shape ftype)
             candidates (when-not exact? (spread-call-candidates ctx shape (count prefix) tail-members spreads))
             invalid-tail (or (unsupported-sequence-member ctx tail-type)

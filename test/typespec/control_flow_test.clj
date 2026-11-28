@@ -13,6 +13,30 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest delay-results-survive-deref-and-force-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn number-delay [] (delay 3))
+(defn text-delay [] (delay \"value\"))
+(defn broken [] (delay (inc \"invalid\")))
+(defn failed [] (delay (throw (Exception. \"failed\"))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc @(a/number-delay))
+(subs (force (a/text-delay)) 0)
+(subs (force (a/number-delay)) 0)
+(deref (a/number-delay) 1 :fallback)
+(force :untouched)
+(force nil)
+(a/failed)
+(force (a/failed))")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 4 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= [":untouched" "nil?" "clojure.lang.Delay" "t/never"]
+           (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9]))))
+  (is (= "value" (force (delay "value"))))
+  (is (thrown? ClassCastException (deref (delay 3) 1 :fallback))))
+
 (deftest future-results-survive-dereferencing-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn work [] (future (inc 2)))

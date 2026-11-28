@@ -4088,6 +4088,12 @@
 (defmethod special 'identity [ctx node _]
   (core-unary-result ctx node identity))
 
+(defmethod special 'force [ctx node _]
+  (core-unary-result ctx node
+                     (fn [member]
+                       (or (:delay-result member)
+                           (when (or (#{:lit :nil} (:t member)) (:future-result member)) member)))))
+
 (defmethod special 'constantly [ctx node _]
   (let [[inputs fallback] (core-call-result ctx node)]
     (if (= 1 (count inputs))
@@ -4165,9 +4171,11 @@
           (report! ctx node "TSP2554" "time expects one expression")
           t/unknown))))
 
-(defmethod special 'future [ctx node _]
-  (let [value (infer-body (dissoc ctx :recur-types) (args-of node))]
-    (assoc (t/class-type "java.util.concurrent.Future") :future-result (dissoc value :fresh))))
+(doseq [[head class-name result-key] '[[future "java.util.concurrent.Future" :future-result]
+                                       [delay "clojure.lang.Delay" :delay-result]]]
+  (defmethod special head [ctx node _]
+    (let [value (infer-body (dissoc ctx :recur-types) (args-of node))]
+      (assoc (t/class-type class-name) result-key (dissoc value :fresh)))))
 
 (defmethod special 'with-out-str [ctx node _]
   (let [body (args-of node)
@@ -9824,22 +9832,24 @@
         contents (when ty (atom-contents ctx target ty))
         members (when (and ty (not (seq contents))) (t/members (:env ctx) (eff ctx ty)))
         reduced? (and (seq members) (every? reduced-type? members))
-        future-results (when (every? :future-result members) (map :future-result members))
+        delayed-results (map #(or (:future-result %) (:delay-result %)) members)
+        delay? (some #(= "clojure.lang.Delay" (:name %)) members)
         option-types (mapv #(infer ctx %) options)]
     (cond
       (= t/never ty) t/never
       (and (seq contents) (empty? options)) (apply t/union contents)
       (and reduced? (empty? options))
       (t/with-assumption (apply t/union (map reduced-payload members)) (t/assumption ty))
-      (or (not (#{1 3} (count args))) (seq contents) reduced?)
+      (or (not (#{1 3} (count args))) (seq contents) reduced? (and delay? (seq options)))
       (do (report! ctx node "TSP2554" (cond (seq contents) "deref of an atom expects one argument"
                                            reduced? "deref of Reduced expects one argument"
+                                           delay? "deref of Delay expects one argument"
                                            :else "deref expects 1 or 3 arguments"))
           t/unknown)
-      (seq future-results)
+      (and (seq delayed-results) (every? some? delayed-results))
       (if (some #{t/never} option-types)
         t/never
-        (t/with-assumption (apply t/union (concat future-results (rest option-types))) (t/assumption ty)))
+        (t/with-assumption (apply t/union (concat delayed-results (rest option-types))) (t/assumption ty)))
       :else t/unknown)))
 
 (defn- atom-write-contents [ctx target ty values?]

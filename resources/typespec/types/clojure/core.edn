@@ -103,6 +103,7 @@
  clojure.core/ex-data    [any? :-> (s/nilable map?)]
  clojure.core/ex-message [any? :-> (s/nilable string?)]
  clojure.core/ex-cause   [any? :-> (s/nilable java.lang.Throwable)]
+ clojure.core/force      [any? :-> t/unknown]
  clojure.core/range      ([:-> (s/coll-of int?)]
                           [number? :-> (s/coll-of int?)]
                           [int? number? :-> (s/coll-of int?)]

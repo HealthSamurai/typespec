@@ -976,6 +976,7 @@
       char? (class-type "java.lang.Character")
       bytes? (class-type "[B")
       class? (class-type "java.lang.Class")
+      future? (class-type "java.util.concurrent.Future")
       true? (lit true)
       false? (lit false)
       nil)))

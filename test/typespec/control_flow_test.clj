@@ -58,6 +58,25 @@
     (is (= ["java.util.concurrent.Future" "t/never" ":timeout" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [6 7 8 9])))))
 
+(deftest future-predicate-constrains-specs-and-guarded-branches
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::job future?)
+(s/fdef cancel :args (s/cat :job ::job) :ret boolean?)
+(defn cancel [job] (future-cancel job))
+(defn guarded [job] (when (clojure.core/future? job) (future-cancel job)))
+(defn shadowed [future? job] (when (future? job) (future-cancel job)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/cancel (future 1))
+(a/cancel (java.util.concurrent.CompletableFuture/completedFuture :value))
+(a/cancel \"invalid\")
+(a/guarded \"valid even without a job\")
+(a/cancel (delay 1))")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 6 "TSP210-01" :warning]
+            ["client.clj" 4 "TSP2345" :error] ["client.clj" 6 "TSP2345" :error]]
+           (mapv (juxt :file (comp :row :pos) :code :severity) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest future-status-and-cancellation-check-the-jvm-interface
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef result :args (s/cat) :ret java.util.concurrent.Future)

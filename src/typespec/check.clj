@@ -1087,6 +1087,9 @@
             (refine-path ctx b #(instance-parts ctx c %)))
           [ctx ctx])
 
+      (and (= 'future? h) (= 1 (count args)))
+      (or (refine-path ctx a #(instance-parts ctx "java.util.concurrent.Future" %)) [ctx ctx])
+
       (and (= 'clojure.spec.alpha/valid? h) (= 2 (count args)) (= :kw (:op a)))
       (let [expected (t/ref-t (:val a))
             accepted (fn [current]

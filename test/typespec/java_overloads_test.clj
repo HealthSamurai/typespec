@@ -551,6 +551,24 @@
     (is (= ["int" "int" "int" "String" "int" "Class"]
            (mapv #(main/type-at result "qualified.clj" % 1) [3 4 5 6 15 16])))))
 
+(deftest java-primitive-arguments-reject-nil
+  (let [source (parse/parse-string "primitive.clj" "(ns primitive (:require [clojure.spec.alpha :as s]))
+(Long/toString 1)
+(Long/toString nil)
+(Integer/toString nil)
+(Math/abs nil)
+(^[Object] String/valueOf nil)
+(s/fdef text :args (s/cat :value (s/nilable int?)))
+(defn text [value] (Long/toString value))
+(s/fdef guarded :args (s/cat :value (s/nilable int?)))
+(defn guarded [value] (when (some? value) (Long/toString value)))")
+        issues (:diagnostics (check/check-files [source] {}))]
+    (is (= [[3 "TSP2531"] [4 "TSP2531"] [5 "TSP2531"] [8 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= "1" (Long/toString 1)))
+  (is (thrown? NullPointerException (Long/toString nil))))
+
 (deftest java-parameter-tags-select-static-overloads
   (let [source (parse/parse-string "static.clj" "(ns static)
 (^[String] Integer/parseInt \"42\")

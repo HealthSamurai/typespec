@@ -4002,7 +4002,9 @@
 
 (defn- check-java-null-arguments! [ctx label arg-nodes arg-types candidates]
   (doseq [[i arg type] (map vector (range) arg-nodes arg-types)
-          :when (and (every? #(= :non-null (get (:parameter-nullness %) i)) candidates)
+          :when (and (every? #(or (t/primitives (get (:params %) i))
+                                 (= :non-null (get (:parameter-nullness %) i)))
+                             candidates)
                      (t/nilable? (:env ctx) (eff ctx type)))]
     (report! ctx arg "TSP2531"
              (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))

@@ -1039,16 +1039,18 @@
 
 (defn- pre-types [env params facts conflict!]
   (when-let [conditions (seq facts)]
-    (let [fixed (into #{}
-                      (mapcat (fn [pattern]
-                                (case (:op pattern)
-                                  :sym [(:val pattern)]
-                                  :map (map (comp symbol name first) (map-pattern-keys pattern))
-                                  nil)))
-                      (:fixed (split-params params)))]
+    (let [{:keys [fixed rest]} (split-params params)
+          patterns (cond-> fixed (= :map (:op rest)) (conj rest))
+          bindings (into #{}
+                         (mapcat (fn [pattern]
+                                   (case (:op pattern)
+                                     :sym [(:val pattern)]
+                                     :map (map (comp symbol name first) (map-pattern-keys pattern))
+                                     nil)))
+                         patterns)]
       (reduce (fn [facts [param type test]]
                 (update facts param #(combine-preconditions env % type test param conflict!)))
-              {} (filter (fn [[param type _ key]] (and type (nil? key) (fixed param))) conditions)))))
+              {} (filter (fn [[param type _ key]] (and type (nil? key) (bindings param))) conditions)))))
 
 (defn pattern-type
   "Type a parameter must have, as far as its hint or destructuring pattern says."
@@ -1264,7 +1266,11 @@
                               :ret (or (:declared-return-type (:name parts))
                                        (:type (return-hint file (:name parts) params))
                                        t/unknown)}
-                       (= :map (:op rest)) (assoc :kwargs (pattern-type env file rest))
+                       (= :map (:op rest))
+                       (assoc :kwargs
+                              (apply-precondition-fields
+                               env (precondition-map-fields env rest (pattern-type env file rest) pre)
+                               (get field-facts (:val (attr-get rest :as))) 0 conflict!))
                        (and rest (not= :map (:op rest))) (assoc :rest t/unknown))))}))
 
 (defn- note [diags file node code msg]

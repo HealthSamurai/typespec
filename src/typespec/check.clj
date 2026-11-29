@@ -2275,6 +2275,35 @@
           (or (seq key-errors)
               (map #(vector call-node %) (problems ctx call-node t/unknown expected))))))))
 
+(defn- keyword-tail-problems [ctx expected extra call-node]
+  (let [env (:env ctx)
+        [tail-node] (last extra)
+        items (mapv (fn [[_ type]] (eff ctx type)) extra)
+        source (destructuring-sequence-map (assoc ctx :quiet true) tail-node
+                                            {:t :coll :kind :seq :items items})
+        actual (apply t/union
+                      (for [member (t/members env source)
+                            :let [member (source-record-shape env member)]]
+                        (cond
+                          (or (#{:map :map-of} (:t member)) (= (t/prim :map) member)) member
+                          (or (= :nil (:t member)) (guards/scalar-without-keys? member)) empty-map-shape
+                          :else t/unknown)))
+        actual (cond-> actual
+                 (and (= :map (:t actual)) (:complete-keys? actual))
+                 (vary-meta assoc ::known-map-fields true))
+        unrestricted? (every? (fn [{:keys [inferred req opt]}]
+                                (and inferred (empty? req)
+                                     (every? (comp #{:unknown :any} :t) (vals opt))))
+                              (map-members ctx expected))]
+    (cond
+      (= t/never source)
+      [[tail-node ["TSP2345" (str "keyword arguments cannot append " (t/show (peek items)) " as map entries")]]]
+      unrestricted? []
+      :else
+      (for [[code :as problem] (problems ctx call-node actual expected)
+            :when (not= "TSP2353" code)]
+        [tail-node problem]))))
+
 (defn- arg-problems [ctx a arg-nodes arg-types call-node]
   (let [check-arg (fn [n at pt]
                     (when at
@@ -2289,8 +2318,10 @@
      fixed
      (when (:rest a) (mapcat (fn [[n at]] (check-arg n at (:rest a))) extra))
      (when-let [kw (:kwargs a)]
-       (if (:keyword-regex? a)
-         (keyword-regex-problems ctx kw extra call-node)
+       (cond
+         (:keyword-regex? a) (keyword-regex-problems ctx kw extra call-node)
+         (odd? (count extra)) (keyword-tail-problems ctx kw extra call-node)
+         :else
          (let [given (into {} (for [[[kn _] [vn vt]] (partition 2 extra) :when (= :kw (:op kn))] [(:val kn) [vn vt]]))
                m (first (map-members ctx kw))]
            (concat

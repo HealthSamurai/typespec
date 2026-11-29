@@ -1528,6 +1528,40 @@
            (mapv #(s/valid? spec %) [["ok" 1] (list "ok" 1) ["ok"] "ok" custom])))
     (is (= 1 (nth custom 1)))
     (is (thrown? UnsupportedOperationException (count custom)))))
+(deftest preconditions-refine-keyword-argument-contracts-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn title [prefix & {:keys [label] :or {label \"untitled\"}}]
+  {:pre [(string? prefix) (string? label)]}
+  (str prefix label))
+(defn required-title [& {:keys [label]}]
+  {:pre [(string? label)]}
+  (subs label 1))
+(defn describe [& {:keys [label] :as opts}]
+  (get opts :label))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/title \"prefix:\")
+(a/title \"prefix:\" :label \"ready\")
+(a/title \"prefix:\" {:label \"ready\"})
+(a/title \"prefix:\" :label 9)
+(a/title \"prefix:\" {:label nil})
+(a/required-title :label \"ready\")
+(a/required-title {:label \"ready\"})
+(a/required-title :label false)
+(a/required-title)
+(a/title \"prefix:\" :label 9 {:label \"ready\"})
+(a/title \"prefix:\" :label \"ready\" {:label 9})
+(a/required-title :label \"ready\" nil)
+(a/required-title nil)
+(defn forward [opts] (a/describe opts))
+(forward {:label \"ready\"})
+(forward nil)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2322"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2741"]
+            ["client.clj" 12 "TSP2322"] ["client.clj" 14 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest jvm-value-preconditions-narrow-bodies-and-cross-namespace-arguments
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn size [x] {:pre [(bytes? x)]} (alength x))

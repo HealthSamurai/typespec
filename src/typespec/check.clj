@@ -4181,9 +4181,20 @@
         interfaces (or (:interfaces member)
                        (get-in member [:record :interfaces])
                        (get-in env [:source-class-imports :interfaces inferred]))
-        cname (if (and (seq interfaces) (empty? (java/methods-named cname mname false)))
-                (or (some #(when (seq (java/methods-named % mname false)) %) interfaces) cname)
-                cname)
+        source-field? (and (empty? arg-nodes) field-fallback
+                           (contains? (get-in env [:source-class-imports :instance-fields inferred]) (munge mname)))
+        zero-arg-owner (when source-field?
+                         (some (fn [owner]
+                                 (when (some #(empty? (:params %)) (java/methods-named owner mname false)) owner))
+                               (concat [cname] interfaces ["java.lang.Object"])))
+        source-method? (and source-field? (contains? (get-in env [:source-class-imports :zero-arg-methods inferred])
+                                                    (munge mname)))
+        read-source-field? (and source-field? (nil? zero-arg-owner) (not source-method?))
+        cname (or zero-arg-owner
+                  (when source-method? inferred)
+                  (when (and (seq interfaces) (empty? (java/methods-named cname mname false)))
+                    (some #(when (seq (java/methods-named % mname false)) %) interfaces))
+                  cname)
         unclassified (when-not cname (t/resolve-t env tty))]
     (cond
       (nil? target) t/unknown
@@ -4191,6 +4202,9 @@
       (do (run! #(infer ctx %) arg-nodes)
           (check-nil-receiver! ctx target unclassified)
           t/never)
+      read-source-field?
+      (do (check-nil-receiver! ctx target tty)
+          (java-field-read ctx member-node inferred mname false tty))
       (nil? cname)
       (let [arg-types (mapv #(infer ctx %) arg-nodes)]
         (when (and (#{:unknown :any} (:t unclassified)) (not (compiler-knows? ctx target)))

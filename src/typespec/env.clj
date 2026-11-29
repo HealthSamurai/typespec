@@ -179,6 +179,15 @@
   (into (if (= 'defrecord operator) record-base-interfaces ["clojure.lang.IType"])
         (declared-java-interfaces file declarations)))
 
+(defn- source-zero-arg-methods [declarations]
+  (into #{}
+        (keep (fn [{:keys [op children]}]
+                (let [[method parameters] children]
+                  (when (and (= :list op) (= :sym (:op method)) (= :vector (:op parameters))
+                             (= 1 (count (:children parameters))))
+                    (munge (name (:val method)))))))
+        declarations))
+
 (defn factory-shape? [target fields]
   (and (= :sym (:op target)) (simple-symbol? (:val target)) (= :vector (:op fields))
        (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) (:children fields))))
@@ -296,6 +305,7 @@
                           (assoc-in [:interfaces class-name] interfaces)
                           (assoc-in [:constructors class-name] (source-constructors file operator fields class-name interfaces))
                           (assoc-in [:instance-fields class-name] (source-instance-fields file operator fields))
+                          (assoc-in [:zero-arg-methods class-name] (source-zero-arg-methods declarations))
                           (assoc-in [:local (:ns file) (:val target)] class-name))
                 (= 'defrecord operator) (update :records (fnil conj #{}) class-name))))
           {} (for [file files

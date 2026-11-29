@@ -8,6 +8,42 @@
                       (parse/parse-string "client.clj" client)]
                      {}))
 
+(deftest dot-member-fallback-checks-source-fields-and-method-precedence
+  (let [provider (parse/parse-string "provider.clj" "(ns records.provider (:require [clojure.spec.alpha :as s]))
+(deftype Meter [^long ticks])
+(deftype ComparableSlot [^long equals])
+(defrecord Row [title])
+(defrecord Counted [count])
+(defprotocol Fetch (value [this]))
+(s/fdef value :args (s/cat :this any?) :ret keyword?)
+(defrecord WithValue [value] Fetch (value [_] :protocol))")
+        api (parse/parse-string "api.clj" "(ns records.api (:require [records.provider :as p] [clojure.spec.alpha :as s]))
+(s/fdef ticks :args (s/cat :m records.provider.Meter) :ret int?)
+(defn ticks [m] (.ticks m))
+(s/fdef title :args (s/cat) :ret string?)
+(defn title [] (. (p/->Row \"entry\") title))
+(s/fdef implicit-method :args (s/cat) :ret int?)
+(defn implicit-method [] (.count ^records.provider.Counted (p/->Counted \"text\")))
+(s/fdef explicit-field :args (s/cat) :ret string?)
+(defn explicit-field [] (.-count (p/->Counted \"text\")))
+(s/fdef field-with-overload :args (s/cat) :ret int?)
+(defn field-with-overload [] (.equals ^records.provider.ComparableSlot (p/->ComparableSlot 4)))
+(s/fdef protocol-method :args (s/cat) :ret keyword?)
+(defn protocol-method [] (.value ^records.provider.WithValue (p/->WithValue \"field\")))
+(s/fdef wrong :args (s/cat :m records.provider.Meter) :ret string?)
+(defn wrong [m] (.ticks m))
+(s/fdef grouped :args (s/cat :m records.provider.Meter) :ret int?)
+(defn grouped [m] (. m (ticks)))")
+        client (parse/parse-string "client.clj" "(ns records.client (:require [records.api :as a] [records.provider :as p]))
+(inc (a/ticks (p/->Meter 42)))
+(subs (a/title) 0)
+(a/ticks (p/->Row \"wrong\"))")
+        diagnostics (:diagnostics (check/check-files [client provider api] {}))]
+    (is (= [["api.clj" 13 "TSP210-01"] ["api.clj" 15 "TSP2322"] ["api.clj" 17 "TSP210-01"]
+            ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest record-factories-retain-declared-java-interfaces
   (let [provider (parse/parse-string "provider.clj" "(ns records.provider (:import [java.io Closeable]))
 (defrecord Job [id] Closeable (close [_] nil))

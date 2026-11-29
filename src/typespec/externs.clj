@@ -202,15 +202,20 @@
     (and (seq arities)
          (every? #(and (= arity (count (:params %))) (not (:rest %)) (not (:kwargs %))) arities))))
 
-(defn- accepts-sidecar-arities? [source external]
-  (if (and (seq (get-in source [:parts :arities]))
-           (or (= :hints (:source source)) (:return-only? source)))
-    (let [runtime (mapv #(cond-> % (:kwargs %) (assoc :rest t/unknown))
-                        (get-in source [:type :arities]))
-          declared (:type external)
-          declared (if (= :all (:t declared)) (:body declared) declared)]
-      (every? #(t/dispatch-plan runtime %) (:arities declared)))
-    true))
+(defn- sidecar-plans [source external source-arities]
+  (when (and source-arities (or (= :hints (:source source)) (:return-only? source)))
+    (when-let [runtime (seq (source-arities source))]
+      (let [declared (:type external)
+            declared (if (= :all (:t declared)) (:body declared) declared)]
+        (mapv #(t/dispatch-plan runtime %) (:arities declared))))))
+
+(defn- sidecar-hint-conflict [env plans]
+  (first (for [[body declared] (mapcat identity plans)
+               [hint type] (conj (mapv vector (:params body) (:params declared)) [(:ret body) (:ret declared)])
+               :when (not= t/unknown hint)
+               :let [allowed (if (:platform hint) (t/remove-nil env type) type)]
+               :when (= :mismatch (:status (t/contract-sub-result env allowed hint)))]
+           [hint type])))
 
 (defn- fill-spec-arguments [source external]
   (when (:return-only? source)
@@ -229,7 +234,7 @@
 (defn merge-contracts
   "Merges externs with source declarations. Source contracts win conflicts.
   An unannotated source function keeps its body and receives the extern signature."
-  [env externs]
+  [env externs & [source-arities]]
   (let [drop-invalid #(into {} (remove (comp operators/invalid? :type val)) %)
         externs (-> (normalize-contracts (:specs env) externs)
                     (update :specs drop-invalid)
@@ -243,8 +248,10 @@
                            owner (::sidecar-owner ext)
                            source-contract? (and old (or (= bucket :specs)
                                                          (not (#{:hints :record} (:source old)))
-                                                         (:tagged? old)))
+                                                         (and (not owner) (:tagged? old))))
                            factory-arity (:factory-arity old)
+                           plans (when (and owner (= :vars bucket)) (sidecar-plans old ext source-arities))
+                           [hint type] (sidecar-hint-conflict env plans)
                            combined (when (= :vars bucket) (fill-spec-arguments old ext))]
                        (cond
                          (and owner (= :vars bucket)
@@ -258,10 +265,16 @@
                                                          (str "extern " k " must have the generated factory arity "
                                                               factory-arity) (:pos ext)))
                              env)
-                         (and owner (= :vars bucket) (not (accepts-sidecar-arities? old ext)))
+                         (some nil? plans)
                          (do (swap! diags conj (diagnostic (:file ext) "TSP2790"
                                                          (str "implementation of " k " does not accept every arity in "
                                                               (t/show (:type ext))) (:pos ext)))
+                             env)
+                         hint
+                         (do (swap! diags conj (diagnostic (:file ext) "TSP2790"
+                                                         (str "sidecar " k " declares " (t/show type)
+                                                              " where the source hint requires " (t/show hint))
+                                                         (:pos ext)))
                              env)
                          combined (assoc-in env [bucket k] combined)
                          source-contract?

@@ -1467,6 +1467,14 @@
      :private? (:private? (:parts d))
      :file (:file (:file d)) :pos (:pos d)}))
 
+(defn- source-hint-arities [{:keys [parts pfile]}]
+  (mapv (fn [{:keys [params]}]
+          (let [{:keys [fixed rest]} (split-params params)]
+            {:params (mapv #(or (hint-type pfile %) t/unknown) fixed)
+             :rest (when rest t/unknown)
+             :ret (or (:type (return-hint pfile (:name parts) params)) t/unknown)}))
+        (:arities parts)))
+
 (defn build
   "Environment from parsed files: {:specs :vars :macros :key-nss}. Returns [env diagnostics]."
   ([files] (build files {}))
@@ -1541,7 +1549,8 @@
     (let [vars (merge (into vars only-fdef)
                       (protocol-vars (:interfaces acc) (:fdefs acc) diags :interface)
                       (protocol-vars (:protocols acc) (:fdefs acc) diags :protocol))
-          [env ext-diags] (externs/merge-contracts (assoc env :vars vars :conditional-functions conditional-sites) contracts)
+          [env ext-diags] (externs/merge-contracts (assoc env :vars vars :conditional-functions conditional-sites)
+                                                 contracts source-hint-arities)
           {:keys [diagnostics] :as recursion} (recursive/analyze (:specs env))]
       [(assoc env :recursive-types (dissoc recursion :diagnostics))
        (into (into @diags ext-diags) diagnostics)]))))

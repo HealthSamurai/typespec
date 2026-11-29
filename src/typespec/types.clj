@@ -917,9 +917,10 @@
 (defn contract-sub-result
   "Directional containment for public contract shapes. any? admits every input,
   and undeclared keys in an open map have no value constraint."
-  [source target]
-  (binding [*strict-shapes* true *contract-subtyping* true]
-    (sub-result {} source target)))
+  ([source target] (contract-sub-result {} source target))
+  ([env source target]
+   (binding [*strict-shapes* true *contract-subtyping* true]
+     (sub-result env source target))))
 
 (defn- scalar-contract [env seen type]
   (let [parts (members env type seen)]

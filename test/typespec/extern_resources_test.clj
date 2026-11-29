@@ -144,6 +144,40 @@
           (is (= :hints (get-in result [:env :vars 'api.text/fixed :source])))
           (is (= :extern (get-in result [:env :vars 'api.text/joined :source]))))))))
 
+(deftest sidecar-signatures-are-checked-against-source-hints
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "api.clj")
+            client (io/file root "src" "client.clj")]
+        (io/make-parents source)
+        (spit source "(ns api)
+(defn good ^String [^String label] (if (some? label) (.toUpperCase label) \"fallback\"))
+(defn bad-arg [^String label] (.toUpperCase label))
+(defn bad-ret ^String [] \"ready\")
+(defn sequence-name ^CharSequence [^CharSequence label] label)")
+        (spit (io/file root "src" "api.types.edn")
+              "{:api/label string?
+                api/good [(s/nilable :api/label) :-> :api/label]
+                api/bad-arg [int? :-> string?]
+                api/bad-ret [:-> int?]
+                api/sequence-name [:api/label :-> :api/label]}")
+        (spit client "(ns client (:require [api :as a]))
+(.length (a/good \"ready\"))
+(.length (a/good nil))
+(a/good 42)
+(a/bad-arg 42)
+(subs (a/sequence-name \"ready\") 0)")
+        (let [result (main/run-check root nil {})
+              diagnostics (:diagnostics result)
+              vars (get-in result [:env :vars])]
+          (is (= [["src/api.types.edn" 3 "TSP2790"] ["src/api.types.edn" 4 "TSP2790"]
+                  ["src/client.clj" 4 "TSP2345"] ["src/client.clj" 5 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+              (pr-str diagnostics))
+          (is (= [:extern :hints :hints :extern]
+                 (mapv #(get-in vars [% :source])
+                       ['api/good 'api/bad-arg 'api/bad-ret 'api/sequence-name]))))))))
+
 (deftest duplicate-externs-retain-sidecar-ownership
   (with-project []
     (fn [root]

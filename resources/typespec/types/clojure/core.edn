@@ -23,7 +23,7 @@
  clojure.core/inc        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
  clojure.core/dec        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
  ;; Clojure 1.11+: Numbers/abs preserves integer inputs; ratios stay numeric.
- clojure.core/abs        ([int? :-> int?] [number? :-> number?])
+ clojure.core/abs        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
  clojure.core/+          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
  clojure.core/-          ([int? & int? :-> int?] [integer? & integer? :-> integer?] [number? & number? :-> number?])
  clojure.core/*          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
@@ -36,9 +36,9 @@
  clojure.core/max        ([int? & int? :-> int?] [number? & number? :-> number?])
  clojure.core/min-key    [t/unknown t/unknown & t/unknown :-> t/unknown]
  clojure.core/max-key    [t/unknown t/unknown & t/unknown :-> t/unknown]
- clojure.core/quot       ([int? int? :-> int?] [number? number? :-> number?])
- clojure.core/rem        ([int? int? :-> int?] [number? number? :-> number?])
- clojure.core/mod        ([int? int? :-> int?] [number? number? :-> number?])
+ clojure.core/quot       ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
+ clojure.core/rem        ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
+ clojure.core/mod        ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
  clojure.core/zero?      [number? :-> boolean?]
  clojure.core/pos?       [number? :-> boolean?]
  clojure.core/neg?       [number? :-> boolean?]

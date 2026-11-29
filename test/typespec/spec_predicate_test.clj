@@ -732,6 +732,32 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest quotient-and-remainder-preserve-integer-results
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef parts :args (s/cat :n integer?) :ret (s/tuple integer? integer? integer? integer?))
+(defn parts [n] [(abs n) (quot n 3) (rem n 3) (mod n 3)])
+(s/fdef fixed :args (s/cat :n int?) :ret int?)
+(defn fixed [n] n)
+(s/fdef exact :args (s/cat :n integer?) :ret integer?)
+(defn exact [n] n)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(let [[m q r d] (a/parts 73N)] (+ m q r d))
+(a/exact (abs (java.math.BigInteger. \"-123\")))
+(a/exact (apply quot [17N 4]))
+(a/exact (mod -5 2N))
+(a/fixed (rem 17 4))
+(a/fixed (rem 17N 4))
+(a/exact (abs 1.25M))
+(a/exact (mod 1.5 2))
+(rem \"wrong\" 2)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") [7 8 9 10])
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (every? integer? [(abs (biginteger -123)) (quot 17N 4) (rem 17N 4) (mod -5 2N)]))
+  (is (= 1N (mod -5 2N)))
+  (is (not (integer? (mod 1.5 2)))))
+
 (deftest arithmetic-preserves-guaranteed-floating-point-results
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn radians ^double [^double degrees] (* degrees (/ Math/PI 180.0)))

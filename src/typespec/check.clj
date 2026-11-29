@@ -3030,12 +3030,14 @@
                                            (some #(= (count fixed) (t/arity-minimum %)) contracts))
                                        (t/union tail t/nil-t)
                                        :else tail))
-            c)]
+            c)
+        expected-result (when (seq contracts)
+                          (callback-signature ctx (apply t/union (map :ret contracts))))]
     (cond-> {:params (if (seq contracts)
                        (mapv #(or (env/hint-type file %1) %2) fixed ptypes)
                        ptypes)
              :rest rest-of
-             :ret (let [ret (infer-bound-body c body nil)] (if (seq contracts) (eff ctx ret) ret))}
+             :ret (let [ret (infer-bound-body c body expected-result)] (if (seq contracts) (eff ctx ret) ret))}
       kwargs (assoc :kwargs kwargs))))
 
 (defn- callback-branch-shape [ctx {:keys [fixed rest]}]

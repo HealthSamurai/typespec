@@ -11,6 +11,26 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest nested-callback-results-receive-their-own-contracts
+  (let [provider (parse/parse-string "render.clj" "(ns render (:require [clojure.spec.alpha :as s]))
+(s/def ::renderer (s/fspec :args (s/cat :text string?) :ret string?))
+(s/def ::factory (s/fspec :args (s/cat :n nat-int?) :ret ::renderer))
+(s/fdef valid :args (s/cat) :ret ::factory)
+(defn valid [] (fn [n] (let [start n] (fn [text] (subs text start)))))
+(s/fdef marked :args (s/cat) :ret ::factory)
+(defn marked [] (fn [n] (if (zero? n) #(subs % 0) #(subs % n))))
+(s/fdef broken :args (s/cat) :ret ::factory)
+(defn broken [] (fn [n] (fn [text] (inc text))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [render :as r]))
+(((r/valid) 1) \"text\")
+(((r/marked) 0) \"text\")
+(((r/valid) 1) :invalid)")
+        issues (:diagnostics (check/check-files [client provider] {}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["render.clj" 9 "TSP2322"] ["render.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #"string\? is not assignable to number\?" (:message (last issues))))))
+
 (deftest inferred-case-results-preserve-keyword-alternatives-across-files
   (let [provider (parse/parse-string "dialect.clj" "(ns dialect)
 (defn style [db] (case db :postgres :ansi :h2 :h2 :mysql :mysql))

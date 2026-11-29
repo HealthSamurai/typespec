@@ -36,6 +36,37 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest finite-set-membership-refines-including-nil-and-false
+  (let [options (parse/parse-string "options.clj" "(ns options)
+(def startup '#{launch workflow/resume})
+(def mutable #{:ready})
+(defn replace! [] (alter-var-root #'mutable (constantly #{:later})))
+(defn startup-mode? [mode] (contains? startup mode))")
+        api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [options :as o]))
+(s/def ::state #(contains? #{:ready false nil} %))
+(s/fdef handle :args (s/cat :state ::state) :ret keyword?)
+(defn handle [state] (if state :ready :empty))
+(s/fdef pick :args (s/cat :state (s/nilable (s/or :kw keyword? :flag boolean?))) :ret keyword?)
+(defn pick [state] (if (contains? #{:ready false nil} state) (handle state) :fallback))
+(s/fdef startup :args (s/cat :mode o/startup) :ret symbol?)
+(defn startup [mode] mode)
+(s/fdef command :args (s/cat :mode symbol?) :ret symbol?)
+(defn command [mode] (if (contains? o/startup mode) (startup mode) 'missing))
+(s/fdef named :args (s/cat :mode symbol?) :ret symbol?)
+(defn named [mode] (if (o/startup-mode? mode) (startup mode) 'missing))
+(s/fdef control :args (s/cat :state keyword?) :ret keyword?)
+(defn control [state] (if (contains? o/mutable state) (handle state) :fallback))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/pick false)
+(a/pick nil)
+(a/pick 42)
+(a/command 'workflow/resume)
+(a/named 'launch)")
+        issues (:diagnostics (check/check-files [client options api] {}))]
+    (is (= [["api.clj" 14 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest every-predicate-refines-vector-elements-and-tuple-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::text (s/nilable string?))

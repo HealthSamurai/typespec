@@ -14,6 +14,20 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest membership-on-an-opaque-projection-keeps-both-branches
+  (let [result (check-source "(defn read-setting [setting]
+  (if (contains? #{:ready :waiting} (:state setting))
+    (subs 42 0)
+    (inc \"wrong\")))
+(def labels {:ready \"Ready\"})
+(defn read-label [setting]
+  (if (contains? labels (:state setting))
+    (subs 42 0)
+    (inc \"wrong\")))")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest map-membership-guards-refine-their-argument-across-files
   (let [options (parse/parse-string "options.clj" "(ns options)
 (def labels {:ready \"Ready\" :waiting \"Waiting\"})

@@ -40,7 +40,7 @@
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
-         java-element-type quietly filter-splitter closed-map-keys)
+         java-element-type quietly filter-splitter membership-values)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -503,7 +503,7 @@
    :class-name #(when-let [name (t/resolve-class (:imports (:file ctx)) %)]
                   (when-let [class (t/load-class name)]
                     (when-not (.isPrimitive ^Class class) name)))
-   :contains-keys #(closed-map-keys ctx %)
+   :membership-values #(membership-values ctx %)
    :macro? #(and % (or (contains? (get-in ctx [:env :macros]) %)
                        (contains? (get-in ctx [:env :macro-contracts]) %)
                        (core/stdlib-macro? %)))
@@ -1122,9 +1122,7 @@
     (if and? [last-path stopped] [stopped last-path])))
 
 (defn- closed-map-keys [ctx source]
-  (when (and (not (:guards-disabled? ctx)) (#{:sym :map} (:op source))
-             (empty? (:directives source)) (not (env/tag-node source))
-             (not (get-in ctx [:env :var-declarations 'clojure.core/contains? :root-may-change?])))
+  (when (and (#{:sym :map} (:op source)) (empty? (:directives source)) (not (env/tag-node source)))
     (let [{:keys [t req opt complete-keys? map-index record jvm-class] :as source-type}
           (t/resolve-t (:env ctx) (quietly ctx source))
           keys (keys req)]
@@ -1134,11 +1132,19 @@
                  (every? #(or (keyword? %) (string? %) (symbol? %)) keys))
         (vec keys)))))
 
-(defn- closed-map-key-contexts [ctx source selector]
+(defn- membership-values [ctx source]
+  (when (and (not (:guards-disabled? ctx))
+             (not (get-in ctx [:env :var-declarations 'clojure.core/contains? :root-may-change?])))
+    (if-let [members (env/finite-set-member-types (:env ctx) (assoc (:file ctx) :locals (:locals ctx)) source)]
+      (mapv :val members)
+      (closed-map-keys ctx source))))
+
+(defn- membership-contexts [ctx source selector]
   (when (stable-path ctx selector)
-    (when-let [keys (closed-map-keys ctx source)]
-      (short-circuit-contexts ctx keys
-                              (fn [branch key] (equality-contexts branch selector key))
+    (when-let [values (membership-values ctx source)]
+      (short-circuit-contexts ctx values
+                              (fn [branch value]
+                                (or (equality-contexts branch selector value) [branch branch]))
                               false))))
 
 (defn- logical-contexts [ctx args and?]
@@ -1349,7 +1355,7 @@
       (or (count-order-contexts ctx h a b) [ctx ctx])
 
       (and (= 'contains? h) (= 2 (count args)))
-      (or (presence-contexts ctx a b) (closed-map-key-contexts ctx a b) [ctx ctx])
+      (or (presence-contexts ctx a b) (membership-contexts ctx a b) [ctx ctx])
 
       (and (#{'every? 'not-every?} h) (= 2 (count args)))
       (or (every-vector-contexts ctx h a b) [ctx ctx])

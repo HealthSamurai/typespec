@@ -674,6 +674,11 @@
             sym (if (qualified-symbol? resolved) resolved (var-name file node))]
         (:set-root (stable-var-initializer env sym))))))
 
+(defn finite-set-member-types
+  "Types of the members of a small literal set or the stable Var holding it."
+  [env file node]
+  (or (finite-set-members node) (stable-set-root env file node)))
+
 (defn namespace-vars
   "Known names and Var initialization sites. Defs inside opaque macro bodies are excluded."
   [files macros]
@@ -807,7 +812,7 @@
           set-node (if membership? a operator)]
       (when (and (= :sym (:op subject)) (empty? (:directives subject)) (not (tag-node subject))
                  (if membership? (empty? more) (nil? b)))
-        (when-let [members (or (finite-set-members set-node) (stable-set-root env file set-node))]
+        (when-let [members (finite-set-member-types env file set-node)]
           (let [accepted (if membership? members
                              (remove #(or (= t/nil-t %) (= (t/lit false) %)) members))]
             [[(:val subject) (apply t/union accepted) test]]))))))

@@ -120,6 +120,23 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest conformed-count-can-follow-or-precede-other-predicates
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::last (s/and (s/coll-of int? :kind vector? :into #{}) some? #(= 2 (count %))))
+(s/def ::middle (s/and (s/coll-of int? :kind vector?) #(= 2 (count %)) some?))
+(s/fdef size-of :args (s/cat :raw any?) :ret (s/nilable #{2}))
+(defn size-of [raw] (let [r (s/conform ::last raw)] (when-not (s/invalid? r) (count r))))
+(s/fdef label :args (s/cat :raw any?) :ret (s/nilable int?))
+(defn label [raw] (let [r (s/conform ::middle raw)] (when-not (s/invalid? r) (nth r 1 :missing))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(when-some [n (a/size-of [1 1 2])] (inc n))
+(when-some [n (a/label [1 2])] (inc n))
+(when-some [n (a/label [1 2])] (subs n 0))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest conformed-collection-types-preserve-count-predicates
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/and (s/coll-of int? :kind vector?) #(= 2 (count %))))

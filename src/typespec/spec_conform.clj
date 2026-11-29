@@ -47,6 +47,20 @@
       :else result)
     result))
 
+(defn- conform-conjunction [env scope forms stages]
+  (let [[result original?]
+        (reduce (fn [[previous original?] [form stage]]
+                  (if-let [counted (t/refine-count-predicate scope previous form)]
+                    [(cond-> (vary-meta counted assoc ::structured true)
+                       original? (vary-meta assoc ::original-value true))
+                     original?]
+                    [(retain-through-predicate env previous stage)
+                     (and original? (unchanged-value? stage))]))
+                [t/unknown true]
+                (map vector forms stages))]
+    (cond-> (vary-meta result dissoc ::keys-output)
+      (not original?) (vary-meta dissoc ::predicate-result ::original-value))))
+
 (defn- conformed-entry [key value conform-keys?]
   (cond
     (or (and conform-keys? (::tagged (meta key))) (::tagged (meta value)))
@@ -107,22 +121,13 @@
                       :s/int-in (original-spec-value context form)
                       :s/and (let [stages (mapv child args)
                                    scope (assoc context :defined-symbols (get-in env [:ns-defs (:ns context)]))
-                                   counted (when (= 2 (count args))
-                                             (t/refine-count-predicate scope (first stages) (second args)))
                                    nonempty (when (and (= 2 (count args))
                                                        (#{'seq 'not-empty} (t/core-name scope (second args))))
                                               (t/nonempty-collection-type (first stages)))]
-                               (cond
-                                 counted (cond-> (vary-meta counted assoc ::structured true)
-                                           (unchanged-value? (first stages)) (vary-meta assoc ::original-value true))
-                                 nonempty
+                               (if nonempty
                                  (cond-> nonempty
                                    (unchanged-value? (first stages)) (vary-meta assoc ::original-value true))
-                                 :else
-                                 (let [result (reduce #(retain-through-predicate env %1 %2) t/unknown stages)]
-                                   (cond-> (vary-meta result dissoc ::keys-output)
-                                     (not-every? unchanged-value? stages)
-                                     (vary-meta dissoc ::predicate-result ::original-value)))))
+                                 (conform-conjunction env scope args stages)))
                       :s/nonconforming (if (= 1 (count args))
                                         (vary-meta (t/parse-type (assoc context :fail (constantly nil) :spec? true)
                                                                  (first args))

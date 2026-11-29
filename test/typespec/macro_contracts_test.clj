@@ -984,6 +984,36 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-function-alternatives-remain-distinct-across-namespaces
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [malli.experimental :as m] [demo.registry :as reg]))
+(reg/def ::convert [:function [:-> :int :string] [:=> [:cat :string :int] :int]])
+(m/defn convert :- :string [f :- ::convert] (f 1))
+(m/defn bad-input :- :int [f :- ::convert] (f :wrong 1))
+(m/defn bad-count [f :- ::convert] (f 1 2 3))
+(m/defn make-converter :- ::convert [] (fn ([n] (str n)) ([^String label ^long n] (+ (.length label) n))))
+(m/defn incomplete :- ::convert [] (fn [n] (str n)))
+(m/defn duplicate [f :- [:function [:-> :string :int] [:-> :int :string]]] (f :unmodeled))
+(m/defn no-args :- :int [f :- [:-> :int]] (f))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs ((a/make-converter) 7) 0)
+(inc ((a/make-converter) \"label\" 1))
+(subs ((a/make-converter) \"label\" 1) 0)
+((a/make-converter) \"wrong\")
+((a/make-converter))
+(a/convert (fn [n] (str n)))
+(inc (a/no-args (constantly 7)))")
+        result (check/check-files [client api]
+                                  {:macro-contracts
+                                   '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}})
+        issues (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [["api.clj" 4 "TSP2345"] ["api.clj" 5 "TSP2554"] ["api.clj" 7 "TSP2322"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2554"]
+            ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
 (deftest malli-fixed-arrow-types-check-callbacks-and-returned-functions
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [malli.experimental :as m]))

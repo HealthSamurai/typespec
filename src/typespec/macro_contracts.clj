@@ -250,16 +250,27 @@
                    {:t :coll :kind kind :of element})]
         (length/with-bounds type lower upper)))))
 
+(defn- malli-fixed-arrow [read-schema params output]
+  (when output
+    (let [types (mapv read-schema params)
+          ret (read-schema output)]
+      (when (and ret (every? some? types))
+        (with-meta {:t :fn :arities [{:params types :ret ret}]} {::t/unchecked-contract true})))))
+
 (defn- malli-arrow-type [read-schema children]
   (let [[input output] children
         [head & params] (:children input)]
     (when (and (<= 2 (count children) 3) (= :vector (:op input)) (empty? (:directives input))
                (= :kw (:op head)) (= :cat (:val head)) (empty? (:directives head)))
       (when-let [elements (malli-schema-children (malli-arguments params))]
-        (let [types (mapv read-schema elements)
-              ret (read-schema output)]
-          (when (and ret (every? some? types))
-            (with-meta {:t :fn :arities [{:params types :ret ret}]} {::t/unchecked-contract true})))))))
+        (malli-fixed-arrow read-schema elements output)))))
+
+(defn- malli-function-type [read-schema children]
+  (when (and (seq children)
+             (every? #(and (= :vector (:op %)) (#{:=> :->} (:val (first (:children %))))) children))
+    (let [arities (mapv (comp first :arities read-schema) children)]
+      (when (and (every? some? arities) (apply distinct? (map (comp count :params) arities)))
+        (with-meta {:t :fn :arities arities} {::t/unchecked-contract true})))))
 
 (defn- malli-vector-type [read-schema read-conjuncts node]
   (let [[head & args] (:children node)
@@ -281,6 +292,8 @@
         :merge (malli-merge-type read-schema children)
         :multi (malli-multi-type read-schema args)
         :=> (malli-arrow-type read-schema children)
+        :-> (malli-fixed-arrow read-schema (butlast children) (last children))
+        :function (malli-function-type read-schema children)
         :maybe (when (= 1 (count children))
                  (when-let [type (read-schema (first children))]
                    (t/union type t/nil-t)))

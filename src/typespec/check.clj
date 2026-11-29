@@ -1150,29 +1150,46 @@
 (defn- logical-contexts [ctx args and?]
   (short-circuit-contexts ctx args narrow and?))
 
+(defn- every-uniform-parts [member [accepted rejected] replace-element]
+  (let [[lower upper] (length/bounds member)]
+    [(cond
+       (= 0 upper) member
+       (not= t/never accepted) (replace-element accepted)
+       (zero? lower) (length/with-bounds (replace-element t/never) 0 0))
+     (when (and (not= 0 upper) (not= t/never rejected)) member)]))
+
 (defn- every-vector-parts [split member]
-  (cond
-    (= :nil (:t member)) [member nil]
-    (not (and (= :coll (:t member)) (= :vector (:kind member)))) [member member]
-    (:items member)
+  (if (:items member)
     (let [parts (mapv split (:items member))
           items (mapv first parts)]
       [(when-not (some #{t/never} items)
          (assoc member :items items :of (apply t/union items)))
        (when-not (every? #(= t/never (second %)) parts) member)])
-    :else
-    (let [[lower upper] (length/bounds member)
-          [accepted rejected] (split (:of member))]
-      [(cond
-         (= 0 upper) member
-         (not= t/never accepted) (assoc member :of accepted)
-         (zero? lower) (length/with-bounds (assoc member :of t/never) 0 0))
-       (when (and (not= 0 upper) (not= t/never rejected)) member)])))
+    (every-uniform-parts member (split (:of member)) #(assoc member :of %))))
 
-(defn- every-vector-contexts [ctx head predicate source]
+(defn- with-narrowed-map-entries [env member entries]
+  (if (= t/never entries)
+    (assoc member :k t/never :v t/never)
+    (let [pairs (map :items (t/members env entries))]
+      (if (and (seq pairs) (every? #(= 2 (count %)) pairs))
+        (t/with-assumption (assoc member :k (apply t/union (map first pairs))
+                                         :v (apply t/union (map second pairs)))
+                           (or (t/assumption member) (t/assumption entries)))
+        member))))
+
+(defn- every-collection-parts [env split member]
+  (cond
+    (= :nil (:t member)) [member nil]
+    (and (= :coll (:t member)) (= :vector (:kind member))) (every-vector-parts split member)
+    (and (= :map-of (:t member)) (not (:java-map-classes member)))
+    (every-uniform-parts member (split (t/map-entry-type (:k member) (:v member)))
+                         (partial with-narrowed-map-entries env member))
+    :else [member member]))
+
+(defn- every-collection-contexts [ctx head predicate source]
   (when-not (:guards-disabled? ctx)
     (when-let [split (filter-splitter ctx predicate)]
-      (when-let [branches (refine-path ctx source (partial every-vector-parts split))]
+      (when-let [branches (refine-path ctx source (partial every-collection-parts (:env ctx) split))]
         (if (= 'every? head) branches (vec (rseq branches)))))))
 
 (defn- literal-set-guard [node]
@@ -1358,7 +1375,7 @@
       (or (presence-contexts ctx a b) (membership-contexts ctx a b) [ctx ctx])
 
       (and (#{'every? 'not-every?} h) (= 2 (count args)))
-      (or (every-vector-contexts ctx h a b) [ctx ctx])
+      (or (every-collection-contexts ctx h a b) [ctx ctx])
 
       (and (= 'instance? h) (= 2 (count args)) (= :sym (:op a)))
       (or (when-let [c (t/resolve-class (:imports (:file ctx)) (:val a))]
@@ -11963,7 +11980,7 @@
   (reduce (fn [ctx test]
             (let [[predicate source & extra] (args-of test)]
               (or (when (and source (empty? extra) (= 'every? (builtin-head ctx test)))
-                    (first (every-vector-contexts ctx 'every? predicate source)))
+                    (first (every-collection-contexts ctx 'every? predicate source)))
                   ctx)))
           (apply-preconditions ctx facts) tests))
 

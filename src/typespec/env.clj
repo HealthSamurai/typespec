@@ -537,7 +537,9 @@
           constructor (when core-name (symbol "clojure.core" (name core-name)))]
       (when (and (literal-collection-constructors constructor)
                  (or (not (#{'array-map 'hash-map} core-name)) (even? (count arguments)))
-                 (every? literal-constant? arguments))
+                 (every? #(or (literal-constant? %)
+                              (and (empty? (:directives %)) (not (tag-node %)) (parse/quoted-symbol %)))
+                         arguments))
         constructor))))
 
 (defn- finite-set-member [quoted? member]
@@ -551,16 +553,20 @@
         (when-not (re-matches #"%(?:&|[0-9]+)?" (name sym))
           (t/lit sym))))))
 
+(defn- finite-set-items [quoted? children]
+  (when (<= (count children) 64)
+    ;; Numeric equality may accept different runtime representations of a member.
+    (let [members (mapv (partial finite-set-member quoted?) children)]
+      (when (every? some? members) members))))
+
 (defn- finite-set-members [node]
   (let [quoted (parse/quoted-node node)
         set-node (or quoted node)
         children (:children set-node)]
-    (when (and (= :set (:op set-node)) (<= (count children) 64)
+    (when (and (= :set (:op set-node))
                (empty? (:directives node)) (not (tag-node node))
                (empty? (:directives set-node)) (not (tag-node set-node)))
-      ;; Numeric equality may accept different runtime representations of a member.
-      (let [members (mapv (partial finite-set-member (some? quoted)) children)]
-        (when (every? some? members) members)))))
+      (finite-set-items (some? quoted) children))))
 
 (defn- scalar-literal-initializer [node]
   (when (and (empty? (:directives node)) (not (tag-node node)))
@@ -643,7 +649,10 @@
                                            (let [constructor (literal-collection-constructor file value)]
                                              (when (or constructor (literal-collection? value))
                                                {:file file :node value :literal? true :constructor constructor})))
-                  set-root (when nondynamic-root? (finite-set-members value))
+                  set-root (when nondynamic-root?
+                             (or (finite-set-members value)
+                                 (when (= 'clojure.core/hash-set (:constructor collection-initializer))
+                                   (finite-set-items false (rest (:children value))))))
                   regex-initializer? (and data-initializer
                                           (or (= :regex (:op value)) (= 're-pattern (head file value)))
                                           (not (dynamic-var? target)) (empty? (:directives value))
@@ -688,11 +697,16 @@
     (when-not (seq others) initializer)))
 
 (defn stable-var-initializer
-  "The sole source initializer if no root overrides are visible."
+  "The sole source initializer if neither the root nor its constructor has visible overrides."
   [env sym]
-  (let [{:keys [dynamic? root-may-change? root-rebound?]} (get-in env [:var-declarations sym])]
-    (when-not (or dynamic? root-may-change? root-rebound?)
-      (unique-var-initializer env sym))))
+  (let [{:keys [dynamic? root-may-change? root-rebound?]} (get-in env [:var-declarations sym])
+        initializer (unique-var-initializer env sym)
+        constructor (get-in initializer [:collection-initializer :constructor])
+        constructor-root (get-in env [:var-declarations constructor])]
+    (when-not (or dynamic? root-may-change? root-rebound?
+                  (:root-may-change? constructor-root) (:root-rebound? constructor-root)
+                  (= :extern (get-in env [:vars constructor :source])))
+      initializer)))
 
 (defn- stable-set-root [env file node]
   (let [sym (:val node)]

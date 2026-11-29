@@ -3045,12 +3045,7 @@
             (when (and (not rewritten?) (not (:guards-disabled? ctx)))
               (or literal-root
                   (when (and collection-initializer (env/stable-var-initializer (:env ctx) sym))
-                    (let [constructor (:constructor collection-initializer)
-                          {:keys [root-may-change? root-rebound?]}
-                          (get-in ctx [:env :var-declarations constructor])]
-                      (when-not (or root-may-change? root-rebound?
-                                    (= :extern (get-in ctx [:env :vars constructor :source])))
-                        (initializer-type ctx sym collection-initializer))))
+                    (initializer-type ctx sym collection-initializer))
                   (when conversion-initializer (initializer-type ctx sym conversion-initializer))
                   (when regex-initializer (regex-initializer-type ctx sym regex-initializer)))))))))
 

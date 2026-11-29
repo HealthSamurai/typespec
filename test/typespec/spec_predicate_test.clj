@@ -855,6 +855,39 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest spec-var-can-hold-a-finite-set-from-hash-set
+  (let [options (parse/parse-string "options.clj" "(ns options (:refer-clojure :rename {hash-set enum-set}))
+(def flags (enum-set :ready false nil))
+(defonce modes (clojure.core/hash-set 'start (quote stop)))
+(def ^:dynamic *dynamic* (enum-set :ready))
+(def replaced (enum-set :ready))
+(defn replace! [] (alter-var-root #'replaced (constantly #{:waiting})))
+(def numeric (enum-set 1))")
+        api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [options :as o]))
+(s/def ::flag o/flags)
+(s/def ::present #(contains? o/flags %))
+(s/def ::mode o/modes)
+(s/def ::dynamic o/*dynamic*)
+(s/def ::replaced o/replaced)
+(s/def ::numeric o/numeric)
+(s/fdef start :args (s/cat :flag ::flag :present ::present :mode ::mode))
+(defn start [flag present mode] [flag present mode])")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/start :ready false 'start)
+(a/start :ready nil 'stop)
+(a/start false :ready 'start)
+(a/start :ready :other 'start)
+(a/start :ready nil 'other)")
+        override (parse/parse-string "override.clj" "(ns override)
+(with-redefs [clojure.core/hash-set (fn [& _] #{:other})] :done)")
+        issues (:diagnostics (check/check-files [client options api] {}))]
+    (is (= [["api.clj" 5 "TSP9002"] ["api.clj" 6 "TSP9002"] ["api.clj" 7 "TSP9002"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (let [issues (:diagnostics (check/check-files [options api override] {}))]
+      (is (= (vec (repeat 6 "TSP9002")) (mapv :code issues)) (pr-str issues)))))
+
 (deftest spec-var-can-hold-a-quoted-literal-set
   (let [options (parse/parse-string "options.clj" "(ns options)
 (def states '#{pending workflow/ready false nil})

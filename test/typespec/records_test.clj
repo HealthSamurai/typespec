@@ -8,6 +8,32 @@
                       (parse/parse-string "client.clj" client)]
                      {}))
 
+(deftest record-factories-retain-declared-java-interfaces
+  (let [provider (parse/parse-string "provider.clj" "(ns records.provider (:import [java.io Closeable]))
+(defrecord Job [id] Closeable (close [_] nil))
+(defrecord Other [id])
+(defn create ^Closeable [] (->Job 1))")
+        api (parse/parse-string "api.clj" "(ns records.api (:require [clojure.spec.alpha :as s]))
+(s/fdef use-job :args (s/cat :job #(instance? AutoCloseable %)) :ret nil?)
+(defn use-job [^AutoCloseable job] (.close job))")
+        client (parse/parse-string "client.clj" "(ns records.client (:require [records.provider :as r] [records.api :as a]))
+(a/use-job (r/->Job 1))
+(a/use-job (r/map->Job {:id 1 :extra \"x\"}))
+(a/use-job (assoc (r/->Job 1) :extra \"x\"))
+(a/use-job (dissoc (assoc (r/->Job 1) :extra \"x\") :extra))
+(a/use-job (dissoc (r/->Job 1) :id))
+(a/use-job (select-keys (r/->Job 1) [:id]))
+(a/use-job {:id 1})
+(a/use-job (update-vals (r/->Job 1) identity))
+(a/use-job (r/map->Other (r/->Job 1)))
+(a/use-job (assoc (dissoc (r/->Job 1) :id) :id 1))
+(inc (:id (r/->Job 1)))
+(subs (:id (r/->Job 1)) 0)")
+        issues (:diagnostics (check/check-files [client api provider] {}))]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") [6 7 8 9 10 11 13])
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest potemkin-record-factories-preserve-fields-and-arity
   (let [result (checked
                 "(ns records.provider (:require [potemkin.types :as p] [potemkin :refer [defrecord+]]))

@@ -152,14 +152,26 @@
     (or (= 'deftype head) (potemkin-type-macros head)) :deftype
     (potemkin-map-type-macros head) :map-type))
 
+(defn- declared-java-interfaces [file declarations]
+  (into []
+        (comp (filter #(= :sym (:op %)))
+              (remove #(contains? (:refers file) (:val %)))
+              (keep #(t/resolve-class (:imports file) (:val %)))
+              (filter #(some-> ^Class (t/load-class %) .isInterface))
+              (distinct))
+        declarations))
+
 (defn- positional-factories [file form kind]
-  (let [[_ target fields] (:children form)]
+  (let [[_ target fields & declarations] (:children form)
+        record-interfaces (when (= 'defrecord (head file form))
+                            (declared-java-interfaces file declarations))]
     (when (and (var-name file target) (= :vector (:op fields))
                (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) (:children fields)))
       (for [[prefix arity] (cond-> [["->" (count (:children fields))]] (= :record kind) (conj ["map->" 1]))]
         [(symbol (str (:ns file)) (str prefix (:val target)))
-         {:file file :pos (:pos target) :factory-arity arity
-          :factory-kind kind :field-nodes (vec (:children fields)) :record-map? (= "map->" prefix)}]))))
+         (cond-> {:file file :pos (:pos target) :factory-arity arity
+                  :factory-kind kind :field-nodes (vec (:children fields)) :record-map? (= "map->" prefix)}
+           (seq record-interfaces) (assoc :record-interfaces record-interfaces))]))))
 
 (defn definition-initializer [form]
   (last (drop 2 (:children form))))
@@ -1050,7 +1062,7 @@
                                                          (default-arity n)))}}
                    (= :protocol kind) (assoc :protocol protocol))]))))
 
-(defn- factory-var [sym {:keys [file pos factory-arity factory-kind field-nodes record-map?]} fdef diags]
+(defn- factory-var [sym {:keys [file pos factory-arity factory-kind field-nodes record-map? record-interfaces]} fdef diags]
   (let [contracts (get-in fdef [:type :arities])
         return-only (get-in fdef [:type :ret])
         matches? (fn [arity] (and (= factory-arity (count (:params arity)))
@@ -1066,6 +1078,8 @@
                  [t/unknown]
                  (mapv (fn [[_ coerced]] (if coerced (t/prim :number) t/unknown)) fields))
         check-boxes? (and record-map? (some second fields))
+        record (when (seq record-interfaces)
+                 {:fields (into #{} (map first) fields) :interfaces record-interfaces})
         default-result (if (= :map-type factory-kind) (t/prim :map) t/unknown)
         arities (if (seq valid)
                   valid
@@ -1078,7 +1092,8 @@
      :contract (when use-spec? (select-keys fdef [:file :pos]))
      :type {:t :fn :arities (mapv #(cond-> %
                                      (and (= :record factory-kind) (or check-boxes? (= t/unknown (:ret %))))
-                                     (assoc :record-fields fields :record-map? record-map?))
+                                     (assoc :record-fields fields :record-map? record-map?)
+                                     (and record (= t/unknown (:ret %))) (assoc :record record))
                                   arities)}}))
 
 (defn- function-var [env operator-env sym d fd diags]

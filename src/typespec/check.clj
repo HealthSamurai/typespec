@@ -2352,27 +2352,29 @@
                     (apply report! ctx node code (str message " at " key)
                            (mapcat identity (assoc details :type-path [key])))))
                 (assoc-map-key result key (or boxed type))))
-            (dissoc shape :fresh) fields)))
+            (dissoc shape :fresh :record) fields)))
 
-(defn- specialize-record-return [ctx node {:keys [record-fields record-map?]} inputs]
-  (t/with-assumption
-   (if record-map?
-     (let [env (:env ctx)]
-       (apply t/union
-              (for [source (t/members env (eff ctx (first inputs)))
-                    member (if (= :coll (:t source))
-                             (t/members env (map-into-member ctx node empty-map-shape source))
-                             [source])]
-                (case (:t member)
-                  :nil (record-map-value ctx node empty-map-shape record-fields)
-                  :map (record-map-value ctx node member record-fields)
-                  :map-of (record-map-value ctx node (indexed-map-shape member) record-fields)
-                  :never t/never
-                  t/unknown))))
-     (let [fields (into {} (map (fn [[key coerced] value] [key (or coerced (dissoc value :fresh))])
-                                record-fields inputs))]
-       (assoc empty-map-shape :req fields)))
-   (some t/assumption inputs)))
+(defn- specialize-record-return [ctx node {:keys [record-fields record-map? record]} inputs]
+  (let [env (:env ctx)
+        shape (if record-map?
+                (apply t/union
+                       (for [source (t/members env (eff ctx (first inputs)))
+                             member (if (= :coll (:t source))
+                                      (t/members env (map-into-member ctx node empty-map-shape source))
+                                      [source])]
+                         (case (:t member)
+                           :nil (record-map-value ctx node empty-map-shape record-fields)
+                           :map (record-map-value ctx node member record-fields)
+                           :map-of (record-map-value ctx node (indexed-map-shape member) record-fields)
+                           :never t/never
+                           t/unknown)))
+                (let [fields (into {} (map (fn [[key coerced] value] [key (or coerced (dissoc value :fresh))])
+                                           record-fields inputs))]
+                  (assoc empty-map-shape :req fields)))
+        result (if record
+                 (apply t/union (map #(cond-> % (= :map (:t %)) (assoc :record record)) (t/members env shape)))
+                 shape)]
+    (t/with-assumption result (some t/assumption inputs))))
 
 (defn- specialize-call-return [ctx node arity arg-types]
   (let [inputs (if-let [captured (:captured-args arity)]
@@ -5786,6 +5788,7 @@
 
 (defn- dissoc-map-key [shape key track-absence?]
   (cond-> (-> shape (update :req dissoc key) (update :opt dissoc key) (forget-unchecked-key key))
+    (contains? (get-in shape [:record :fields]) key) (dissoc :record)
     (and (or track-absence? (:unchecked-extra-keys? shape)) (not (:complete-keys? shape)))
     (assoc-in [:opt key] t/never)))
 
@@ -9978,7 +9981,7 @@
     (= 0 hi) empty-map-shape
     (= :map-of (:t member)) (assoc member :v result)
     (= :map (:t member))
-    (cond-> (-> (dissoc member :fresh)
+    (cond-> (-> (dissoc member :fresh :record)
                 (update :req update-vals (constantly result))
                 (update :opt update-vals #(if (= t/never %) % result)))
       (:map-index member) (assoc-in [:map-index :v] result))

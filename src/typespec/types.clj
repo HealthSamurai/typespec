@@ -698,7 +698,8 @@
                                    (sub? env index (dissoc t :min-count :max-count))
                                    (or (not *strict-shapes*) (:complete-keys? s)
                                        (inconclusive! :unsupported))))
-                    :class (prim-is-class? :map (:name t))
+                    :class (or (prim-is-class? :map (:name t))
+                               (some #(class-sub? % (:name t)) (get-in s [:record :interfaces])))
                     false)
       (= :map-of st) (case tt
                        :map-of (and (map-length-fits? s t)

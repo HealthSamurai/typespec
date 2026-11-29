@@ -14,6 +14,35 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest vars-supply-their-root-contract-to-callback-arguments
+  (let [provider (parse/parse-string "provider.clj" "(ns provider (:require [clojure.spec.alpha :as s]))
+(s/fdef length-of :args (s/cat :value string?) :ret int?)
+(defn length-of [value] (count value))
+(s/fdef increase :args (s/cat :value int?) :ret int?)
+(defn increase [value] (inc value))
+(def ^:dynamic *current* count)
+(def scalar \"not a function\")")
+        usage (parse/parse-string "usage.clj" "(ns usage (:require [clojure.spec.alpha :as s]))
+(s/def ::measure (s/fspec :args (s/cat :text string?) :ret int?))
+(s/fdef measure :args (s/cat :f ::measure) :ret int?)
+(defn measure [f] (f \"label\"))
+(s/fdef keep-var :args (s/cat :v clojure.lang.Var))
+(defn keep-var [v] v)")
+        client (parse/parse-string "client.clj" "(ns client (:require [usage :as u] [provider :as p]))
+(u/measure #'p/length-of)
+(u/measure (var p/increase))
+(u/measure #'p/*current*)
+(let [callback #'p/length-of] (u/measure callback))
+(u/keep-var #'p/length-of)
+(u/measure #'p/scalar)
+(with-redefs [p/length-of count] (u/measure #'p/length-of))")
+        issues (:diagnostics (check/check-files [client usage provider] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP210-01"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #"\[int\? :-> int\?\]" (:message (first issues))))))
+
 (deftest var-get-requires-a-var
   (let [result (checked "(def ^:dynamic *value* :root)
 (defn variable [] #'*value*)"

@@ -39,7 +39,7 @@
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
-         reduction-result known-transducer-form? transducer-construction)
+         reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -376,6 +376,10 @@
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
   (let [env (:env ctx) actual (eff ctx actual)
+        actual (if (and (= :class (:t actual)) (= "clojure.lang.Var" (:name actual))
+                        (callback-signature ctx expected))
+                 (or (referenced-var-value (assoc ctx :quiet true) node actual) t/unknown)
+                 actual)
         result (t/sub-result env actual expected)
         nested-error (when (= :mismatch (:status result))
                        (or (nested-platform-problem ctx "TSP2531" actual expected result)

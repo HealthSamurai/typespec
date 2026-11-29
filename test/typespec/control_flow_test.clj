@@ -13,6 +13,34 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest when-first-checks-the-element-even-when-it-is-falsy
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::entry (s/tuple string? int?))
+(s/fdef head-label :args (s/cat :entries (s/coll-of ::entry :kind vector?)) :ret (s/nilable string?))
+(defn head-label [entries]
+  (when-first [[label count] entries] (str (subs label 0) (inc count))))
+(s/fdef bad-head :args (s/cat :entries (s/coll-of ::entry :kind vector?)) :ret (s/nilable string?))
+(defn bad-head [entries]
+  (when-first [[label count] entries] (subs count 0)))
+(defn nil-head [] (when-first [value [nil]] (if (nil? value) :found :unreachable)))
+(defn false-head [] (when-first [value [false]] (if value :unreachable 9)))
+(defn empty-head [] (when-first [value []] (subs value 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (or (a/head-label [[\"value\" 1]]) \"none\") 0)
+(inc (a/nil-head))
+(inc (a/false-head))
+(if (nil? (a/empty-head)) :empty (subs 9 0))
+(when-first [value] value)
+(when-first [value 42] value)")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 8 "TSP2345"] ["client.clj" 3 "TSP2345"]
+            ["client.clj" 6 "TSP2554"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= [nil nil [:found nil] [:found false] [:found 10]]
+         (mapv (fn [items] (when-first [item items] [:found item])) [nil [] [nil] [false] [10]]))))
+
 (deftest delay-results-survive-deref-and-force-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn number-delay [] (delay 3))

@@ -2935,7 +2935,7 @@
      (if form
        (let [reachable? (not= :never (:t result))
              continuation (when (and reachable? (or after (seq more))
-                                     (#{'do 'if 'if-not 'when 'when-not 'if-let 'when-let 'if-some 'when-some}
+                                     (#{'do 'if 'if-not 'when 'when-not 'if-let 'when-let 'if-some 'when-some 'when-first}
                                       (builtin-head ctx form)))
                             (volatile! nil))
              analysis (cond-> ctx
@@ -5048,10 +5048,8 @@
 (defmethod special 'if-let [ctx node _] (if-let-form ctx node false))
 (defmethod special 'if-some [ctx node _] (if-let-form ctx node true))
 
-(defn- when-let-form [ctx node some?]
-  (let [[bindings & body] (args-of node)
-        [p init] (:children bindings)
-        ty (eff ctx (infer ctx init))
+(defn- when-bound [ctx node p init body some?]
+  (let [ty (eff ctx (infer ctx init))
         positive (if some? (t/remove-nil (:env ctx) ty) (truth-part (:env ctx) ty true))
         negative (if some? (nil-part (:env ctx) ty) (truth-part (:env ctx) ty false))
         [tc fc] (binding-test-contexts ctx init some?)]
@@ -5060,8 +5058,30 @@
                              (infer-bound-body (bind-conditional-pattern tc p init positive) body nil))
                          (if (or (nil? fc) (= :never (:t negative))) t/never t/nil-t)])))
 
+(defn- when-let-form [ctx node some?]
+  (let [[bindings & body] (args-of node)
+        [p init] (:children bindings)]
+    (when-bound ctx node p init body some?)))
+
 (defmethod special 'when-let [ctx node _] (when-let-form ctx node false))
 (defmethod special 'when-some [ctx node _] (when-let-form ctx node true))
+
+(defmethod special 'when-first [ctx node _]
+  (let [[bindings & body] (args-of node)
+        [pattern source & extra] (:children bindings)]
+    (if (and (= :vector (:op bindings)) source (empty? extra))
+      (let [temporary {:op :sym :val (gensym "when_first__") :synthetic true
+                       :pos (:pos source) :display (parse/unparse source)}
+            prefix {:op :list :pos (:pos source) :synthetic true}
+            sequence (assoc prefix :children [{:op :sym :val 'clojure.core/seq} source])
+            element (assoc prefix :children [{:op :sym :val 'clojure.core/first} temporary]
+                                  :display (str "(first " (parse/unparse source) ")"))
+            bound-body (assoc prefix :children (into [{:op :sym :val 'clojure.core/let}
+                                                     {:op :vector :children [pattern element]}]
+                                                    body))]
+        (when-bound ctx node temporary sequence [bound-body] false))
+      (do (report! ctx node "TSP2554" "when-first expects a two-form binding vector")
+          t/unknown))))
 
 (defmethod special 'cond [ctx node _]
   (loop [ctx ctx pairs (partition 2 (args-of node)) out []]

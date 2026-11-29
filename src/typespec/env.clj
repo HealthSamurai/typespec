@@ -497,7 +497,7 @@
         defmethod (mapcat :body (:arities (defmethod-parts form)))
         (fn fn*) (function-bodies (rest (:children form)))
         (def defonce) (when-let [init (definition-initializer form)] [init])
-        (let let* loop loop* binding with-open if-let if-some when-let when-some)
+        (let let* loop loop* binding with-open if-let if-some when-let when-some when-first)
         (concat (binding-values a) more)
         time (when (and a (empty? more)) [a])
         case (concat [a] (map second (partition 2 more))

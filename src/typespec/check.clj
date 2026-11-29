@@ -9230,14 +9230,20 @@
 (defmethod special 'take-last [ctx node _]
   (check-sequence-slice ctx node 'take-last false (partial limited-sequence ctx true)))
 
-(defmethod special 'split-at [ctx node _]
+(defn- check-split-sequence [ctx node head prefix-kind]
   (check-sequence-slice
-   ctx node 'split-at false
+   ctx node head false
    (fn [source limit]
      (apply t/union
             (for [member (t/members (:env ctx) source)]
-              (t/tuple [(limited-sequence ctx false member limit)
+              (t/tuple [(assoc (limited-sequence ctx false member limit) :kind prefix-kind)
                         (skipped-sequence ctx member limit false)]))))))
+
+(defmethod special 'split-at [ctx node _]
+  (check-split-sequence ctx node 'split-at :seq))
+
+(defmethod special 'splitv-at [ctx node _]
+  (check-split-sequence ctx node 'splitv-at :vector))
 
 (defmethod special 'repeat [ctx node _]
   (let [[amount _ :as args] (args-of node)

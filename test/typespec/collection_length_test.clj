@@ -1302,6 +1302,29 @@
   (is (nil? (nthnext nil :unused)))
   (is (thrown? ClassCastException (nthnext [] :invalid))))
 
+(deftest splitv-at-keeps-the-prefix-vector-and-tail-positions-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef parts :args (s/cat :items (s/tuple int? string? keyword?)))
+(defn parts [items] (splitv-at 2 items))
+(s/fdef head :args (s/cat :head (s/tuple int? string?)) :ret string?)
+(defn head [[_ label]] label)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/head (first (a/parts [1 \"ready\" :tail])))
+(inc (first (second (a/parts [1 \"ready\" :tail]))))
+(a/head (second (a/parts [1 \"ready\" :tail])))
+(splitv-at 0 42)
+(splitv-at 1)
+(nth (first (splitv-at 1 [1 \"ready\"])) 1)
+(subs (first (second (splitv-at 0 [\"ok\"]))) 0)
+(inc (first (first (splitv-at 0.5 [1 \"ready\"]))))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"] [7 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (let [[prefix tail] (splitv-at 2 [1 "ready" :tail])]
+    (is (= [true true [1 "ready"] [:tail]] [(vector? prefix) (seq? tail) prefix (vec tail)])))
+  (is (thrown? IllegalArgumentException (splitv-at 0 42))))
+
 (deftest split-at-keeps-the-positions-in-both-parts
   (let [r (checked "(let [[head tail] (split-at 1 [1 \"word\"])] (str (first head) (str/upper-case (first tail))))
 (first (second (split-at 0 [\"whole\"])))

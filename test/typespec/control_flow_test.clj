@@ -36,6 +36,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest every-predicate-refines-vector-elements-and-tuple-positions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::text (s/nilable string?))
+(s/fdef strip :args (s/cat :items (s/coll-of ::text :kind vector?)) :ret vector?)
+(defn strip [items]
+  (if (every? string? items) (mapv #(subs % 1) items) []))
+(s/fdef first-text :args (s/cat :items (s/tuple ::text ::text)) :ret string?)
+(defn first-text [items]
+  (let [only-text? (every? string? items)]
+    (if only-text? (subs (nth items 0) 1) \"\")))
+(s/fdef bad :args (s/cat :items (s/tuple ::text ::text)) :ret string?)
+(defn bad [items]
+  (if (every? string? items) (str (inc (nth items 0))) (subs (nth items 0) 1)))
+(s/fdef empty-only :args (s/cat :items (s/coll-of int? :kind vector?)) :ret keyword?)
+(defn empty-only [items]
+  (if (not-every? string? items) :nonempty (if (= 0 (count items)) :empty 42)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/strip [\"ready\" \"done\"])
+(a/strip [\"ready\" nil])
+(a/strip [\"ready\" 9])
+(a/first-text [\"\" nil])
+(a/empty-only [])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 12 "TSP2345"] ["api.clj" 12 "TSP2531"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest sequential-guards-preserve-tuple-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::column (s/or :keyword keyword? :symbol symbol? :aliased (s/tuple any? keyword?)))

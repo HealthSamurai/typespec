@@ -40,7 +40,7 @@
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
-         java-element-type quietly)
+         java-element-type quietly filter-splitter)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -1137,6 +1137,31 @@
 (defn- logical-contexts [ctx args and?]
   (short-circuit-contexts ctx args narrow and?))
 
+(defn- every-vector-parts [split member]
+  (cond
+    (= :nil (:t member)) [member nil]
+    (not (and (= :coll (:t member)) (= :vector (:kind member)))) [member member]
+    (:items member)
+    (let [parts (mapv split (:items member))
+          items (mapv first parts)]
+      [(when-not (some #{t/never} items)
+         (assoc member :items items :of (apply t/union items)))
+       (when-not (every? #(= t/never (second %)) parts) member)])
+    :else
+    (let [[lower upper] (length/bounds member)
+          [accepted rejected] (split (:of member))]
+      [(cond
+         (= 0 upper) member
+         (not= t/never accepted) (assoc member :of accepted)
+         (zero? lower) (length/with-bounds (assoc member :of t/never) 0 0))
+       (when (and (not= 0 upper) (not= t/never rejected)) member)])))
+
+(defn- every-vector-contexts [ctx head predicate source]
+  (when-not (:guards-disabled? ctx)
+    (when-let [split (filter-splitter ctx predicate)]
+      (when-let [branches (refine-path ctx source (partial every-vector-parts split))]
+        (if (= 'every? head) branches (vec (rseq branches)))))))
+
 (defn- literal-set-guard [node]
   (let [[operator subject & more] (:children node)
         members (:children operator)]
@@ -1167,6 +1192,7 @@
               (literal-set-guard node)
               (env/predicate-combination-test (partial builtin-head ctx) node)
               (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
+                 'every? 'not-every?
                  'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
       {:test node
        :head head
@@ -1317,6 +1343,9 @@
 
       (and (= 'contains? h) (= 2 (count args)))
       (or (presence-contexts ctx a b) (closed-map-key-contexts ctx a b) [ctx ctx])
+
+      (and (#{'every? 'not-every?} h) (= 2 (count args)))
+      (or (every-vector-contexts ctx h a b) [ctx ctx])
 
       (and (= 'instance? h) (= 2 (count args)) (= :sym (:op a)))
       (or (when-let [c (t/resolve-class (:imports (:file ctx)) (:val a))]

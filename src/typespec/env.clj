@@ -894,6 +894,8 @@
     (case head
       and (mapcat #(precondition-key-facts env file %) args)
       or (disjunction-fact (partial precondition-key-facts env file) test args)
+      nil (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
+            (precondition-key-facts env file expanded))
       contains? (when (and (= :sym (:op argument)) (= :kw (:op key)) (empty? more)
                            (empty? (:directives argument)) (empty? (:directives key))
                            (not (tag-node argument)) (not (tag-node key)))

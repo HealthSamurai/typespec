@@ -999,6 +999,27 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest predicate-combinators-refine-projected-fields-in-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn title [opts]
+  {:pre [(map? opts) ((some-fn nil? string?) (get opts :title))]}
+  (or (:title opts) \"untitled\"))
+(defn port [opts]
+  {:pre [(map? opts) ((every-pred int? pos-int?) (:port opts))]}
+  (inc (:port opts)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/title {})
+(a/title {:title nil})
+(a/title {:title \"ready\"})
+(a/title {:title 42})
+(a/port {:port 3})
+(a/port {:port 0})
+(a/port {})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2322"] ["client.clj" 7 "TSP2322"] ["client.clj" 8 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest alternative-preconditions-join-types-of-the-same-map-field
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn title [opts]

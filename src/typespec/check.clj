@@ -9411,7 +9411,7 @@
       (when (<= (* (max 1 width) (partition-count count-items step)) map-path-budget)
         (mapv #(subvec items (int %) (int (min count-items (+' % width)))) (range 0 count-items step))))))
 
-(defn- partition-all-type [chunk-kind ctx source size step]
+(defn- partition-all-type [chunk-kind ctx source size step _]
   (t/with-assumption
    (apply t/union
           (for [member (t/members (:env ctx) source)
@@ -9438,33 +9438,70 @@
     (or (= 0 length) (and length size (< length size))) 0
     (and length size) (partition-count (inc' (-' length (max 1 size))) step)))
 
-(defn- partition-vector-type [ctx source size step]
-  (t/with-assumption
-   (apply t/union
-          (for [member (t/members (:env ctx) source)
-                :let [member (or (map-entry-sequence member) member)
-                      [lo hi] (sequence-member-bounds member)
-                      minimum (or (full-partition-count lo size step)
-                                  (if (and (pos? lo) size (<= 0 size lo)) 1 0))
-                      maximum (full-partition-count hi size step)
-                      positions (some->> (fixed-vector-partitions (:items member) size step)
-                                         (take-while #(= size (count %)))
-                                         (mapv t/tuple))
-                      chunk (cond
-                              (= 0 maximum) t/never
-                              positions (apply t/union positions)
-                              size (length/with-bounds (coll-of :vector (member-element member)) size size)
-                              :else (coll-of :vector (member-element member)))]]
-            (cond-> (length/with-bounds (coll-of :seq chunk) minimum maximum)
-              positions (assoc :items positions))))
-   (t/assumption source)))
+(defn- partition-vector-count [length size step padded?]
+  (let [full (full-partition-count length size step)]
+    (cond
+      (not padded?) full
+      (or (nil? length) (nil? full)) nil
+      (zero? length) 0
+      (or (zero? full) (< (*' full step) length)) (inc' full)
+      :else full)))
+
+(defn- padded-vector-chunk [ctx items size pad]
+  (let [needed (max 0 (-' size (count items)))]
+    (apply t/union
+           (for [extra (t/members (:env ctx) (limited-sequence ctx false pad needed))
+                 :let [[lo hi] (length/bounds extra)]]
+             (cond
+               (= 0 hi) (t/tuple items)
+               (:items extra) (t/tuple (into items (:items extra)))
+               :else (length/with-bounds (coll-of :vector (apply t/union (:of extra) items))
+                                         (+' (count items) lo) (some-> hi (+' (count items)))))))))
+
+(defn- partition-vector-type [ctx source size step padding]
+  (let [{pad :type pad-node :node} padding
+        bad-pad (when padding (unsupported-sequence-member ctx pad))]
+    (t/with-assumption
+     (apply t/union
+            (for [type (t/members (:env ctx) source)]
+              (let [member (or (map-entry-sequence type) type)
+                    [lo hi] (sequence-member-bounds member)
+                    minimum (or (partition-vector-count lo size step padding)
+                                (if (and (pos? lo) (or padding (and size (<= 0 size lo)))) 1 0))
+                    maximum (partition-vector-count hi size step padding)
+                    full-count (full-partition-count hi size step)
+                    exact-count? (and (= lo hi) maximum full-count)
+                    pad-possible? (and padding (or (not exact-count?) (> maximum full-count)))
+                    bad-padding? (and bad-pad exact-count? pad-possible? size (pos? size))
+                    positions (when-let [groups (fixed-vector-partitions (:items member) size step)]
+                                (let [[full partial] (split-with #(= size (count %)) groups)]
+                                  (cond-> (mapv t/tuple full)
+                                    (and padding (seq partial))
+                                    (conj (if bad-padding?
+                                            t/unknown
+                                            (padded-vector-chunk ctx (first partial) size pad))))))
+                    width (some-> size (max 0))
+                    element (cond-> (member-element member)
+                              pad-possible? (t/union (elem-type ctx pad)))
+                    chunk (cond
+                            (= 0 maximum) t/never
+                            positions (apply t/union positions)
+                            (= 0 width) (length/with-bounds (coll-of :vector t/never) 0 0)
+                            width (length/with-bounds (coll-of :vector element)
+                                                      (if pad-possible? 1 width) width)
+                            :else (coll-of :vector element))]
+                (when bad-padding?
+                  (report! ctx pad-node "TSP2345" (str "partitionv cannot sequence padding " (t/show bad-pad))))
+                (cond-> (length/with-bounds (coll-of :seq chunk) minimum maximum)
+                  positions (assoc :items positions)))))
+     (or (t/assumption source) (t/assumption pad)))))
 
 (defn- check-partitions [ctx node head transducer? partition-type]
-  (let [[n step-or-coll coll :as args] (args-of node)
+  (let [[n step-or-coll & _ :as args] (args-of node)
         types (mapv #(infer ctx %) args)
         arity (count args)]
     (cond
-      (not (or (#{2 3} arity) (and transducer? (= 1 arity))))
+      (not ((if transducer? #{1 2 3} #{2 3 4}) arity))
       (do (report! ctx node "TSP2554" (str head " expects " (if transducer? "1, 2 or 3" "2, 3 or 4") " arguments"))
           t/unknown)
 
@@ -9476,17 +9513,18 @@
                     (let [v (:val (t/resolve-t env ty))]
                       (when (integer? v) v)))]
         (assignable! ctx n (first types) (t/prim :number))
-        (when coll
+        (when (<= 3 arity)
           (assignable! ctx step-or-coll (second types) (t/prim :number)))
         (if (= 1 arity)
           t/unknown
           (let [source (eff ctx (peek types))
                 size (value (first types))
-                step (if coll (value (second types)) size)]
+                step (if (<= 3 arity) (value (second types)) size)
+                padding (when (= 4 arity) {:node (nth args 2) :type (nth types 2)})]
             (if-let [invalid (unsupported-sequence-member ctx source)]
               (do (report! ctx (last args) "TSP2345" (str head " cannot sequence " (t/show invalid)))
                   t/unknown)
-              (partition-type ctx source size step))))))))
+              (partition-type ctx source size step padding))))))))
 
 (defmethod special 'partition-all [ctx node _]
   (check-partitions ctx node 'partition-all true (partial partition-all-type :seq)))
@@ -9495,9 +9533,7 @@
   (check-partitions ctx node 'partitionv-all true (partial partition-all-type :vector)))
 
 (defmethod special 'partitionv [ctx node _]
-  (if (= 4 (count (args-of node)))
-    ::none
-    (check-partitions ctx node 'partitionv false partition-vector-type)))
+  (check-partitions ctx node 'partitionv false partition-vector-type))
 
 (defn- interposed-length [size]
   (when (some? size)

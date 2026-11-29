@@ -1302,6 +1302,28 @@
   (is (nil? (nthnext nil :unused)))
   (is (thrown? ClassCastException (nthnext [] :invalid))))
 
+(deftest partitionv-padding-preserves-positions-and-requires-seq-only-when-used
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef padded :args (s/cat :items (s/tuple int?)))
+(defn padded [items] (partitionv 2 2 [\"pad\"] items))
+(s/fdef pair :args (s/cat :item (s/tuple int? string?)) :ret string?)
+(defn pair [[_ label]] label)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/pair (first (a/padded [7])))
+(a/pair (first (partitionv 2 2 [:wrong] [7])))
+(a/pair (first (partitionv 2 2 nil [7])))
+(a/pair (first (partitionv 2 2 42 [7 \"complete\"])))
+(first (partitionv 2 2 42 [7]))
+(nth (a/padded [7]) 1)
+(subs (second (last (partitionv 2 1 [\"end\"] [1 2 :tail]))) 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[3 "TSP2345"] [4 "TSP330-01"] [6 "TSP2345"] [7 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= [[7 "complete"]] (vec (partitionv 2 2 42 [7 "complete"]))))
+  (is (= [[7]] (vec (partitionv 2 2 nil [7]))))
+  (is (thrown? IllegalArgumentException (first (partitionv 2 2 42 [7])))))
+
 (deftest partitionv-keeps-only-complete-vector-groups
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef chunks :args (s/cat :items (s/tuple int? string? keyword?)))

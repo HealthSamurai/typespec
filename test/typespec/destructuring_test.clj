@@ -603,6 +603,38 @@
     (is (nil? (index-stage nil)))
     (is (= {:aggregation [1] :order-by '(2 1)} (index-stage {:aggregation [1] :order-by [1 2]})))))
 
+(deftest map-alias-nil-is-allowed-for-resolved-lookup-receivers
+  (let [provider (parse/parse-string "options.clj"
+                   "(ns options (:refer-clojure :rename {get lookup}))
+(defn field-default [{:keys [fallback] :or {fallback \"none\"} :as options}]
+  (lookup options :label fallback))
+(defn keyword-default [{:keys [fallback] :or {fallback \"none\"} :as options}]
+  (:label options fallback))
+(defn fully-qualified [{:keys [label] :as options}]
+  (let [lookup (constantly :ignored)] (clojure.core/get options :label)))
+(defn shadowed [{:keys [label] :as options}]
+  (let [{:keys [reader/lookup]} {:reader/lookup (fn [x _] (.toString x))}]
+    (lookup options :label)))
+(defn invoked [{:keys [label] :as options}] (options :label))
+(defn empty-path [{:keys [label] :as options}] (get-in options []))
+(defmacro wrapper [body] body)
+(defn opaque [{:keys [label] :as options}] (wrapper (lookup options :label)))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [options :as o]))
+(o/field-default nil)
+(o/keyword-default nil)
+(o/fully-qualified nil)
+(o/field-default 1)
+(o/shadowed nil)
+(o/invoked nil)
+(o/empty-path nil)
+(o/opaque nil)")
+        result (check/check-files [client provider] {})
+        issues (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") (range 5 10))
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
 (deftest conditional-threading-allows-nil-options-when-its-field-skips-the-use
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef attach :args (s/cat :value any? :opts map?) :ret map?)

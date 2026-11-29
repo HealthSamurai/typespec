@@ -844,6 +844,55 @@
           (mapcat #(tree-seq (fn [node] (and (:children node) (not= :quote (:op node))))
                              :children %) body))))
 
+(def ^:private nil-safe-map-reads
+  {'get #{2 3} 'contains? #{2} 'find #{2} 'select-keys #{2} 'keys #{1} 'vals #{1}})
+
+(def ^:private nil-safe-alias-contexts
+  '#{let let* loop loop* if if-not when when-not if-let when-let if-some when-some
+     do and or case cond condp try catch finally})
+
+(defn- known-alias-context? [file node]
+  (let [operator (first (:children node))
+        head (precondition-head file node)]
+    (or (= :kw (:op operator))
+        (nil-safe-alias-contexts head)
+        (when head
+          (let [ns-sym (symbol (or (namespace head) "clojure.core"))
+                name-sym (symbol (name head))]
+            (and (contains? (core/stdlib-publics ns-sym) name-sym)
+                 (not (core/stdlib-macro? (symbol (str ns-sym) (str name-sym))))))))))
+
+(defn- nil-safe-map-alias? [file params pattern body]
+  (when-let [alias (:val (attr-get pattern :as))]
+    (let [alias? #(and (= :sym (:op %)) (= alias (:val %)))
+          descend (fn [node] (when-not (= :quote (:op node)) (:children node)))
+          nodes (vec (take 257 (mapcat #(tree-seq descend descend %) body)))
+          ;; A nested destructuring can shadow a lookup, including via :keys.
+          possible-bindings (into (set (parameter-bindings params))
+                                  (comp (filter #(#{:vector :map} (:op %)))
+                                        (mapcat parameter-bindings)
+                                        (filter #(contains? nil-safe-map-reads (t/core-name file %))))
+                                  nodes)
+          file (update file :locals #(into (set %) possible-bindings))]
+      (and (<= (count nodes) 256)
+           (not-any? alias? body)
+           (not (uses-map-alias? pattern [(attr-get pattern :or)]))
+           (not-any? #(#{'with-redefs 'with-redefs-fn 'alter-var-root 'eval 'load-string}
+                        (precondition-head file %)) nodes)
+           (not-any? #(and (= :list (:op %)) (not (known-alias-context? file %))
+                           (uses-map-alias? pattern [%])) nodes)
+           (every? (fn [node]
+                     (let [children (descend node)]
+                       (or (not-any? alias? children)
+                           (let [[operator receiver & more] children
+                                 arity (count (rest children))]
+                             (and (= :list (:op node)) (alias? receiver)
+                                  (not (alias? operator)) (not-any? alias? more)
+                                  (if (= :kw (:op operator))
+                                    (<= 1 arity 2)
+                                    (contains? (nil-safe-map-reads (precondition-head file node)) arity)))))))
+                   nodes)))))
+
 (defn- guard-skips-map-alias-on-nil? [file params pattern body]
   (when-let [alias (attr-get pattern :as)]
     (let [pairs (partition 2 (:children pattern))
@@ -883,6 +932,7 @@
     (if (and (= :map (:t type)) (:inferred type) (empty? (:req type))
              (not (seq (pre-conditions body)))
              (or delegated-nil? (not (uses-map-alias? node body))
+                 (nil-safe-map-alias? file params node body)
                  (guard-skips-map-alias-on-nil? file params node body)))
       (t/union type t/nil-t)
       type)))

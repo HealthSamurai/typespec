@@ -1437,6 +1437,27 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-refines-nullable-collection-inputs
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::vector (s/coll-of string? :kind vector?))
+(s/def ::present (s/and (s/nilable ::vector) #(pos? (count %))))
+(s/def ::empty (s/and (s/nilable ::vector) #(zero? (count %))))
+(s/fdef label :args (s/cat :x ::present) :ret string?)
+(defn label [x] (get x 0))
+(s/fdef measure :args (s/cat :x ::empty) :ret #{0})
+(defn measure [x] (count x))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label [\"ok\"])
+(a/label nil)
+(a/label [])
+(a/measure nil)
+(a/measure [])
+(a/measure [\"bad\"])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP330-01"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spec-count-inspects-nonconforming-collection-inputs
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::input (s/nonconforming (s/coll-of int? :kind vector? :into #{})))

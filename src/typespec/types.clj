@@ -1936,16 +1936,22 @@
     nil))
 
 (defn- count-preserving-input [ctx form seen]
-  (let [simple-shape (some-> (core-name ctx form) pred-prims prim count-shape)]
+  (let [simple-shape (some-> (core-name ctx form) pred-prims prim count-shape)
+        operator (when (seq? form) (type-form-op ctx (first form)))]
     (cond
       (qualified-keyword? form) (named-spec-input ctx form seen count-preserving-input)
       simple-shape simple-shape
-      (and (seq? form) (= :s/nonconforming (type-form-op ctx (first form))))
+      (= :s/nilable operator)
+      (when (= 2 (count form))
+        (when-let [inner (count-preserving-input ctx (second form) seen)]
+          (vary-meta (union inner nil-t) merge (select-keys (meta inner) [::referenced-specs]))))
+
+      (= :s/nonconforming operator)
       (when-let [inner (wrapped-spec-form :s/nonconforming form)]
         (let [input (conjunction-input-shape ctx inner seen)]
           (when (#{:coll :map-of} (:t input)) input)))
 
-      (and (seq? form) (= :s/coll-of (type-form-op ctx (first form))))
+      (= :s/coll-of operator)
       (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
         (when (and (= 'vector? (core-name ctx kind)) (nil? into))
           (let [model (parse-type ctx form)]
@@ -1962,21 +1968,24 @@
                  :else (length/with-bounds input lower upper))
       (meta input))))
 
+(defn- refine-count-shapes [input bounds]
+  (let [shapes (mapv count-shape (if (= :union (:t input)) (:types input) [input]))]
+    (when (every? some? shapes)
+      (vary-meta (apply union (map #(refine-count-bounds % bounds) shapes))
+                 merge (meta input)))))
+
 (defn refine-count-predicate
   "Apply a recognized count predicate to a known collection or string shape."
   [ctx input predicate]
-  (let [shapes (mapv count-shape (if (= :union (:t input)) (:types input) [input]))]
-    (when (every? some? shapes)
-      (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
-        (vary-meta (apply union (map #(refine-count-bounds % bounds) shapes))
-                   merge (meta input))))))
+  (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
+    (refine-count-shapes input bounds)))
 
 (defn- count-range-spec [ctx forms]
   (when (= 2 (count forms))
     (let [[source predicate] forms]
       (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
         (when-let [input (count-preserving-input ctx source #{})]
-          (refine-count-bounds input bounds))))))
+          (refine-count-shapes input bounds))))))
 
 (defn- scalar-brand-base? [base]
   (or (and (= :prim (:t base))

@@ -126,6 +126,27 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest computed-dissoc-retains-record-and-removal-alternatives
+  (let [result (checked
+                "(ns sample.record-remove (:require [clojure.spec.alpha :as s]))
+(defrecord Row [label n])
+(s/fdef checked :args (s/cat :key string?) :ret Row)
+(defn checked [key] (dissoc (->Row \"old\" 3) key))
+(s/fdef safe :args (s/cat :key string?))
+(defn safe [key] (dissoc (->Row \"old\" 3) key))
+(s/fdef remove-key :args (s/cat :key keyword?))
+(defn remove-key [key] (apply dissoc [(->Row \"old\" 3) key]))
+(s/fdef guarded :args (s/cat :key keyword?) :ret string?)
+(defn guarded [key] (let [value (remove-key key)] (if (instance? Row value) (subs (:label value) 0) \"\")))"
+                "(ns sample.client (:require [sample.record-remove :as a]))
+(subs (:label (a/safe \"label\")) 0)
+(subs (:label (a/remove-key :label)) 0)
+(subs (a/guarded :label) 0)")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 3 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest dissoc-uses-record-fields-from-hints-and-specs
   (let [result (checked
                 "(ns sample.record-remove (:require [clojure.spec.alpha :as s]))

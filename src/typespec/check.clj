@@ -1041,6 +1041,9 @@
     [(when-not (#{:nil :never} (:t leaf)) leaf)
      (when (#{:nil :unknown :any} (:t leaf)) t/nil-t)]
 
+    (and (:plain-map? leaf) (contains? (get-in ctx [:env :record-classes]) class-name))
+    [nil leaf]
+
     (and (= "clojure.lang.Sequential" class-name)
          (= :prim (:t leaf)) (#{:keyword :symbol} (:name leaf)))
     [nil leaf]
@@ -6718,7 +6721,7 @@
 
 (defn- dissoc-map-key [shape key track-absence?]
   (cond-> (-> shape (update :req dissoc key) (update :opt dissoc key) (forget-unchecked-key key))
-    (contains? (get-in shape [:record :fields]) key) (dissoc :record)
+    (contains? (get-in shape [:record :fields]) key) (-> (dissoc :record) (assoc :plain-map? true))
     (and (or track-absence? (:unchecked-extra-keys? shape)) (not (:complete-keys? shape)))
     (assoc-in [:opt key] t/never)))
 
@@ -7000,6 +7003,16 @@
               (dissoc shape :fresh) keys)
       shape)))
 
+(defn- dissoc-computed-record-key [env member key-type]
+  (let [possible (into [] (comp (filter #(not= :mismatch (:status (t/sub-result env (literal-type %) key-type))))
+                               (take (inc map-path-budget)))
+                        (keys (:req member)))
+        unchanged (cond-> (dissoc member :fresh)
+                    (:map-index member) (update :map-index dissoc :min-count))]
+    (if (<= (count possible) map-path-budget)
+      (apply t/union unchanged (map #(dissoc-map-key unchanged % true) possible))
+      (t/prim :map))))
+
 (defn- dissoc-input-types [ctx mty ks typed-keys]
   (let [env (:env ctx)
         members (mapv (partial source-record-shape env) (t/members env mty))
@@ -7020,7 +7033,14 @@
           variants (t/with-assumption
                     (apply t/union (map (fn [[member & keys]] (dissoc-map-keys member keys true)) variants))
                     (or (t/assumption mty) (some t/assumption key-types)))
-          :else (apply t/union (map #(or (map-index-domain %) (forget-map-keys ctx %)) members)))))))
+          :else
+          (let [key-type (when (= 1 (count key-types)) (first key-types))]
+            (apply t/union
+                   (for [member members]
+                     (if (and key-type (:record member))
+                       (t/with-assumption (dissoc-computed-record-key env member key-type)
+                                          (or (t/assumption mty) (t/assumption key-type)))
+                       (or (map-index-domain member) (forget-map-keys ctx member)))))))))))
 
 (defmethod special 'dissoc [ctx node _]
   (let [[m & keys] (args-of node)]

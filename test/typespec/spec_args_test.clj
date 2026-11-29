@@ -999,6 +999,27 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest incompatible-field-preconditions-are-reported-at-the-test
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn impossible [opts]
+  {:pre [(map? opts)
+         (string? (:value opts))
+         (number? (get opts :value))]}
+  :done)
+(defn exact [opts]
+  {:pre [(map? opts)
+         (number? (:value opts))
+         (int? (:value opts))]}
+  (:value opts))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/exact {:value 7}))
+(a/exact {:value \"7\"})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 5 "TSP114-01"] ["client.clj" 3 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (str/includes? (:message (first issues)) "(:value opts)"))))
+
 (deftest negated-nil-checks-infer-map-field-presence
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn with-label [opts]

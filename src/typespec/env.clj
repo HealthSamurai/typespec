@@ -966,6 +966,15 @@
     (incompatible-preconditions? env previous type) t/never
     :else previous))
 
+(defn- combine-preconditions [env previous type test subject conflict!]
+  (let [combined (cond
+                   (nil? previous) type
+                   (= t/never previous) previous
+                   :else (intersect-precondition env previous type))]
+    (when (and previous (= t/never combined) (not= t/never previous))
+      (conflict! test subject previous type))
+    combined))
+
 (defn- pre-types [env params facts conflict!]
   (when-let [conditions (seq facts)]
     (let [fixed (into #{}
@@ -976,14 +985,7 @@
                                   nil)))
                       (:fixed (split-params params)))]
       (reduce (fn [facts [param type test]]
-                (let [previous (get facts param)
-                      next-type (cond
-                                  (nil? previous) type
-                                  (= t/never previous) previous
-                                  :else (intersect-precondition env previous type))]
-                  (when (and previous (= t/never next-type) (not= t/never previous))
-                    (conflict! test param previous type))
-                  (assoc facts param next-type)))
+                (update facts param #(combine-preconditions env % type test param conflict!)))
               {} (filter (fn [[param type _ key]] (and type (nil? key) (fixed param))) conditions)))))
 
 (defn pattern-type
@@ -1110,14 +1112,13 @@
     (:str :num :kw :bool) (t/lit (:val node))
     nil))
 
-(defn- apply-precondition-fields [env type facts]
+(defn- apply-precondition-fields [env type facts conflict!]
   (if (and (seq facts) (or (= :map (:t type)) (= (t/prim :map) type)))
-    (reduce (fn [shape [_ field-type _ key]]
+    (reduce (fn [shape [param field-type test key]]
               (let [current (or (get-in shape [:req key]) (get-in shape [:opt key]) t/unknown)
-                    field (cond
-                            (nil? field-type) current
-                            (= :unknown (:t current)) field-type
-                            :else (intersect-precondition env current field-type))
+                    field (if field-type
+                            (combine-preconditions env current field-type test (list key param) conflict!)
+                            current)
                     required? (or (contains? (:req shape) key) (nil? field-type)
                                   (= :mismatch (:status (t/sub-result env t/nil-t field-type))))]
                 (if required?
@@ -1189,7 +1190,7 @@
                                                         type (or (when (= :sym (:op node)) (get pre name))
                                                                  (precondition-map-fields
                                                                   env node (positional-pattern-type env file params node body (forwarded? index)) pre))]
-                                                    (apply-precondition-fields env type (get field-facts name)))))
+                                                    (apply-precondition-fields env type (get field-facts name) conflict!))))
                                             (range) fixed)
                               :ret (or (:declared-return-type (:name parts))
                                        (:type (return-hint file (:name parts) params))

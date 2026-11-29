@@ -236,15 +236,15 @@
       (when (= :num (:op initializer))
         (:val initializer)))))
 
-(defn- malli-length-bounds [properties]
+(defn- malli-length-bounds [context properties]
   (if-not properties
     [0 nil]
     (when-let [options (schema-options properties)]
-      (let [bounds (select-keys options [:min :max])]
+      (let [bounds (update-vals (select-keys options [:min :max]) (partial malli-integer-bound context))]
         (when (and (every? #(or (contains? bounds %) (schema-metadata-key? %)) (keys options))
-                   (every? #(and (integer? (:val %)) (<= 0 (:val %) Integer/MAX_VALUE)) (vals bounds)))
-          (let [lower (get-in bounds [:min :val] 0)
-                upper (get-in bounds [:max :val])]
+                   (every? #(and (integer? %) (<= 0 % Integer/MAX_VALUE)) (vals bounds)))
+          (let [lower (get bounds :min 0)
+                upper (:max bounds)]
             (when (or (nil? upper) (<= lower upper)) [lower upper])))))))
 
 (defn- malli-int-type [context properties]
@@ -258,9 +258,9 @@
             (t/fixed-int-range lower (inc' upper)))
           t/fixed-integer-type)))))
 
-(defn- malli-collection-type [kind read-schema args]
+(defn- malli-collection-type [context kind read-schema args]
   (let [[properties schemas] (if (= :map (:op (first args))) [(first args) (rest args)] [nil args])
-        [lower upper] (malli-length-bounds properties)
+        [lower upper] (malli-length-bounds context properties)
         map-of? (= kind :map-of)]
     (when (and (some? lower) (= (if map-of? 2 1) (count schemas)))
       (let [[element value] (map #(or (read-schema %) t/unknown) schemas)
@@ -371,7 +371,7 @@
     (when (and (= :kw (:op head)) (empty? (:directives head)))
       (case kind
         :string (when (<= (count args) 1)
-                  (when-let [[lower upper] (malli-length-bounds (first args))]
+                  (when-let [[lower upper] (malli-length-bounds context (first args))]
                     (length/with-bounds (t/prim :string) lower upper)))
         :int (when (<= (count args) 1) (malli-int-type context (first args)))
         (:schema :ref) (let [[child & more] children]
@@ -409,7 +409,7 @@
         :tuple (when children
                  (t/tuple-contract (mapv #(or (read-schema %) t/unknown) children)))
         (:map-of :sequential :vector :set)
-        (malli-collection-type kind read-schema args)
+        (malli-collection-type context kind read-schema args)
         (when (and children (empty? children)) (malli-builtin-types kind))))))
 
 (defn- malli-predicate-type [context sym]

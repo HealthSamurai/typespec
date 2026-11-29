@@ -1062,6 +1062,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-length-bounds-read-stable-source-vars
+  (let [options (parse/parse-string "options.clj" "(ns options)
+(def minimum 2)
+(def maximum 3)
+(def ^:dynamic *maximum* 3)")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [options :as o]))
+(m/defn label [value :- [:string {:min o/minimum :max o/maximum}]] value)
+(m/defn names [value :- [:vector {:min o/minimum :max o/maximum} :string]] value)
+(m/defn dynamic-label [value :- [:string {:max o/*maximum*}]] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [options :as o]))
+(a/label \"ab\")
+(a/label \"😀\")
+(a/label \"a\")
+(a/label \"abcd\")
+(a/names [\"a\" \"b\"])
+(a/names [\"a\"])
+(a/names [\"a\" \"b\" \"c\" \"d\"])
+(binding [o/*maximum* 4] (a/dynamic-label \"abcd\"))")
+        issues (:diagnostics
+                (check/check-files [client api options]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 7 "TSP330-01"] ["client.clj" 8 "TSP330-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-resolves-stable-regex-pattern-vars
   (let [patterns (parse/parse-string "patterns.clj" "(ns patterns)
 (def Label #\"^item-\")

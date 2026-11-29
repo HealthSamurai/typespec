@@ -39,7 +39,7 @@
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
-         reduction-result)
+         reduction-result known-transducer-form? transducer-construction)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -418,6 +418,7 @@
       (update :params #(if param (conj (or % #{}) sym) (disj (or % #{}) sym)))
       (assoc-in [:binding-ids sym] (Object.))
       (update :projections dissoc sym)
+      (update :local-transducers dissoc sym)
       (update :conditions dissoc sym)
       (update :contextual-params dissoc sym)
       (update :missing-of dissoc sym)))
@@ -2800,6 +2801,19 @@
 (defn- callback-scope [{:keys [ctx group-scope]}]
   (if group-scope @group-scope ctx))
 
+(defn- local-transducer [ctx node]
+  (when-not (env/tag-node node)
+    (get-in ctx [:local-transducers (plain-local ctx node)])))
+
+(defn- capture-transducer [ctx node pending]
+  (or (local-transducer ctx node)
+      (when (known-transducer-form? ctx node)
+        (let [capture (dissoc ctx :pending-callbacks :pending-transducers)
+              type (probe capture #(transducer-construction % node))
+              transducer {:ctx capture :node node :type type :used? (volatile! false)}]
+          (vswap! pending conj transducer)
+          transducer))))
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -2812,9 +2826,12 @@
                                    (let [callback (local-callback (dissoc ctx :pending-callbacks) init)]
                                      (vswap! pending conj callback)
                                      callback))))
-                  ty (if callback
-                       (callback-local-type callback)
-                       (dissoc (infer ctx init) :fresh))
+                  transducer (when (and defer? (not callback) (:pending-transducers ctx))
+                               (capture-transducer ctx init (:pending-transducers ctx)))
+                  ty (cond
+                       callback (callback-local-type callback)
+                       transducer (record! ctx init (:type transducer))
+                       :else (dissoc (infer ctx init) :fresh))
                   _ (when on-init (on-init ctx p init ty))
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
@@ -2822,6 +2839,7 @@
                   ctx' (bind-pattern (note-binding-stop ctx ty) p ty why (stable-path ctx init))]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
               (cond-> ctx'
+                (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
                 captured (assoc-in [:conditions sym] captured)
                 compiler-class (assoc-in [:compiler-local-classes sym] compiler-class)
                 (and sym (compiler-knows? ctx init)) (update :hinted (fnil conj #{}) sym))))
@@ -4805,8 +4823,12 @@
 (defmethod special 'let [ctx node _]
   (let [[bindings & body] (args-of node)
         pending (volatile! [])
-        c (bind-pairs (assoc (dissoc ctx ::binding-stop) :pending-callbacks pending) bindings)
-        result (infer-bound-body (dissoc c :pending-callbacks) body nil)]
+        transducers (volatile! [])
+        c (bind-pairs (assoc (dissoc ctx ::binding-stop) :pending-callbacks pending
+                            :pending-transducers transducers) bindings)
+        result (infer-bound-body (dissoc c :pending-callbacks :pending-transducers) body nil)]
+    (doseq [{:keys [ctx node used?]} (rseq @transducers) :when (not @used?)]
+      (transducer-construction ctx node))
     ;; Later bindings may provide context for earlier callbacks.
     (doseq [callback (rseq @pending)]
       (finish-callback! ctx callback))
@@ -10685,12 +10707,55 @@
         (transducer-output (length/with-bounds (coll-of :vector element) 1 group-upper)
                            groups-upper)))))
 
+(defn- transducer-head [ctx node]
+  (when (empty? (:directives (first (:children node))))
+    (builtin-head ctx node)))
+
+(defn- known-transducer-form? [ctx node]
+  (or (local-transducer ctx node)
+      (when (and (not (:guards-disabled? ctx)) (empty? (:directives node)) (not (env/tag-node node)))
+        (let [head (transducer-head ctx node)
+              sym (if (and head (not (namespace head))) (symbol "clojure.core" (name head)) head)
+              args (args-of node)]
+          (when-not (get-in ctx [:env :var-declarations sym :root-may-change?])
+            (case head
+              comp (and (seq args) (every? #(known-transducer-form? ctx %) args))
+              (distinct dedupe) (empty? args)
+              (map map-indexed filter remove take-while drop-while keep keep-indexed mapcat partition-by
+                   partition-all interpose random-sample take-nth take drop) (= 1 (count args))
+              false))))))
+
+(defn- transducer-construction [ctx node]
+  (if (local-transducer ctx node)
+    (infer ctx node)
+    (let [head (transducer-head ctx node)
+          args (args-of node)
+          infer-arg (if (= 'comp head) transducer-construction infer)
+          types (mapv #(infer-arg ctx %) args)]
+      (when (= 'partition-all head)
+        (assignable! ctx (first args) (first types) (t/prim :number)))
+      (record! ctx node (if (some #{t/never} types) t/never (t/prim :fn))))))
+
 (defn- apply-transducer
   "Infer the emitted element type and its count bounds. Nil denotes an opaque stage."
   [ctx xf {:keys [element lower upper] :or {lower 0} :as input}]
-  (let [[f & more :as args] (args-of xf)
-        head (when (empty? (:directives (first (:children xf)))) (builtin-head ctx xf))]
+  (let [budget (or (:transducer-alias-budget ctx) (volatile! map-path-budget))
+        ctx (assoc ctx :transducer-alias-budget budget)
+        [f & more :as args] (args-of xf)
+        head (transducer-head ctx xf)
+        captured (local-transducer ctx xf)]
     (cond
+      captured
+      (do (infer ctx xf)
+          (if (neg? (vswap! budget dec))
+            (do (unchecked-hof! ctx xf "transducer alias expansion budget exhausted" :analysis-budget) nil)
+            (let [capture (cond-> (assoc (:ctx captured) :transducer-alias-budget budget
+                                        :transducer-consumer (get ctx :transducer-consumer 'into))
+                            (:quiet ctx) (assoc :quiet true)
+                            (:guards-disabled? ctx) (assoc :guards-disabled? true))]
+              (when-not (:quiet ctx) (vreset! (:used? captured) true))
+              (apply-transducer capture (:node captured) input))))
+
       (and (= 'clojure.core/identity (guard-symbol ctx xf))
            (empty? (:directives xf)) (not (env/tag-node xf))
            (not (:guards-disabled? ctx))

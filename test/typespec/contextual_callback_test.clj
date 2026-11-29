@@ -132,6 +132,39 @@
   (is (= :safe (transduce identity (completing nil) :safe [])))
   (is (thrown? clojure.lang.ArityException (transduce identity (completing (fn [a x] (+ a x))) [1]))))
 
+(deftest local-transducers-preserve-lexical-callbacks-through-aliases
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::name string?)
+(s/def ::row (s/keys :opt-un [::name]))
+(s/fdef get-name :args (s/cat :row ::row) :ret (s/nilable string?))
+(defn get-name [row] (:name row))")
+        client (parse/parse-string "client.clj" "(ns client (:require [clojure.spec.alpha :as s] [api :as a]))
+(s/fdef lengths :args (s/cat :xs (s/coll-of ::a/row :kind vector?)) :ret (s/coll-of int? :kind vector?))
+(defn lengths [xs]
+  (let [xf (comp (keep a/get-name) (map count)), alias xf]
+    (into [] alias xs)))
+(s/fdef total :args (s/cat :xs (s/coll-of ::a/row :kind vector?)) :ret int?)
+(defn total [xs]
+  (let [names (keep a/get-name), lengths (comp names (map count))]
+    (transduce lengths + xs)))
+(let [f inc, xf (map f), f str] (inc (first (into [] xf [42]))))
+(let [xf (map inc)] (let [xf (map str)] (subs (first (into [] xf [42])) 0)))
+(let [xf (map (fn [x] (inc x)))] (into [] xf [42]))
+(let [xf (comp (keep a/get-name) (map inc))] (into [] xf [{:name \"bad\"}]))
+(let [xf (map inc)] (let [xf (fn [rf] rf)] (into [] xf [\"opaque\"])))
+(let [unused (partition-all :bad)] :ready)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 13 "TSP2345"] ["client.clj" 14 "TSP210-01"] ["client.clj" 15 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (let [names (keep :name) xf (comp names (map count)) alias xf
+        rows [{} {:name "ab"} {:name "c"}]]
+    (is (= [2 1] (into [] alias rows)))
+    (is (= 3 (transduce alias + rows))))
+  (is (thrown? ClassCastException
+               (let [xf (comp (keep :name) (map inc))]
+                 (into [] xf [{:name "bad"}])))))
+
 (deftest into-map-transducers-check-entry-shapes-and-value-types
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [clojure.spec.alpha :as s]))

@@ -34,6 +34,27 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest native-deftype-factories-check-primitive-field-inputs
+  (let [result (checked
+                "(ns sample.types (:require [clojure.spec.alpha :as s]))
+(deftype Value [^int count ^boolean enabled ^char letter ^float ratio ^String label])
+(s/fdef ->Value :ret #(instance? Value %))
+(s/fdef accept :args (s/cat :value #(instance? Value %)) :ret char?)
+(defn accept [^Value value] (.-letter value))"
+                "(ns sample.client (:require [sample.types :as s]))
+(s/accept (s/->Value 2.5 true \\A 2.5 :label))
+(s/accept (apply s/->Value [2 true \\A 2.5 nil]))
+(s/->Value \"not number\" true \\A 2.5 \"label\")
+(s/->Value 1 :truthy \\A 2.5 \"label\")
+(s/->Value 1 true 65 2.5 \"label\")
+(s/->Value 1 true \\A \\B \"label\")
+(s/->Value nil true \\A 2.5 \"label\")
+(apply s/->Value [1 true \\A :not-float \"label\"])")
+        issues (:diagnostics result)]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") (range 4 10))
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest direct-construction-checks-source-classes-across-namespaces
   (let [result (checked
                 "(ns sample.native-classes (:require [clojure.spec.alpha :as s]))

@@ -190,6 +190,13 @@
   (let [hint (hint-class file (tag-node field))]
     (if (t/primitives hint) hint "java.lang.Object")))
 
+(defn- deftype-factory-param [file field]
+  (case (source-field-class file field)
+    "boolean" (t/prim :boolean)
+    "char" (t/class-type "java.lang.Character")
+    "java.lang.Object" t/unknown
+    (t/prim :number)))
+
 (defn- record-fields [file fields]
   (mapv (fn [field]
           (let [boxed ({"long" "java.lang.Long" "double" "java.lang.Double"} (source-field-class file field))]
@@ -1185,9 +1192,10 @@
         valid (vec (filter matches? contracts))
         use-spec? (or (seq valid) return-only)
         fields (record-fields file field-nodes)
-        params (if record-map?
-                 [t/unknown]
-                 (mapv (fn [[_ coerced]] (if coerced (t/prim :number) t/unknown)) fields))
+        params (cond
+                 record-map? [t/unknown]
+                 (and class-name (= :deftype factory-kind)) (mapv #(deftype-factory-param file %) field-nodes)
+                 :else (mapv (fn [[_ coerced]] (if coerced (t/prim :number) t/unknown)) fields))
         check-boxes? (and record-map? (some second fields))
         record (when (and class-name (= :record factory-kind))
                  (record-layout class-name class-interfaces fields))

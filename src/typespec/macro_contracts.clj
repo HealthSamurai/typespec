@@ -27,7 +27,10 @@
        (malli-schema-options? contract)))
 
 (defn- setting-definition? [contract]
-  (= {:shape :setting-accessors} contract))
+  (and (map? contract)
+       (= :setting-accessors (:shape contract))
+       (every? #{:shape :read-types?} (keys contract))
+       (boolean? (get contract :read-types? false))))
 
 (defn- malli-method-definition? [contract]
   (and (map? contract)
@@ -319,7 +322,7 @@
         arities (malli-arities read-schema tail)]
     (when (and (= :sym (:op name)) (simple-symbol? (:val name)) arities)
       (let [head (assoc head :val (if private? 'clojure.core/defn- 'clojure.core/defn))
-            name (cond-> name return-type (assoc :malli-return-type return-type))
+            name (cond-> name return-type (assoc :declared-return-type return-type))
             prefix (cond-> [head name] doc (conj doc) attr (conj attr))]
         (assoc form :children (into prefix arities))))))
 
@@ -339,7 +342,7 @@
 (defn- setting-options [nodes]
   (if (and (odd? (count nodes)) (= :map (:op (last nodes))))
     (when-let [prefix (keyword-options (butlast nodes))]
-      (when-let [tail (keyword-options (:children (last nodes)))]
+      (when-let [tail (schema-options (last nodes))]
         (merge prefix tail)))
     (keyword-options nodes)))
 
@@ -361,7 +364,27 @@
                 (assoc target :val sym :synthetic true)
                 {:op :vector :children parameters :pos position :synthetic true}]}))
 
-(defn- setting-declaration [file form]
+(defn- setting-getter-type [{setting-type :type :keys [base getter default] :as options}]
+  (when (and (or (nil? base) (= :nil (:op base)))
+             (nil? getter)
+             (or (nil? setting-type) (= :kw (:op setting-type))))
+    (let [kind (get setting-type :val :string)
+          raw-default? (and (some? default) (not= :nil (:op default))
+                            (some options [:enabled? :feature :enabled-for-db?]))]
+      ;; A disabled setting can return its default without calling the getter.
+      ;; Only the standard tag constrains that value at registration.
+      (when-not (and raw-default? (or (= :positive-integer kind) (:tag options)))
+        (when-let [result (case kind
+                            :string (t/prim :string)
+                            :boolean (t/prim :boolean)
+                            :integer t/integer-type
+                            :positive-integer (t/fixed-integer-predicate-range 'pos-int?)
+                            :double (t/prim :double)
+                            :keyword (t/prim :keyword)
+                            nil)]
+          (t/union result t/nil-t))))))
+
+(defn- setting-declaration [file form {:keys [read-types?]}]
   (let [[head target description & options] (:children form)
         sym (:val target)]
     (when (and (= :sym (:op target)) (simple-symbol? sym) (not (str/includes? (name sym) "!")) description)
@@ -369,7 +392,9 @@
         (let [description-fn {:op :list :pos (:pos description) :synthetic true
                               :children [{:op :sym :val 'clojure.core/fn :synthetic true}
                                          {:op :vector :children [] :synthetic true} description]}
-              getter (generated-accessor target (:pos target) false)]
+              getter-type (when read-types? (setting-getter-type settings))
+              getter-name (cond-> target getter-type (assoc :declared-return-type getter-type))
+              getter (generated-accessor getter-name (:pos target) false)]
           (assoc form :children
                  (cond-> (conj (into [(assoc head :val 'clojure.core/do) description-fn] options) getter)
                    (known-setter? file settings) (conj (generated-accessor target (:pos description) true)))))))))
@@ -435,7 +460,7 @@
                                       :malli-defmethod (or (malli-method-declaration file form contract
                                                                                    (get registries (:registry-def contract)))
                                                            form)
-                                      :setting-accessors (or (setting-declaration file form) form)
+                                      :setting-accessors (or (setting-declaration file form contract) form)
                                       (if (and (contains? registries sym) (malli-registry-entry form))
                                         (assoc form ::malli-schema-declaration true)
                                         form))))
@@ -495,7 +520,8 @@
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
-                                   " {:shape :setting-accessors}, or {:shape :expression-args :ret type}") {})))
+                                   " {:shape :setting-accessors :read-types? boolean},"
+                                   " or {:shape :expression-args :ret type}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))

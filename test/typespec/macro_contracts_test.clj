@@ -106,6 +106,39 @@
         (pr-str issues))
     (is (= "t/unknown" (main/type-at result "client.clj" 2 1)))))
 
+(deftest setting-macros-read-default-getter-types-across-files
+  (let [framework (parse/parse-string "framework.clj" "(ns framework)
+(defmacro defsetting [& forms] (throw (Exception. \"checker must not run this macro\")))")
+        api (parse/parse-string "api.clj" "(ns api (:require [framework :refer [defsetting]] [clojure.spec.alpha :as s]))
+(defsetting port \"Port\" :type :positive-integer)
+(defsetting retries \"Retries\" :type :integer)
+(defsetting flag \"Flag\" {:type :boolean})
+(defsetting label \"Label\")
+(defsetting custom \"Custom\" :type :boolean :getter (fn [] \"custom\"))
+(defsetting inherited \"Inherited\" :base {:type :boolean})
+(defsetting disabled \"Disabled\" :type :positive-integer :default -1 :enabled? (constantly false))
+(defsetting explicit \"Explicit\" :type :boolean)
+(s/fdef explicit :args (s/cat) :ret string?)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(if-some [port (a/port)] (inc port) 0)
+(when-some [label (a/label)] (subs label 0))
+(when-some [flag (a/flag)] (inc flag))
+(when-some [n (a/retries)] (subs n 0))
+(subs (a/label) 0)
+(subs (a/explicit) 0)
+(a/custom)
+(a/inherited)
+(a/disabled)")
+        result (check/check-files [client api framework]
+                                  {:macro-contracts '{framework/defsetting {:shape :setting-accessors :read-types? true}}})
+        issues (:diagnostics result)]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "t/unknown" (main/type-at result "client.clj" 8 1)))
+    (is (= "t/unknown" (main/type-at result "client.clj" 9 1)))
+    (is (= "t/unknown" (main/type-at result "client.clj" 10 1)))))
+
 (deftest syntax-quoted-constructors-check-only-forwarded-runtime-expressions
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.util ArrayList]))
 (defn validate [forms] (assert (sequential? forms)))

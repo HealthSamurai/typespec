@@ -797,7 +797,7 @@
                                                   (let [type (positional-pattern-type env file params node body (forwarded? index))]
                                                     (precondition-map-fields env node type pre))))
                                             (range) fixed)
-                              :ret (or (:malli-return-type (:name parts))
+                              :ret (or (:declared-return-type (:name parts))
                                        (:type (return-hint file (:name parts) params))
                                        t/unknown)}
                        (= :map (:op rest)) (assoc :kwargs (pattern-type env file rest))

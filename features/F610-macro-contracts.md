@@ -134,6 +134,8 @@ origin: Typespec
 
 Форма `{:shape :setting-accessors}` описывает верхнеуровневый `(defsetting name description :option value ...)`. Чекер регистрирует `name` с нулевой арностью и `name!` с одним аргументом, когда сеттер следует из литеральных опций. `:setter :none` и неопределённый `:base` без явного сеттера не создают `name!`. Поддерживается мапа в конце опций. `check` проверяет выражения описания и опций, а типы параметра и результата берёт из `s/fdef`, если он есть. Для Metabase настройка применяется к `metabase.settings.core/defsetting` и `metabase.settings.models.setting/defsetting`.
 
+Опция `:read-types? true` описывает стандартные геттеры Metabase. Литеральные `:string`, `:boolean`, `:integer`, `:positive-integer`, `:double` и `:keyword` в `:type` задают тип результата с учётом `nil`. Без `:type` действует `:string`. Пользовательский `:getter` или `:base` требует явного контракта. Когда выключенная настройка может вернуть `:default` произвольного типа, чекер оставляет результат неизвестным. `s/fdef` имеет приоритет при вызове из любого namespace.
+
 ## Аргументы макроса как выражения
 
 `{:shape :expression-args}` в `:macro-contracts` проверяет каждую форму

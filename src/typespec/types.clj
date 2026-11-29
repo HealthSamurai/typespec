@@ -35,7 +35,7 @@
 (defn strip [t]
   (dissoc t :platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box?
           :regex-groups :java-element-class :java-element-nullness :java-map-classes :java-map-nullness
-          :java-entry-fields :java-known-args :var-symbols :fixed-int?))
+          :java-entry-fields :java-element-entry-fields :java-known-args :var-symbols :fixed-int?))
 
 (defn- join-java-nullness [left right]
   (if (= left right) left (some #{:nullable} [left right])))
@@ -65,7 +65,9 @@
                                     (assoc :java-element-nullness
                                            (join-java-nullness (:java-element-nullness %) (:java-element-nullness x)))
                                     (not= (:java-element-class %) (:java-element-class x))
-                                    (dissoc :java-element-class :java-element-nullness)
+                                    (dissoc :java-element-class :java-element-nullness :java-element-entry-fields)
+                                    (not= (:java-element-entry-fields %) (:java-element-entry-fields x))
+                                    (dissoc :java-element-entry-fields)
                                     (not= (:java-map-classes %) (:java-map-classes x))
                                     (dissoc :java-map-classes :java-map-nullness)
                                     (and (= (:java-map-classes %) (:java-map-classes x))

@@ -582,6 +582,28 @@
     (is (= [:nullable :nullable] (-> (java/methods-named owner "nullableEntries" true) first :map-nullness)))
     (is (= [:non-null :non-null] (-> (java/methods-named owner "presentEntries" true) first :map-nullness)))))
 
+(deftest java-map-entry-set-preserves-fields-through-iteration
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn ready ^java.util.Map [] (GenericReturns/presentEntries))
+(defn maybe ^java.util.Map [] (GenericReturns/nullableEntries))
+(defn entries ^java.util.Set [] (.entrySet (maybe)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(for [[k v] (.entrySet (a/ready))] (str (subs k 0) (subs v 0)))
+(for [entry (.entrySet (a/ready))] (inc (.getValue ^java.util.Map$Entry entry)))
+(doseq [entry (a/entries)] (.length ^String (.getValue ^java.util.Map$Entry entry)))
+(doseq [[k _] (a/entries)] (.length ^String k))
+(let [cursor (.iterator ^java.util.Set (a/entries))
+      entry (.next ^java.util.Iterator cursor)]
+  (.length ^String (.getKey ^java.util.Map$Entry entry)))
+(for [[_ value] (a/entries) :when (some? value)] (.length ^String value))
+(for [entry (iterator-seq (.iterator ^java.util.Set (a/entries))) :when (some? (val entry))]
+  (str (val entry)))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2531"]
+            ["client.clj" 5 "TSP2531"] ["client.clj" 8 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest java-entry-accessors-retain-known-key-and-value-nullability
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn ready ^java.util.Map [] (GenericReturns/presentEntries))

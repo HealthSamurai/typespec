@@ -316,6 +316,29 @@
   (is (= {:stats {:count 2}} (apply update-in nil [:stats :count] (fnil + 0) [2])))
   (is (= {nil 2} (apply update-in {} [] (fnil + 0) [2]))))
 
+(deftest apply-get-in-preserves-tuple-paths-and-defaults
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::row (s/tuple int? string?))
+(s/def ::container (s/keys :req-un [::row]))
+(s/def ::path (s/tuple #{:row} #{1}))
+(s/fdef read-label :args (s/cat :parts (s/tuple ::container ::path)))
+(defn read-label [parts] (apply get-in parts))
+(s/fdef missing :ret #{:missing})
+(defn missing [] (apply get-in [{:row [1]} [:row 1] :missing]))
+(s/fdef stored :ret nil?)
+(defn stored [] (apply get-in [{:row [1 nil]} [:row 1] :missing]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/read-label [{:row [1 \"ok\"]} [:row 1]]) 0)
+(inc (a/read-label [{:row [1 \"ok\"]} [:row 1]]))
+(a/missing)
+(a/stored)
+(apply get-in [{}])
+(inc (:row (apply get-in [{:row 1} nil :missing])))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest get-in-enumerates-boolean-path-steps
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::path (s/tuple #{:flags} boolean?))

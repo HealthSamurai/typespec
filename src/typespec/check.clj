@@ -6721,6 +6721,22 @@
   (when (and (= :vector (:op path)) (empty? (:directives path)) (not (env/tag-node path)))
     (:children path)))
 
+(defn- get-in-input-types [ctx source path path-type not-found]
+  (let [path-type (eff ctx path-type)
+        key-nodes (path-key-nodes path)]
+    (if (some #{t/never} [source path-type not-found])
+      t/never
+      (t/with-assumption
+       (apply t/union
+              (for [{:keys [items] :as member} (t/members (:env ctx) path-type)]
+                (cond
+                  (= :nil (:t member)) source
+                  (= :never (:t member)) t/never
+                  (some #{t/never} items) t/never
+                  items (path-value ctx source path (map vector (concat key-nodes (repeat nil)) items) not-found)
+                  :else t/unknown)))
+       (t/assumption path-type)))))
+
 (defmethod special 'get-in [ctx node _]
   (let [[m path default & extra :as arguments] (args-of node)
         mty (infer ctx m)]
@@ -6728,21 +6744,7 @@
       (do (run! #(infer ctx %) (rest arguments))
           (report! ctx node "TSP2554" (str "get-in is called with " (count arguments) " argument(s)"))
           t/unknown)
-      (let [path-type (eff ctx (infer ctx path))
-            not-found (if default (infer ctx default) t/nil-t)
-            key-nodes (path-key-nodes path)]
-        (if (some #{t/never} [mty path-type not-found])
-          t/never
-          (t/with-assumption
-           (apply t/union
-                  (for [{:keys [items] :as member} (t/members (:env ctx) path-type)]
-                    (cond
-                      (= :nil (:t member)) mty
-                      (= :never (:t member)) t/never
-                      (some #{t/never} items) t/never
-                      items (path-value ctx mty path (map vector (concat key-nodes (repeat nil)) items) not-found)
-                      :else t/unknown)))
-           (t/assumption path-type)))))))
+      (get-in-input-types ctx mty path (infer ctx path) (if default (infer ctx default) t/nil-t)))))
 
 (defn- forget-unchecked-key [shape key]
   (if-let [remaining (not-empty (disj (:unchecked-keys shape) key))]
@@ -7718,6 +7720,11 @@
     (merge-with-input-types ctx maps #(invoke-spread-callback ctx (first nodes) callback [%1 %2]))
     (apply-arity! ctx node label ["1+"] 0)))
 
+(defn- apply-get-in [ctx node label [_ path] [source path-type not-found :as inputs]]
+  (if (#{2 3} (count inputs))
+    (get-in-input-types ctx source path path-type (or not-found t/nil-t))
+    (apply-arity! ctx node label [2 3] (count inputs))))
+
 (defn- apply-assoc-in [ctx node label [_ path value-node] [source path-type value :as inputs]]
   (cond
     (not= 3 (count inputs)) (apply-arity! ctx node label [3] (count inputs))
@@ -7992,7 +7999,7 @@
       (let [prefix (vec (butlast args))
             tail (last args)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'assoc-in 'conj 'update 'update-in 'concat
+                                                    'merge 'merge-with 'dissoc 'assoc 'assoc-in 'get-in 'conj 'update 'update-in 'concat
                                                     'map 'juxt 'sorted-map 'sorted-map-by})
             {:keys [callback-node index in-tail?]} (apply-inline-callback ctx constructor prefix tail)
             infer-arg #(if (identical? callback-node %) (t/prim :fn) (infer ctx %))
@@ -8065,6 +8072,7 @@
                           (apply-update ctx node label nodes types (= 'update-in constructor) contextual-callback?)
                           (= 'assoc constructor) (assoc-call ctx node label nodes types)
                           (= 'assoc-in constructor) (apply-assoc-in ctx node label nodes types)
+                          (= 'get-in constructor) (apply-get-in ctx node label nodes types)
                           (= 'conj constructor)
                           (let [[target & items] types]
                             (when (seq items)

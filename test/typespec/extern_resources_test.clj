@@ -58,6 +58,30 @@
   (with-project ["{vendor/f [int? :-> int?]}"]
     #(is (empty? (:diagnostics (load-resource % {:extern-resources [resource resource]}))))))
 
+(deftest namespace-sidecars-are-discovered-and-check-source-bodies
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "app" "text.clj")
+            sidecar (io/file root "src" "app" "text.types.edn")
+            client (io/file root "src" "client.clj")]
+        (io/make-parents source)
+        (spit source "(ns app.text)\n(defn decorate [label] 42)")
+        (spit sidecar "{:common/label string? app.text/decorate [:common/label :-> string?]}")
+        (spit client "(ns client (:require [app.text :as t]))
+(t/decorate \"draft\")
+(t/decorate 42)")
+        (let [result (main/run-check root nil {}) issues (:diagnostics result)]
+          (is (= [["src/app/text.clj" 2 "TSP2322"] ["src/client.clj" 3 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) issues))
+              (pr-str issues))
+          (is (some #(re-find #"extern src/app/text.types.edn" %) (main/sig-lines result 'app.text))))
+        (spit sidecar "{app.text/missing [string? :-> string?] other.ns/decorate [int? :-> int?]}")
+        (let [result (main/run-check root nil {:externs ["src/app/text.types.edn"]})]
+          (is (= ["TSP9003" "TSP9003"] (mapv :code (:diagnostics result)))
+              (pr-str (:diagnostics result)))
+          (is (nil? (get-in result [:env :vars 'app.text/missing])))
+          (is (nil? (get-in result [:env :vars 'other.ns/decorate]))))))))
+
 (deftest file-externs-can-declare-branded-arguments-and-results
   (with-project []
     (fn [root]

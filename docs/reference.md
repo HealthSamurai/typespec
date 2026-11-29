@@ -100,6 +100,8 @@ Why not `^{:t ...}` on parameters? Metadata on a map-shaped parameter is lost du
 
 Keywords declare key types, symbols declare var signatures. A sidecar signature is for code you cannot or do not want to touch; if the var also has `t/sig`, the two must match (`TSP2790`). With `:signatures :sidecar` in the config, `annotate` writes every signature here and leaves source files untouched.
 
+`typespec check` discovers `src/app/text.types.edn` beside a checked `src/app/text.clj` or `.cljc` file. Var keys belong to the namespace declared in that source. The checker applies their signatures to the source bodies and to calls from other namespaces.
+
 A key may be declared in `s/def`, in `types.edn`, or both. If both exist, the EDN type must be a subtype of the spec (`TSP2791` otherwise). `annotate` writes new key types here by default: adding an `s/def` is not behavior-neutral, because spec validates every registered key it meets in a map.
 
 ### 2.3 Destructuring — a check, not a source

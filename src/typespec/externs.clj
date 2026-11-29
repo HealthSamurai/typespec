@@ -5,6 +5,7 @@
   Built-in replacements require :externs-core :override; default is :error."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.string :as str]
             [typespec.types :as t]
             [typespec.type-operators :as operators]
             [typespec.core-types :as core]))
@@ -63,14 +64,28 @@
                         (read-map stream))))))
         (throw (ex-info "extern resource must be a local file or local JAR" {}))))))
 
+(defn- project-file [root path]
+  (let [file (io/file path)]
+    (if (.isAbsolute file) file (io/file root path))))
+
+(defn- namespace-sidecars [root files]
+  (let [root-path (.toPath (.getCanonicalFile (io/file root)))]
+    (reduce (fn [sidecars {:keys [file ns]}]
+              (let [path (io/file (str/replace file #"\.cljc?$" ".types.edn"))]
+                (if (and ns (.isFile path))
+                  (let [relative (str (.relativize root-path (.toPath (.getCanonicalFile path))))]
+                    (update sidecars relative (fnil conj #{}) ns))
+                  sidecars)))
+            (sorted-map) files)))
+
 (defn load-contracts
-  "Reads files followed by explicit :extern-resources without requiring namespaces or
+  "Reads namespace sidecars, explicit files and :extern-resources without loading namespaces or
   evaluating forms. Resource names must be relative slash-separated names, without dot
   segments, URL syntax or escapes; exactly one local classloader resource must exist.
   Returns {:vars :specs :diagnostics}; malformed entries are not installed.
   Resources retain :extern/path as classpath:<name> for existing presentation callers,
   and :extern/resource as the original name. File provenance is unchanged."
-  [root cfg]
+  [root cfg & [files]]
   (let [diags (atom [])
         error! #(swap! diags conj (diagnostic %1 "TSP9003" %2))
         paths (:externs cfg [])
@@ -79,20 +94,26 @@
         files-valid? (and (vector? paths) (every? string? paths))
         resources-valid? (and (vector? resources) (every? valid-resource? resources))
         valid? (and files-valid? resources-valid?)
+        sidecars (namespace-sidecars root files)
         result
         (if (and valid? (#{:error :override} policy))
           (reduce
-           (fn [acc [kind name]]
+           (fn [acc [kind name owners]]
              (let [resource? (= :resource kind)
+                   owner (first owners)
                    path (if resource? (str "classpath:" name) name)
-                   f (if resource? path
-                         (if (.isAbsolute (io/file path)) (io/file path) (io/file root path)))]
+                   f (if resource? path (project-file root path))]
                (try
+                 (when (next owners)
+                   (throw (ex-info (str "sidecar has several namespace owners " (pr-str (sort owners))) {})))
                  (reduce
                   (fn [acc [k form]]
                     (try
                       (when-not (or (qualified-symbol? k) (keyword? k))
                         (throw (ex-info "extern key must be a qualified symbol or keyword" {})))
+                      (when (and owner
+                                 (if (symbol? k) (not= (str owner) (namespace k)) (not (qualified-keyword? k))))
+                        (throw (ex-info (str "sidecar expects a Var in " owner " or a qualified keyword") {})))
                       (let [ctx {:aliases {} :imports {} :brands (and (true? (:brands cfg)) (symbol? k))
                                  :operator-error (fn [code _ message] (throw (ex-info message {:code code})))
                                  :fail (fn [bad] (throw (ex-info (str "not a type: " (pr-str bad)) {})))}
@@ -112,6 +133,7 @@
                           :else (assoc-in acc [bucket k]
                                           (cond-> {:type ty :source :extern :extern/path path
                                                    :file (str f) :pos position :complete? true}
+                                            owner (assoc ::sidecar-owner owner)
                                             resource? (assoc :extern/resource name)))))
                       (catch Exception e
                         (swap! diags conj (diagnostic f (get (ex-data e) :code "TSP9003")
@@ -119,8 +141,12 @@
                         acc)))
                   acc (sort-by (comp pr-str key) (if resource? (read-resource name) (read-map f))))
                  (catch Exception e (error! f (str "cannot read extern: " (.getMessage e))) acc))))
-           {:vars {} :specs {}} (concat (map #(vector :file %) paths)
-                                        (map #(vector :resource %) resources)))
+           {:vars {} :specs {}} (let [automatic (set (map #(.getCanonicalFile (project-file root %)) (keys sidecars)))]
+                                (concat (map (fn [[path owners]] [:sidecar path owners]) sidecars)
+                                        (for [path paths
+                                              :when (not (contains? automatic (.getCanonicalFile (project-file root path))))]
+                                          [:file path])
+                                        (map #(vector :resource %) resources))))
           (do (error! (io/file root "typespec.edn")
                       (cond
                         (not files-valid?) ":externs must be a vector of path strings"
@@ -182,12 +208,18 @@
                   (reduce-kv
                    (fn [env k ext]
                      (let [old (get-in env [bucket k])
+                           owner (::sidecar-owner ext)
                            source-contract? (and old (or (= bucket :specs)
                                                          (not (#{:hints :record} (:source old)))
                                                          (:tagged? old)))
                            factory-arity (:factory-arity old)
                            combined (when (= :vars bucket) (fill-spec-arguments old ext))]
                        (cond
+                         (and owner (= :vars bucket)
+                              (not (contains? (get-in env [:ns-defs owner]) (symbol (name k)))))
+                         (do (swap! diags conj (diagnostic (:file ext) "TSP9003"
+                                                         (str "sidecar Var " k " has no declaration in checked source")))
+                             env)
                          (and (some? factory-arity) (not (factory-signature? factory-arity (:type ext))))
                          (do (swap! diags conj (diagnostic (:file ext) "TSP2790"
                                                          (str "extern " k " must have the generated factory arity "

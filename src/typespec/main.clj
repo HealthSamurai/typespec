@@ -30,7 +30,7 @@
         files (mapv parse/parse-file (source-files (map #(str (io/file root %)) paths)))
         prefix (str (.getPath (io/file root)) "/")
         rel #(if (str/starts-with? (str %) prefix) (subs (str %) (count prefix)) (str %))
-        res (check/check-files files (assoc cfg :extern-contracts (externs/load-contracts root cfg)))]
+        res (check/check-files files (assoc cfg :extern-contracts (externs/load-contracts root cfg files)))]
     (cond-> (-> res
                 (update :diagnostics (fn [ds] (mapv #(update % :file rel) ds)))
                 (update :types (fn [ts] (mapv #(update % :file rel) ts)))

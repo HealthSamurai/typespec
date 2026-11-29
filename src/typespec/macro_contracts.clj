@@ -253,9 +253,10 @@
                    {:t :coll :kind kind :of element})]
         (length/with-bounds type lower upper)))))
 
-(defn- malli-fixed-arrow [params ret]
-  (when (and params ret)
-    (with-meta {:t :fn :arities [{:params params :ret ret}]} {::t/unchecked-contract true})))
+(defn- malli-positional-arrow [alternatives ret]
+  (when (and (seq alternatives) ret)
+    (with-meta {:t :fn :arities (mapv #(hash-map :params % :ret ret) alternatives)}
+      {::t/unchecked-contract true})))
 
 (defn- malli-named-entry [entry]
   (when (and (= :vector (:op entry)) (empty? (:directives entry)))
@@ -293,7 +294,7 @@
     (and (= :vector (:op node)) (= :kw (:op head)) (= :? (:val head))
          (empty? (:directives node)) (empty? (:directives head)))))
 
-(defn- malli-positional-type [read-schema elements]
+(defn- malli-positional-alternatives [read-schema elements]
   (let [tail (last elements)]
     (if (malli-optional-position? tail)
       (let [[schema & more] (malli-schema-children (malli-arguments (rest (:children tail))))]
@@ -301,20 +302,26 @@
           (let [prefix (malli-position-types read-schema (or (butlast elements) []))
                 suffix (malli-position-types read-schema [schema])]
             (when (and prefix suffix)
-              (malli-positional-shape (cond-> [prefix] (seq suffix) (conj (into prefix suffix))))))))
+              (cond-> [prefix] (seq suffix) (conj (into prefix suffix)))))))
       (when-let [positions (malli-position-types read-schema elements)]
-        (malli-positional-shape [positions])))))
+        [positions]))))
+
+(defn- malli-positional-type [read-schema elements]
+  (when-let [alternatives (malli-positional-alternatives read-schema elements)]
+    (malli-positional-shape alternatives)))
 
 (defn- malli-arrow-type [read-schema children]
   (let [[input output] children]
     (when (and (<= 2 (count children) 3) (malli-sequence-expression? input))
-      (malli-fixed-arrow (:items (read-schema input)) (read-schema output)))))
+      (malli-positional-arrow (::position-alternatives (meta (read-schema input))) (read-schema output)))))
 
 (defn- malli-function-type [read-schema children]
   (when (and (seq children)
              (every? #(and (= :vector (:op %)) (#{:=> :->} (:val (first (:children %))))) children))
-    (let [arities (mapv (comp first :arities read-schema) children)]
-      (when (and (every? some? arities) (apply distinct? (map (comp count :params) arities)))
+    (let [signatures (mapv (comp :arities read-schema) children)
+          arities (into [] cat signatures)]
+      (when (and (every? seq signatures) (<= (count (filter next signatures)) 1)
+                 (apply distinct? (map (comp count :params) arities)))
         (with-meta {:t :fn :arities arities} {::t/unchecked-contract true})))))
 
 (defn- malli-predicate-schema [context children]
@@ -362,8 +369,8 @@
         :catn (malli-positional-type read-schema (malli-named-children children))
         :=> (malli-arrow-type read-schema children)
         :-> (when (seq children)
-              (malli-fixed-arrow (malli-position-types read-schema (or (butlast children) []))
-                                 (read-schema (last children))))
+              (malli-positional-arrow (malli-positional-alternatives read-schema (or (butlast children) []))
+                                      (read-schema (last children))))
         :function (malli-function-type read-schema children)
         :fn (malli-predicate-schema context children)
         :maybe (when (= 1 (count children))

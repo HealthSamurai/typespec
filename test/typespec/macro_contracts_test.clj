@@ -984,6 +984,32 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-function-contracts-dispatch-an-optional-tail
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn run :- :int [f :- [:=> [:catn [:text :string] [:offset [:? :int]]] :int]]
+  (+ (f \"label\") (f \"label\" 1)))
+(m/defn invalid :- :int [f :- [:-> :string [:? :int] :int]] (f \"label\" :bad))
+(m/defn factory :- [:function [:=> [:cat :string [:? :int]] :int] [:-> :int :int :int :int]] []
+  (fn ([text] (count text)) ([text n] (count (subs text n))) ([a b c] (+ a b c))))
+(m/defn unsupported [f :- [:function [:-> :string [:? :int] :int]
+                                     [:-> :string :string :string [:? :int] :int]]] (f :other))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/run (fn ([text] (count text)) ([text n] (count (subs text n)))))
+(a/run (fn [text] (count text)))
+(inc ((a/factory) \"text\"))
+(inc ((a/factory) \"text\" 1))
+(inc ((a/factory) 1 2 3))
+((a/factory) \"text\" :bad)
+((a/factory))")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 4] ["client.clj" 3] ["client.clj" 7] ["client.clj" 8]]
+           (mapv (juxt :file (comp :row :pos)) issues))
+        (pr-str issues))
+    (is (every? #(= :error (:severity %)) issues))))
+
 (deftest malli-sequence-values-validate-an-optional-tail
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (m/defn dimension [value :- [:catn [:tag [:= :dimension]] [:target :string]

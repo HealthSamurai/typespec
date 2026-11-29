@@ -1926,7 +1926,7 @@
 
 (defn- count-shape [type]
   (case (:t type)
-    (:coll :map-of) type
+    (:coll :map-of :nil) type
     :prim (when-let [shape (case (:name type)
                             (:vector :set) {:t :coll :kind (:name type) :of unknown}
                             :map {:t :map-of :k unknown :v unknown}
@@ -1952,12 +1952,14 @@
             (when (= :vector (:kind model)) model)))))))
 
 (defn- refine-count-bounds [input [minimum maximum]]
-  (let [[lower upper] (length/bounds input)
+  (let [nil-input? (= :nil (:t input))
+        [lower upper] (if nil-input? [0 0] (length/bounds input))
         lower (max lower minimum)
         upper (if maximum (min (or upper maximum) maximum) upper)]
-    (with-meta (if (or (> lower Integer/MAX_VALUE) (and upper (> lower upper)))
-                 never
-                 (length/with-bounds input lower upper))
+    (with-meta (cond
+                 (or (> lower Integer/MAX_VALUE) (and upper (> lower upper))) never
+                 nil-input? input
+                 :else (length/with-bounds input lower upper))
       (meta input))))
 
 (defn refine-count-predicate

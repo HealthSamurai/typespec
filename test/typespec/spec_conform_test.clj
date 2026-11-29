@@ -61,6 +61,23 @@
     (is (= [::s/invalid 3 5 ::s/invalid ::s/invalid]
            (mapv #(s/conform range-spec %) [2 3 5 6 7])))))
 
+(deftest count-after-nilable-conform-refines-nil-and-vectors
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::present (s/and (s/nilable (s/coll-of string? :kind vector?)) #(pos? (count %))))
+(s/def ::empty (s/and (s/nilable (s/coll-of int? :kind vector?)) #(zero? (count %))))
+(s/fdef label :args (s/cat :raw any?) :ret string?)
+(defn label [raw] (let [r (s/conform ::present raw)] (if (s/invalid? r) \"missing\" (get r 0))))
+(s/fdef measure :args (s/cat :raw any?) :ret (s/nilable #{0}))
+(defn measure [raw] (let [r (s/conform ::empty raw)] (when-not (s/invalid? r) (count r))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/label [\"ready\"]) 0)
+(when-some [n (a/measure nil)] (inc n))
+(inc (a/label nil))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest count-after-tagged-conform-keeps-branch-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::choice (s/and (s/or :label string? :id int?) #(= 2 (count %))))

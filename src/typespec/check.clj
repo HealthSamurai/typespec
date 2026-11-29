@@ -2051,8 +2051,10 @@
 
 (defn- infer-with-expected [ctx node expected]
   (let [ty (when (and expected (= 'atom (builtin-head ctx node)))
-             (t/resolve-t (:env ctx) expected))]
-    (infer (cond-> ctx (= :atom (:t ty)) (assoc :atom-content (:of ty))) node)))
+             (t/resolve-t (:env ctx) expected))
+        callback (when (and expected (empty? (:directives node)) (inline-callback? ctx node))
+                   (callback-signature ctx expected))]
+    (infer (cond-> ctx (= :atom (:t ty)) (assoc :atom-content (:of ty))) node callback)))
 
 (defn- infer-call-arguments [ctx call-node arg-nodes fits]
   (let [pending? (fn [i arg]

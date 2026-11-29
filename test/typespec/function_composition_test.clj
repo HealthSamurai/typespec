@@ -11,6 +11,27 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest declared-callback-results-contextualize-returned-function-bodies
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::entry (s/tuple string? int?))
+(s/fdef renderer :args (s/cat) :ret (s/fspec :args (s/cat :entry ::entry) :ret string?))
+(defn renderer [] (fn [[label amount]] (str (subs label 0) (inc amount))))
+(s/fdef invalid :args (s/cat) :ret (s/fspec :args (s/cat :text string?) :ret number?))
+(defn invalid [] #(inc %))
+(s/fdef clipper :args (s/cat) :ret (s/fspec :args (s/alt :full (s/cat :label string?)
+                                                      :offset (s/cat :label string? :index int?)) :ret string?))
+(defn clipper [] (fn ([label] (subs label 0)) ([label index] (subs label index))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs ((a/renderer) [\"text\" 1]) 0)
+((a/renderer) [1 \"text\"])
+(subs ((a/clipper) \"text\" 1) 0)
+((a/clipper) \"text\" :offset)")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest some-fn-checks-reachable-callbacks-in-clojure-order
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::first-label (s/nilable string?))

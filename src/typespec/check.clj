@@ -12057,7 +12057,7 @@
                               (first (narrow ctx test)))
                             ctx)]
                 (cond-> ctx
-                  (and type (contains? (:locals ctx) param))
+                  (and type (nil? key) (contains? (:locals ctx) param))
                   (update-in [:locals param]
                              (fn [current]
                                (cond

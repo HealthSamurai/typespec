@@ -999,6 +999,32 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest direct-field-preconditions-export-known-map-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(defn suffix [route]
+  {:pre [(map? route) (string? (:label route))]}
+  (subs (:label route) 1))
+(defn checked [route]
+  {:pre [(map? route) (s/valid? ::label (get route :label))]}
+  (subs (:label route) 1))
+(defn lookup [value]
+  {:pre [(string? (:label value))]}
+  (:label value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/suffix {:label \"ready\"})
+(a/suffix {:label 42})
+(a/suffix {})
+(a/checked {:label \"ready\"})
+(a/checked {:label 42})
+(a/lookup (reify clojure.lang.ILookup
+            (valAt [_ _] \"ready\")
+            (valAt [_ _ _] \"ready\")))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2741"] ["client.clj" 6 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest projected-preconditions-refine-map-fields-and-inferred-returns
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::segment (s/nilable string?))

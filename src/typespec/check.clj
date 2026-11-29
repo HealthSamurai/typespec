@@ -2053,13 +2053,16 @@
   (let [head (when expected (builtin-head ctx node))
         ty (when (= 'atom head)
              (t/resolve-t (:env ctx) expected))
-        block? (#{'let 'do} head)
+        tail-form? (#{'let 'do 'if 'if-not 'when 'when-not 'if-let 'if-some 'when-let
+                      'when-some 'when-first 'cond 'case} head)
         callback? (and expected (empty? (:directives node)) (inline-callback? ctx node))
-        signature (when (or block? callback?) (callback-signature ctx expected))]
-    (infer (cond-> ctx
-             (= :atom (:t ty)) (assoc :atom-content (:of ty))
-             (and block? signature) (assoc ::callback-result signature))
-           node (when callback? signature))))
+        signature (when (or tail-form? callback?) (callback-signature ctx expected))]
+    (let [ctx (cond-> ctx
+                (= :atom (:t ty)) (assoc :atom-content (:of ty))
+                (and tail-form? signature) (assoc ::callback-result signature))]
+      (if (and callback? signature)
+        (infer ctx node signature)
+        (infer ctx node)))))
 
 (defn- infer-call-arguments [ctx call-node arg-nodes fits]
   (let [pending? (fn [i arg]
@@ -5046,23 +5049,27 @@
   (apply t/union types))
 
 (defn- if-form [ctx node inverted?]
-  (let [[test then else] (args-of node)
+  (let [expected (::callback-result ctx)
+        ctx (dissoc ctx ::callback-result)
+        [test then else] (args-of node)
         branches (condition-contexts ctx test)
         [tc fc] (if inverted? (reverse branches) branches)]
     (conditional-result ctx node [tc fc]
-                        [(if tc (infer tc then) t/never)
-                         (if fc (if else (infer fc else) t/nil-t) t/never)])))
+                        [(if tc (infer-with-expected tc then expected) t/never)
+                         (if fc (if else (infer-with-expected fc else expected) t/nil-t) t/never)])))
 
 (defmethod special 'if [ctx node _] (if-form ctx node false))
 
 (defmethod special 'if-not [ctx node _] (if-form ctx node true))
 
 (defn- when-form [ctx node inverted?]
-  (let [[test & body] (args-of node)
+  (let [expected (::callback-result ctx)
+        ctx (dissoc ctx ::callback-result)
+        [test & body] (args-of node)
         branches (condition-contexts ctx test)
         [tc fc] (if inverted? (reverse branches) branches)]
     (conditional-result ctx node [tc fc]
-                        [(if tc (infer-body tc body) t/never)
+                        [(if tc (infer-body tc body expected) t/never)
                          (if fc t/nil-t t/never)])))
 
 (defmethod special 'when [ctx node _] (when-form ctx node false))
@@ -5086,7 +5093,9 @@
       captured (assoc-in [:conditions (:val pattern)] captured))))
 
 (defn- if-let-form [ctx node some?]
-  (let [[bindings then else] (args-of node)
+  (let [expected (::callback-result ctx)
+        ctx (dissoc ctx ::callback-result)
+        [bindings then else] (args-of node)
         [p init] (:children bindings)
         ty (eff ctx (infer ctx init))
         positive (if some? (t/remove-nil (:env ctx) ty) (truth-part (:env ctx) ty true))
@@ -5094,21 +5103,23 @@
         [tc fc] (binding-test-contexts ctx init some?)]
     (conditional-result ctx node [tc fc]
                         [(if (or (nil? tc) (= :never (:t positive))) t/never
-                             (infer-bound-body (bind-conditional-pattern tc p init positive) [then] nil))
+                             (infer-bound-body (bind-conditional-pattern tc p init positive) [then] expected))
                          (if (or (nil? fc) (= :never (:t negative))) t/never
-                             (if else (infer fc else) t/nil-t))])))
+                             (if else (infer-with-expected fc else expected) t/nil-t))])))
 
 (defmethod special 'if-let [ctx node _] (if-let-form ctx node false))
 (defmethod special 'if-some [ctx node _] (if-let-form ctx node true))
 
 (defn- when-bound [ctx node p init body some?]
-  (let [ty (eff ctx (infer ctx init))
+  (let [expected (::callback-result ctx)
+        ctx (dissoc ctx ::callback-result)
+        ty (eff ctx (infer ctx init))
         positive (if some? (t/remove-nil (:env ctx) ty) (truth-part (:env ctx) ty true))
         negative (if some? (nil-part (:env ctx) ty) (truth-part (:env ctx) ty false))
         [tc fc] (binding-test-contexts ctx init some?)]
     (conditional-result ctx node [tc fc]
                         [(if (or (nil? tc) (= :never (:t positive))) t/never
-                             (infer-bound-body (bind-conditional-pattern tc p init positive) body nil))
+                             (infer-bound-body (bind-conditional-pattern tc p init positive) body expected))
                          (if (or (nil? fc) (= :never (:t negative))) t/never t/nil-t)])))
 
 (defn- when-let-form [ctx node some?]
@@ -5137,13 +5148,14 @@
           t/unknown))))
 
 (defmethod special 'cond [ctx node _]
-  (loop [ctx ctx pairs (partition 2 (args-of node)) out []]
-    (cond
-      (nil? ctx) (apply t/union out)
-      (empty? pairs) (apply t/union (conj out t/nil-t))
-      :else (let [[test branch] (first pairs)
-                  [tc fc] (condition-contexts ctx test)]
-              (recur fc (rest pairs) (cond-> out tc (conj (infer tc branch))))))))
+  (let [expected (::callback-result ctx)]
+    (loop [ctx (dissoc ctx ::callback-result) pairs (partition 2 (args-of node)) out []]
+      (cond
+        (nil? ctx) (apply t/union out)
+        (empty? pairs) (apply t/union (conj out t/nil-t))
+        :else (let [[test branch] (first pairs)
+                    [tc fc] (condition-contexts ctx test)]
+                (recur fc (rest pairs) (cond-> out tc (conj (infer-with-expected tc branch expected)))))))))
 
 (defn- logical-form [ctx args and?]
   (if (empty? args)
@@ -5193,7 +5205,9 @@
                           false))
 
 (defmethod special 'case [ctx node _]
-  (let [[test & clauses] (args-of node)
+  (let [expected (::callback-result ctx)
+        ctx (dissoc ctx ::callback-result)
+        [test & clauses] (args-of node)
         env (:env ctx)
         tty (infer ctx test)
         default? (odd? (count clauses))
@@ -5220,7 +5234,7 @@
                                              variants (refine-alternatives base subject variants
                                                                            #(when (contains? labels (:val %)) %))
                                              (some #(contains? labels (:val %)) members) base)]
-                          (infer branch-ctx branch)
+                          (infer-with-expected branch-ctx branch expected)
                           t/never))]
     (when closed?
       (doseq [l labels :when (not (some #(= (:val l) (:val %)) members))]

@@ -11,6 +11,33 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest callback-return-context-reaches-conditional-branches
+  (let [provider (parse/parse-string "renderer.clj" "(ns renderer (:require [clojure.spec.alpha :as s]))
+(s/def ::formatter (s/fspec :args (s/cat :text string?) :ret string?))
+(s/fdef choose :args (s/cat :flag boolean?) :ret ::formatter)
+(defn choose [flag] (if flag #(subs % 0) (let [prefix \":\"] #(str prefix (subs % 0)))))
+(s/fdef variant :args (s/cat :kind #{:left :right}) :ret ::formatter)
+(defn variant [kind] (case kind :left #(subs % 0) :right (fn [text] (subs text 0))))
+(s/fdef optional :args (s/cat :prefix (s/nilable string?)) :ret (s/nilable ::formatter))
+(defn optional [prefix] (when-some [p prefix] (fn [text] (str p (subs text 0)))))
+(s/fdef label :args (s/cat :prefix (s/nilable string?)) :ret ::formatter)
+(defn label [prefix] (if-some [p prefix] #(str p (subs % 0)) #(subs % 0)))
+(s/fdef fallback :args (s/cat) :ret ::formatter)
+(defn fallback [] (cond (some? (fn [^long n] (inc n))) #(subs % 0)))
+(s/fdef broken :args (s/cat :flag boolean?) :ret (s/fspec :args (s/cat :text string?) :ret number?))
+(defn broken [flag] (if-not flag (fn [text] (inc text)) (fn [text] (inc (count text)))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [renderer :as r]))
+(subs ((r/choose true) \"value\") 0)
+((r/choose false) 7)
+(subs ((r/variant :left) \"value\") 0)
+(subs ((r/label nil) \"value\") 0)
+(subs ((r/fallback) \"value\") 0)")
+        result (check/check-files [provider client] {})
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 3 "TSP2345"] ["renderer.clj" 14 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest callback-return-context-reaches-the-tail-of-let-and-do
   (let [provider (parse/parse-string "renderer.clj" "(ns renderer (:require [clojure.spec.alpha :as s]))
 (s/fdef make-renderer :args (s/cat :prefix string?) :ret (s/fspec :args (s/cat :title string?) :ret string?))

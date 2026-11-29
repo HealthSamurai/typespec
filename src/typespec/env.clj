@@ -502,7 +502,7 @@
         time (when (and a (empty? more)) [a])
         case (concat [a] (map second (partition 2 more))
                      (when (odd? (count more)) [(last more)]))
-        (do if if-not when when-not and or cond condp try finally throw future lazy-seq locking clojure.test/with-test)
+        (do if if-not when when-not and or cond condp while try finally throw future lazy-seq locking clojure.test/with-test)
         (rest (:children form))
         catch (drop 3 (:children form))
         nil)

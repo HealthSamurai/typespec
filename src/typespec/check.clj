@@ -4953,6 +4953,19 @@
     (when (and calls (not-any? #{t/never} inputs))
       (swap! calls conj inputs)))
   t/never)
+
+(defmethod special 'while [ctx node _]
+  (let [[test & body] (args-of node)]
+    (if test
+      (let [recur-form {:op :list :synthetic true :children [{:op :sym :val 'recur}]}
+            branch {:op :list :synthetic true
+                    :children (into [{:op :sym :val 'clojure.core/when} test] (concat body [recur-form]))}
+            loop-form {:op :list :synthetic true
+                       :children [{:op :sym :val 'clojure.core/loop} {:op :vector :children []} branch]}]
+        (special ctx loop-form 'loop))
+      (do (report! ctx node "TSP2554" "while expects a test")
+          t/unknown))))
+
 (defmethod special 'throw [ctx node _]
   (let [[exception :as args] (args-of node)]
     (if (= 1 (count args))

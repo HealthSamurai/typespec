@@ -41,6 +41,32 @@
   (is (= [nil nil [:found nil] [:found false] [:found 10]]
          (mapv (fn [items] (when-first [item items] [:found item])) [nil [] [nil] [false] [10]]))))
 
+(deftest while-checks-its-guarded-body-and-normal-return
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef guarded :args (s/cat :text (s/nilable string?)) :ret nil?)
+(defn guarded [text]
+  (while (some? text) (subs text 0) (throw (Exception.))))
+(s/fdef bad-body :args (s/cat :text (s/nilable string?)) :ret nil?)
+(defn bad-body [text]
+  (while (some? text) (inc text) (throw (Exception.))))
+(defn skipped [] (while false (inc \"unreachable\")))
+(defn endless [] (while true))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(if (nil? (a/skipped)) :ok (inc \"unreachable\"))
+(subs (a/skipped) 0)
+(while)
+(a/endless)")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 7 "TSP2345"] ["client.clj" 3 "TSP2531"] ["client.clj" 4 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "t/never" (main/type-at result "client.clj" 5 1))))
+  (let [remaining (atom 3)]
+    (is (nil? (while (pos? @remaining) (swap! remaining dec))))
+    (is (zero? @remaining)))
+  (is (nil? (while false (throw (Exception.))))))
+
 (deftest delay-results-survive-deref-and-force-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn number-delay [] (delay 3))

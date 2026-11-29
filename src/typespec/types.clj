@@ -1965,6 +1965,13 @@
 
       (= :s/and operator) (count-range-spec ctx (rest form) seen)
 
+      (= :s/map-of operator)
+      (when-let [{:keys [conform-keys into] :as options}
+                 (when (nnext form) (spec-option-map (drop 3 form)))]
+        (when (and (contains? #{nil false} conform-keys) (or (nil? into) (= {} into)))
+          (let [model (map-of-type ctx form options)]
+            (when (= :map-of (:t model)) model))))
+
       (= :s/coll-of operator)
       (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
         (when (and (= 'vector? (core-name ctx kind)) (nil? into))

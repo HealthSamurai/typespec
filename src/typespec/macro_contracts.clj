@@ -285,7 +285,18 @@
       (when (and (every? some? arities) (apply distinct? (map (comp count :params) arities)))
         (with-meta {:t :fn :arities arities} {::t/unchecked-contract true})))))
 
-(defn- malli-vector-type [read-schema read-conjuncts node]
+(defn- malli-predicate-schema [context children]
+  (let [[predicate & more] children]
+    (when (and predicate (empty? more))
+      (let [nodes (take 65 (tree-seq :children :children predicate))]
+        (when (and (<= (count nodes) 64) (every? (comp empty? :directives) nodes))
+          (let [type (t/callable-predicate-type context (parse/node->data predicate))]
+            ;; A non-nil predicate alone says nothing about the result's shape.
+            (if (= t/some-t type)
+              (with-meta (t/non-nil-leaf t/unknown) (meta type))
+              type)))))))
+
+(defn- malli-vector-type [context read-schema read-conjuncts node]
   (let [[head & args] (:children node)
         kind (:val head)
         args (malli-arguments args)
@@ -307,6 +318,7 @@
         :=> (malli-arrow-type read-schema children)
         :-> (malli-fixed-arrow read-schema (butlast children) (last children))
         :function (malli-function-type read-schema children)
+        :fn (malli-predicate-schema context children)
         :maybe (when (= 1 (count children))
                  (when-let [type (read-schema (first children))]
                    (t/union type t/nil-t)))
@@ -379,7 +391,7 @@
                             (or (malli-builtin-types key) (read-named key seen depth)))
                       :sym (malli-predicate-type context (:val node))
                       :vector (let [read-child #(read-schema context % seen (inc depth))]
-                                (malli-vector-type read-child (partial read-conjuncts read-child) node))
+                                (malli-vector-type context read-child (partial read-conjuncts read-child) node))
                       nil)))))]
       (read-schema context root #{} 0))))
 

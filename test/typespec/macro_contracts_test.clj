@@ -984,6 +984,45 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-fn-schemas-use-supported-unary-predicates
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn message [cause :- [:fn {:error/message \"Throwable required\"} (partial instance? Throwable)]]
+  (.getMessage cause))
+(m/defn options [value :- [:map [:id {:optional true} [:fn nil?]]]] value)
+(m/defn label [value :- [:fn #(or (nil? %) (string? %))]] value)
+(defn custom [_] true)
+(m/defn opaque [value :- [:fn custom]] value)
+(m/defn check-class [value :- [:fn (fn [x] (instance? java.io.File x))]] value)
+(m/defn payload :- [:fn some?] [] {:status :ready})
+(m/defn non-nil [value :- [:fn some?]] value)")
+        shadow (parse/parse-string "shadow.clj" "(ns shadow (:refer-clojure :exclude [partial]) (:require [malli.experimental :as m]))
+(defn partial [& _] (constantly true))
+(m/defn opaque [value :- [:fn (partial instance? Throwable)]] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [shadow :as shadow]))
+(a/message (IllegalArgumentException. \"error\"))
+(a/message \"error\")
+(a/options {})
+(a/options {:id nil})
+(a/options {:id 7})
+(a/label \"label\")
+(a/label nil)
+(a/label :wrong)
+(a/opaque :anything)
+(a/check-class (java.io.File. \"example\"))
+(a/check-class \"example\")
+(shadow/opaque :anything)
+(:status (a/payload))
+(a/non-nil false)
+(a/non-nil nil)")
+        issues (:diagnostics
+                (check/check-files [client api shadow]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 3 "TSP7023"] ["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP2322"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 12 "TSP2345"] ["client.clj" 16 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-named-arrow-arguments-are-positional
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (m/defn run :- :int [f :- [:=> [:catn [:label :string] [:offset nil :int]] :int]] (f \"sample\" 1))

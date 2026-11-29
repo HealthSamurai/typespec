@@ -1273,7 +1273,9 @@
           (when-let [type (read-input source spec-form (conj seen name))]
             (vary-meta type assoc ::referenced-specs #{name})))))))
 
-(defn- callable-predicate-type [ctx form]
+(defn callable-predicate-type
+  "A necessary type constraint from a recognized unary predicate expression."
+  [ctx form]
   (or (some->> (runtime-literal-set-values form) (filter identity) literal-set-type)
       (cond
         (symbol? form) (let [predicate (core-name ctx form)]

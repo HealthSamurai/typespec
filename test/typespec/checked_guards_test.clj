@@ -117,6 +117,48 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest sign-guards-split-bounded-fixed-integers-across-namespaces
+  (let [predicates (parse/parse-string "predicates.clj"
+                     "(ns predicates) (defn id? [x] (pos-int? x))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s] [predicates :as p]))
+(s/def ::positive (s/int-in 1 9223372036854775808N))
+(s/def ::small (s/int-in -2 10))
+(s/def ::natural (s/int-in 0 10))
+(s/def ::negative (s/int-in -2 0))
+(s/fdef read-id :args (s/cat :x ::positive) :ret string?)
+(defn read-id [x] (str x))
+(s/fdef display :args (s/cat :x (s/or :text string? :id ::positive)) :ret string?)
+(defn display [x] (if (pos-int? x) (read-id x) (subs x 0)))
+(s/fdef from-wrapper :args (s/cat :x (s/or :text string? :id ::positive)) :ret string?)
+(defn from-wrapper [x] (if (p/id? x) (read-id x) (subs x 0)))
+(s/fdef nonnegative :args (s/cat :v ::natural) :ret string?)
+(defn nonnegative [v] (str v))
+(s/fdef negative :args (s/cat :v ::negative) :ret string?)
+(defn negative [v] (str v))
+(s/fdef classify :args (s/cat :v ::small) :ret string?)
+(defn classify [v] (if (nat-int? v) (nonnegative v) (negative v)))
+(s/fdef reject-negative :args (s/cat :v ::small) :ret any?)
+(defn reject-negative [v] (if (neg-int? v) (nonnegative v) (nonnegative v)))
+(when (pos-int? 2N) (inc \"unreachable\"))
+(s/fdef shadowed :args (s/cat :v ::small) :ret any?)
+(defn shadowed [v] (let [pos-int? (constantly true)] (when (pos-int? v) (read-id v))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/display 7)
+(a/display \"name\")
+(a/display 0)
+(a/from-wrapper 2)
+(a/from-wrapper \"name\")
+(a/classify -2)
+(a/classify 0)
+(a/classify 12)")
+        issues (:diagnostics (check/check-files [client api predicates] {}))]
+    (is (= [["api.clj" 19 "TSP2345"] ["api.clj" 22 "TSP2345"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #"\(s/int-in -2 0\)" (:message (first issues))))))
+
 (deftest collection-guards-export-length-facts-across-files
   (let [helper (parse/parse-string "helper.clj"
                  "(ns helper (:require [clojure.spec.alpha :as s]))

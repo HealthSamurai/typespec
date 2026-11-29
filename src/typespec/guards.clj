@@ -6,6 +6,8 @@
 (def ^:private predicates
   {'clojure.core/string? [:string string?] 'clojure.core/keyword? [:keyword keyword?]
    'clojure.core/number? [:number number?] 'clojure.core/int? [:int int?]
+   'clojure.core/pos-int? [:int pos-int?] 'clojure.core/nat-int? [:int nat-int?]
+   'clojure.core/neg-int? [:int neg-int?]
    'clojure.core/map? [:map map?] 'clojure.core/vector? [:vector vector?]
    'clojure.core/set? [:set set?] 'clojure.core/boolean? [:boolean boolean?]
    'clojure.core/symbol? [:symbol symbol?]})
@@ -243,10 +245,29 @@
       (:coll :map :map-of :atom :fn) rejected
       possible)))
 
-(defn- predicate-split [env leaf [name predicate] head]
-  (let [target (t/prim name)]
+(defn fixed-integer-range-parts [leaf target]
+  (let [[fixed nonfixed] (fixed-integer-parts leaf)
+        [start end] (:int-range target)]
+    (cond
+      (= t/never fixed) [t/never nonfixed]
+      (= :lit (:t fixed)) (if (and (<= start (:val fixed)) (< (:val fixed) end))
+                            [fixed nonfixed] [t/never leaf])
+      (not= t/never nonfixed) [target leaf]
+      :else
+      (let [[lower upper] (or (:int-range fixed) [Long/MIN_VALUE (inc' Long/MAX_VALUE)])]
+        (cond
+          (or (<= upper start) (<= end lower)) [t/never leaf]
+          (and (<= start lower) (<= upper end)) [leaf t/never]
+          :else [(t/fixed-int-range (max lower start) (min upper end))
+                 (t/union (t/fixed-int-range lower (min upper start))
+                          (t/fixed-int-range (max lower end) upper))])))))
+
+(defn- predicate-split [env leaf [kind predicate] head]
+  (let [target (t/prim kind)
+        range (t/fixed-integer-predicate-range (symbol (name head)))]
     (cond
       (= head 'clojure.core/int?) (fixed-integer-parts leaf)
+      range (fixed-integer-range-parts leaf range)
       (#{:lit :nil} (:t leaf)) (if (predicate (:val leaf)) [leaf t/never] [t/never leaf])
       (proves? env leaf target) [leaf t/never]
       (definitely-disjoint? leaf target) [t/never leaf]

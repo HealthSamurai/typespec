@@ -703,6 +703,7 @@
 
 (def ^:private primitive-predicates
   {'string? [:string string?] 'int? [:int int?] 'number? [:number number?]
+   'pos-int? [:int pos-int?] 'nat-int? [:int nat-int?] 'neg-int? [:int neg-int?]
    'keyword? [:keyword keyword?] 'map? [:map map?] 'vector? [:vector vector?]
    'set? [:set set?] 'boolean? [:boolean boolean?]})
 
@@ -887,9 +888,11 @@
 (defn- predicate-parts [ctx head target leaf]
   (let [tag (:t leaf)
         env (:env ctx)
-        pred (second (primitive-predicates head))]
+        pred (second (primitive-predicates head))
+        range (t/fixed-integer-predicate-range head)]
     (cond
       (= 'int? head) (mapv #(when-not (= t/never %) %) (guards/fixed-integer-parts leaf))
+      range (mapv #(when-not (= t/never %) %) (guards/fixed-integer-range-parts leaf range))
       (= :never tag) [nil nil]
       (#{:unknown :any} tag) [target leaf]
       (and (finite-value? leaf) pred)
@@ -1187,8 +1190,10 @@
       (or (refine-path ctx a #(integer-predicate-parts ctx %)) [ctx ctx])
 
       (and (primitive-predicates h) (= 1 (count args)))
-      (let [target (t/prim (first (primitive-predicates h)))]
-        (or (refine-path ctx a #(predicate-parts ctx h target %)) [ctx ctx]))
+      (let [[kind predicate] (primitive-predicates h)]
+        (if (and (literal-node? a) (t/fixed-integer-predicate-range h))
+          (if (predicate (:val a)) [ctx nil] [nil ctx])
+          (or (refine-path ctx a #(predicate-parts ctx h (t/prim kind) %)) [ctx ctx])))
 
       (and (= 1 (count args)) (t/qualification-target h))
       (let [target (t/qualification-target h)]

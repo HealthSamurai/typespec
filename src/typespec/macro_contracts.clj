@@ -230,14 +230,12 @@
 
 (defn- malli-predicate-type [context sym]
   (let [predicate (t/core-name context sym)]
-    (case predicate
-      nat-int? (t/fixed-int-range 0 (inc' Long/MAX_VALUE))
-      pos-int? (t/fixed-int-range 1 (inc' Long/MAX_VALUE))
-      neg-int? (t/fixed-int-range Long/MIN_VALUE 0)
-      (any? some? nil? true? false? string? keyword? symbol? boolean? uuid? int? integer? number?
-        char? map? vector? set? sequential? seq? coll? list?)
-      (t/builtin-predicate-type predicate)
-      (t/qualification-target predicate))))
+    (or (t/fixed-integer-predicate-range predicate)
+        (case predicate
+          (any? some? nil? true? false? string? keyword? symbol? boolean? uuid? int? integer? number?
+            char? map? vector? set? sequential? seq? coll? list?)
+          (t/builtin-predicate-type predicate)
+          (t/qualification-target predicate)))))
 
 (defn- malli-schema-type [registry context root]
   (let [budget (volatile! 256)]

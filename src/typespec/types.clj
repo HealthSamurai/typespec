@@ -304,6 +304,15 @@
       (assoc (prim :int) :int-range [start end])
       never)))
 
+(defn fixed-integer-predicate-range
+  "Values accepted by a sign predicate on fixed-precision integers."
+  [predicate]
+  (case predicate
+    pos-int? (fixed-int-range 1 (inc' Long/MAX_VALUE))
+    nat-int? (fixed-int-range 0 (inc' Long/MAX_VALUE))
+    neg-int? (fixed-int-range Long/MIN_VALUE 0)
+    nil))
+
 (defn- int-range-spec-type [form]
   (when (= 3 (count form))
     (fixed-int-range (second form) (nth form 2))))

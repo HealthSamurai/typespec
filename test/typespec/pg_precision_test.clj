@@ -24,7 +24,9 @@
               (diagnostics "(loop [i 0] (if (pos? i) i (recur [i])))")))))
 
 (deftest standalone-import-and-receiver-hint
-  (is (empty? (diagnostics "(import '[java.util UUID]) (def value nil) (subs (.toString ^UUID value) 0)")))
+  (is (empty? (diagnostics "(import '[java.util UUID]) (def value (UUID. 0 0)) (subs (.toString ^UUID value) 0)")))
+  (is (= ["TSP2531"]
+         (mapv :code (diagnostics "(import '[java.util UUID]) (def value nil) (.toString ^UUID value)"))))
   (is (empty? (diagnostics "(clojure.core/import java.util.UUID) (defn f [x] (subs (.toString ^UUID x) 0))")))
   (is (= {'Reader "java.io.Reader"}
          (:imports (p/parse-string "imports.clj" "(ns imports) (import java.io.Reader) (comment (import java.io.Writer)) '(import java.io.File) (import (computed foo))"))))

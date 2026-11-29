@@ -613,7 +613,7 @@ p/reassigned")
     (is (= [["consumer.clj" 5 "TSP2345"] ["consumer.clj" 6 "TSP2531"]]
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))
-    (is (= [":auto" "nil?" "t/unknown" "t/unknown"]
+    (is (= [":auto" "nil?" ":manual" "t/unknown"]
            (mapv (fn [[row col]] (main/type-at result "consumer.clj" row col))
                  [[4 9] [6 9] [8 1] [9 1]])))))
 
@@ -665,6 +665,54 @@ p/calculated")
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))
     (is (= "java.util.regex.Pattern" (main/type-at result "consumer.clj" 2 10)))))
+
+(deftest stable-scalar-initializers-type-normal-var-reads
+  (let [result (checked
+                 "(def ^:private min-long -9007199254740991)
+(def lower-bound (bigint min-long))
+(def label \"ready\")
+(defonce limit 7)
+(def ^:dynamic *dynamic* 1)
+(def writable \"before\")
+(defn rewrite! [] (alter-var-root #'writable (constantly 2)))
+(def replaced 1)
+(defn install! [] (def replaced :changed))
+(def repeated \"first\")
+(def repeated 42)
+(clojure.spec.alpha/fdef count-id
+  :args (clojure.spec.alpha/cat :x integer?) :ret integer?)
+(defn count-id [x] x)"
+                 "(p/count-id p/limit)
+(subs p/label 0)
+(p/count-id p/label)
+(subs p/limit 0)
+(p/count-id p/*dynamic*)
+(p/count-id p/writable)
+(p/count-id p/replaced)
+(p/count-id p/repeated)
+(with-redefs [p/label 42] (subs p/label 0))")
+        issues (:diagnostics result)]
+    (is (= (mapv (fn [row]
+                   ["consumer.clj" row (if (<= row 5) "TSP2345" "TSP210-01")])
+                 (range 4 11))
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "7" (main/type-at result "consumer.clj" 2 13)))))
+
+(deftest locking-body-can-change-a-scalar-root
+  (let [result (checked
+                 "(defonce system nil)
+(defn setup! []
+  (when-not system
+    (locking #'system
+      (when-not system
+        (alter-var-root #'system (constantly {:label \"started\"}))))))
+(defn label []
+  (when-not system (setup!))
+  (subs (:label system) 0))"
+                 "(p/label)")
+        issues (:diagnostics result)]
+    (is (= ["TSP210-01"] (mapv :code issues)) (pr-str issues))))
 
 (deftest compiled-regex-initializers-supply-stable-types-and-captures
   (let [api (parse/parse-string "api.clj" "(ns api)

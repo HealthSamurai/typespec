@@ -461,7 +461,7 @@
         time (when (and a (empty? more)) [a])
         case (concat [a] (map second (partition 2 more))
                      (when (odd? (count more)) [(last more)]))
-        (do if if-not when when-not and or cond condp try finally throw future lazy-seq clojure.test/with-test)
+        (do if if-not when when-not and or cond condp try finally throw future lazy-seq locking clojure.test/with-test)
         (rest (:children form))
         catch (drop 3 (:children form))
         nil)
@@ -474,6 +474,15 @@
          (:map :vector :set) (every? literal-constant? (:children node))
          false)))
 
+(defn- scalar-initializer [node]
+  (when (and (empty? (:directives node)) (not (tag-node node)))
+    (let [value (:val node)]
+      (case (:op node)
+        (:kw :str :num :bool) {:type (t/lit value) :class (.getName ^Class (class value))}
+        :char {:type (t/class-type "java.lang.Character") :class "java.lang.Character"}
+        :nil {:type t/nil-t}
+        nil))))
+
 (defn- constant-initializer [file target initializer]
   (let [flag (some (fn [metadata]
                      (if (and (= :kw (:op metadata)) (= :const (:val metadata)))
@@ -483,16 +492,12 @@
     (when (true? (:val flag))
       (cond
         (literal-constant? initializer)
-        (let [value (:val initializer)]
-          (case (:op initializer)
-            (:kw :str :num :bool) {:type (t/lit value) :class (.getName ^Class (class value))}
-            :char {:type (t/class-type "java.lang.Character") :class "java.lang.Character"}
-            :nil {:type t/nil-t}
+        (or (scalar-initializer initializer)
             {:node initializer :file file :literal? true
              :class (case (:op initializer)
                       :map "java.util.Map"
                       :vector "java.util.List"
-                      :set "java.util.Set")}))
+                      :set "java.util.Set")})
 
         (and (not (dynamic-var? target)) (= :list (:op initializer))
              (= 2 (count (:children initializer))) (empty? (:directives initializer)) (not (tag-node initializer))
@@ -529,6 +534,8 @@
                   hinted-function (when data-initializer (hinted-var-function file target))
                   hint (when (and data-initializer (not hinted-function)) (hint-type file target))
                   constant (when data-initializer (constant-initializer file target value))
+                  literal-root (when (and data-initializer (not constant) (not (dynamic-var? target)))
+                                 (:type (scalar-initializer value)))
                   regex-initializer? (and data-initializer
                                           (or (= :regex (:op value)) (= 're-pattern (head file value)))
                                           (not (dynamic-var? target)) (empty? (:directives value))
@@ -537,6 +544,7 @@
                                 hinted-function (assoc :hinted-function hinted-function)
                                 hint (assoc :hint {:type hint :class (hint-class file (tag-node target))})
                                 constant (assoc :constant constant)
+                                literal-root (assoc :literal-root literal-root)
                                 regex-initializer? (assoc :regex-initializer {:node value :file file}))
                   by-name (cond-> by-name later-write (assoc-in [later-write :root-may-change?] true))
                   by-name (reduce (fn [acc sym]

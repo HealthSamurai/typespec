@@ -12814,7 +12814,9 @@
             (if (seq constructors)
               (checked-java-overloads (assoc ctx :java-direct? true) node label arg-nodes inputs constructors)
               (report! ctx node "TSP2339" (str label " has no available superclass constructor")))))
-        (or (some-> parent t/class-type) t/unknown)))))
+        (if parent
+          {:t :class :name parent :interfaces ["clojure.lang.IProxy"]}
+          t/unknown)))))
 
 (defn- java-implementation-input [class-name]
   (let [type (t/class-type (if (= "char" class-name) "java.lang.Character" class-name))]

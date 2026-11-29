@@ -380,6 +380,26 @@
     (is (nil? (vreset! state nil))))
   (is (thrown? ClassCastException (vreset! (atom nil) :wrong))))
 
+(deftest proxy-retains-the-jvm-marker-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn runnable [] (proxy [Runnable] [] (run [] nil)))
+(defn object-proxy [] (proxy [Object] []))
+(defn ordinary [] (reify Runnable (run [_] nil)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef accepts :args (s/cat :p clojure.lang.IProxy) :ret keyword?)
+(defn accepts [_] :ok)
+(accepts (a/runnable))
+(accepts (a/object-proxy))
+(accepts (a/ordinary))
+(s/fdef needs-runnable :args (s/cat :p Runnable) :ret keyword?)
+(defn needs-runnable [_] :ok)
+(needs-runnable (a/runnable))
+(needs-runnable (a/object-proxy))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 10 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest proxy-checks-whether-the-superclass-allows-inheritance
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn number-proxy []

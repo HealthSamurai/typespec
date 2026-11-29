@@ -144,6 +144,42 @@
           (is (= :hints (get-in result [:env :vars 'api.text/fixed :source])))
           (is (= :extern (get-in result [:env :vars 'api.text/joined :source]))))))))
 
+(deftest inline-signatures-require-quoted-function-data
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "api.clj")
+            client (io/file root "src" "client.clj")]
+        (io/make-parents source)
+        (spit source "(ns api (:require [clojure.spec.alpha :as s]))
+(defn unquoted {:t/sig [string? :-> string?]} [value] value)
+(defn non-callable {:t/sig 'string?} [value] value)
+(defn quoted {:t/sig (quote [string? :-> string?])} [value] value)
+(defn overloaded {:t/sig '([string? :-> string?] [string? string? :-> string?])}
+  ([value] value)
+  ([value extra] (str value extra)))
+(s/fdef inferred-from-spec :args (s/cat :value int?) :ret int?)
+(defn inferred-from-spec {:t/sig 'keyword?} [value] value)
+(defn partial-type {:t/sig '[t/unknown :-> misspelled?]} [value] value)")
+        (spit client "(ns client (:require [api :as a]))
+(a/unquoted 42)
+(a/non-callable \"ready\")
+(a/quoted \"ready\")
+(a/quoted 42)
+(a/overloaded \"a\" \"b\")
+(a/overloaded \"a\" 42)
+(a/inferred-from-spec \"bad\")")
+        (let [{:keys [env diagnostics]} (main/run-check root nil {})]
+          (is (= [["src/api.clj" 2 "TSP9001"] ["src/api.clj" 3 "TSP9001"]
+                  ["src/api.clj" 9 "TSP9001"] ["src/api.clj" 10 "TSP9001"]
+                  ["src/client.clj" 5 "TSP2345"] ["src/client.clj" 7 "TSP2345"]
+                  ["src/client.clj" 8 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+              (pr-str diagnostics))
+          (is (= [:hints :hints :sig :sig :fdef]
+                 (mapv #(get-in env [:vars % :source])
+                       ['api/unquoted 'api/non-callable 'api/quoted 'api/overloaded 'api/inferred-from-spec])))
+          (is (false? (get-in env [:vars 'api/partial-type :complete?]))))))))
+
 (deftest malformed-rest-signatures-do-not-install-a-partial-arity
   (with-project []
     (fn [root]

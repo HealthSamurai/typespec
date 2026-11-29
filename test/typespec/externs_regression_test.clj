@@ -53,7 +53,7 @@
              (is (some? (get-in res [:env :vars 'app/f :pfile]))))))
 
 (deftest source-conflicts-are-explicit
-  (doseq [source ["(ns app) (defn f {:t/sig [string? :-> string?]} [x] x)"
+  (doseq [source ["(ns app) (defn f {:t/sig '[string? :-> string?]} [x] x)"
                   "(ns app (:require [clojure.spec.alpha :as s])) (s/fdef f :args (s/cat :x string?) :ret string?) (defn f [x] x)"
                   "(ns app (:require [clojure.spec.alpha :as s])) (s/def :api/name int?)"]]
     (project source "{app/f [int? :-> int?] :api/name string?}" {}

@@ -1731,8 +1731,7 @@
 (defn parse-sig
   "[A B :-> R], [A & B :-> R], or a list of such vectors."
   [ctx form]
-  (let [malformed (vary-meta unknown assoc ::malformed-signature true)
-        one (fn [v]
+  (let [one (fn [v]
               (let [[params [arrow ret :as result]] (split-with #(not= :-> %) v)
                     [fixed [_ rest-type :as tail]] (split-with #(not= '& %) params)]
                 (if (and (= :-> arrow) (= 2 (count result))
@@ -1745,8 +1744,8 @@
                      (and (seq? form) (seq form) (every? vector? form)) form)]
     (if shapes
       (let [arities (mapv one shapes)]
-        (if (every? some? arities) {:t :fn :arities arities} malformed))
-      (do ((:fail ctx) form) malformed))))
+        (if (every? some? arities) {:t :fn :arities arities} unknown))
+      (do ((:fail ctx) form) unknown))))
 
 (defn- parse-all [ctx form]
   (let [[_ declarations body & extra] form

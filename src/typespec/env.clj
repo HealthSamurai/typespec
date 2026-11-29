@@ -1117,6 +1117,32 @@
   (fn [code form message]
     (note diags file {:pos (or (:typespec/pos (meta form)) pos)} code message)))
 
+(defn- source-signature [file node diags]
+  (when node
+    (let [[head value & extra] (:children node)
+          quoted (case (:op node)
+                   :quote head
+                   :list (when (and (= :sym (:op head)) (= 'quote (:val head)) (empty? extra)) value)
+                   nil)]
+      (if-not quoted
+        (do (note diags file node "TSP9001" ":t/sig must be quoted data") nil)
+        (let [failed? (volatile! false)
+              fail (fn [form]
+                     (vreset! failed? true)
+                     (note diags file node "TSP9001" (str "not a type: " (pr-str form))))
+              ctx (assoc (type-ctx file fail) :operator-error (operator-errors diags file (:pos node)))
+              data (parse/node->data quoted true)
+              type (if (and (seq? data) (seq data) (every? vector? data))
+                     (t/parse-sig ctx data)
+                     (t/parse-type ctx data))
+              function (if (= :all (:t type)) (:body type) type)]
+          (cond
+            (and (= :fn (:t function)) (seq (:arities function)))
+            (cond-> type @failed? (vary-meta assoc ::incomplete-signature true))
+
+            (not @failed?) (do (note diags file node "TSP9001" ":t/sig must declare a function type")
+                               nil)))))))
+
 (defn- protocol-methods
   ([file forms] (protocol-methods file forms false))
   ([file forms interface?]
@@ -1310,17 +1336,13 @@
          (#{'defn 'defn-} h)
          (let [parts (defn-parts form)
                sig-node (some-> (:attr parts) (attr-get :t/sig))
-               sig (when sig-node
-                     (t/parse-type (assoc (type-ctx file (fail sig-node))
-                                          :operator-error (operator-errors diags file (:pos sig-node)))
-                                   (parse/node->data sig-node true)))
                sym (qualify (:val (:name parts)))
                capture (get (::wrapped-functions file) (:pos form))
                declaration {:file (cond-> file capture (assoc :locals (:locals capture)))
                             :parts parts :pos (:pos (:name parts)) :bindings (:bindings capture)
                             :definition form
                             :sig-pos (:pos sig-node)
-                            :sig (when-not (-> sig meta ::t/malformed-signature) sig)}]
+                            :sig (source-signature file sig-node diags)}]
            (-> acc
                (update-in [:root-definitions sym] (fnil inc 0))
                (cond-> (:conditional? capture) (update :conditional-defns (fnil conj []) [sym declaration])
@@ -1434,7 +1456,7 @@
                                    (operator-errors diags (:file d) (:sig-pos d))))
         return-only (get-in fd [:type :ret])
         declared (or sig (when-not return-only (:type fd)))
-        invalid? (operators/invalid? sig)
+        invalid? (or (operators/invalid? sig) (::incomplete-signature (meta (:sig d))))
         hints (when-not declared
                 (hints-sig env (:file d) (:parts d)
                            (fn [at param previous type]

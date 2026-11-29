@@ -1203,10 +1203,9 @@
                (some #(not= t/never (second %)) (concat (vals required) (vals optional))))
        member)]))
 
-(defn- every-collection-parts [env split member]
+(defn- every-map-parts [env split member]
   (cond
     (= :nil (:t member)) [member nil]
-    (and (= :coll (:t member)) (= :vector (:kind member))) (every-vector-parts split member)
     (and (= :map-of (:t member)) (not (:java-map-classes member)))
     (every-map-of-parts env split member)
     (and (= :map (:t member)) (not (:record member)) (not (:java-map-classes member))
@@ -1214,11 +1213,30 @@
     (every-map-shape-parts env split member)
     :else [member member]))
 
+(defn- every-collection-parts [env split member]
+  (if (and (= :coll (:t member)) (= :vector (:kind member)))
+    (every-vector-parts split member)
+    (every-map-parts env split member)))
+
+(defn- split-map-entry-position [split index entry]
+  (let [items (:items entry)]
+    (mapv #(if (= t/never %) t/never (apply t/map-entry-type (assoc items index %)))
+          (split (nth items index)))))
+
 (defn- every-collection-contexts [ctx head predicate source]
   (when-not (:guards-disabled? ctx)
     (when-let [split (filter-splitter ctx predicate)]
-      (when-let [branches (refine-path ctx source (partial every-collection-parts (:env ctx) split))]
-        (if (= 'every? head) branches (vec (rseq branches)))))))
+      (let [[_ map-source & extra] (:children source)
+            view (builtin-head ctx source)
+            var-name (when (#{'keys 'vals} view) (guard-symbol ctx (first (:children source))))
+            {:keys [root-may-change? root-rebound?]} (get-in ctx [:env :var-declarations var-name])
+            index (when (and map-source (empty? extra) (not (or root-may-change? root-rebound?)))
+                    (case var-name clojure.core/keys 0 clojure.core/vals 1 nil))
+            parts (if (some? index)
+                    (partial every-map-parts (:env ctx) (partial split-map-entry-position split index))
+                    (partial every-collection-parts (:env ctx) split))]
+        (when-let [branches (refine-path ctx (if (some? index) map-source source) parts)]
+          (if (= 'every? head) branches (vec (rseq branches))))))))
 
 (defn- literal-set-guard [node]
   (let [[operator subject & more] (:children node)

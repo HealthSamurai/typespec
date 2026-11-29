@@ -67,6 +67,31 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest every-predicate-refines-stable-map-key-and-value-views
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labels (s/map-of keyword? (s/nilable string?)))
+(s/fdef render :args (s/cat :labels ::labels) :ret vector?)
+(defn render [labels]
+  (if (every? string? (vals labels)) (mapv #(subs % 1) (vals labels)) []))
+(s/def ::options (s/map-of (s/or :key keyword? :text string?) int?))
+(s/fdef namespaces :args (s/cat :options ::options) :ret vector?)
+(defn namespaces [options]
+  {:pre [(every? keyword? (keys options))]}
+  (mapv namespace (keys options)))
+(s/fdef shadowed :args (s/cat :labels ::labels) :ret vector?)
+(defn shadowed [labels]
+  (let [vals (fn [_] [\"ready\"])]
+    (if (every? string? (vals labels)) (mapv #(subs % 1) (clojure.core/vals labels)) [])))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render {:status \"ready\"})
+(a/render {:status nil})
+(a/render {:status 42})
+(a/namespaces {:service/status 1})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 14 "TSP2531"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest every-predicate-refines-required-and-optional-spec-fields
   (let [rules (parse/parse-string "rules.clj" "(ns rules)
 (defn text-entry? [[_ value]] (string? value))")

@@ -40,7 +40,7 @@
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
-         java-element-type quietly filter-splitter membership-values)
+         java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -1601,9 +1601,17 @@
     (assoc ctx ::binding-stop ty)
     ctx))
 
+(defn- destructuring-key-info [ctx ty key node]
+  (let [env (:env ctx)]
+    (if (some #(or (= :seq (:kind %))
+                   (#{:indexed :set :fallback} (get-source-kind env %)))
+              (t/members env ty))
+      (literal-path-step ctx ty node key)
+      (key-info ctx ty key node))))
+
 (defn- bind-map-entry [ctx pattern node key ty outer-why projection defaults & [selected]]
   (let [env (:env ctx)
-        {:keys [type optional? declared? status]} (or selected (key-info ctx ty key node))
+        {:keys [type optional? declared? status]} (or selected (destructuring-key-info ctx ty key node))
         local (when (= :sym (:op pattern)) (:val pattern))
         default (get defaults local)
         default-type (when default (infer ctx default))
@@ -1634,7 +1642,7 @@
      (when (and (<= 1 (count keys) map-path-budget) (every? some? keys)) keys))))
 
 (defn- select-map-entries [ctx source selector selector-type keys]
-  (let [entries (mapv #(key-info ctx source % selector) (distinct keys))
+  (let [entries (mapv #(destructuring-key-info ctx source % selector) (distinct keys))
         declared? (every? :declared? entries)]
     {:type (t/with-assumption (apply t/union (map :type entries))
                               (or (t/assumption source) (t/assumption selector-type)))
@@ -1769,23 +1777,17 @@
 (defn- destructuring-sequence-map [ctx pattern member]
   (let [env (:env ctx)
         items (:items member)
+        [lower upper] (length/bounds member)
         count-items (count items)]
     (cond
-      (= 0 (second (length/bounds member))) empty-map-shape
+      (= 0 upper) empty-map-shape
 
-      (nil? items) (let [result (destructuring-map-from-elements ctx pattern member)
-                         [lower upper] (length/bounds member)]
-                     (if (and (= t/unknown result) (= 1 lower upper) (:of member))
-                       (recur ctx pattern (assoc member :items [(:of member)]))
-                       result))
+      (= 1 count-items) (first items)
 
-      (= 1 count-items)
-      (let [item (first items)]
-        (if (every? #(or (#{:map :map-of :nil} (:t %))
-                         (and (= :prim (:t %)) (= :map (:name %))))
-                    (t/members env item))
-          item
-          t/unknown))
+      (nil? items)
+      (if (= 1 lower upper)
+        (or (:of member) t/unknown)
+        (destructuring-map-from-elements ctx pattern member))
 
       :else
       (let [pairs (partition 2 items)

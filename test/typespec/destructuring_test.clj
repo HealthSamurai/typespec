@@ -1140,6 +1140,33 @@
     (is (= [["client.clj" 4 "TSP2345"]] (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest singleton-iseq-binds-its-element-and-reads-fields-from-it
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef single :args (s/cat :args (s/coll-of keyword? :kind list? :min-count 1 :max-count 1)))
+(defn single [{:as value}] value)
+(s/fdef odd-tail :args (s/cat :args (s/coll-of keyword? :kind list? :min-count 3 :max-count 3)))
+(defn odd-tail [{:as value}] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(name (a/single (list :ready)))
+(subs (a/single (list :ready)) 0)
+(a/single (list :label :ready))
+(let [{:as value} (list :ready)] (subs value 0))
+(let [{:keys [label]} (list :ready)] (inc label))
+(let [{:keys [label] :or {label 9}} (list :ready)] (inc label))
+(let [{value 0 :as vector :keys [label] :or {label 9}} (list [23])] [(inc value) (inc (nth vector 0)) (inc label)])
+(let [{value :ready :or {value 12}} (list #{:ready})] (inc value))
+(let [{:keys [label]} (list (list :label \"inner\"))] (inc label))")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [["api.clj" 5 "TSP2345"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP330-01"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2531"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= [:ready 9] (let [{:as value :keys [label] :or {label 9}} (list :ready)] [value label])))
+  (is (= [23 [23] 9]
+         (let [{value 0 :as vector :keys [label] :or {label 9}} (list [23])] [value vector label]))))
+
 (deftest homogeneous-iseq-contracts-type-map-destructuring
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::args (s/coll-of keyword? :kind list? :min-count 2 :max-count 2))

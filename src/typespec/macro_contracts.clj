@@ -47,8 +47,8 @@
 (defn- endpoint-definition? [contract]
   (and (map? contract)
        (= :malli-defendpoint (:shape contract))
-       (every? #{:shape :read-schemas?} (keys contract))
-       (boolean? (get contract :read-schemas? false))))
+       (every? #{:shape :read-schemas? :registry-def} (keys contract))
+       (malli-schema-options? contract)))
 
 (defn- keyword-options [nodes]
   (when (even? (count nodes))
@@ -475,7 +475,7 @@
 
 (defn endpoint-body
   "Read the method, route, bindings and body of a configured Malli endpoint."
-  [context {:keys [read-schemas?]} [method route & tail]]
+  [context {:keys [read-schemas?]} registry [method route & tail]]
   (when (and (= :kw (:op method)) (#{:get :post :put :delete :patch} (:val method))
              (endpoint-route? route))
     (let [tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
@@ -490,7 +490,7 @@
               {:params (mapv (fn [{:keys [binding annotation]}]
                                {:binding binding
                                 :type (or (when (and read-schemas? (:schema annotation))
-                                            (malli-schema-type nil context (:schema annotation)))
+                                            (malli-schema-type registry context (:schema annotation)))
                                           t/unknown)})
                              params)
                :body body})))))))
@@ -524,15 +524,15 @@
                        :when schema]
                    [operator key {:schema schema :context context}])))))
 
-(defn normalize-definitions
-  "Apply inert declaration shapes to top-level forms before building the Var index."
+(defn prepare-files
+  "Normalize top-level declarations and index source Malli schemas before building the Var index."
   [files config]
   (let [definitions (when (map? config)
                       (into {} (filter (fn [[sym contract]]
                                          (and (qualified-symbol? sym)
                                               (not= "clojure.core" (namespace sym))
                                               (or (malli-definition? contract) (malli-method-definition? contract)
-                                                  (setting-definition? contract)))))
+                                                  (setting-definition? contract) (endpoint-definition? contract)))))
                             config))]
     (if (seq definitions)
       (let [defined-names (when (some :read-schemas? (vals definitions))
@@ -543,26 +543,25 @@
                     (mapv #(update % :defined-symbols (fnil into #{}) (get defined-names (:ns %))) files)
                     files)
             registries (malli-registries files definitions)]
-        (mapv (fn [file]
-                (update file :forms
-                        (fn [forms]
-                          (mapv (fn [form]
-                                  (let [sym (declaration-symbol file form)
-                                        contract (get definitions sym)]
-                                    (case (:shape contract)
-                                      :malli-defn (or (malli-declaration file form contract
-                                                                        (get registries (:registry-def contract)))
-                                                     form)
-                                      :malli-defmethod (or (malli-method-declaration file form contract
-                                                                                   (get registries (:registry-def contract)))
-                                                           form)
-                                      :setting-accessors (or (setting-declaration file form contract) form)
-                                      (if (and (contains? registries sym) (malli-registry-entry form))
-                                        (assoc form ::malli-schema-declaration true)
-                                        form))))
-                                forms))))
-              files))
-      files)))
+        {:files
+         (mapv (fn [file]
+                 (update file :forms
+                         (fn [forms]
+                           (mapv (fn [form]
+                                   (let [sym (declaration-symbol file form)
+                                         contract (get definitions sym)
+                                         registry (get registries (:registry-def contract))]
+                                     (case (:shape contract)
+                                       :malli-defn (or (malli-declaration file form contract registry) form)
+                                       :malli-defmethod (or (malli-method-declaration file form contract registry) form)
+                                       :setting-accessors (or (setting-declaration file form contract) form)
+                                       (if (and (contains? registries sym) (malli-registry-entry form))
+                                         (assoc form ::malli-schema-declaration true)
+                                         form))))
+                                 forms))))
+               files)
+         :malli-registries registries})
+      {:files files})))
 
 (defn compile-contracts
   "Validate inert contract data against collected specs. Invalid entries are never
@@ -618,7 +617,7 @@
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :setting-accessors :read-types? boolean},"
-                                   " {:shape :malli-defendpoint :read-schemas? boolean},"
+                                   " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol},"
                                    " or {:shape :expression-args :ret type}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))

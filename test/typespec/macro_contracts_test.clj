@@ -266,6 +266,33 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-endpoints-resolve-schema-registries-across-files
+  (let [schema (parse/parse-string "schema.clj" "(ns schema (:require [registry :as r]))
+(r/def ::label :string)
+(r/def ::request [:map [:label ::label] [:count :int]])
+(r/def ::ambiguous :string)
+(r/def ::ambiguous :int)")
+        logic (parse/parse-string "logic.clj" "(ns logic (:require [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (str value))")
+        api (parse/parse-string "api.clj" "(ns api (:require [framework :as f] [logic :as l] [schema :as s]))
+(f/defendpoint :post \"/good\"
+  [_ _ {:keys [count label]} :- ::s/request]
+  [(inc count) (l/label label)])
+(f/defendpoint :post \"/bad\"
+  [_ _ {:keys [count label]} :- [:ref ::s/request]]
+  [(inc label) (l/label count)])
+(f/defendpoint :post \"/ambiguous\"
+  [_ _ value :- ::s/ambiguous]
+  (inc value))")
+        opts {:macro-contracts
+              '{framework/defendpoint {:shape :malli-defendpoint
+                                       :read-schemas? true :registry-def registry/def}}}
+        issues (:diagnostics (check/check-files [api logic schema] opts))]
+    (is (= [["api.clj" 7 "TSP2345"] ["api.clj" 7 "TSP2345"] ["api.clj" 10 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest syntax-quoted-constructors-check-only-forwarded-runtime-expressions
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.util ArrayList]))
 (defn validate [forms] (assert (sequential? forms)))

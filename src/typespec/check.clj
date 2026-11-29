@@ -11269,8 +11269,9 @@
 
 (defn- check-endpoint-body [ctx head args contract]
   (let [file (:file ctx)
-        context (env/type-ctx (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])) nil)]
-    (if-let [{:keys [params body]} (macros/endpoint-body context contract args)]
+        context (env/type-ctx (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])) nil)
+        registry (get-in ctx [:env :malli-registries (:registry-def contract)])]
+    (if-let [{:keys [params body]} (macros/endpoint-body context contract registry args)]
       (let [body-ctx (reduce (fn [c {:keys [binding type]}]
                               (record! c binding type)
                               (bind-pattern c binding type))
@@ -11806,7 +11807,7 @@
 (defn check-files
   "Checks parsed files. With ::diagnostics-only, omit expression types and the signature index."
   [files opts]
-  (let [files (macros/normalize-definitions files (:macro-contracts opts))
+  (let [{:keys [files malli-registries]} (macros/prepare-files files (:macro-contracts opts))
         [env0 env-diags] (env/build files (:extern-contracts opts))
         compiled (macros/compile-contracts
                   (get opts :macro-contracts {}) env0
@@ -11815,6 +11816,7 @@
         env-diags (concat env-diags (:diagnostics compiled))
         guard-env (assoc (merge env0 (macros/infer-source-contracts env0))
                          :macro-contracts (:contracts compiled)
+                         :malli-registries malli-registries
                          :strict-nil (boolean (:strict-nil opts))
                          :nss (set (map :ns files)))
         guard-result (compile-guards guard-env opts)

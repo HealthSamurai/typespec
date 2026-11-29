@@ -144,6 +144,42 @@
           (is (= :hints (get-in result [:env :vars 'api.text/fixed :source])))
           (is (= :extern (get-in result [:env :vars 'api.text/joined :source]))))))))
 
+(deftest sidecars-refine-static-spec-types-without-changing-validation
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "api.clj")
+            client (io/file root "src" "client.clj")]
+        (io/make-parents source)
+        (spit source "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/def ::size int?)
+(s/def ::opaque (s/and string? #(odd? (count %))))
+(s/def ::decoded (s/or :label ::label))
+(s/fdef declare-label :args (s/cat :value ::label) :ret ::label)
+(defn declare-label [value] value)
+(s/fdef guarded :ret ::label)
+(defn guarded [value] (if (s/valid? ::label value) value \"ok\"))
+(s/fdef conformed :ret ::label)
+(defn conformed [value]
+  (let [result (s/conform ::decoded value)] (if (s/invalid? result) \"ok\" (second result))))")
+        (spit (io/file root "src" "api.types.edn")
+              "{:api/label #{\"ok\"}
+                :api/size string?
+                :api/opaque #{\"even\"}}")
+        (spit client "(ns client (:require [api :as a]))
+(a/declare-label \"ok\")
+(a/declare-label \"other\")")
+        (let [result (main/run-check root nil {})
+              diagnostics (:diagnostics result)]
+          (is (= [["src/api.clj" 9 "TSP2322"] ["src/api.clj" 12 "TSP2322"]
+                  ["src/api.types.edn" 2 "TSP2791"] ["src/api.types.edn" 3 "TSP2791"]
+                  ["src/client.clj" 3 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+              (pr-str diagnostics))
+          (is (= "src/api.types.edn" (get-in result [:env :specs :api/label :extern/path])))
+          (is (re-find #"is outside" (:message (nth diagnostics 2))))
+          (is (re-find #"cannot be verified" (:message (nth diagnostics 3)))))))))
+
 (deftest source-preconditions-refine-parameters-declared-in-a-sidecar
   (with-project []
     (fn [root]

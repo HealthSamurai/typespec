@@ -217,6 +217,22 @@
                :when (= :mismatch (:status (t/contract-sub-result env allowed hint)))]
            [hint type])))
 
+(defn- exact-scalar-spec? [env type seen]
+  (and (not (::t/unchecked-contract (meta type)))
+       (case (:t type)
+         :ref (let [name (:name type)]
+                (and (< (count seen) 64) (not (seen name))
+                     (exact-scalar-spec? env (get-in env [:specs name :type]) (conj seen name))))
+         :union (every? #(exact-scalar-spec? env % seen) (:types type))
+         (:prim :lit :class :nil :any :some :never) true
+         false)))
+
+(defn- spec-refinement [source-env spec-env original external]
+  (if (and (exact-scalar-spec? source-env original #{}) (exact-scalar-spec? spec-env external #{}))
+    (let [type (t/resolve-t spec-env external)]
+      {:type type :status (:status (t/contract-sub-result source-env type original))})
+    {:status :inconclusive}))
+
 (defn- fill-spec-arguments [source external]
   (when (:return-only? source)
     (let [result (get-in source [:type :arities 0 :ret])
@@ -234,11 +250,12 @@
 (defn merge-contracts
   "Merges externs with source declarations. Source contracts win conflicts.
   An unannotated source function keeps its body and receives the extern signature."
-  [env externs & [source-arities]]
+  [source-env externs & [source-arities]]
   (let [drop-invalid #(into {} (remove (comp operators/invalid? :type val)) %)
-        externs (-> (normalize-contracts (:specs env) externs)
+        externs (-> (normalize-contracts (:specs source-env) externs)
                     (update :specs drop-invalid)
                     (update :vars drop-invalid))
+        spec-env (update source-env :specs #(merge (:specs externs) %))
         diags (atom (vec (:diagnostics externs)))
         merged (reduce
                 (fn [env bucket]
@@ -276,6 +293,20 @@
                                                               " where the source hint requires " (t/show hint))
                                                          (:pos ext)))
                              env)
+                         (and owner (= :specs bucket) (contains? old :spec-form)
+                              (not (t/alpha-equivalent? (:type old) (:type ext))))
+                         (let [{:keys [type status]} (spec-refinement source-env spec-env (:type old) (:type ext))]
+                           (if (= :proved status)
+                             (assoc-in env [bucket k]
+                                       (assoc old :type type ::t/runtime-type (:type old)
+                                                  :extern/path (:extern/path ext)))
+                             (do (swap! diags conj (diagnostic (:file ext) "TSP2791"
+                                                             (str "sidecar " k (if (= :mismatch status)
+                                                                                 " is outside the source Spec in "
+                                                                                 " cannot be verified against the source Spec in ")
+                                                                  (:file old))
+                                                             (:pos ext)))
+                                 env)))
                          combined (assoc-in env [bucket k] combined)
                          source-contract?
                          (do (when (not (t/alpha-equivalent? (:type old) (:type ext)))
@@ -290,7 +321,7 @@
                                        owner (assoc :sidecar? true))
                                      ext)))))
                    env (get externs bucket {})))
-                env [:specs :vars])]
+                source-env [:specs :vars])]
     (letfn [(missing [ty seen]
               (mapcat (fn [node]
                         (when (and (map? node) (= :ref (:t node)) (not (contains? seen (:name node))))

@@ -269,10 +269,14 @@
                 (::sampled-spec (meta form))
                 (do (vreset! adjusted? true) (checked-kind form))
                 (= :ref (:t form))
-                (let [target (:name form)]
-                  (if-let [type (when-not (active target) (get-in env [:specs target :type]))]
-                    (visit type (conj active target))
-                    unknown))
+                (let [target (:name form)
+                      entry (when-not (active target) (get-in env [:specs target]))]
+                  (cond
+                    (::runtime-type entry)
+                    (do (vreset! adjusted? true)
+                        (visit (::runtime-type entry) (conj active target)))
+                    (:type entry) (visit (:type entry) (conj active target))
+                    :else unknown))
                 (coll? form) (walk/walk #(visit % active) identity form)
                 :else form))]
       (let [result (visit declared #{})]

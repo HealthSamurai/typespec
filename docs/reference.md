@@ -104,6 +104,8 @@ Keywords declare key types, symbols declare var signatures. A sidecar signature 
 
 A key may be declared in `s/def`, in `types.edn`, or both. If both exist, the EDN type must be a subtype of the spec (`TSP2791` otherwise). `annotate` writes new key types here by default: adding an `s/def` is not behavior-neutral, because spec validates every registered key it meets in a map.
 
+Automatic namespace sidecars support this refinement for scalar Specs. Calls and type annotations use the refined type. Clojure Spec validation and conformation retain the source definition.
+
 ### 2.3 Destructuring — a check, not a source
 
 When a parameter's type is declared, destructuring is **checked** against it:

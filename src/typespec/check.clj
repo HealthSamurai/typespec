@@ -10961,14 +10961,31 @@
 (defn- implementation-parts [form]
   (env/defn-parts (update form :children #(into [{:op :sym :val 'defn}] %))))
 
+(defn- incompatible-java-primitive-result [ctx node expected]
+  (when (and (t/primitives expected) (empty? (:directives node)) (not (env/tag-node node)))
+    (let [literal (:val node)
+          actual (cond
+                   (and (= :num (:op node)) (instance? Long literal)) "long"
+                   (and (= :num (:op node)) (instance? Double literal)) "double"
+                   :else (some-> (compiler-primitive-operand ctx node) .getName))]
+      ;; Clojure's method compiler permits conversion within these two pairs.
+      (when (and actual (not= expected actual)
+                 (not (contains? #{#{"int" "long"} #{"double" "float"}} (hash-set expected actual))))
+        actual))))
+
 (defn- check-protocol-body [ctx method fixed body params expected receiver]
   (let [types (or (:params expected) (mapv #(env/pattern-type (:env ctx) (:file ctx) %) fixed))
         types (if receiver (assoc types 0 receiver) types)
         method-ctx (reduce (fn [c [p ty]] (record! c p ty) (bind-pattern c p ty))
                            (dissoc ctx :recur-types :load-time?) (map vector fixed types))
-        actual (infer-body method-ctx body)]
+        actual (infer-body method-ctx body)
+        result-node (or (last body) params method)]
     (when expected
-      (check-return! method-ctx (or (last body) params method) actual (:ret expected) (:implementation expected)))))
+      (if-let [primitive (incompatible-java-primitive-result method-ctx result-node (:java-return expected))]
+        (report! method-ctx result-node "TSP2322"
+                 (str "primitive result " primitive " cannot implement return type " (:java-return expected)
+                      " (" (:implementation expected) ")"))
+        (check-return! method-ctx result-node actual (:ret expected) (:implementation expected))))))
 
 (defn- check-protocol-group [ctx protocol methods receiver form-kind]
   (let [full (qualified-var (:file ctx) (:val protocol))
@@ -11050,6 +11067,7 @@
         (let [{:keys [ret] parameter-classes :params} (first candidates)
               expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
                         :ret (java-implementation-return ret)
+                        :java-return ret
                         :implementation (str (java/short-name class-name) "." (:val method))}]
           (check-protocol-body ctx method fixed body params expected nil))))))
 

@@ -113,6 +113,27 @@
         (pr-str issues))
     (is (re-find #"IntSupplier.getAsInt" (:message (first issues))))))
 
+(deftest reify-checks-compiler-primitive-result-compatibility
+  (let [file (parse/parse-string "app.clj" "(ns app
+  (:import [java.util.function IntSupplier LongSupplier DoubleSupplier]))
+(reify IntSupplier (getAsInt [_] 1))
+(reify IntSupplier (getAsInt [_] 1.5))
+(reify IntSupplier (getAsInt [_] (identity 1.5)))
+(reify IntSupplier (getAsInt [_] (double 1)))
+(reify LongSupplier (getAsLong [_] (int 2)))
+(reify LongSupplier (getAsLong [_] (short 2)))
+(reify DoubleSupplier (getAsDouble [_] 1))
+(reify DoubleSupplier (getAsDouble [_] 1.5))
+(reify DoubleSupplier (getAsDouble [_] (float 1)))
+(reify DoubleSupplier (getAsDouble [_] 1/2))
+(reify Runnable (run [_] (double 1)))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= (mapv #(vector % "TSP2322") [4 6 8 9])
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #"primitive result double cannot implement return type int"
+                 (:message (first issues))))))
+
 (deftest metadata-map-tags-participate-in-interop-and-project-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn upper ^{:tag String} [^{:tag String} ^Long text]

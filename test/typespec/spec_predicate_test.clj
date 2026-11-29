@@ -1437,6 +1437,37 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-and-count-predicates-preserve-exact-vector-lengths
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]) (:refer-clojure :rename {count size}))
+(s/def ::pair (s/and vector? #(= 2 (size %))))
+(s/def ::numbers (s/coll-of int? :kind vector?))
+(s/def ::typed (s/and ::numbers (fn [values] (= (clojure.core/count values) 2))))
+(s/def ::conforming (s/and (s/coll-of int? :kind vector? :into #{}) #(= 2 (size %))))
+(s/fdef inspect :args (s/cat :values ::pair) :ret int?)
+(defn inspect [values] (size values))
+(s/fdef read-second :args (s/cat :values ::typed) :ret int?)
+(defn read-second [values] (get values 1))
+(s/fdef allow-duplicates :args (s/cat :values ::conforming) :ret keyword?)
+(defn allow-duplicates [_] :ok)")
+        shadowed (parse/parse-string "shadowed.clj" "(ns shadowed (:require [clojure.spec.alpha :as s]) (:refer-clojure :exclude [count]))
+(defn count [_] 2)
+(s/fdef accept :args (s/cat :v (s/and vector? #(= 2 (count %)))) :ret keyword?)
+(defn accept [_] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [shadowed :as s]))
+(a/inspect [1 \"a\"])
+(a/inspect [1])
+(a/inspect [1 2 3])
+(a/read-second [1 2])
+(a/read-second [1])
+(a/read-second [1 \"wrong\"])
+(a/allow-duplicates [1 1 2])
+(s/accept [1])")
+        diagnostics (:diagnostics (check/check-files [client api shadowed] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP330-01"]
+            ["client.clj" 6 "TSP330-01"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spec-and-preserves-homogeneous-collection-inputs
   (let [domain (parse/parse-string "domain.clj" "(ns domain
   (:refer-clojure :exclude [vector?])

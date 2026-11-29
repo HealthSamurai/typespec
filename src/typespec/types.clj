@@ -1415,20 +1415,24 @@
               (builtin-predicate-type op)
               (runtime-set-predicate-type ctx parameter? head false)))))))
 
+(defn- read-predicate-body [ctx form read-body]
+  (when (seq? form)
+    (let [[head params body & more] form
+          param (first (when (vector? params) params))
+          reader-fn? (:typespec.parse/reader-fn (meta form))]
+      (when (and (or reader-fn? (= 'fn* head) (= 'fn (core-name ctx head)))
+                 (simple-symbol? param) (= 1 (count params)) (empty? more)
+                 (not-any? (comp :typespec.parse/source-meta meta) [param params]))
+        (read-body (-> ctx
+                       (update :defined-symbols (fnil conj #{}) param)
+                       (assoc ::reader-fn reader-fn?))
+                   (fn [argument] (or (= param argument) (and reader-fn? (= '%1 argument))))
+                   body)))))
+
 (defn predicate-spec-type
   "Type of a recognized unary Spec predicate, or nil for an opaque expression."
   [ctx form]
-  (let [[head params body & more] form
-        param (first (when (vector? params) params))
-        reader-fn? (:typespec.parse/reader-fn (meta form))]
-    (when (and (or reader-fn? (= 'fn* head) (= 'fn (core-name ctx head)))
-               (simple-symbol? param) (= 1 (count params)) (empty? more)
-               (not-any? (comp :typespec.parse/source-meta meta) [param params]))
-      (predicate-expression-type (-> ctx
-                                     (update :defined-symbols (fnil conj #{}) param)
-                                     (assoc ::reader-fn reader-fn?))
-                                 (fn [argument] (or (= param argument) (and reader-fn? (= '%1 argument))))
-                                 body))))
+  (read-predicate-body ctx form predicate-expression-type))
 
 (defn- named-spec-input [ctx name seen read-input]
   (when (and (not (seen name)) (< (count seen) 64))
@@ -1885,6 +1889,36 @@
           (let [target (:into options)]
             (or (nil? target) (vector? target) (set? target) (map? target)))))))
 
+(defn- exact-count-predicate [ctx parameter? expression]
+  (when (and (seq? expression) (= 3 (count expression)) (= '= (core-name ctx (first expression))))
+    (let [[_ left right] expression
+          [size call] (if (integer? left) [left right] [right left])]
+      (when (and (integer? size) (<= 0 size Integer/MAX_VALUE)
+                 (seq? call) (= 2 (count call)) (= 'count (core-name ctx (first call)))
+                 (parameter? (second call)))
+        size))))
+
+(defn- count-preserving-vector [ctx form seen]
+  (cond
+    (qualified-keyword? form) (named-spec-input ctx form seen count-preserving-vector)
+    (= 'vector? (core-name ctx form)) {:t :coll :kind :vector :of unknown}
+    (and (seq? form) (= :s/coll-of (type-form-op ctx (first form))))
+    (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
+      (when (and (= 'vector? (core-name ctx kind)) (nil? into))
+        (let [model (parse-type ctx form)]
+          (when (= :vector (:kind model)) model))))))
+
+(defn- exact-vector-count-spec [ctx forms]
+  (when (= 2 (count forms))
+    (let [[source predicate] forms]
+      (when-some [size (read-predicate-body ctx predicate exact-count-predicate)]
+        (when-let [vector-type (count-preserving-vector ctx source #{})]
+          (let [[lower upper] (length/bounds vector-type)]
+            (with-meta (if (or (< size lower) (and upper (> size upper)))
+                         never
+                         (length/with-bounds vector-type size size))
+              (meta vector-type))))))))
+
 (defn- scalar-brand-base? [base]
   (or (and (= :prim (:t base))
            (#{:string :keyword :symbol :boolean :uuid :int :double} (:name base)))
@@ -1945,16 +1979,18 @@
         :s/or (vary-meta (apply union (map p (take-nth 2 (drop 2 form))))
                          assoc ::shape-form 's/or ::spec-tags (vec (take-nth 2 (rest form))))
         :t/or (vary-meta (apply union (map p (rest form))) assoc ::shape-form 't/or)
-        :s/and (vary-meta
-                 (if (:spec? ctx)
-                   (let [type (spec-conjunction-type ctx (rest form))]
-                     (or (when (and (= 3 (count form))
-                                    (#{'seq 'not-empty} (core-name ctx (nth form 2)))
-                                    (emptiness-preserving-spec? ctx (second form)))
-                           (nonempty-collection-type type))
-                         type))
-                   (p (second form)))
-                 assoc ::shape-form (first form) ::unchecked-contract true)
+        :s/and (if-let [counted (when (:spec? ctx) (exact-vector-count-spec ctx (rest form)))]
+                 (vary-meta counted assoc ::shape-form (first form))
+                 (vary-meta
+                  (if (:spec? ctx)
+                    (let [type (spec-conjunction-type ctx (rest form))]
+                      (or (when (and (= 3 (count form))
+                                     (#{'seq 'not-empty} (core-name ctx (nth form 2)))
+                                     (emptiness-preserving-spec? ctx (second form)))
+                            (nonempty-collection-type type))
+                          type))
+                    (p (second form)))
+                  assoc ::shape-form (first form) ::unchecked-contract true))
         (:t/and :t/exact) (vary-meta (p (second form)) assoc ::shape-form (first form) ::unchecked-contract true)
         :s/spec (or (packed-regex-type ctx form) (p (second form)))
         :s/nonconforming (if (= 2 (count form))

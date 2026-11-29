@@ -17,6 +17,9 @@
  clojure.core/double     [number? :-> double?]
  clojure.core/float      [number? :-> number?]
  clojure.core/char       [(t/or number? java.lang.Character) :-> java.lang.Character]
+ clojure.core/bigint     [(t/or number? string? bytes?) :-> clojure.lang.BigInt]
+ clojure.core/biginteger [(t/or number? string? bytes?) :-> java.math.BigInteger]
+ clojure.core/bigdec     [(t/or number? string? (t/class "[C")) :-> java.math.BigDecimal]
  clojure.core/inc        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
  clojure.core/dec        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
  ;; Clojure 1.11+: Numbers/abs preserves integer inputs; ratios stay numeric.

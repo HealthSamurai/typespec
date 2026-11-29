@@ -680,6 +680,32 @@
   (is (instance? Float (float 2/3)))
   (is (thrown? ClassCastException (float \a))))
 
+(deftest large-number-conversions-check-inputs-and-preserve-jvm-classes
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef exact-int :args (s/cat :n integer?) :ret integer?)
+(defn exact-int [n] n)
+(s/fdef scale :args (s/cat :n #(instance? java.math.BigDecimal %)) :ret int?)
+(defn scale [^java.math.BigDecimal n] (.scale n))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/exact-int (bigint \"12345678901234567890\"))
+(a/exact-int (biginteger (byte-array [1 2])))
+(a/exact-int (bigint 5/2))
+(a/scale (bigdec (char-array \"3.14\")))
+(a/scale (bigdec 2/5))
+(inc (.scale (bigdec 1.25)))
+(a/exact-int (bigint :bad))
+(biginteger \\A)
+(bigdec (byte-array [1]))
+(a/exact-int (bigdec 1.0))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") [8 9 10 11])
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (instance? clojure.lang.BigInt (bigint 5/2)))
+  (is (instance? java.math.BigInteger (biginteger (byte-array [1 2]))))
+  (is (= 2 (.scale (bigdec (char-array "3.14")))))
+  (is (thrown? IllegalArgumentException (bigdec (byte-array [1])))))
+
 (deftest arithmetic-preserves-integer-results-across-jvm-representations
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef sum :args (s/cat :x integer? :y integer?) :ret integer?)

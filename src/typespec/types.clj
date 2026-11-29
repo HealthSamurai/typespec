@@ -190,7 +190,7 @@
         (when-let [[_ component rank] (re-matches #"([^/]+)/([1-9])" s)]
           (when-let [cls (some-> (resolve-class imports component) load-class)]
             (.getName ^Class (nth (iterate #(.arrayType ^Class %) cls) (parse-long rank)))))
-        (when (and (str/includes? s ".") (load-class s)) s)
+        (when (and (or (str/includes? s ".") (str/starts-with? s "[")) (load-class s)) s)
         (when (and (re-matches #"[A-Z]\w*" s) (load-class (str "java.lang." s))) (str "java.lang." s)))))
 
 (defn- class-sub? [a b]

@@ -29,6 +29,8 @@
 
 (def ^:private map-path-budget 256)
 (def ^:private empty-map-shape {:t :map :req {} :opt {} :inferred true :complete-keys? true})
+(def ^:private unchecked-map-shape
+  (assoc empty-map-shape :complete-keys? false :unchecked-extra-keys? true))
 
 (declare infer infer-body bind-pattern apply-fn-node why-of var-type infer-fn narrow record! force-callback fn-bodies
          assoc-map-key dissoc-map-key specialize-map-return dynamic-definition? read-map-of literal-element-type
@@ -304,7 +306,7 @@
         (when-let [k (first (remove #(or (contains? (:req source) %)
                                         (recursive/presence-unchecked? source %))
                                     (keys (:req (first em)))))]
-          [k (contains? (:opt source) k)])))))
+          [k (and (contains? (:opt source) k) (not= t/never (get-in source [:opt k])))])))))
 
 (defn- collection-problem [ctx actual expected]
   (let [env (:env ctx)
@@ -5784,7 +5786,8 @@
 
 (defn- dissoc-map-key [shape key track-absence?]
   (cond-> (-> shape (update :req dissoc key) (update :opt dissoc key) (forget-unchecked-key key))
-    (and track-absence? (not (:complete-keys? shape))) (assoc-in [:opt key] t/never)))
+    (and (or track-absence? (:unchecked-extra-keys? shape)) (not (:complete-keys? shape)))
+    (assoc-in [:opt key] t/never)))
 
 (defn- map-assoc-source? [member]
   (or (#{:map :map-of :nil} (:t member)) (= (t/prim :map) (t/strip member))))
@@ -5797,7 +5800,7 @@
               (for [member members
                     :let [shape (case (:t member)
                                   :nil empty-map-shape
-                                  :prim (assoc empty-map-shape :complete-keys? false)
+                                  :prim unchecked-map-shape
                                   :map-of (indexed-map-shape member)
                                   member)]]
                 (assoc-map-key shape k value)))
@@ -6017,7 +6020,10 @@
     (assoc-entries ctx base (map vector pairs types))))
 
 (defn- dissoc-map-keys [member keys track-absence?]
-  (let [shape (if (and (seq keys) (= :map-of (:t member))) (indexed-map-shape member) member)]
+  (let [shape (cond
+                (and (seq keys) (= :map-of (:t member))) (indexed-map-shape member)
+                (= (t/prim :map) (t/strip member)) unchecked-map-shape
+                :else member)]
     (if (= :map (:t shape))
       (reduce (fn [shape k]
                 (dissoc-map-key shape k (or track-absence? (:map-index shape) (string? k) (symbol? k))))
@@ -6027,7 +6033,7 @@
 (defn- dissoc-input-types [ctx mty ks typed-keys]
   (let [env (:env ctx)
         members (t/members env mty)
-        map-shapes? (every? #(#{:map :map-of :nil} (:t %)) members)
+        map-shapes? (every? map-assoc-source? members)
         keys (mapv #(if (= :kw (:op %)) (:val %) (stable-map-key %)) ks)]
     (cond
       (empty? ks) mty

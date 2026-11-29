@@ -1326,6 +1326,36 @@
         (pr-str issues))
     (is (contains? (:reasons (first (filter #(= 12 (get-in % [:pos :row])) issues))) :key-presence))))
 
+(deftest assoc-keeps-unmodeled-fields-and-dissoc-establishes-absence
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::name string?)
+(s/def ::level keyword?)
+(s/def ::entry (s/keys :req-un [::name ::level]))
+(s/def ::child (s/nilable ::tree))
+(s/def ::tree (s/keys :req-un [::name ::level] :opt-un [::child]))
+(s/fdef retain :args (s/cat :entry ::entry) :ret ::entry)
+(s/fdef retain-tree :args (s/cat :tree ::tree) :ret ::tree)
+(defn retain [entry] entry)
+(defn retain-tree [tree] tree)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(defn unknown-open [m] (when (map? m) (a/retain (assoc m :level :debug))))
+(a/retain (assoc {:name \"ok\"} :level :debug))
+(a/retain (assoc {} :level :debug))
+(defn removed [m] (when (map? m) (a/retain (dissoc (assoc m :level :debug) :name))))
+(defn added [m] (when (map? m) (a/retain (assoc m :level :debug :name \"ok\"))))
+(defn wrong [m] (when (map? m) (a/retain (assoc m :level 13))))
+(s/fdef level-up :args (s/cat :m map?) :ret :api/entry)
+(defn level-up [m] (assoc m :level :debug))
+(defn removed-first [m] (when (map? m) (a/retain (assoc (dissoc m :name) :level :debug))))
+(defn recursive [m] (when (map? m) (a/retain-tree (assoc m :level :debug))))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[2 "TSP210-01"] [4 "TSP2741"] [5 "TSP2741"] [7 "TSP2345"]
+            [9 "TSP210-01"] [10 "TSP2741"] [11 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (not (re-find #"it is optional" (:message (nth issues 2)))))
+    (is (contains? (:reasons (last issues)) :key-presence))))
+
 (deftest select-keys-uses-the-shape-of-the-key-sequence
   (let [row (map-type {:id (t/prim :int)} {"name" (t/prim :string)})
         columns (t/tuple [(t/lit :id) (t/lit "name")])

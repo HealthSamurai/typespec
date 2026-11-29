@@ -163,11 +163,15 @@
 (defn- mismatch [a b] {:status :mismatch :actual a :expected b})
 
 (defn presence-unchecked?
-  "The original source of an optional map key had no checked presence information."
+  "Whether the map source left the presence of this key unmodeled."
   [shape k]
-  (and (contains? (:unchecked-keys shape) k)
-       (contains? (:opt shape) k)
-       (not= :never (get-in shape [:opt k :t]))))
+  (cond
+    (contains? (:req shape) k) false
+    (contains? (:opt shape) k) (and (contains? (:unchecked-keys shape) k)
+                                    (not= :never (get-in shape [:opt k :t])))
+    :else (and (:unchecked-extra-keys? shape)
+               (not (:complete-keys? shape))
+               (nil? (:map-index shape)))))
 
 (defn- map-obligation [a b strict-contracts?]
   (let [required (sort-by pr-str (keys (:req b)))
@@ -176,7 +180,7 @@
         source-field #(or (get (:req a) %) (get (:opt a) %))]
     (if-let [missing (first (remove #(or (contains? (:req a) %) (unchecked %)) required))]
       (assoc (mismatch a b) :path [missing] :missing-key missing)
-      (cond-> {:all (into (mapv (fn [k] [k (source-field k) (get (:req b) k)]) required)
+      (cond-> {:all (into (mapv (fn [k] [k (or (source-field k) {:t :unknown}) (get (:req b) k)]) required)
                           (for [k optional
                                 :let [source (or (source-field k) (when strict-contracts? {:t :any}))]
                                 :when source]

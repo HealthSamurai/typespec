@@ -1302,6 +1302,29 @@
   (is (nil? (nthnext nil :unused)))
   (is (thrown? ClassCastException (nthnext [] :invalid))))
 
+(deftest partitionv-keeps-only-complete-vector-groups
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef chunks :args (s/cat :items (s/tuple int? string? keyword?)))
+(defn chunks [items] (partitionv 2 items))
+(s/fdef pair :args (s/cat :item (s/tuple int? string?)) :ret string?)
+(defn pair [[_ label]] label)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/pair (first (a/chunks [1 \"ready\" :tail])))
+(nth (a/chunks [1 \"ready\" :tail]) 1)
+(a/pair (second (partitionv 2 1 [1 \"ready\" :tail])))
+(partitionv 2 42)
+(partitionv 2)
+(nth (partitionv 2 (list :lonely)) 0)
+(nth (first (partitionv 0 1 [1 2])) 0)
+(nth (partitionv -1 1 [1 2]) 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[3 "TSP330-02"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"]
+            [7 "TSP330-02"] [8 "TSP330-02"] [9 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= [[1 "ready"]] (vec (partitionv 2 [1 "ready" :tail]))))
+  (is (= [[1 "ready"] ["ready" :tail]] (vec (partitionv 2 1 [1 "ready" :tail])))))
+
 (deftest partitionv-all-keeps-exact-group-positions-and-transducer-bounds
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef chunks :args (s/cat :items (s/tuple int? string? keyword?)))

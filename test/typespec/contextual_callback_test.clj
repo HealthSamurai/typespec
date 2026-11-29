@@ -224,7 +224,7 @@
                              {:strict-nil true})
         ds (:diagnostics result)]
     (is (= [[8 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))
-    (is (= ["(s/coll-of boolean? :kind vector? :max-count 1)"
+    (is (= ["(s/coll-of boolean? :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of keyword? :kind vector?)"
             "(s/coll-of string? :kind vector? :max-count 2)"
             "(s/coll-of keyword? :kind vector?)"
@@ -246,6 +246,33 @@
     (is (= [["client.clj" 3 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
+
+(deftest into-keep-transducers-preserve-length-for-nonnil-callbacks
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::words (s/tuple string? string?))
+(s/def ::flags (s/tuple boolean? boolean?))
+(s/fdef labels :args (s/cat :words ::words) :ret ::words)
+(defn labels [words] (into [] (keep #(subs % 0)) words))
+(s/fdef flags :args (s/cat :words ::words) :ret ::flags)
+(defn flags [words] (into [] (keep-indexed (fn [_ _] false)) words))
+(s/fdef uncertain :args (s/cat :words ::words) :ret ::words)
+(defn uncertain [words] (into [] (keep #(when (seq %) %)) words))
+(s/fdef opaque :args (s/cat :word string?) :ret any?)
+(defn opaque [word] (when (seq word) word))
+(s/fdef arbitrary :args (s/cat :words ::words) :ret ::words)
+(defn arbitrary [words] (into [] (keep opaque) words))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/labels [\"one\" \"two\"])
+(a/labels [\"only\"])
+(a/flags [\"one\" \"two\"])
+(a/flags [\"one\" 2])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 9 "TSP330-01"] ["api.clj" 13 "TSP330-01"]
+            ["client.clj" 3 "TSP330-01"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
 
 (deftest into-mapcat-checks-the-callback-and-flattens-its-result
   (let [result (check-source "(into [] (comp (mapcat (fn [v] [v])) (map str/upper-case)) [\"a\"])

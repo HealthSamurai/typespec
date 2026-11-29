@@ -8969,10 +8969,16 @@
           (report! ctx node "TSP2554" "map-indexed expects 1 or 2 arguments")
           t/unknown))))
 
+(defn- keep-always-emits? [ctx result]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        result (t/resolve-t env result)]
+    (and (not (#{:any :never} (:t result)))
+         (= :proved (:status (t/sub-result env result t/some-t))))))
+
 (defn- keep-result-type [ctx {:keys [lower upper]} result items]
   (let [env (:env ctx)
         element (t/remove-nil env result)
-        nonnil? #(= :proved (:status (t/sub-result env % t/some-t)))
+        nonnil? #(keep-always-emits? ctx %)
         selected (when (and items (every? #(or (= t/nil-t %) (nonnil? %)) items))
                    (into [] (remove #{t/nil-t}) items))
         lo (cond selected (count selected) (= t/never element) 0 (nonnil? result) lower :else 0)
@@ -10348,10 +10354,14 @@
                 output (case head
                          (keep keep-indexed) (t/remove-nil (:env ctx) (eff ctx out))
                          partition-by (length/with-bounds (coll-of :vector element) 1 nil)
-                         out)]
+                         out)
+                minimum (case head
+                          (map map-indexed) lower
+                          (keep keep-indexed) (if (keep-always-emits? ctx out) lower 0)
+                          0)]
             (if (= 'mapcat head)
               (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out)
-              (transducer-output output (if (#{'map 'map-indexed} head) lower 0) upper)))))
+              (transducer-output output minimum upper)))))
 
       :else
       (do (infer ctx xf)

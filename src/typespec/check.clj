@@ -2066,7 +2066,7 @@
   (let [head (when expected (builtin-head ctx node))
         ty (when (= 'atom head)
              (t/resolve-t (:env ctx) expected))
-        tail-form? (#{'let 'letfn 'do 'if 'if-not 'when 'when-not 'if-let 'if-some 'when-let
+        tail-form? (#{'let 'letfn 'do 'and 'or 'if 'if-not 'when 'when-not 'if-let 'if-some 'when-let
                       'when-some 'when-first 'cond 'case} head)
         callback? (and expected (empty? (:directives node)) (inline-callback? ctx node))
         local (when expected (deferred-callback ctx node))
@@ -5199,12 +5199,12 @@
                     [tc fc] (condition-contexts ctx test)]
                 (recur fc (rest pairs) (cond-> out tc (conj (infer-with-expected tc branch expected)))))))))
 
-(defn- logical-form [ctx args and?]
+(defn- logical-form [ctx args and? expected]
   (if (empty? args)
     (t/lit and?)
-    (let [a (first args)
-          ty (infer ctx a)]
-      (if-not (next args)
+    (let [[a & more] args
+          ty (infer-with-expected ctx a (when (or (not and?) (empty? more)) expected))]
+      (if (empty? more)
         ty
         (let [branches (narrow ctx a)
               [proceed stop] (if and? branches (reverse branches))
@@ -5213,11 +5213,13 @@
               stop-type (truth-part (:env ctx) ety (not and?))]
           (t/union (if stop stop-type t/never)
                    (if (and proceed (not= :never (:t proceed-type)))
-                     (logical-form proceed (rest args) and?)
+                     (logical-form proceed more and? expected)
                      t/never)))))))
 
-(defmethod special 'and [ctx node _] (logical-form ctx (args-of node) true))
-(defmethod special 'or [ctx node _] (logical-form ctx (args-of node) false))
+(defmethod special 'and [ctx node _]
+  (logical-form (dissoc ctx ::callback-result) (args-of node) true (::callback-result ctx)))
+(defmethod special 'or [ctx node _]
+  (logical-form (dissoc ctx ::callback-result) (args-of node) false (::callback-result ctx)))
 
 (defn- case-int? [v]
   (and (integer? v) (<= Integer/MIN_VALUE v Integer/MAX_VALUE)))

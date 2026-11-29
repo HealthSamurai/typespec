@@ -11,6 +11,24 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest returned-callbacks-use-their-contracts-in-logical-forms
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::formatter (s/fspec :args (s/cat :text string?) :ret string?))
+(s/fdef pick :args (s/cat :configured (s/nilable ::formatter)) :ret ::formatter)
+(defn pick [configured] (or configured #(subs % 0)))
+(s/fdef guarded :args (s/cat :enabled boolean?) :ret (s/nilable ::formatter))
+(defn guarded [enabled] (and (when enabled :ready) (fn [text] (subs text 0))))
+(s/fdef bad :args (s/cat :configured (s/nilable ::formatter)) :ret ::formatter)
+(defn bad [configured] (or configured #(inc %)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+((a/pick nil) \"text\")
+((a/pick nil) :error)
+(a/guarded false)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2322"] ["api.clj" 8 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest returned-local-functions-use-the-expected-callback-signature
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::formatter (s/fspec :args (s/cat :text string?) :ret string?))

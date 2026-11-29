@@ -53,6 +53,48 @@
     (is (not (false? boxed)))
     (is (not (true? boxed)))))
 
+(deftest equality-correlates-nullable-locals-across-branches
+  (let [contracts (parse/parse-string "contracts.clj"
+                    "(ns contracts (:require [clojure.spec.alpha :as s]))
+(s/def ::label (s/nilable string?))
+(s/def ::flag (s/nilable boolean?))
+(s/fdef text :args (s/cat :value string?) :ret string?)
+(defn text [value] (subs value 0))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [clojure.spec.alpha :as s] [contracts :as c]))
+(s/fdef changed :args (s/cat :before ::c/label :after ::c/label))
+(defn changed [before after]
+  (when (not= before after)
+    (cond
+      (and (nil? after) before) (c/text before)
+      (and after (nil? before)) (c/text after)
+      :else (str (c/text before) (c/text after)))))
+(s/fdef equal :args (s/cat :a ::c/label :b ::c/label))
+(defn equal [a b]
+  (when (= a b) (if (some? a) (c/text b) (c/text b))))
+(s/fdef unguarded :args (s/cat :a ::c/label :b ::c/label))
+(defn unguarded [a b] (when (nil? a) (c/text b)))
+(s/fdef shadowed :args (s/cat :a ::c/label :b ::c/label :c ::c/label))
+(defn shadowed [a b c]
+  (when (not= a b) (let [a c] (when (nil? a) (c/text b)))))
+(s/fdef false-value :args (s/cat :text ::c/label :flag ::c/flag))
+(defn false-value [text flag]
+  (when (not= text flag)
+    (cond (and (nil? text) flag) :done
+          :else (c/text text))))
+(s/fdef custom-equality :args (s/cat :a (s/nilable Object) :b ::c/label))
+(defn custom-equality [a b]
+  (when (= a b) (when (and (nil? b) (some? a)) (c/text 42))))")
+        issues (:diagnostics (check/check-files [client contracts] {}))]
+    (is (= [["client.clj" 11 50 "TSP2531"] ["client.clj" 13 46 "TSP2531"]
+            ["client.clj" 16 54 "TSP2531"] ["client.clj" 21 25 "TSP2531"]
+            ["client.clj" 24 56 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) issues))
+        (pr-str issues)))
+  (let [equals-nil (proxy [Object] [] (equals [value] (nil? value)))]
+    (is (= equals-nil nil))
+    (is (not (= nil equals-nil)))))
+
 (deftest equality-with-class-refines-the-value-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
 (s/fdef text :args (s/cat :value string?) :ret string?)

@@ -1189,11 +1189,22 @@
                  (refine-path ctx source #(guards/count-parts 0 %)))
         nil))))
 
-(defn- narrow
-  "Truth and falsity contexts. A nil context denotes an unreachable path."
-  [ctx test]
+(defn- local-nil-equality-contexts [ctx a b]
+  (cond
+    (= t/nil-t (stable-local-member ctx a))
+    (some-> (some-contexts ctx b) rseq vec)
+
+    (= t/nil-t (stable-local-member ctx b))
+    (when-let [[present absent] (some-contexts ctx a)]
+      ;; With nil on the right, Clojure can call the left operand's equals.
+      (let [members (t/members (:env ctx) (eff ctx (get-in ctx [:locals (plain-local ctx a)])))
+            exact? (every? #(or (finite-value? %) (:fixed-int? %) (:int-range %)
+                                (#{:string :boolean :double} (:name %)))
+                           members)]
+        [(if exact? absent ctx) present]))))
+
+(defn- narrow-test [ctx test h]
   (let [env (:env ctx)
-        h (builtin-head ctx test)
         [a b :as args] (vec (rest (:children test)))
         local (plain-local ctx test)
         {captured-test :test captured-head :head} (active-condition ctx local)]
@@ -1251,7 +1262,8 @@
             literal-b (equality-literal-type b)
             value-a (:val literal-a)
             value-b (:val literal-b)
-            branches (or (class-equality-contexts ctx a b)
+            branches (or (local-nil-equality-contexts ctx a b)
+                         (class-equality-contexts ctx a b)
                          (class-equality-contexts ctx b a)
                          (cond (and literal-a literal-b)
                                (if (= value-a value-b) [ctx nil] [nil ctx])
@@ -1315,6 +1327,62 @@
                 (when-let [summary (guard-call ctx test)]
                   (guard-call-contexts ctx args summary))
                 (truth-contexts ctx test) [ctx ctx]))))
+
+(def ^:private nil-pair-states [[false false] [false true] [true false] [true true]])
+
+(defn- nullable-local-pair [ctx test head]
+  (when (#{'= 'not=} head)
+    (let [[_ a b & extra] (:children test)
+          nodes [a b]
+          names (mapv #(when-not (env/tag-node %) (plain-local ctx %)) nodes)
+          bindings (select-keys (:binding-ids ctx) names)]
+      (when (and (empty? extra) (= 2 (count bindings))
+                 (every? #(let [ty (eff ctx (get-in ctx [:locals %]))]
+                            (and (t/nilable? (:env ctx) ty)
+                                 (not= t/never (t/remove-nil (:env ctx) ty))))
+                         names))
+        {:nodes nodes :bindings bindings :states nil-pair-states}))))
+
+(defn- active-nil-pair [ctx]
+  (when-let [{:keys [bindings] :as pair} (::nil-pair ctx)]
+    (when (= bindings (select-keys (:binding-ids ctx) (keys bindings)))
+      pair)))
+
+(defn- partition-nil-pair [ctx {:keys [nodes]} state]
+  (reduce (fn [branch [node nil?]]
+            (when branch
+              (let [[present absent] (or (some-contexts branch node) [branch branch])]
+                (if nil? absent present))))
+          (assoc ctx ::partitioning-nil-pair? true)
+          (map vector nodes state)))
+
+(defn- correlated-nil-states? [states]
+  (< (count states) (* (count (distinct (map first states)))
+                       (count (distinct (map second states))))))
+
+(defn- narrow
+  "Truth and falsity contexts. A nil context denotes an unreachable path."
+  [ctx test]
+  (let [head (builtin-head ctx test)
+        pair (when-not (or (::partitioning-nil-pair? ctx) (:guards-disabled? ctx))
+               (or (active-nil-pair ctx) (nullable-local-pair ctx test head)))]
+    (if pair
+      (let [paths (keep (fn [state]
+                          (when-let [branch (partition-nil-pair ctx pair state)]
+                            [state (narrow-test branch test head)]))
+                        (:states pair))
+            base (dissoc ctx ::nil-pair)]
+        (mapv (fn [outcome]
+                (let [surviving (keep (fn [[state branches]]
+                                        (when-let [branch (nth branches outcome)]
+                                          [state (dissoc branch ::partitioning-nil-pair? ::nil-pair)]))
+                                      paths)
+                      states (mapv first surviving)]
+                  (when-let [joined (join-contexts base (map second surviving))]
+                    (cond-> joined
+                      (correlated-nil-states? states) (assoc ::nil-pair (assoc pair :states states))))))
+              [0 1]))
+      (narrow-test ctx test head))))
 
 (defn- condition-contexts [ctx test]
   (let [ty (eff ctx (infer ctx test))

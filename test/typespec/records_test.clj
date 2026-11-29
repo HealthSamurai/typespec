@@ -126,6 +126,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest dissoc-uses-record-fields-from-hints-and-specs
+  (let [result (checked
+                "(ns sample.record-remove (:require [clojure.spec.alpha :as s]))
+(defrecord Row [n label])
+(s/fdef accept :args (s/cat :row Row) :ret keyword?)
+(defn accept [_] :ok)
+(defn removed [^Row row] (dissoc row :n))
+(defn restored [^Row row] (assoc (dissoc row :n) :n 7))
+(defn kept [^Row row] (dissoc row :extra))
+(s/fdef contract :args (s/cat :row Row) :ret Row)
+(defn contract [row] (dissoc row :n))
+(defn spread [^Row row] (apply dissoc [row :n]))"
+                "(ns sample.client (:require [sample.record-remove :as a]))
+(a/accept (a/removed (a/->Row 1 \"ok\")))
+(a/accept (a/restored (a/->Row 1 \"ok\")))
+(a/accept (a/kept (a/->Row 1 \"ok\")))
+(inc (:n (a/restored (a/->Row 1 \"ok\"))))
+(a/accept (a/spread (a/->Row 1 \"ok\")))")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 2 "TSP2345"] ["client.clj" 3 "TSP2345"]
+            ["client.clj" 6 "TSP2345"] ["provider.cljc" 9 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest computed-assoc-retains-record-class-and-possible-field-writes
   (let [result (checked
                 "(ns sample.record-write (:require [clojure.spec.alpha :as s]))

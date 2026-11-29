@@ -7002,7 +7002,7 @@
 
 (defn- dissoc-input-types [ctx mty ks typed-keys]
   (let [env (:env ctx)
-        members (t/members env mty)
+        members (mapv (partial source-record-shape env) (t/members env mty))
         map-shapes? (every? map-assoc-source? members)
         keys (mapv #(if (= :kw (:op %)) (:val %) (stable-map-key %)) ks)]
     (cond

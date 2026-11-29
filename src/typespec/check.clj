@@ -7680,10 +7680,12 @@
     (merge-with-input-types ctx maps #(invoke-spread-callback ctx (first nodes) callback [%1 %2]))
     (apply-arity! ctx node label ["1+"] 0)))
 
-(defn- apply-update [ctx node label [_ selector f] [source selector-type callback & args :as inputs] nested?]
+(defn- apply-update [ctx node label [_ selector f] [source selector-type callback & args :as inputs] nested? contextual?]
   (if callback
     (let [selector-type (eff ctx (quoted-map-key-type selector selector-type))
-          invoke #(invoke-spread-callback ctx f callback (into [%] args))]
+          invoke (if contextual?
+                   #(apply-fn-node ctx f (into [%] args))
+                   #(invoke-spread-callback ctx f callback (into [%] args)))]
       (if (and (not nested?) (vector-update? ctx source))
         (update-vector-value ctx source selector selector-type f invoke)
         (let [paths (if nested?
@@ -7693,7 +7695,8 @@
               writes (prepare-map-path-writes ctx source paths)]
           (if (seq writes)
             (update-map-path-writes ctx source selector-type f writes invoke)
-            t/unknown))))
+            (do (when contextual? (infer ctx f))
+                t/unknown)))))
     (apply-arity! ctx node label ["3+"] (count inputs))))
 
 (defn- some-fn-result [ctx node stages args]
@@ -7922,6 +7925,17 @@
     (let [[_ & values :as args] (args-of node)]
       (checked-key-selection ctx node head args (cons nil (mapv #(infer ctx %) values))))))
 
+(defn- apply-inline-callback [ctx constructor prefix tail]
+  (when-let [index (case constructor map 0 (update update-in) 2 nil)]
+    (let [in-tail? (>= index (count prefix))
+          callback (if in-tail?
+                     (when (and (#{'update 'update-in} constructor)
+                                (= :vector (:op tail)) (empty? (:directives tail)) (not (env/tag-node tail)))
+                       (get (:children tail) (- index (count prefix))))
+                     (get prefix index))]
+      (when (and (inline-callback? ctx callback) (empty? (:directives callback)) (not (env/tag-node callback)))
+        {:callback-node callback :index index :in-tail? in-tail?}))))
+
 (defmethod special 'apply [ctx node _]
   (let [[f & args] (args-of node)]
     (if (empty? args)
@@ -7933,14 +7947,12 @@
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
                                                     'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat
                                                     'map 'juxt 'sorted-map 'sorted-map-by})
-            inline-map-callback (let [candidate (first prefix)]
-                                  (when (and (= 'map constructor) (inline-callback? ctx candidate)
-                                             (empty? (:directives candidate)) (not (env/tag-node candidate)))
-                                    candidate))
-            prefix-types (if inline-map-callback
-                           (into [(t/prim :fn)] (map #(infer ctx %) (rest prefix)))
-                           (mapv #(infer ctx %) prefix))
-            tail-type (infer ctx tail)
+            {:keys [callback-node index in-tail?]} (apply-inline-callback ctx constructor prefix tail)
+            infer-arg #(if (identical? callback-node %) (t/prim :fn) (infer ctx %))
+            prefix-types (mapv infer-arg prefix)
+            tail-type (if in-tail?
+                        (record! ctx tail (constructed-vector ctx (mapv infer-arg (:children tail))))
+                        (infer ctx tail))
             tail-members (mapv #(or (map-entry-sequence %) %) (t/members (:env ctx) (eff ctx tail-type)))
             spreads (spread-tail-types ctx tail tail-members)
             known-spreads (finite-spreads spreads tail-members)
@@ -7959,10 +7971,11 @@
             merged-maps (when (= 'merge constructor) (merge-spread-maps ctx prefix-types tail-type))
             invalid-tail (or (unsupported-sequence-member ctx tail-type)
                              (impossible-spread-member tail-members))
-            contextual-map? (and inline-map-callback exact? (not invalid-tail)
-                                 (not-any? #{t/never} (conj prefix-types tail-type)))
-            prefix-types (if (and inline-map-callback (not contextual-map?))
-                           (assoc prefix-types 0 (infer ctx inline-map-callback))
+            contextual-callback? (and callback-node exact? (not invalid-tail)
+                                      (not-any? #{t/never} (conj prefix-types tail-type)))
+            prefix-types (if (and callback-node (not contextual-callback?))
+                           (let [type (infer ctx callback-node)]
+                             (if in-tail? prefix-types (assoc prefix-types index type)))
                            prefix-types)]
         (cond
           (some #(= :never (:t %)) (into [ftype tail-type] prefix-types))
@@ -7995,14 +8008,14 @@
                           (= 'sorted-map-by constructor) (sorted-map-by-result ctx node label (first nodes) types true)
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'concat constructor) (checked-concat ctx nodes types)
-                          (= 'map constructor) (apply-map-sequences ctx node label nodes types contextual-map?)
+                          (= 'map constructor) (apply-map-sequences ctx node label nodes types contextual-callback?)
                           (= 'juxt constructor)
                           (if (seq types)
                             (juxt-type (mapv #(checked-call-target ctx 'juxt %1 %2) nodes types))
                             (apply-arity! ctx node label ["1+"] 0))
                           (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
                           (#{'update 'update-in} constructor)
-                          (apply-update ctx node label nodes types (= 'update-in constructor))
+                          (apply-update ctx node label nodes types (= 'update-in constructor) contextual-callback?)
                           (= 'assoc constructor) (assoc-call ctx node label nodes types)
                           (= 'conj constructor)
                           (let [[target & items] types]

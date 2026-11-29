@@ -14,6 +14,35 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- type-at [r row] (main/type-at r "spread.clj" row 1))
 
+(deftest apply-update-types-inline-callbacks-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/tuple int? string?))
+(s/def ::rows (s/tuple ::pair))
+(s/def ::box (s/keys :req-un [::pair]))
+(s/fdef accept :args (s/cat :rows ::rows) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef accept-box :args (s/cat :box ::box) :ret keyword?)
+(defn accept-box [_] :ok)
+(s/fdef change :args (s/cat :rows ::rows :offsets (s/tuple int?)))
+(defn change [rows offsets]
+  (apply update rows 0 (fn [[id label] offset] [(+ id offset) (subs label offset)]) offsets))
+(s/fdef nested :args (s/cat :box ::box))
+(defn nested [box]
+  (apply update-in [box [:pair] (fn [[id label]] [(inc id) (subs label 1)])]))
+(s/fdef wrong :args (s/cat :rows ::rows :offsets (s/tuple int?)))
+(defn wrong [rows offsets]
+  (apply update rows 0 (fn [[id label] offset] [(subs id 0) (subs label offset)]) offsets))
+(s/fdef malformed :args (s/cat :rows ::rows))
+(defn malformed [rows] (apply update rows 0 (fn [[_ label] _] label) []))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/change [[1 \"abc\"]] [1]))
+(a/accept-box (a/nested {:pair [1 \"abc\"]}))
+(a/accept (a/wrong [[1 \"abc\"]] [1]))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 17 "TSP2345"] ["api.clj" 19 "TSP2554"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest closures-export-nilable-rest-sequences
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn collector [] (fn [ignored & rest] rest))

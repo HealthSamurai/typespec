@@ -3470,6 +3470,7 @@
       (let [m (first ms)]
         (case (:t m)
           :class (:name m)
+          :map (get-in m [:record :class])
           :coll (:jvm-class m)
           :prim (t/prim->class (:name m))
           :lit (t/prim->class (:name (t/lit-prim (:val m))))
@@ -3825,6 +3826,7 @@
 
 (defn- constructor-call [ctx node cname arg-nodes]
   (let [source (get-in ctx [:env :source-class-imports :constructors cname])
+        positional (first source)
         ^Class cls (when (and cname (not source)) (t/load-class cname))
         constructors (or source (when cls (java/constructors cls)))
         abstract? (and cls (Modifier/isAbstract (.getModifiers cls)))
@@ -3843,6 +3845,8 @@
                                   node (str "the " shown " constructor") arg-nodes arg-types constructors))))
     (cond
       (some #(= :never (:t %)) arg-types) t/never
+      (and (:record positional) (= (count arg-types) (count (:params positional))))
+      (specialize-record-return ctx node positional arg-types)
       ;; Direct instantiation of Object produces a concrete value.
       (= cname "java.lang.Object") {:t :class :name cname}
       cname (t/class-type cname)
@@ -3885,10 +3889,7 @@
 
 (defn- instance-field-owner [ctx target ty]
   (check-nil-receiver! ctx target ty)
-  (if (class-symbol-name ctx target)
-    "java.lang.Class"
-    (or (get-in (single-member ctx (t/remove-nil (:env ctx) ty)) [:record :class])
-        (class-of ctx ty))))
+  (if (class-symbol-name ctx target) "java.lang.Class" (class-of ctx ty)))
 
 (defn- lookup-java-field [ctx node cname fname static?]
   (when cname
@@ -3975,6 +3976,7 @@
                 hinted inferred)
         member (single-member ctx (t/remove-nil env tty))
         interfaces (or (:interfaces member)
+                       (get-in member [:record :interfaces])
                        (when (= :class (:t member))
                          (get-in env [:source-class-imports :interfaces (:name member)])))
         cname (if (and (seq interfaces) (empty? (java/methods-named cname mname false)))

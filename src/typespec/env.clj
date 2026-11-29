@@ -190,13 +190,24 @@
   (let [hint (hint-class file (tag-node field))]
     (if (t/primitives hint) hint "java.lang.Object")))
 
-(defn- source-constructors [file operator fields]
-  (let [params (mapv #(source-field-class file %) (:children fields))]
-    (mapv #(hash-map :params %)
-          (cond-> [params]
-            (= 'defrecord operator)
-            (conj (into params ["java.lang.Object" "java.lang.Object"])
-                  (into params ["java.lang.Object" "java.lang.Object" "int" "int"]))))))
+(defn- record-fields [file fields]
+  (mapv (fn [field]
+          (let [boxed ({"long" "java.lang.Long" "double" "java.lang.Double"} (source-field-class file field))]
+            [(keyword (:val field)) (when boxed {:t :class :name boxed})]))
+        fields))
+
+(defn- record-layout [class-name interfaces fields]
+  {:class class-name :fields (into #{} (map first) fields) :interfaces interfaces})
+
+(defn- source-constructors [file operator fields class-name interfaces]
+  (let [field-nodes (:children fields)
+        params (mapv #(source-field-class file %) field-nodes)]
+    (if (= 'defrecord operator)
+      (let [layout (record-fields file field-nodes)]
+        [{:params params :record-fields layout :record (record-layout class-name interfaces layout)}
+         {:params (into params ["java.lang.Object" "java.lang.Object"])}
+         {:params (into params ["java.lang.Object" "java.lang.Object" "int" "int"])}])
+      [{:params params}])))
 
 (defn- mutable-field? [field]
   (let [attributes (reduce (fn [attributes node]
@@ -269,11 +280,12 @@
 
 (defn- collect-source-class-imports [files]
   (reduce (fn [imports [file target fields declarations operator]]
-            (let [class-name (source-class-name file target)]
+            (let [class-name (source-class-name file target)
+                  interfaces (source-class-interfaces file operator declarations)]
               (cond-> (-> imports
                           (assoc-in [:qualified (symbol class-name)] class-name)
-                          (assoc-in [:interfaces class-name] (source-class-interfaces file operator declarations))
-                          (assoc-in [:constructors class-name] (source-constructors file operator fields))
+                          (assoc-in [:interfaces class-name] interfaces)
+                          (assoc-in [:constructors class-name] (source-constructors file operator fields class-name interfaces))
                           (assoc-in [:instance-fields class-name] (source-instance-fields file operator fields))
                           (assoc-in [:local (:ns file) (:val target)] class-name))
                 (= 'defrecord operator) (update :records (fnil conj #{}) class-name))))
@@ -1172,17 +1184,13 @@
                                   (not (:rest arity)) (not (:kwargs arity))))
         valid (vec (filter matches? contracts))
         use-spec? (or (seq valid) return-only)
-        fields (mapv (fn [field]
-                       (let [hint (hint-class file (tag-node field))
-                             boxed ({"long" "java.lang.Long" "double" "java.lang.Double"} hint)]
-                         [(keyword (:val field)) (when boxed {:t :class :name boxed})]))
-                     field-nodes)
+        fields (record-fields file field-nodes)
         params (if record-map?
                  [t/unknown]
                  (mapv (fn [[_ coerced]] (if coerced (t/prim :number) t/unknown)) fields))
         check-boxes? (and record-map? (some second fields))
         record (when (and class-name (= :record factory-kind))
-                 {:class class-name :fields (into #{} (map first) fields) :interfaces class-interfaces})
+                 (record-layout class-name class-interfaces fields))
         default-result (cond
                          (= :map-type factory-kind) (t/prim :map)
                          (and class-name (= :deftype factory-kind))

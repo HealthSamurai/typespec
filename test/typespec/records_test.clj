@@ -96,6 +96,36 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest positional-record-constructors-preserve-field-values-and-class
+  (let [result (checked
+                "(ns sample.items (:require [clojure.spec.alpha :as s])
+  (:import [java.util.function LongSupplier]))
+(defrecord Item [^long id ^String title]
+  LongSupplier (getAsLong [_] id))
+(s/def ::id int?)
+(s/def ::title string?)
+(s/def ::labelled (s/keys :req-un [::id ::title]))
+(s/fdef read-title :args (s/cat :item ::labelled) :ret string?)
+(defn read-title [{:keys [title]}] title)
+(s/fdef same-type :args (s/cat :item #(instance? Item %)) :ret #(instance? Item %))
+(defn same-type [item] item)"
+                "(ns sample.client (:require [sample.items :as d]) (:import [sample.items Item]))
+(d/read-title (Item. 1 \"ok\"))
+(d/read-title (new Item 2 \"ok\"))
+(d/read-title (Item. 1 :wrong))
+(let [{:keys [id title]} (new Item 1 \"hi\")] (subs title id))
+(subs (.-title (Item. 1 :wrong)) 0)
+(d/same-type (assoc (Item. 1 \"hi\") :extra 7))
+(d/same-type (dissoc (Item. 1 \"hi\") :id))
+(inc (.getAsLong (Item. 1 \"hi\")))
+(inc (:id (new Item 1 \"hi\" nil {:extra 42})))
+(inc (get (Item. 1 \"hi\") :missing))")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 8 "TSP2345"] ["client.clj" 11 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest nominal-record-contracts-preserve-declared-key-types
   (let [result (checked
                 "(ns sample.records (:require [clojure.spec.alpha :as s]))
@@ -117,8 +147,8 @@
 (let [[id score] (r/metrics (Entry. 5 1.25 :note))] (inc id) (+ score 0.25))
 (r/metrics (Other. 1 2.5))
 (subs (:ledger-id (Entry. 1 2.5 \"note\") \"missing\") 0)
-(inc (get (Entry. 1 2.5 \"note\") :note))
-(inc (get (Entry. 1 2.5 \"note\") :ledger_id))")
+(inc (get (new Entry 1 2.5 \"note\" nil {:extra 42}) :note))
+(inc (get (new Entry 1 2.5 \"note\" nil {:extra 42}) :ledger_id))")
         issues (:diagnostics result)]
     (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
             ["client.clj" 5 "TSP210-01"] ["client.clj" 6 "TSP210-01"]]

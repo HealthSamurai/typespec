@@ -382,6 +382,34 @@
   (is (= [true false]
          (mapv #(s/valid? (fn [x] (contains? #{'pause 'resume} x)) %) ['resume :resume]))))
 
+(deftest every-kv-preserves-entry-shapes-with-and-without-map-kind
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labels (s/every-kv keyword? string? :kind map?))
+(s/def ::entries (s/every-kv keyword? string?))
+(s/fdef title :args (s/cat :labels ::labels) :ret string?)
+(s/fdef total :args (s/cat :entries ::entries) :ret int?)
+(defn title [labels] (subs (get labels :title \"fallback\") 0))
+(defn total [entries] (count entries))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/title {:title \"ready\"})
+(a/title {:title 7})
+(a/title {\"title\" \"ready\"})
+(a/title [[:title \"ready\"]])
+(a/total {:title \"ready\"})
+(a/total [[:title \"ready\"]])
+(a/total [[:title 7]])")
+        {:keys [env diagnostics]} (check/check-files [client api] {})]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") [3 4 5 8])
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (every? #(-> (get-in env [:specs % :type]) meta ::t/unchecked-contract)
+                [:api/labels :api/entries])))
+  (let [spec (s/every-kv keyword? string?)]
+    (is (s/valid? spec [[:title "ready"]]))
+    (is (not (s/valid? spec [[:title 7]])))
+    (is (binding [s/*coll-check-limit* 1]
+          (s/valid? spec (array-map :checked "ready" :unchecked 7))))))
+
 (deftest literal-first-equality-in-spec-predicates
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::mode (some-fn qualified-keyword? #(= :default %)))

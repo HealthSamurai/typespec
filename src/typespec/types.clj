@@ -1763,7 +1763,7 @@
         (and (some? count) (not exact?)) (assoc :counted-max count)
         (or (some #(not (#{:kind :count :min-count :max-count} %)) (keys opts))
             (and (some? count) (not exact?))
-            (= :s/every (type-form-op ctx (first form))))
+            (#{:s/every :s/every-kv} (type-form-op ctx (first form))))
         (vary-meta assoc ::unchecked-contract true))
       (do ((:fail ctx) form) unknown))))
 
@@ -1866,6 +1866,10 @@
         (:s/coll-of :s/every) (if-let [options (when (next form) (spec-option-map (drop 2 form)))]
                                (collection-type ctx form (second form) options)
                                (fail))
+        :s/every-kv (if-let [options (when (nnext form) (spec-option-map (drop 3 form)))]
+                      (let [[_ key value] form]
+                        (collection-type ctx form (list 'clojure.spec.alpha/tuple key value) options))
+                      (fail))
         :s/map-of (if-let [options (when (nnext form) (spec-option-map (drop 3 form)))]
                     (map-of-type ctx form options)
                     (fail))

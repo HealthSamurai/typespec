@@ -1052,6 +1052,30 @@
         (pr-str issues))
     (is (= ["route" 'label] (:type-path (last issues))))))
 
+(deftest scalar-map-key-preconditions-check-cross-namespace-calls
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn label [m]
+  {:pre [(map? m) (contains? m false) (string? (get m 7))]}
+  (subs (get m 7) 0))
+(defn flag [m]
+  {:pre [(map? m) (string? (get-in m [false])) (contains? m 7)]}
+  (subs (get m false) 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label {false nil 7 \"ok\"})
+(a/label {7 \"ok\"})
+(a/label {false nil 7 42})
+(a/flag {false \"ok\" 7 nil})
+(a/flag {false \"ok\"})
+(a/flag {false 42 7 nil})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2741"] ["client.clj" 4 "TSP2322"]
+            ["client.clj" 6 "TSP2741"] ["client.clj" 7 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (every? true? (map str/starts-with? (map :message issues)
+                           ["required key false " "value of 7:"
+                            "required key 7 " "value of false:"])))))
+
 (deftest nested-field-preconditions-use-required-map-prefixes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.string :as str]))
 (defn label [request]

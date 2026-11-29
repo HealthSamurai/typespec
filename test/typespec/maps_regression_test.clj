@@ -249,6 +249,27 @@
   (is (= ["aa"] (keys (sorted-map-by #(compare (count %1) (count %2)) "aa" 1 "bb" 2))))
   (is (thrown? NullPointerException (sorted-map-by nil :a 1 :b 2))))
 
+(deftest apply-assoc-in-preserves-nested-tuple-positions-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/tuple int? string?))
+(s/def ::row (s/keys :req-un [::pair]))
+(s/fdef accept :args (s/cat :row ::row) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef write :args (s/cat :row ::row :args (s/tuple (s/tuple #{:pair} #{1}) string?)))
+(defn write [row args] (apply assoc-in row args))
+(s/fdef wrong :args (s/cat :row ::row))
+(defn wrong [row] (apply assoc-in [row [:pair 1] 7]))
+(s/fdef bounds :args (s/cat :row ::row))
+(defn bounds [row] (apply assoc-in [row [:pair 3] \"bad\"]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/write {:pair [1 \"old\"]} [[:pair 1] \"new\"]))
+(a/accept (a/wrong {:pair [1 \"old\"]}))
+(apply assoc-in [{} [:note]])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 11 "TSP330-02"] ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest apply-update-in-checks-a-tuple-path-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::count int?)

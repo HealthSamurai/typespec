@@ -6922,6 +6922,10 @@
           (nil? paths) t/unknown
           :else (store-map-path-writes ctx mty selector-type value vty writes))))))
 
+(defn- write-path-alternatives [ctx node type]
+  (let [paths (fixed-map-key-sequences ctx node type path-write-key-type?)]
+    (when (every? seq paths) paths)))
+
 (defn- write-path [ctx node update?]
   (let [[m path value & args :as arguments] (args-of node)
         mty (infer ctx m)]
@@ -6930,8 +6934,7 @@
           (report! ctx node "TSP2554" (str (if update? "update-in" "assoc-in") " is called with " (count arguments) " argument(s)"))
           t/unknown)
       (let [path-type (eff ctx (infer ctx path))
-            paths (fixed-map-key-sequences ctx path path-type path-write-key-type?)
-            paths (when (every? seq paths) paths)
+            paths (write-path-alternatives ctx path path-type)
             arg-types (mapv #(infer ctx %) args)]
         (write-map-paths ctx mty path-type paths value arg-types update?)))))
 
@@ -7696,6 +7699,16 @@
     (merge-with-input-types ctx maps #(invoke-spread-callback ctx (first nodes) callback [%1 %2]))
     (apply-arity! ctx node label ["1+"] 0)))
 
+(defn- apply-assoc-in [ctx node label [_ path value-node] [source path-type value :as inputs]]
+  (cond
+    (not= 3 (count inputs)) (apply-arity! ctx node label [3] (count inputs))
+    (some #{t/never} inputs) t/never
+    :else (let [path-type (eff ctx path-type)]
+            (if-let [paths (write-path-alternatives ctx path path-type)]
+              (store-map-path-writes ctx source path-type value-node value
+                                     (prepare-map-path-writes ctx source paths))
+              t/unknown))))
+
 (defn- apply-update [ctx node label [_ selector f] [source selector-type callback & args :as inputs] nested? contextual?]
   (if callback
     (let [selector-type (eff ctx (quoted-map-key-type selector selector-type))
@@ -7705,8 +7718,7 @@
       (if (and (not nested?) (vector-update? ctx source))
         (update-vector-value ctx source selector selector-type f invoke)
         (let [paths (if nested?
-                      (let [paths (fixed-map-key-sequences ctx selector selector-type path-write-key-type?)]
-                        (when (every? seq paths) paths))
+                      (write-path-alternatives ctx selector selector-type)
                       (map-update-paths ctx source selector selector-type))
               writes (prepare-map-path-writes ctx source paths)]
           (if (seq writes)
@@ -7961,7 +7973,7 @@
       (let [prefix (vec (butlast args))
             tail (last args)
             constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat
+                                                    'merge 'merge-with 'dissoc 'assoc 'assoc-in 'conj 'update 'update-in 'concat
                                                     'map 'juxt 'sorted-map 'sorted-map-by})
             {:keys [callback-node index in-tail?]} (apply-inline-callback ctx constructor prefix tail)
             infer-arg #(if (identical? callback-node %) (t/prim :fn) (infer ctx %))
@@ -8033,6 +8045,7 @@
                           (#{'update 'update-in} constructor)
                           (apply-update ctx node label nodes types (= 'update-in constructor) contextual-callback?)
                           (= 'assoc constructor) (assoc-call ctx node label nodes types)
+                          (= 'assoc-in constructor) (apply-assoc-in ctx node label nodes types)
                           (= 'conj constructor)
                           (let [[target & items] types]
                             (when (seq items)

@@ -1837,6 +1837,9 @@
 (defn- sequence-position-type [ctx ty i]
   (positional-type ctx ty i (map #(or (map-entry-sequence %) %) (t/members (:env ctx) ty))))
 
+(defn- entry-positions [member]
+  (if-let [fields (:java-entry-fields member)] (t/tuple fields) member))
+
 (defn- sequence-tail [ctx ty skip nullable?]
   (t/with-assumption
    (apply t/union
@@ -1901,7 +1904,7 @@
         present (remove #(= :nil (:t %)) members)
         [facts & others] (distinct (map #(select-keys % [:java-element-class :java-element-nullness
                                                        :java-map-classes :java-map-nullness :java-known-args
-                                                       :future-result]) present))
+                                                       :java-entry-fields :future-result]) present))
         hint (cond-> hint
                (and (= :class (:t hint)) (seq facts) (empty? others)
                     (every? #(t/sub? env % hint) present))
@@ -1965,9 +1968,12 @@
      :vector (let [members (t/members (:env ctx) ty)
                    operation (vector-pattern-operation pattern)
                    _ (check-vector-pattern-input! ctx pattern members operation)
-                   position-members (if (= :seq operation)
-                                      (mapv #(or (and (#{:map :map-of} (:t %)) (map-entry-sequence %)) %)
-                                            members)
+                   position-members (case operation
+                                      :seq (mapv #(or (when (or (#{:map :map-of} (:t %)) (:java-map-classes %))
+                                                        (map-entry-sequence %))
+                                                      %)
+                                                 members)
+                                      :nth (mapv entry-positions members)
                                       members)
                    sequence-positions? (every? #(or (#{:vector :seq} (:kind %)) (= :nil (:t %))) members)
                    [ctx origin path] (if (or sequence-positions? (every? :items members))
@@ -3422,7 +3428,8 @@
       bad (do (report! ctx node "TSP2345" (str label " expects a Map.Entry, got " (t/show bad))) t/unknown)
       (t/nilable? env input)
       (do (report! ctx node "TSP2531" (str label " may receive a nil Map.Entry")) t/unknown)
-      (every? :map-entry? members) (positional-type ctx input index)
+      (every? #(or (:map-entry? %) (:java-entry-fields %)) members)
+      (positional-type ctx input index (map entry-positions members))
       :else t/unknown)))
 
 (defn- entry-access [ctx node label index]
@@ -10687,7 +10694,13 @@
   (let [source (or (:entry-map member) member)
         row? (= :map (:t source))
         index (:map-index source)]
-    (when (or (and row? (or (:complete-keys? source) index)) (= :map-of (:t source)))
+    (cond
+      (:java-map-classes source)
+      {:t :coll :kind :seq
+       :of (assoc (t/class-type "java.util.Map$Entry")
+                  :java-entry-fields (mapv #(or (java-map-entry-type source %) t/unknown) [0 1]))}
+
+      (or (and row? (or (:complete-keys? source) index)) (= :map-of (:t source)))
       (let [[lo hi] (length/bounds (if (= :map (:t member)) (t/map-length source) member))
             element (if row?
                       (apply t/union
@@ -11554,7 +11567,7 @@
             (dissoc ty :items :min-count :max-count :fresh :entry-map))
     :union (apply t/union (map initial-atom-content (:types ty)))
     (widen (dissoc ty :fresh :java-element-class :java-element-nullness
-                   :java-map-classes :java-map-nullness :java-known-args))))
+                   :java-map-classes :java-map-nullness :java-entry-fields :java-known-args))))
 
 (defn- atom-contents [ctx node ty]
   (let [members (t/members (:env ctx) (eff ctx ty))

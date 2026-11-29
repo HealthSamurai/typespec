@@ -5413,13 +5413,8 @@
   (let [[inputs result] (core-call-result ctx node)]
     (if (empty? inputs) promise-type result)))
 
-(defmethod special 'str [ctx node _]
-  (let [head (first (:children node))
-        args (args-of node)
-        {:keys [type]} (read-var ctx (:val head) head :call)
-        inputs (mapv #(infer ctx %) args)
-        result (call-fn ctx node (str (:val head)) type args inputs)
-        bounds (when (and (= :string (:name result)) (not (length/constrained? result)))
+(defn- bounded-str-result [ctx inputs result]
+  (let [bounds (when (and (= :string (:name result)) (not (length/constrained? result)))
                  (mapv #(string-argument-bounds ctx %) inputs))]
     (if (and bounds (every? some? bounds))
       (let [lower (reduce +' 0 (map first bounds))
@@ -5429,6 +5424,13 @@
           (t/with-assumption (length/with-bounds result lower upper)
                              (or (t/assumption result) (some t/assumption inputs)))))
       result)))
+
+(defmethod special 'str [ctx node _]
+  (let [head (first (:children node))
+        args (args-of node)
+        {:keys [type]} (read-var ctx (:val head) head :call)
+        inputs (mapv #(infer ctx %) args)]
+    (bounded-str-result ctx inputs (call-fn ctx node (str (:val head)) type args inputs))))
 
 (defmethod special 'with-out-str [ctx node _]
   (let [body (args-of node)
@@ -8129,7 +8131,7 @@
           t/unknown)
       (let [prefix (vec (butlast args))
             tail (last args)
-            constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
+            constructor (core-callback-head ctx f #{'vector 'list 'str 'hash-map 'array-map 'hash-set
                                                     'merge 'merge-with 'dissoc 'assoc 'assoc-in 'get-in 'conj 'update 'update-in 'concat
                                                     'map 'juxt 'sorted-map 'sorted-map-by})
             {:keys [callback-node index in-tail?]} (apply-inline-callback ctx constructor prefix tail)
@@ -8220,9 +8222,11 @@
                             (apply-arity! ctx node label [1] (count types)))
                           (or (= :all (:t ty)) (seq (:arities ty)) (return-type-without-arity ty))
                           (let [result (call-fn ctx node label ty nodes types)]
-                            (if (and unary-refiner (= 1 (count types)))
+                            (cond
+                              (= 'str constructor) (bounded-str-result ctx types result)
+                              (and unary-refiner (= 1 (count types)))
                               (refine-unary-result ctx (first types) result unary-refiner)
-                              result))
+                              :else result))
                           :else
                           (or (callable-data-result ctx node f label ty nodes types)
                               (do (when-not (= :any (:t ty)) (check-composable! ctx f ty "apply"))

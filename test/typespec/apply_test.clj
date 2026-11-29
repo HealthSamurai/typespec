@@ -640,6 +640,32 @@
         (pr-str ds))
     (is (= "string?" (main/type-at r "client.clj" 4 17)))))
 
+(deftest apply-str-uses-known-element-lengths-in-cross-namespace-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::two (s/and string? #(= 2 (count %))))
+(s/def ::empty (s/and string? #(zero? (count %))))
+(s/def ::items (s/tuple ::two nil?))
+(s/fdef render :args (s/cat :items ::items) :ret ::two)
+(defn render [items] (apply str items))
+(s/fdef empty-text :args (s/cat) :ret ::empty)
+(defn empty-text [] (apply str nil))
+(s/fdef bad-width :args (s/cat :items ::items) :ret ::two)
+(defn bad-width [items] (apply str \\! items))
+(s/fdef unknown-width :args (s/cat :items seqable?) :ret ::two)
+(defn unknown-width [items] (apply str items))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render [\"😀\" nil])
+(a/render [\"x\" nil])
+(a/render [\"😀\" false])
+(a/empty-text)
+(apply str 42)
+(let [str (fn [& _] 7)] (inc (apply str [\"😀\"])))")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [["api.clj" 10 "TSP2322"] ["api.clj" 12 "TSP210-01"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spreads-counted-string-literals
   (let [r (checked "(apply (fn [x y] (str x y)) \"ab\")
 (apply (fn [x y] (str x y)) \"😀\")

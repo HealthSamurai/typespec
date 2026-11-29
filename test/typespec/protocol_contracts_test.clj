@@ -45,6 +45,28 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest satisfies-proves-direct-reify-implementations-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display :extend-via-metadata true (render [this]))
+(defprotocol Other (other [this]))
+(s/fdef render :args (s/cat :this any?) :ret string?)
+(s/fdef other :args (s/cat :this any?) :ret keyword?)
+(defn object [] (reify Display (render [_] \"direct\")))
+(defn both [] (reify Display (render [_] \"direct\") Other (other [_] :other)))
+(defn mixed [] (reify Display (render [_] \"direct\") Runnable (run [_] nil)))
+(defn metadata-object [] (with-meta {} {`render (fn [_] \"metadata\")}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (if (satisfies? a/Display (a/object)) \"ok\" 42) 0)
+(subs (if (satisfies? a/Other (a/both)) \"ok\" 42) 0)
+(subs (if (satisfies? a/Display (a/mixed)) \"ok\" 42) 0)
+(subs (if (satisfies? a/Other (a/object)) \"ok\" 42) 0)
+(subs (if (satisfies? a/Display (a/metadata-object)) \"ok\" 42) 0)
+(let [protocol a/Other] (subs (if (satisfies? protocol (a/object)) \"ok\" 42) 0))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest extends-recursive-and-reader-functions-with-method-parameter-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defprotocol Display (render [this suffix]))

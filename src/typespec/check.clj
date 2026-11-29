@@ -12643,12 +12643,20 @@
       class-name)))
 
 (defn- reify-result-type [ctx node]
-  (let [classes (mapv #(java-implementation-class ctx %) (filter (comp #{:sym} :op) (args-of node)))
-        interfaces (distinct (remove #{"java.lang.Object" "clojure.lang.IObj"} classes))]
-    (when (and (seq classes) (every? some? classes) (<= (count interfaces) 1))
-      (if-let [primary (first interfaces)]
-        (assoc (t/class-type primary) :interfaces ["clojure.lang.IObj"])
-        (t/class-type "clojure.lang.IObj")))))
+  (let [declared (get-in ctx [:env :protocols])
+        implementations (mapv (fn [target]
+                                (let [name (qualified-var (:file ctx) (:val target))]
+                                  {:protocol (when (contains? declared name) name)
+                                   :class (java-implementation-class ctx target)}))
+                              (filter (comp #{:sym} :op) (args-of node)))
+        interfaces (distinct (remove #{"java.lang.Object" "clojure.lang.IObj"} (keep :class implementations)))
+        protocols (into #{} (keep :protocol) implementations)]
+    (when (and (seq implementations) (every? #(or (:class %) (:protocol %)) implementations)
+               (<= (count interfaces) 1))
+      (let [type (if-let [primary (first interfaces)]
+                   (assoc (t/class-type primary) :interfaces ["clojure.lang.IObj"])
+                   (t/class-type "clojure.lang.IObj"))]
+        (cond-> type (seq protocols) (assoc :protocols protocols))))))
 
 (defn- check-java-method-group [ctx interface methods receiver]
   (when-let [class-name (java-implementation-class ctx interface)]
@@ -12679,6 +12687,22 @@
   (let [receiver (reify-result-type ctx node)]
     (check-instance-methods ctx (args-of node) receiver :reify)
     (or receiver t/unknown)))
+
+(defmethod special 'satisfies? [ctx node _]
+  (let [[protocol _ :as args] (args-of node)
+        [_ receiver :as types] (mapv #(infer ctx %) args)
+        env (:env ctx)
+        name (when (and (= :sym (:op protocol)) (empty? (:directives protocol))
+                        (not (env/tag-node protocol)) (not (contains? (:locals ctx) (:val protocol))))
+               (qualified-var (:file ctx) (:val protocol)))]
+    (cond
+      (not= 2 (count types)) (do (report! ctx node "TSP2554" "satisfies? expects 2 arguments") t/unknown)
+      (some #{t/never} types) t/never
+      (and (contains? (:protocols env) name)
+           (not (get-in env [:var-declarations name :root-may-change?]))
+           (every? #(contains? (:protocols %) name) (t/members env receiver)))
+      (t/with-assumption (t/lit true) (t/assumption receiver))
+      :else (t/prim :boolean))))
 
 (defn- bind-type-fields [ctx fields]
   (reduce (fn [c field]

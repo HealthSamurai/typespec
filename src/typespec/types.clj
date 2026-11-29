@@ -607,6 +607,8 @@
       (= :nil st) (boolean (:platform t))
       (= :some tt) true
       (= :nil tt) false
+      (and (= :class tt) (seq (:interfaces t)))
+      (every? #(sub1? env s {:t :class :name %}) (cons (:name t) (:interfaces t)))
       (= :lit st) (if (= :lit tt)
                     (= (:val s) (:val t))
                     (and (numeric-literal-fits? s (:numeric-predicates t))
@@ -649,6 +651,7 @@
                      false)
       (= :class st) (case tt
                       :class (or (class-sub? (:name s) (:name t))
+                                 (some #(class-sub? % (:name t)) (:interfaces s))
                                  (and (:future-result s)
                                       (#{"clojure.lang.IPending" "clojure.lang.IDeref"
                                          "clojure.lang.IBlockingDeref"} (:name t)))

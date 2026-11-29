@@ -2531,6 +2531,8 @@
     (when (and (= :vector (:op parents) (:op arguments)) (= 1 (count (:children parents))))
       (class-symbol-name ctx (first (:children parents))))))
 
+(declare ^:private reify-result-type)
+
 (defn- compiler-knows?
   "Does the Clojure compiler know the class of this expression (so the call is not reflective)?"
   [ctx node]
@@ -2549,6 +2551,7 @@
                         (or (str/starts-with? n ".") (str/ends-with? n ".") (= "new" n)
                             (compiler-tagged-fns (:val h))))
                    (and (= 'proxy (builtin-head ctx node)) (proxy-parent-class ctx node))
+                   (and (= 'reify (builtin-head ctx node)) (reify-result-type ctx node))
                    (java-static? ctx (:val h))
                    (and (not (contains? (:locals ctx) (:val h)))
                         (let [full (:sym (resolve-var (assoc ctx :quiet true) (:val h) h))]
@@ -3897,6 +3900,10 @@
                        (empty? (java/methods-named inferred mname false))
                        (seq (java/methods-named hinted mname false)))
                 hinted inferred)
+        interfaces (:interfaces (single-member ctx (t/remove-nil env tty)))
+        cname (if (and (seq interfaces) (empty? (java/methods-named cname mname false)))
+                (or (some #(when (seq (java/methods-named % mname false)) %) interfaces) cname)
+                cname)
         unclassified (when-not cname (t/resolve-t env tty))]
     (cond
       (nil? target) t/unknown
@@ -11065,33 +11072,45 @@
         (some #(when (and (= result (:ret %)) (= parameters (:params %))) %) candidates))
       (when (= 1 (count candidates)) (first candidates)))))
 
-(defn- check-java-reify-group [ctx interface methods]
+(defn- java-reify-class [ctx interface]
   (when-let [class-name (class-symbol-name ctx interface)]
     (when (or (= "java.lang.Object" class-name)
               (some-> ^Class (t/load-class class-name) .isInterface))
-      (doseq [form methods
-              :let [{method :name arities :arities} (implementation-parts form)]
-              :when (= :sym (:op method))
-              :let [overloads (java/methods-named class-name (name (:val method)) false)]
-              {:keys [params body]} arities
-              :let [{:keys [fixed rest]} (env/split-params params)]
-              :when (and (seq fixed) (nil? rest))
-              :let [candidate (java-reify-overload (:file ctx) method fixed overloads)]
-              :when candidate]
-        (let [{:keys [ret] parameter-classes :params} candidate
-              expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
-                        :compiler-params (into [nil] parameter-classes)
-                        :ret (java-implementation-return ret)
-                        :java-return ret
-                        :implementation (str (java/short-name class-name) "." (:val method))}]
-          (check-protocol-body ctx method fixed body params expected nil))))))
+      class-name)))
+
+(defn- reify-result-type [ctx node]
+  (let [classes (mapv #(java-reify-class ctx %) (filter (comp #{:sym} :op) (args-of node)))
+        interfaces (distinct (remove #{"java.lang.Object" "clojure.lang.IObj"} classes))]
+    (when (and (seq classes) (every? some? classes) (<= (count interfaces) 1))
+      (if-let [primary (first interfaces)]
+        (assoc (t/class-type primary) :interfaces ["clojure.lang.IObj"])
+        (t/class-type "clojure.lang.IObj")))))
+
+(defn- check-java-reify-group [ctx interface methods]
+  (when-let [class-name (java-reify-class ctx interface)]
+    (doseq [form methods
+            :let [{method :name arities :arities} (implementation-parts form)]
+            :when (= :sym (:op method))
+            :let [overloads (java/methods-named class-name (name (:val method)) false)]
+            {:keys [params body]} arities
+            :let [{:keys [fixed rest]} (env/split-params params)]
+            :when (and (seq fixed) (nil? rest))
+            :let [candidate (java-reify-overload (:file ctx) method fixed overloads)]
+            :when candidate]
+      (let [{:keys [ret] parameter-classes :params} candidate
+            expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
+                      :compiler-params (into [nil] parameter-classes)
+                      :ret (java-implementation-return ret)
+                      :java-return ret
+                      :implementation (str (java/short-name class-name) "." (:val method))}]
+        (check-protocol-body ctx method fixed body params expected nil)))))
 
 (defmethod special 'reify [ctx node _]
   (doseq [[protocol methods] (method-groups (args-of node) #{:sym})]
     (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
       (check-protocol-group ctx protocol methods nil :reify)
       (check-java-reify-group ctx protocol methods)))
-  t/unknown)
+  (or (reify-result-type ctx node) t/unknown))
 
 (defn- extension-receiver [ctx target]
   (case (:op target)

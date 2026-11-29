@@ -178,6 +178,29 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest reify-values-retain-their-java-interface-and-iobj
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
+  (:import [java.util Iterator] [clojure.lang IObj]))
+(s/fdef available? :args (s/cat :cursor #(instance? Iterator %)) :ret boolean?)
+(defn available? [^Iterator cursor] (.hasNext cursor))
+(s/fdef metadata :args (s/cat :value #(instance? IObj %)) :ret any?)
+(defn metadata [^IObj value] (.meta value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]) (:import [java.util Iterator]))
+(a/available? (reify Iterator (hasNext [_] false) (next [_] nil)))
+(a/metadata ^{:mark true} (reify Iterator (hasNext [_] false) (next [_] nil)))
+(a/available? (reify Runnable (run [_] nil)))
+(reify Iterable (iterator [_] (reify Iterator (hasNext [_] false) (next [_] nil))))
+(defn source []
+  (reify Iterator (hasNext [_] false) (next [_] 1)))
+(a/available? (source))
+(.hasNext (reify Iterator (hasNext [_] false) (next [_] nil)))
+(let [cursor (reify Iterator (hasNext [_] false) (next [_] nil))]
+  (.meta cursor))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest metadata-map-tags-participate-in-interop-and-project-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn upper ^{:tag String} [^{:tag String} ^Long text]

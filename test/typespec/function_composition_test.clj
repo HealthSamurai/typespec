@@ -11,6 +11,24 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest callback-return-context-reaches-the-tail-of-let-and-do
+  (let [provider (parse/parse-string "renderer.clj" "(ns renderer (:require [clojure.spec.alpha :as s]))
+(s/fdef make-renderer :args (s/cat :prefix string?) :ret (s/fspec :args (s/cat :title string?) :ret string?))
+(defn make-renderer [prefix]
+  (let [prefix (str prefix \": \") unused (fn [^long n] (inc n))]
+    (do (fn [^long n] (inc n))
+        (fn [title] (str prefix (subs title 0))))))
+(s/fdef broken :args (s/cat) :ret (s/fspec :args (s/cat :title string?) :ret number?))
+(defn broken [] (do 1 (let [padding 0] (fn [title] (+ (inc title) padding)))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [renderer :as r]))
+(subs ((r/make-renderer \"head\") \"value\") 0)
+((r/make-renderer \"head\") 7)")
+        result (check/check-files [client provider] {})
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 3 "TSP2345"] ["renderer.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest declared-callback-results-contextualize-returned-function-bodies
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::entry (s/tuple string? int?))

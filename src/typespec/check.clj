@@ -2050,11 +2050,16 @@
                                (map :arities signatures))})))
 
 (defn- infer-with-expected [ctx node expected]
-  (let [ty (when (and expected (= 'atom (builtin-head ctx node)))
+  (let [head (when expected (builtin-head ctx node))
+        ty (when (= 'atom head)
              (t/resolve-t (:env ctx) expected))
-        callback (when (and expected (empty? (:directives node)) (inline-callback? ctx node))
-                   (callback-signature ctx expected))]
-    (infer (cond-> ctx (= :atom (:t ty)) (assoc :atom-content (:of ty))) node callback)))
+        block? (#{'let 'do} head)
+        callback? (and expected (empty? (:directives node)) (inline-callback? ctx node))
+        signature (when (or block? callback?) (callback-signature ctx expected))]
+    (infer (cond-> ctx
+             (= :atom (:t ty)) (assoc :atom-content (:of ty))
+             (and block? signature) (assoc ::callback-result signature))
+           node (when callback? signature))))
 
 (defn- infer-call-arguments [ctx call-node arg-nodes fits]
   (let [pending? (fn [i arg]
@@ -4770,7 +4775,7 @@
          (qualified-name-type :symbol true))))))
 
 (defmethod special 'do [ctx node _]
-  (infer-body ctx (args-of node) nil (form-continuation ctx node)))
+  (infer-body (dissoc ctx ::callback-result) (args-of node) (::callback-result ctx) (form-continuation ctx node)))
 
 (defmethod special 'time [ctx node _]
   (let [[expr & more :as args] (args-of node)]
@@ -4882,12 +4887,14 @@
     t/unknown))
 
 (defmethod special 'let [ctx node _]
-  (let [[bindings & body] (args-of node)
+  (let [expected (::callback-result ctx)
+        ctx (dissoc ctx ::callback-result)
+        [bindings & body] (args-of node)
         pending (volatile! [])
         transducers (volatile! [])
         c (bind-pairs (assoc (dissoc ctx ::binding-stop) :pending-callbacks pending
                             :pending-transducers transducers) bindings)
-        result (infer-bound-body (dissoc c :pending-callbacks :pending-transducers) body nil)]
+        result (infer-bound-body (dissoc c :pending-callbacks :pending-transducers) body expected)]
     (doseq [{:keys [ctx node used?]} (rseq @transducers) :when (not @used?)]
       (transducer-construction ctx node))
     ;; Later bindings may provide context for earlier callbacks.

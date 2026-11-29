@@ -6490,10 +6490,17 @@
     (let [entries (into {} (map (fn [[old new]] [old (selector-literal-key (t/resolve-t env new))])) (:req ty))]
       (when (every? some? (vals entries)) entries))))
 
+(defn- remove-renamed-index-keys [ctx shape renames]
+  (if-let [keys (get-in shape [:map-index :k])]
+    (let [untouched (remove #(and (finite-value? %) (contains? renames (:val %)))
+                            (t/members (:env ctx) keys))]
+      (assoc-in shape [:map-index :k] (apply t/union untouched)))
+    shape))
+
 (defn- rename-map-fields [ctx source renames]
   (cond
     (or (empty? renames) (#{:nil :never} (:t source))) source
-    (= :map (:t source))
+    (#{:map :map-of} (:t source))
     (reduce-kv
      (fn [shape new olds]
        (let [entries (keep (fn [old]
@@ -6502,13 +6509,16 @@
                                  [status (or type t/unknown)])))
                            olds)
              required? (some #(= :req (first %)) entries)
-             prior (when-not required? (or (get (:req shape) new) (get (:opt shape) new)))
+             prior (when-not required?
+                     (or (get (:req shape) new) (get (:opt shape) new)
+                         (when-let [index (:map-index shape)]
+                           (t/map-of-entry (:env ctx) index new))))
              value (apply t/union (concat (map second entries) (when prior [prior])))]
          (cond
            (empty? entries) shape
            (or required? (contains? (:req shape) new)) (assoc-map-key shape new value)
            :else (assoc-in shape [:opt new] value))))
-     (dissoc-map-keys source (keys renames) true)
+     (remove-renamed-index-keys ctx (dissoc-map-keys source (keys renames) true) renames)
      (group-by renames (keys renames)))
     :else t/unknown))
 

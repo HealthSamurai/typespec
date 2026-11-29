@@ -99,6 +99,40 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= {:a "word" :b 2} (clojure.set/rename-keys {:a 2 :b "word"} {:a :b :b :a}))))
 
+(deftest rename-keys-preserves-indexed-contracts-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.set :as set]))
+(s/def ::source (s/map-of keyword? string?))
+(s/def ::mixed (s/map-of (s/or :word string? :id keyword?) string?))
+(s/def ::before (s/map-of #{:old :kept} int?))
+(s/def ::after (s/map-of #{:new :kept} int?))
+(s/fdef migrated :args (s/cat :m ::source) :ret ::mixed)
+(defn migrated [m] (set/rename-keys m {:old \"new\"}))
+(s/fdef wrong-domain :args (s/cat :m ::source) :ret ::source)
+(defn wrong-domain [m] (set/rename-keys m {:old \"new\"}))
+(s/fdef finite :args (s/cat :m ::before) :ret ::after)
+(defn finite [m] (set/rename-keys m {:old :new}))
+(s/fdef read-moved :args (s/cat :m ::before) :ret int?)
+(defn read-moved [m] (get (set/rename-keys m {:old :new}) :new 0))
+(s/fdef read-removed :args (s/cat :m ::before) :ret keyword?)
+(defn read-removed [m] (get (set/rename-keys m {:old :new}) :old :default))
+(s/fdef wrong-value :args (s/cat :m ::source) :ret number?)
+(defn wrong-value [m] (inc (get (set/rename-keys m {:old :new}) :new \"bad\")))
+(s/fdef with-nil :args (s/cat :m (s/map-of keyword? (s/nilable int?))) :ret (s/nilable int?))
+(defn with-nil [m] (get (set/rename-keys m {:old :new}) :new 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (get (a/migrated {:old \"ok\"}) \"new\" \"\") 0)
+(a/migrated {:old 42})
+(inc (a/read-moved {:old 42}))
+(a/finite {:other 42})
+(a/with-nil {:old nil})")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 9 "TSP2322"] ["api.clj" 17 "TSP2345"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= {:kept 3 :new 2} (clojure.set/rename-keys {:old 2 :new 1 :kept 3} {:old :new})))
+  (is (nil? (get (clojure.set/rename-keys {:old nil} {:old :new}) :new :default))))
+
 (deftest map-invert-swaps-key-value-types-and-accounts-for-collisions
   (let [r (checked "(:ready (clojure.set/map-invert {:source :ready}))
 (:ready (clojure.set/map-invert {:left :ready :right :ready}))

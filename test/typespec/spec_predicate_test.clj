@@ -855,6 +855,37 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest spec-var-can-hold-a-quoted-literal-set
+  (let [options (parse/parse-string "options.clj" "(ns options)
+(def states '#{pending workflow/ready false nil})
+(defonce regions (quote #{north south}))
+(def ^:dynamic *dynamic-states* '#{ready})
+(def replaced '#{ready})
+(defn replace! [] (alter-var-root #'replaced (constantly '#{other})))
+(def quoted-member '#{'ready})")
+        api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [options :as o]))
+(s/def ::state o/states)
+(s/def ::present #(contains? o/states %))
+(s/def ::region o/regions)
+(s/def ::dynamic o/*dynamic-states*)
+(s/def ::replacement o/replaced)
+(s/def ::quoted-member o/quoted-member)
+(s/fdef register :args (s/cat :state ::state :present ::present :region ::region))
+(defn register [state present region] [state present region])")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/register 'workflow/ready nil 'south)
+(a/register 'pending false 'north)
+(a/register false 'pending 'south)
+(a/register 'stopped nil 'north)
+(a/register 'pending 'unknown 'south)
+(a/register 'pending nil 'east)")
+        issues (:diagnostics (check/check-files [client options api] {}))]
+    (is (= [["api.clj" 5 "TSP9002"] ["api.clj" 6 "TSP9002"] ["api.clj" 7 "TSP9002"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-integer-ranges-read-stable-var-bounds
   (let [limits (parse/parse-string "limits.clj" "(ns limits)
 (def ^:const lower 3)

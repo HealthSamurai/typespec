@@ -194,14 +194,19 @@
 
 (defn parse-file [file] (parse-string (str file) (slurp file)))
 
+(defn quoted-node
+  "Return the subject of a reader quote or an explicit quote form."
+  [node]
+  (let [[head value & extra] (:children node)]
+    (case (:op node)
+      :quote head
+      :list (when (and (= :sym (:op head)) (= 'quote (:val head)) (empty? extra)) value)
+      nil)))
+
 (defn quoted-symbol
   "Return the literal symbol from a quote node or explicit quote form."
   [node]
-  (let [[head value & extra] (:children node)
-        subject (case (:op node)
-                  :quote head
-                  :list (when (and (= 'quote (:val head)) (empty? extra)) value)
-                  nil)]
+  (let [subject (quoted-node node)]
     (when (= :sym (:op subject)) (:val subject))))
 
 (defn reader-fn-parameters

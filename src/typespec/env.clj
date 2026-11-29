@@ -515,20 +515,27 @@
          (:map :vector :set) (every? literal-constant? (:children node))
          false)))
 
+(defn- finite-set-member [quoted? member]
+  (when (and (empty? (:directives member)) (not (tag-node member)))
+    (case (:op member)
+      (:kw :str :bool :char) (t/lit (:val member))
+      :nil t/nil-t
+      (when-let [sym (if quoted?
+                       (when (= :sym (:op member)) (:val member))
+                       (parse/quoted-symbol member))]
+        (when-not (re-matches #"%(?:&|[0-9]+)?" (name sym))
+          (t/lit sym))))))
+
 (defn- finite-set-members [node]
-  (when (and (= :set (:op node)) (empty? (:directives node)) (not (tag-node node))
-             (<= (count (:children node)) 64))
-    (let [members (mapv (fn [member]
-                          (when (and (empty? (:directives member)) (not (tag-node member)))
-                            (case (:op member)
-                              (:kw :str :bool :char) (t/lit (:val member))
-                              :nil t/nil-t
-                              (when-let [sym (parse/quoted-symbol member)]
-                                (when-not (re-matches #"%(?:&|[0-9]+)?" (name sym))
-                                  (t/lit sym))))))
-                        (:children node))]
+  (let [quoted (parse/quoted-node node)
+        set-node (or quoted node)
+        children (:children set-node)]
+    (when (and (= :set (:op set-node)) (<= (count children) 64)
+               (empty? (:directives node)) (not (tag-node node))
+               (empty? (:directives set-node)) (not (tag-node set-node)))
       ;; Numeric equality may accept different runtime representations of a member.
-      (when (every? some? members) members))))
+      (let [members (mapv (partial finite-set-member (some? quoted)) children)]
+        (when (every? some? members) members)))))
 
 (defn- scalar-literal-initializer [node]
   (when (and (empty? (:directives node)) (not (tag-node node)))

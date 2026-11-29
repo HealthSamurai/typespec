@@ -316,6 +316,22 @@
   (is (= {:stats {:count 2}} (apply update-in nil [:stats :count] (fnil + 0) [2])))
   (is (= {nil 2} (apply update-in {} [] (fnil + 0) [2]))))
 
+(deftest get-in-checks-path-container-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]) (:import [java.time Instant]))
+(s/fdef bad :args (s/cat :path int?))
+(defn bad [path] (get-in {:name \"ok\"} path))
+(defn bad-apply [] (apply get-in [{:name \"ok\"} Instant/EPOCH :missing]))
+(defn bad-default [] (get-in {:name \"ok\"} :name :missing))
+(defn good [] (get-in {:name \"ok\"} (list :name)))
+(defn same [] (get-in {:name \"ok\"} nil :missing))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/good) 0)
+(subs (:name (a/same)) 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 3 "TSP2345"] ["api.clj" 4 "TSP2345"] ["api.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest apply-get-in-preserves-tuple-paths-and-defaults
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::row (s/tuple int? string?))

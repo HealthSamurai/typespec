@@ -6721,21 +6721,31 @@
   (when (and (= :vector (:op path)) (empty? (:directives path)) (not (env/tag-node path)))
     (:children path)))
 
-(defn- get-in-input-types [ctx source path path-type not-found]
+(defn- invalid-path-source [ctx type]
+  (some (fn [member]
+          (when (or (non-seqable-input? member)
+                    (and (= :prim (:t member)) (= :int (:name member))))
+            member))
+        (t/members (:env ctx) type)))
+
+(defn- get-in-input-types [ctx source path path-type not-found label]
   (let [path-type (eff ctx path-type)
         key-nodes (path-key-nodes path)]
     (if (some #{t/never} [source path-type not-found])
       t/never
-      (t/with-assumption
-       (apply t/union
-              (for [{:keys [items] :as member} (t/members (:env ctx) path-type)]
-                (cond
-                  (= :nil (:t member)) source
-                  (= :never (:t member)) t/never
-                  (some #{t/never} items) t/never
-                  items (path-value ctx source path (map vector (concat key-nodes (repeat nil)) items) not-found)
-                  :else t/unknown)))
-       (t/assumption path-type)))))
+      (if-let [invalid (invalid-path-source ctx path-type)]
+        (do (report! ctx path "TSP2345" (str label " cannot read a path from " (t/show invalid)))
+            t/unknown)
+        (t/with-assumption
+         (apply t/union
+                (for [{:keys [items] :as member} (t/members (:env ctx) path-type)]
+                  (cond
+                    (= :nil (:t member)) source
+                    (= :never (:t member)) t/never
+                    (some #{t/never} items) t/never
+                    items (path-value ctx source path (map vector (concat key-nodes (repeat nil)) items) not-found)
+                    :else t/unknown)))
+         (t/assumption path-type))))))
 
 (defmethod special 'get-in [ctx node _]
   (let [[m path default & extra :as arguments] (args-of node)
@@ -6744,7 +6754,7 @@
       (do (run! #(infer ctx %) (rest arguments))
           (report! ctx node "TSP2554" (str "get-in is called with " (count arguments) " argument(s)"))
           t/unknown)
-      (get-in-input-types ctx mty path (infer ctx path) (if default (infer ctx default) t/nil-t)))))
+      (get-in-input-types ctx mty path (infer ctx path) (if default (infer ctx default) t/nil-t) "get-in"))))
 
 (defn- forget-unchecked-key [shape key]
   (if-let [remaining (not-empty (disj (:unchecked-keys shape) key))]
@@ -6936,15 +6946,10 @@
           :else (store-map-path-writes ctx mty selector-type value vty writes))))))
 
 (defn- write-path-alternatives [ctx node type label]
-  (let [invalid (some (fn [member]
-                        (when (or (non-seqable-input? member)
-                                  (and (= :prim (:t member)) (= :int (:name member))))
-                          member))
-                      (t/members (:env ctx) type))]
-    (if invalid
-      (report! ctx node "TSP2345" (str label " cannot read a path from " (t/show invalid)))
-      (let [paths (fixed-map-key-sequences ctx node type path-write-key-type?)]
-        (when (every? seq paths) paths)))))
+  (if-let [invalid (invalid-path-source ctx type)]
+    (report! ctx node "TSP2345" (str label " cannot read a path from " (t/show invalid)))
+    (let [paths (fixed-map-key-sequences ctx node type path-write-key-type?)]
+      (when (every? seq paths) paths))))
 
 (defn- write-path [ctx node update?]
   (let [[m path value & args :as arguments] (args-of node)
@@ -7722,7 +7727,7 @@
 
 (defn- apply-get-in [ctx node label [_ path] [source path-type not-found :as inputs]]
   (if (#{2 3} (count inputs))
-    (get-in-input-types ctx source path path-type (or not-found t/nil-t))
+    (get-in-input-types ctx source path path-type (or not-found t/nil-t) label)
     (apply-arity! ctx node label [2 3] (count inputs))))
 
 (defn- apply-assoc-in [ctx node label [_ path value-node] [source path-type value :as inputs]]

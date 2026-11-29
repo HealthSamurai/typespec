@@ -842,6 +842,38 @@
   (is (nil? (ex-message (ex-info nil nil nil))))
   (is (thrown? ClassCastException (ex-info "wrong cause" {} :cause))))
 
+(deftest shadowed-catches-do-not-contribute-return-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef parse-port :args (s/cat :text string?) :ret int?)
+(defn parse-port [text]
+  (try (Integer/parseInt text)
+       (catch RuntimeException _ 0)
+       (catch NumberFormatException _ \"unreachable\")))
+(s/fdef parse-visible :args (s/cat :text string?))
+(defn parse-visible [text]
+  (try (Integer/parseInt text)
+       (catch RuntimeException _ 0)
+       (catch NumberFormatException _ \"unreachable\")))
+(s/fdef parse-first :args (s/cat :text string?))
+(defn parse-first [text]
+  (try (Integer/parseInt text)
+       (catch NumberFormatException _ \"invalid\")
+       (catch RuntimeException _ 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/parse-port \"bad\"))
+(inc (a/parse-visible \"bad\"))
+(inc (a/parse-first \"bad\"))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= 0 (try (Integer/parseInt "bad")
+                (catch RuntimeException _ 0)
+                (catch NumberFormatException _ "unreachable"))))
+  (is (= "invalid" (try (Integer/parseInt "bad")
+                        (catch NumberFormatException _ "invalid")
+                        (catch RuntimeException _ 0)))))
+
 (deftest throw-checks-the-operand-and-arity
   (let [source "(ns flow)
 (throw (ex-info \"stop\" {}))

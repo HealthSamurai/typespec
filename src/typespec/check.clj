@@ -6028,17 +6028,27 @@
 (defmethod special 'fn* [ctx node _] (infer-fn ctx node nil))
 (defmethod special 'bound-fn [ctx node _] (infer-fn ctx node nil))
 
+(defn- catch-result-types [ctx clauses]
+  (let [imports (:imports (:file ctx))]
+    (loop [[clause & more] clauses, caught [], types []]
+      (if clause
+        (let [[class-name local & body] (args-of clause)
+              name (t/resolve-class imports (:val class-name))
+              class (when name (t/load-class name))
+              shadowed? (and class (some #(.isAssignableFrom ^Class % class) caught))
+              body-ctx (bind ctx (:val local) (if name (t/class-type name) t/unknown) :hinted true)
+              value (infer-body (cond-> body-ctx shadowed? (dissoc :recur-types)) body)]
+          (recur more
+                 (cond-> caught (and class (not shadowed?) (.isAssignableFrom Throwable class)) (conj class))
+                 (cond-> types (not shadowed?) (conj value))))
+        types))))
+
 (defmethod special 'try [ctx node _]
   (let [forms (args-of node)
         catch? #(= 'catch (env/head (:file ctx) %))
         finally? #(= 'finally (env/head (:file ctx) %))
         body (remove #(or (catch? %) (finally? %)) forms)
-        normal (apply t/union
-                      (infer-body ctx body)
-                      (for [c (filter catch? forms)
-                            :let [[cls sym & cbody] (args-of c)
-                                  cn (t/resolve-class (:imports (:file ctx)) (:val cls))]]
-                        (infer-body (bind ctx (:val sym) (if cn (t/class-type cn) t/unknown) :hinted true) cbody)))
+        normal (apply t/union (infer-body ctx body) (catch-result-types ctx (filter catch? forms)))
         cleanup (mapv #(infer-body ctx (args-of %)) (filter finally? forms))]
     (if (some #(= :never (:t %)) cleanup) t/never normal)))
 

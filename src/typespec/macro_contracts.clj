@@ -6,7 +6,9 @@
                                    :bindings [type-at-index-0 ...] :ret type}}.
   Only a first argument vector of distinct simple symbols is supported; remaining
   arguments are body forms. Destructuring, rest bindings and other shapes fail closed."
-  (:require [clojure.string :as str]
+  (:require [clojure.core.specs.alpha]
+            [clojure.spec.alpha :as s]
+            [clojure.string :as str]
             [clojure.walk :as walk]
             [typespec.env :as env]
             [typespec.length :as length]
@@ -41,6 +43,9 @@
 (defn- expression-args-definition? [contract]
   (and (map? contract) (= :expression-args (:shape contract))
        (every? #{:shape :ret} (keys contract))))
+
+(defn- endpoint-definition? [contract]
+  (= {:shape :malli-defendpoint} contract))
 
 (defn- keyword-options [nodes]
   (when (even? (count nodes))
@@ -440,6 +445,47 @@
                    (conj (generated-accessor target (:pos description) true
                                              (when read-types? (setting-setter-types settings)))))))))))
 
+(defn- endpoint-route? [route]
+  (or (= :str (:op route))
+      (when (= :vector (:op route))
+        (let [[path & regexes] (:children route)]
+          (and (= :str (:op path)) (seq regexes) (even? (count regexes))
+               (every? (fn [[key regex]]
+                         (and (= :kw (:op key))
+                              (#{:str :regex :sym :list} (:op regex))))
+                       (partition 2 regexes)))))))
+
+(defn- endpoint-binding? [node]
+  (s/valid? :clojure.core.specs.alpha/binding-form (parse/node->data node)))
+
+(defn- endpoint-callback? [node]
+  (and (= :sym (:op node)) (simple-symbol? (:val node))))
+
+(s/def ::endpoint-schema (s/? (s/cat :separator #(= :- (:val %)) :schema some?)))
+(s/def ::endpoint-binding (s/cat :binding endpoint-binding? :annotation ::endpoint-schema))
+(s/def ::endpoint-params
+  (s/cat :route (s/? ::endpoint-binding)
+         :query (s/? ::endpoint-binding)
+         :body (s/? ::endpoint-binding)
+         :request (s/? ::endpoint-binding)
+         :async (s/? (s/cat :respond endpoint-callback? :raise endpoint-callback?))))
+
+(defn endpoint-body
+  "Read the method, route, bindings and body of a configured Malli endpoint."
+  [[method route & tail]]
+  (when (and (= :kw (:op method)) (#{:get :post :put :delete :patch} (:val method))
+             (endpoint-route? route))
+    (let [tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
+          tail (if (= :str (:op (first tail))) (rest tail) tail)
+          tail (if (= :map (:op (first tail))) (rest tail) tail)
+          [params & body] tail]
+      (when (= :vector (:op params))
+        (let [{:keys [async] :as parsed} (s/conform ::endpoint-params (:children params))]
+          (when-not (= ::s/invalid parsed)
+            {:params (into (if async (mapv (fn [k] {:binding (get async k)}) [:respond :raise]) [])
+                           (keep parsed [:route :query :body :request]))
+             :body body}))))))
+
 (defn- declaration-symbol [file form]
   (let [op (env/head file form)]
     (if (simple-symbol? op) (symbol (str (:ns file)) (name op)) op)))
@@ -546,7 +592,8 @@
             (when (built-in? sym)
               (throw (ex-info "this form already has a built-in rule" {})))
             (cond
-              (or (malli-definition? contract) (malli-method-definition? contract) (setting-definition? contract))
+              (or (malli-definition? contract) (malli-method-definition? contract)
+                  (setting-definition? contract) (endpoint-definition? contract))
               (assoc acc sym contract)
               (expression-args-definition? contract)
               (assoc acc sym (cond-> contract (contains? contract :ret) (update :ret parse)))
@@ -561,7 +608,7 @@
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
-                                   " {:shape :setting-accessors :read-types? boolean},"
+                                   " {:shape :setting-accessors :read-types? boolean}, {:shape :malli-defendpoint},"
                                    " or {:shape :expression-args :ret type}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))

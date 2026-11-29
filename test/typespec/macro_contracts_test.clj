@@ -211,6 +211,35 @@
         (pr-str issues))
     (is (= "t/unknown" (main/type-at result "client.clj" 20 1)))))
 
+(deftest malli-endpoint-bodies-are-checked-in-binding-scope
+  (let [framework (parse/parse-string "framework.clj" "(ns framework)
+(defmacro defendpoint [& args] (throw (Exception. \"macro must not run\")))")
+        logic (parse/parse-string "logic.clj" "(ns logic (:require [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (str value))")
+        api (parse/parse-string "api.clj" "(ns api (:require [framework :as f] [logic :as l]))
+(f/defendpoint :get \"/ok\"
+  \"Returns a label.\" {:multipart false}
+  [_route {:keys [text] :or {text \"ok\"}}]
+  (l/label (if (string? text) text \"\")))
+(f/defendpoint :post [\"/:id\" :id #\"[0-9]+\"] :- :string
+  [{:keys [id]} :- [:map [:id :int]] _query {:keys [name]} :- :map]
+  (l/label 4))
+(f/defendpoint :get \"/async\"
+  [_route _query _body _request respond raise]
+  (respond (l/label \"ok\")))
+(f/defendpoint :get \"/async-without-request\"
+  [_route _query _body respond raise]
+  (respond (l/label 5)))
+(f/defendpoint :get \"/bad-binding\" [[:as]]
+  (l/label 6))
+(f/defendpoint :get \"/empty\" [])")
+        opts {:macro-contracts '{framework/defendpoint {:shape :malli-defendpoint}}}
+        issues (:diagnostics (check/check-files [api logic framework] opts))]
+    (is (= [[8 "TSP2345"] [14 "TSP2345"] [15 "TSP7031"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest syntax-quoted-constructors-check-only-forwarded-runtime-expressions
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.util ArrayList]))
 (defn validate [forms] (assert (sequential? forms)))

@@ -11267,6 +11267,17 @@
     (run! #(infer ctx %) args))
   (or return-type t/unknown))
 
+(defn- check-endpoint-body [ctx head args]
+  (if-let [{:keys [params body]} (macros/endpoint-body args)]
+    (let [body-ctx (reduce (fn [c {:keys [binding]}]
+                            (bind-pattern c binding t/unknown))
+                          (dissoc ctx :load-time? :recur-types) params)]
+      (infer-body body-ctx body))
+    (report! ctx head "TSP7031"
+             (str "macro " (:val head) " does not match the supported Malli endpoint")
+             :severity :warning))
+  t/unknown)
+
 (defn- forwarded-expression-contract [env target]
   (loop [sym target, seen #{}]
     (when (and sym (not (contains? seen sym)))
@@ -11564,6 +11575,7 @@
                                  :severity :warning)
                         t/unknown)
                     (= :expression-args (:shape contract)) (check-macro-expressions ctx args (:ret contract))
+                    (= :malli-defendpoint (:shape contract)) (check-endpoint-body ctx h args)
                     contract (check-macro-body ctx node contract)
                     has-rule? (special ctx node head)
                     import-forwarder? (special ctx node 'potemkin/import-vars)

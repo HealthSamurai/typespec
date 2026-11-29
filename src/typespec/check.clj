@@ -2934,11 +2934,12 @@
                 (when *rets* (swap! *rets* assoc sym type))
                 type))))))
 
-(defn- initializer-type [ctx sym {:keys [file node literal?]}]
+(defn- initializer-type [ctx sym {:keys [file node literal? constructor]}]
   (or (get @*rets* sym)
       (do (swap! *rets* assoc sym t/unknown)
           (let [context {:env (:env ctx) :file file :opts (:opts ctx)
                          :locals {} :preserve-literals? true :load-time? true}
+                node (cond-> node constructor (assoc-in [:children 0 :val] constructor))
                 type (dissoc (quietly context node) :fresh)
                 type (cond-> type literal? (vary-meta assoc ::literal-var true))]
             (swap! *rets* assoc sym type)
@@ -3044,7 +3045,12 @@
             (when (and (not rewritten?) (not (:guards-disabled? ctx)))
               (or literal-root
                   (when (and collection-initializer (env/stable-var-initializer (:env ctx) sym))
-                    (initializer-type ctx sym collection-initializer))
+                    (let [constructor (:constructor collection-initializer)
+                          {:keys [root-may-change? root-rebound?]}
+                          (get-in ctx [:env :var-declarations constructor])]
+                      (when-not (or root-may-change? root-rebound?
+                                    (= :extern (get-in ctx [:env :vars constructor :source])))
+                        (initializer-type ctx sym collection-initializer))))
                   (when conversion-initializer (initializer-type ctx sym conversion-initializer))
                   (when regex-initializer (regex-initializer-type ctx sym regex-initializer)))))))))
 

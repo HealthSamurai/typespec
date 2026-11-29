@@ -526,6 +526,20 @@
                      forms))))
     (and (#{:map :vector :set} (:op node)) (literal-constant? node))))
 
+(def ^:private literal-collection-constructors
+  '#{clojure.core/vector clojure.core/list clojure.core/array-map clojure.core/hash-map clojure.core/hash-set})
+
+(defn- literal-collection-constructor [file node]
+  (when (and (= :list (:op node)) (empty? (:directives node)) (not (tag-node node)))
+    (let [[operator & arguments] (:children node)
+          core-name (when (= :sym (:op operator))
+                      (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (:val operator)))
+          constructor (when core-name (symbol "clojure.core" (name core-name)))]
+      (when (and (literal-collection-constructors constructor)
+                 (or (not (#{'array-map 'hash-map} core-name)) (even? (count arguments)))
+                 (every? literal-constant? arguments))
+        constructor))))
+
 (defn- finite-set-member [quoted? member]
   (when (and (empty? (:directives member)) (not (tag-node member)))
     (case (:op member)
@@ -625,8 +639,10 @@
                   constant (when data-initializer (constant-initializer file target value conversion))
                   literal-root (when (and nondynamic-root? (not constant))
                                  (:type (scalar-literal-initializer value)))
-                  collection-initializer (when (and nondynamic-root? (not constant) (literal-collection? value))
-                                           {:file file :node value :literal? true})
+                  collection-initializer (when (and nondynamic-root? (not constant))
+                                           (let [constructor (literal-collection-constructor file value)]
+                                             (when (or constructor (literal-collection? value))
+                                               {:file file :node value :literal? true :constructor constructor})))
                   set-root (when nondynamic-root? (finite-set-members value))
                   regex-initializer? (and data-initializer
                                           (or (= :regex (:op value)) (= 're-pattern (head file value)))
@@ -662,7 +678,9 @@
     (into {}
           (filter (fn [[sym entry]]
                     (or (:tracks-root? entry) (seq (:initializers entry))
-                        (and (:root-may-change? entry) (contains? core/table sym)))))
+                        (and (:root-may-change? entry) (contains? core/table sym))
+                        (and (literal-collection-constructors sym)
+                             (or (:root-may-change? entry) (:root-rebound? entry))))))
           (reduce (fn [acc file] (reduce #(collect %1 file %2 true) acc (:forms file))) {} files))))
 
 (defn unique-var-initializer [env sym]

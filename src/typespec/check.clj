@@ -3779,14 +3779,13 @@
       (if (= :proved (:status result)) vtype expected))
     vtype))
 
-(defn- key-type [ctx k vtype]
-  (let [env (:env ctx)
-        spec (when (and (qualified-keyword? k) (get-in env [:specs k])) (t/ref-t k))
-        alternatives (if (= :union (:t vtype)) (:types vtype) [vtype])
-        keyword-tags? (every? #(and (= :lit (:t %)) (keyword? (:val %))) alternatives)]
+(defn- written-key-type [ctx k node vtype]
+  (let [alternatives (if (= :union (:t vtype)) (:types vtype) [vtype])]
     (cond
-      (and keyword-tags? (or (nil? spec) (t/sub? env vtype spec))) (dissoc vtype :fresh)
-      spec spec
+      (and (qualified-keyword? k) (get-in ctx [:env :specs k]))
+      (dissoc (check-key-value! ctx k node vtype) :fresh)
+      (every? #(and (= :lit (:t %)) (keyword? (:val %))) alternatives)
+      (dissoc vtype :fresh)
       :else (widen vtype))))
 
 ;; ---- Java interop ----
@@ -6477,8 +6476,8 @@
 
 (defn- assoc-entries [ctx base entries]
   (reduce (fn [ty [[k v] [kt vt]]]
-            (when (= :kw (:op k)) (check-key-value! ctx (:val k) v vt))
             (let [literal-key (if (= :kw (:op k)) (:val k) (stable-map-key k))
+                  written (when (some? literal-key) (written-key-type ctx literal-key v vt))
                   env (:env ctx)
                   members (t/members env ty)
                   maps? (every? map-assoc-source? members)
@@ -6508,17 +6507,17 @@
                           (= (t/prim :vector) shape)
                           (do (assignable! ctx k kt (t/prim :int)) base)
                           (some? literal-key)
-                          (assoc-key-type ctx base literal-key (key-type ctx literal-key vt))
+                          (assoc-key-type ctx base literal-key written)
                           (= :nil (:t shape)) (t/prim :map)
                           :else (forget-map-keys ctx base)))]
               (cond
                 keys
-                (do (doseq [key keys] (check-key-value! ctx key v vt))
-                    (if (<= (* (count keys) (count members)) map-path-budget)
-                      (t/with-assumption
-                       (apply t/union (map #(assoc-key-type ctx ty % (key-type ctx % vt)) keys))
-                       (or (t/assumption ty) (t/assumption kt)))
-                      (t/remove-nil env (forget-map-keys ctx ty))))
+                (let [written (mapv #(written-key-type ctx % v vt) keys)]
+                  (if (<= (* (count keys) (count members)) map-path-budget)
+                    (t/with-assumption
+                     (apply t/union (map #(assoc-key-type ctx ty %1 %2) keys written))
+                     (or (t/assumption ty) (t/assumption kt)))
+                    (t/remove-nil env (forget-map-keys ctx ty))))
 
                 (and (next members)
                      (some #(or (= :map-of (:t %)) (= :vector (:kind %)) (= (t/prim :vector) %)
@@ -6596,8 +6595,7 @@
     (if (= :kw (:op k))
       (let [cur (read-key ctx mty (:val k) k)
             ret (apply-fn-node ctx f (into [cur] arg-types))]
-        (check-key-value! ctx (:val k) f ret)
-        (assoc-key-type ctx mty (:val k) (key-type ctx (:val k) ret)))
+        (assoc-key-type ctx mty (:val k) (written-key-type ctx (:val k) f ret)))
       (let [key-type (infer ctx k)]
         (if-let [paths (when f (map-update-paths ctx mty k key-type))]
           (write-map-paths ctx mty key-type paths f arg-types true)

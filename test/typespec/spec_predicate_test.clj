@@ -1677,6 +1677,28 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest qualified-key-writes-preserve-checked-value-types-across-files
+  (let [contracts (parse/parse-string "contracts.clj" "(ns contracts (:require [clojure.spec.alpha :as s]))
+(s/def :item/label (s/nilable string?))
+(s/def :item/choice (s/or :pair (s/tuple string? int?) :category keyword?))
+(s/fdef require-label :args (s/cat :label string?) :ret string?)
+(defn require-label [label] (subs label 0))")
+        producer (parse/parse-string "producer.clj" "(ns producer (:require [contracts]))
+(defn make-item [] (assoc {} :item/label \"ready\"))
+(defn edited [] (update {:item/label nil} :item/label (constantly \"ready\")))
+(defn picked [] (assoc {} :item/choice [\"one\" 1]))
+(defn unset [] (assoc {} :item/label nil))
+(defn wrong-write [] (assoc {} :item/label 7))")
+        client (parse/parse-string "client.clj" "(ns client (:require [producer :as p] [contracts :as c]))
+(c/require-label (:item/label (p/make-item)))
+(c/require-label (:item/label (p/edited)))
+(let [[label n] (:item/choice (p/picked))] (c/require-label label) (inc n))
+(c/require-label (:item/label (p/unset)))")
+        diagnostics (:diagnostics (check/check-files [client producer contracts] {}))]
+    (is (= [["client.clj" 5 "TSP2531"] ["producer.clj" 6 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest an-unknown-qualified-key-write-remains-inconclusive
   (let [client (parse/parse-string "client.clj"
                                    "(ns client (:require [api]))

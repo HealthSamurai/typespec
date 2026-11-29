@@ -194,10 +194,12 @@
                                    (and (vector? into) (empty? into)) :vector
                                    (and (set? into) (empty? into)) :set)]
                         (if (and (= :coll (:t input)) (#{:vector :set :seq :sequential} kind))
-                          (vary-meta (cond-> (assoc (dissoc input :distinct? :counted-max) :kind kind :of (child item))
-                                       (some? into) (dissoc :jvm-class :list-kind?)
-                                       (= :set kind) (dissoc :min-count))
-                                     assoc ::structured true)
+                          (let [result (child item)
+                                distinct-output? (and (:distinct? input) (unchanged-value? result))]
+                            (vary-meta (cond-> (assoc (dissoc input :distinct? :counted-max) :kind kind :of result)
+                                         (some? into) (dissoc :jvm-class :list-kind?)
+                                         (and (= :set kind) (not distinct-output?)) (dissoc :min-count))
+                                       assoc ::structured true))
                           t/unknown))
                       (let [context (assoc context :defined-symbols (get-in env [:ns-defs (:ns context)]))]
                         (if (#{'every-pred 'some-fn} (t/core-name context (first form)))

@@ -424,6 +424,27 @@
     (is (= '("value") (s/conform spec '("value"))))
     (is (s/invalid? (s/conform spec #{"value"})))))
 
+(deftest conformed-distinct-items-retain-set-size-when-unchanged
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/coll-of int? :kind vector? :distinct true :count 2 :into #{}))
+(s/def ::collapse (s/coll-of (s/coll-of int? :kind vector? :into #{})
+                           :kind vector? :distinct true :count 2 :into #{}))
+(s/fdef size-of :args (s/cat :x any?) :ret #{2})
+(defn size-of [x]
+  (let [items (s/conform ::pair x)] (if (s/invalid? items) 2 (count items))))
+(defn collapsed-size [x]
+  (let [items (s/conform ::collapse x)] (if (s/invalid? items) 2 (count items))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef accept :args (s/cat :n #{2}) :ret int?)
+(defn accept [n] n)
+(accept (a/size-of [1 2]))
+(accept (a/collapsed-size [[1] [1 1]]))
+(subs (a/size-of [1 2]) 0)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest conformed-maps-retain-length-when-keys-are-unchanged
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/map-of keyword? (s/or :i int? :s string?) :count 2 :into {}))

@@ -11542,7 +11542,7 @@
                                    (when origin (get-in ctx [:env :let-result-macros origin])))
             constructor (source-constructor (:env ctx) contract-sym)
             import-forwarder? (contains? (get-in ctx [:env :import-vars-forwarders]) contract-sym)
-            r (cond (= :malli-defn (:shape contract))
+            r (cond (#{:malli-defn :malli-defmethod} (:shape contract))
                     (do (report! ctx h "TSP7031"
                                  (str "macro " sym " does not match the supported top-level Malli declaration")
                                  :severity :warning)

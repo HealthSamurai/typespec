@@ -630,6 +630,42 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-defmethod-bodies-use-the-multimethod-spec-across-files
+  (let [macro (parse/parse-string "demo/malli.clj"
+                "(ns demo.malli (:refer-clojure :exclude [defmethod]))
+(defmacro defmethod [& _] nil)")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def :label/kind #{\"label\"})
+(s/def :count/kind #{\"count\"})
+(s/def ::label string?)
+(s/def ::amount int?)
+(s/def ::label-message (s/keys :req-un [:label/kind ::label]))
+(s/def ::count-message (s/keys :req-un [:count/kind ::amount]))
+(s/fdef render :args (s/cat :event (s/or :label ::label-message :count ::count-message)) :ret string?)
+(defmulti render :kind)
+(s/fdef clip :args (s/alt :full (s/cat :x string?) :start (s/cat :x string? :n int?)) :ret string?)
+(defmulti clip (fn [& _] :label))")
+        methods (parse/parse-string "methods.clj"
+                  "(ns methods (:require [api :as a] [demo.malli :as m]))
+(m/defmethod a/render \"label\" :- :string [{:keys [label]} :- :map] (subs label 0))
+(m/defmethod a/render \"count\" :- :string [{:keys [amount]} :- :map] (str (inc \"wrong\")))
+(m/defmethod a/clip :label :- :string \"Clip a label\" {}
+  ([x :- :string] (subs x 0))
+  ([x :- :string n :- :int] (subs x n)))
+(m/defmethod a/render :unsupported :- :string :opaque)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/render {:kind \"label\" :label \"ok\"}) 0)
+(a/render {:kind \"label\" :label 5})
+(a/clip \"ok\")
+(a/clip \"ok\" 1)")
+        issues (:diagnostics
+                (check/check-files [client api methods macro]
+                                   {:macro-contracts '{demo.malli/defmethod {:shape :malli-defmethod}}}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["methods.clj" 3 "TSP2345"] ["methods.clj" 7 "TSP7031"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

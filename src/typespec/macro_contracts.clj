@@ -26,6 +26,9 @@
 (defn- setting-definition? [contract]
   (= {:shape :setting-accessors} contract))
 
+(defn- malli-method-definition? [contract]
+  (= {:shape :malli-defmethod} contract))
+
 (defn- keyword-options [nodes]
   (when (even? (count nodes))
     (let [pairs (partition 2 nodes)]
@@ -282,6 +285,19 @@
     (when-let [params (strip-malli-bindings params read-schema)]
       (into [params] body))))
 
+(defn- malli-arities [read-schema forms]
+  (if (= :vector (:op (first forms)))
+    (malli-arity read-schema forms)
+    (let [trailing (when (= :map (:op (last forms))) (last forms))
+          arities (if trailing (butlast forms) forms)
+          bodies (mapv (fn [arity]
+                         (when (= :list (:op arity))
+                           (when-let [body (malli-arity read-schema (:children arity))]
+                             (assoc arity :children body))))
+                       arities)]
+      (when (and (seq arities) (every? some? bodies))
+        (cond-> bodies trailing (conj trailing))))))
+
 (defn- malli-declaration [file form {:keys [private? read-schemas?]} registry]
   (let [[head name & tail] (:children form)
         read-schema (when read-schemas? (partial malli-schema-type registry (env/type-ctx file nil)))
@@ -290,22 +306,21 @@
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
         [doc tail] (if (= :str (:op (first tail))) [(first tail) (rest tail)] [nil tail])
         [attr tail] (if (= :map (:op (first tail))) [(first tail) (rest tail)] [nil tail])
-        arities (cond
-                  (= :vector (:op (first tail))) (malli-arity read-schema tail)
-                  (seq tail) (let [trailing (when (= :map (:op (last tail))) (last tail))
-                                   forms (if trailing (butlast tail) tail)
-                                   bodies (mapv (fn [arity]
-                                                  (when (= :list (:op arity))
-                                                    (when-let [body (malli-arity read-schema (:children arity))]
-                                                      (assoc arity :children body))))
-                                                forms)]
-                               (when (and (seq forms) (every? some? bodies))
-                                 (cond-> bodies trailing (conj trailing)))))]
+        arities (malli-arities read-schema tail)]
     (when (and (= :sym (:op name)) (simple-symbol? (:val name)) arities)
       (let [head (assoc head :val (if private? 'clojure.core/defn- 'clojure.core/defn))
             name (cond-> name return-type (assoc :malli-return-type return-type))
             prefix (cond-> [head name] doc (conj doc) attr (conj attr))]
         (assoc form :children (into prefix arities))))))
+
+(defn- malli-method-declaration [form]
+  (let [[head target dispatch & tail] (:children form)
+        tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
+        tail (if (= :str (:op (first tail))) (rest tail) tail)
+        tail (if (= :map (:op (first tail))) (rest tail) tail)]
+    (when (and (= :sym (:op target)) dispatch)
+      (when-let [arities (malli-arities nil tail)]
+        (assoc form :children (into [(assoc head :val 'clojure.core/defmethod) target dispatch] arities))))))
 
 (defn- setting-options [nodes]
   (if (and (odd? (count nodes)) (= :map (:op (last nodes))))
@@ -381,7 +396,8 @@
                       (into {} (filter (fn [[sym contract]]
                                          (and (qualified-symbol? sym)
                                               (not= "clojure.core" (namespace sym))
-                                              (or (malli-definition? contract) (setting-definition? contract)))))
+                                              (or (malli-definition? contract) (malli-method-definition? contract)
+                                                  (setting-definition? contract)))))
                             config))]
     (if (seq definitions)
       (let [defined-names (when (some :read-schemas? (vals definitions))
@@ -402,6 +418,7 @@
                                       :malli-defn (or (malli-declaration file form contract
                                                                         (get registries (:registry-def contract)))
                                                      form)
+                                      :malli-defmethod (or (malli-method-declaration form) form)
                                       :setting-accessors (or (setting-declaration file form) form)
                                       (if (and (contains? registries sym) (malli-registry-entry form))
                                         (assoc form ::malli-schema-declaration true)
@@ -447,7 +464,7 @@
             (when (built-in? sym)
               (throw (ex-info "this form already has a built-in rule" {})))
             (cond
-              (or (malli-definition? contract) (setting-definition? contract)
+              (or (malli-definition? contract) (malli-method-definition? contract) (setting-definition? contract)
                   (= {:shape :expression-args} contract)) (assoc acc sym contract)
               (and (map? contract)
                    (= #{:shape :bindings :ret} (set (keys contract)))
@@ -459,7 +476,7 @@
               :else
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
-                                   " {:shape :setting-accessors}, or {:shape :expression-args}") {})))
+                                   " {:shape :malli-defmethod}, {:shape :setting-accessors}, or {:shape :expression-args}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))

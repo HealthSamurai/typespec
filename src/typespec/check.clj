@@ -1304,7 +1304,7 @@
       (or (refine-path ctx a #(instance-parts ctx (jvm-type-predicates h) %)) [ctx ctx])
 
       (and (= 'clojure.spec.alpha/valid? h) (= 2 (count args)) (= :kw (:op a)))
-      (let [expected (t/ref-t (:val a))
+      (let [expected (t/runtime-spec-type env (:val a))
             accepted (fn [current]
                        (if (and (not (#{:unknown :any} (:t (t/resolve-t env current))))
                                 (t/sub? env current expected))

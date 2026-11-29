@@ -74,6 +74,7 @@
                                            (mapv join-java-nullness
                                                  (:java-map-nullness % [nil nil]) (:java-map-nullness x [nil nil])))
                                     (not= (:java-known-args %) (:java-known-args x)) (dissoc :java-known-args)
+                                    (::sampled-spec (meta x)) (vary-meta assoc ::sampled-spec true)
                                     (and (:var-symbols %) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
                                     (not (:var-symbols x)) (dissoc :var-symbols)
                                     (not= (literal-number-class %) (literal-number-class x))
@@ -246,6 +247,36 @@
   (modeled-class-sub? env cname (or (prim-interface p) (prim->class p))))
 
 ;; ---- resolving named types ----
+
+(defn runtime-spec-type
+  "Type evidence provided by a successful s/valid? check of a named Spec."
+  [env name]
+  (let [adjusted? (volatile! false)
+        budget (volatile! 512)
+        declared (ref-t name)]
+    (letfn [(checked-kind [type]
+              (case (:t type)
+                :map-of (prim :map)
+                :coll (let [kind (:kind type)]
+                        (if (:list-kind? type)
+                          (class-type persistent-list-class)
+                          (prim (if (#{:seq :vector :set} kind) kind :coll))))
+                unknown))
+            (visit [form active]
+              (cond
+                (and (map? form) (:t form) (neg? (vswap! budget dec)))
+                (do (vreset! adjusted? true) unknown)
+                (::sampled-spec (meta form))
+                (do (vreset! adjusted? true) (checked-kind form))
+                (= :ref (:t form))
+                (let [target (:name form)]
+                  (if-let [type (when-not (active target) (get-in env [:specs target :type]))]
+                    (visit type (conj active target))
+                    unknown))
+                (coll? form) (walk/walk #(visit % active) identity form)
+                :else form))]
+      (let [result (visit declared #{})]
+        (if @adjusted? result declared)))))
 
 (defn- bounded-branches [branches]
   (let [limit 64
@@ -1784,14 +1815,16 @@
                                        (select-keys (meta entry) [::referenced-specs]))))
                        (contains? kinds kind-name) {:t :coll :of (parse-type ctx inner) :kind kind-type}))]
     (if collection
-      (cond-> (length/with-bounds collection lower upper)
-        (= 'list? kind-name) (assoc :list-kind? true :jvm-class persistent-list-class)
-        (and (true? distinct) (not map-kind?)) (assoc :distinct? true)
-        (and (some? count) (not exact?)) (assoc :counted-max count)
-        (or (some #(not (#{:kind :count :min-count :max-count} %)) (keys opts))
-            (and (some? count) (not exact?))
-            (#{:s/every :s/every-kv} (type-form-op ctx (first form))))
-        (vary-meta assoc ::unchecked-contract true))
+      (let [sampled? (#{:s/every :s/every-kv} (type-form-op ctx (first form)))]
+        (cond-> (length/with-bounds collection lower upper)
+          (= 'list? kind-name) (assoc :list-kind? true :jvm-class persistent-list-class)
+          (and (true? distinct) (not map-kind?)) (assoc :distinct? true)
+          (and (some? count) (not exact?)) (assoc :counted-max count)
+          (or (some #(not (#{:kind :count :min-count :max-count} %)) (keys opts))
+              (and (some? count) (not exact?))
+              sampled?)
+          (vary-meta assoc ::unchecked-contract true)
+          sampled? (vary-meta assoc ::sampled-spec true)))
       (do ((:fail ctx) form) unknown))))
 
 (defn- map-of-type [ctx [_ key value :as form] {:keys [kind] :as options}]

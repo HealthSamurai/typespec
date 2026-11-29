@@ -814,7 +814,7 @@
       (and type (= :sym (:op a))) [[(:val a) type test]]
       (and class (= :sym (:op b))) [[(:val b) class test]]
       (and (= 'clojure.spec.alpha/valid? head) (= :kw (:op a)) (= :sym (:op b)) (empty? more))
-      [[(:val b) (t/ref-t (:val a)) test]]
+      [[(:val b) (t/runtime-spec-type env (:val a)) test]]
       :else
       (or (set-precondition-fact env file head test)
           (when (and (= :sym (:op a)) (nil? b))

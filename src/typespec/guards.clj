@@ -455,8 +455,10 @@
     :count-equal (mapv #(or % t/never) (count-parts value leaf))
     :numeric-zero (numeric-zero-parts leaf)
     :exact-number (exact-number-parts env value leaf)
-    :spec (let [ref (t/ref-t value)]
-            (if (evidence-type? env ref) [(if (proves? env leaf ref) leaf ref) leaf] [leaf leaf]))))
+    :spec (let [expected (t/runtime-spec-type env value)]
+            (if (evidence-type? env expected)
+              [(if (proves? env leaf expected) leaf expected) leaf]
+              [leaf leaf]))))
 
 (defn split
   "Return [truthy-type falsy-type]. Exhausting the budget retains the input on both paths."

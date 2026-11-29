@@ -382,6 +382,35 @@
   (is (= [true false]
          (mapv #(s/valid? (fn [x] (contains? #{'pause 'resume} x)) %) ['resume :resume]))))
 
+(deftest sampled-spec-validation-asserts-the-collection-kind
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labels (s/every-kv keyword? string? :kind map?))
+(s/def ::outer (s/keys :req-un [::labels]))
+(s/def ::items (s/every string? :kind vector?))
+(defn direct [value] (when (s/valid? ::labels value) (subs (get value :title \"fallback\") 0)))
+(defn nested [value] (when (s/valid? ::outer value) (subs (get-in value [:labels :title] \"fallback\") 0)))
+(defn vector-label [value] (when (s/valid? ::items value) (subs (get value 1 \"fallback\") 0)))
+(defn labels? [value] (s/valid? ::labels value))
+(defn guarded [value] (when (labels? value) (subs (get value :title \"fallback\") 0)))
+(defn with-pre [value] {:pre [(s/valid? ::labels value)]} (subs (get value :title \"fallback\") 0))
+(s/fdef declared :args (s/cat :value ::labels) :ret string?)
+(defn declared [value] (subs (get value :title \"fallback\") 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/declared {:title \"ready\"})
+(a/declared {:title 42})
+(a/with-pre (array-map :seed \"ready\" :title 42))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= (conj (mapv #(vector "api.clj" % "TSP210-01") [5 6 7 9 10])
+                 ["client.clj" 3 "TSP2345"])
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (let [spec (s/every-kv keyword? string? :kind map?)
+        values (array-map :seed "ready" :title 42)]
+    (binding [s/*coll-check-limit* 1]
+      (is (s/valid? spec values))
+      (is (thrown? ClassCastException
+                   (when (s/valid? spec values) (subs (:title values) 0)))))))
+
 (deftest every-kv-preserves-entry-shapes-with-and-without-map-kind
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/every-kv keyword? string? :kind map?))

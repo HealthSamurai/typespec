@@ -447,6 +447,21 @@
                                           (str "(ns interop (:import " owner "))\n" source))]
                       opts)))
 
+(deftest generic-java-writes-preserve-the-box-of-numeric-literals
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn integer-values ^java.util.List [] (GenericReturns/integerValues))
+(defn float-values ^java.util.List [] (GenericReturns/floatValues))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(.add (a/integer-values) 42)
+(.add (a/integer-values) (Integer/valueOf (int 42)))
+(.add (a/float-values) 1.5)
+(.add (a/float-values) (Float/valueOf (float 1.5)))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 2 "TSP2345" "Long cannot be stored as Integer"]
+            ["client.clj" 4 "TSP2345" "Double cannot be stored as Float"]]
+           (mapv (juxt :file (comp :row :pos) :code :message) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest mutation-results-retain-the-previous-java-element-type
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn labels ^java.util.Map [] (GenericReturns/mutableEntries))

@@ -4077,12 +4077,27 @@
     (report! ctx arg "TSP2531"
              (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))
 
+(defn- check-java-generic-argument! [ctx node type class-name]
+  (let [env (:env ctx)
+        actual (t/remove-nil env (eff ctx type))
+        expected (t/class-type class-name)
+        wrong-box (when (#{:int :double} (:name expected))
+                    (some (fn [member]
+                            (when-let [^Class box (t/literal-number-class member)]
+                              (when-not (t/sub? env member {:t :class :name class-name})
+                                (.getName box))))
+                          (t/members env actual)))]
+    (if wrong-box
+      (report! ctx node "TSP2345"
+               (str (java/short-name wrong-box) " cannot be stored as " (java/short-name class-name)))
+      (assignable! ctx node actual expected))))
+
 (defn- check-java-generic-arguments! [ctx arg-nodes arg-types candidates]
   (when (some :generic-inputs candidates)
     (doseq [[i node type] (map vector (range) arg-nodes arg-types)
             :let [[class-name & others] (distinct (map #(get-in % [:generic-inputs i 0]) candidates))]
             :when (and class-name (empty? others))]
-      (assignable! ctx node (t/remove-nil (:env ctx) (eff ctx type)) (t/class-type class-name)))))
+      (check-java-generic-argument! ctx node type class-name))))
 
 (defn- checked-java-overloads [ctx node label arg-nodes arg-types candidates]
   ;; Clojure calls the JVM descriptor directly, with one array argument for varargs.

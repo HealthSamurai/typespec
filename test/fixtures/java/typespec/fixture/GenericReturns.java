@@ -119,6 +119,14 @@ public final class GenericReturns {
         return new ArrayList<>(List.of("ready"));
     }
 
+    public static List<Integer> integerValues() {
+        return new ArrayList<>();
+    }
+
+    public static List<Float> floatValues() {
+        return new ArrayList<>();
+    }
+
     public static @Nullable List<@Nullable String> nullableList() {
         return null;
     }

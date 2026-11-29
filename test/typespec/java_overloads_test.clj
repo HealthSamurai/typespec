@@ -201,6 +201,27 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest java-reify-methods-know-their-receiver
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
+  (:import [java.util Iterator]))
+(s/fdef available? :args (s/cat :cursor #(instance? Iterator %)) :ret boolean?)
+(defn available? [^Iterator cursor] (.hasNext cursor))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]) (:import [java.util Iterator]))
+(reify Iterator
+  (hasNext [_] true)
+  (next [this] (if (.hasNext this) (a/available? this) nil)))
+(reify Iterator
+  (hasNext [_] true)
+  (next [this] (.missingMethod this)))
+(reify Appendable
+  (^Appendable append [this ^char x] this)
+  (^Appendable append [this ^CharSequence x] this)
+  (^Appendable append [this ^CharSequence x ^int start ^int end] this))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 7 "TSP2339"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest metadata-map-tags-participate-in-interop-and-project-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn upper ^{:tag String} [^{:tag String} ^Long text]

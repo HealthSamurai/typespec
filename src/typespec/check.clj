@@ -11086,7 +11086,7 @@
         (assoc (t/class-type primary) :interfaces ["clojure.lang.IObj"])
         (t/class-type "clojure.lang.IObj")))))
 
-(defn- check-java-reify-group [ctx interface methods]
+(defn- check-java-reify-group [ctx interface methods receiver]
   (when-let [class-name (java-reify-class ctx interface)]
     (doseq [form methods
             :let [{method :name arities :arities} (implementation-parts form)]
@@ -11099,18 +11099,19 @@
             :when candidate]
       (let [{:keys [ret] parameter-classes :params} candidate
             expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
-                      :compiler-params (into [nil] parameter-classes)
+                      :compiler-params (into [(:name receiver)] parameter-classes)
                       :ret (java-implementation-return ret)
                       :java-return ret
                       :implementation (str (java/short-name class-name) "." (:val method))}]
-        (check-protocol-body ctx method fixed body params expected nil)))))
+        (check-protocol-body ctx method fixed body params expected receiver)))))
 
 (defmethod special 'reify [ctx node _]
-  (doseq [[protocol methods] (method-groups (args-of node) #{:sym})]
-    (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
-      (check-protocol-group ctx protocol methods nil :reify)
-      (check-java-reify-group ctx protocol methods)))
-  (or (reify-result-type ctx node) t/unknown))
+  (let [receiver (reify-result-type ctx node)]
+    (doseq [[protocol methods] (method-groups (args-of node) #{:sym})]
+      (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
+        (check-protocol-group ctx protocol methods nil :reify)
+        (check-java-reify-group ctx protocol methods receiver)))
+    (or receiver t/unknown)))
 
 (defn- extension-receiver [ctx target]
   (case (:op target)

@@ -284,9 +284,26 @@
                        elements)]
       (when (every? some? groups) (into [] cat groups)))))
 
+(defn- malli-positional-shape [alternatives]
+  (vary-meta (apply t/union (map #(assoc (t/tuple %) :kind :sequential) alternatives))
+             assoc ::sequence-expression true ::position-alternatives alternatives))
+
+(defn- malli-optional-position? [node]
+  (let [head (first (:children node))]
+    (and (= :vector (:op node)) (= :kw (:op head)) (= :? (:val head))
+         (empty? (:directives node)) (empty? (:directives head)))))
+
 (defn- malli-positional-type [read-schema elements]
-  (when-let [positions (malli-position-types read-schema elements)]
-    (vary-meta (assoc (t/tuple positions) :kind :sequential) assoc ::sequence-expression true)))
+  (let [tail (last elements)]
+    (if (malli-optional-position? tail)
+      (let [[schema & more] (malli-schema-children (malli-arguments (rest (:children tail))))]
+        (when (and schema (empty? more))
+          (let [prefix (malli-position-types read-schema (or (butlast elements) []))
+                suffix (malli-position-types read-schema [schema])]
+            (when (and prefix suffix)
+              (malli-positional-shape (cond-> [prefix] (seq suffix) (conj (into prefix suffix))))))))
+      (when-let [positions (malli-position-types read-schema elements)]
+        (malli-positional-shape [positions])))))
 
 (defn- malli-arrow-type [read-schema children]
   (let [[input output] children]
@@ -333,7 +350,7 @@
                                         (and (= :kw (:op child)) (qualified-keyword? (:val child)))))
                            (let [type (read-schema child)]
                              (if (and type (= :schema kind))
-                               (vary-meta type dissoc ::sequence-expression)
+                               (vary-meta type dissoc ::sequence-expression ::position-alternatives)
                                type))))
         :and (malli-and-type (read-conjuncts children))
         :merge (malli-merge-type read-schema children)

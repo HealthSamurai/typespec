@@ -984,6 +984,29 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-sequence-values-validate-an-optional-tail
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn dimension [value :- [:catn [:tag [:= :dimension]] [:target :string]
+                                    [:options [:? [:maybe [:map [:stage :int]]]]]]]
+  value)
+(m/defn layout [value :- [:cat :keyword [:? [:cat :string :int]]]] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/dimension [:dimension \"text\"])
+(a/dimension [:dimension \"text\" nil])
+(a/dimension [:dimension \"text\" {:stage 1}])
+(a/dimension [:dimension \"text\" {:stage \"bad\"}])
+(a/dimension [:dimension])
+(a/dimension [:dimension \"text\" nil nil])
+(a/layout [:grid])
+(a/layout [:grid \"main\" 1])
+(a/layout [:grid \"main\"])")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [5 6 7 10] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= :error (:severity %)) issues))))
+
 (deftest fixed-malli-sequence-expressions-preserve-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (m/defn label :- :string [[text offset] :- [:catn [:text :string] [:offset :int]]]

@@ -710,6 +710,7 @@
     int? t/fixed-integer-type
     integer? t/integer-type
     (or (t/fixed-integer-predicate-range head)
+        (t/qualification-target head)
         (when-let [primitive (pre-preds head)] (t/prim primitive)))))
 
 (defn- precondition-head [file test]
@@ -859,8 +860,13 @@
             (cond
               (= :nil (:t left)) (not (t/may-be-nil-leaf? right))
               (= :nil (:t right)) (not (t/may-be-nil-leaf? left))
-              :else (let [a (precondition-domain left) b (precondition-domain right)]
-                      (boolean (and a b (not= a b))))))))
+              :else (let [a (precondition-domain left) b (precondition-domain right)
+                          left-qualified (t/name-qualification left)
+                          right-qualified (t/name-qualification right)]
+                      (boolean (and a b (or (not= a b)
+                                            (and (#{:keyword :symbol} a)
+                                                 (some? left-qualified) (some? right-qualified)
+                                                 (not= left-qualified right-qualified))))))))))
 
 (defn- intersect-precondition [env previous type]
   (cond

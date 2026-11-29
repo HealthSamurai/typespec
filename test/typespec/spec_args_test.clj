@@ -36,6 +36,29 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest name-preconditions-preserve-qualification-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn simple [x] {:pre [(simple-keyword? x)]} x)
+(defn qualified [x] {:pre [(qualified-symbol? x)]} x)
+(defn either [x] {:pre [(qualified-ident? x)]} x)
+(defn impossible [x] {:pre [(simple-keyword? x) (qualified-keyword? x)]} x)
+(defn shadow [simple-keyword? x] {:pre [(simple-keyword? x)]} x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/simple :value)
+(a/simple :ns/value)
+(a/qualified 'ns/value)
+(a/qualified 'value)
+(a/either :ns/value)
+(a/either 'ns/value)
+(a/either :value)
+(a/impossible :value)
+(a/shadow (constantly true) :ns/value)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 5 "TSP114-01"] ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest inferred-map-aliases-leave-unobserved-keys-unproved
   (let [api (parse/parse-string "render.clj" "(ns render (:require [clojure.spec.alpha :as s]))
 (s/def ::id int?)

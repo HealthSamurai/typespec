@@ -126,6 +126,40 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest merge-uses-the-first-record-as-its-result-class
+  (let [result (checked
+                "(ns sample.merge-record (:require [clojure.spec.alpha :as s]))
+(defrecord Row [label])
+(defrecord Primitive [^long n])
+(s/fdef accept :args (s/cat :row Row) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef int-only :args (s/cat :n int?) :ret int?)
+(defn int-only [n] n)
+(defn patched [] (merge (->Row \"old\") {:label \"new\" :n 3}))
+(defn overlay [] (merge nil (->Row \"ok\")))
+(defn spread [] (apply merge [(->Row \"old\") {:label \"new\"}]))
+(defn patch-typed [^Row row] (merge row {:label \"next\"}))
+(s/fdef patch-index :args (s/cat :labels (s/map-of keyword? string?)))
+(defn patch-index [labels] (merge (->Row \"old\") labels))"
+                "(ns sample.client (:require [sample.merge-record :as a]))
+(a/accept (a/patched))
+(subs (:label (a/patched)) 0)
+(inc (:n (a/patched)))
+(a/accept (a/overlay))
+(subs (:label (a/overlay)) 0)
+(a/accept (a/spread))
+(a/accept (merge (a/->Row \"old\") nil {}))
+(a/accept (merge {} (a/->Row \"plain\")))
+(subs (:label (merge (a/->Row \"old\") {:label 42})) 0)
+(a/accept (a/patch-typed (a/->Row nil)))
+(subs (:label (a/patch-typed (a/->Row nil))) 0)
+(a/accept (a/patch-index {:note \"ok\"}))
+(a/int-only (:n (merge (a/->Primitive 1) {:n 2.5})))")
+        issues (:diagnostics result)]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") [5 9 10])
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest direct-construction-checks-source-classes-across-namespaces
   (let [result (checked
                 "(ns sample.native-classes (:require [clojure.spec.alpha :as s]))

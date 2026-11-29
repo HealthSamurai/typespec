@@ -6957,28 +6957,49 @@
             (assoc empty-map-shape :complete-keys? (boolean (and (:complete-keys? left) (:complete-keys? right))))
             keys)))
 
-(defn- merge-map-branch [members]
+(defn- source-record-layout [env class]
+  (get-in env [:source-class-imports :constructors class 0]))
+
+(defn- merge-record-shape [env type]
+  (if (source-record-member? env type)
+    (let [{:keys [record-fields record]} (source-record-layout env (:name type))]
+      (assoc unchecked-map-shape :record record
+             :req (into {} (map (fn [[key boxed]] [key (or boxed t/unknown)])) record-fields)))
+    type))
+
+(defn- merge-map-branch [env members]
   (let [[left & overlays :as maps] (remove #(= :nil (:t %)) members)
-        indexed? #(or (:map-index %) (= :map-of (:t %)))]
-    (cond
-      (nil? left) t/nil-t
-      (empty? overlays) left
-      (and (indexed? left) (every? #(and (:complete-keys? %) (empty? (:opt %))) overlays))
-      (let [base (if (= :map-of (:t left)) (indexed-map-shape left) left)]
-        (reduce #(reduce-kv assoc-map-key %1 (:req %2)) base overlays))
-      (some indexed? maps) (t/prim :map)
-      :else (reduce merge-map-shapes
-                    (map #(if (= :prim (:t %)) (assoc empty-map-shape :complete-keys? false) %) maps)))))
+        record (:record (first members))
+        indexed? #(or (:map-index %) (= :map-of (:t %)))
+        shape (cond
+                (nil? left) t/nil-t
+                (empty? overlays) left
+                (and (indexed? left) (every? #(and (:complete-keys? %) (empty? (:opt %))) overlays))
+                (let [base (if (= :map-of (:t left)) (indexed-map-shape left) left)]
+                  (reduce #(reduce-kv assoc-map-key %1 (:req %2)) base overlays))
+                (some indexed? maps)
+                (if record
+                  (assoc unchecked-map-shape :req (zipmap (keys (:req left)) (repeat t/unknown)))
+                  (t/prim :map))
+                :else (reduce merge-map-shapes
+                              (map #(if (= :prim (:t %)) (assoc empty-map-shape :complete-keys? false) %) maps)))]
+    ;; merge starts with its first argument, using {} when that argument is nil.
+    (if record
+      (reduce (fn [shape [key boxed]]
+                (if boxed (assoc-in shape [:req key] boxed) shape))
+              (assoc shape :record record)
+              (:record-fields (source-record-layout env (:class record))))
+      (dissoc shape :record))))
 
 (defn- merge-input-types [ctx inputs]
   (let [env (:env ctx)]
     (if (some #{t/never} inputs)
       t/never
-      (let [domains (mapv #(t/members env %) inputs)
+      (let [domains (mapv #(mapv (partial merge-record-shape env) (t/members env %)) inputs)
             supported? #(or (#{:nil :map :map-of} (:t %)) (= (t/prim :map) (t/strip %)))
             branches (when (every? supported? (mapcat identity domains)) (bounded-combinations [domains]))]
         (if branches
-          (t/with-assumption (apply t/union (map merge-map-branch branches)) (some t/assumption inputs))
+          (t/with-assumption (apply t/union (map #(merge-map-branch env %) branches)) (some t/assumption inputs))
           t/unknown)))))
 
 (defmethod special 'merge [ctx node _]

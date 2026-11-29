@@ -45,6 +45,23 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest extends-recursive-and-reader-functions-with-method-parameter-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display (render [this suffix]))
+(s/fdef render :args (s/cat :this any? :suffix string?) :ret string?)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(extend String a/Display
+  {:render (fn render-self [this suffix]
+             (if (empty? suffix) (subs this 0) (render-self this (subs suffix 1))))})
+(extend Long a/Display {:render #(subs %2 0)})
+(extend Boolean a/Display {:render (fn wrong [_ suffix] (str (inc suffix)))})
+(subs (a/render \"here\" \"!?\") 0)
+(subs (a/render 3 \"there\") 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest literal-with-meta-checks-protocol-methods
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defprotocol Display \"Literal extensions\" :extend-via-metadata true (render [this suffix]))

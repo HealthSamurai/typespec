@@ -12599,18 +12599,21 @@
         full (qualified-var (:file ctx) (:val protocol))
         method (symbol (name (:val key)))
         {:keys [var arities]} (get-in env [:protocols full method])
-        actual (t/resolve-t env (infer ctx f))]
+        contracts (get-in env [:vars var :contract-arities])
+        expected (vec (for [n arities
+                            :let [contract (merge-implementation-contracts n (filter #(= n (count (:params %))) contracts))]
+                            :when contract]
+                        {:params (assoc (:params contract) 0 receiver) :ret (:ret contract)}))
+        context (when (and (seq expected) (callback-node? ctx f))
+                  {:t :fn :arities expected})
+        actual (t/resolve-t env (infer ctx f context))]
     (if-not var
       (report! ctx key "TSP430-01" (str "invalid method " (:val key) " for protocol " full))
       (do
         (record-var-use! ctx var key :implementation)
         (if (and (= :fn (:t actual)) (seq (:arities actual)))
-          (let [accepted (filter #(t/dispatch-arity (:arities actual) %) (sort arities))
-                contracts (get-in env [:vars var :contract-arities])
-                expected (vec (for [n accepted
-                                    :let [contract (merge-implementation-contracts n (filter #(= n (count (:params %))) contracts))]
-                                    :when contract]
-                                {:params (assoc (:params contract) 0 receiver) :ret (:ret contract)}))]
+          (let [accepted (into #{} (filter #(t/dispatch-arity (:arities actual) %)) arities)
+                expected (filterv #(contains? accepted (count (:params %))) expected)]
             (cond
               (empty? accepted)
               (report! ctx f "TSP430-01" (str var " requires an implementation accepting " (str/join " or " (sort arities)) " argument(s)"))

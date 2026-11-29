@@ -92,6 +92,46 @@
     (is (= "1" (transduce identity early [1 2 3])))
     (is (thrown? clojure.lang.ArityException (transduce (map count) (fn [a x] (+ a x)) 0 [])))))
 
+(deftest completing-checks-only-the-selected-reducer-phase
+  (let [rf (parse/parse-string "rf.clj" "(ns rf (:require [clojure.spec.alpha :as s]))
+(defn plus {:t/sig '(t/fn ([:-> int?] [int? int? :-> int?]))}
+  ([] 0)
+  ([x y] (+ x y)))
+(s/fdef two-only :args (s/cat :x int? :y int?) :ret int?)
+(defn two-only [x y] (+ x y))
+(s/fdef finish :args (s/cat :n int?) :ret string?)
+(defn finish [n] (str n))
+(s/fdef trim :args (s/cat :text string?) :ret string?)
+(defn trim [text] (subs text 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [clojure.spec.alpha :as s] [rf :as r]))
+(s/fdef label :args (s/cat :xs (s/coll-of int? :kind vector?)) :ret string?)
+(defn label [xs] (transduce (map inc) (completing r/plus r/finish) xs))
+(subs ((completing r/plus r/finish) 1) 0)
+(subs (transduce identity (completing r/plus r/finish) 0 []) 0)
+(inc (transduce (filter pos?) (completing r/two-only) 0 [1 2]))
+(inc (transduce (map inc) (completing r/plus r/finish) [1 2]))
+(transduce identity (completing r/two-only) [1])
+(transduce (map str) (completing r/plus r/finish) 0 [1])
+(transduce (map inc) (completing r/plus r/trim) 0 [1])
+((completing r/plus r/finish) 1 2 3)
+(completing)
+(transduce identity (completing 1) 0 [1])
+(transduce identity (completing r/two-only 1) 0 [])
+(transduce identity (completing nil) :safe [])
+(subs (transduce (map count) (completing (fn [a x] (+ a x)) str) 0 [\"abc\"]) 0)
+(inc (first (transduce (map count) (completing conj) [] [\"abc\"])))")
+        diagnostics (:diagnostics (check/check-files [client rf] {}))]
+    (is (= [["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2554"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"]
+            ["client.clj" 11 "TSP2554"] ["client.clj" 12 "TSP2554"]
+            ["client.clj" 13 "TSP2345"] ["client.clj" 14 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= "5" (transduce (map inc) (completing + str) [1 2])))
+  (is (= 5 (transduce (map inc) (completing (fn [a x] (+ a x))) 0 [1 2])))
+  (is (= :safe (transduce identity (completing nil) :safe [])))
+  (is (thrown? clojure.lang.ArityException (transduce identity (completing (fn [a x] (+ a x))) [1]))))
+
 (deftest into-map-transducers-check-entry-shapes-and-value-types
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [clojure.spec.alpha :as s]))

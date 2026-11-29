@@ -38,7 +38,8 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type)
+         checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
+         reduction-result)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -6835,6 +6836,13 @@
                             (get-in ctx [:env :var-declarations operator :root-may-change?]))
                       t/unknown
                       (first args))
+    :completion-stage (let [{:keys [type label collection-reducer]} target]
+                        (cond
+                          (noncallable-scalar? type)
+                          (do (report! ctx node "TSP2345" (str "completing: " label " is not callable")) t/unknown)
+                          collection-reducer
+                          (reduction-result ctx node (with-meta type {::collection-reducer collection-reducer}) args)
+                          :else (call-inferred-target ctx node target args)))
     :juxt (let [prefix (constructed-vector ctx (mapv #(call-inferred-target ctx node % args) stages))]
             (if (or (nil? spread) (= t/never prefix))
               prefix
@@ -9830,9 +9838,14 @@
 (def ^:private collection-reducer-type
   {:t :fn :arities [{:params [] :rest t/unknown :ret t/unknown}]})
 
+(declare completing-type)
+
 (defn- reduction-function [ctx f calls]
   (let [expected {:t :fn :arities (mapv #(hash-map :params % :ret t/unknown) calls)}
-        ty (if (callback-node? ctx f) (infer ctx f expected) (infer ctx f))
+        ty (cond
+             (callback-node? ctx f) (infer ctx f expected)
+             (= 'completing (builtin-head ctx f)) (record! ctx f (completing-type ctx f calls))
+             :else (infer ctx f))
         reducer (when (= :unknown (:t ty))
                   (get '{clojure.core/conj conj clojure.core/into into
                          clojure.core/assoc assoc clojure.core/assoc-in assoc-in}
@@ -9841,6 +9854,38 @@
       (= :ref (:t ty)) (t/resolve-t (:env ctx) ty)
       reducer (with-meta collection-reducer-type {::collection-reducer reducer})
       :else ty)))
+
+(defn- completion-arity [n type node]
+  (let [arities (matching-arities type n)
+        known (when (and (= 1 (count arities)) (not (:kwargs (first arities)))) (first arities))]
+    {:params (if known (vec (take n (concat (:params known) (repeat (:rest known)))))
+                       (vec (repeat n t/unknown)))
+     :ret (get known :ret t/unknown)
+     :deferred-call (if node
+                      {:op :completion-stage
+                       :target {:type type :label (parse/unparse node)
+                                :collection-reducer (::collection-reducer (meta type))}}
+                      {:op :unary-identity :operator 'clojure.core/identity})}))
+
+(defn- completing-type [ctx node calls]
+  (let [[step finish :as args] (args-of node)]
+    (if-not (<= 1 (count args) 2)
+      (do (run! #(infer ctx %) args)
+          (report! ctx node "TSP2554" "completing expects 1 or 2 arguments")
+          t/unknown)
+      (let [{completion true reduction false} (group-by #(= 1 (count %)) calls)
+            step-type (reduction-function ctx step (vec reduction))
+            finish-type (when finish (reduction-function ctx finish (vec completion)))]
+        (if (some #{t/never} [step-type finish-type])
+          t/never
+          (t/with-assumption
+           {:t :fn :arities [(completion-arity 0 step-type step)
+                             (completion-arity 1 finish-type finish)
+                             (completion-arity 2 step-type step)]}
+           (or (t/assumption step-type) (t/assumption finish-type))))))))
+
+(defmethod special 'completing [ctx node _]
+  (completing-type ctx node []))
 
 (defn- map-conj-domain [ty]
   (case (:t ty)
@@ -10776,11 +10821,19 @@
     {:args args
      :completion (if invariant (t/union (if (zero? lower) seed t/never) step stopped) t/unknown)}))
 
+(defn- missing-reduction-initializer? [type]
+  (let [arities (:arities (call-shape type))
+        zero (first (matching-arities type 0))
+        deferred (:deferred-call zero)]
+    (cond
+      (= :completion-stage (:op deferred)) (recur (get-in deferred [:target :type]))
+      (seq arities) (nil? zero)
+      :else false)))
+
 (defn- transducing-result [ctx f initial output]
   (let [init-calls (if initial [] [[]])
         init-type (when-not initial (probe ctx #(reduction-function % f init-calls)))
-        missing-init? (and (seq (:arities (call-shape init-type))) (empty? (matching-arities init-type 0)))
-        output (when-not missing-init? output)
+        output (when-not (missing-reduction-initializer? init-type) output)
         seed (or initial (probe ctx #(reduction-result % f init-type [])))
         step-plan (when (and output (not= t/never seed) (not= 0 (:upper output)))
                     (transduce-step-plan ctx f seed output init-calls))
@@ -10790,9 +10843,12 @@
                 step-plan (conj (:args step-plan))
                 call-completion? (conj [completion]))
         reducer (reduction-function ctx f calls)]
-    (if (noncallable-scalar? reducer)
+    (cond
+      (= t/never reducer) t/never
+      (noncallable-scalar? reducer)
       (do (report! ctx f "TSP2345" (str "transduce expects a reducing function, got " (t/show reducer)))
           t/unknown)
+      :else
       (let [seed (or initial (reduction-result ctx f reducer []))]
         (when (and step-plan (not= t/never seed))
           (reduction-step ctx f reducer (:args step-plan)))

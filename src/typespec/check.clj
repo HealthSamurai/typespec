@@ -3663,6 +3663,11 @@
 (defn- core-callback-refiner [ctx node]
   (some-> (core-callback-head ctx node unary-callback-refiners) unary-callback-refiners))
 
+(defn- refine-callback-result [ctx node inputs result]
+  (if-let [refine (when (= 1 (count inputs)) (core-callback-refiner ctx node))]
+    (refine-unary-result ctx (first inputs) result refine)
+    result))
+
 (defn- assoc-callback-result [ctx node inputs]
   (when (core-callback-head ctx node #{'assoc})
     (assoc-call ctx node (parse/unparse node) (repeat (count inputs) node) inputs)))
@@ -3700,11 +3705,8 @@
               result (or (assoc-callback-result ctx fnode arg-types)
                          (callable-data-result ctx fnode fnode label ty
                                                (repeat (count arg-types) fnode) arg-types)
-                         (apply-type ctx ty arg-types fnode label require-match?))
-              refine (when (= 1 (count arg-types)) (core-callback-refiner ctx fnode))]
-          (if refine
-            (refine-unary-result ctx (first arg-types) result refine)
-            result))))))
+                         (apply-type ctx ty arg-types fnode label require-match?))]
+          (refine-callback-result ctx fnode arg-types result))))))
 
 (defn- function-shape [ctx ty]
   (let [ty (t/resolve-t (:env ctx) (eff ctx ty))]
@@ -6953,16 +6955,19 @@
             (length/with-bounds result (max lower written-length) (some-> upper (max written-length))))
           (dissoc result :max-count))))))
 
-(defn- assoc-vector-value [ctx shape node key-type value & [budget]]
-  (let [limit (or budget map-path-budget)
-        keys (vec (take (inc limit) (t/members (:env ctx) (eff ctx key-type))))
+(defn- finite-vector-indices [ctx shape key-type limit]
+  (let [keys (vec (take (inc limit) (t/members (:env ctx) (eff ctx key-type))))
         indices (mapv #(when (= :lit (:t %)) (indexed-get-index shape (:val %))) keys)]
-    (assignable! ctx node key-type t/integer-type)
-    (if (and (<= 1 (count indices) limit) (every? some? indices))
-      (t/with-assumption
-       (apply t/union (map #(assoc-vector-position ctx shape node % value) (distinct indices)))
-       (t/assumption key-type))
-      (assoc-vector-position ctx shape node nil value))))
+    (when (and (<= 1 (count indices) limit) (every? some? indices))
+      (distinct indices))))
+
+(defn- assoc-vector-value [ctx shape node key-type value & [budget]]
+  (assignable! ctx node key-type t/integer-type)
+  (if-let [indices (finite-vector-indices ctx shape key-type (or budget map-path-budget))]
+    (t/with-assumption
+     (apply t/union (map #(assoc-vector-position ctx shape node % value) indices))
+     (t/assumption key-type))
+    (assoc-vector-position ctx shape node nil value)))
 
 (defn- assoc-entries [ctx base entries]
   (reduce (fn [ty [[k v] [kt vt]]]
@@ -7088,11 +7093,23 @@
 
 (defn- update-vector-value [ctx source key key-type f invoke]
   (let [members (t/members (:env ctx) (eff ctx source))
-        previous (read-indexed-get ctx members (eff ctx key-type) t/nil-t)
-        value (invoke previous)]
-    (if (some #{t/never} [key-type value])
-      t/never
-      (assoc-entries ctx source [[[key f] [key-type value]]]))))
+        indices (finite-vector-indices ctx (first members) key-type (quot map-path-budget (count members)))]
+    (if (and indices (or (next indices) (next members)))
+      (do
+        (assignable! ctx key key-type t/integer-type)
+        (t/with-assumption
+         (apply t/union
+                (for [member members, index indices
+                      :let [previous (read-indexed-get ctx [member] (t/lit index) t/nil-t)
+                            value (invoke previous)]
+                      :when (not= t/never value)]
+                  (assoc-vector-position ctx member key index value)))
+         (or (t/assumption source) (t/assumption key-type))))
+      (let [previous (read-indexed-get ctx members (eff ctx key-type) t/nil-t)
+            value (invoke previous)]
+        (if (some #{t/never} [key-type value])
+          t/never
+          (assoc-entries ctx source [[[key f] [key-type value]]]))))))
 
 (defmethod special 'update [ctx node _]
   (let [[m k f & args :as arguments] (args-of node)
@@ -7638,8 +7655,9 @@
       (noncallable-scalar? type)
       (do (report! ctx f "TSP2345" (str "callback expects a callable value, got " (t/show type)))
           t/unknown)
-      :else (or (assoc-callback-result ctx f inputs)
-                (call-inferred-target ctx f {:type type :label (parse/unparse f)} inputs)))))
+      :else (refine-callback-result ctx f inputs
+                                   (or (assoc-callback-result ctx f inputs)
+                                       (call-inferred-target ctx f {:type type :label (parse/unparse f)} inputs))))))
 
 (defn- apply-merge-with [ctx node label nodes [callback & maps]]
   (if callback

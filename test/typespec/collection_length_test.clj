@@ -1324,6 +1324,37 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest vector-update-keeps-the-read-and-written-position-correlated
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::row (s/tuple int? string?))
+(s/fdef accept :args (s/cat :row ::row) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef unchanged :args (s/cat :row ::row :index #{0 1}))
+(defn unchanged [row index] (update row index identity))
+(s/fdef changed :args (s/cat :row ::row :index #{0 1}))
+(defn changed [row index] (update row index (fn [x] (if (string? x) (str x \"!\") (inc x)))))
+(s/fdef wrong :args (s/cat :row ::row :index #{0 1}))
+(defn wrong [row index] (update row index inc))
+(s/fdef wrong-result :args (s/cat :row ::row :index #{0 1}))
+(defn wrong-result [row index] (update row index (constantly 0)))
+(s/fdef spread :args (s/cat :row ::row :index #{0 1}))
+(defn spread [row index] (apply update [row index identity]))
+(s/def ::single (s/or :numeric (s/tuple int?) :text (s/tuple string?)))
+(s/fdef single :args (s/cat :row ::single) :ret keyword?)
+(defn single [_] :ok)
+(s/fdef keep-single :args (s/cat :row ::single))
+(defn keep-single [row] (update row 0 identity))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/unchanged [1 \"x\"] 0))
+(a/accept (a/changed [1 \"x\"] 1))
+(a/accept (a/wrong-result [1 \"x\"] 1))
+(a/accept (a/spread [1 \"x\"] 1))
+(a/single (a/keep-single [\"x\"]))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 10 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest vector-path-writes-preserve-neighboring-items-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/tuple int? string?))

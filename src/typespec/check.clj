@@ -36,7 +36,7 @@
          assoc-map-key dissoc-map-key specialize-map-return dynamic-definition? read-map-of literal-element-type
          finite-map-keys array-component array-read-type append-to-vectors checked-vector-into
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
-         apply-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
+         apply-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
@@ -2929,12 +2929,13 @@
                                                                     (:kwargs a) t/unknown))
                                             c)
                                         a (if (or inferred? hinted?)
-                                            (let [facts (when (seq (env/pre-conditions body))
+                                            (let [tests (seq (env/pre-conditions body))
+                                                  facts (when tests
                                                           (let [file (assoc (:pfile v) :locals (set (keys (:locals fctx))))]
                                                             (seq (env/pre-facts (:env ctx) file params body))))
-                                                  forms (if facts (next body) body)
+                                                  forms (if tests (next body) body)
                                                   ret (binding [*types* nil *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
-                                                        (infer-body (apply-preconditions c facts) forms))]
+                                                        (infer-body (apply-body-preconditions c facts tests) forms))]
                                               (if inferred?
                                                 (assoc a :ret (inferred-return-type c (last forms) ret) :inferred true)
                                                 (assoc a :ret (with-java-return-facts (:env ctx) ret (:ret a)))))
@@ -11941,6 +11942,14 @@
                                  :else current))))))
             ctx facts)))
 
+(defn- apply-body-preconditions [ctx facts tests]
+  (reduce (fn [ctx test]
+            (let [[predicate source & extra] (args-of test)]
+              (or (when (and source (empty? extra) (= 'every? (builtin-head ctx test)))
+                    (first (every-vector-contexts ctx 'every? predicate source)))
+                  ctx)))
+          (apply-preconditions ctx facts) tests))
+
 (defn- check-defn [ctx node]
   (let [file (:file ctx) env (:env ctx)
         parts (env/defn-parts node)
@@ -11997,13 +12006,14 @@
                      (hint-conflicts? env (:ret declared) ret-hint))
             (report! ctx ret-tag "TSP2322"
                      (str "hint " (t/show ret-hint) " contradicts the signature: " (t/show (:ret declared)))))
-          (let [facts (when (and (or (#{:sig :fdef :hints} (:source v)) (:sidecar? v))
-                                 (seq (env/pre-conditions body)))
+          (let [tests (when (or (#{:sig :fdef :hints} (:source v)) (:sidecar? v))
+                        (seq (env/pre-conditions body)))
+                facts (when tests
                         (seq (env/pre-facts env (assoc file :locals (set (keys (:locals ctx)))) params body)))
-                forms (if facts
+                forms (if tests
                         (do (infer ctx' (first body)) (next body))
                         body)
-                body-ctx (apply-preconditions ctx' facts)
+                body-ctx (apply-body-preconditions ctx' facts tests)
                 expected (:ret declared)
                 rty (infer-bound-body body-ctx forms expected)]
             (when (seq forms)

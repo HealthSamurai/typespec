@@ -1932,7 +1932,9 @@
           (when (every? some? ranges)
             (length/intersect ranges)))))))
 
-(defn- count-shape [type]
+(defn count-shape
+  "A modeled collection or string shape usable for count constraints."
+  [type]
   (case (:t type)
     (:coll :map :map-of :nil) type
     :prim (when-let [shape (case (:name type)

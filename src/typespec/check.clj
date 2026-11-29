@@ -956,18 +956,6 @@
   (when-let [source (count-source ctx expr size)]
     (refine-path ctx source #(guards/count-parts size %))))
 
-(defn- count-order-parts [cutoff member]
-  (case (:t member)
-    :never [nil nil]
-    :nil (if (pos? cutoff) [member nil] [nil member])
-    (:coll :map-of) (let [[lo hi] (length/bounds member)]
-                      (cond
-                        (and hi (< hi cutoff)) [member nil]
-                        (>= lo cutoff) [nil member]
-                        :else [(length/with-bounds member lo (dec' cutoff))
-                               (length/with-bounds member cutoff hi)]))
-    [member member]))
-
 (defn- count-order-contexts [ctx op a b]
   (let [[op measured bound] (if (literal-node? a)
                               [({'< '> '> '< '<= '>= '>= '<=} op) b a]
@@ -976,7 +964,7 @@
       (let [size (:val bound)]
         (when-let [source (count-source ctx measured size)]
           (let [cutoff (if (#{'<= '>} op) (inc' size) size)
-                branches (refine-path ctx source #(count-order-parts cutoff %))]
+                branches (refine-path ctx source #(guards/count-order-parts cutoff %))]
             (if (#{'< '<=} op) branches (some-> branches rseq vec))))))))
 
 (defn- invalid-parts [ctx leaf]

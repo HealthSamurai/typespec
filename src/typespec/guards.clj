@@ -429,21 +429,43 @@
 
       :else [leaf leaf])))
 
+(defn- count-refinement-shape [member]
+  (let [shape (if (:platform member) member (t/count-shape member))]
+    (when (or (#{:coll :map-of} (:t shape)) (= :string (:name shape)))
+      shape)))
+
 (defn count-parts
   "Split a collection type by an exact count. A nil part is unreachable."
   [size member]
-  (case (:t member)
-    :never [nil nil]
-    :nil (if (zero? size) [member nil] [nil member])
-    (:coll :map-of)
-    (let [[lo hi] (length/bounds member)]
-      (if (or (< size lo) (and hi (> size hi)))
-        [nil member]
-        (let [shorter (when (< lo size) (length/with-bounds member lo (dec' size)))
-              longer (when (or (nil? hi) (< size hi)) (length/with-bounds member (inc' size) hi))]
-          [(if (= lo hi) member (length/with-bounds member size size))
-           (if (and shorter longer) (t/union shorter longer) (or shorter longer))])))
-    [member member]))
+  (cond
+    (= :never (:t member)) [nil nil]
+    (= :nil (:t member)) (if (zero? size) [member nil] [nil member])
+    :else
+    (if-let [shape (count-refinement-shape member)]
+      (let [[lo hi] (length/bounds shape)]
+        (if (or (< size lo) (and hi (> size hi)))
+          [nil member]
+          (let [shorter (when (< lo size) (length/with-bounds shape lo (dec' size)))
+                longer (when (or (nil? hi) (< size hi)) (length/with-bounds shape (inc' size) hi))]
+            [(if (= lo hi) member (length/with-bounds shape size size))
+             (if (and shorter longer) (t/union shorter longer) (or shorter longer))])))
+      [member member])))
+
+(defn count-order-parts
+  "Split a size test into counts below cutoff and counts at or above it."
+  [cutoff member]
+  (cond
+    (= :never (:t member)) [nil nil]
+    (= :nil (:t member)) (if (pos? cutoff) [member nil] [nil member])
+    :else
+    (if-let [shape (count-refinement-shape member)]
+      (let [[lo hi] (length/bounds shape)]
+        (cond
+          (and hi (< hi cutoff)) [member nil]
+          (>= lo cutoff) [nil member]
+          :else [(length/with-bounds shape lo (dec' cutoff))
+                 (length/with-bounds shape cutoff hi)]))
+      [member member])))
 
 (defn- atoms [env [op value] leaf]
   (case op

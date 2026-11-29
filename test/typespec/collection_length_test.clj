@@ -3223,6 +3223,32 @@
     (is (= ["\"kept\"" "nil?" "nil?" "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest count-guards-refine-plain-collection-and-string-specs
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef exact :args (s/cat :xs vector?) :ret #{2})
+(defn exact [xs] (if (= 2 (count xs)) (count xs) 2))
+(s/fdef empty-text :args (s/cat :s string?) :ret #{0})
+(defn empty-text [s] (if (< (count s) 1) (count s) 0))
+(s/fdef first-char :args (s/cat :s string?) :ret Character)
+(defn first-char [s] (if (> (count s) 0) (get s 0 :missing) \\x))
+(s/fdef empty-label :args (s/cat :m map?) :ret keyword?)
+(defn empty-label [m] (if (= 0 (count m)) (get m :label :absent) :present))
+(s/fdef by-case :args (s/cat :xs set?) :ret #{2})
+(defn by-case [xs] (case (count xs) 2 (count xs) 2))
+(s/fdef wrong :args (s/cat :xs vector?) :ret #{2})
+(defn wrong [xs] (if (= 2 (count xs)) (count xs) 1))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/exact [1 2]))
+(inc (a/empty-text \"\"))
+(a/first-char \"ready\")
+(a/empty-label {})
+(inc (a/by-case #{1 2}))
+(a/exact {:key 1})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 13 "TSP2322"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest count-equality-refines-length-in-both-branches
   (let [r (checked "(s/def ::pair (s/coll-of string? :kind seq? :min-count 1 :max-count 2))
 (s/fdef choose :args (s/cat :pair ::pair) :ret string?)

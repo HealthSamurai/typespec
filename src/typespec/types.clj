@@ -1220,6 +1220,15 @@
   (when-let [members (source-var-value ctx form :set)]
     (apply union (if membership? members (filter :val members)))))
 
+(defn- runtime-set-predicate-type [ctx parameter? form membership?]
+  (or (when-let [values (runtime-literal-set-values form)]
+        (when-not (and (::reader-fn ctx)
+                       (some #(and (simple-symbol? %)
+                                   (re-matches #"%(?:&|[0-9]+)?" (name %)))
+                             values))
+          (literal-set-type (if membership? values (filter identity values)))))
+      (when-not (parameter? form) (source-set-type ctx form membership?))))
+
 (defn- parse-literal-set [ctx form quoted?]
   (when-let [values (literal-set-values form (or quoted? (not (:spec? ctx))) quoted?)]
     (cond
@@ -1285,13 +1294,7 @@
           op (core-name ctx head)]
       (case op
         contains? (when (and (parameter? value) (empty? more))
-                    (or (when-let [values (runtime-literal-set-values arg)]
-                          (when-not (and (::reader-fn ctx)
-                                         (some #(and (simple-symbol? %)
-                                                     (re-matches #"%(?:&|[0-9]+)?" (name %)))
-                                               values))
-                            (literal-set-type values)))
-                        (when-not (parameter? arg) (source-set-type ctx arg true))))
+                    (runtime-set-predicate-type ctx parameter? arg true))
         instance? (when (and (parameter? value) (empty? more))
                     (instance-predicate-type ctx arg))
         and (let [checks (mapv (fn [clause] [clause (predicate-expression-type ctx parameter? clause)])
@@ -1305,7 +1308,9 @@
              (when (and (seq branches) (every? some? branches))
                (apply union branches)))
         (when (and (= 2 (count expression)) (parameter? arg))
-          (or (qualification-target op) (builtin-predicate-type op)))))))
+          (or (qualification-target op)
+              (builtin-predicate-type op)
+              (runtime-set-predicate-type ctx parameter? head false)))))))
 
 (defn predicate-spec-type
   "Type of a recognized unary Spec predicate, or nil for an opaque expression."

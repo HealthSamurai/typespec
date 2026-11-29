@@ -382,6 +382,38 @@
   (is (= [true false]
          (mapv #(s/valid? (fn [x] (contains? #{'pause 'resume} x)) %) ['resume :resume]))))
 
+(deftest invoked-sets-in-unary-specs-retain-truthy-members
+  (let [states (parse/parse-string "states.clj" "(ns states) (def allowed #{:ready :done false nil})")
+        api (parse/parse-string "api.clj" "(ns api (:require [states :as st :refer [allowed]] [clojure.spec.alpha :as s]))
+(s/def ::state #(st/allowed %))
+(s/def ::label (fn [value] (#{\"go\" \"stop\" false nil} value)))
+(s/def ::unqualified (fn [value] (allowed value)))
+(s/def ::shadowed (fn [allowed] (allowed allowed)))
+(s/fdef start :args (s/cat :state ::state) :ret ::state)
+(s/fdef mark :args (s/cat :label ::label) :ret ::label)
+(s/fdef run :args (s/cat :state ::unqualified) :ret ::unqualified)
+(defn start [state] state)
+(defn mark [label] label)
+(defn run [state] state)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/start :ready)
+(a/start false)
+(a/start nil)
+(a/start :skip)
+(a/mark \"go\")
+(a/mark \"retry\")
+(a/run :done)
+(a/run false)")
+        issues (:diagnostics (check/check-files [client api states] {}))]
+    (is (= (into [["api.clj" 5 "TSP9002"]] (map #(vector "client.clj" % "TSP2345") [3 4 5 7 9]))
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [allowed #{:ready :done false nil}]
+    (is (= [true true false false false]
+           (mapv #(s/valid? (fn [x] (allowed x)) %) [:ready :done false nil :skip]))))
+  (is (= [true true false false false]
+         (mapv #(s/valid? (fn [x] (#{"go" "stop" false nil} x)) %) ["go" "stop" false nil "retry"]))))
+
 (deftest preserves-literal-sets-and-conformed-payload-types
   (let [env (:env (check/check-files [api] {}))
         maybe (t/ref-t :api/maybe)

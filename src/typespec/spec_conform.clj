@@ -107,12 +107,17 @@
                       :s/int-in (original-spec-value context form)
                       :s/and (let [stages (mapv child args)
                                    scope (assoc context :defined-symbols (get-in env [:ns-defs (:ns context)]))
+                                   counted (when (= 2 (count args))
+                                             (t/refine-count-predicate scope (first stages) (second args)))
                                    nonempty (when (and (= 2 (count args))
                                                        (#{'seq 'not-empty} (t/core-name scope (second args))))
                                               (t/nonempty-collection-type (first stages)))]
-                               (if nonempty
+                               (cond
+                                 counted counted
+                                 nonempty
                                  (cond-> nonempty
                                    (unchanged-value? (first stages)) (vary-meta assoc ::original-value true))
+                                 :else
                                  (let [result (reduce #(retain-through-predicate env %1 %2) t/unknown stages)]
                                    (cond-> (vary-meta result dissoc ::keys-output)
                                      (not-every? unchanged-value? stages)

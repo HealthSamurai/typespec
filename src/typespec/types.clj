@@ -1942,18 +1942,29 @@
         (let [model (parse-type ctx form)]
           (when (= :vector (:kind model)) model))))))
 
+(defn- refine-count-bounds [input [minimum maximum]]
+  (let [[lower upper] (length/bounds input)
+        lower (max lower minimum)
+        upper (if maximum (min (or upper maximum) maximum) upper)]
+    (with-meta (if (or (> lower Integer/MAX_VALUE) (and upper (> lower upper)))
+                 never
+                 (length/with-bounds input lower upper))
+      (meta input))))
+
+(defn refine-count-predicate
+  "Apply a recognized count predicate to a known collection or string shape."
+  [ctx input predicate]
+  (when (or (#{:coll :map-of} (:t input))
+            (and (= :prim (:t input)) (= :string (:name input))))
+    (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
+      (refine-count-bounds input bounds))))
+
 (defn- count-range-spec [ctx forms]
   (when (= 2 (count forms))
     (let [[source predicate] forms]
-      (when-let [[minimum maximum] (read-predicate-body ctx predicate count-range-predicate)]
+      (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
         (when-let [input (count-preserving-input ctx source #{})]
-          (let [[lower upper] (length/bounds input)
-                lower (max lower minimum)
-                upper (if maximum (min (or upper maximum) maximum) upper)]
-            (with-meta (if (or (> lower Integer/MAX_VALUE) (and upper (> lower upper)))
-                         never
-                         (length/with-bounds input lower upper))
-              (meta input))))))))
+          (refine-count-bounds input bounds))))))
 
 (defn- scalar-brand-base? [base]
   (or (and (= :prim (:t base))

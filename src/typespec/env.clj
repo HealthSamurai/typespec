@@ -176,6 +176,17 @@
 (defn- source-class-name [file target]
   (str (namespace-munge (:ns file)) "." (:val target)))
 
+(defn- source-constructors [file operator fields]
+  (let [params (mapv (fn [field]
+                       (let [hint (hint-class file (tag-node field))]
+                         (if (t/primitives hint) hint "java.lang.Object")))
+                     (:children fields))]
+    (mapv #(hash-map :params %)
+          (cond-> [params]
+            (= 'defrecord operator)
+            (conj (into params ["java.lang.Object" "java.lang.Object"])
+                  (into params ["java.lang.Object" "java.lang.Object" "int" "int"]))))))
+
 (defn- positional-factories [file form kind]
   (let [[_ target fields & declarations] (:children form)
         operator (head file form)
@@ -221,10 +232,11 @@
        (:forms file)))
 
 (defn- collect-source-class-imports [files]
-  (reduce (fn [imports [source-ns local class-name interfaces operator]]
+  (reduce (fn [imports [source-ns local class-name interfaces constructors operator]]
             (cond-> (-> imports
                         (assoc-in [:qualified (symbol class-name)] class-name)
                         (assoc-in [:interfaces class-name] interfaces)
+                        (assoc-in [:constructors class-name] constructors)
                         (assoc-in [:local source-ns local] class-name))
               (= 'defrecord operator) (update :records (fnil conj #{}) class-name)))
           {} (for [file files
@@ -234,7 +246,8 @@
                    :when (#{'defrecord 'deftype} operator)
                    :when (factory-shape? target fields)]
                [(:ns file) (:val target) (source-class-name file target)
-                (source-class-interfaces file operator declarations) operator])))
+                (source-class-interfaces file operator declarations)
+                (source-constructors file operator fields) operator])))
 
 (defn with-source-class-imports
   "Resolve source class names in type positions without loading generated classes."

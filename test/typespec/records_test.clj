@@ -34,6 +34,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest direct-construction-checks-source-classes-across-namespaces
+  (let [result (checked
+                "(ns sample.native-classes (:require [clojure.spec.alpha :as s]))
+(deftype Counter [^int n ^boolean visible ^String label])
+(defrecord Row [^long id ^String name])
+(s/fdef exact-counter :args (s/cat :x #(instance? Counter %)) :ret #(instance? Counter %))
+(defn exact-counter [x] x)
+(new Counter 1 true :local)"
+                "(ns sample.client (:require [sample.native-classes :as n])
+  (:import [sample.native_classes Counter Row]))
+(n/exact-counter (new Counter 2.5 true :stored))
+(n/exact-counter (Counter. 1 true \"label\"))
+(Row. 2N :stored)
+(new Row 3 :name {:note true} {:extra 4})
+(Row. 3 :name nil nil 0 0)
+(Counter. 1 true)
+(new Counter \"not a number\" true :x)
+(new Counter 1 \"not a bool\" :x)
+(Row. :bad \"x\")
+(Row. 1 \"x\" nil)")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 8 "TSP2554"] ["client.clj" 9 "TSP2345"]
+            ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP2345"]
+            ["client.clj" 12 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest imported-record-contracts-require-the-source-class
   (let [result (checked
                 "(ns records.provider-data)

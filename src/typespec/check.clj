@@ -3799,8 +3799,9 @@
     (if (some #(= :never (:t %)) (cons receiver arg-types)) t/never result)))
 
 (defn- constructor-call [ctx node cname arg-nodes]
-  (let [^Class cls (when cname (t/load-class cname))
-        constructors (when cls (java/constructors cls))
+  (let [source (get-in ctx [:env :source-class-imports :constructors cname])
+        ^Class cls (when (and cname (not source)) (t/load-class cname))
+        constructors (or source (when cls (java/constructors cls)))
         abstract? (and cls (Modifier/isAbstract (.getModifiers cls)))
         arg-types (infer-java-arguments ctx arg-nodes (when-not abstract? constructors))]
     (when (some? constructors)

@@ -136,6 +136,11 @@ public final class GenericReturns {
         return Map.of("done", "ready");
     }
 
+    @NullMarked
+    public static Map<String, String> mutableEntries() {
+        return new HashMap<>(Map.of("done", "ready"));
+    }
+
     public static int required(@NonNull String value) {
         return value.length();
     }

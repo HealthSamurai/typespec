@@ -447,6 +447,28 @@
                                           (str "(ns interop (:import " owner "))\n" source))]
                       opts)))
 
+(deftest map-writes-check-key-and-value-types-and-do-not-restrict-lookups
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn labels ^java.util.Map [] (GenericReturns/mutableEntries))
+(defn nullable-labels ^java.util.Map [] (GenericReturns/nullableEntries))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(.put (a/labels) \"title\" \"valid\")
+(.put (a/labels) :title \"ready\")
+(.put (a/labels) \"title\" nil)
+(.putIfAbsent (a/labels) \"other\" 42)
+(.replace (a/labels) \"title\" \"ready\" 42)
+(.replace (a/labels) \"title\" :old \"ready\")
+(.replace (a/labels) nil \"ready\")
+(.put (a/nullable-labels) nil nil)
+(.remove (a/labels) :title)
+(.remove (a/labels) :title 42)
+(.get (a/labels) 42)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(into ["client.clj"] %) [[3 "TSP2345"] [4 "TSP2531"] [5 "TSP2345"]
+                                           [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2531"]])
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest collection-writes-check-the-element-type-after-erased-overload-selection
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn names ^java.util.List [] (GenericReturns/mutableLabels))

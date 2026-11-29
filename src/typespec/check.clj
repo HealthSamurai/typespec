@@ -4070,8 +4070,8 @@
 (defn- check-java-null-arguments! [ctx label arg-nodes arg-types candidates]
   (doseq [[i arg type] (map vector (range) arg-nodes arg-types)
           :when (and (every? #(or (t/primitives (get (:params %) i))
-                                 (= :non-null (get (:parameter-nullness %) i))
-                                 (= :non-null (get-in % [:generic-inputs i 1])))
+                                 (= :non-null (or (get (:parameter-nullness %) i)
+                                                  (get-in % [:generic-inputs i 1]))))
                              candidates)
                      (t/nilable? (:env ctx) (eff ctx type)))]
     (report! ctx arg "TSP2531"
@@ -4178,6 +4178,20 @@
       (when-let [element (java-receiver-element ctx receiver cname owner)]
         {i element}))))
 
+(defn- java-map-write-inputs [ctx receiver cname mname params]
+  (let [positions (case [mname params]
+                    (["put" ["java.lang.Object" "java.lang.Object"]]
+                     ["putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
+                     ["replace" ["java.lang.Object" "java.lang.Object"]]) [0 1]
+                    ["replace" ["java.lang.Object" "java.lang.Object" "java.lang.Object"]] [0 1 1]
+                    nil)]
+    (not-empty
+     (into {}
+           (keep-indexed (fn [i position]
+                           (when-let [entry (java-receiver-map-entry ctx receiver cname position)]
+                             [i entry])))
+           positions))))
+
 (defn- java-read-element [ctx receiver cname mname params]
   (case [mname params]
     ["next" []] (java-receiver-element ctx receiver cname "java.util.Iterator")
@@ -4229,7 +4243,9 @@
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback & [{:keys [tags receiver]}]]
   (let [ms (map (fn [method]
                   (let [inputs (java-callback-inputs ctx receiver cname mname (:params method))
-                        generic-inputs (when receiver (java-collection-write-inputs ctx receiver cname mname (:params method)))]
+                        generic-inputs (when receiver
+                                         (or (java-collection-write-inputs ctx receiver cname mname (:params method))
+                                             (java-map-write-inputs ctx receiver cname mname (:params method))))]
                     (cond-> (assoc method :name mname)
                       inputs (assoc :callback-input-types {0 inputs})
                       generic-inputs (assoc :generic-inputs generic-inputs))))

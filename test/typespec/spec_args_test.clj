@@ -999,6 +999,41 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest nested-field-preconditions-use-required-map-prefixes
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.string :as str]))
+(defn label [request]
+  {:pre [(map? request) (string? (get-in request [:route :label])) (map? (:route request))]}
+  (str/upper-case (get-in request [:route :label])))
+(defn lookup-label [request]
+  {:pre [(map? request) (string? (get-in request [:route :label]))]}
+  (get-in request [:route :label]))
+(defn details [request]
+  {:pre [(map? request) (map? (:route request)) (map? (get-in request [:route :meta]))
+         (or (nil? (:label (get (:route request) :meta)))
+             (string? (get-in request [:route :meta :label])))]}
+  :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label {:route {:label \"ok\"}})
+(a/label {:route {:label 17}})
+(a/label {:route {}})
+(a/label {})
+(a/label {:route \"scalar\"})
+(defn route-lookup []
+  (reify clojure.lang.ILookup
+    (valAt [_ k] (when (= k :label) \"ok\"))
+    (valAt [_ k default] (if (= k :label) \"ok\" default))))
+(a/lookup-label {:route (route-lookup)})
+(a/details {:route {:meta {}}})
+(a/details {:route {:meta {:label \"ok\"}}})
+(a/details {:route {:meta {:label 17}}})
+(a/details {:route {}})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2741"]
+            ["client.clj" 5 "TSP2741"] ["client.clj" 6 "TSP2322"]
+            ["client.clj" 14 "TSP2322"] ["client.clj" 15 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest incompatible-field-preconditions-are-reported-at-the-test
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn impossible [opts]

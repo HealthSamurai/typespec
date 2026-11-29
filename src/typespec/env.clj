@@ -880,14 +880,26 @@
             (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
               (condition-facts env file expanded)))))))
 
-(defn- precondition-field-read [file expression]
-  (let [[head source key & extra] (:children expression)
-        key (cond
-              (and (= :kw (:op head)) (nil? key)) head
-              (and (= 'get (precondition-head file expression)) (empty? extra)) key)]
-    (when (and (= :list (:op expression)) (= :sym (:op source)) (= :kw (:op key))
-               (every? #(and (empty? (:directives %)) (not (tag-node %))) [expression source key]))
-      [(:val source) (:val key)])))
+(defn- plain-precondition-node? [node]
+  (and (empty? (:directives node)) (not (tag-node node))))
+
+(defn- precondition-projection [file expression]
+  (when (plain-precondition-node? expression)
+    (case (:op expression)
+      :sym [(:val expression) []]
+      :list
+      (let [[head source key & extra] (:children expression)
+            op (precondition-head file expression)
+            keys (cond
+                   (and (= :kw (:op head)) (nil? key)) [head]
+                   (seq extra) nil
+                   (and (= 'get op) (= :kw (:op key))) [key]
+                   (and (= 'get-in op) (= :vector (:op key)) (plain-precondition-node? key))
+                   (seq (:children key)))]
+        (when (and keys (every? #(and (= :kw (:op %)) (plain-precondition-node? %)) keys))
+          (when-let [[param path] (precondition-projection file source)]
+            [param (into path (map :val) keys)])))
+      nil)))
 
 (defn- precondition-key-facts [env file test]
   (let [[argument key & more :as args] (rest (:children test))
@@ -898,9 +910,8 @@
       nil (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
             (precondition-key-facts env file expanded))
       contains? (when (and (= :sym (:op argument)) (= :kw (:op key)) (empty? more)
-                           (empty? (:directives argument)) (empty? (:directives key))
-                           (not (tag-node argument)) (not (tag-node key)))
-                  [[(:val argument) nil test (:val key)]])
+                           (every? plain-precondition-node? [argument key]))
+                  [[(:val argument) nil test [(:val key)]]])
       (let [[expression field-type]
             (cond
               (and (= 'not head) (nil? key)) (negated-nil-test file argument)
@@ -908,8 +919,9 @@
               [key (t/runtime-spec-type env (:val argument))]
               (nil? key) [argument (precondition-predicate-type head)])]
         (when (and field-type (not (#{:unknown :any} (:t (t/resolve-t env field-type)))))
-          (when-let [[param field] (precondition-field-read file expression)]
-            [[param field-type test field]]))))))
+          (when-let [[param path] (precondition-projection file expression)]
+            (when (seq path)
+              [[param field-type test path]])))))))
 
 (defn pre-facts
   "Facts about parameter bindings with their source conditions from supported :pre forms."
@@ -1112,20 +1124,27 @@
     (:str :num :kw :bool) (t/lit (:val node))
     nil))
 
-(defn- apply-precondition-fields [env type facts conflict!]
+(defn- apply-precondition-field [env type key [param field-type test path] conflict!]
+  (let [shape (if (= :map (:t type)) type {:t :map :req {} :opt {} :inferred true})
+        current (or (get-in shape [:req key]) (get-in shape [:opt key]) t/unknown)
+        subject (if (= 1 (count path)) (list key param) (list 'get-in param path))
+        field (if field-type (combine-preconditions env current field-type test subject conflict!) current)
+        required? (or (contains? (:req shape) key) (nil? field-type)
+                      (= :mismatch (:status (t/sub-result env t/nil-t field-type))))]
+    (if required?
+      (-> shape (assoc-in [:req key] field) (update :opt dissoc key))
+      (assoc-in shape [:opt key] field))))
+
+(defn- apply-precondition-fields [env type facts depth conflict!]
   (if (and (seq facts) (or (= :map (:t type)) (= (t/prim :map) type)))
-    (reduce (fn [shape [param field-type test key]]
-              (let [current (or (get-in shape [:req key]) (get-in shape [:opt key]) t/unknown)
-                    field (if field-type
-                            (combine-preconditions env current field-type test (list key param) conflict!)
-                            current)
-                    required? (or (contains? (:req shape) key) (nil? field-type)
-                                  (= :mismatch (:status (t/sub-result env t/nil-t field-type))))]
-                (if required?
-                  (-> shape (assoc-in [:req key] field) (update :opt dissoc key))
-                  (assoc-in shape [:opt key] field))))
-            (if (= :map (:t type)) type {:t :map :req {} :opt {} :inferred true})
-            facts)
+    (reduce-kv (fn [shape key facts]
+                 (let [{direct true nested false} (group-by #(= (inc depth) (count (nth % 3))) facts)
+                       shape (reduce #(apply-precondition-field env %1 key %2 conflict!) shape direct)]
+                   ;; Keyword lookup also works on custom ILookup values.
+                   (if-let [child (when (seq nested) (get-in shape [:req key]))]
+                     (assoc-in shape [:req key] (apply-precondition-fields env child nested (inc depth) conflict!))
+                     shape)))
+               type (group-by #(nth (nth % 3) depth) facts))
     type))
 
 (defn- precondition-map-fields [env pattern type pre]
@@ -1190,7 +1209,7 @@
                                                         type (or (when (= :sym (:op node)) (get pre name))
                                                                  (precondition-map-fields
                                                                   env node (positional-pattern-type env file params node body (forwarded? index)) pre))]
-                                                    (apply-precondition-fields env type (get field-facts name) conflict!))))
+                                                    (apply-precondition-fields env type (get field-facts name) 0 conflict!))))
                                             (range) fixed)
                               :ret (or (:declared-return-type (:name parts))
                                        (:type (return-hint file (:name parts) params))

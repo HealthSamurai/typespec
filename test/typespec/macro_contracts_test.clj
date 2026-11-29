@@ -939,6 +939,35 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-and-keeps-small-conjuncts-after-a-large-reference
+  (let [slots (apply str (for [i (range 525)] (str " [:slot" i " {:optional true} :int]")))
+        schemas (parse/parse-string "rules.clj"
+                  (str "(ns rules (:require [demo.registry :as reg]))
+(reg/def ::large [:map [:id {:optional true} [:maybe :int]]" slots "])
+(reg/def ::identified [:and ::large [:map [:id [:int {:min 1}]]]])
+(reg/def ::explicit-first [:and [:map [:id [:int {:min 1}]]] ::large])"))
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [rules :as r] [malli.experimental :as m]))
+(m/defn id-number :- :int [{:keys [id]} :- ::r/identified] (inc id))
+(m/defn id-first :- :int [{:keys [id]} :- ::r/explicit-first] (inc id))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/id-number {:id 1})
+(a/id-number {})
+(a/id-number {:id nil})
+(a/id-number {:id 0})
+(a/id-first {:id 1})
+(a/id-first {:id 0})")
+        issues (:diagnostics
+                (check/check-files [client api schemas]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}}))]
+    (is (= [["client.clj" 3 "TSP2741"] ["client.clj" 4 "TSP2322"]
+            ["client.clj" 5 "TSP2322"] ["client.clj" 7 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-merge-reapplies-conjuncts-to-the-merged-map-prefix
   (let [schemas (parse/parse-string "rules.clj"
                   "(ns rules (:require [demo.registry :as reg]))

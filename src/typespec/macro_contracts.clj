@@ -160,12 +160,11 @@
     (when (and (seq types) (every? malli-map-prefix types))
       (reduce merge-malli-maps types))))
 
-(defn- malli-and-type [read-schema children]
-  (let [[first-type & more :as types] (mapv read-schema children)]
-    (if-let [prefix (malli-map-prefix first-type)]
-      (malli-map-and prefix (into (vec (-> first-type meta ::and-constraints)) (keep identity) more))
-      (when-let [[known & more] (seq (keep identity types))]
-        (malli-and-types known more)))))
+(defn- malli-and-type [[first-type & more :as types]]
+  (if-let [prefix (malli-map-prefix first-type)]
+    (malli-map-and prefix (into (vec (-> first-type meta ::and-constraints)) (keep identity) more))
+    (when-let [[known & more] (seq (keep identity types))]
+      (malli-and-types known more))))
 
 (defn- malli-literal-type [node]
   (when (empty? (:directives node))
@@ -246,7 +245,7 @@
                    {:t :coll :kind kind :of element})]
         (length/with-bounds type lower upper)))))
 
-(defn- malli-vector-type [read-schema node]
+(defn- malli-vector-type [read-schema read-conjuncts node]
   (let [[head & args] (:children node)
         kind (:val head)
         args (if (and (= :nil (:op (first args))) (empty? (:directives (first args))))
@@ -264,7 +263,7 @@
                                     (or (= :schema kind)
                                         (and (= :kw (:op child)) (qualified-keyword? (:val child)))))
                            (read-schema child)))
-        :and (malli-and-type read-schema children)
+        :and (malli-and-type (read-conjuncts children))
         :merge (malli-merge-type read-schema children)
         :multi (malli-multi-type read-schema args)
         :maybe (when (= 1 (count children))
@@ -294,9 +293,29 @@
 
 (defn- malli-schema-type [registry context root]
   (let [budget (volatile! 512)
+        conjunct-budget (volatile! 64)
         cutoffs (volatile! 0)
         named-types (volatile! {})]
     (letfn [(stop! [] (vswap! cutoffs inc) nil)
+            (read-with-conjunct-budget [read-child child reserved]
+              (let [extra (min 32 @reserved)]
+                (vswap! budget + extra)
+                (try
+                  (read-child child)
+                  (finally
+                    (let [unused (min extra @budget)]
+                      (vswap! budget - unused)
+                      (vswap! reserved - (- extra unused)))))))
+            (read-conjuncts [read-child children]
+              (when-let [[first-child & following] (seq children)]
+                ;; Nested conjunctions can use only the recovery budget left by their parents.
+                (let [reserved (volatile! (min @conjunct-budget (* 32 (count following))))]
+                  (vswap! conjunct-budget - @reserved)
+                  (try
+                    (into [(read-child first-child)]
+                          (map #(read-with-conjunct-budget read-child % reserved))
+                          following)
+                    (finally (vswap! conjunct-budget + @reserved))))))
             (read-named [key seen depth]
               (if (seen key)
                 (stop!)
@@ -310,14 +329,17 @@
                       result)))))
             (read-schema [context node seen depth]
               (when (and node (empty? (:directives node)))
-                (if (or (>= depth 64) (neg? (vswap! budget dec)))
+                (if (or (>= depth 64) (zero? @budget))
                   (stop!)
-                  (case (:op node)
-                    :kw (let [key (:val node)]
-                          (or (malli-builtin-types key) (read-named key seen depth)))
-                    :sym (malli-predicate-type context (:val node))
-                    :vector (malli-vector-type #(read-schema context % seen (inc depth)) node)
-                    nil))))]
+                  (do
+                    (vswap! budget dec)
+                    (case (:op node)
+                      :kw (let [key (:val node)]
+                            (or (malli-builtin-types key) (read-named key seen depth)))
+                      :sym (malli-predicate-type context (:val node))
+                      :vector (let [read-child #(read-schema context % seen (inc depth))]
+                                (malli-vector-type read-child (partial read-conjuncts read-child) node))
+                      nil)))))]
       (read-schema context root #{} 0))))
 
 (declare ^:private strip-malli-bindings)

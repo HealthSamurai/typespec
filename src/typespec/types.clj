@@ -1906,6 +1906,11 @@
         > [(inc size) nil]
         >= [size nil]))))
 
+(defn- intersect-count-ranges [ranges]
+  [(apply max (map first ranges))
+   (when-let [uppers (seq (keep second ranges))]
+     (apply min uppers))])
+
 (defn- count-range-predicate [ctx parameter? expression]
   (when (seq? expression)
     (let [[head & operands] expression
@@ -1921,8 +1926,7 @@
         (and (<= 2 (count operands) 3) (#{'= '< '<= '> '>=} operator))
         (let [ranges (mapv (partial count-comparison ctx parameter? operator) (partition 2 1 operands))]
           (when (every? some? ranges)
-            [(apply max (map first ranges))
-             (when-let [uppers (seq (keep second ranges))] (apply min uppers))]))))))
+            (intersect-count-ranges ranges)))))))
 
 (defn- count-shape [type]
   (case (:t type)
@@ -1990,12 +1994,12 @@
   (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
     (refine-count-shapes input bounds)))
 
-(defn- count-range-spec [ctx forms seen]
-  (when (= 2 (count forms))
-    (let [[source predicate] forms]
-      (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
+(defn- count-range-spec [ctx [source & predicates] seen]
+  (when (seq predicates)
+    (let [ranges (mapv #(read-predicate-body ctx % count-range-predicate) predicates)]
+      (when (every? some? ranges)
         (when-let [input (count-preserving-input ctx source seen)]
-          (refine-count-shapes input bounds))))))
+          (refine-count-shapes input (intersect-count-ranges ranges)))))))
 
 (defn- scalar-brand-base? [base]
   (or (and (= :prim (:t base))

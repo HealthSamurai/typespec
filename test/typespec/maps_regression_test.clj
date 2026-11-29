@@ -1356,6 +1356,29 @@
     (is (not (re-find #"it is optional" (:message (nth issues 2)))))
     (is (contains? (:reasons (last issues)) :key-presence))))
 
+(deftest assoc-and-update-preserve-literal-keyword-tags
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::kind #{:purchase})
+(s/def ::name string?)
+(s/def ::order (s/keys :req-un [::kind ::name]))
+(s/fdef checkout :args (s/cat :entry ::order) :ret ::order)
+(defn checkout [entry] entry)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(a/checkout (assoc {:name \"ok\"} :kind :purchase))
+(a/checkout (assoc {:name \"ok\"} :kind :sale))
+(a/checkout (update {:name \"ok\" :kind :sale} :kind (constantly :purchase)))
+(defn from-bare-map [m] (when (map? m) (a/checkout (assoc m :kind :purchase))))
+(defn uncertain [buy?] (a/checkout (assoc {:name \"ok\"} :kind (if buy? :purchase :sale))))
+(s/def ::typed-kind #{:purchase :sale})
+(defn wrong [m] (assoc m ::typed-kind :wrong))
+(get (assoc {} ::typed-kind :purchase) ::typed-kind)")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [5 "TSP210-01"] [6 "TSP2345"] [8 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= ":purchase" (main/type-at result "client.clj" 9 1)))))
+
 (deftest select-keys-uses-the-shape-of-the-key-sequence
   (let [row (map-type {:id (t/prim :int)} {"name" (t/prim :string)})
         columns (t/tuple [(t/lit :id) (t/lit "name")])

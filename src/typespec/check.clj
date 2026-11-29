@@ -3411,7 +3411,14 @@
     vtype))
 
 (defn- key-type [ctx k vtype]
-  (if (and (qualified-keyword? k) (get-in (:env ctx) [:specs k])) (t/ref-t k) (widen vtype)))
+  (let [env (:env ctx)
+        spec (when (and (qualified-keyword? k) (get-in env [:specs k])) (t/ref-t k))
+        alternatives (if (= :union (:t vtype)) (:types vtype) [vtype])
+        keyword-tags? (every? #(and (= :lit (:t %)) (keyword? (:val %))) alternatives)]
+    (cond
+      (and keyword-tags? (or (nil? spec) (t/sub? env vtype spec))) (dissoc vtype :fresh)
+      spec spec
+      :else (widen vtype))))
 
 ;; ---- Java interop ----
 

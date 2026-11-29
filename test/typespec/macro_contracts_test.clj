@@ -984,6 +984,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-reads-literal-schemas-returned-by-let
+  (let [schemas (parse/parse-string "schemas.clj" "(ns schemas)
+(def Positive (let [message \"positive\"] [:int {:min 1 :description message :api/regex #\"[1-9][0-9]*\"}]))
+(def Shadowed (let [string? (constantly true)] [:fn string?]))
+(def Bound (let [lower 1] [:int {:min lower}]))")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [schemas :as s]))
+(m/defn counter [value :- s/Positive] value)
+(m/defn shadowed [value :- s/Shadowed] value)
+(m/defn opaque-bound [value :- s/Bound] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/counter 1))
+(a/counter 0)
+(a/counter 7N)
+(a/counter :wrong)
+(a/shadowed 7)
+(a/opaque-bound 2)")
+        issues (:diagnostics
+                (check/check-files [client schemas api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-resolves-stable-regex-pattern-vars
   (let [patterns (parse/parse-string "patterns.clj" "(ns patterns)
 (def Label #\"^item-\")

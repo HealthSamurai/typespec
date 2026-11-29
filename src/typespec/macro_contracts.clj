@@ -62,7 +62,7 @@
     (keyword-options (:children node))))
 
 (defn- schema-metadata-key? [key]
-  (or (#{:description :title :error/message :error/fn :default :json-schema} key)
+  (or (#{:description :title :error/message :error/fn :default :json-schema :api/regex} key)
       (#{"decode" "encode" "json-schema"} (namespace key))))
 
 (defn- malli-schema-children [args]
@@ -760,11 +760,20 @@
 
 (defn- literal-schema-initializer [file form]
   (when (#{'def 'defonce} (core-form-head file form))
-    (let [node (env/definition-initializer form)]
+    (let [initializer (env/definition-initializer form)
+          [node locals] (if (= 'let (core-form-head file initializer))
+                          (let [[_ bindings body & more] (:children initializer)
+                                pairs (:children bindings)
+                                names (map :val (take-nth 2 pairs))]
+                            (when (and (= :vector (:op bindings)) (even? (count pairs))
+                                       (empty? (:directives bindings)) (empty? more)
+                                       (every? simple-symbol? names))
+                              [body (set names)]))
+                          [initializer #{}])]
       (when (and (empty? (:directives node)) (not (env/tag-node node))
                  (or (#{:kw :regex} (:op node))
                      (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))))
-        node))))
+        {:schema node :locals locals}))))
 
 (defn- source-schema-declarations [files]
   (let [candidates (for [file files, form (:forms file)
@@ -780,10 +789,13 @@
                                (and (= (:file file) (:file initializer)) (= position (:pos initializer)))))
                            candidates)
             builders (into #{} (keep (fn [[sym _ _ literal]] (when-not literal sym))) stable)
-            literals (into {} (keep (fn [[sym file _ literal]]
-                                      (when literal
-                                        [sym {:schema literal
-                                              :context (malli-type-context (assoc file ::instance-schema-builders builders))}])))
+            literals (into {} (keep (fn [[sym file _ {:keys [schema locals]}]]
+                                      (when schema
+                                        [sym {:schema schema
+                                              :context (malli-type-context
+                                                        (-> file
+                                                            (assoc ::instance-schema-builders builders)
+                                                            (update :locals #(into (set %) locals))))}])))
                            stable)]
         {:builders builders :literals literals}))))
 

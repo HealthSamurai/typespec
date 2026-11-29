@@ -2585,12 +2585,18 @@
   (or (get-in env [:constructor-macros sym])
       (get-in env [:constructor-macros (get-in env [:var-imports sym])])))
 
+(defn- dotted-constructor-symbol [sym]
+  (when (simple-symbol? sym)
+    (let [text (name sym)]
+      (when (and (> (count text) 1) (str/ends-with? text ".") (not (str/starts-with? text ".")))
+        (symbol (subs text 0 (dec (count text))))))))
+
 (defn- proxy-parent-class [ctx node]
   (let [[parents arguments] (args-of node)]
     (when (and (= :vector (:op parents) (:op arguments)) (= 1 (count (:children parents))))
       (class-symbol-name ctx (first (:children parents))))))
 
-(declare ^:private reify-result-type)
+(declare ^:private reify-result-type ^:private compiler-value-class)
 
 (defn- compiler-knows?
   "Does the Clojure compiler know the class of this expression (so the call is not reflective)?"
@@ -2609,8 +2615,11 @@
                (or (and (nil? (namespace (:val h)))
                         (or (str/starts-with? n ".") (str/ends-with? n ".") (= "new" n)
                             (compiler-tagged-fns (:val h))))
-                   (and (= 'proxy (builtin-head ctx node)) (proxy-parent-class ctx node))
-                   (and (= 'reify (builtin-head ctx node)) (reify-result-type ctx node))
+                   (case (builtin-head ctx node)
+                     proxy (proxy-parent-class ctx node)
+                     reify (reify-result-type ctx node)
+                     if (compiler-value-class ctx node)
+                     nil)
                    (java-static? ctx (:val h))
                    (and (not (contains? (:locals ctx) (:val h)))
                         (let [full (:sym (resolve-var (assoc ctx :quiet true) (:val h) h))]
@@ -2657,10 +2666,24 @@
       (or (get-in ctx [:compiler-local-classes (:val node)])
           (compiler-static-field-class ctx (:val node))
           (compiler-var-class ctx (:val node)))
-      (let [head (builtin-head ctx node)]
-        (if (and (= 'aclone head) (= 2 (count (:children node))))
-          (clone-compiler-class (compiler-value-class ctx (second (:children node))))
-          (or (compiler-vector-class ctx node) (get array-constructors head)))))))
+      (let [head (builtin-head ctx node)
+            imports (get-in ctx [:file :imports])]
+        (case head
+          aclone (when (= 2 (count (:children node)))
+                   (clone-compiler-class (compiler-value-class ctx (second (:children node)))))
+          new (let [class-node (first (args-of node))]
+                (when (= :sym (:op class-node))
+                  (t/resolve-class imports (:val class-node))))
+          if (let [[_ then else & extra] (args-of node)]
+               (when (and else (empty? extra))
+                 (let [then-class (compiler-value-class ctx then)]
+                   (when (and then-class (= then-class (compiler-value-class ctx else)))
+                     then-class))))
+          (or (compiler-vector-class ctx node)
+              (get array-constructors head)
+              (when (= :list (:op node))
+                (when-let [class-sym (dotted-constructor-symbol (:val (first (:children node))))]
+                  (t/resolve-class imports class-sym)))))))))
 
 (defn- local-callback [ctx node]
   {:ctx ctx :node node :bodies (fn-bodies node)
@@ -11841,15 +11864,16 @@
                     ;; a macro of Clojure itself without a rule yet: its body is not checked
                     (and (not own?) (not extern?) (core/stdlib-macro? core-sym)) t/unknown
                     :else ::none)
-            cname (when (= ::none r) (java-static? ctx sym))]
+            cname (when (= ::none r) (java-static? ctx sym))
+            constructor-sym (when (= ::none r) (dotted-constructor-symbol sym))]
         (cond
           (not= ::none r) r
           (and (nil? (namespace sym)) (str/starts-with? n ".-")) (instance-field-call ctx node (subs n 2))
           (and (nil? (namespace sym)) (str/starts-with? n ".") (> (count n) 1) (not= ".." n))
           (let [[target & arg-nodes] args]
             (method-call ctx node target h (subs n 1) arg-nodes :no-zero-arg-method))
-          (and (nil? (namespace sym)) (str/ends-with? n ".") (> (count n) 1))
-          (constructor-call ctx node (t/resolve-class (:imports file) (symbol (subs n 0 (dec (count n))))) args)
+          constructor-sym
+          (constructor-call ctx node (t/resolve-class (:imports file) constructor-sym) args)
           cname (if (and (> (count n) 1) (str/starts-with? n "."))
                   (qualified-instance-call ctx node h cname args)
                   (java-call ctx node h cname n true args :no-methods))

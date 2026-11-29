@@ -25,6 +25,29 @@
   (is (Character/isHighSurrogate (Character/highSurrogate 65536)))
   (is (thrown? ClassCastException (Character/isHighSurrogate (StringBuilder. "x")))))
 
+(deftest identical-compiler-classes-survive-a-conditional-receiver
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef length-of :args (s/cat :flag boolean?) :ret int?)
+(defn length-of [flag]
+  (let [builder (if flag (StringBuilder. \"left\") (new StringBuilder \"right\"))
+        alias builder]
+    (.length alias)))
+(defn inline-length [flag]
+  (.length (if flag (StringBuilder. \"left\") (new StringBuilder \"right\"))))
+(defn mixed-length [flag]
+  (let [value (if flag (StringBuilder. \"left\") (StringBuffer. \"right\"))]
+    (inc (.length value))))
+(defn bad-method [flag]
+  (.missing (if flag (StringBuilder.) (new StringBuilder))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/length-of true))
+(inc (a/inline-length false))
+(a/length-of :not-boolean)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 11 "TSP210-01"] ["api.clj" 13 "TSP2339"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest vector-literals-distinguish-compiler-and-runtime-java-classes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef length-of :args (s/cat :x int?) :ret int?)

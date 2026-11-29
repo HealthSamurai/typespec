@@ -1977,6 +1977,17 @@
     [size size]
     (length/bounds member)))
 
+(defn- string-argument-bounds [ctx type]
+  (let [parts (for [member (t/members (:env ctx) (eff ctx type))
+                    :let [[lower upper] (cond
+                                         (= :nil (:t member)) [0 0]
+                                         (or (= :string (:name member)) (string? (:val member)))
+                                         (sequence-member-bounds member)
+                                         (#{:char "char" "java.lang.Character"} (:name member)) [1 1])]]
+                [(if (:platform member) 0 lower) upper])]
+    (when (and (seq parts) (every? second parts))
+      [(apply min (map first parts)) (apply max (map second parts))])))
+
 (defn- sequence-summary [ctx source]
   (let [parts (for [member (t/members (:env ctx) source)
                     :let [element (elem-type ctx member)
@@ -5325,6 +5336,23 @@
 (defmethod special 'promise [ctx node _]
   (let [[inputs result] (core-call-result ctx node)]
     (if (empty? inputs) promise-type result)))
+
+(defmethod special 'str [ctx node _]
+  (let [head (first (:children node))
+        args (args-of node)
+        {:keys [type]} (read-var ctx (:val head) head :call)
+        inputs (mapv #(infer ctx %) args)
+        result (call-fn ctx node (str (:val head)) type args inputs)
+        bounds (when (and (= :string (:name result)) (not (length/constrained? result)))
+                 (mapv #(string-argument-bounds ctx %) inputs))]
+    (if (and bounds (every? some? bounds))
+      (let [lower (reduce +' 0 (map first bounds))
+            upper (min Integer/MAX_VALUE (reduce +' 0 (map second bounds)))]
+        (if (> lower upper)
+          t/never
+          (t/with-assumption (length/with-bounds result lower upper)
+                             (or (t/assumption result) (some t/assumption inputs)))))
+      result)))
 
 (defmethod special 'with-out-str [ctx node _]
   (let [body (args-of node)

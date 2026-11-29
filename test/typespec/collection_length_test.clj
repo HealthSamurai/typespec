@@ -2626,7 +2626,7 @@
             [10 "TSP2345"] [11 "TSP2345"] [12 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["int?" "(t/or int? string?)" "(s/nilable string?)" "int?"
+    (is (= ["int?" "(t/or int? string?)" "(s/nilable [:string {:max 0}])" "int?"
             "(s/nilable clojure.lang.Reduced)"]
            (mapv #(at r %) [2 4 6 13 15])))
     (is (= #{:accumulator} (:reasons (last (:diagnostics r)))))))
@@ -3244,6 +3244,27 @@
         (pr-str (:diagnostics r)))
     (is (= ["\"kept\"" "nil?" "nil?" "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"]
            (mapv #(at r %) (range 2 6))))))
+
+(deftest str-preserves-known-utf16-size-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::two (s/and string? #(= 2 (count %))))
+(s/def ::three (s/and string? #(= 3 (count %))))
+(s/fdef prefixed :args (s/cat :s ::two) :ret ::three)
+(defn prefixed [s] (str \\0 s))
+(s/fdef emoji :args (s/cat) :ret ::three)
+(defn emoji [] (str \"😀\" \\x nil))
+(s/fdef invalid :args (s/cat) :ret ::two)
+(defn invalid [] (str \"😀\" \\x))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef accepts :args (s/cat :s :api/three) :ret string?)
+(defn accepts [s] s)
+(accepts (a/prefixed \"ab\"))
+(accepts (a/emoji))
+(a/prefixed \"x\")")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 9 "TSP2322"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
 
 (deftest count-guards-refine-exact-array-lengths-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

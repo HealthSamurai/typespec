@@ -648,7 +648,9 @@
     (is (= [[4 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["string?" "string?" "int?"] (mapv #(type-at r %) [2 3 5]))))
+    (is (= ["[:string {:min 2, :max 2}]" "[:string {:min 2, :max 2}]" "int?"]
+           (mapv #(type-at r %) [2 3 5]))))
+  (is (= 2 (count (apply (fn [x y] (str x y)) "ab"))))
   (is (= "😀" (apply (fn [x y] (str x y)) "😀")))
   (is (thrown? ClassCastException (apply + "ab"))))
 

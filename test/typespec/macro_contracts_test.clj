@@ -1033,6 +1033,35 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-integer-bounds-read-stable-source-vars
+  (let [options (parse/parse-string "options.clj" "(ns options)
+(def ^Long columns 24)
+(def ^:dynamic *limit* 12)
+(def rebound 12)")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [options :as o]))
+(def Width [:int {:min 1 :max o/columns}])
+(def Shadow (let [columns 50] [:int {:max columns}]))
+(m/defn width [value :- Width] value)
+(m/defn mutable [value :- [:int {:max o/*limit*}]] value)
+(m/defn rebound [value :- [:int {:max o/rebound}]] value)
+(m/defn shadow [value :- Shadow] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [options :as o]))
+(a/width 1)
+(a/width 24)
+(a/width 25)
+(a/width 0)
+(a/width 24N)
+(a/mutable 25)
+(with-redefs [o/rebound 50] (a/rebound 25))
+(a/shadow 25)")
+        issues (:diagnostics
+                (check/check-files [client api options]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-resolves-stable-regex-pattern-vars
   (let [patterns (parse/parse-string "patterns.clj" "(ns patterns)
 (def Label #\"^item-\")

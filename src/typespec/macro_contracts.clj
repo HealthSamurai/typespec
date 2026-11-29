@@ -220,6 +220,22 @@
                 (vary-meta dissoc ::plain-map)
                 (vary-meta assoc ::t/unchecked-contract true))))))))
 
+(defn- source-schema-symbol [context sym]
+  (when-not (contains? (:locals context) sym)
+    (let [target (env/resolve-sym context sym)]
+      (if (simple-symbol? target) (symbol (str (:ns context)) (name target)) target))))
+
+(defn- source-schema-initializer [context sym]
+  (get-in context [::literal-schema-vars (source-schema-symbol context sym) :schema]))
+
+(defn- malli-integer-bound [context node]
+  (when (and (empty? (:directives node)) (not (env/tag-node node)))
+    (let [initializer (if (= :sym (:op node))
+                        (source-schema-initializer context (:val node))
+                        node)]
+      (when (= :num (:op initializer))
+        (:val initializer)))))
+
 (defn- malli-length-bounds [properties]
   (if-not properties
     [0 nil]
@@ -231,14 +247,14 @@
                 upper (get-in bounds [:max :val])]
             (when (or (nil? upper) (<= lower upper)) [lower upper])))))))
 
-(defn- malli-int-type [properties]
+(defn- malli-int-type [context properties]
   (when-let [options (if properties (schema-options properties) {})]
-    (let [bounds (select-keys options [:min :max])]
+    (let [bounds (update-vals (select-keys options [:min :max]) (partial malli-integer-bound context))]
       (when (and (every? #(or (contains? bounds %) (schema-metadata-key? %)) (keys options))
-                 (every? (comp integer? :val) (vals bounds)))
+                 (every? integer? (vals bounds)))
         (if (seq bounds)
-          (let [lower (max Long/MIN_VALUE (get-in bounds [:min :val] Long/MIN_VALUE))
-                upper (min Long/MAX_VALUE (get-in bounds [:max :val] Long/MAX_VALUE))]
+          (let [lower (max Long/MIN_VALUE (get bounds :min Long/MIN_VALUE))
+                upper (min Long/MAX_VALUE (get bounds :max Long/MAX_VALUE))]
             (t/fixed-int-range lower (inc' upper)))
           t/fixed-integer-type)))))
 
@@ -340,16 +356,11 @@
     (when (and (seq branches) (every? some? branches))
       (vary-meta (apply t/union branches) dissoc ::plain-map))))
 
-(defn- source-schema-symbol [context sym]
-  (when-not (contains? (:locals context) sym)
-    (let [target (env/resolve-sym context sym)]
-      (if (simple-symbol? target) (symbol (str (:ns context)) (name target)) target))))
-
 (defn- malli-regex-pattern? [context pattern]
   (when (empty? (:directives pattern))
     (case (:op pattern)
       (:regex :str) true
-      :sym (= :regex (get-in context [::literal-schema-vars (source-schema-symbol context (:val pattern)) :schema :op]))
+      :sym (= :regex (:op (source-schema-initializer context (:val pattern))))
       false)))
 
 (defn- malli-vector-type [context read-schema read-conjuncts node]
@@ -362,7 +373,7 @@
         :string (when (<= (count args) 1)
                   (when-let [[lower upper] (malli-length-bounds (first args))]
                     (length/with-bounds (t/prim :string) lower upper)))
-        :int (when (<= (count args) 1) (malli-int-type (first args)))
+        :int (when (<= (count args) 1) (malli-int-type context (first args)))
         (:schema :ref) (let [[child & more] children]
                          (when (and child (empty? more)
                                     (or (= :schema kind)
@@ -772,6 +783,7 @@
                           [initializer #{}])]
       (when (and (empty? (:directives node)) (not (env/tag-node node))
                  (or (#{:kw :regex :sym} (:op node))
+                     (and (= :num (:op node)) (integer? (:val node)))
                      (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))))
         {:schema node :locals locals}))))
 

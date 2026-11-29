@@ -313,6 +313,26 @@
   (is (= {:count 2} (apply update {} :count (fnil + 0) [2])))
   (is (thrown? ClassCastException (apply update {:count 1} :count + ["bad"]))))
 
+(deftest update-checks-integer-and-boolean-map-keys-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef expect :args (s/cat :row (s/tuple int? string?)) :ret keyword?)
+(defn expect [_] :ok)
+(defn fixed [] (let [m (update {0 1 false \"old\"} 0 inc)] [(get m 0) (get m false)]))
+(defn spread [] (let [m (apply update [{0 1 false \"old\"} false subs 1])] [(get m 0) (get m false)]))
+(defn invalid [] (update {0 \"old\"} 0 inc))
+(defn wrong-result [] (let [m (update {0 1 false \"old\"} false (constantly 7))] [(get m 0) (get m false)]))
+(s/fdef boolean-edit :args (s/cat :key boolean?))
+(defn boolean-edit [key] (let [m (update {true 1 false \"old\"} key identity)] [(get m true) (get m false)]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/expect (a/fixed))
+(a/expect (a/spread))
+(a/expect (a/wrong-result))
+(a/expect (a/boolean-edit false))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest assoc-callback-preserves-fields-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
   (:refer-clojure :rename {assoc put}))

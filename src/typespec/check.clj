@@ -7113,9 +7113,9 @@
     (let [env (:env ctx)
           members (map #(source-record-shape env %) (t/members env (eff ctx source)))]
       (when (every? #(#{:map :map-of :nil :never} (:t %)) members)
-        (let [keys (vec (take (inc map-path-budget) (t/members env (eff ctx key-type))))
+        (let [keys (vec (take (inc map-path-budget) (mapcat expand-boolean (t/members env (eff ctx key-type)))))
               supported-key? (if (some #(and (= :map (:t %)) (not (:map-index %))) members)
-                               literal-map-key-type? map-path-key-type?)]
+                               #(some? (map-lookup-key %)) path-write-key-type?)]
           (when (and (<= 1 (count keys) map-path-budget) (every? supported-key? keys))
             (mapv (fn [key] [[node key]]) keys)))))))
 

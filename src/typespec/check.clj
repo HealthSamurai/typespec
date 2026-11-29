@@ -8938,14 +8938,16 @@
                (= :seq kind) (assoc :jvm-class "clojure.lang.LazySeq"))
              (or (some t/assumption sources) (t/assumption element)))))))))
 
-(defn- apply-indexed-callback [ctx callback element]
-  (case (:op callback)
-    ;; A keyword lookup on the integer index returns its default argument.
-    :kw (do (infer ctx callback) element)
-    (:set :vector) (do (infer ctx callback)
-                        (report! ctx callback "TSP2554" (str (parse/unparse callback) " is called with 2 argument(s)"))
-                        t/unknown)
-    (apply-fn-node ctx callback [(t/prim :int) element])))
+(defn- apply-indexed-callback
+  ([ctx callback element] (apply-indexed-callback ctx callback (t/prim :int) element))
+  ([ctx callback index element]
+   (case (:op callback)
+     ;; A keyword lookup on the integer index returns its default argument.
+     :kw (do (infer ctx callback) element)
+     (:set :vector) (do (infer ctx callback)
+                         (report! ctx callback "TSP2554" (str (parse/unparse callback) " is called with 2 argument(s)"))
+                         t/unknown)
+     (apply-fn-node ctx callback [index element]))))
 
 (defmethod special 'map-indexed [ctx node _]
   (let [[f coll :as args] (args-of node)]
@@ -8974,6 +8976,10 @@
         result (t/resolve-t env result)]
     (and (not (#{:any :never} (:t result)))
          (= :proved (:status (t/sub-result env result t/some-t))))))
+
+(defn- keep-first-element? [ctx callback element]
+  (and (callback-node? ctx callback)
+       (probe ctx #(keep-always-emits? % (apply-indexed-callback % callback (t/lit 0) element)))))
 
 (defn- keep-result-type [ctx {:keys [lower upper]} result items]
   (let [env (:env ctx)
@@ -10357,7 +10363,10 @@
                          out)
                 minimum (case head
                           (map map-indexed) lower
-                          (keep keep-indexed) (if (keep-always-emits? ctx out) lower 0)
+                          keep (if (keep-always-emits? ctx out) lower 0)
+                          keep-indexed (cond (keep-always-emits? ctx out) lower
+                                             (and (pos? lower) (keep-first-element? ctx f element)) 1
+                                             :else 0)
                           0)]
             (if (= 'mapcat head)
               (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out)

@@ -274,6 +274,39 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest into-keep-indexed-preserves-a-required-first-element
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/def ::active boolean?)
+(s/def ::stage (s/keys :req-un [::label ::active]))
+(s/def ::stages (s/coll-of ::stage :kind vector? :min-count 1))
+(s/def ::query (s/keys :req-un [::stages]))
+(s/fdef drop-empty :args (s/cat :query ::query) :ret ::query)
+(defn drop-empty [query]
+  (update query :stages (fn [stages]
+                          (into [] (keep-indexed (fn [i stage] (when (or (zero? i) (:active stage)) stage))) stages))))
+(s/fdef may-drop-all :args (s/cat :query ::query) :ret ::query)
+(defn may-drop-all [query]
+  (update query :stages (fn [stages]
+                          (into [] (keep-indexed (fn [i stage] (when (pos-int? i) stage))) stages))))
+(s/fdef from-possibly-empty :args (s/cat :stages (s/coll-of ::stage :kind vector?)) :ret ::stages)
+(defn from-possibly-empty [stages] (into [] (keep-indexed (fn [i stage] (when (zero? i) stage))) stages))
+(s/fdef nullable-first :args (s/cat :stages ::stages) :ret ::stages)
+(defn nullable-first [stages]
+  (let [select (fn [i stage] (when (and (zero? i) (:active stage)) stage))]
+    (into [] (keep-indexed select) stages)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/drop-empty {:stages [{:label \"first\" :active false}]})
+(a/drop-empty {:stages []})
+(a/drop-empty {:stages [{:label 3 :active false}]})
+(a/from-possibly-empty [])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 13 "TSP2322"] ["api.clj" 16 "TSP330-01"] ["api.clj" 19 "TSP330-01"]
+            ["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest into-mapcat-checks-the-callback-and-flattens-its-result
   (let [result (check-source "(into [] (comp (mapcat (fn [v] [v])) (map str/upper-case)) [\"a\"])
 (into [] (mapcat (fn [_] 42)) [\"a\"])

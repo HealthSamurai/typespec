@@ -2801,7 +2801,8 @@
   (if (or (not map-edits) (:guards-disabled? ctx))
     ret
     (let [env (:env ctx)
-          members (map #(source-record-shape env %) (t/members env (eff ctx arg)))]
+          members (map #(if (= :map-of (:t %)) (indexed-map-shape %) (source-record-shape env %))
+                       (t/members env (eff ctx arg)))]
       (if (every? #(= :map (:t %)) members)
         (let [result (apply t/union
                             (for [m members]

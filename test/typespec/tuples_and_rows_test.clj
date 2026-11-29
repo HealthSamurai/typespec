@@ -326,6 +326,24 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest named-map-edits-preserve-dictionary-types-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef absent :args (s/cat :value #{:missing}) :ret keyword?)
+(defn absent [_] :ok)
+(defn rewrite [m] (-> m (assoc \"port\" 5432) (dissoc \"password\")))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef connect :args (s/cat :m (s/map-of string? string?)))
+(defn connect [m]
+  (let [r (a/rewrite m)]
+    (subs (get r \"host\" \"\") 0)
+    (inc (get r \"port\" 0))
+    (a/absent (get r \"password\" :missing))
+    (inc (get r \"host\" \"\"))))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest named-map-transformations-preserve-caller-fields
   (let [r (checked "(defn normalize [m] (-> m (assoc :version 1) (dissoc :temp)))
 (let [f normalize] (:name (f {:name \"Ada\" :version \"old\" :temp true})))

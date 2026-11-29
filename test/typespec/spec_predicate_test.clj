@@ -1437,6 +1437,24 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-checks-fixed-tuple-lengths
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/tuple int? string?))
+(s/def ::same (s/and ::pair #(= 2 (count %))))
+(s/def ::impossible (s/and ::pair #(= 3 (count %))))
+(s/fdef length-two :args (s/cat :x ::same) :ret string?)
+(defn length-two [[_ label]] label)
+(s/fdef length-three :args (s/cat :x ::impossible) :ret keyword?)
+(defn length-three [_] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/length-two [1 \"ok\"]) 0)
+(a/length-three [1 \"ok\"])
+(a/length-two [1 :bad])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spec-count-follows-spec-and-generator-wrappers
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::source (s/coll-of int? :kind vector?))

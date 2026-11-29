@@ -1955,6 +1955,8 @@
         (let [input (conjunction-input-shape ctx inner seen)]
           (when (#{:coll :map-of} (:t input)) input)))
 
+      (= :s/tuple operator) (parse-type ctx form)
+
       (= :s/coll-of operator)
       (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
         (when (and (= 'vector? (core-name ctx kind)) (nil? into))

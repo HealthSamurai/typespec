@@ -1889,14 +1889,29 @@
           (let [target (:into options)]
             (or (nil? target) (vector? target) (set? target) (map? target)))))))
 
-(defn- exact-count-predicate [ctx parameter? expression]
-  (when (and (seq? expression) (= 3 (count expression)) (= '= (core-name ctx (first expression))))
-    (let [[_ left right] expression
-          [size call] (if (integer? left) [left right] [right left])]
-      (when (and (integer? size) (<= 0 size Integer/MAX_VALUE)
-                 (seq? call) (= 2 (count call)) (= 'count (core-name ctx (first call)))
-                 (parameter? (second call)))
-        size))))
+(defn- count-comparison [ctx parameter? operator [left right]]
+  (let [size-first? (integer? left)
+        [size call] (if size-first? [left right] [right left])
+        comparison (if size-first? (get '{< > <= >= > < >= <=} operator operator) operator)]
+    (when (and (integer? size) (<= Integer/MIN_VALUE size Integer/MAX_VALUE)
+               (seq? call) (= 2 (count call)) (= 'count (core-name ctx (first call)))
+               (parameter? (second call)))
+      (case comparison
+        = [size size]
+        < [0 (dec size)]
+        <= [0 size]
+        > [(inc size) nil]
+        >= [size nil]))))
+
+(defn- count-range-predicate [ctx parameter? expression]
+  (when (and (seq? expression) (<= 3 (count expression) 4))
+    (let [[head & operands] expression
+          operator (core-name ctx head)]
+      (when (#{'= '< '<= '> '>=} operator)
+        (let [ranges (mapv (partial count-comparison ctx parameter? operator) (partition 2 1 operands))]
+          (when (every? some? ranges)
+            [(apply max (map first ranges))
+             (when-let [uppers (seq (keep second ranges))] (apply min uppers))]))))))
 
 (defn- count-preserving-vector [ctx form seen]
   (cond
@@ -1908,15 +1923,17 @@
         (let [model (parse-type ctx form)]
           (when (= :vector (:kind model)) model))))))
 
-(defn- exact-vector-count-spec [ctx forms]
+(defn- vector-count-spec [ctx forms]
   (when (= 2 (count forms))
     (let [[source predicate] forms]
-      (when-some [size (read-predicate-body ctx predicate exact-count-predicate)]
+      (when-let [[minimum maximum] (read-predicate-body ctx predicate count-range-predicate)]
         (when-let [vector-type (count-preserving-vector ctx source #{})]
-          (let [[lower upper] (length/bounds vector-type)]
-            (with-meta (if (or (< size lower) (and upper (> size upper)))
+          (let [[lower upper] (length/bounds vector-type)
+                lower (max lower minimum)
+                upper (if maximum (min (or upper maximum) maximum) upper)]
+            (with-meta (if (or (> lower Integer/MAX_VALUE) (and upper (> lower upper)))
                          never
-                         (length/with-bounds vector-type size size))
+                         (length/with-bounds vector-type lower upper))
               (meta vector-type))))))))
 
 (defn- scalar-brand-base? [base]
@@ -1979,7 +1996,7 @@
         :s/or (vary-meta (apply union (map p (take-nth 2 (drop 2 form))))
                          assoc ::shape-form 's/or ::spec-tags (vec (take-nth 2 (rest form))))
         :t/or (vary-meta (apply union (map p (rest form))) assoc ::shape-form 't/or)
-        :s/and (if-let [counted (when (:spec? ctx) (exact-vector-count-spec ctx (rest form)))]
+        :s/and (if-let [counted (when (:spec? ctx) (vector-count-spec ctx (rest form)))]
                  (vary-meta counted assoc ::shape-form (first form))
                  (vary-meta
                   (if (:spec? ctx)

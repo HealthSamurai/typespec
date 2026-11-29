@@ -1468,6 +1468,35 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest spec-and-count-comparisons-refine-vector-length-intervals
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::values (s/and (s/coll-of int? :kind vector?) #(<= 2 (count %) 4)))
+(s/def ::limited (s/and vector? #(> 3 (count %))))
+(s/def ::present (s/and vector? #(>= (count %) 1)))
+(s/def ::restricted (s/and (s/coll-of int? :kind vector? :max-count 2) #(< 0 (count %) 4)))
+(s/fdef second-of :args (s/cat :values ::values) :ret int?)
+(defn second-of [values] (get values 1))
+(s/fdef limited :args (s/cat :values ::limited) :ret keyword?)
+(defn limited [_] :ok)
+(s/fdef present :args (s/cat :values ::present) :ret keyword?)
+(defn present [_] :ok)
+(s/fdef restricted :args (s/cat :values ::restricted) :ret keyword?)
+(defn restricted [_] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/second-of [1 2 3])
+(a/second-of [1])
+(a/second-of [1 2 3 4 5])
+(a/limited [1 2])
+(a/limited [1 2 3])
+(a/present [1])
+(a/present [])
+(a/restricted [1 2])
+(a/restricted [1 2 3])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[3 "TSP330-01"] [4 "TSP330-01"] [6 "TSP330-01"] [8 "TSP330-01"] [10 "TSP330-01"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spec-and-preserves-homogeneous-collection-inputs
   (let [domain (parse/parse-string "domain.clj" "(ns domain
   (:refer-clojure :exclude [vector?])

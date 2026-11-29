@@ -578,14 +578,17 @@
     (let [index (lookup-index value)]
       (when-not (neg? index) {:vector-index index}))))
 
+(defn- scalar-lookup-step [value]
+  (if (boolean? value) value (vector-lookup-step value)))
+
 (defn- selector-path-step [member]
   (when (= :lit (:t member))
-    (or (selector-literal-key member) (vector-lookup-step (:val member)))))
+    (or (selector-literal-key member) (scalar-lookup-step (:val member)))))
 
 (defn- stable-lookup-step [ctx node]
   (or (stable-map-key node)
       (if (literal-node? node)
-        (vector-lookup-step (:val node))
+        (scalar-lookup-step (:val node))
         (selector-path-step (stable-local-member ctx node)))))
 
 (defn- stable-lookup-path [ctx node]
@@ -646,7 +649,7 @@
               nth-step (when (and (= 'nth h) (empty? extra)) (nth-lookup-step ctx b default))
               [base path] (cond
                             (and (= :kw (:op head)) a (nil? default) (nil-lookup-default? ctx b)) [a [(:val head)]]
-                            lookup-step [a [lookup-step]]
+                            (some? lookup-step) [a [lookup-step]]
                             (and (some? map-path)
                                  (or (empty? map-path)
                                      (and (nil-lookup-default? ctx default) (every? some? map-path)))) [a map-path]

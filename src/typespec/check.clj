@@ -2069,13 +2069,15 @@
         tail-form? (#{'let 'letfn 'do 'if 'if-not 'when 'when-not 'if-let 'if-some 'when-let
                       'when-some 'when-first 'cond 'case} head)
         callback? (and expected (empty? (:directives node)) (inline-callback? ctx node))
-        signature (when (or tail-form? callback?) (callback-signature ctx expected))]
+        local (when expected (deferred-callback ctx node))
+        signature (when (or tail-form? callback? local) (callback-signature ctx expected))]
     (let [ctx (cond-> ctx
                 (= :atom (:t ty)) (assoc :atom-content (:of ty))
                 (and tail-form? signature) (assoc ::callback-result signature))]
-      (if (and callback? signature)
-        (infer ctx node signature)
-        (infer ctx node)))))
+      (cond
+        (and local signature) (record! ctx node (force-callback ctx local signature))
+        (and callback? signature) (infer ctx node signature)
+        :else (infer ctx node)))))
 
 (defn- infer-call-arguments [ctx call-node arg-nodes fits]
   (let [pending? (fn [i arg]

@@ -11,6 +11,30 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest returned-local-functions-use-the-expected-callback-signature
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::formatter (s/fspec :args (s/cat :text string?) :ret string?))
+(s/fdef factory :args (s/cat) :ret ::formatter)
+(defn factory []
+  (let [f (fn [text] (subs text 0))]
+    f))
+(s/fdef named :args (s/cat) :ret ::formatter)
+(defn named []
+  (letfn [(format-it [text] (subs text 0))]
+    format-it))
+(s/fdef broken :args (s/cat) :ret ::formatter)
+(defn broken []
+  (let [f (fn [text] (inc text))]
+    f))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+((a/factory) \"text\")
+((a/named) \"text\")
+((a/named) :invalid)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 13 "TSP2322"] ["api.clj" 13 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest callback-result-context-reaches-the-tail-of-letfn
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labeler (s/fspec :args (s/cat :text string?) :ret string?))

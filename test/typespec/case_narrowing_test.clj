@@ -16,6 +16,43 @@
    (s/def ::event (s/or :string ::text :number ::count))
    (s/fdef render :args (s/cat :event ::event) :ret string?)\n")
 
+(deftest boolean-identity-predicates-refine-literals-and-stable-bindings
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::value (s/or :on true? :off false? :label string? :absent nil?))
+(s/fdef on-label :args (s/cat :value true?) :ret string?)
+(defn on-label [_] \"on\")
+(s/fdef off-label :args (s/cat :value false?) :ret string?)
+(defn off-label [_] \"off\")
+(defn off? [value] (false? value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [clojure.spec.alpha :as s] [api :as a]))
+(s/fdef label :args (s/cat :value ::a/value) :ret string?)
+(defn label [value]
+  (let [off? (false? value)]
+    (cond off? (a/off-label value)
+          (true? value) (a/on-label value)
+          (nil? value) \"missing\"
+          :else (subs value 0))))
+(s/fdef named :args (s/cat :value ::a/value) :ret string?)
+(defn named [value] (if (a/off? value) (a/off-label value) \"other\"))
+(s/fdef wrong :args (s/cat :value ::a/value) :ret string?)
+(defn wrong [value] (if (true? value) (a/off-label value) \"other\"))
+(s/fdef boxed :args (s/cat :value boolean?) :ret string?)
+(defn boxed [value] (if (false? value) \"off\" (a/on-label value)))
+(if (false? (Boolean. false)) (inc \"unreachable\") :ok)
+(if (true? true) :ok (inc \"unreachable\"))
+(if (false? nil) (inc \"unreachable\") :ok)
+(let [false? (constantly true)] (when (false? 1) (inc \"bad\")))")
+        result (check/check-files [api client] {})
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 12 "TSP2345"] ["client.clj" 14 "TSP2345"] ["client.clj" 18 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [boxed (Boolean. false)]
+    (is (boolean? boxed))
+    (is (= false boxed))
+    (is (not (false? boxed)))
+    (is (not (true? boxed)))))
+
 (deftest equality-with-class-refines-the-value-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
 (s/fdef text :args (s/cat :value string?) :ret string?)

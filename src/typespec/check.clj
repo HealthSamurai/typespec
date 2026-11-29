@@ -1117,7 +1117,7 @@
               (guard-call ctx node)
               (literal-set-guard node)
               (env/predicate-combination-test (partial builtin-head ctx) node)
-              (#{'some? 'nil? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
+              (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                  'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
       {:test node
        :head head
@@ -1208,6 +1208,11 @@
       (if-let [branches (when (= 1 (count args)) (some-contexts ctx a))]
         (if (= 'some? h) branches (vec (rseq branches)))
         [ctx ctx])
+
+      (and (#{'true? 'false?} h) (= 1 (count args)) (not (:guards-disabled? ctx)))
+      (or (refine-path ctx a #(mapv (fn [part] (when-not (= t/never part) part))
+                                   (guards/boolean-identity-parts env (= 'true? h) %)))
+          [ctx ctx])
 
       (and (= 1 (count args)) (blank-guard? ctx h))
       (or (refine-path ctx a #(mapv (fn [ty] (when-not (= t/never ty) ty)) (guards/blank-parts %)))
@@ -4065,6 +4070,7 @@
           record))
       ;; Direct instantiation of Object produces a concrete value.
       (= cname "java.lang.Object") {:t :class :name cname}
+      (= cname "java.lang.Boolean") (assoc (t/class-type cname) ::guards/new-boolean true)
       cname (t/class-type cname)
       :else t/unknown)))
 
@@ -4965,6 +4971,21 @@
         (special ctx loop-form 'loop))
       (do (report! ctx node "TSP2554" "while expects a test")
           t/unknown))))
+
+(doseq [[head value] {'true? true 'false? false}]
+  (defmethod special head [ctx node _]
+    (let [args (args-of node)
+          [actual :as inputs] (mapv #(eff ctx (infer ctx %)) args)]
+      (cond
+        (not= 1 (count inputs))
+        (do (report! ctx node "TSP2554" (str head " expects one argument")) t/unknown)
+        (= t/never actual) t/never
+        (:guards-disabled? ctx) t/unknown
+        :else (let [[yes no] (guards/split (:env ctx) [:boolean-identity value] actual)]
+                (cond
+                  (= t/never yes) (t/lit false)
+                  (= t/never no) (t/lit true)
+                  :else (t/prim :boolean)))))))
 
 (defmethod special 'throw [ctx node _]
   (let [[exception :as args] (args-of node)]

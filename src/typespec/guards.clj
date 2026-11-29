@@ -118,6 +118,8 @@
                       (if (and (= 1 (count args)) (argument? scope a))
                         (cond
                           (#{'clojure.core/some? 'clojure.core/nil?} head) [:nil (= head 'clojure.core/nil?)]
+                          (#{'clojure.core/true? 'clojure.core/false?} head)
+                          [:boolean-identity (= head 'clojure.core/true?)]
                           (= 'clojure.core/empty? head) [:count-equal 0]
                           (#{'clojure.core/seq 'clojure.core/not-empty} head) [:not [:count-equal 0]]
                           (= 'clojure.core/namespace head) [:namespace]
@@ -147,7 +149,7 @@
 
 (defn useful? [plan]
   (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :blank :equal :count-equal
-                                     :numeric-zero :key-equal :class :spec :call}
+                                     :numeric-zero :key-equal :class :spec :call :boolean-identity}
                                    (first %)))
                  (tree-seq vector? seq plan))))
 
@@ -354,6 +356,16 @@
       (and (= :prim (:t leaf)) (not (t/sub? env target leaf))) [t/never leaf]
       :else [target leaf])))
 
+(defn boolean-identity-parts [env value leaf]
+  (let [target (t/lit value)]
+    (cond
+      (= t/never leaf) [leaf leaf]
+      (= :lit (:t leaf)) (if (identical? value (:val leaf)) [leaf t/never] [t/never leaf])
+      (or (::new-boolean leaf) (= :mismatch (:status (t/sub-result env target leaf))))
+      [t/never leaf]
+      ;; boolean? and Boolean also include noncanonical boxed instances.
+      :else [(t/with-assumption target (t/assumption leaf)) leaf])))
+
 (defn scalar-without-keys?
   "True for modeled scalars on which a keyword lookup always misses."
   [leaf]
@@ -412,6 +424,7 @@
     :truth (truth-split leaf)
     :nil (let [parts [(t/non-nil-leaf leaf) (if (t/may-be-nil-leaf? leaf) t/nil-t t/never)]]
            (if value (vec (reverse parts)) parts))
+    :boolean-identity (boolean-identity-parts env value leaf)
     :predicate (predicate-split env leaf (predicates value) value)
     :qualification (qualification-parts env value leaf)
     :namespace (namespace-parts env leaf)

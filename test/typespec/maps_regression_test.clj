@@ -316,6 +316,24 @@
   (is (= {:stats {:count 2}} (apply update-in nil [:stats :count] (fnil + 0) [2])))
   (is (= {nil 2} (apply update-in {} [] (fnil + 0) [2]))))
 
+(deftest get-in-enumerates-boolean-path-steps
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::path (s/tuple #{:flags} boolean?))
+(s/fdef label :args (s/cat :path ::path))
+(defn label [path] (get-in {:flags {true \"enabled\" false \"disabled\"}} path))
+(s/fdef stored :args (s/cat :flag boolean?) :ret (s/nilable string?))
+(defn stored [flag] (get-in {:flags {true nil false \"enabled\"}} [:flags flag] :missing))
+(s/fdef defaulted :args (s/cat :flag boolean?) :ret string?)
+(defn defaulted [flag] (get-in {:flags {true \"enabled\"}} [:flags flag] \"fallback\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/label [:flags false]) 0)
+(inc (a/label [:flags true]))
+(subs (a/defaulted false) 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest associative-writes-enumerate-boolean-path-steps
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef accept :args (s/cat :row (s/tuple int? string?)) :ret keyword?)

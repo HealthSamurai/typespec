@@ -6688,7 +6688,7 @@
 
 (defn- computed-path-step [ctx source node key-type]
   (let [env (:env ctx)
-        keys (t/members env key-type)
+        keys (mapcat expand-boolean (t/members env key-type))
         members (t/members env source)]
     (cond
       (every? #(or (#{:map-of :nil :never} (:t %)) (second (:java-map-classes %))) members)

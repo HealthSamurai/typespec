@@ -1195,8 +1195,8 @@
                                                          (default-arity n)))}}
                    (= :protocol kind) (assoc :protocol protocol))]))))
 
-(defn- factory-var [sym {:keys [file pos factory-arity factory-kind field-nodes record-map?
-                                class-name class-interfaces]} fdef diags]
+(defn- factory-var [env sym {:keys [file pos factory-arity factory-kind field-nodes record-map?
+                                    class-name class-interfaces]} fdef diags]
   (let [contracts (get-in fdef [:type :arities])
         return-only (get-in fdef [:type :ret])
         matches? (fn [arity] (and (= factory-arity (count (:params arity)))
@@ -1217,7 +1217,9 @@
                          (assoc (t/class-type class-name) :interfaces class-interfaces)
                          :else t/unknown)
         arities (if (seq valid)
-                  valid
+                  (mapv (fn [arity]
+                          (update arity :params #(mapv (partial t/intersect-input env) % params)))
+                        valid)
                   [{:params params :ret (or return-only default-result)}])]
     (when (and fdef (some (complement matches?) contracts))
       (note diags fdef fdef "TSP2790"
@@ -1332,7 +1334,7 @@
                    (for [[sym d] (:defns acc)
                          :let [fd (get-in acc [:fdefs sym])]]
                      [sym (if (contains? d :factory-arity)
-                            (cond-> (factory-var sym d fd diags)
+                            (cond-> (factory-var env sym d fd diags)
                               (:prior-defn d) (assoc :prior-defn
                                                      (function-var env operator-env sym (:prior-defn d) nil diags)))
                             (function-var env operator-env sym d fd diags))]))

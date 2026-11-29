@@ -604,6 +604,8 @@
       (#{:any :unknown} tt) (or (not (:non-nil? t)) (sub? env s some-t))
       (= :never st) true
       (= :any st) (not *contract-subtyping*)
+      (= :intersection tt) (every? #(sub? env s %) (:types t))
+      (= :intersection st) (boolean (some #(sub? env % t) (:types s)))
       (= :unknown st) (cond
                         (and (:non-nil? s) (= :some tt)) true
                         (and (:non-nil? s) (= :nil tt)) false
@@ -914,6 +916,19 @@
           (= :proved (:status (contract-sub-result right left))) b
           :else (scalar-intersection left right))))))
 
+(defn intersect-input
+  "Values admitted by both the declared parameter and the runtime constraint."
+  [env declared required]
+  (if (= unknown required)
+    declared
+    (let [input (resolve-t env declared)]
+      (cond
+        (#{:unknown :any} (:t input)) required
+        (sub? env declared required) declared
+        (sub? env required declared) required
+        :else (or (narrower-scalar-contract env #{} declared required)
+                  {:t :intersection :types [declared required]})))))
+
 (defn- merge-spec-maps [env seen a b]
   (let [required (merge (:req a) (:req b))
         optional (apply dissoc (merge (:opt a) (:opt b)) (keys required))
@@ -1003,6 +1018,7 @@
       :ref (show-kw (:name t))
       :class (:name t)
       :atom (str "(t/atom " (show (:of t)) ")")
+      :intersection (str "(t/and " (str/join " " (map show (:types t))) ")")
       :union (cond
                (= seqable-type t) "seqable?"
                (= count-input-type t) "t/count-input"

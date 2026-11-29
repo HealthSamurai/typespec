@@ -67,6 +67,32 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest every-predicate-refines-required-and-optional-spec-fields
+  (let [rules (parse/parse-string "rules.clj" "(ns rules)
+(defn text-entry? [[_ value]] (string? value))")
+        api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [rules :as r]))
+(s/def ::label (s/nilable string?))
+(s/def ::retries int?)
+(s/def ::deployment (s/keys :req-un [::label] :opt-un [::retries]))
+(s/fdef render :args (s/cat :deployment ::deployment) :ret string?)
+(defn render [deployment]
+  (if (every? r/text-entry? deployment)
+    (str (subs (:label deployment) 1) (subs (get deployment :retries \"unset\") 0))
+    \"invalid\"))
+(s/def ::strict-label string?)
+(s/def ::open (s/keys :req-un [::strict-label]))
+(s/fdef catch-extra :args (s/cat :deployment ::open) :ret string?)
+(defn catch-extra [deployment]
+  (if (every? r/text-entry? deployment) \"ok\" (subs 42 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render {:label \"ready\"})
+(a/render {:label nil})
+(a/render {:label \"ready\" :retries \"1\"})")
+        issues (:diagnostics (check/check-files [client rules api] {}))]
+    (is (= [["api.clj" 14 "TSP2345"] ["client.clj" 4 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest every-predicate-refines-elements-of-a-typed-map
   (let [rules (parse/parse-string "rules.clj" "(ns rules)
 (defn text-entry? [[_ value]] (string? value))")

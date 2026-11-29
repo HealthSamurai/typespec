@@ -1167,23 +1167,51 @@
        (when-not (every? #(= t/never (second %)) parts) member)])
     (every-uniform-parts member (split (:of member)) #(assoc member :of %))))
 
-(defn- with-narrowed-map-entries [env member entries]
+(defn- narrowed-map-entry-types [env original entries]
   (if (= t/never entries)
-    (assoc member :k t/never :v t/never)
-    (let [pairs (map :items (t/members env entries))]
+    [t/never t/never]
+    (let [pairs (map :items (t/members env entries))
+          assumption (t/assumption entries)]
       (if (and (seq pairs) (every? #(= 2 (count %)) pairs))
-        (t/with-assumption (assoc member :k (apply t/union (map first pairs))
-                                         :v (apply t/union (map second pairs)))
-                           (or (t/assumption member) (t/assumption entries)))
-        member))))
+        [(t/with-assumption (apply t/union (map first pairs)) assumption)
+         (t/with-assumption (apply t/union (map second pairs)) assumption)]
+        original))))
+
+(defn- every-map-of-parts [env split member]
+  (let [key (:k member)
+        value (:v member)]
+    (every-uniform-parts member (split (t/map-entry-type key value))
+                         (fn [entries]
+                           (let [[k v] (narrowed-map-entry-types env [key value] entries)]
+                             (assoc member :k k :v v))))))
+
+(defn- every-map-shape-parts [env split member]
+  (let [check-fields (fn [fields]
+                       (into (or (empty fields) {})
+                             (map (fn [[k v]]
+                                    [k (if (= t/never v)
+                                         [t/never t/never]
+                                         (let [key (literal-type k)
+                                               [accepted rejected] (split (t/map-entry-type key v))]
+                                           [(second (narrowed-map-entry-types env [key v] accepted)) rejected]))]))
+                             fields))
+        required (check-fields (:req member))
+        optional (check-fields (:opt member))]
+    [(when-not (some #(= t/never (first %)) (vals required))
+       (assoc member :req (update-vals required first) :opt (update-vals optional first)))
+     (when (or (not (:complete-keys? member)) (:map-index member)
+               (some #(not= t/never (second %)) (concat (vals required) (vals optional))))
+       member)]))
 
 (defn- every-collection-parts [env split member]
   (cond
     (= :nil (:t member)) [member nil]
     (and (= :coll (:t member)) (= :vector (:kind member))) (every-vector-parts split member)
     (and (= :map-of (:t member)) (not (:java-map-classes member)))
-    (every-uniform-parts member (split (t/map-entry-type (:k member) (:v member)))
-                         (partial with-narrowed-map-entries env member))
+    (every-map-of-parts env split member)
+    (and (= :map (:t member)) (not (:record member)) (not (:java-map-classes member))
+         (<= (+ (count (:req member)) (count (:opt member))) map-path-budget))
+    (every-map-shape-parts env split member)
     :else [member member]))
 
 (defn- every-collection-contexts [ctx head predicate source]

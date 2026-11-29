@@ -2101,6 +2101,14 @@
     :lit (not (string? (:val member)))
     :prim (or (#{:int :double :boolean :keyword :symbol :uuid} (:name member))
               (and (not seq-input?) (#{:map :set} (:name member))))
+    :class (when-let [^Class cls (final-value-class member)]
+             (if seq-input?
+               (not (t/sub? {} member t/seqable-type))
+               (not (or (and (.isAssignableFrom java.util.RandomAccess cls)
+                             (.isAssignableFrom java.util.List cls))
+                        (some #(.isAssignableFrom ^Class % cls)
+                              [clojure.lang.Indexed CharSequence java.util.regex.Matcher
+                               java.util.Map$Entry clojure.lang.Sequential])))))
     false))
 
 (defn- vector-pattern-operation [pattern]

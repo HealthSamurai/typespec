@@ -1262,6 +1262,25 @@
     (is (= [["client.clj" 7 "TSP2345"]] (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest positional-destructuring-checks-final-jvm-sources
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]) (:import [java.time Instant]))
+(s/fdef head :args (s/cat :value (partial instance? Instant)))
+(defn head [value] (let [[x] value] x))
+(s/fdef rest-of :args (s/cat :value (partial instance? Instant)))
+(defn rest-of [value] (let [[& xs] value] xs))
+(s/fdef unchanged :args (s/cat :value (partial instance? Instant)) :ret (partial instance? Instant))
+(defn unchanged [value] (let [[:as original] value] original))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]) (:import [java.time Instant]))
+(a/unchanged Instant/EPOCH)
+(nth Instant/EPOCH 0 :fallback)
+(nth Instant/EPOCH -1 :fallback)
+(let [[c] (StringBuilder. \"abc\")] c)
+(let [[a & xs] (StringBuffer. \"abc\")] [a xs])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 3 "TSP2345"] ["api.clj" 5 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest final-java-character-sequences-preserve-positional-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef letter :args (s/cat :x char?) :ret char?)

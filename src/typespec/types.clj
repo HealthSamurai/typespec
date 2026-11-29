@@ -1963,9 +1963,11 @@
 (defn refine-count-predicate
   "Apply a recognized count predicate to a known collection or string shape."
   [ctx input predicate]
-  (when-let [shape (count-shape input)]
-    (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
-      (refine-count-bounds shape bounds))))
+  (let [shapes (mapv count-shape (if (= :union (:t input)) (:types input) [input]))]
+    (when (every? some? shapes)
+      (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
+        (vary-meta (apply union (map #(refine-count-bounds % bounds) shapes))
+                   merge (meta input))))))
 
 (defn- count-range-spec [ctx forms]
   (when (= 2 (count forms))

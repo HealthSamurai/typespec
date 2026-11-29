@@ -126,6 +126,40 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest merge-with-uses-the-first-record-as-its-result-class
+  (let [result (checked
+                "(ns sample.merge-record (:require [clojure.spec.alpha :as s]))
+(defrecord Row [rank])
+(defrecord Counter [^long n])
+(s/fdef accept :args (s/cat :row Row) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef int-only :args (s/cat :n int?) :ret int?)
+(defn int-only [n] n)
+(defn merged [] (merge-with + (->Row 4) {:rank 3}))
+(defn plain [] (merge-with + nil (->Row 4)))
+(defn spread [] (apply merge-with + [nil (->Row 4)]))
+(defn counter [] (merge-with + (->Counter 1) {:n 2.5}))
+(defn bad [] (merge-with + (->Row \"oops\") {:rank 3}))
+(defn typed [^Row row] (merge-with + row {:rank 3}))
+(defn typed-plain [^Row row] (merge-with + nil row))
+(defn combine-longs [a b] {:pre [(int? a) (number? b)]} (+ (double a) b))
+(defn multi-counter [] (merge-with combine-longs (->Counter 1) {:n 2.5} {:n 3.5}))"
+                "(ns sample.client (:require [sample.merge-record :as a]))
+(a/accept (a/merged))
+(inc (:rank (a/merged)))
+(a/accept (a/plain))
+(inc (:rank (a/plain)))
+(a/accept (a/spread))
+(a/int-only (:n (a/counter)))
+(a/accept (a/typed (a/->Row 1)))
+(a/accept (a/typed-plain (a/->Row 1)))
+(a/int-only (:n (a/multi-counter)))")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 9 "TSP2345"]
+            ["provider.cljc" 12 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest merge-uses-the-first-record-as-its-result-class
   (let [result (checked
                 "(ns sample.merge-record (:require [clojure.spec.alpha :as s]))

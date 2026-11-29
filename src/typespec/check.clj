@@ -6967,6 +6967,17 @@
              :req (into {} (map (fn [[key boxed]] [key (or boxed t/unknown)])) record-fields)))
     type))
 
+(defn- finish-map-merge [env record shape]
+  (if record
+    (reduce (fn [shape [key boxed]]
+              (if boxed (assoc-in shape [:req key] boxed) shape))
+            (assoc shape :record record)
+            (:record-fields (source-record-layout env (:class record))))
+    (dissoc shape :record)))
+
+(defn- open-merged-record [left]
+  (assoc unchecked-map-shape :req (zipmap (keys (:req left)) (repeat t/unknown))))
+
 (defn- merge-map-branch [env members]
   (let [[left & overlays :as maps] (remove #(= :nil (:t %)) members)
         record (:record (first members))
@@ -6978,18 +6989,11 @@
                 (let [base (if (= :map-of (:t left)) (indexed-map-shape left) left)]
                   (reduce #(reduce-kv assoc-map-key %1 (:req %2)) base overlays))
                 (some indexed? maps)
-                (if record
-                  (assoc unchecked-map-shape :req (zipmap (keys (:req left)) (repeat t/unknown)))
-                  (t/prim :map))
+                (if record (open-merged-record left) (t/prim :map))
                 :else (reduce merge-map-shapes
                               (map #(if (= :prim (:t %)) (assoc empty-map-shape :complete-keys? false) %) maps)))]
     ;; merge starts with its first argument, using {} when that argument is nil.
-    (if record
-      (reduce (fn [shape [key boxed]]
-                (if boxed (assoc-in shape [:req key] boxed) shape))
-              (assoc shape :record record)
-              (:record-fields (source-record-layout env (:class record))))
-      (dissoc shape :record))))
+    (finish-map-merge env record shape)))
 
 (defn- merge-input-types [ctx inputs]
   (let [env (:env ctx)]
@@ -7036,16 +7040,25 @@
           left (concat (:req right) (remove (comp #{t/never} val) (:opt right)))))
 
 (defn- merge-with-input-types [ctx types combine]
-  (let [types (mapv #(t/resolve-t (:env ctx) (eff ctx %)) types)]
+  (let [env (:env ctx)
+        types (mapv #(t/resolve-t env (eff ctx %)) types)]
     (cond
       (some #{t/never} types) t/never
       (every? #(or (= t/nil-t %) (= (t/lit false) %)) types) t/nil-t
       (= 1 (count types)) (first types)
       :else
-      (let [maps (remove #{t/nil-t} types)]
-        (if (every? :complete-keys? maps)
-          (t/with-assumption (reduce (partial combine-map-fields combine) maps) (some t/assumption types))
-          t/unknown)))))
+      (let [members (mapv #(merge-record-shape env %) types)
+            record (:record (first members))
+            maps (remove #{t/nil-t} members)
+            shape (cond
+                    (every? :complete-keys? maps)
+                    (reduce (fn [left right] (finish-map-merge env record (combine-map-fields combine left right)))
+                            (finish-map-merge env record (first maps)) (rest maps))
+                    (and (some :record maps) (every? map-assoc-source? maps))
+                    (if record
+                      (finish-map-merge env record (open-merged-record (first members)))
+                      (t/prim :map)))]
+        (if shape (t/with-assumption shape (some t/assumption types)) t/unknown)))))
 
 (defmethod special 'merge-with [ctx node _]
   (if-let [[f & args] (seq (args-of node))]

@@ -678,7 +678,7 @@
 
 (defn type-ctx [file fail]
   (assoc (select-keys file [:ns :aliases :refers :imports :refer-clojure :defined-symbols
-                           :local-source-class-names :brands :integer-var-values])
+                           :local-source-class-names :brands :literal-var-values])
          :fail fail))
 
 (defn- map-pattern-keys
@@ -1230,12 +1230,16 @@
                  :spec-form (parse/node->data body)
                  :spec-context (assoc (dissoc (type-ctx file nil) :fail) :spec? true)}])))
 
-(defn- stable-integer-var-values [env]
+(defn- stable-literal-var-values [env]
   (into {} (keep (fn [sym]
-                   (let [{:keys [literal-root constant]} (stable-var-initializer env sym)
-                         type (or literal-root (:type constant))]
-                     (when (and (= :lit (:t type)) (integer? (:val type)))
-                       [sym (:val type)]))))
+                   (let [{:keys [literal-root constant set-root]} (stable-var-initializer env sym)
+                         type (or literal-root (:type constant))
+                         values (cond-> {}
+                                  (and (= :lit (:t type)) (integer? (:val type)))
+                                  (assoc :integer (:val type))
+                                  (and set-root (not-any? (comp char? :val) set-root))
+                                  (assoc :set set-root))]
+                     (when (seq values) [sym values]))))
         (keys (:var-declarations env))))
 
 (defn- collect-file [acc file spec-definitions diags]
@@ -1491,9 +1495,9 @@
                      origins)
         files (mapv #(assoc % :defined-symbols (get-in names [:ns-defs (:ns %)])) files)
         source-class-imports (collect-source-class-imports files)
-        integer-var-values (stable-integer-var-values names)
+        literal-var-values (stable-literal-var-values names)
         files (mapv #(assoc (with-source-class-imports % source-class-imports)
-                            :integer-var-values integer-var-values)
+                            :literal-var-values literal-var-values)
                     files)
         spec-definitions (into {} (for [file files form (declaration-forms file)
                                         :when (= 'clojure.spec.alpha/def (head file form))

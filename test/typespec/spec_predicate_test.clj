@@ -651,6 +651,46 @@
     (is (= [:api/title :schema/alias :schema/maybe-title]
            (get dependencies :schema/maybe-title)))))
 
+(deftest spec-literal-set-vars-distinguish-lookup-from-membership
+  (let [options (parse/parse-string "options.clj" "(ns options)
+(def states #{:idle :ready false nil 'sleep})
+(def ^:dynamic *mutable* #{:ready})
+(def overridden #{:ready})")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s] [options :as o :refer [states]]))
+(s/def ::lookup states)
+(s/def ::membership #(contains? o/states %))
+(s/def ::alternative (some-fn o/states string?))
+(s/def ::mutable o/*mutable*)
+(s/def ::overridden o/overridden)
+(s/def ::shadow (fn [states] (contains? states states)))
+(s/fdef lookup :args (s/cat :state ::lookup))
+(defn lookup [state] state)
+(s/fdef membership :args (s/cat :state ::membership))
+(defn membership [state] state)
+(s/fdef alternative :args (s/cat :state ::alternative))
+(defn alternative [state] state)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [options :as o]))
+(a/lookup :ready)
+(a/lookup 'sleep)
+(a/lookup false)
+(a/lookup nil)
+(a/lookup :pending)
+(a/membership :idle)
+(a/membership false)
+(a/membership nil)
+(a/membership :pending)
+(a/alternative \"custom\")
+(a/alternative :idle)
+(a/alternative nil)
+(with-redefs [o/overridden #{:pending}] :done)")
+        issues (:diagnostics (check/check-files [client options api] {}))]
+    (is (= [["api.clj" 5 "TSP9002"] ["api.clj" 6 "TSP9002"] ["api.clj" 7 "TSP9002"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 10 "TSP2345"] ["client.clj" 13 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-integer-ranges-read-stable-var-bounds
   (let [limits (parse/parse-string "limits.clj" "(ns limits)
 (def ^:const lower 3)

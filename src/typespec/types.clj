@@ -325,14 +325,15 @@
     neg-int? (fixed-int-range Long/MIN_VALUE 0)
     nil))
 
-(defn- integer-bound [ctx value]
-  (cond
-    (integer? value) value
-    (symbol? value)
+(defn- source-var-value [ctx value kind]
+  (when (and (symbol? value) (not (contains? (:locals ctx) value)))
     (let [target (if-let [n (namespace value)]
                    (symbol (str (get (:aliases ctx) (symbol n) n)) (name value))
                    (get (:refers ctx) value (when-let [n (:ns ctx)] (symbol (str n) (name value)))))]
-      (get (:integer-var-values ctx) target))))
+      (get-in ctx [:literal-var-values target kind]))))
+
+(defn- integer-bound [ctx value]
+  (if (integer? value) value (source-var-value ctx value :integer)))
 
 (defn- int-range-spec-type [ctx form]
   (when (= 3 (count form))
@@ -1215,6 +1216,10 @@
     (literal-set-values (second form) true true)
     (literal-set-values form false false)))
 
+(defn- source-set-type [ctx form membership?]
+  (when-let [members (source-var-value ctx form :set)]
+    (apply union (if membership? members (filter :val members)))))
+
 (defn- parse-literal-set [ctx form quoted?]
   (when-let [values (literal-set-values form (or quoted? (not (:spec? ctx))) quoted?)]
     (cond
@@ -1280,12 +1285,13 @@
           op (core-name ctx head)]
       (case op
         contains? (when (and (parameter? value) (empty? more))
-                    (when-let [values (runtime-literal-set-values arg)]
-                      (when-not (and (::reader-fn ctx)
-                                     (some #(and (simple-symbol? %)
-                                                 (re-matches #"%(?:&|[0-9]+)?" (name %)))
-                                           values))
-                        (literal-set-type values))))
+                    (or (when-let [values (runtime-literal-set-values arg)]
+                          (when-not (and (::reader-fn ctx)
+                                         (some #(and (simple-symbol? %)
+                                                     (re-matches #"%(?:&|[0-9]+)?" (name %)))
+                                               values))
+                            (literal-set-type values)))
+                        (when-not (parameter? arg) (source-set-type ctx arg true))))
         instance? (when (and (parameter? value) (empty? more))
                     (instance-predicate-type ctx arg))
         and (let [checks (mapv (fn [clause] [clause (predicate-expression-type ctx parameter? clause)])
@@ -1334,7 +1340,8 @@
   (or (some->> (runtime-literal-set-values form) (filter identity) literal-set-type)
       (cond
         (symbol? form) (let [predicate (core-name ctx form)]
-                         (or (qualification-target predicate) (builtin-predicate-type predicate)))
+                         (or (qualification-target predicate) (builtin-predicate-type predicate)
+                             (source-set-type ctx form false)))
         (seq? form) (let [[head & predicates] form
                           combinator (core-name ctx head)]
                       (if (#{'every-pred 'some-fn} combinator)
@@ -1785,6 +1792,7 @@
                            predicate (if (:spec? ctx) core nm)
                            qualification (qualification-target core)]
                        (or (get (:type-vars ctx) nm) qualification (builtin-predicate-type predicate)
+                           (when (:spec? ctx) (source-set-type ctx form false))
                            (case nm
                              t/unknown unknown
                              t/never never

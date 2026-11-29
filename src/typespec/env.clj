@@ -950,17 +950,17 @@
              (empty? extra) (plain-precondition-node? subject))
         (list 'count (:val subject))))))
 
-(defn- vector-size-facts [file vectors test]
+(defn- sized-value-facts [file value-types test]
   (let [head (precondition-head file test)
         args (rest (:children test))]
     (cond
-      (= 'and head) (mapcat #(vector-size-facts file vectors %) args)
+      (= 'and head) (mapcat #(sized-value-facts file value-types %) args)
       (#{'= '< '<= '> '>= 'zero? 'pos? 'neg?} head)
       (let [terms (mapv #(precondition-count-term file %) args)
-            subject (some #(when (seq? %) (second %)) terms)]
-        (when (and (contains? vectors subject) (every? some? terms))
-          (when-let [type (t/refine-count-predicate {} (t/prim :vector)
-                                                   (list 'fn [subject] (cons head terms)))]
+            subject (some #(when (seq? %) (second %)) terms)
+            base (get value-types subject)]
+        (when (and base (every? some? terms))
+          (when-let [type (t/refine-count-predicate {} base (list 'fn [subject] (cons head terms)))]
             [[subject type test]]))))))
 
 (defn pre-facts
@@ -970,10 +970,12 @@
     (let [bindings (frequencies (parameter-bindings params))
           file (update file :locals #(into (set %) (keys bindings)))
           facts (mapcat #(concat (condition-facts env file %) (precondition-key-facts env file %)) tests)
-          vectors (into #{} (keep (fn [[param type _ path]]
-                                    (when (and (nil? path) (= (t/prim :vector) type)) param)))
-                        facts)
-          sizes (when (seq vectors) (mapcat #(vector-size-facts file vectors %) tests))]
+          value-types (into {} (keep (fn [[param type _ path]]
+                                       (when (and (nil? path) (= :prim (:t type))
+                                                  (#{:vector :string} (:name type)))
+                                         [param type])))
+                            facts)
+          sizes (when (seq value-types) (mapcat #(sized-value-facts file value-types %) tests))]
       (filter #(= 1 (get bindings (first %)))
               (concat facts sizes)))))
 

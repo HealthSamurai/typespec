@@ -1318,6 +1318,40 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest string-size-preconditions-use-utf16-in-bodies-and-callers
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn label [value]
+  {:pre [(string? value) (<= 2 (count value) 4)]}
+  (count value))
+(defn none [value]
+  {:pre [(string? value) (zero? (count value)) (pos? (count value))]}
+  :impossible)
+(s/fdef nonempty-count :args (s/cat :value string?) :ret pos-int?)
+(defn nonempty-count [value]
+  {:pre [(string? value) (pos? (count value))]}
+  (count value))
+(defn any-count [value]
+  {:pre [(pos? (count value))]}
+  (count value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label \"😀\")
+(a/label \"a\")
+(a/label \"abcde\")
+(a/label [:one :two])
+(a/none \"x\")
+(a/nonempty-count \"😀\")
+(a/any-count [:one])
+(a/any-count \"x\")")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 6 "TSP114-01"] ["api.clj" 11 "TSP210-01"]
+            ["api.clj" 13 "TSP210-01"] ["api.clj" 14 "TSP210-01"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "[:string {:min 1}]" (main/type-at result "api.clj" 11 10)))))
+
 (deftest vector-size-preconditions-check-cross-namespace-arguments
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn size-of [xs]

@@ -44,6 +44,29 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str (:diagnostics result)))))
 
+(deftest leading-guard-argument-survives-an-error-in-the-tail
+  (let [rules (parse/parse-string "rules.clj" "(ns rules (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/def ::rank int?)
+(s/def ::entry (s/keys :req-un [::label] :opt-un [::rank]))
+(s/fdef usable? :args (s/cat :enabled boolean? :entry (s/nilable ::entry)) :ret any?)
+(defn usable? [enabled entry] (and entry enabled (pos? (:rank entry))))
+(s/fdef invalid? :args (s/cat :enabled boolean? :entry (s/nilable ::entry)) :ret any?)
+(defn invalid? [enabled entry] (or entry (and enabled (pos? (:rank entry)))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [clojure.spec.alpha :as s] [rules :as r]))
+(s/fdef label :args (s/cat :enabled boolean? :entry (s/nilable ::r/entry)) :ret string?)
+(defn label [enabled entry] (let [usability (r/usable? enabled entry)] (if usability (subs (:label entry) 0) \"\")))
+(s/fdef on-failure :args (s/cat :enabled boolean? :entry (s/nilable ::r/entry)) :ret string?)
+(defn on-failure [enabled entry] (if (r/usable? enabled entry) \"\" (subs (:label entry) 0)))
+(s/fdef no-prefix :args (s/cat :enabled boolean? :entry (s/nilable ::r/entry)) :ret string?)
+(defn no-prefix [enabled entry] (if (r/invalid? enabled entry) (subs (:label entry) 0) \"\"))")
+        result (check/check-files [rules client] {})
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 5 "TSP2531"] ["client.clj" 7 "TSP2531"]
+            ["rules.clj" 6 "TSP2531"] ["rules.clj" 8 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest scalar-and-collection-predicates-preserve-filtered-tuple-fields
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::entry (s/tuple string? int?))

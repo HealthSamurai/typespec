@@ -151,6 +151,11 @@
                                    (first %)))
                  (tree-seq vector? seq plan))))
 
+(defn leading-truth-projection [{[op tests] :plan}]
+  (when (and (= :and op) (= [:truth] (first tests)) (next tests))
+    ;; A falsy first argument returns immediately, whatever follows it.
+    {:mode :checked :domain t/unknown :plan [:and [[:truth] [:opaque]]]}))
+
 (defn evidence-type?
   "A source type can support an independent proof when expansion has no unchecked leaves."
   ([env ty] (evidence-type? env ty false))

@@ -11890,6 +11890,9 @@
     (letfn [(finish [sym result]
               (swap! solved assoc sym result)
               result)
+            (record-projections [sym arity projections]
+              (swap! summaries assoc sym {:mode :checked :arity arity :projections projections})
+              (finish sym :checked))
             (reject! [candidate code message reason]
               (when-let [node (get-in candidate [:claim :node])]
                 (swap! diagnostics conj {:code code :severity :error :file (get-in candidate [:entry :file])
@@ -11931,12 +11934,18 @@
                           (finish sym (or dependency-error :unsupported)))
 
                       (not (body-valid? candidate))
-                      (do (reject! candidate "TSP250-03" "guard body has type errors" :body-errors)
-                          (finish sym :invalid))
+                      (let [leading (into (sorted-map)
+                                          (keep (fn [[i projection]]
+                                                  (when-let [prefix (guards/leading-truth-projection projection)]
+                                                    [i prefix])))
+                                          projections)]
+                        (if (seq leading)
+                          (record-projections sym arity leading)
+                          (do (reject! candidate "TSP250-03" "guard body has type errors" :body-errors)
+                              (finish sym :invalid))))
 
                       projections
-                      (do (swap! summaries assoc sym {:mode :checked :arity arity :projections projections})
-                          (finish sym :checked))
+                      (record-projections sym arity projections)
 
                       :else
                       (let [[yes no] (guards/split proof-env plan domain)]

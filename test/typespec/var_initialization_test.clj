@@ -677,6 +677,37 @@ p/reassigned")
            (mapv (fn [[row col]] (main/type-at result "consumer.clj" row col))
                  [[4 9] [6 9] [8 1] [9 1]])))))
 
+(deftest stable-literal-collection-roots-are-typed-at-var-reads
+  (let [result (checked "(def deployment {:mode :ready :port 443})
+(def invalid {:mode :ready :port \"443\"})
+(defonce cert [\"root\" 2])
+(def bad-cert [42 2])
+(def ^:dynamic *dynamic-deployment* {:mode :ready :port 443})
+(def replaced {:mode :ready :port 443})
+(defn replace! [] (alter-var-root #'replaced (constantly {:mode :ready :port \"changed\"})))
+(def rebound {:mode :ready :port 443})
+(def calculated {:mode :ready :port (+ 400 43)})"
+                        "(clojure.spec.alpha/def ::mode #{:ready})
+(clojure.spec.alpha/def ::port int?)
+(clojure.spec.alpha/fdef deploy :args
+  (clojure.spec.alpha/cat :opts (clojure.spec.alpha/keys :req-un [::mode ::port])
+                         :cert (clojure.spec.alpha/tuple string? int?)) :ret int?)
+(defn deploy [{:keys [port]} [_ generation]] (+ port generation))
+(deploy p/deployment p/cert)
+(deploy p/invalid p/cert)
+(deploy p/deployment p/bad-cert)
+(deploy p/*dynamic-deployment* p/cert)
+(deploy p/replaced p/cert)
+(with-redefs [p/rebound {:mode :ready :port \"changed\"}] (deploy p/rebound p/cert))
+(deploy p/calculated p/cert)")
+        diagnostics (:diagnostics result)]
+    (is (= [["consumer.clj" 9 "TSP2322"] ["consumer.clj" 10 "TSP2345"]
+            ["consumer.clj" 11 "TSP210-01"] ["consumer.clj" 12 "TSP210-01"]
+            ["consumer.clj" 13 "TSP210-01"] ["consumer.clj" 13 "TSP210-01"]
+            ["consumer.clj" 14 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest literal-const-collections-preserve-map-fields-and-tuple-positions
   (let [result (checked "(def ^:const deployment {:mode :auto :port 443})
 (def ^:const invalid {:mode :auto :port \"443\"})

@@ -2815,7 +2815,7 @@
                 (when *rets* (swap! *rets* assoc sym type))
                 type))))))
 
-(defn- scalar-initializer-type [ctx sym {:keys [file node literal?]}]
+(defn- initializer-type [ctx sym {:keys [file node literal?]}]
   (or (get @*rets* sym)
       (do (swap! *rets* assoc sym t/unknown)
           (let [context {:env (:env ctx) :file file :opts (:opts ctx)
@@ -2912,17 +2912,20 @@
               (let [ty (quietly {:env (:env ctx) :file file :opts (:opts ctx) :locals {} :load-time? true} node)]
                 (swap! *rets* assoc sym ty)
                 ty)))
-      (let [{:keys [constant hint hinted-function literal-root conversion-initializer regex-initializer]}
+      (let [{:keys [constant hint hinted-function literal-root collection-initializer
+                    conversion-initializer regex-initializer]}
             (env/unique-var-initializer (:env ctx) sym)
             rewritten? (get-in ctx [:env :var-declarations sym :root-may-change?])]
         (or (:type constant)
             (when (and (:node constant) (or (:literal? constant) (not rewritten?)))
-              (scalar-initializer-type ctx sym constant))
+              (initializer-type ctx sym constant))
             hinted-function
             (:type hint)
             (when (and (not rewritten?) (not (:guards-disabled? ctx)))
               (or literal-root
-                  (when conversion-initializer (scalar-initializer-type ctx sym conversion-initializer))
+                  (when (and collection-initializer (env/stable-var-initializer (:env ctx) sym))
+                    (initializer-type ctx sym collection-initializer))
+                  (when conversion-initializer (initializer-type ctx sym conversion-initializer))
                   (when regex-initializer (regex-initializer-type ctx sym regex-initializer)))))))))
 
 (defn- why-of [ctx init ty]

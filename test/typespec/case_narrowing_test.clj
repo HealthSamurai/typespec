@@ -353,6 +353,35 @@
         (pr-str issues))
     (is (str/includes? (:message (first issues)) "string?"))))
 
+(deftest numeric-class-predicates-refine-calls-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef scale :args (s/cat :value decimal?) :ret int?)
+(defn scale [^java.math.BigDecimal value] (.scale value))
+(s/fdef ratio-value :args (s/cat :value ratio?) :ret ratio?)
+(defn ratio-value [value] value)
+(s/fdef rational-value :args (s/cat :value rational?) :ret rational?)
+(defn rational-value [value] value)")
+        client (parse/parse-string "client.clj"
+                  "(ns client (:require [clojure.spec.alpha :as s] [api :as a]))
+(s/fdef scale :args (s/cat :value number?))
+(defn scale [value]
+  (let [decimal-value? (decimal? value)]
+    (when decimal-value? (a/scale value))))
+(s/fdef narrow :args (s/cat :value number?))
+(defn narrow [value]
+  (when (ratio? value) (a/ratio-value value))
+  (when (rational? value) (a/rational-value value)))
+(s/fdef wrong :args (s/cat :value number?))
+(defn wrong [value] (when (decimal? value) (a/ratio-value value)))
+(s/fdef floating :args (s/cat :value double?))
+(defn floating [value] (when (rational? value) (a/ratio-value \"unreachable\")))
+(s/fdef shadow :args (s/cat :value number?))
+(defn shadow [value] (let [ratio? (constantly true)] (when (ratio? value) (a/ratio-value value))))")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [["client.clj" 11 "TSP2345"] ["client.clj" 15 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest integer-predicate-narrows-ordinary-and-arbitrary-precision-values
   (let [source (parse/parse-string "api.clj"
                  "(ns api (:require [clojure.spec.alpha :as s]))

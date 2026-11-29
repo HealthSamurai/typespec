@@ -446,10 +446,6 @@
                (not= :extern (get-in ctx [:env :vars core-sym :source])))
       head)))
 
-(defn- referred-core-var [file sym]
-  (when-let [original (t/core-name file sym)]
-    (symbol "clojure.core" (name original))))
-
 (defn- guard-symbol [ctx node]
   (when (and (= :sym (:op node)) (not (contains? (:locals ctx) (:val node))))
     (let [file (:file ctx)
@@ -458,7 +454,7 @@
           sym (cond (namespace resolved) resolved
                     (or (get-in ctx [:env :vars local])
                         (contains? (get-in ctx [:env :ns-defs (:ns file)]) resolved)) local
-                    :else (referred-core-var file resolved))]
+                    :else (env/referred-core-var file resolved))]
       (when (and sym
                  (not (and (or (= "clojure.core" (namespace sym)) (= 'clojure.spec.alpha/valid? sym))
                            (= :extern (get-in ctx [:env :vars sym :source])))))
@@ -2182,7 +2178,7 @@
         (if (or (contains? (:var-declarations env) local) (get-in env [:vars local])
                 (contains? (:var-imports env) local) (contains? (:macros env) local))
           {:sym local :type (lookup-var-type ctx local)}
-          (let [c (referred-core-var file r)]
+          (let [c (env/referred-core-var file r)]
             {:sym (or c local) :type (when c (lookup-var-type ctx c))}))))))
 
 (defn- root-initialized? [ctx sym initializers at]
@@ -2239,7 +2235,7 @@
           core-root (if (or (qualified-symbol? resolved)
                             (contains? (get-in ctx [:env :ns-defs (:ns file)]) resolved))
                       full
-                      (referred-core-var file resolved))]
+                      (env/referred-core-var file resolved))]
       (or (:class constant) (:class hint) (get core/root-classes core-root)))))
 
 (defn- java-field-type [class-name]
@@ -4248,7 +4244,10 @@
         (do (report-unbound-var! ctx node sym) t/unknown)
 
         (and (not root-may-change?) (= 1 (get-in env [:root-definitions sym])))
-        (var-type ctx sym)))))
+        (var-type ctx sym)
+
+        (and (not root-may-change?) (contains? core/table sym))
+        (lookup-var-type ctx sym)))))
 
 (defn- referenced-var-value [ctx node member]
   (when (and (:var-symbols member) (not (:guards-disabled? ctx)))

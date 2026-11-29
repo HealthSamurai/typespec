@@ -274,6 +274,37 @@
   (is (= :root ((var identity) :root)))
   (is (thrown? clojure.lang.ArityException ((var identity)))))
 
+(deftest standard-library-var-values-use-built-in-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api
+  (:require [clojure.spec.alpha :as s] [clojure.string :as str])
+  (:refer-clojure :rename {subs cut}))
+(s/fdef title :args (s/cat :text string?) :ret string?)
+(defn title [text] (apply #'cut [text 0]))
+(s/fdef trim-title :args (s/cat :text string?) :ret string?)
+(defn trim-title [text] ((var-get #'str/trim) text))
+(#'cut 42 0)
+(apply #'cut [42 0])
+((deref #'str/trim) 42)
+(with-redefs [cut (fn [x _] x)] (#'cut 42 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/title \"yes\") 0)
+(subs (a/trim-title \" yes \") 0)
+(a/title 42)
+(a/trim-title :bad)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2345"] ["api.clj" 9 "TSP2345"] ["api.clj" 10 "TSP2345"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [file (parse/parse-string "rewrite.clj"
+                                "(ns rewrite (:refer-clojure :rename {subs cut})
+  (:require [clojure.spec.alpha :as s]))
+(defn override! [] (alter-var-root #'cut (constantly (fn [x _] x))))
+(s/fdef changed :args (s/cat) :ret int?)
+(defn changed [] (#'cut 42 0))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= ["TSP210-01"] (mapv :code issues)) (pr-str issues))))
+
 (deftest apply-uses-the-known-contract-behind-a-var
   (let [result (checked "(defn service [x y] (str x y))
 (clojure.spec.alpha/fdef service :args (clojure.spec.alpha/cat :x int? :y string?) :ret string?)"

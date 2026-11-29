@@ -2,6 +2,7 @@
   "Collects declarations from source text: s/def, s/fdef, {:t/sig ...}, type hints. No code is loaded."
   (:require [typespec.parse :as parse]
             [typespec.types :as t]
+            [typespec.core-types :as core]
             [typespec.recursive-types :as recursive]
             [typespec.type-operators :as operators]
             [typespec.externs :as externs]))
@@ -12,6 +13,10 @@
   (if-let [n (namespace sym)]
     (if-let [lib (get (:aliases file) (symbol n))] (symbol (str lib) (name sym)) sym)
     (get (:refers file) sym sym)))
+
+(defn referred-core-var [file sym]
+  (when-let [original (t/core-name file sym)]
+    (symbol "clojure.core" (name original))))
 
 (defn head [file node]
   (when (= :list (:op node))
@@ -116,14 +121,19 @@
   (when (and (= :sym (:op node)) (simple-symbol? (:val node)))
     (symbol (str (:ns file)) (name (:val node)))))
 
-(defn- literal-var-name [file node]
+(defn- literal-var-names [file node]
   (let [symbol-node (case (:op node)
                       :var (first (:children node))
                       :list (when (= 'var (head file node)) (second (:children node)))
                       nil)]
     (when (= :sym (:op symbol-node))
       (let [sym (resolve-sym file (:val symbol-node))]
-        (if (namespace sym) sym (var-name file symbol-node))))))
+        (if (namespace sym)
+          [sym]
+          (let [core-var (referred-core-var (assoc file :defined-symbols (::top-level-vars file)) sym)]
+            ;; A nested def may also intern a Var with this name.
+            (cond-> [(var-name file symbol-node)]
+              (contains? core/table core-var) (conj core-var))))))))
 
 (defn- dynamic-var? [node]
   (some #(or (= :dynamic (:val %)) (:dynamic (parse/node->data %))) (:meta node)))
@@ -528,9 +538,9 @@
                   data-initializer (when (and at-load? (#{'def 'defonce} operator))
                                      (initialized-var file form))
                   value (when (#{'def 'defonce} operator) (definition-initializer form))
-                  later-write (cond
-                                (= 'alter-var-root operator) (literal-var-name file target)
-                                (and (= 'def operator) value (not at-load?)) name)
+                  later-writes (cond
+                                 (= 'alter-var-root operator) (literal-var-names file target)
+                                 (and (= 'def operator) value (not at-load?) name) [name])
                   init? (or function-init? multimethod-init? (seq factories) data-initializer)
                   hinted-function (when data-initializer (hinted-var-function file target))
                   hint (when (and data-initializer (not hinted-function)) (hint-type file target))
@@ -550,7 +560,7 @@
                                 literal-root (assoc :literal-root literal-root)
                                 (and conversion (not constant)) (assoc :conversion-initializer conversion)
                                 regex-initializer? (assoc :regex-initializer {:node value :file file}))
-                  by-name (cond-> by-name later-write (assoc-in [later-write :root-may-change?] true))
+                  by-name (reduce #(assoc-in %1 [%2 :root-may-change?] true) by-name later-writes)
                   by-name (reduce (fn [acc sym]
                                     (cond-> acc
                                       data? (assoc-in [sym :tracks-root?] true)
@@ -567,7 +577,9 @@
                                                (identical? child target))))))
                       by-name (expression-children form operator))))]
     (into {}
-          (filter (fn [[_ entry]] (or (:tracks-root? entry) (seq (:initializers entry)))))
+          (filter (fn [[sym entry]]
+                    (or (:tracks-root? entry) (seq (:initializers entry))
+                        (and (:root-may-change? entry) (contains? core/table sym)))))
           (reduce (fn [acc file] (reduce #(collect %1 file %2 true) acc (:forms file))) {} files))))
 
 (defn unique-var-initializer [env sym]

@@ -12795,11 +12795,20 @@
 
 (defmethod special 'proxy [ctx node _]
   (let [[_ arguments] (args-of node)
-        inputs (when (= :vector (:op arguments))
-                 (mapv #(infer ctx %) (:children arguments)))]
+        parent (proxy-parent-class ctx node)
+        ^Class class (some-> parent t/load-class)
+        constructors (when class (java/constructors (if (.isInterface class) Object class) true))
+        arg-nodes (when (= :vector (:op arguments)) (:children arguments))
+        inputs (infer-java-arguments ctx arg-nodes constructors)]
     (if (some #{t/never} inputs)
       t/never
-      (or (some-> (proxy-parent-class ctx node) t/class-type) t/unknown))))
+      (do
+        (when (some? constructors)
+          (let [label (str "the " (java/short-name parent) " proxy constructor")]
+            (if (seq constructors)
+              (checked-java-overloads (assoc ctx :java-direct? true) node label arg-nodes inputs constructors)
+              (report! ctx node "TSP2339" (str label " has no available superclass constructor")))))
+        (or (some-> parent t/class-type) t/unknown)))))
 
 (defn- java-implementation-input [class-name]
   (let [type (t/class-type (if (= "char" class-name) "java.lang.Character" class-name))]

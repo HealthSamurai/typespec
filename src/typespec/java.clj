@@ -261,19 +261,24 @@
           (sort (map #(.getName ^Class %) specific)))))))
 
 (defn constructors
-  "Public constructor signatures. Returns nil if the signatures cannot be read."
-  [^Class cls]
-  (try
-    (->> (.getConstructors cls)
-         (map (fn [^Constructor ctor]
-                (with-signature-nullness
-                  {:params (mapv #(.getName ^Class %) (.getParameterTypes ctor))
-                   :varargs (.isVarArgs ctor)}
-                  ctor)))
-         (sort-by (juxt (comp count :params) :params))
-         vec)
-    (catch LinkageError _ nil)
-    (catch SecurityException _ nil)))
+  "Public constructor signatures, or generated signatures for a proxy superclass."
+  ([cls] (constructors cls false))
+  ([^Class cls proxy?]
+   (try
+     (let [constructors (if proxy?
+                          (remove (fn [^Constructor ctor] (Modifier/isPrivate (.getModifiers ctor)))
+                                  (.getDeclaredConstructors cls))
+                          (.getConstructors cls))]
+       (->> constructors
+            (map (fn [^Constructor ctor]
+                   (with-signature-nullness
+                     {:params (mapv #(.getName ^Class %) (.getParameterTypes ctor))
+                      :varargs (and (not proxy?) (.isVarArgs ctor))}
+                     ctor)))
+            (sort-by (juxt (comp count :params) :params))
+            vec))
+     (catch LinkageError _ nil)
+     (catch SecurityException _ nil))))
 
 (defn field-info
   "The declared JVM type and final modifier of a public field."

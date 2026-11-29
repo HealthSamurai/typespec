@@ -380,6 +380,26 @@
     (is (nil? (vreset! state nil))))
   (is (thrown? ClassCastException (vreset! (atom nil) :wrong))))
 
+(deftest proxy-checks-superclass-constructors-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn stream [] (proxy [java.io.ByteArrayOutputStream] [8]))
+(defn filter-stream []
+  (proxy [java.io.FilterInputStream] [(java.io.ByteArrayInputStream. (byte-array [65]))]))
+(defn runnable [] (proxy [java.lang.Runnable] [] (run [] nil)))
+(defn bad-type [] (proxy [java.io.ByteArrayOutputStream] [\"bad\"]))
+(defn bad-arity [] (proxy [java.io.ByteArrayOutputStream] [1 2]))
+(defn bad-interface [] (proxy [java.lang.Runnable] [1] (run [] nil)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (.size ^java.io.ByteArrayOutputStream (a/stream)))
+(inc (.read ^java.io.FilterInputStream (a/filter-stream)))
+(.run ^Runnable (a/runnable))
+(subs (.size ^java.io.ByteArrayOutputStream (a/stream)) 0)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 6 "TSP2345"] ["api.clj" 7 "TSP2554"]
+            ["api.clj" 8 "TSP2554"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest proxy-preserves-a-single-jvm-parent-type
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn stream [] (proxy [java.io.ByteArrayOutputStream] []))

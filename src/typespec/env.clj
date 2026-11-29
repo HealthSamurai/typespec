@@ -893,9 +893,9 @@
 (defn- literal-precondition-key [node]
   (when (plain-precondition-node? node)
     (case (:op node)
-      (:kw :str :bool) (:val node)
-      :num (when (integer? (:val node)) (:val node))
-      (:quote :list) (parse/quoted-symbol node)
+      (:kw :str :bool :nil) [(:val node)]
+      :num (when (integer? (:val node)) [(:val node)])
+      (:quote :list) (some-> (parse/quoted-symbol node) vector)
       nil)))
 
 (defn- precondition-projection [file expression]
@@ -914,7 +914,7 @@
             keys (mapv literal-precondition-key key-nodes)]
         (when (and (seq keys) (every? some? keys))
           (when-let [[param path] (precondition-projection file source)]
-            [param (into path keys)])))
+            [param (into path (map first) keys)])))
       nil)))
 
 (defn- precondition-key-facts [env file test]
@@ -926,7 +926,7 @@
       nil (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
             (precondition-key-facts env file expanded))
       contains? (when (empty? more)
-                  (when-some [key (literal-precondition-key key)]
+                  (when-let [[key] (literal-precondition-key key)]
                     (when-let [[param path] (precondition-projection file argument)]
                       [[param nil test (conj path key)]])))
       (let [[expression field-type]

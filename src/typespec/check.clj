@@ -306,6 +306,9 @@
                " may be nil, expected " (show-ref ctx expected))
      {:type-path path}]))
 
+(defn- show-map-key [key]
+  (if (nil? key) "nil" (str key)))
+
 (defn- fresh-field-problems [ctx actual fields]
   (for [[k v] (:req actual)
         :let [expected (get fields k)
@@ -316,7 +319,8 @@
       (if-let [nested (when (= :map (:t v))
                         (t/structural-mismatch-path (:env ctx) v expected result))]
         (conj (nested-type-problem ctx "TSP2322" (update nested :path #(into [k] %))) [:value k])
-        ["TSP2322" (str "value of " k ": " (t/show (eff ctx v)) " is not assignable to " (show-ref ctx expected)) nil [:value k]]))))
+        ["TSP2322" (str "value of " (show-map-key k) ": " (t/show (eff ctx v))
+                        " is not assignable to " (show-ref ctx expected)) nil [:value k]]))))
 
 (defn- fresh-problems [ctx actual expected]
   (let [env (:env ctx)
@@ -334,7 +338,7 @@
             (filter #(= "TSP2322" (first %)) (fresh-field-problems ctx actual shared)))
           (concat
            (for [k (keys (:req m)) :when (not (contains? (:req actual) k))]
-             ["TSP2741" (str "required key " k " of " (t/show expected) " is missing")])
+             ["TSP2741" (str "required key " (show-map-key k) " of " (t/show expected) " is missing")])
            (fresh-field-problems ctx actual (fields m))
            ;; An open inferred shape only describes the keys we have seen.
            (when (and (:fresh actual) (or (not (:inferred m)) (:complete-keys? m)))

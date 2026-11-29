@@ -1052,6 +1052,28 @@
         (pr-str issues))
     (is (= ["route" 'label] (:type-path (last issues))))))
 
+(deftest nil-map-key-preconditions-check-cross-namespace-calls
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn label [m]
+  {:pre [(map? m) (string? (get-in m [nil]))]}
+  (subs (get m nil) 0))
+(defn present [m]
+  {:pre [(map? m) (contains? m nil)]}
+  :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label {nil \"ready\"})
+(a/label {nil 7})
+(a/label {})
+(a/present {nil nil})
+(a/present {:other nil})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2741"]
+            ["client.clj" 6 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (every? true? (map str/starts-with? (map :message issues)
+                           ["value of nil:" "required key nil " "required key nil "])))))
+
 (deftest scalar-map-key-preconditions-check-cross-namespace-calls
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn label [m]

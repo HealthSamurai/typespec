@@ -1229,8 +1229,8 @@
         forms (if (= :map (:op (first forms))) (rest forms) forms)
         [dispatch & options] forms
         [option fallback & extra] options]
-    ;; Strings do not participate in Clojure's built-in derive relations.
-    ;; Only use that fact with the default hierarchy and a known fallback.
+    ;; Global derive requires a namespace-qualified parent. Literal dispatch
+    ;; narrowing also needs to know which method handles unmatched values.
     (when (or (empty? options)
               (and (= :kw (:op option)) (= :default (:val option))
                    (#{:kw :str :nil :num :bool :char} (:op fallback)) (empty? extra)))

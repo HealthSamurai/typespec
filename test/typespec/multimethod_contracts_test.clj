@@ -100,6 +100,43 @@
 (s/def ::count (s/keys :req-un [:render.count/method :render.count/payload]))
 (s/def ::request (s/or :text ::text :count ::count))\n")
 
+(deftest unqualified-keyword-dispatch-narrows-required-spec-fields
+  (let [provider (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def :text/kind #{:text})
+(s/def :count/kind #{:count})
+(s/def :text/message string?)
+(s/def :count/message int?)
+(s/def ::text (s/keys :req-un [:text/kind :text/message]))
+(s/def ::count (s/keys :req-un [:count/kind :count/message]))
+(s/def ::request (s/or :text ::text :count ::count))
+(s/fdef render :args (s/cat :request ::request) :ret string?)
+(defmulti render :kind)
+(s/fdef custom :args (s/cat :request ::request) :ret string?)
+(def tree (derive (make-hierarchy) :count :text))
+(defmulti custom :kind :hierarchy #'tree)
+(s/def :qualified-text/kind #{::text})
+(s/def :qualified-count/kind #{::count})
+(s/def ::qualified-text (s/keys :req-un [:qualified-text/kind :text/message]))
+(s/def ::qualified-count (s/keys :req-un [:qualified-count/kind :count/message]))
+(s/def ::qualified (s/or :text ::qualified-text :count ::qualified-count))
+(s/fdef qualified :args (s/cat :request ::qualified) :ret string?)
+(defmulti qualified :kind)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(defmethod a/render :text [{:keys [message]}] (subs message 1))
+(defmethod a/render :count [{:keys [message]}] (str (inc message)))
+(defmethod a/render :default [{:keys [message]}] (subs message 1))
+(defmethod a/custom :text [{:keys [message]}] (subs message 1))
+(defmethod a/qualified :api/text [{:keys [message]}] (subs message 1))
+(a/render {:kind :text :message \"ready\"})
+(a/render {:kind :count :message 4})
+(a/render {:kind :text :message 4})")
+        result (check/check-files [client provider] {})]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") [4 5 6 9])
+           (locations result))
+        (pr-str (:diagnostics result))))
+  (is (thrown? AssertionError (derive ::child :unqualified-parent)))
+  (is (isa? (derive (make-hierarchy) :child :unqualified-parent) :child :unqualified-parent)))
+
 (deftest string-dispatch-narrows-the-selected-spec-argument
   (let [provider (parse/parse-string "display.clj"
                                     (str "(ns catalog.display (:require [clojure.spec.alpha :as s]))"

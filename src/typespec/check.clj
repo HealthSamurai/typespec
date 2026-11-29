@@ -11955,16 +11955,20 @@
 
 (defn- narrow-dispatch-params [ctx types {:keys [arity index key default kind]} dispatch]
   (let [class? (= :class kind)
+        literal-kind (case (:op dispatch)
+                       :str string?
+                       :kw (when (simple-keyword? (:val dispatch)) keyword?)
+                       nil)
         narrow (when (and (= arity (count types)) (not= default (:val dispatch)))
                  (if class?
                    (class-dispatch-filter ctx dispatch)
-                   (when (and (= :str (:op dispatch)) (literal-node? dispatch))
+                   (when (and literal-kind (literal-node? dispatch))
                      #(when (= (:val dispatch) (:val %)) %))))]
     (if narrow
       (let [original (nth types index)
             alternatives (path-alternatives ctx original (if key [key] []) class?)
-            string-leaf? (fn [[leaf]] (and (= :lit (:t leaf)) (string? (:val leaf))))
-            matches (when (or class? (every? string-leaf? alternatives))
+            exact-leaf? (fn [[leaf]] (and (= :lit (:t leaf)) (literal-kind (:val leaf))))
+            matches (when (or class? (every? exact-leaf? alternatives))
                       (keep (fn [[leaf rebuild]] (some-> (narrow leaf) rebuild)) alternatives))]
         (if (seq matches)
           (assoc types index (t/with-assumption (apply t/union matches) (t/assumption original)))

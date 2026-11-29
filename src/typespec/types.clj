@@ -66,10 +66,12 @@
                          nullable?)
                   (recur more (assoc seen shape (count out)) (conj out x) nullable?))))
             [out nullable?]))
+        bound (when (and (not nullable?) (= 1 (count flat))) (:upper-bound (first flat)))
         result (cond (empty? flat) never
                      (some #(= :any (:t %)) flat) any
                      (some #(= :unknown (:t %)) flat)
                      (cond-> unknown
+                       bound (assoc :upper-bound bound)
                        (and (not nullable?) (every? :non-nil? flat)) (assoc :non-nil? true))
                      (= 1 (count flat)) (first flat)
                      :else {:t :union :types flat})]
@@ -605,6 +607,8 @@
       (= :unknown st) (cond
                         (and (:non-nil? s) (= :some tt)) true
                         (and (:non-nil? s) (= :nil tt)) false
+                        (when-let [bound (:upper-bound s)]
+                          (= :proved (:status (sub-result env bound t)))) true
                         :else (inconclusive! :unknown))
       (= :rigid tt) false
       ;; An arbitrary type parameter fits only itself and top (handled above):

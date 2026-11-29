@@ -171,7 +171,10 @@ reads the same Var from another namespace. It verifies the old and new
 snapshot types and rejects numeric writes through `reset-vals!`,
 `swap-vals!`, and `compare-and-set!`.
 
-The current acceptance has **0 errors and 44 warnings**. The unary
+The current acceptance has **0 errors and 43 warnings**. In
+`header-to-format`, a false result from `str/blank?` proves that
+`content-type` implements `CharSequence`. The `TSP210-01` at
+`http/formats.clj:207:58` disappears. The unary
 `keyword` contract accepts every input and removes the unchecked input
 warnings at `http.clj:73:73` and `http/routing.clj:126:46`.
 `format` supplies a string to `ex-info` at `http/formats.clj:138:26`,

@@ -1,6 +1,7 @@
 (ns typespec.guards
   "Compile unary guard bodies to bounded recipes over the type of a stable argument."
-  (:require [typespec.length :as length]
+  (:require [clojure.string :as str]
+            [typespec.length :as length]
             [typespec.types :as t]))
 
 (def ^:private predicates
@@ -120,6 +121,7 @@
                           (= 'clojure.core/empty? head) [:count-equal 0]
                           (#{'clojure.core/seq 'clojure.core/not-empty} head) [:not [:count-equal 0]]
                           (= 'clojure.core/namespace head) [:namespace]
+                          (= 'clojure.string/blank? head) [:blank]
                           (and (= "clojure.core" (some-> head namespace))
                                (t/qualification-target (symbol (name head))))
                           [:qualification (t/qualification-target (symbol (name head)))]
@@ -138,7 +140,7 @@
         (tree-seq vector? seq plan)))
 
 (defn useful? [plan]
-  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :equal :count-equal
+  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :blank :equal :count-equal
                                      :numeric-zero :key-equal :class :spec :call}
                                    (first %)))
                  (tree-seq vector? seq plan))))
@@ -306,6 +308,20 @@
     (qualification-parts env (t/qualification-target 'qualified-ident?) leaf)
     [leaf leaf]))
 
+(def ^:private char-sequence-type (t/class-type "java.lang.CharSequence"))
+
+(defn blank-parts [leaf]
+  (case (:t leaf)
+    :never [leaf leaf]
+    :nil [leaf t/never]
+    :lit (let [value (:val leaf)]
+           (cond
+             (false? value) [leaf t/never]
+             (string? value) (if (str/blank? value) [leaf t/never] [t/never leaf])
+             :else [leaf leaf]))
+    [leaf (cond-> leaf
+            (= :unknown (:t leaf)) (assoc :non-nil? true :upper-bound char-sequence-type))]))
+
 (defn- class-split [env leaf class]
   (let [target (t/class-type class)]
     (cond
@@ -388,6 +404,7 @@
     :predicate (predicate-split env leaf (predicates value) value)
     :qualification (qualification-parts env value leaf)
     :namespace (namespace-parts env leaf)
+    :blank (blank-parts leaf)
     :class (class-split env leaf value)
     :equal (literal-split env leaf value)
     :key-equal (keyword-field-split env leaf (:key value) (:value value))

@@ -924,6 +924,45 @@
   (is (= "spaceSPACE" (when-some [ns (namespace :space/key)] (str ns (str/upper-case (namespace :space/key))))))
   (is (thrown? NullPointerException (when-not (some? (namespace :plain)) (str/upper-case (namespace :plain))))))
 
+(deftest blank-guards-remove-nil-only-from-the-false-branch
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
+(s/def ::text (s/nilable string?))
+(s/def ::config (s/keys :opt-un [::text]))
+(s/fdef split-opts :args (s/cat :text ::text) :ret (s/coll-of string? :kind vector?))
+(defn split-opts [text] (if (str/blank? text) [] (str/split text #\",\")))
+(s/fdef from-config :args (s/cat :cfg ::config) :ret (s/nilable string?))
+(defn from-config [cfg] (when-not (str/blank? (:text cfg)) (str/trim (:text cfg))))
+(s/fdef retained :args (s/cat :text ::text) :ret (s/nilable string?))
+(defn retained [text] (let [blank (str/blank? text)] (when-not blank (str/trim text))))
+(s/fdef present-text? :args (s/cat :text ::text) :ret boolean?)
+(defn present-text? [text] (not (str/blank? text)))
+(s/fdef wrapped :args (s/cat :text ::text) :ret (s/nilable string?))
+(defn wrapped [text] (when (present-text? text) (str/trim text)))
+(s/fdef clean :args (s/cat :texts (s/coll-of (s/nilable string?) :kind vector?)) :ret (s/coll-of string? :kind vector?))
+(defn clean [texts] (into [] (comp (remove str/blank?) (map str/trim)) texts))
+(s/fdef wrong :args (s/cat :text ::text) :ret (s/nilable string?))
+(defn wrong [text] (when (str/blank? text) (str/trim text)))
+(s/fdef shadowed :args (s/cat :text ::text) :ret string?)
+(defn shadowed [text] (let [blank? (constantly false)] (if (blank? text) \"\" (str/trim text))))
+(defn untyped [text] (when-not (str/blank? text) (str/trim text)))
+(defn needs-string [text] (when-not (str/blank? text) (subs text 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/split-opts nil)
+(a/split-opts \"a,b\")
+(a/split-opts 42)
+(a/from-config {:text 42})")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 17 "TSP2531"] ["api.clj" 19 "TSP2531"] ["api.clj" 20 "TSP210-01"]
+            ["api.clj" 21 "TSP210-01"] ["api.clj" 21 "TSP210-01"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= ["a" "b"] (into [] (comp (remove str/blank?) (map str/trim)) [nil " " " a  " "b"])))
+  (is (= "present" (let [text (StringBuilder. " present ")] (when-not (str/blank? text) (str/trim text)))))
+  (is (thrown? ClassCastException (let [text (StringBuilder. " present ")] (when-not (str/blank? text) (subs text 0)))))
+  (is (true? (str/blank? false)))
+  (is (thrown? NullPointerException (when (str/blank? nil) (str/trim nil)))))
+
 (deftest parse-long-as-a-callback-uses-the-literal-element-contract
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef values :args (s/cat) :ret (s/coll-of #{\"0\" \"2\"} :kind vector? :min-count 1))

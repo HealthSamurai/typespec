@@ -468,8 +468,15 @@
              (empty? (:directives node)) (not (env/tag-node node)))
     (get-in ctx [:env :guards (guard-symbol ctx (first (:children node)))])))
 
+(defn- blank-guard? [ctx head]
+  (and (= 'clojure.string/blank? head) (not (:guards-disabled? ctx))
+       (not (get-in ctx [:env :var-declarations head :root-may-change?]))))
+
 (defn- guard-compiler [ctx]
-  {:resolve-head #(when (= :list (:op %)) (guard-symbol ctx (first (:children %))))
+  {:resolve-head (fn [node]
+                   (when (= :list (:op node))
+                     (let [head (guard-symbol ctx (first (:children node)))]
+                       (when (or (not= 'clojure.string/blank? head) (blank-guard? ctx head)) head))))
    :class-name #(when-let [name (t/resolve-class (:imports (:file ctx)) %)]
                   (when-let [class (t/load-class name)]
                     (when-not (.isPrimitive ^Class class) name)))
@@ -1088,6 +1095,7 @@
     (when (or (primitive-predicates head)
               (jvm-type-predicates head)
               (t/qualification-target head)
+              (blank-guard? ctx head)
               (guard-call ctx node)
               (literal-set-guard node)
               (env/predicate-combination-test (partial builtin-head ctx) node)
@@ -1182,6 +1190,10 @@
       (if-let [branches (when (= 1 (count args)) (some-contexts ctx a))]
         (if (= 'some? h) branches (vec (rseq branches)))
         [ctx ctx])
+
+      (and (= 1 (count args)) (blank-guard? ctx h))
+      (or (refine-path ctx a #(mapv (fn [ty] (when-not (= t/never ty) ty)) (guards/blank-parts %)))
+          [ctx ctx])
 
       (and (= 'not h) (= 1 (count args))) (vec (reverse (narrow ctx a)))
       (#{'empty? 'seq 'not-empty} h) (or (emptiness-contexts ctx test false) [ctx ctx])

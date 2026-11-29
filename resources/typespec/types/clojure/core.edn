@@ -27,6 +27,15 @@
  clojure.core/+          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
  clojure.core/-          ([int? & int? :-> int?] [integer? & integer? :-> integer?] [number? & number? :-> number?])
  clojure.core/*          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
+ clojure.core/+'         ([:-> int?] [int? :-> int?] [integer? :-> integer?] [number? :-> number?]
+                          [nil? :-> nil?] [(s/nilable number?) :-> (s/nilable number?)]
+                          [integer? integer? & integer? :-> integer?] [number? number? & number? :-> number?])
+ clojure.core/-'         ([integer? & integer? :-> integer?] [number? & number? :-> number?])
+ clojure.core/*'         ([:-> int?] [int? :-> int?] [integer? :-> integer?] [number? :-> number?]
+                          [nil? :-> nil?] [(s/nilable number?) :-> (s/nilable number?)]
+                          [integer? integer? & integer? :-> integer?] [number? number? & number? :-> number?])
+ clojure.core/inc'       ([integer? :-> integer?] [number? :-> number?])
+ clojure.core/dec'       ([integer? :-> integer?] [number? :-> number?])
  clojure.core//          [number? & number? :-> number?]
  clojure.core/<          [number? & number? :-> boolean?]
  clojure.core/>          [number? & number? :-> boolean?]

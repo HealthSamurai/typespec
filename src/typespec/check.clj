@@ -2184,11 +2184,23 @@
 (defn- known-ns? [ctx ns-sym]
   (or (contains? (:nss (:env ctx)) ns-sym) (some? (core/stdlib-publics ns-sym))))
 
+(def ^:private promoting-operators
+  {'clojure.core/+' +' 'clojure.core/-' -' 'clojure.core/*' *'
+   'clojure.core/inc' inc' 'clojure.core/dec' dec'})
+
+(def ^:private promoting-operator-types
+  (into {} (for [sym (keys promoting-operators)]
+             [sym (update (get core/table sym) :arities
+                          #(mapv (fn [arity] (assoc arity ::promoting-operator sym)) %))])))
+
+(defn- builtin-var-type [sym]
+  (or (get promoting-operator-types sym) (get core/table sym)))
+
 (defn- lookup-var-type [ctx sym]
   (or (var-type ctx sym)
       (when-let [source (get-in ctx [:env :var-imports sym])]
-        (or (var-type ctx source) (get core/table source)))
-      (get core/table sym)
+        (or (var-type ctx source) (builtin-var-type source)))
+      (builtin-var-type sym)
       (when-let [class-name (get core/root-classes sym)]
         (t/platform (t/class-type class-name) class-name))))
 
@@ -2451,6 +2463,14 @@
                  (t/class-type (get-in record [:record :class])))]
     (t/with-assumption result (or (t/assumption record) (t/assumption extension)))))
 
+(defn- promoting-literal-result [ctx operator inputs]
+  (when (and (not (:guards-disabled? ctx))
+             (not (get-in ctx [:env :var-declarations operator :root-may-change?]))
+             (<= (count inputs) map-path-budget)
+             (every? #(and (= :lit (:t %)) (int? (:val %)) (not (:ambiguous-number-box? %))) inputs))
+    (t/with-assumption (literal-type (apply (promoting-operators operator) (map :val inputs)))
+                       (some t/assumption inputs))))
+
 (defn- specialize-call-return [ctx node arity arg-types]
   (let [inputs (if-let [captured (:captured-args arity)]
                  (into captured arg-types)
@@ -2465,6 +2485,8 @@
         (if steps (run-composition ctx node steps result) result))
       steps (let [[input default] inputs]
               (run-composition ctx node steps input default))
+      (::promoting-operator arity)
+      (or (promoting-literal-result ctx (::promoting-operator arity) inputs) (:ret arity))
       :else (specialize-map-return ctx arity (first arg-types)))))
 
 (defn- spec-inference-bodies [entry arities]
@@ -3402,7 +3424,7 @@
                                 (if (or (:composition arity) (:deferred-call arity))
                                   (update arity :composition (fnil conj []) step)
                                   (when-let [ret (composition-step ctx stage step (:ret arity) nil)]
-                                    (assoc (dissoc arity :map-edits) :ret ret))))
+                                    (assoc (dissoc arity :map-edits ::promoting-operator) :ret ret))))
                               arities)]
             (when (every? some? arities) (assoc inner :arities arities))))))))
 
@@ -3497,7 +3519,8 @@
                            deferred? (or (:deferred-call arity)
                                          (and (:composition arity) (or (seq (:params residual)) (next valid))))]
                        (cond-> residual
-                         deferred? (assoc :captured-args (into (or (:captured-args arity) []) inputs))
+                         (or deferred? (::promoting-operator arity))
+                         (assoc :captured-args (into (or (:captured-args arity) []) inputs))
                          (and deferred? (:composition arity)) (assoc :composition (:composition arity))
                          (and (not deferred?) (or (:map-edits arity) (:composition arity)))
                          (assoc :ret (or (specialize-call-return ctx node arity inputs) t/unknown))
@@ -4400,7 +4423,7 @@
                        (and (literal-node? a) (keyword-tag-lookup b (:val a))) b))]
       (second (core-call-result (cond-> ctx tag-read (assoc ::tag-read tag-read)) node)))))
 
-(doseq [head '[+ - * /]]
+(doseq [head '[+ - * / +' -' *']]
   (defmethod special head [ctx node _]
     (let [[inputs result] (core-call-result ctx node)
           env (:env ctx)]

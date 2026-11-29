@@ -165,27 +165,28 @@
   ["clojure.lang.IRecord" "clojure.lang.IHashEq" "clojure.lang.IKeywordLookup" "clojure.lang.ILookup"
    "clojure.lang.IObj" "clojure.lang.IPersistentMap" "java.io.Serializable" "java.util.Map"])
 
-(defn- record-interfaces [file declarations]
-  (into record-base-interfaces (declared-java-interfaces file declarations)))
+(defn- source-class-interfaces [file operator declarations]
+  (into (if (= 'defrecord operator) record-base-interfaces ["clojure.lang.IType"])
+        (declared-java-interfaces file declarations)))
 
 (defn factory-shape? [target fields]
   (and (= :sym (:op target)) (simple-symbol? (:val target)) (= :vector (:op fields))
        (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) (:children fields))))
 
-(defn- record-class-name [file target]
+(defn- source-class-name [file target]
   (str (namespace-munge (:ns file)) "." (:val target)))
 
 (defn- positional-factories [file form kind]
   (let [[_ target fields & declarations] (:children form)
-        record? (= 'defrecord (head file form))
-        interfaces (when record? (record-interfaces file declarations))]
+        operator (head file form)
+        native? (#{'defrecord 'deftype} operator)]
     (when (factory-shape? target fields)
       (for [[prefix arity] (cond-> [["->" (count (:children fields))]] (= :record kind) (conj ["map->" 1]))]
         [(symbol (str (:ns file)) (str prefix (:val target)))
          (cond-> {:file file :pos (:pos target) :factory-arity arity
                   :factory-kind kind :field-nodes (vec (:children fields)) :record-map? (= "map->" prefix)}
-           record? (assoc :record-class (record-class-name file target)
-                          :record-interfaces interfaces))]))))
+           native? (assoc :class-name (source-class-name file target)
+                          :class-interfaces (source-class-interfaces file operator declarations)))]))))
 
 (defn definition-initializer [form]
   (last (drop 2 (:children form))))
@@ -219,26 +220,29 @@
              form)))
        (:forms file)))
 
-(defn- collect-record-imports [files]
-  (reduce (fn [imports [source-ns local class-name interfaces]]
-            (-> imports
-                (assoc-in [:qualified (symbol class-name)] class-name)
-                (assoc-in [:interfaces class-name] interfaces)
-                (assoc-in [:local source-ns local] class-name)))
+(defn- collect-source-class-imports [files]
+  (reduce (fn [imports [source-ns local class-name interfaces operator]]
+            (cond-> (-> imports
+                        (assoc-in [:qualified (symbol class-name)] class-name)
+                        (assoc-in [:interfaces class-name] interfaces)
+                        (assoc-in [:local source-ns local] class-name))
+              (= 'defrecord operator) (update :records (fnil conj #{}) class-name)))
           {} (for [file files
                    form (declaration-forms file)
-                   :when (= 'defrecord (head file form))
-                   :let [[_ target fields & declarations] (:children form)]
+                   :let [operator (head file form)
+                         [_ target fields & declarations] (:children form)]
+                   :when (#{'defrecord 'deftype} operator)
                    :when (factory-shape? target fields)]
-               [(:ns file) (:val target) (record-class-name file target) (record-interfaces file declarations)])))
+               [(:ns file) (:val target) (source-class-name file target)
+                (source-class-interfaces file operator declarations) operator])))
 
-(defn with-record-imports
-  "Resolve source record names in type positions without loading generated classes."
+(defn with-source-class-imports
+  "Resolve source class names in type positions without loading generated classes."
   [file {:keys [qualified local]}]
   (let [local (get local (:ns file))]
     (cond-> file
       (seq qualified) (update :imports #(merge qualified local %))
-      (seq local) (assoc :local-record-names (set (keys local))))))
+      (seq local) (assoc :local-source-class-names (set (keys local))))))
 
 (defn- grouped-declaration-forms [file]
   (letfn [(forms [form]
@@ -533,7 +537,7 @@
                      top-level (concat (keys declarations) macros))}))
 
 (defn type-ctx [file fail]
-  (assoc (select-keys file [:ns :aliases :refers :imports :refer-clojure :defined-symbols :local-record-names]) :fail fail))
+  (assoc (select-keys file [:ns :aliases :refers :imports :refer-clojure :defined-symbols :local-source-class-names]) :fail fail))
 
 (defn- map-pattern-keys
   "[[key required?] ...] of a map destructuring pattern, without positions."
@@ -1098,7 +1102,7 @@
                    (= :protocol kind) (assoc :protocol protocol))]))))
 
 (defn- factory-var [sym {:keys [file pos factory-arity factory-kind field-nodes record-map?
-                                record-class record-interfaces]} fdef diags]
+                                class-name class-interfaces]} fdef diags]
   (let [contracts (get-in fdef [:type :arities])
         return-only (get-in fdef [:type :ret])
         matches? (fn [arity] (and (= factory-arity (count (:params arity)))
@@ -1114,9 +1118,13 @@
                  [t/unknown]
                  (mapv (fn [[_ coerced]] (if coerced (t/prim :number) t/unknown)) fields))
         check-boxes? (and record-map? (some second fields))
-        record (when record-class
-                 {:class record-class :fields (into #{} (map first) fields) :interfaces record-interfaces})
-        default-result (if (= :map-type factory-kind) (t/prim :map) t/unknown)
+        record (when (and class-name (= :record factory-kind))
+                 {:class class-name :fields (into #{} (map first) fields) :interfaces class-interfaces})
+        default-result (cond
+                         (= :map-type factory-kind) (t/prim :map)
+                         (and class-name (= :deftype factory-kind))
+                         (assoc (t/class-type class-name) :interfaces class-interfaces)
+                         :else t/unknown)
         arities (if (seq valid)
                   valid
                   [{:params params :ret (or return-only default-result)}])]
@@ -1199,8 +1207,8 @@
                              (when (or macro? (contains? macros source)) target)))
                      origins)
         files (mapv #(assoc % :defined-symbols (get-in names [:ns-defs (:ns %)])) files)
-        record-imports (collect-record-imports files)
-        files (mapv #(with-record-imports % record-imports) files)
+        source-class-imports (collect-source-class-imports files)
+        files (mapv #(with-source-class-imports % source-class-imports) files)
         spec-definitions (into {} (for [file files form (declaration-forms file)
                                         :when (= 'clojure.spec.alpha/def (head file form))
                                         :let [entry (spec-definition file form)]
@@ -1214,8 +1222,9 @@
                    :macros macros :macro-definitions macro-definitions :import-vars-forwarders forwarders
                    :root-definitions (:root-definitions acc)
                    :protocols (:protocols acc)
-                   :record-classes (set (vals (:qualified record-imports)))
-                   :record-imports record-imports
+                   :record-classes (:records source-class-imports)
+                   :source-class-names (set (vals (:qualified source-class-imports)))
+                   :source-class-imports source-class-imports
                    :atom-initializers (into {} (filter (fn [[sym]] (= 1 (get-in acc [:root-definitions sym]))))
                                             (:atom-initializers acc))
                    :multimethod-dispatches (into {}

@@ -2227,7 +2227,7 @@
     (when (and (= :sym (:op node)) (empty? (:directives node)) (not (env/tag-node node))
                (not (t/primitives (str sym))) (not (contains? (:locals ctx) sym))
                (not (contains? (:refers file) sym))
-               (or (contains? (:local-record-names file) sym)
+               (or (contains? (:local-source-class-names file) sym)
                    (not (contains? (get-in env [:ns-defs (:ns file)]) sym))))
       (t/resolve-class (:imports file) sym))))
 
@@ -3935,7 +3935,10 @@
                        (empty? (java/methods-named inferred mname false))
                        (seq (java/methods-named hinted mname false)))
                 hinted inferred)
-        interfaces (:interfaces (single-member ctx (t/remove-nil env tty)))
+        member (single-member ctx (t/remove-nil env tty))
+        interfaces (or (:interfaces member)
+                       (when (= :class (:t member))
+                         (get-in env [:source-class-imports :interfaces (:name member)])))
         cname (if (and (seq interfaces) (empty? (java/methods-named cname mname false)))
                 (or (some #(when (seq (java/methods-named % mname false)) %) interfaces) cname)
                 cname)
@@ -12002,7 +12005,7 @@
               *rets* (atom {})]
       (doseq [f files]
         (binding [t/*cur-ns* (:ns f)]
-          (let [ctx {:env env :file (env/with-record-imports f (:record-imports env))
+          (let [ctx {:env env :file (env/with-source-class-imports f (:source-class-imports env))
                      :opts opts :locals {} :load-time? true}]
             (doseq [form (:forms f)] (infer ctx form)))))
       (let [{:keys [valid invalid] ignore-count :count} (collect-ignores files)

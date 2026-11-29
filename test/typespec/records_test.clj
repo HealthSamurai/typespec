@@ -194,6 +194,34 @@
     (is (every? #(re-find #"record records.Field cannot be called" (:message %))
                 (map #(nth issues %) [2 3 5])))))
 
+(deftest deftype-factories-retain-the-source-class-and-java-interfaces
+  (let [provider (parse/parse-string "provider.clj" "(ns records.source-types (:import [java.util.function LongSupplier]))
+(deftype Counter [^long n] LongSupplier (getAsLong [_] n))
+(deftype Other [^long n])
+(defn counter ^Counter [] (->Counter 1))
+(defn wrong ^Counter [] (->Other 1))")
+        api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
+  (:import [java.util.function LongSupplier]))
+(s/fdef read-counter :args (s/cat :source #(instance? LongSupplier %)) :ret int?)
+(defn read-counter [^LongSupplier source] (.getAsLong source))")
+        client (parse/parse-string "client.clj" "(ns client (:require [records.source-types :as r] [api :as a])
+  (:import [java.util.function LongSupplier]))
+(defn keep-counter {:t/sig '[records.source_types.Counter :-> records.source_types.Counter]} [x] x)
+(keep-counter (r/->Counter 1))
+(keep-counter (r/->Other 1))
+(a/read-counter (r/->Counter 1))
+(a/read-counter (r/->Other 1))
+(a/read-counter (r/counter))
+(inc (.getAsLong ^LongSupplier (r/->Counter 1)))
+(subs (.getAsLong (r/counter)) 0)
+(.getAsLong (r/counter) 1)")
+        issues (:diagnostics (check/check-files [client api provider] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]
+            ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP2554"]
+            ["provider.clj" 5 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest potemkin-record-factories-preserve-fields-and-arity
   (let [result (checked
                 "(ns records.provider (:require [potemkin.types :as p] [potemkin :refer [defrecord+]]))

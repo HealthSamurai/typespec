@@ -201,7 +201,7 @@
   (boolean (some #(class-sub? % cname) (or (prim-supers p) [(prim->class p)]))))
 
 (defn- modeled-class-sub? [env cname target]
-  (if-let [interfaces (get-in env [:record-imports :interfaces cname])]
+  (if-let [interfaces (get-in env [:source-class-imports :interfaces cname])]
     (and target (or (= target cname) (= target "java.lang.Object")
                     (some #(class-sub? % target) interfaces)))
     (class-sub? cname target)))
@@ -619,7 +619,7 @@
       (= :nil tt) false
       (and (= :class tt) (seq (:interfaces t)))
       (every? #(sub1? env s {:t :class :name %}) (cons (:name t) (:interfaces t)))
-      (and (= :class tt) (contains? (:record-classes env) (:name t)))
+      (and (= :class tt) (contains? (:source-class-names env) (:name t)))
       (= (:name t) (if (= :class st) (:name s) (get-in s [:record :class])))
       (= :lit st) (if (= :lit tt)
                     (= (:val s) (:val t))
@@ -1134,7 +1134,7 @@
   (when (and (symbol? class-form) (not (primitives (str class-form)))
              (not (contains? (:locals ctx) class-form))
              (not (contains? (:refers ctx) class-form))
-             (or (contains? (:local-record-names ctx) class-form)
+             (or (contains? (:local-source-class-names ctx) class-form)
                  (not (contains? (:defined-symbols ctx) class-form))))
     (when-let [class-name (resolve-class (:imports ctx) class-form)]
       (if (= "java.lang.Object" class-name) some-t (class-type class-name)))))

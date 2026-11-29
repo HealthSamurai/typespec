@@ -751,6 +751,34 @@
            (mapv (juxt :file (comp :row :pos) :code :message) ds))
         (pr-str ds))))
 
+(deftest medley-distinct-by-uses-tuple-contracts-across-files
+  (let [api (parse/parse-string "producer.clj"
+              "(ns producer (:require [clojure.spec.alpha :as s] [medley.core :as m]))
+(s/def ::row (s/tuple string? int?))
+(s/def ::rows (s/coll-of ::row :kind vector? :min-count 1))
+(s/fdef unique :args (s/cat :rows ::rows))
+(defn unique [rows] (m/distinct-by first rows))
+(s/fdef bad-key :args (s/cat :rows ::rows))
+(defn bad-key [rows] (m/distinct-by (fn [[label _]] (inc label)) rows))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [producer :as p] [medley.core :as m]))
+(let [[label id] (first (p/unique [[\"ok\" 1]]))] (subs label 0) (inc id))
+(let [[label id] (first (p/unique [[\"ok\" 1]]))] (inc label) (subs id 0))
+(m/distinct-by inc [])
+(m/distinct-by first 42)")
+        issues (:diagnostics (check/check-files [client api] {:strict-nil true}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["producer.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [source (parse/parse-string "medley/core.clj"
+                 "(ns medley.core) (defn distinct-by [f xs] [(f xs)])")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [medley.core :refer [distinct-by]]))
+(distinct-by inc 1)")
+        issues (:diagnostics (check/check-files [source client] {}))]
+    (is (not-any? #(= "TSP2345" (:code %)) issues) (pr-str issues))))
+
 (deftest into-medley-distinct-by-preserves-nonempty-input
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [clojure.spec.alpha :as s] [medley.core :as m]))

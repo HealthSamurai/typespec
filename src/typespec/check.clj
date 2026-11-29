@@ -9565,6 +9565,31 @@
           (report! ctx node "TSP2554" "map-indexed expects 1 or 2 arguments")
           t/unknown))))
 
+(defmethod special 'medley.core/distinct-by [ctx node head]
+  (if (or (get-in ctx [:env :vars head])
+          (contains? (get-in ctx [:env :ns-defs 'medley.core]) 'distinct-by))
+    ::none
+    (let [[key-fn coll :as args] (args-of node)]
+      (case (count args)
+        1 (do (infer ctx key-fn) t/unknown)
+        2 (let [source (eff ctx (infer ctx coll))]
+            (cond
+              (= t/never source) (do (infer ctx key-fn) t/never)
+              (report-invalid-sequence-args! ctx head [coll] [source])
+              (do (infer ctx key-fn) t/unknown)
+              :else
+              (let [members (t/members (:env ctx) source)
+                    sequence-type (apply t/union (map #(or (map-entry-sequence %) %) members))
+                    {:keys [element lower upper]} (sequence-summary ctx sequence-type)]
+                (if (= 0 upper) (infer ctx key-fn) (apply-fn-node ctx key-fn [element]))
+                (t/with-assumption
+                 (assoc (length/with-bounds (coll-of :seq element) (min 1 lower) upper)
+                        :jvm-class "clojure.lang.LazySeq")
+                 (t/assumption source)))))
+        (do (run! #(infer ctx %) args)
+            (report! ctx node "TSP2554" "medley.core/distinct-by expects 1 or 2 arguments")
+            t/unknown)))))
+
 (defn- keep-always-emits? [ctx result]
   (let [env (assoc (:env ctx) :strict-nil true)
         result (t/resolve-t env result)]

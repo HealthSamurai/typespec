@@ -160,7 +160,12 @@
 
 (defn- java-map-entry-fields [member]
   (when (:java-map-classes member)
-    (mapv #(or (java-map-entry-type member %) t/unknown) [0 1])))
+    (mapv #(java-map-entry-info member %) [0 1])))
+
+(defn- java-entry-field-type [member i]
+  (when-let [fields (:java-entry-fields member)]
+    (let [[class-name :as info] (get fields i)]
+      (java-element-type info (some-> class-name java/short-name)))))
 
 (defn- source-record-member? [env member]
   (and (= :class (:t member)) (contains? (:record-classes env) (:name member))))
@@ -1850,7 +1855,9 @@
   (positional-type ctx ty i (map #(or (map-entry-sequence %) %) (t/members (:env ctx) ty))))
 
 (defn- entry-positions [member]
-  (if-let [fields (:java-entry-fields member)] (t/tuple fields) member))
+  (if (:java-entry-fields member)
+    (t/tuple (mapv #(java-entry-field-type member %) [0 1]))
+    member))
 
 (defn- sequence-tail [ctx ty skip nullable?]
   (t/with-assumption
@@ -4215,18 +4222,21 @@
         {i element}))))
 
 (defn- java-map-write-inputs [ctx receiver cname mname params]
-  (let [positions (case [mname params]
-                    (["put" ["java.lang.Object" "java.lang.Object"]]
-                     ["putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
-                     ["replace" ["java.lang.Object" "java.lang.Object"]]) [0 1]
-                    ["replace" ["java.lang.Object" "java.lang.Object" "java.lang.Object"]] [0 1 1]
-                    nil)]
-    (not-empty
-     (into {}
-           (keep-indexed (fn [i position]
-                           (when-let [entry (java-receiver-map-entry ctx receiver cname position)]
-                             [i entry])))
-           positions))))
+  (if (= [mname params] ["setValue" ["java.lang.Object"]])
+    (when-let [entry (java-receiver-fact ctx receiver cname "java.util.Map$Entry" #(second (:java-entry-fields %)))]
+      {0 entry})
+    (let [positions (case [mname params]
+                      (["put" ["java.lang.Object" "java.lang.Object"]]
+                       ["putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
+                       ["replace" ["java.lang.Object" "java.lang.Object"]]) [0 1]
+                      ["replace" ["java.lang.Object" "java.lang.Object" "java.lang.Object"]] [0 1 1]
+                      nil)]
+      (not-empty
+       (into {}
+             (keep-indexed (fn [i position]
+                             (when-let [entry (java-receiver-map-entry ctx receiver cname position)]
+                               [i entry])))
+             positions)))))
 
 (defn- java-read-element [ctx receiver cname mname params]
   (case [mname params]
@@ -4327,11 +4337,11 @@
                                                  (java-receiver-fact ctx receiver cname "java.util.concurrent.Future" :future-result))
                                   entry-value (when (and (= "java.lang.Object" (:ret method))
                                                          (nil? (:return-nullness method))
-                                                         (empty? (:params method))
-                                                         (#{"getKey" "getValue"} mname))
+                                                         (#{["getKey" []] ["getValue" []] ["setValue" ["java.lang.Object"]]}
+                                                          [mname (:params method)]))
                                                 (let [index (if (= "getKey" mname) 0 1)]
                                                   (java-receiver-fact ctx receiver cname "java.util.Map$Entry"
-                                                                      #(get (:java-entry-fields %) index))))
+                                                                      #(java-entry-field-type % index))))
                                   result (or future-value entry-value
                                              (java-ret ctx cname
                                                        (cond-> method

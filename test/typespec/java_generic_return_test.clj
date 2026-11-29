@@ -582,6 +582,24 @@
     (is (= [:nullable :nullable] (-> (java/methods-named owner "nullableEntries" true) first :map-nullness)))
     (is (= [:non-null :non-null] (-> (java/methods-named owner "presentEntries" true) first :map-nullness)))))
 
+(deftest java-map-entries-check-value-mutations-and-the-previous-value
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn ready ^java.util.Map [] (GenericReturns/mutableEntries))
+(defn maybe ^java.util.Map [] (GenericReturns/nullableEntries))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(doseq [e (a/ready)] (.setValue ^java.util.Map$Entry e \"updated\"))
+(doseq [e (a/ready)] (.setValue ^java.util.Map$Entry e 42))
+(doseq [e (a/ready)] (.setValue ^java.util.Map$Entry e nil))
+(doseq [e (a/maybe)] (.setValue ^java.util.Map$Entry e nil))
+(doseq [e (a/ready)] (.length ^String (.setValue ^java.util.Map$Entry e \"updated\")))
+(doseq [e (.entrySet (a/maybe))] (.length ^String (.setValue ^java.util.Map$Entry e \"updated\")))
+(doseq [e (a/maybe) :let [old (.setValue ^java.util.Map$Entry e \"updated\")] :when (some? old)]
+  (.length ^String old))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2531"] ["client.clj" 7 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest nth-on-a-java-map-entry-checks-the-two-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn ready ^java.util.Map [] (GenericReturns/presentEntries))

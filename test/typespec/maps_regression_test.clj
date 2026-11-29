@@ -16,6 +16,32 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest merge-with-checks-overlapping-open-spec-fields
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::amount int?)
+(s/def :incoming/amount string?)
+(s/def ::base (s/keys :req-un [::amount]))
+(s/def ::optional (s/keys :opt-un [::amount]))
+(s/def ::incoming (s/keys :req-un [:incoming/amount]))
+(s/fdef joined :args (s/cat :left ::base :right ::incoming))
+(defn joined [left right] (merge-with (fn [n text] (str n \"/\" text)) left right))
+(s/fdef bad :args (s/cat :left ::base :right ::incoming) :ret map?)
+(defn bad [left right] (merge-with + left right))
+(s/fdef spread :args (s/cat :left ::optional :right ::incoming))
+(defn spread [left right] (apply merge-with (fn [n text] (str n \"/\" text)) [left right]))
+(s/fdef unknown-extra :args (s/cat :left ::incoming :right (s/keys)))
+(defn unknown-extra [left right] (merge-with (fn [_ value] value) left right))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (:amount (a/joined {:amount 18} {:amount \"ok\"})) 0)
+(inc (:amount (a/joined {:amount 18} {:amount \"ok\"})))
+(subs (:amount (a/spread {} {:amount \"ok\"})) 0)
+(subs (:amount (a/spread {:amount 18} {:amount \"ok\"})) 0)
+(subs (:amount (a/unknown-extra {:amount \"ok\"} {:amount 18})) 0)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 10 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest finite-map-discriminators-are-checked-against-whole-alternatives
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def :one/kind #{:one})

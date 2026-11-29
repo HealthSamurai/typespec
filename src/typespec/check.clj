@@ -7023,21 +7023,27 @@
          (t/assumption tail))))))
 
 (defn- combine-map-fields [combine left right]
-  (reduce (fn [shape [k value]]
-            (let [required? (contains? (:req right) k)
-                  old-required? (contains? (:req shape) k)
-                  old (or (get (:req shape) k) (get (:opt shape) k))
-                  value (if (and old (not= t/never old))
-                          (let [combined (combine old value)]
-                            (apply t/union combined
-                                   (cond-> []
-                                     (not required?) (conj old)
-                                     (not old-required?) (conj value))))
-                          value)]
-              (if (or old-required? required?)
-                (assoc-map-key shape k (dissoc value :fresh))
-                (assoc-in shape [:opt k] (dissoc value :fresh)))))
-          left (concat (:req right) (remove (comp #{t/never} val) (:opt right)))))
+  (let [old-fields (merge (:opt left) (:req left))
+        new-fields (merge (:opt right) (:req right))
+        closed-left? (:complete-keys? left)
+        closed-right? (:complete-keys? right)]
+    (reduce (fn [result key]
+              (let [old-required? (contains? (:req left) key)
+                    new-required? (contains? (:req right) key)
+                    old (get old-fields key)
+                    new (get new-fields key)
+                    value (cond
+                            (or (= t/never old) (and (nil? old) closed-left?))
+                            (or new (if closed-right? t/never t/unknown))
+                            (or (= t/never new) (and (nil? new) closed-right?))
+                            (or old (if closed-left? t/never t/unknown))
+                            (or (nil? old) (nil? new)) t/unknown
+                            :else (cond-> (combine old new)
+                                    (not new-required?) (t/union old)
+                                    (not old-required?) (t/union new)))]
+                (assoc-in result [(if (or old-required? new-required?) :req :opt) key] (dissoc value :fresh))))
+            (assoc empty-map-shape :complete-keys? (boolean (and closed-left? closed-right?)))
+            (distinct (concat (keys old-fields) (keys new-fields))))))
 
 (defn- merge-with-input-types [ctx types combine]
   (let [env (:env ctx)
@@ -7051,7 +7057,7 @@
             record (:record (first members))
             maps (remove #{t/nil-t} members)
             shape (cond
-                    (every? :complete-keys? maps)
+                    (every? #(and (= :map (:t %)) (nil? (:map-index %))) maps)
                     (reduce (fn [left right] (finish-map-merge env record (combine-map-fields combine left right)))
                             (finish-map-merge env record (first maps)) (rest maps))
                     (and (some :record maps) (every? map-assoc-source? maps))

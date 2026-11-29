@@ -140,7 +140,7 @@
 (defn spread [] (apply merge-with + [nil (->Row 4)]))
 (defn counter [] (merge-with + (->Counter 1) {:n 2.5}))
 (defn bad [] (merge-with + (->Row \"oops\") {:rank 3}))
-(defn typed [^Row row] (merge-with + row {:rank 3}))
+(defn typed [^Row row] (merge-with (fn [_ value] value) row {:rank 3}))
 (defn typed-plain [^Row row] (merge-with + nil row))
 (defn combine-longs [a b] {:pre [(int? a) (number? b)]} (+ (double a) b))
 (defn multi-counter [] (merge-with combine-longs (->Counter 1) {:n 2.5} {:n 3.5}))"

@@ -481,6 +481,23 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest jspecify-field-nullability-survives-hints-and-namespace-boundaries
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn nullable-text [] GenericReturns/nullableText)
+(defn text [] GenericReturns/presentText)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]) (:import typespec.fixture.GenericReturns))
+(.length ^String (a/text))
+(.length ^String (a/nullable-text))
+(when-let [label (a/nullable-text)] (.length ^String label))
+(.length ^String (.-nullableLabel (GenericReturns.)))
+(.length ^String (. GenericReturns nullableText))")]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [issues (:diagnostics (check/check-files [client api] opts))]
+        (is (= [["client.clj" 3 "TSP2531"] ["client.clj" 5 "TSP2531"] ["client.clj" 6 "TSP2531"]]
+               (mapv (juxt :file (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest jspecify-argument-checks-follow-java-overload-selection
   (let [source (parse/parse-string "interop.clj"
                  "(ns interop (:import [typespec.fixture GenericReturns GenericReturns$Marked GenericReturns$Required]))

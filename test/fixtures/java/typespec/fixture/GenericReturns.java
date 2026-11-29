@@ -10,6 +10,10 @@ import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 
 public final class GenericReturns {
+    public static @Nullable String nullableText;
+    public static @NonNull String presentText = "ready";
+    public @Nullable String nullableLabel;
+
     static {
         if (Boolean.parseBoolean("true")) {
             throw new AssertionError("Static analysis must not initialize this class");

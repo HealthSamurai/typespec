@@ -2438,9 +2438,20 @@
                       (env/referred-core-var file resolved))]
       (or (:class constant) (:class hint) (get core/root-classes core-root)))))
 
-(defn- java-field-type [class-name]
-  (let [value-class (if (= "char" class-name) "java.lang.Character" class-name)]
-    (t/platform (t/class-type value-class) (java/short-name class-name))))
+(defn- annotated-java-type [class-name nullness nil-explanation]
+  (let [base (if (= "java.lang.Object" class-name)
+               {:t :class :name class-name}
+               (t/class-type class-name))]
+    (case nullness
+      :nullable (with-meta (t/union base t/nil-t) {:null-return nil-explanation})
+      :non-null (vary-meta base assoc ::java-non-null true))))
+
+(defn- java-field-type [{^Class field-type :type :keys [nullness declaring name]}]
+  (let [class-name (.getName field-type)
+        value-class (if (= "char" class-name) "java.lang.Character" class-name)]
+    (if nullness
+      (annotated-java-type value-class nullness (str (java/short-name declaring) "." name " may contain null"))
+      (t/platform (t/class-type value-class) (java/short-name class-name)))))
 
 (defn- class-symbol-name [ctx node]
   (let [{:keys [file env]} ctx
@@ -3911,20 +3922,16 @@
 
 (defn- java-ret [ctx cname m arg-types]
   (let [nullness (:return-nullness m)
-        base (if (and nullness (= "java.lang.Object" (:ret m)))
-               {:t :class :name "java.lang.Object"}
-               (t/class-type (:ret m)))
+        base (t/class-type (:ret m))
         shown (java/short-name (:ret m))
+        nil-explanation (str (java/short-name (:declaring m)) "." (:name m) " may return null")
         property-default? (and (#{"java.lang.System" "java.util.Properties"} (:declaring m))
                                (= "getProperty" (:name m))
                                (= ["java.lang.String" "java.lang.String"] (:params m)))
         fallback (when property-default? (eff ctx (second arg-types)))
-        nullable? (case nullness
-                    :nullable true
-                    :non-null false
-                    (if property-default?
-                      (some t/may-be-nil-leaf? (t/members (:env ctx) fallback))
-                      (java/nullable-return? cname (:name m) (:params m))))]
+        nullable? (if property-default?
+                    (some t/may-be-nil-leaf? (t/members (:env ctx) fallback))
+                    (java/nullable-return? cname (:name m) (:params m)))]
     (cond
       (and (= "clojure.lang.LazilyPersistentVector" (:declaring m))
            (= "createOwning" (:name m))
@@ -3941,9 +3948,8 @@
           (t/union present (java-required-value ctx fallback))
           present))
 
-      nullable?
-      (with-meta (t/union base t/nil-t) {:null-return (str (java/short-name (:declaring m)) "." (:name m) " may return null")})
-      (= :non-null nullness) (vary-meta base assoc ::java-non-null true)
+      nullness (annotated-java-type (:ret m) nullness nil-explanation)
+      nullable? (with-meta (t/union base t/nil-t) {:null-return nil-explanation})
       property-default? (t/with-assumption base (t/assumption fallback))
       (#{:nil :any} (:t base)) base
       :else (t/platform base shown))))
@@ -4149,20 +4155,20 @@
                     (cond-> (assoc method :name mname)
                       inputs (assoc :callback-input-types {0 inputs}))))
                 (java/methods-named cname mname static?))
-        field-class (when (and (empty? arg-nodes)
+        field (when (and (empty? arg-nodes)
                                (case field-fallback
                                  :no-methods (empty? ms)
                                  :no-zero-arg-method (not-any? #(empty? (:params %)) ms)
                                  false))
-                      (java/field-class cname mname static?))
+                (java/field-info cname mname static?))
         shown (java/short-name cname)
         label (str shown "." mname)
-        methods (when (and (not field-class) (seq ms)) (if tags (tagged-java-overload ctx tags label ms) ms))
+        methods (when (and (not field) (seq ms)) (if tags (tagged-java-overload ctx tags label ms) ms))
         arg-types (infer-java-arguments ctx arg-nodes methods)
         result
         (cond
           (not (java/has-class? cname)) t/unknown
-          field-class (java-field-type field-class)
+          field (java-field-type field)
           (empty? ms) (do (report! ctx member-node "TSP2339"
                                    (str shown " has no " (when static? "static ") "method " mname
                                         (hint-suffix (symbol mname) (map symbol (java/method-names cname)))))
@@ -4284,14 +4290,14 @@
                           (if static? "static" "instance") " field " fname)))))))
 
 (defn- java-field-read [ctx member-node cname fname static? & [receiver]]
-  (if-let [{^Class field-type :type :keys [class-name record-key]} (lookup-java-field ctx member-node cname fname static?)]
+  (if-let [{:keys [class-name record-key] :as field} (lookup-java-field ctx member-node cname fname static?)]
     (let [env (:env ctx)
           values (when (and receiver record-key)
                    (map #(get-in % [:req record-key]) (t/members env (t/remove-nil env receiver))))]
       (cond
         (and (seq values) (every? some? values)) (apply t/union values)
         (= "java.lang.Object" class-name) t/unknown
-        :else (java-field-type (.getName field-type))))
+        :else (java-field-type field)))
     t/unknown))
 
 (defn- instance-field-read [ctx target member-node fname]
@@ -8254,10 +8260,10 @@
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "set! expects a target and a value")
           t/unknown)
-      (let [{^Class field-type :type :keys [final?]} (field-assignment-target ctx target)
+      (let [{^Class field-type :type :keys [final?] :as field} (field-assignment-target ctx target)
             value-type (infer ctx value)]
         (when field-type
-          (record! ctx target (java-field-type (.getName field-type)))
+          (record! ctx target (java-field-type field))
           (cond
             final? (report! ctx target "TSP2345" "Cannot assign to a final JVM field")
 
@@ -12758,8 +12764,8 @@
                cname (java-static? ctx s)]
            (cond (contains? (:locals ctx) s) (get-in ctx [:locals s])
                  (class-symbol-name ctx node) (t/class-type "java.lang.Class")
-                 cname (if-let [class-name (java/field-class cname (name s) true)]
-                         (java-field-type class-name)
+                 cname (if-let [field (java/field-info cname (name s) true)]
+                         (java-field-type field)
                          t/unknown)
                  :else (or (:type (read-var ctx s node :value)) t/unknown)))
     :vector (let [items (mapv #(dissoc (infer ctx %) :fresh) (:children node))]

@@ -3,7 +3,7 @@
   (:require [typespec.types :as t])
   (:import [clojure.lang Reflector]
            [java.lang.annotation Annotation AnnotationFormatError]
-           [java.lang.reflect AnnotatedElement AnnotatedType Constructor Executable Field MalformedParameterizedTypeException Method Modifier
+           [java.lang.reflect AnnotatedElement AnnotatedType Constructor Executable Field Member MalformedParameterizedTypeException Method Modifier
             ParameterizedType TypeVariable WildcardType]))
 
 (defn- nominal-class [bindings ty]
@@ -138,9 +138,10 @@
       (and (contains? kinds :kotlin) (instance? Class declaration)
            (nil? (.getEnclosingClass ^Class declaration))) :unmarked)))
 
-(defn- null-marked? [^Executable executable]
-  (let [^Class owner (.getDeclaringClass executable)
-        scopes (concat (take-while some? (iterate enclosing-declaration executable))
+(defn- null-marked? [^Member member]
+  (let [^Class owner (.getDeclaringClass member)
+        start (if (instance? Executable member) member owner)
+        scopes (concat (take-while some? (iterate enclosing-declaration start))
                        [(.getPackage owner) (.getModule owner)])]
     (= :marked (some declaration-nullness (remove nil? scopes)))))
 
@@ -271,8 +272,17 @@
   (when-let [^Class cls (t/load-class cname)]
     (try
       (when-let [^Field field (Reflector/getField cls fname static?)]
-        {:type (.getType field)
-         :final? (Modifier/isFinal (.getModifiers field))})
+        (let [type (.getType field)
+              nullness (when-not (.isPrimitive type)
+                         (try
+                           (type-use-nullness (.getAnnotatedType field) (delay (null-marked? field)))
+                           (catch TypeNotPresentException _ nil)
+                           (catch MalformedParameterizedTypeException _ nil)
+                           (catch AnnotationFormatError _ nil)
+                           (catch LinkageError _ nil)))]
+          (cond-> {:type type :final? (Modifier/isFinal (.getModifiers field))}
+            nullness (assoc :nullness nullness :declaring (.getName (.getDeclaringClass field))
+                            :name (.getName field)))))
       (catch LinkageError _ nil)
       (catch SecurityException _ nil))))
 

@@ -256,7 +256,10 @@
         :when (and expected (not= :proved (:status result)))]
     (if (= :inconclusive (:status result))
       (conj (incomplete-problem ctx v expected result) [:value k])
-      ["TSP2322" (str "value of " k ": " (t/show (eff ctx v)) " is not assignable to " (show-ref ctx expected)) nil [:value k]])))
+      (if-let [nested (when (= :map (:t v))
+                        (t/structural-mismatch-path (:env ctx) v expected result))]
+        (conj (nested-type-problem ctx "TSP2322" (update nested :path #(into [k] %))) [:value k])
+        ["TSP2322" (str "value of " k ": " (t/show (eff ctx v)) " is not assignable to " (show-ref ctx expected)) nil [:value k]]))))
 
 (defn- fresh-problems [ctx actual expected]
   (let [env (:env ctx)

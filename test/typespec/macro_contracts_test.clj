@@ -338,7 +338,7 @@
                                    {:macro-contracts
                                     '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
     (is (= [["api.clj" 7 "TSP2741"] ["client.clj" 4 "TSP2741"] ["client.clj" 5 "TSP2322"]
-            ["client.clj" 6 "TSP2322"] ["client.clj" 8 "TSP2322"] ["client.clj" 10 "TSP2741"]]
+            ["client.clj" 6 "TSP2322"] ["client.clj" 8 "TSP2741"] ["client.clj" 10 "TSP2741"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
@@ -625,8 +625,8 @@
                                    {:macro-contracts
                                     '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
                                                                :registry-def demo.registry/def}}}))]
-    (is (= [["api.clj" 4 "TSP2322"] ["client.clj" 4 "TSP2322"] ["client.clj" 5 "TSP2322"]
-            ["client.clj" 6 "TSP2322"] ["client.clj" 8 "TSP2741"] ["client.clj" 12 "TSP2322"]]
+    (is (= [["api.clj" 4 "TSP2322"] ["client.clj" 4 "TSP2322"] ["client.clj" 5 "TSP2741"]
+            ["client.clj" 6 "TSP2741"] ["client.clj" 8 "TSP2741"] ["client.clj" 12 "TSP2741"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 

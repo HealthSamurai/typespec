@@ -50,6 +50,38 @@
         (pr-str issues))
     (is (= "(s/nilable ::engine)" (main/type-at result "api.clj" 8 25)))))
 
+(deftest nested-map-literal-mismatches-point-to-the-field
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::host string?)
+(s/def ::port int?)
+(s/def ::connection (s/keys :req-un [::host ::port]))
+(s/def ::settings (s/keys :req-un [::connection]))
+(s/fdef connect :args (s/cat :settings ::settings) :ret string?)
+(defn connect [{:keys [connection]}] (:host connection))
+(s/fdef broken :args (s/cat) :ret ::settings)
+(defn broken [] {:connection {:host \"localhost\" :port \"5432\"}})")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/connect {:connection {:host \"localhost\" :port 5432}})
+(a/connect {:connection {:host \"localhost\" :port \"5432\"}})
+(a/connect {:connection {:host \"localhost\"}})
+(a/connect {:connection {:host 42 :port 5432}})
+(a/connect {:connection \"malformed\"})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 9 "TSP2322" [:connection :port]]
+            ["client.clj" 3 "TSP2322" [:connection :port]]
+            ["client.clj" 4 "TSP2741" [:connection :port]]
+            ["client.clj" 5 "TSP2322" [:connection :host]]
+            ["client.clj" 6 "TSP2322" nil]]
+           (mapv (juxt :file (comp :row :pos) :code :type-path) issues))
+        (pr-str issues))
+    (is (= ["at [:connection :port]: \"5432\" is not assignable to int?"
+            "at [:connection :port]: \"5432\" is not assignable to int?"
+            "at [:connection :port]: required key :port is missing"
+            "at [:connection :host]: 42 is not assignable to string?"]
+           (mapv :message (take 4 issues))))))
+
 (deftest assoc-builds-a-non-nil-map-from-a-nilable-generic-map
   (let [api (parse/parse-string
              "api.clj"

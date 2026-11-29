@@ -163,8 +163,8 @@
 (defn- mismatch [a b] {:status :mismatch :actual a :expected b})
 
 (defn- map-obligation [a b strict-contracts?]
-  (let [required (sort (keys (:req b)))
-        optional (sort (keys (:opt b)))
+  (let [required (sort-by pr-str (keys (:req b)))
+        optional (sort-by pr-str (keys (:opt b)))
         source-field #(or (get (:req a) %) (get (:opt a) %))]
     (if-let [missing (first (remove #(contains? (:req a) %) required))]
       (assoc (mismatch a b) :path [missing] :missing-key missing)

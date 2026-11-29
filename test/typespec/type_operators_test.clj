@@ -60,7 +60,8 @@
               (defn accept-view {:t/sig '[(t/omit ::person :id) :-> boolean?]} [x] true)
               (accept-view {:name \"A\"})")
         p (first (:params (arity res 'app/patch)))]
-    (is (= ["TSP2322" "TSP2322" "TSP2741"] (codes res)) (pr-str (:diagnostics res)))
+    (is (= ["TSP2322" "TSP2741" "TSP2741"] (codes res)) (pr-str (:diagnostics res)))
+    (is (= [:profile :email] (:type-path (second (:diagnostics res)))))
     (is (= {} (:req p)))
     (is (= {:name (t/ref-t :app/name) :profile (t/ref-t :app/profile) :note (t/ref-t :app/note)} (:opt p)))))
 

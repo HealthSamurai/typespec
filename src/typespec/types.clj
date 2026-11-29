@@ -764,15 +764,20 @@
     (binding [*strict-shapes* true]
       (structural-result env s t))))
 
+(defn structural-mismatch-path
+  "Locate a field or position inside an already incompatible structural value."
+  [env actual expected original-result]
+  (let [result (if (seq (:path original-result))
+                 original-result
+                 (structural-result env actual expected))]
+    (when (and (= :mismatch (:status result)) (seq (:path result))) result)))
+
 (defn nested-platform-mismatch
   "Locate a platform nil after a failed structural comparison."
   [env actual expected original-result]
   (when (:strict-nil env)
-    (let [result (if (seq (:path original-result))
-                   original-result
-                   (when (recursive/contains-structural? :platform actual)
-                     (structural-result env actual expected)))]
-      (when (and (= :mismatch (:status result)) (seq (:path result)))
+    (when (or (seq (:path original-result)) (recursive/contains-structural? :platform actual))
+      (when-let [result (structural-mismatch-path env actual expected original-result)]
         (when-let [origin (some-> (:actual result) meta ::platform-origin)]
           (assoc result :platform-origin origin))))))
 

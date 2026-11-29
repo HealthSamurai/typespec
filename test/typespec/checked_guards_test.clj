@@ -159,6 +159,41 @@
         (pr-str issues))
     (is (re-find #"\(s/int-in -2 0\)" (:message (first issues))))))
 
+(deftest zero-guards-preserve-representation-and-complement
+  (let [helper (parse/parse-string "predicates.clj"
+                 "(ns predicates)
+(defn zero-index? {:t/sig '[number? :-> boolean?]} [value] (zero? value))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s] [predicates :as p]))
+(s/def ::small (s/int-in -2 3))
+(s/def ::zero (s/int-in 0 1))
+(s/def ::nonzero (s/or :negative (s/int-in -2 0) :positive (s/int-in 1 3)))
+(s/fdef zero-label :args (s/cat :value ::zero) :ret string?)
+(defn zero-label [value] (str value))
+(s/fdef other-label :args (s/cat :value ::nonzero) :ret string?)
+(defn other-label [value] (str value))
+(s/fdef render :args (s/cat :value ::small) :ret string?)
+(defn render [value] (if (zero? value) (zero-label value) (other-label value)))
+(s/fdef render-wrapper :args (s/cat :value ::small) :ret string?)
+(defn render-wrapper [value] (if (p/zero-index? value) (zero-label value) (other-label value)))
+(s/fdef wrong :args (s/cat :value ::small) :ret any?)
+(defn wrong [value] (when (zero? value) (other-label value)))
+(when-not (zero? -0.0) (inc \"unreachable\"))
+(let [value 0N] (when-not (zero? value) (inc \"unreachable\")))
+(let [value -0.0] (when (zero? value) (zero-label value)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render 0)
+(a/render 2)
+(a/render -2)
+(a/render 9)
+(a/render-wrapper 1)
+(a/render-wrapper \"bad\")")
+        issues (:diagnostics (check/check-files [client api helper] {}))]
+    (is (= [["api.clj" 14 "TSP2345"] ["api.clj" 17 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest collection-guards-export-length-facts-across-files
   (let [helper (parse/parse-string "helper.clj"
                  "(ns helper (:require [clojure.spec.alpha :as s]))

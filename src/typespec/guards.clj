@@ -102,8 +102,11 @@
                           (= head 'clojure.core/not=) (vector :not))
                         [:opaque])
                       clojure.core/zero?
-                      (if (and (= 1 (count args)) (count-argument? scope a))
-                        [:count-equal 0] [:opaque])
+                      (if (= 1 (count args))
+                        (cond (count-argument? scope a) [:count-equal 0]
+                              (argument? scope a) [:numeric-zero]
+                              :else [:opaque])
+                        [:opaque])
                       clojure.spec.alpha/valid?
                       (if (and (= 2 (count args)) (= :kw (:op a)) (argument? scope b))
                         [:spec (:val a)] [:opaque])
@@ -135,7 +138,8 @@
         (tree-seq vector? seq plan)))
 
 (defn useful? [plan]
-  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :equal :count-equal :key-equal :class :spec :call}
+  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :equal :count-equal
+                                     :numeric-zero :key-equal :class :spec :call}
                                    (first %)))
                  (tree-seq vector? seq plan))))
 
@@ -262,6 +266,14 @@
                  (t/union (t/fixed-int-range lower (min upper start))
                           (t/fixed-int-range (max lower end) upper))])))))
 
+(defn numeric-zero-parts [leaf]
+  (cond
+    (and (= :lit (:t leaf)) (number? (:val leaf)))
+    (if (zero? (:val leaf)) [leaf t/never] [t/never leaf])
+    (or (:fixed-int? leaf) (:int-range leaf))
+    (fixed-integer-range-parts leaf (t/fixed-int-range 0 1))
+    :else [leaf leaf]))
+
 (defn- predicate-split [env leaf [kind predicate] head]
   (let [target (t/prim kind)
         range (t/fixed-integer-predicate-range (symbol (name head)))]
@@ -380,6 +392,7 @@
     :equal (literal-split env leaf value)
     :key-equal (keyword-field-split env leaf (:key value) (:value value))
     :count-equal (mapv #(or % t/never) (count-parts value leaf))
+    :numeric-zero (numeric-zero-parts leaf)
     :spec (let [ref (t/ref-t value)]
             (if (evidence-type? env ref) [(if (proves? env leaf ref) leaf ref) leaf] [leaf leaf]))))
 

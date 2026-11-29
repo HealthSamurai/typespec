@@ -1134,7 +1134,13 @@
       (and (#{'zero? 'pos?} h) (= 1 (count args)))
       (if-let [branches (count-equality-contexts ctx a 0)]
         (if (= 'zero? h) branches (vec (rseq branches)))
-        [ctx ctx])
+        (if (= 'zero? h)
+          (if (and (literal-node? a) (number? (:val a)))
+            (if (zero? (:val a)) [ctx nil] [nil ctx])
+            (or (refine-path ctx a #(mapv (fn [part] (when-not (= t/never part) part))
+                                         (guards/numeric-zero-parts %)))
+                [ctx ctx]))
+          [ctx ctx]))
       (= 'and h) (logical-contexts ctx args true)
       (= 'or h) (logical-contexts ctx args false)
 

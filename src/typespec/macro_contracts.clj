@@ -771,7 +771,7 @@
                               [body (set names)]))
                           [initializer #{}])]
       (when (and (empty? (:directives node)) (not (env/tag-node node))
-                 (or (#{:kw :regex} (:op node))
+                 (or (#{:kw :regex :sym} (:op node))
                      (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))))
         {:schema node :locals locals}))))
 

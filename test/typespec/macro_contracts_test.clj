@@ -984,6 +984,31 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest stable-schema-aliases-preserve-their-types-across-namespaces
+  (let [base (parse/parse-string "base.clj" "(ns base)
+(def Counter [:int {:min 1}])")
+        aliases (parse/parse-string "aliases.clj" "(ns aliases (:require [base :as b]))
+(def Copy b/Counter)
+(def Height pos-int?)
+(def Upper (let [string? :any] string?))")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [aliases :as s]))
+(m/defn counter [value :- s/Copy] value)
+(m/defn height [value :- s/Height] value)
+(m/defn shadowed [value :- s/Upper] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/counter 1)
+(a/counter 0)
+(a/height 7)
+(a/height -2)
+(a/shadowed :anything)")
+        issues (:diagnostics
+                (check/check-files [client api aliases base]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-reads-literal-schemas-returned-by-let
   (let [schemas (parse/parse-string "schemas.clj" "(ns schemas)
 (def Positive (let [message \"positive\"] [:int {:min 1 :description message :api/regex #\"[1-9][0-9]*\"}]))

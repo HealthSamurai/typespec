@@ -144,6 +144,42 @@
           (is (= :hints (get-in result [:env :vars 'api.text/fixed :source])))
           (is (= :extern (get-in result [:env :vars 'api.text/joined :source]))))))))
 
+(deftest inline-positional-signatures-follow-source-arity-dispatch
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "api.clj")
+            client (io/file root "src" "client.clj")]
+        (io/make-parents source)
+        (spit source "(ns api)
+(defn only-one {:t/sig '([string? :-> string?] [string? string? :-> string?])}
+  [value] value)
+(defn bad-rest {:t/sig '[string? & string? :-> string?]}
+  [value] value)
+(defn joined {:t/sig '[string? & string? :-> string?]}
+  ([first] first)
+  ([first second & more] (apply str first second more)))
+(defn two {:t/sig '[string? string? :-> string?]}
+  [first & more] (apply str first more))
+(defn bad-body {:t/sig '[string? & string? :-> string?]}
+  ([first] first)
+  ([first second & more] 42))")
+        (spit client "(ns client (:require [api :as a]))
+(a/only-one \"a\")
+(a/only-one \"a\" \"b\")
+(a/bad-rest \"a\" \"b\")
+(a/joined \"a\")
+(a/joined \"a\" \"b\" \"c\")
+(a/joined \"a\" 42)
+(a/two \"a\" \"b\")")
+        (let [{:keys [env diagnostics]} (main/run-check root nil {})]
+          (is (= [["src/api.clj" 2 "TSP2790"] ["src/api.clj" 4 "TSP2790"] ["src/api.clj" 13 "TSP2322"]
+                  ["src/client.clj" 3 "TSP2554"] ["src/client.clj" 4 "TSP2554"] ["src/client.clj" 7 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+              (pr-str diagnostics))
+          (is (= [:hints :hints :sig :sig :sig]
+                 (mapv #(get-in env [:vars % :source])
+                       ['api/only-one 'api/bad-rest 'api/joined 'api/two 'api/bad-body]))))))))
+
 (deftest inline-signatures-require-quoted-function-data
   (with-project []
     (fn [root]

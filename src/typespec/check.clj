@@ -11798,7 +11798,7 @@
                                  :rest t/unknown
                                  :rest-min (- first-count variadic-prefix))]))))))
 
-(defn- spec-implementation-plans [ctx bodies contracts coverage]
+(defn- implementation-plans [ctx bodies contracts coverage]
   (let [runtime (mapv (fn [{:keys [params]}]
                         (let [{:keys [fixed rest]} (env/split-params params)]
                           {:node params :params (vec (repeat (count fixed) t/unknown))
@@ -11857,11 +11857,11 @@
         v (or (:prior-defn v) v)
         ftype (if (= :all (:t (:type v))) (solver/open-rigid (:type v)) (:type v))
         bodies (:arities parts)
-        plans (when (and (or (= :fdef (:source v)) (:sidecar? v))
+        plans (when (and (or (#{:fdef :sig} (:source v)) (:sidecar? v))
                          (not (:return-only? v))
                          (or (some :keyword-regex? (:arities ftype))
                              (not-any? #(= :map (:op (:rest (env/split-params (:params %))))) bodies)))
-                (spec-implementation-plans ctx bodies (:arities ftype) :total))
+                (implementation-plans ctx bodies (:arities ftype) :total))
         body-contracts (group-by (comp :node first) (mapcat identity plans))]
     (when-let [tn (env/tag-node nm)]
       (when (t/primitives (str (:val tn)))
@@ -11979,7 +11979,7 @@
         shared (get-in env [:vars sym])
         {contracts :arities return-only :ret} (when (= :fdef (:source shared)) (:type shared))
         selector (get-in env [:multimethod-dispatches sym])
-        plans (spec-implementation-plans ctx arities contracts :partial)
+        plans (implementation-plans ctx arities contracts :partial)
         by-params (group-by (comp :node first) (mapcat identity plans))
         description (when (or contracts return-only) (str "defmethod " sym " " (parse/unparse dispatch) ", s/fdef"))
         malli-return (::macros/malli-method-return-type node)

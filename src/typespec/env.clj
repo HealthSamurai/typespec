@@ -1450,10 +1450,29 @@
                                        (and record (= t/unknown (:ret arity))) (assoc :record record))))
                                  arities)}}))
 
+(defn- source-hint-arities [parts file]
+  (mapv (fn [{:keys [params]}]
+          (let [{:keys [fixed rest]} (split-params params)]
+            {:params (mapv #(or (hint-type file %) t/unknown) fixed)
+             :rest (when rest t/unknown)
+             :ret (or (:type (return-hint file (:name parts) params)) t/unknown)}))
+        (:arities parts)))
+
+(defn- inline-signature [operator-env sym {:keys [sig sig-pos parts file]} diags]
+  (when sig
+    (let [normalized (operators/normalize operator-env sig (operator-errors diags file sig-pos))
+          arities (:arities (if (= :all (:t normalized)) (:body normalized) normalized))]
+      (if (and (seq (:arities parts))
+               (not-any? :kwargs arities)
+               (let [runtime (source-hint-arities parts file)]
+                 (some #(nil? (t/dispatch-plan runtime %)) arities)))
+        (do (note diags file {:pos sig-pos} "TSP2790"
+                  (str "implementation of " sym " does not accept every arity in " (t/show normalized)))
+            nil)
+        normalized))))
+
 (defn- function-var [env operator-env sym d fd diags]
-  (let [sig (when (:sig d)
-              (operators/normalize operator-env (:sig d)
-                                   (operator-errors diags (:file d) (:sig-pos d))))
+  (let [sig (inline-signature operator-env sym d diags)
         return-only (get-in fd [:type :ret])
         declared (or sig (when-not return-only (:type fd)))
         invalid? (or (operators/invalid? sig) (::incomplete-signature (meta (:sig d))))
@@ -1489,14 +1508,6 @@
                                (:arities inferred))))
      :private? (:private? (:parts d))
      :file (:file (:file d)) :pos (:pos d)}))
-
-(defn- source-hint-arities [{:keys [parts pfile]}]
-  (mapv (fn [{:keys [params]}]
-          (let [{:keys [fixed rest]} (split-params params)]
-            {:params (mapv #(or (hint-type pfile %) t/unknown) fixed)
-             :rest (when rest t/unknown)
-             :ret (or (:type (return-hint pfile (:name parts) params)) t/unknown)}))
-        (:arities parts)))
 
 (defn build
   "Environment from parsed files: {:specs :vars :macros :key-nss}. Returns [env diagnostics]."
@@ -1573,7 +1584,7 @@
                       (protocol-vars (:interfaces acc) (:fdefs acc) diags :interface)
                       (protocol-vars (:protocols acc) (:fdefs acc) diags :protocol))
           [env ext-diags] (externs/merge-contracts (assoc env :vars vars :conditional-functions conditional-sites)
-                                                 contracts source-hint-arities)
+                                                 contracts #(source-hint-arities (:parts %) (:pfile %)))
           {:keys [diagnostics] :as recursion} (recursive/analyze (:specs env))]
       [(assoc env :recursive-types (dissoc recursion :diagnostics))
        (into (into @diags ext-diags) diagnostics)]))))

@@ -45,7 +45,10 @@
        (every? #{:shape :ret} (keys contract))))
 
 (defn- endpoint-definition? [contract]
-  (= {:shape :malli-defendpoint} contract))
+  (and (map? contract)
+       (= :malli-defendpoint (:shape contract))
+       (every? #{:shape :read-schemas?} (keys contract))
+       (boolean? (get contract :read-schemas? false))))
 
 (defn- keyword-options [nodes]
   (when (even? (count nodes))
@@ -472,7 +475,7 @@
 
 (defn endpoint-body
   "Read the method, route, bindings and body of a configured Malli endpoint."
-  [[method route & tail]]
+  [context {:keys [read-schemas?]} [method route & tail]]
   (when (and (= :kw (:op method)) (#{:get :post :put :delete :patch} (:val method))
              (endpoint-route? route))
     (let [tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
@@ -482,9 +485,15 @@
       (when (= :vector (:op params))
         (let [{:keys [async] :as parsed} (s/conform ::endpoint-params (:children params))]
           (when-not (= ::s/invalid parsed)
-            {:params (into (if async (mapv (fn [k] {:binding (get async k)}) [:respond :raise]) [])
-                           (keep parsed [:route :query :body :request]))
-             :body body}))))))
+            (let [callbacks (when async (map (fn [k] {:binding (get async k)}) [:respond :raise]))
+                  params (concat callbacks (keep parsed [:route :query :body :request]))]
+              {:params (mapv (fn [{:keys [binding annotation]}]
+                               {:binding binding
+                                :type (or (when (and read-schemas? (:schema annotation))
+                                            (malli-schema-type nil context (:schema annotation)))
+                                          t/unknown)})
+                             params)
+               :body body})))))))
 
 (defn- declaration-symbol [file form]
   (let [op (env/head file form)]
@@ -608,7 +617,8 @@
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
-                                   " {:shape :setting-accessors :read-types? boolean}, {:shape :malli-defendpoint},"
+                                   " {:shape :setting-accessors :read-types? boolean},"
+                                   " {:shape :malli-defendpoint :read-schemas? boolean},"
                                    " or {:shape :expression-args :ret type}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))

@@ -240,6 +240,32 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-endpoint-parameters-use-decoded-schema-types
+  (let [logic (parse/parse-string "logic.clj" "(ns logic (:require [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (str value))")
+        api (parse/parse-string "api.clj" "(ns api (:require [framework :as f] [logic :as l]))
+(f/defendpoint :post \"/good\"
+  [_ _ {:keys [count label]} :- [:map [:count :int] [:label :string]]]
+  [(inc count) (l/label label)])
+(f/defendpoint :post \"/bad\"
+  [_ _ {:keys [count label]} :- [:map [:count :int] [:label :string]]]
+  [(inc label) (l/label count)])
+(f/defendpoint :post \"/optional\"
+  [_ _ {:keys [count]} :- [:map [:count {:optional true} :int]]]
+  (inc count))
+(f/defendpoint :get \"/request\"
+  [_ _ _ {:keys [id]} :- [:map [:id :string]]]
+  (l/label id))
+(f/defendpoint :post \"/opaque\"
+  [_ _ {:keys [value]} :- [:map [:value unknown-schema]]]
+  (l/label value))")
+        opts {:macro-contracts '{framework/defendpoint {:shape :malli-defendpoint :read-schemas? true}}}
+        issues (:diagnostics (check/check-files [api logic] opts))]
+    (is (= [[7 "TSP2345"] [7 "TSP2345"] [10 "TSP2531"] [16 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest syntax-quoted-constructors-check-only-forwarded-runtime-expressions
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.util ArrayList]))
 (defn validate [forms] (assert (sequential? forms)))

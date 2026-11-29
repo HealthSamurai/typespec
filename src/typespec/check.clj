@@ -5993,10 +5993,13 @@
              (recur ctx domain key-type)
              t/unknown))
     :map-of (found-map-entry key-type (read-map-of ctx source key-type t/never) true)
-    :class (if-let [field (when (= :lit (:t key-type))
-                            (source-record-field (:env ctx) source (:val key-type)))]
-             (found-map-entry key-type (source-record-field-type field) false)
-             t/unknown)
+    :class (let [env (:env ctx)
+                 field (when (= :lit (:t key-type)) (source-record-field env source (:val key-type)))]
+             (cond
+               field (found-map-entry key-type (source-record-field-type field) false)
+               (t/sub? env source (t/class-type "java.util.Map"))
+               (found-map-entry key-type (or (java-map-value-type source) t/unknown) true)
+               :else t/unknown))
     t/unknown))
 
 (defn- vector-element-at [member index]

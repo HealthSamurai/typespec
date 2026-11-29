@@ -472,6 +472,23 @@
     (is (= [:nullable :nullable] (-> (java/methods-named owner "nullableEntries" true) first :map-nullness)))
     (is (= [:non-null :non-null] (-> (java/methods-named owner "presentEntries" true) first :map-nullness)))))
 
+(deftest find-on-java-maps-preserves-the-entry-for-destructuring
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn maybe ^java.util.Map [] (GenericReturns/nullableEntries))
+(defn ready ^java.util.Map [] (GenericReturns/presentEntries))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(when-let [[_ value] (find (a/maybe) \"done\")] (.length ^String value))
+(when-let [[_ value] (find (a/maybe) \"done\")] (when (some? value) (.length ^String value)))
+(when-let [[key value] (find (a/ready) \"done\")] (+ (.length ^String key) (.length ^String value)))
+(when-let [[_ value] (find (a/ready) \"done\")] (inc value))
+(when-let [entry (find (a/maybe) nil)] (.length ^String (key entry)))
+(.length ^String (val (find (a/ready) \"missing\")))
+(when-let [[_ value] (find (java.util.HashMap.) \"unknown\")] (str value))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(into ["client.clj"] %) [[2 "TSP2531"] [5 "TSP2345"] [6 "TSP2531"] [7 "TSP2531"]])
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest compatible-function-return-hints-retain-java-generic-facts
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn labels ^java.lang.Iterable [] (GenericReturns/nullableLabels))

@@ -432,15 +432,23 @@
       condition)))
 
 (defn- builtin-head [ctx node]
-  (let [head (env/head (:file ctx) node)
+  (let [file (:file ctx)
+        source-head (env/head file node)
         raw (:val (first (:children node)))
-        ns-sym (:ns (:file ctx))
+        head (if (and (simple-symbol? raw) (= raw source-head))
+               (or (t/core-name file raw) source-head)
+               source-head)
+        ns-sym (:ns file)
         core-sym (when head (if (namespace head) head (symbol "clojure.core" (name head))))]
     (when (and head (empty? (:directives node)) (not (env/tag-node node))
                (not (contains? (:locals ctx) raw))
-               (not (and core-sym (contains? (get-in ctx [:env :ns-defs ns-sym]) head)))
+               (not (contains? (get-in ctx [:env :ns-defs ns-sym]) source-head))
                (not= :extern (get-in ctx [:env :vars core-sym :source])))
       head)))
+
+(defn- referred-core-var [file sym]
+  (when-let [original (t/core-name file sym)]
+    (symbol "clojure.core" (name original))))
 
 (defn- guard-symbol [ctx node]
   (when (and (= :sym (:op node)) (not (contains? (:locals ctx) (:val node))))
@@ -450,9 +458,10 @@
           sym (cond (namespace resolved) resolved
                     (or (get-in ctx [:env :vars local])
                         (contains? (get-in ctx [:env :ns-defs (:ns file)]) resolved)) local
-                    :else (symbol "clojure.core" (name resolved)))]
-      (when-not (and (or (= "clojure.core" (namespace sym)) (= 'clojure.spec.alpha/valid? sym))
-                     (= :extern (get-in ctx [:env :vars sym :source])))
+                    :else (referred-core-var file resolved))]
+      (when (and sym
+                 (not (and (or (= "clojure.core" (namespace sym)) (= 'clojure.spec.alpha/valid? sym))
+                           (= :extern (get-in ctx [:env :vars sym :source])))))
         sym))))
 
 (defn- guard-call [ctx node]
@@ -2173,8 +2182,8 @@
         (if (or (contains? (:var-declarations env) local) (get-in env [:vars local])
                 (contains? (:var-imports env) local) (contains? (:macros env) local))
           {:sym local :type (lookup-var-type ctx local)}
-          (let [c (symbol "clojure.core" (name r))]
-            {:sym c :type (lookup-var-type ctx c)}))))))
+          (let [c (referred-core-var file r)]
+            {:sym (or c local) :type (when c (lookup-var-type ctx c))}))))))
 
 (defn- root-initialized? [ctx sym initializers at]
   (or (contains? (:initialized-vars ctx) sym)
@@ -2230,7 +2239,7 @@
           core-root (if (or (qualified-symbol? resolved)
                             (contains? (get-in ctx [:env :ns-defs (:ns file)]) resolved))
                       full
-                      (symbol "clojure.core" (name resolved)))]
+                      (referred-core-var file resolved))]
       (or (:class constant) (:class hint) (get core/root-classes core-root)))))
 
 (defn- java-field-type [class-name]

@@ -680,6 +680,34 @@
   (is (instance? Float (float 2/3)))
   (is (thrown? ClassCastException (float \a))))
 
+(deftest renamed-core-vars-keep-signatures-and-narrowing-at-calls
+  (let [api (parse/parse-string "api.clj" "(ns api
+  (:refer-clojure :rename {bigint to-big bigdec to-decimal string? text? subs cut inc bump})
+  (:require [clojure.spec.alpha :as s]))
+(def amount (to-big 42))
+(s/fdef measure :args (s/cat :value (s/or :str text? :n int?)) :ret int?)
+(defn measure [value]
+  (if (text? value) (count (cut value 0)) (bump value)))
+(s/fdef load-value :args (s/cat) :ret integer?)
+(defn load-value [] (apply to-big [42]))
+(defn scale [] (.scale (to-decimal \"3.14\")))
+(s/fdef original-name :args (s/cat) :ret #{'clojure.core/subs})
+(defn original-name [] (symbol #'cut))
+(cut 42 0)
+(apply cut [42 0])
+(let [cut (constantly 3)] (bump (cut :anything)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/measure \"abcd\"))
+(inc (a/measure 4))
+(inc (a/load-value))
+(subs a/amount 0)
+(a/measure :invalid)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 13 "TSP2345"] ["api.clj" 14 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest large-number-conversions-check-inputs-and-preserve-jvm-classes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef exact-int :args (s/cat :n integer?) :ret integer?)

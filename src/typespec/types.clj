@@ -1929,6 +1929,8 @@
     (qualified-keyword? form) (named-spec-input ctx form seen count-preserving-input)
     (= 'vector? (core-name ctx form)) {:t :coll :kind :vector :of unknown}
     (= 'string? (core-name ctx form)) (prim :string)
+    (= 'map? (core-name ctx form)) {:t :map-of :k unknown :v unknown}
+    (= 'set? (core-name ctx form)) {:t :coll :kind :set :of unknown}
     (and (seq? form) (= :s/coll-of (type-form-op ctx (first form))))
     (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
       (when (and (= 'vector? (core-name ctx kind)) (nil? into))

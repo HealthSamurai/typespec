@@ -257,13 +257,26 @@
       (when (and ret (every? some? types))
         (with-meta {:t :fn :arities [{:params types :ret ret}]} {::t/unchecked-contract true})))))
 
+(defn- malli-named-argument [entry]
+  (when (and (= :vector (:op entry)) (empty? (:directives entry)))
+    (let [[tag & args] (:children entry)
+          [schema & extra] (malli-schema-children (malli-arguments args))]
+      (when (and schema (empty? extra))
+        (when-let [literal (malli-literal-type tag)]
+          [(:val literal) schema])))))
+
 (defn- malli-arrow-type [read-schema children]
   (let [[input output] children
         [head & params] (:children input)]
     (when (and (<= 2 (count children) 3) (= :vector (:op input)) (empty? (:directives input))
-               (= :kw (:op head)) (= :cat (:val head)) (empty? (:directives head)))
+               (= :kw (:op head)) (empty? (:directives head)))
       (when-let [elements (malli-schema-children (malli-arguments params))]
-        (malli-fixed-arrow read-schema elements output)))))
+        (case (:val head)
+          :cat (malli-fixed-arrow read-schema elements output)
+          :catn (let [entries (mapv malli-named-argument elements)]
+                  (when (and (every? some? entries) (apply distinct? (map first entries)))
+                    (malli-fixed-arrow read-schema (mapv second entries) output)))
+          nil)))))
 
 (defn- malli-function-type [read-schema children]
   (when (and (seq children)

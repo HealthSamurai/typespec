@@ -984,6 +984,29 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-named-arrow-arguments-are-positional
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn run :- :int [f :- [:=> [:catn [:label :string] [:offset nil :int]] :int]] (f \"sample\" 1))
+(m/defn wrong :- :int [f :- [:=> [:catn [:label :string] [:offset :int]] :int]] (f :wrong 1))
+(m/defn factory :- [:=> [:catn {:title \"measure\"} [:label {:title \"label\"} :string]] :int]
+  [] (fn [text] (count (subs text 0))))
+(m/defn variadic [f :- [:=> [:catn [:values [:* :int]]] :int]] (f 1 2))
+(m/defn duplicate [f :- [:=> [:catn [:same :string] [:same :int]] :int]] (f :unknown))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/run (fn [text offset] (count (subs text offset))))
+(a/run (fn [text offset] (subs text offset)))
+((a/factory) \"label\")
+((a/factory) :wrong)
+((a/factory))")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 3 "TSP2345"] ["client.clj" 3 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-function-alternatives-remain-distinct-across-namespaces
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [malli.experimental :as m] [demo.registry :as reg]))

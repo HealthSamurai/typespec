@@ -61,6 +61,41 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest direct-field-access-uses-native-source-layout
+  (let [result (checked
+                "(ns sample.native-fields (:require [clojure.spec.alpha :as s]))
+(defrecord Entry [^long ledger-id ^String label])
+(defprotocol Source (hidden-value [self]))
+(s/fdef hidden-value :args (s/cat :self any?) :ret int?)
+(deftype Value [^char letter ^int int-id ^boolean active ^String label
+                ^:unsynchronized-mutable ^long hidden]
+  Source
+  (hidden-value [self] (.-hidden ^Value self)))
+(s/fdef count-id :args (s/cat :x #(instance? Entry %)) :ret int?)
+(defn count-id [^Entry x] (.-ledger-id x))
+(s/fdef accept-char :args (s/cat :x char?) :ret char?)
+(defn accept-char [x] x)"
+                "(ns sample.client (:require [sample.native-fields :as n]) (:import [sample.native_fields Value]))
+(n/count-id (n/->Entry 1 :legit))
+(inc (.-ledger-id (n/->Entry 1 :legit)))
+(n/accept-char (.-letter (Value. \\A 7 true :any 0)))
+(inc (. (Value. \\A 7 true :any 0) -int-id))
+(subs (.-ledger-id (n/->Entry 1 :legit)) 0)
+(inc (.-letter (Value. \\A 7 true :any 0)))
+(.-hidden (Value. \\A 7 true :any 0))
+(.-missing (Value. \\A 7 true :any 0))
+(set! (.-int-id (Value. \\A 7 true :any 0)) 42)
+(subs (.-label (n/->Entry 1 \"name\")) 0)
+(subs (.-label (n/->Entry 1 :wrong)) 0)
+(subs (.-label (Value. \\A 7 true :any 0)) 0)")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]
+            ["client.clj" 8 "TSP2339"] ["client.clj" 9 "TSP2339"]
+            ["client.clj" 10 "TSP2345"] ["client.clj" 12 "TSP2345"]
+            ["client.clj" 13 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest imported-record-contracts-require-the-source-class
   (let [result (checked
                 "(ns records.provider-data)

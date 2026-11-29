@@ -3860,25 +3860,37 @@
 
 (defn- instance-field-owner [ctx target ty]
   (check-nil-receiver! ctx target ty)
-  (if (class-symbol-name ctx target) "java.lang.Class" (class-of ctx ty)))
+  (if (class-symbol-name ctx target)
+    "java.lang.Class"
+    (or (get-in (single-member ctx (t/remove-nil (:env ctx) ty)) [:record :class])
+        (class-of ctx ty))))
 
 (defn- lookup-java-field [ctx node cname fname static?]
-  (when (and cname (java/has-class? cname))
-    (or (java/field-info cname fname static?)
-        (report! ctx node "TSP2339"
-                 (str (java/short-name cname) " has no public "
-                      (if static? "static" "instance") " field " fname)))))
+  (when cname
+    (let [source-fields (when-not static? (get-in ctx [:env :source-class-imports :instance-fields cname]))
+          field (if source-fields
+                  (when-let [{:keys [class-name public?] :as entry} (get source-fields (munge fname))]
+                    (when (or public? (= cname (:enclosing-source-class ctx)))
+                      (assoc entry :type (t/load-class class-name))))
+                  (java/field-info cname fname static?))]
+      (or field
+          (when (or source-fields (java/has-class? cname))
+            (report! ctx node "TSP2339"
+                     (str (java/short-name cname) " has no public "
+                          (if static? "static" "instance") " field " fname)))))))
 
-(defn- java-field-read [ctx member-node cname fname static?]
-  (if-let [^Class field-type (:type (lookup-java-field ctx member-node cname fname static?))]
-    (java-field-type (.getName field-type))
+(defn- java-field-read [ctx member-node cname fname static? & [receiver]]
+  (if-let [{^Class field-type :type :keys [class-name record-key]} (lookup-java-field ctx member-node cname fname static?)]
+    (or (when (and receiver record-key)
+          (get-in (single-member ctx (t/remove-nil (:env ctx) receiver)) [:req record-key]))
+        (if (= "java.lang.Object" class-name) t/unknown (java-field-type (.getName field-type))))
     t/unknown))
 
 (defn- instance-field-read [ctx target member-node fname]
   (let [ty (java-receiver-type ctx target)]
     (if (= :never (:t ty))
       t/never
-      (java-field-read ctx member-node (instance-field-owner ctx target ty) fname false))))
+      (java-field-read ctx member-node (instance-field-owner ctx target ty) fname false ty))))
 
 (defn- instance-field-call [ctx node fname]
   (let [[head target & more] (:children node)]
@@ -11188,7 +11200,9 @@
   (defmethod special head [ctx node _]
     (let [[target fields & declarations] (args-of node)]
       (when (env/factory-shape? target fields)
-        (check-instance-methods (bind-type-fields ctx fields) declarations nil kind)))
+        (let [class-name (get-in ctx [:env :source-class-imports :local (get-in ctx [:file :ns]) (:val target)])
+              body-ctx (assoc (bind-type-fields ctx fields) :enclosing-source-class class-name)]
+          (check-instance-methods body-ctx declarations nil kind))))
     t/unknown))
 
 (defn- extension-receiver [ctx target]

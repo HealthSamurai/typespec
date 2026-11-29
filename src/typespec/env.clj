@@ -176,16 +176,42 @@
 (defn- source-class-name [file target]
   (str (namespace-munge (:ns file)) "." (:val target)))
 
+(defn- source-field-class [file field]
+  (let [hint (hint-class file (tag-node field))]
+    (if (t/primitives hint) hint "java.lang.Object")))
+
 (defn- source-constructors [file operator fields]
-  (let [params (mapv (fn [field]
-                       (let [hint (hint-class file (tag-node field))]
-                         (if (t/primitives hint) hint "java.lang.Object")))
-                     (:children fields))]
+  (let [params (mapv #(source-field-class file %) (:children fields))]
     (mapv #(hash-map :params %)
           (cond-> [params]
             (= 'defrecord operator)
             (conj (into params ["java.lang.Object" "java.lang.Object"])
                   (into params ["java.lang.Object" "java.lang.Object" "int" "int"]))))))
+
+(defn- mutable-field? [field]
+  (let [attributes (reduce (fn [attributes node]
+                             (case (:op node)
+                               :kw (assoc attributes (:val node) true)
+                               :map (let [data (parse/node->data node)]
+                                      (if (map? data) (merge attributes data) attributes))
+                               attributes))
+                           {} (reverse (:meta field)))]
+    (boolean (or (:unsynchronized-mutable attributes) (:volatile-mutable attributes)))))
+
+(defn- source-instance-fields [file operator fields]
+  (into (if (= 'defrecord operator)
+          {"__meta" {:class-name "java.lang.Object" :public? true :final? true}
+           "__extmap" {:class-name "java.lang.Object" :public? true :final? true}
+           "__hash" {:class-name "int" :public? false :final? false}
+           "__hasheq" {:class-name "int" :public? false :final? false}}
+          {})
+        (map (fn [field]
+               (let [field-name (name (:val field))
+                     public? (not (mutable-field? field))]
+                 [(munge field-name) {:class-name (source-field-class file field)
+                                      :public? public? :final? public?
+                                      :record-key (when (= 'defrecord operator) (keyword field-name))}])))
+        (:children fields)))
 
 (defn- positional-factories [file form kind]
   (let [[_ target fields & declarations] (:children form)
@@ -232,22 +258,22 @@
        (:forms file)))
 
 (defn- collect-source-class-imports [files]
-  (reduce (fn [imports [source-ns local class-name interfaces constructors operator]]
-            (cond-> (-> imports
-                        (assoc-in [:qualified (symbol class-name)] class-name)
-                        (assoc-in [:interfaces class-name] interfaces)
-                        (assoc-in [:constructors class-name] constructors)
-                        (assoc-in [:local source-ns local] class-name))
-              (= 'defrecord operator) (update :records (fnil conj #{}) class-name)))
+  (reduce (fn [imports [file target fields declarations operator]]
+            (let [class-name (source-class-name file target)]
+              (cond-> (-> imports
+                          (assoc-in [:qualified (symbol class-name)] class-name)
+                          (assoc-in [:interfaces class-name] (source-class-interfaces file operator declarations))
+                          (assoc-in [:constructors class-name] (source-constructors file operator fields))
+                          (assoc-in [:instance-fields class-name] (source-instance-fields file operator fields))
+                          (assoc-in [:local (:ns file) (:val target)] class-name))
+                (= 'defrecord operator) (update :records (fnil conj #{}) class-name))))
           {} (for [file files
                    form (declaration-forms file)
                    :let [operator (head file form)
                          [_ target fields & declarations] (:children form)]
                    :when (#{'defrecord 'deftype} operator)
                    :when (factory-shape? target fields)]
-               [(:ns file) (:val target) (source-class-name file target)
-                (source-class-interfaces file operator declarations)
-                (source-constructors file operator fields) operator])))
+               [file target fields declarations operator])))
 
 (defn with-source-class-imports
   "Resolve source class names in type positions without loading generated classes."

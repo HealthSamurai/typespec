@@ -45,6 +45,33 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest extend-checks-named-method-values-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display (render [this text]) (summary [this]))
+(s/fdef render :args (s/cat :this any? :text string?) :ret string?)
+(s/fdef summary :args (s/cat :this any?) :ret string?)")
+        adapters (parse/parse-string "adapters.clj" "(ns adapters (:require [clojure.spec.alpha :as s]))
+(s/fdef good :args (s/cat :this string? :text string?) :ret string?)
+(defn good [this text] (str this text))
+(s/fdef wrong-input :args (s/cat :this int? :text int?) :ret string?)
+(defn wrong-input [_ text] (str (inc text)))
+(s/fdef wrong-return :args (s/cat :this keyword? :text string?) :ret int?)
+(defn wrong-return [_ text] (count text))
+(defn zero [] \"unused\")")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [adapters :as adapt]))
+(extend String a/Display {:render adapt/good :summary (fn [this] this)})
+(extend Long a/Display {:render adapt/wrong-input})
+(extend clojure.lang.Keyword a/Display {:render adapt/wrong-return :summary (fn [_] 17)})
+(extend Boolean a/Display {:render adapt/zero})
+(subs (a/render \"a\" \"b\") 0)
+(subs (a/summary \"a\") 0)")
+        {:keys [diagnostics uses]} (check/check-files [client adapters api] {:track-uses true})]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [4 "TSP2322"] [5 "TSP430-01"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (= [2 3 4 5]
+           (mapv (comp :row :pos) (filter #(and (= :implementation (:kind %)) (= 'api/render (:var %))) uses))))))
+
 (deftest checks-literal-extend-methods-including-a-forname-array
   (let [r (checked "(extend String api/Display
   {:render (fn ([this] this) ([this prefix] (str prefix this)))})

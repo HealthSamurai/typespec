@@ -12583,16 +12583,40 @@
               (t/class-type (.getName cls)))
       nil)))
 
-(defn- literal-extension-methods [ctx method-map]
+(defn- literal-extension-methods [method-map]
   (when (and (= :map (:op method-map)) (empty? (:directives method-map)) (not (env/tag-node method-map)))
-    (let [methods (mapv (fn [[k f]]
-                          (let [[_ & parts] (:children f)]
-                            (when (and (= :kw (:op k)) (literal-node? k) (simple-keyword? (:val k))
-                                       (#{'fn 'fn*} (builtin-head ctx f))
-                                       (#{:vector :list} (:op (first parts))))
-                              (assoc f :children (into [(assoc k :op :sym :val (symbol (name (:val k))))] parts)))))
-                        (partition 2 (:children method-map)))]
-      (when (every? some? methods) methods))))
+    (let [entries (partition 2 (:children method-map))]
+      (when (every? (fn [[k]] (and (= :kw (:op k)) (literal-node? k) (simple-keyword? (:val k)))) entries)
+        entries))))
+
+(defn- inline-extension-method [ctx key f]
+  (let [[_ & parts] (:children f)]
+    (when (and (#{'fn 'fn*} (builtin-head ctx f)) (#{:vector :list} (:op (first parts))))
+      (assoc f :children (into [(assoc key :op :sym :val (symbol (name (:val key))))] parts)))))
+
+(defn- check-extension-method-value [ctx protocol receiver key f]
+  (let [env (:env ctx)
+        full (qualified-var (:file ctx) (:val protocol))
+        method (symbol (name (:val key)))
+        {:keys [var arities]} (get-in env [:protocols full method])
+        actual (t/resolve-t env (infer ctx f))]
+    (if-not var
+      (report! ctx key "TSP430-01" (str "invalid method " (:val key) " for protocol " full))
+      (do
+        (record-var-use! ctx var key :implementation)
+        (if (and (= :fn (:t actual)) (seq (:arities actual)))
+          (let [accepted (filter #(t/dispatch-arity (:arities actual) %) (sort arities))
+                contracts (get-in env [:vars var :contract-arities])
+                expected (vec (for [n accepted
+                                    :let [contract (merge-implementation-contracts n (filter #(= n (count (:params %))) contracts))]
+                                    :when contract]
+                                {:params (assoc (:params contract) 0 receiver) :ret (:ret contract)}))]
+            (cond
+              (empty? accepted)
+              (report! ctx f "TSP430-01" (str var " requires an implementation accepting " (str/join " or " (sort arities)) " argument(s)"))
+              (seq expected)
+              (assignable! ctx f actual {:t :fn :arities expected})))
+          (assignable! ctx f actual (t/class-type "clojure.lang.IFn")))))))
 
 (defmethod special 'extend [ctx node _]
   (let [[target & groups] (args-of node)
@@ -12605,8 +12629,11 @@
             (if-let [methods (when (and (= :sym (:op protocol)) (empty? (:directives protocol))
                                         (not (env/tag-node protocol)) (not (contains? (:locals ctx) (:val protocol)))
                                         (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))]))
-                               (literal-extension-methods ctx method-map))]
-              (check-protocol-group ctx protocol methods receiver :extend)
+                               (literal-extension-methods method-map))]
+              (let [entries (mapv (fn [[key f]] [key f (inline-extension-method ctx key f)]) methods)]
+                (check-protocol-group ctx protocol (keep #(nth % 2) entries) receiver :extend)
+                (doseq [[key f form] entries :when (nil? form)]
+                  (check-extension-method-value ctx protocol receiver key f)))
               (do (infer ctx protocol) (infer ctx method-map))))
           (run! #(infer ctx %) groups))
         (if (= t/never target-type) t/never t/nil-t)))))

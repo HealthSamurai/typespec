@@ -155,6 +155,29 @@
     (is (= [6 7 10] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) strict-issues)))
         (pr-str strict-issues))))
 
+(deftest reify-selects-java-overloads-with-complete-hints
+  (let [helpers (parse/parse-string "helpers.clj" "(ns helpers (:require [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (str value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [helpers :as h]) (:import [java.util Comparator]))
+(defn adapter []
+  (let [builder (StringBuilder.)]
+    (reify Appendable
+      (^Appendable append [_ ^char x] (.append builder x))
+      (^Appendable append [_ ^CharSequence x] (.append builder x))
+      (^Appendable append [_ ^CharSequence x ^int start ^int end] (.append builder x start end)))))
+(reify Appendable
+  (^Appendable append [_ ^CharSequence x] (h/label (.length x)) nil)
+  (^Appendable append [_ ^char x] (inc \"wrong\") nil))
+(reify Appendable
+  (^Appendable append [_ ^CharSequence _x] 42))
+(reify Comparator
+  (^int compare [_ a b] 0))")
+        issues (:diagnostics (check/check-files [client helpers] {}))]
+    (is (= [["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"] ["client.clj" 12 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest metadata-map-tags-participate-in-interop-and-project-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn upper ^{:tag String} [^{:tag String} ^Long text]

@@ -10979,13 +10979,9 @@
         compiler-classes (concat (:compiler-params expected) (repeat nil))
         method-ctx (reduce (fn [c [p ty class-name]]
                              (record! c p ty)
-                             (let [bound (bind-pattern c p ty)
-                                   local (when (and class-name (= :sym (:op p)) (not (env/tag-node p))
-                                                    (not= "java.lang.Object" class-name))
-                                           (:val p))]
-                               (cond-> bound
-                                 local (assoc-in [:compiler-local-classes local] class-name)
-                                 (and local (not (t/primitives class-name))) (update :hinted conj local))))
+                             (if (and class-name (= :sym (:op p)) (not= "java.lang.Object" class-name))
+                               (bind c (:val p) ty :compiler-class class-name :hinted (not (t/primitives class-name)))
+                               (bind-pattern c p ty)))
                            (dissoc ctx :recur-types :load-time?) (map vector fixed types compiler-classes))
         actual (infer-body method-ctx body)
         result-node (or (last body) params method)]
@@ -11060,6 +11056,15 @@
       (t/prim :number)
       (t/union (t/class-type class-name) t/nil-t))))
 
+(defn- java-reify-overload [file method fixed overloads]
+  (let [args (rest fixed)
+        candidates (filter #(= (count args) (count (:params %))) overloads)
+        tags (mapv env/tag-node (cons method args))]
+    (if (some some? tags)
+      (let [[result & parameters] (mapv #(if % (env/hint-class file %) "java.lang.Object") tags)]
+        (some #(when (and (= result (:ret %)) (= parameters (:params %))) %) candidates))
+      (when (= 1 (count candidates)) (first candidates)))))
+
 (defn- check-java-reify-group [ctx interface methods]
   (when-let [class-name (class-symbol-name ctx interface)]
     (when (or (= "java.lang.Object" class-name)
@@ -11071,9 +11076,9 @@
               {:keys [params body]} arities
               :let [{:keys [fixed rest]} (env/split-params params)]
               :when (and (seq fixed) (nil? rest))
-              :let [candidates (filter #(= (dec (count fixed)) (count (:params %))) overloads)]
-              :when (= 1 (count candidates))]
-        (let [{:keys [ret] parameter-classes :params} (first candidates)
+              :let [candidate (java-reify-overload (:file ctx) method fixed overloads)]
+              :when candidate]
+        (let [{:keys [ret] parameter-classes :params} candidate
               expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
                         :compiler-params (into [nil] parameter-classes)
                         :ret (java-implementation-return ret)

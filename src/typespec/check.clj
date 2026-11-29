@@ -10917,14 +10917,14 @@
                   types (mapv (fn [param shared-type]
                                 (if (and shared-type (not (#{:unknown :any} (:t shared-type))))
                                   shared-type
-                                  (or (:malli-type param) shared-type (env/pattern-type env file param))))
+                                  (or (:declared-parameter-type param) shared-type (env/pattern-type env file param))))
                               fixed (concat (:params expected) (repeat nil)))
                   types (if (and selector (nil? rest)
                                  (or (:params expected) (= :class (:kind selector))))
                           (narrow-dispatch-params ctx types selector dispatch)
                           types)
                   method-ctx (reduce (fn [c [param type]]
-                                       (when (or expected (:malli-type param)) (record! c param type))
+                                       (when (or expected (:declared-parameter-type param)) (record! c param type))
                                        (bind-pattern c param type))
                                      ctx (map vector fixed types))
                   method-ctx (if rest

@@ -792,7 +792,7 @@
                                pre (pre-types env file params body conflict!)
                                forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]
                      (cond-> {:params (mapv (fn [index node]
-                                              (or (:malli-type node)
+                                              (or (:declared-parameter-type node)
                                                   (when (= :sym (:op node)) (get pre (:val node)))
                                                   (let [type (positional-pattern-type env file params node body (forwarded? index))]
                                                     (precondition-map-fields env node type pre))))

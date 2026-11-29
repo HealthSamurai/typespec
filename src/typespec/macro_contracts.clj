@@ -290,7 +290,7 @@
                    (read-schema schema))]
         (when (and pattern (or (not annotated?) (and schema (not (#{'& :as} (:val pattern))))))
           (recur (if annotated? tail more)
-                 (conj result (cond-> pattern type (assoc :malli-type type))))))
+                 (conj result (cond-> pattern type (assoc :declared-parameter-type type))))))
       (assoc params :children result))))
 
 (defn- malli-arity [read-schema [params & body]]
@@ -356,19 +356,27 @@
                  (and (= :list (:op setter)) (= 'fn (t/core-name file (:val (first (:children setter)))))))
       :else (or (nil? base) (= :nil (:op base)) (some? base-options)))))
 
-(defn- generated-accessor [target position setter?]
+(defn- generated-accessor [target position setter? {:keys [parameter result]}]
   (let [sym (if setter? (symbol (str (:val target) "!")) (:val target))
-        parameters (if setter? [{:op :sym :val 'new-value :pos position :synthetic true}] [])]
+        name (cond-> (assoc target :val sym :synthetic true)
+               result (assoc :declared-return-type result))
+        parameters (if setter?
+                     [(cond-> {:op :sym :val 'new-value :pos position :synthetic true}
+                        parameter (assoc :declared-parameter-type parameter))]
+                     [])]
     {:op :list :pos position :synthetic true :generated-declaration? true
      :children [{:op :sym :val 'clojure.core/defn :pos position :synthetic true}
-                (assoc target :val sym :synthetic true)
+                name
                 {:op :vector :children parameters :pos position :synthetic true}]}))
 
-(defn- setting-getter-type [{setting-type :type :keys [base getter default] :as options}]
+(defn- default-setting-kind [{setting-type :type :keys [base]}]
   (when (and (or (nil? base) (= :nil (:op base)))
-             (nil? getter)
              (or (nil? setting-type) (= :kw (:op setting-type))))
-    (let [kind (get setting-type :val :string)
+    (get setting-type :val :string)))
+
+(defn- setting-getter-type [{:keys [getter default] :as options}]
+  (when-not getter
+    (let [kind (default-setting-kind options)
           raw-default? (and (some? default) (not= :nil (:op default))
                             (some options [:enabled? :feature :enabled-for-db?]))]
       ;; A disabled setting can return its default without calling the getter.
@@ -384,6 +392,22 @@
                             nil)]
           (t/union result t/nil-t))))))
 
+(defn- setting-setter-types [options]
+  (when-not (:setter options)
+    (let [string-type (t/prim :string)
+          clear (t/union t/nil-t (t/lit false))
+          parameter (case (default-setting-kind options)
+                      :string string-type
+                      :boolean (t/union (t/prim :boolean) string-type)
+                      :integer (t/union t/integer-type string-type clear)
+                      :positive-integer (t/union (t/fixed-integer-predicate-range 'pos-int?) string-type clear)
+                      :double (t/union (t/prim :number) string-type clear)
+                      :keyword (t/union (t/class-type "clojure.lang.Named") string-type)
+                      nil)]
+      (when parameter
+        {:parameter (t/union parameter t/nil-t)
+         :result (t/union string-type t/nil-t)}))))
+
 (defn- setting-declaration [file form {:keys [read-types?]}]
   (let [[head target description & options] (:children form)
         sym (:val target)]
@@ -393,11 +417,12 @@
                               :children [{:op :sym :val 'clojure.core/fn :synthetic true}
                                          {:op :vector :children [] :synthetic true} description]}
               getter-type (when read-types? (setting-getter-type settings))
-              getter-name (cond-> target getter-type (assoc :declared-return-type getter-type))
-              getter (generated-accessor getter-name (:pos target) false)]
+              getter (generated-accessor target (:pos target) false {:result getter-type})]
           (assoc form :children
                  (cond-> (conj (into [(assoc head :val 'clojure.core/do) description-fn] options) getter)
-                   (known-setter? file settings) (conj (generated-accessor target (:pos description) true)))))))))
+                   (known-setter? file settings)
+                   (conj (generated-accessor target (:pos description) true
+                                             (when read-types? (setting-setter-types settings)))))))))))
 
 (defn- declaration-symbol [file form]
   (let [op (env/head file form)]

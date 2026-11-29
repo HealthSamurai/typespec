@@ -307,6 +307,25 @@
     (is (empty? (codes r)) (pr-str (:diagnostics r)))
     (is (= ["\"Ada\"" "true"] (mapv #(type-at r %) [3 4])))))
 
+(deftest named-map-edits-keep-integer-and-boolean-keys
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef accept :args (s/cat :value (s/tuple string? string? #{:missing})) :ret keyword?)
+(defn accept [_] :ok)
+(defn adjust [m] (-> m (assoc 0 \"new\") (dissoc false)))
+(defn set-flag [m] (assoc m false 8))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(let [m (a/adjust {0 1 false :remove :label \"kept\"})]
+  (a/accept [(get m 0) (:label m) (get m false :missing)])
+  (inc (get m 0)))
+(let [m (a/set-flag {:label \"kept\" false \"old\"})]
+  (inc (get m false))
+  (subs (:label m) 0)
+  (subs (get m false) 0))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest named-map-transformations-preserve-caller-fields
   (let [r (checked "(defn normalize [m] (-> m (assoc :version 1) (dissoc :temp)))
 (let [f normalize] (:name (f {:name \"Ada\" :version \"old\" :temp true})))

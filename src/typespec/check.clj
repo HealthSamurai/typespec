@@ -2761,11 +2761,15 @@
          {:t :coll :kind :vector :of (widen (apply t/union (map #(or (:of %) t/unknown) members)))}
          (t/assumption ty))))))
 
+(defn- map-edit-key [node]
+  (when (and (empty? (:directives node)) (not (env/tag-node node)))
+    (map-literal-key node)))
+
 (defn- map-edits [ctx head args]
   (case head
     assoc (when (and (seq args) (even? (count args)))
             (let [pairs (partition 2 args)
-                  keys (mapv (comp stable-map-key first) pairs)]
+                  keys (mapv (comp map-edit-key first) pairs)]
               (when (every? some? keys)
                 (let [edits (mapv (fn [key [_ value]] [key (quietly ctx value)]) keys pairs)]
                   (when (every? (fn [[k ty]]
@@ -2774,7 +2778,7 @@
                                            (t/sub? (:env ctx) (eff ctx ty) (t/ref-t k)))))
                                 edits)
                     edits)))))
-    dissoc (let [keys (mapv stable-map-key args)]
+    dissoc (let [keys (mapv map-edit-key args)]
              (when (every? some? keys)
                (mapv (fn [key] [key nil]) keys)))
     nil))

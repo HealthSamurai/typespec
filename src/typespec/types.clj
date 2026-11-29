@@ -325,9 +325,18 @@
     neg-int? (fixed-int-range Long/MIN_VALUE 0)
     nil))
 
-(defn- int-range-spec-type [form]
+(defn- integer-bound [ctx value]
+  (cond
+    (integer? value) value
+    (symbol? value)
+    (let [target (if-let [n (namespace value)]
+                   (symbol (str (get (:aliases ctx) (symbol n) n)) (name value))
+                   (get (:refers ctx) value (when-let [n (:ns ctx)] (symbol (str n) (name value)))))]
+      (get (:integer-var-values ctx) target))))
+
+(defn- int-range-spec-type [ctx form]
   (when (= 3 (count form))
-    (fixed-int-range (second form) (nth form 2))))
+    (fixed-int-range (integer-bound ctx (second form)) (integer-bound ctx (nth form 2)))))
 
 (defn intersect-int-ranges
   "Type of the intersection of a nonempty sequence of integer range bounds."
@@ -1344,7 +1353,7 @@
                   :s/nilable (when (= 2 (count form))
                                (when-let [type (transparent-predicate-type ctx (second form) seen)]
                                  (vary-meta (union type nil-t) merge (select-keys (meta type) [::referenced-specs]))))
-                  :s/int-in (int-range-spec-type form)
+                  :s/int-in (int-range-spec-type ctx form)
                   (callable-predicate-type ctx form))
     :else (callable-predicate-type ctx form)))
 
@@ -1820,7 +1829,7 @@
                            (or (packed-regex-type ctx form) (p (second form)))
                            (fail))
         :s/with-gen (if (= 3 (count form)) (p (second form)) (fail))
-        :s/int-in (or (int-range-spec-type form) (fail))
+        :s/int-in (or (int-range-spec-type ctx form) (fail))
         :s/keys (if-let [options (spec-keys-options (rest form))] (parse-keys options) (fail))
         :s/merge {:t :merge :types (mapv p (rest form))}
         (:s/coll-of :s/every) (if-let [options (when (next form) (spec-option-map (drop 2 form)))]

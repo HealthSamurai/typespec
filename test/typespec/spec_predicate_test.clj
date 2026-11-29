@@ -651,6 +651,47 @@
     (is (= [:api/title :schema/alias :schema/maybe-title]
            (get dependencies :schema/maybe-title)))))
 
+(deftest spec-integer-ranges-read-stable-var-bounds
+  (let [limits (parse/parse-string "limits.clj" "(ns limits)
+(def ^:const lower 3)
+(def ^Long upper 12)
+(def ^:dynamic *dynamic-limit* 12)
+(def overridden 12)")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s] [limits :as l :refer [lower]]))
+(s/def ::amount (s/int-in lower l/upper))
+(s/def ::strict (s/and (s/int-in lower l/upper) (s/int-in 5 20)))
+(s/def ::dynamic (s/int-in 0 l/*dynamic-limit*))
+(s/def ::overridden (s/int-in 0 l/overridden))
+(s/fdef amount :args (s/cat :value ::amount) :ret ::amount)
+(defn amount [value] value)
+(s/fdef strict :args (s/cat :value ::strict))
+(defn strict [value] value)
+(s/fdef dynamic :args (s/cat :value ::dynamic))
+(defn dynamic [value] value)
+(s/fdef overridden :args (s/cat :value ::overridden))
+(defn overridden [value] value)
+(s/fdef direct :args (s/cat :value (s/int-in lower l/upper)))
+(defn direct [value] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [limits :as l]))
+(a/amount 3)
+(a/amount 11)
+(a/amount 2)
+(a/amount 12)
+(a/amount 6N)
+(a/strict 5)
+(a/strict 4)
+(binding [l/*dynamic-limit* 20] (a/dynamic 15))
+(with-redefs [l/overridden 20] (a/overridden 15))
+(a/direct 11)
+(a/direct 12)")
+        issues (:diagnostics (check/check-files [client limits api] {}))]
+    (is (= [["api.clj" 4 "TSP9002"] ["api.clj" 5 "TSP9002"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 8 "TSP2345"] ["client.clj" 12 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest rational-number-predicates-check-spec-fields-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::amount decimal?)

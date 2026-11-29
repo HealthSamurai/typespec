@@ -4000,6 +4000,13 @@
             (when-let [targets (seq (java/ambiguous-functional-targets (map #(nth (:params %) i) fits)))]
               [(nth arg-nodes i) targets])))))))
 
+(defn- check-java-null-arguments! [ctx label arg-nodes arg-types candidates]
+  (doseq [[i arg type] (map vector (range) arg-nodes arg-types)
+          :when (and (every? #(= :non-null (get (:parameter-nullness %) i)) candidates)
+                     (t/nilable? (:env ctx) (eff ctx type)))]
+    (report! ctx arg "TSP2531"
+             (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))
+
 (defn- checked-java-overloads [ctx node label arg-nodes arg-types candidates]
   ;; Clojure calls the JVM descriptor directly, with one array argument for varargs.
   (let [fits (filterv #(= (count arg-nodes) (count (:params %))) candidates)]
@@ -4014,7 +4021,7 @@
         (let [ctx (cond-> ctx (next fits) (dissoc :java-direct?))
               ok (filterv #(every? boolean (map (partial java-arg-ok? ctx) arg-types (:params %))) fits)]
           (if (seq ok)
-            ok
+            (do (check-java-null-arguments! ctx label arg-nodes arg-types ok) ok)
             (do (report-java-argument-mismatch! ctx node label arg-nodes arg-types fits)
                 fits)))))))
 

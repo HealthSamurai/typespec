@@ -481,6 +481,30 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest jspecify-argument-checks-follow-java-overload-selection
+  (let [source (parse/parse-string "interop.clj"
+                 "(ns interop (:import [typespec.fixture GenericReturns GenericReturns$Marked GenericReturns$Required]))
+(GenericReturns/required \"ready\")
+(GenericReturns/required nil)
+(GenericReturns$Marked/size nil)
+(GenericReturns$Marked/optionalSize nil)
+(GenericReturns/.select (GenericReturns.) nil)
+(^[String] GenericReturns/.select (GenericReturns.) nil)
+(^[CharSequence] GenericReturns/.select (GenericReturns.) nil)
+(GenericReturns$Required. \"ready\")
+(GenericReturns$Required. nil)
+(defn platform [^String input] (GenericReturns/required input))
+(defn guarded [^String input] (when (some? input) (GenericReturns/required input)))")
+        issues (fn [opts] (:diagnostics (check/check-files [source] opts)))]
+    (is (= [[3 "TSP2531"] [4 "TSP2531"] [7 "TSP2531"] [10 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (issues {})))
+        (pr-str (issues {})))
+    (is (= [[3 "TSP2531"] [4 "TSP2531"] [7 "TSP2531"] [10 "TSP2531"] [11 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (issues {:strict-nil true})))
+        (pr-str (issues {:strict-nil true}))))
+  (is (nil? (-> (java/methods-named (str owner "$Required") "equals" false)
+                first :parameter-nullness))))
+
 (deftest inherits-class-variables-through-classes-and-interfaces
   (let [result (checked "(-> (GenericReturns/builder) (.settings nil) .fromInterface .build)")]
     (is (not-any? #(= :error (:severity %)) (:diagnostics result)) (pr-str (:diagnostics result)))

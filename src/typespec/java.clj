@@ -3,7 +3,7 @@
   (:require [typespec.types :as t])
   (:import [clojure.lang Reflector]
            [java.lang.annotation Annotation AnnotationFormatError]
-           [java.lang.reflect AnnotatedElement Constructor Executable Field MalformedParameterizedTypeException Method Modifier
+           [java.lang.reflect AnnotatedElement AnnotatedType Constructor Executable Field MalformedParameterizedTypeException Method Modifier
             ParameterizedType TypeVariable WildcardType]))
 
 (defn- nominal-class [bindings ty]
@@ -138,25 +138,42 @@
       (and (contains? kinds :kotlin) (instance? Class declaration)
            (nil? (.getEnclosingClass ^Class declaration))) :unmarked)))
 
-(defn- null-marked? [^Method method]
-  (let [^Class owner (.getDeclaringClass method)
-        scopes (concat (take-while some? (iterate enclosing-declaration method))
+(defn- null-marked? [^Executable executable]
+  (let [^Class owner (.getDeclaringClass executable)
+        scopes (concat (take-while some? (iterate enclosing-declaration executable))
                        [(.getPackage owner) (.getModule owner)])]
     (= :marked (some declaration-nullness (remove nil? scopes)))))
 
-(defn- return-nullness [^Method method]
-  (when-not (.isPrimitive (.getReturnType method))
-    (try
-      (let [annotated (.getAnnotatedReturnType method)
-            kinds (filter #{:nullable :non-null} (jspecify-annotations annotated))]
+(defn- type-use-nullness [^AnnotatedType annotated marked?]
+  (let [type (.getType annotated)]
+    (when-not (and (instance? Class type) (.isPrimitive ^Class type))
+      (let [kinds (filter #{:nullable :non-null} (jspecify-annotations annotated))]
         (if (= 1 (count kinds))
           (first kinds)
-          (when (and (not (instance? TypeVariable (.getType annotated))) (null-marked? method))
-            :non-null)))
-      (catch TypeNotPresentException _ nil)
-      (catch MalformedParameterizedTypeException _ nil)
-      (catch AnnotationFormatError _ nil)
-      (catch LinkageError _ nil))))
+          (when (and (not (instance? TypeVariable type)) @marked?)
+            :non-null))))))
+
+(defn- record-equals? [^Method method params]
+  (and method (= "equals" (.getName method)) (= ["java.lang.Object"] params)
+       (.isRecord (.getDeclaringClass method))))
+
+(defn- with-signature-nullness [signature ^Executable executable]
+  (try
+    (let [^Method method (when (instance? Method executable) executable)
+          marked? (delay (null-marked? executable))
+          parameter-marked? (if (record-equals? method (:params signature)) (delay false) marked?)
+          return-nullness (when (and method (not (.isPrimitive (.getReturnType method))))
+                            (type-use-nullness (.getAnnotatedReturnType method) marked?))
+          annotated-params (.getAnnotatedParameterTypes executable)
+          parameter-nullness (when (= (count annotated-params) (count (:params signature)))
+                               (mapv #(type-use-nullness % parameter-marked?) annotated-params))]
+      (cond-> signature
+        return-nullness (assoc :return-nullness return-nullness)
+        (some some? parameter-nullness) (assoc :parameter-nullness parameter-nullness)))
+    (catch TypeNotPresentException _ signature)
+    (catch MalformedParameterizedTypeException _ signature)
+    (catch AnnotationFormatError _ signature)
+    (catch LinkageError _ signature)))
 
 (defn methods-named
   "Public overloads with erased parameters and the most specific known nominal return."
@@ -176,13 +193,13 @@
                     element-return? (element-parameter-classes erased)
                     map-return? (map-parameter-classes erased)
                     arguments (when (or element-return? map-return?) (method-argument-classes c m))
-                    nullness (return-nullness m)
                     element (when element-return? (first arguments))]
-                (cond-> {:params ps
-                         :varargs (.isVarArgs m)
-                         :ret (method-return c m)
-                         :declaring (.getName (.getDeclaringClass m))}
-                  nullness (assoc :return-nullness nullness)
+                (cond-> (with-signature-nullness
+                          {:params ps
+                           :varargs (.isVarArgs m)
+                           :ret (method-return c m)
+                           :declaring (.getName (.getDeclaringClass m))}
+                          m)
                   element (assoc :element-class element)
                   (and map-return? (= 2 (count arguments)) (some some? arguments))
                   (assoc :map-classes arguments))))
@@ -239,8 +256,10 @@
   (try
     (->> (.getConstructors cls)
          (map (fn [^Constructor ctor]
-                {:params (mapv #(.getName ^Class %) (.getParameterTypes ctor))
-                 :varargs (.isVarArgs ctor)}))
+                (with-signature-nullness
+                  {:params (mapv #(.getName ^Class %) (.getParameterTypes ctor))
+                   :varargs (.isVarArgs ctor)}
+                  ctor)))
          (sort-by (juxt (comp count :params) :params))
          vec)
     (catch LinkageError _ nil)

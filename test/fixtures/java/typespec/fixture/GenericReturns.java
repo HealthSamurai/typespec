@@ -98,6 +98,21 @@ public final class GenericReturns {
         return new String[] {null};
     }
 
+    public static int required(@NonNull String value) {
+        return value.length();
+    }
+
+    public int select(@NonNull String value) {
+        return value.length();
+    }
+
+    public int select(@Nullable CharSequence value) {
+        return value == null ? 0 : value.length();
+    }
+
+    @NullMarked
+    public record Required(String value) {}
+
     public static class UnmarkedParent {
         public String inherited() {
             return null;
@@ -121,6 +136,14 @@ public final class GenericReturns {
 
         public static <T extends @Nullable Object> T typeVariable() {
             return null;
+        }
+
+        public static int size(String value) {
+            return value.length();
+        }
+
+        public static int optionalSize(@Nullable String value) {
+            return value == null ? 0 : value.length();
         }
     }
 }

@@ -13,21 +13,27 @@
             [typespec.parse :as parse]
             [typespec.types :as t]))
 
+(defn- malli-schema-options? [contract]
+  (and (boolean? (get contract :read-schemas? false))
+       (or (not (contains? contract :registry-def))
+           (let [registry-def (:registry-def contract)]
+             (and (qualified-symbol? registry-def) (not= "clojure.core" (namespace registry-def)))))))
+
 (defn- malli-definition? [contract]
   (and (map? contract)
        (= :malli-defn (:shape contract))
        (every? #{:shape :private? :read-schemas? :registry-def} (keys contract))
        (boolean? (get contract :private? false))
-       (boolean? (get contract :read-schemas? false))
-       (or (not (contains? contract :registry-def))
-           (let [registry-def (:registry-def contract)]
-             (and (qualified-symbol? registry-def) (not= "clojure.core" (namespace registry-def)))))))
+       (malli-schema-options? contract)))
 
 (defn- setting-definition? [contract]
   (= {:shape :setting-accessors} contract))
 
 (defn- malli-method-definition? [contract]
-  (= {:shape :malli-defmethod} contract))
+  (and (map? contract)
+       (= :malli-defmethod (:shape contract))
+       (every? #{:shape :read-schemas? :registry-def} (keys contract))
+       (malli-schema-options? contract)))
 
 (defn- keyword-options [nodes]
   (when (even? (count nodes))
@@ -313,14 +319,18 @@
             prefix (cond-> [head name] doc (conj doc) attr (conj attr))]
         (assoc form :children (into prefix arities))))))
 
-(defn- malli-method-declaration [form]
+(defn- malli-method-declaration [file form {:keys [read-schemas?]} registry]
   (let [[head target dispatch & tail] (:children form)
+        read-schema (when read-schemas? (partial malli-schema-type registry (env/type-ctx file nil)))
+        return-type (when (and read-schema (= :- (:val (first tail))))
+                      (read-schema (second tail)))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
         tail (if (= :str (:op (first tail))) (rest tail) tail)
         tail (if (= :map (:op (first tail))) (rest tail) tail)]
     (when (and (= :sym (:op target)) dispatch)
-      (when-let [arities (malli-arities nil tail)]
-        (assoc form :children (into [(assoc head :val 'clojure.core/defmethod) target dispatch] arities))))))
+      (when-let [arities (malli-arities read-schema tail)]
+        (cond-> (assoc form :children (into [(assoc head :val 'clojure.core/defmethod) target dispatch] arities))
+          return-type (assoc ::malli-method-return-type return-type))))))
 
 (defn- setting-options [nodes]
   (if (and (odd? (count nodes)) (= :map (:op (last nodes))))
@@ -418,7 +428,9 @@
                                       :malli-defn (or (malli-declaration file form contract
                                                                         (get registries (:registry-def contract)))
                                                      form)
-                                      :malli-defmethod (or (malli-method-declaration form) form)
+                                      :malli-defmethod (or (malli-method-declaration file form contract
+                                                                                   (get registries (:registry-def contract)))
+                                                           form)
                                       :setting-accessors (or (setting-declaration file form) form)
                                       (if (and (contains? registries sym) (malli-registry-entry form))
                                         (assoc form ::malli-schema-declaration true)
@@ -476,7 +488,8 @@
               :else
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
-                                   " {:shape :malli-defmethod}, {:shape :setting-accessors}, or {:shape :expression-args}") {})))
+                                   " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
+                                   " {:shape :setting-accessors}, or {:shape :expression-args}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))

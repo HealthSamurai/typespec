@@ -666,6 +666,38 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-defmethod-schemas-check-bodies-and-results
+  (let [macro (parse/parse-string "demo/malli.clj"
+                "(ns demo.malli (:refer-clojure :exclude [defmethod]))
+(defmacro defmethod [& _] nil)")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s] [demo.registry :as reg]))
+(reg/def ::label [:map [:text :string]])
+(s/fdef label :args (s/cat :text string?) :ret string?)
+(defn label [text] (subs text 0))
+(defmulti render :kind)
+(s/fdef status :args (s/cat :value int?) :ret (s/or :ok string? :error keyword?))
+(defmulti status (constantly :default))")
+        methods (parse/parse-string "methods.clj"
+                  "(ns methods (:require [api :as a] [demo.malli :as m]))
+(m/defmethod a/render :label :- :string [{:keys [text]} :- [:ref ::a/label]] (a/label text))
+(m/defmethod a/render :wrong-return :- :string [_ :- :map] :bad)
+(m/defmethod a/render :wrong-call :- :string [value :- :int] (a/label value))
+(m/defmethod a/status :default :- :string [value :- :any] (if (pos-int? value) \"ok\" :negative))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/status 1)
+(a/status \"wrong\")")
+        issues (:diagnostics
+                (check/check-files [client api methods macro]
+                                   {:macro-contracts
+                                    '{demo.malli/defmethod {:shape :malli-defmethod :read-schemas? true
+                                                            :registry-def demo.registry/def}}}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["methods.clj" 3 "TSP2322"] ["methods.clj" 4 "TSP2345"]
+            ["methods.clj" 5 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #", Malli\)" (:message (last issues))))))
+
 (deftest malli-collection-annotations-check-kind-and-elements
   (let [source (parse/parse-string
                  "api.clj"

@@ -10906,6 +10906,7 @@
         plans (spec-implementation-plans ctx arities contracts :partial)
         by-params (group-by (comp :node first) (mapcat identity plans))
         description (when (or contracts return-only) (str "defmethod " sym " " (parse/unparse dispatch) ", s/fdef"))
+        malli-return (::macros/malli-method-return-type node)
         ctx (cond-> (dissoc ctx :recur-types :load-time?)
               local-name (bind (:val local-name) t/unknown))]
     (when sym (record-var-use! ctx sym target :implementation))
@@ -10913,13 +10914,17 @@
             :let [{:keys [fixed rest]} (env/split-params params)
                   expected (or (when return-only {:ret return-only})
                                (merge-implementation-contracts (count fixed) (map second (get by-params params))))
-                  types (or (:params expected) (mapv #(env/pattern-type env file %) fixed))
+                  types (mapv (fn [param shared-type]
+                                (if (and shared-type (not (#{:unknown :any} (:t shared-type))))
+                                  shared-type
+                                  (or (:malli-type param) shared-type (env/pattern-type env file param))))
+                              fixed (concat (:params expected) (repeat nil)))
                   types (if (and selector (nil? rest)
                                  (or (:params expected) (= :class (:kind selector))))
                           (narrow-dispatch-params ctx types selector dispatch)
                           types)
                   method-ctx (reduce (fn [c [param type]]
-                                       (when expected (record! c param type))
+                                       (when (or expected (:malli-type param)) (record! c param type))
                                        (bind-pattern c param type))
                                      ctx (map vector fixed types))
                   method-ctx (if rest
@@ -10929,9 +10934,15 @@
                                                (or (:tail expected)
                                                    (t/union t/nil-t (assoc (coll-of :seq t/unknown) :min-count 1)))))
                                method-ctx)
-                  actual (infer-body method-ctx body)]
-            :when expected]
-      (check-return! method-ctx (or (last body) params) actual (:ret expected) description))
+                  actual (infer-body method-ctx body)
+                  position (or (last body) params)]]
+      (when expected
+        (check-return! method-ctx position actual (:ret expected) description))
+      (when (and malli-return
+                 (or (nil? (:ret expected))
+                     (not= (t/resolve-t env (:ret expected)) (t/resolve-t env malli-return))))
+        (check-return! method-ctx position actual malli-return
+                       (str "defmethod " sym " " (parse/unparse dispatch) ", Malli"))))
     t/unknown))
 
 (defn- method-groups [forms target-ops]

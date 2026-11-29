@@ -61,6 +61,27 @@
     (is (= [::s/invalid 3 5 ::s/invalid ::s/invalid]
            (mapv #(s/conform range-spec %) [2 3 5 6 7])))))
 
+(deftest conformed-bare-collections-preserve-count-predicates
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::vector (s/and vector? #(= 3 (count %))))
+(s/def ::map (s/and map? #(= 2 (count %))))
+(s/def ::set (s/and set? #(zero? (count %))))
+(s/fdef vector-size :args (s/cat :raw any?) :ret (s/nilable #{3}))
+(defn vector-size [raw] (let [x (s/conform ::vector raw)] (when-not (s/invalid? x) (count x))))
+(s/fdef map-size :args (s/cat :raw any?) :ret (s/nilable #{2}))
+(defn map-size [raw] (let [x (s/conform ::map raw)] (when-not (s/invalid? x) (count x))))
+(s/fdef set-size :args (s/cat :raw any?) :ret (s/nilable #{0}))
+(defn set-size [raw] (let [x (s/conform ::set raw)] (when-not (s/invalid? x) (count x))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(when-some [n (a/vector-size [1 2 3])] (inc n))
+(when-some [n (a/map-size {:a 1 :b 2})] (inc n))
+(when-some [n (a/set-size #{})] (inc n))
+(when-some [n (a/vector-size [1 2 3])] (subs n 0))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest conformed-collection-types-preserve-count-predicates
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/and (s/coll-of int? :kind vector?) #(= 2 (count %))))

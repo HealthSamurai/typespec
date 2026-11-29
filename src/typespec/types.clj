@@ -1924,23 +1924,32 @@
             [(apply max (map first ranges))
              (when-let [uppers (seq (keep second ranges))] (apply min uppers))]))))))
 
-(defn- count-preserving-input [ctx form seen]
-  (cond
-    (qualified-keyword? form) (named-spec-input ctx form seen count-preserving-input)
-    (= 'vector? (core-name ctx form)) {:t :coll :kind :vector :of unknown}
-    (= 'string? (core-name ctx form)) (prim :string)
-    (= 'map? (core-name ctx form)) {:t :map-of :k unknown :v unknown}
-    (= 'set? (core-name ctx form)) {:t :coll :kind :set :of unknown}
-    (and (seq? form) (= :s/nonconforming (type-form-op ctx (first form))))
-    (when-let [inner (wrapped-spec-form :s/nonconforming form)]
-      (let [input (conjunction-input-shape ctx inner seen)]
-        (when (#{:coll :map-of} (:t input)) input)))
+(defn- count-shape [type]
+  (case (:t type)
+    (:coll :map-of) type
+    :prim (when-let [shape (case (:name type)
+                            (:vector :set) {:t :coll :kind (:name type) :of unknown}
+                            :map {:t :map-of :k unknown :v unknown}
+                            :string type
+                            nil)]
+            (with-meta shape (meta type)))
+    nil))
 
-    (and (seq? form) (= :s/coll-of (type-form-op ctx (first form))))
-    (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
-      (when (and (= 'vector? (core-name ctx kind)) (nil? into))
-        (let [model (parse-type ctx form)]
-          (when (= :vector (:kind model)) model))))))
+(defn- count-preserving-input [ctx form seen]
+  (let [simple-shape (some-> (core-name ctx form) pred-prims prim count-shape)]
+    (cond
+      (qualified-keyword? form) (named-spec-input ctx form seen count-preserving-input)
+      simple-shape simple-shape
+      (and (seq? form) (= :s/nonconforming (type-form-op ctx (first form))))
+      (when-let [inner (wrapped-spec-form :s/nonconforming form)]
+        (let [input (conjunction-input-shape ctx inner seen)]
+          (when (#{:coll :map-of} (:t input)) input)))
+
+      (and (seq? form) (= :s/coll-of (type-form-op ctx (first form))))
+      (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
+        (when (and (= 'vector? (core-name ctx kind)) (nil? into))
+          (let [model (parse-type ctx form)]
+            (when (= :vector (:kind model)) model)))))))
 
 (defn- refine-count-bounds [input [minimum maximum]]
   (let [[lower upper] (length/bounds input)
@@ -1954,10 +1963,9 @@
 (defn refine-count-predicate
   "Apply a recognized count predicate to a known collection or string shape."
   [ctx input predicate]
-  (when (or (#{:coll :map-of} (:t input))
-            (and (= :prim (:t input)) (= :string (:name input))))
+  (when-let [shape (count-shape input)]
     (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
-      (refine-count-bounds input bounds))))
+      (refine-count-bounds shape bounds))))
 
 (defn- count-range-spec [ctx forms]
   (when (= 2 (count forms))

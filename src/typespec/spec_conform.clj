@@ -113,7 +113,8 @@
                                                        (#{'seq 'not-empty} (t/core-name scope (second args))))
                                               (t/nonempty-collection-type (first stages)))]
                                (cond
-                                 counted counted
+                                 counted (cond-> (vary-meta counted assoc ::structured true)
+                                           (unchanged-value? (first stages)) (vary-meta assoc ::original-value true))
                                  nonempty
                                  (cond-> nonempty
                                    (unchanged-value? (first stages)) (vary-meta assoc ::original-value true))

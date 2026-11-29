@@ -126,6 +126,7 @@
  clojure.core/future-cancelled? [java.util.concurrent.Future :-> boolean?]
  clojure.core/future-done? [java.util.concurrent.Future :-> boolean?]
  clojure.core/future?    [any? :-> boolean?]
+ clojure.core/reversible? [any? :-> boolean?]
  clojure.core/delay?     [any? :-> boolean?]
  clojure.core/var?       [any? :-> boolean?]
  clojure.core/class?     [any? :-> boolean?]

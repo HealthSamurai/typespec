@@ -680,6 +680,41 @@
   (is (instance? Float (float 2/3)))
   (is (thrown? ClassCastException (float \a))))
 
+(deftest reversible-predicates-export-contracts-and-narrow-through-local-tests
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::reversible reversible?)
+(s/fdef backwards :args (s/cat :x ::reversible) :ret (s/nilable seq?))
+(defn backwards [x] (rseq x))
+(s/def ::vector-or-label (s/or :xs (s/coll-of int? :kind vector? :min-count 1) :label string?))
+(s/fdef guarded :args (s/cat :x ::vector-or-label) :ret (s/nilable (s/coll-of int? :kind seq? :min-count 1)))
+(defn guarded [x]
+  (let [supported? (reversible? x)]
+    (when supported? (rseq x))))
+(s/def ::wrapped #(reversible? %))
+(s/fdef wrapped :args (s/cat :x ::wrapped) :ret (s/nilable seq?))
+(defn wrapped [x] (rseq x))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/backwards [1 2])
+(a/backwards (sorted-map :a 1))
+(a/wrapped [1 2])
+(a/backwards {:a 1})
+(a/wrapped \"invalid\")
+(a/guarded [1 2])
+(a/guarded \"skip\")
+(a/guarded :invalid)
+(reversible?)")
+        shadow (parse/parse-string "shadow.clj" "(ns shadow (:refer-clojure :exclude [reversible?])
+  (:require [clojure.spec.alpha :as s]))
+(defn reversible? [_] true)
+(s/fdef invalid :args (s/cat :text string?) :ret any?)
+(defn invalid [text] (when (reversible? text) (rseq text)))")
+        issues (:diagnostics (check/check-files [client shadow api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2554"]
+            ["shadow.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest renamed-core-vars-keep-signatures-and-narrowing-at-calls
   (let [api (parse/parse-string "api.clj" "(ns api
   (:refer-clojure :rename {bigint to-big bigdec to-decimal string? text? subs cut inc bump})

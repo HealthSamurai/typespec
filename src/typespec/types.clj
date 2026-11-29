@@ -1057,6 +1057,7 @@
       sequential? (assoc (class-type sequential-class) :as "sequential?")
       counted? (assoc (class-type counted-class) :as "counted?")
       associative? (class-type "clojure.lang.Associative")
+      reversible? (class-type "clojure.lang.Reversible")
       indexed? (class-type "clojure.lang.Indexed")
       list? (class-type persistent-list-class)
       char? (class-type "java.lang.Character")
@@ -1208,7 +1209,7 @@
              (when (and (seq branches) (every? some? branches))
                (apply union branches)))
         (when (and (= 2 (count expression)) (parameter? arg)
-                   (contains? '#{list? vector? map? set? seqable? sequential? counted? associative? indexed? string? keyword?
+                   (contains? '#{list? vector? map? set? seqable? sequential? counted? associative? reversible? indexed? string? keyword?
                                  symbol? boolean?
                                  true? false? nil? some? any? char? bytes? class? int? integer? number?
                                  pos-int? nat-int? neg-int? even? odd? pos? neg? zero?} op))

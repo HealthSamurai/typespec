@@ -910,6 +910,7 @@
 
 (def ^:private jvm-type-predicates
   '{future? "java.util.concurrent.Future"
+    reversible? "clojure.lang.Reversible"
     delay? "clojure.lang.Delay"
     class? "java.lang.Class"
     var? "clojure.lang.Var"
@@ -952,10 +953,30 @@
       ;; A BigInteger subclass can implement collection and callable interfaces.
       :else [leaf leaf])))
 
+(defn- final-value-class [leaf]
+  (let [^Class candidate (case (:t leaf)
+                           :class (t/load-class (:name leaf))
+                           :prim (when-not (#{:int :double :number} (:name leaf))
+                                   (some-> (t/prim->class (:name leaf)) t/load-class))
+                           :lit (let [value (:val leaf)]
+                                  (if (number? value) (t/literal-number-class leaf) (class value)))
+                           nil)]
+    (when (and candidate (not (.isArray candidate)) (not (.isPrimitive candidate))
+               (Modifier/isFinal (.getModifiers candidate)))
+      candidate)))
+
 (defn- instance-parts [ctx class-name leaf]
-  (if (= "java.lang.Object" class-name)
+  (cond
+    (= "java.lang.Object" class-name)
     [(when-not (#{:nil :never} (:t leaf)) leaf)
      (when (#{:nil :unknown :any} (:t leaf)) t/nil-t)]
+
+    (when-let [^Class actual (final-value-class leaf)]
+      (when-let [^Class expected (t/load-class class-name)]
+        (not (.isAssignableFrom expected actual))))
+    [nil leaf]
+
+    :else
     (let [target (t/class-type class-name)
           [positive negative] (predicate-parts ctx 'instance? target leaf)]
       (if (#{:int :double} (:name target))
@@ -1063,6 +1084,7 @@
 (defn- condition-capture [ctx node]
   (let [head (builtin-head ctx node)]
     (when (or (primitive-predicates head)
+              (jvm-type-predicates head)
               (t/qualification-target head)
               (guard-call ctx node)
               (literal-set-guard node)

@@ -832,6 +832,43 @@
   (is (instance? clojure.lang.BigInt (*' Long/MAX_VALUE 2)))
   (is (nil? (+' nil))))
 
+(deftest promoting-arithmetic-checks-bounded-integer-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::counter (s/int-in 0 10))
+(s/def ::step (s/int-in 3 6))
+(s/def ::sum (s/int-in 3 15))
+(s/fdef bump :args (s/cat :x ::counter) :ret (s/int-in 1 11))
+(defn bump [x] (inc' x))
+(s/fdef add-speed :args (s/cat :x ::counter :y ::step) :ret ::sum)
+(defn add-speed [x y] (apply +' [x y]))
+(s/fdef difference :args (s/cat :x ::counter :y ::step) :ret (s/int-in -6 6))
+(defn difference [x y] (dec' (-' x y)))
+(s/fdef negate-distance :args (s/cat :x ::step) :ret (s/int-in -5 -2))
+(defn negate-distance [x] (-' x))
+(s/fdef product :args (s/cat :x (s/int-in -2 2) :step ::step) :ret (s/int-in -10 6))
+(defn product [x step] (*' x step))
+(s/fdef too-high :args (s/cat :x (s/int-in 9223372036854775807 9223372036854775808N)) :ret int?)
+(defn too-high [x] (+' x 1 -1))
+(s/fdef too-narrow :args (s/cat :x ::counter) :ret (s/int-in 1 10))
+(defn too-narrow [x] (inc' x))
+(s/fdef pick :args (s/cat :x ::sum) :ret int?)
+(defn pick [x] x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/pick (a/add-speed 8 5))
+(a/pick (a/add-speed 9 5))
+(a/pick (a/add-speed 9 6))
+(inc (a/bump 9))
+(a/bump 10)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= #{["api.clj" 16 "TSP2322"] ["api.clj" 18 "TSP2322"]
+             ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]}
+           (into #{} (map (juxt :file (comp :row :pos) :code)) issues))
+        (pr-str issues))
+    (is (= 4 (count issues))))
+  (is (int? (inc' 9)))
+  (is (instance? clojure.lang.BigInt (+' Long/MAX_VALUE 1 -1)))
+  (is (instance? clojure.lang.BigInt (*' Long/MAX_VALUE 2 0))))
+
 (deftest quotient-and-remainder-preserve-integer-results
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef parts :args (s/cat :n integer?) :ret (s/tuple integer? integer? integer? integer?))

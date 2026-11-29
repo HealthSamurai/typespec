@@ -2463,13 +2463,58 @@
                  (t/class-type (get-in record [:record :class])))]
     (t/with-assumption result (or (t/assumption record) (t/assumption extension)))))
 
-(defn- promoting-literal-result [ctx operator inputs]
+(defn- fixed-literal? [type]
+  (and (= :lit (:t type)) (int? (:val type)) (not (:ambiguous-number-box? type))))
+
+(defn- fixed-long-bounds? [[lo hi]]
+  (<= Long/MIN_VALUE lo hi Long/MAX_VALUE))
+
+(defn- fixed-integer-bounds [ctx type]
+  (let [bounds (mapv (fn [member]
+                       (if-let [[lo end] (:int-range member)]
+                         [lo (dec' end)]
+                         (when (fixed-literal? member)
+                           [(:val member) (:val member)])))
+                     (t/members (:env ctx) (eff ctx type)))]
+    (when (and (seq bounds) (every? #(and % (fixed-long-bounds? %)) bounds))
+      [(apply min (map first bounds)) (apply max (map second bounds))])))
+
+(defn- promoting-unary-bounds [operator [lo hi :as bounds]]
+  (case operator
+    clojure.core/inc' [(inc' lo) (inc' hi)]
+    clojure.core/dec' [(dec' lo) (dec' hi)]
+    clojure.core/-' [(-' hi) (-' lo)]
+    bounds))
+
+(defn- promoting-binary-bounds [operator [lo hi] [other-lo other-hi]]
+  (case operator
+    clojure.core/+' [(+' lo other-lo) (+' hi other-hi)]
+    clojure.core/-' [(-' lo other-hi) (-' hi other-lo)]
+    clojure.core/*' (let [products [(*' lo other-lo) (*' lo other-hi)
+                                    (*' hi other-lo) (*' hi other-hi)]]
+                     [(apply min products) (apply max products)])))
+
+(defn- promoting-range-result [ctx operator inputs]
+  (let [[first-bounds & remaining :as bounds] (mapv #(fixed-integer-bounds ctx %) inputs)]
+    (when (and first-bounds (every? some? bounds))
+      (let [result (if (seq remaining)
+                     (reduce (fn [current next-bounds]
+                               (let [next-result (promoting-binary-bounds operator current next-bounds)]
+                                 (if (fixed-long-bounds? next-result) next-result (reduced nil))))
+                             first-bounds remaining)
+                     (promoting-unary-bounds operator first-bounds))]
+        (when (and result (fixed-long-bounds? result))
+          (let [[lo hi] result]
+            (t/fixed-int-range lo (inc' hi))))))))
+
+(defn- promoting-result [ctx operator inputs]
   (when (and (not (:guards-disabled? ctx))
              (not (get-in ctx [:env :var-declarations operator :root-may-change?]))
-             (<= (count inputs) map-path-budget)
-             (every? #(and (= :lit (:t %)) (int? (:val %)) (not (:ambiguous-number-box? %))) inputs))
-    (t/with-assumption (literal-type (apply (promoting-operators operator) (map :val inputs)))
-                       (some t/assumption inputs))))
+             (<= (count inputs) map-path-budget))
+    (when-let [result (if (every? fixed-literal? inputs)
+                        (literal-type (apply (promoting-operators operator) (map :val inputs)))
+                        (promoting-range-result ctx operator inputs))]
+      (t/with-assumption result (some t/assumption inputs)))))
 
 (defn- specialize-call-return [ctx node arity arg-types]
   (let [inputs (if-let [captured (:captured-args arity)]
@@ -2486,7 +2531,7 @@
       steps (let [[input default] inputs]
               (run-composition ctx node steps input default))
       (::promoting-operator arity)
-      (or (promoting-literal-result ctx (::promoting-operator arity) inputs) (:ret arity))
+      (or (promoting-result ctx (::promoting-operator arity) inputs) (:ret arity))
       :else (specialize-map-return ctx arity (first arg-types)))))
 
 (defn- spec-inference-bodies [entry arities]

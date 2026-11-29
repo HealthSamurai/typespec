@@ -970,6 +970,51 @@
     (is (= (t/lit "StructureDefinition")
            (infer-type "(get {\"resourceType\" \"StructureDefinition\"} \"resourceType\")")))))
 
+(deftest stable-integer-lookups-refine-map-keys-and-vector-positions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labels (s/map-of int? (s/nilable string?)))
+(s/fdef label :args (s/cat :labels ::labels) :ret (s/nilable string?))
+(defn label [labels]
+  (when (some? (get labels 1))
+    (subs (get labels 1) 0)))
+(s/fdef wrong-key :args (s/cat :labels ::labels) :ret (s/nilable string?))
+(defn wrong-key [labels]
+  (when (some? (get labels 1))
+    (subs (get labels 2) 0)))
+(s/fdef nested :args (s/cat :maps (s/map-of int? ::labels)) :ret (s/nilable string?))
+(defn nested [maps]
+  (when (some? (get-in maps [1 2]))
+    (subs (get-in maps [1 2]) 0)))
+(s/fdef mixed :args (s/cat :values (s/or :map ::labels :vector (s/tuple string? (s/nilable string?))))
+  :ret (s/nilable string?))
+(defn mixed [values]
+  (when (some? (get values 4294967297))
+    (subs (get values 4294967297) 0)))
+(s/fdef negative-key :args (s/cat :values ::labels) :ret (s/nilable string?))
+(defn negative-key [values]
+  (when (some? (get values -1))
+    (subs (get values -1) 0)))
+(s/fdef found-label :args (s/cat :labels ::labels) :ret (s/nilable string?))
+(defn found-label [labels]
+  (when-let [entry (find labels 1)]
+    (when (some? (val entry))
+      (subs (get labels 1) 0))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label {1 \"ok\"})
+(a/label {1 nil})
+(a/nested {1 {2 \"ok\"}})
+(a/label {\"1\" \"wrong\"})
+(a/mixed {4294967297 \"wide-key\"})
+(a/mixed [\"first\" \"wrapped-index\"])
+(a/mixed [\"first\" nil])
+(a/negative-key {-1 \"negative\"})
+(a/found-label {1 \"ok\"})
+(a/found-label {1 nil})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 10 "TSP2531"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest integer-map-keys-survive-literal-inference-and-destructuring
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::lookup (s/map-of int? string?))

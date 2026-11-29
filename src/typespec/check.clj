@@ -586,16 +586,11 @@
     (when (and index (not (neg? index)) (nil-lookup-default? ctx default))
       (if default {:vector-index index} index))))
 
-(defn- vector-lookup-step [value]
-  (when (integer? value)
-    (let [index (lookup-index value)]
-      (when-not (neg? index) {:vector-index index}))))
-
 (defn- scalar-lookup-step [value]
   (cond
     (nil? value) t/nil-t
     (boolean? value) value
-    :else (vector-lookup-step value)))
+    (integer? value) {:map-key value :vector-index (lookup-index value)}))
 
 (defn- selector-path-step [member]
   (case (:t member)
@@ -626,8 +621,12 @@
 (defn- position-step? [step]
   (or (integer? step) (some? (optional-position-index step))))
 
+(defn- position-step-for? [step member]
+  (and (position-step? step)
+       (not (and (some? (:map-key step)) (#{:map :map-of} (:t member))))))
+
 (defn- map-projection-key [step]
-  (when-not (= t/nil-t step) step))
+  (when-not (= t/nil-t step) (or (:map-key step) step)))
 
 (defn- optional-step-presence [member step]
   (when-let [index (optional-position-index step)]
@@ -693,26 +692,33 @@
           ctx (assoc-in ctx [:origins origin] type)]
       [(cond-> ctx local (remember-projection local origin [])) origin path])))
 
+(defn- projected-map-value [ctx member step]
+  (let [{:keys [type status]} (lookup-key ctx member (map-projection-key step))]
+    (case status
+      :req (if (t/nilable? (:env ctx) member) (t/union type t/nil-t) type)
+      :opt (t/union type t/nil-t)
+      (:nil :absent) t/nil-t
+      nil)))
+
+(defn- projected-position-value [member step]
+  (if-let [field (projected-position member step)]
+    (if (= :possible (optional-step-presence member step)) (t/union field t/nil-t) field)
+    (when (missing-optional-position? member step) t/nil-t)))
+
 (defn- projected-type [ctx ty path]
-  (reduce (fn [current key]
-            (if (position-step? key)
-              (let [positions (for [member (t/members (:env ctx) current)]
-                                (if-let [field (projected-position member key)]
-                                  (if (= :possible (optional-step-presence member key))
-                                    (t/union field t/nil-t)
-                                    field)
-                                  (when (missing-optional-position? member key) t/nil-t)))]
-                (if (every? some? positions) (apply t/union positions) (reduced nil)))
-              (let [{:keys [type status]} (lookup-key ctx current (map-projection-key key))]
-                (case status
-                  :req (if (t/nilable? (:env ctx) current) (t/union type t/nil-t) type)
-                  :opt (t/union type t/nil-t)
-                  (:nil :absent) t/nil-t
-                  (reduced nil)))))
+  (reduce (fn [current step]
+            (or (if (position-step? step)
+                  (let [values (for [member (t/members (:env ctx) current)]
+                                 (if (position-step-for? step member)
+                                   (projected-position-value member step)
+                                   (projected-map-value ctx member step)))]
+                    (when (every? some? values) (apply t/union values)))
+                  (projected-map-value ctx current step))
+                (reduced nil)))
           ty path))
 
 (defn- required-map-projection? [ctx ty path]
-  (when (and (seq path) (not (position-step? (peek path))))
+  (when (and (seq path) (or (:map-key (peek path)) (not (position-step? (peek path)))))
     (when-let [parent (projected-type ctx ty (pop path))]
       (and (= :req (:status (lookup-key ctx parent (map-projection-key (peek path)))))
            (not (t/nilable? (:env ctx) parent))))))
@@ -794,8 +800,8 @@
                                                   present)))))
                            paths (for [m members]
                                    (cond
-                                     (position-step? key)
-                                     (position-alternatives m key #(walk % more))
+                                     (position-step-for? step m)
+                                     (position-alternatives m step #(walk % more))
 
                                      (get-in m [:req key]) (required m (get-in m [:req key]))
                                      (and presence? (= :map (:t m))) (optional m)
@@ -874,7 +880,10 @@
         (let [[_ source key-node] (:children test)]
           (when-let [[key] (stable-lookup-key ctx key-node)]
             (when-let [{:keys [type path] :as subject} (stable-path ctx source)]
-              (let [field (conj path (if (nil? key) t/nil-t key))]
+              (let [field (conj path (cond
+                                       (nil? key) t/nil-t
+                                       (integer? key) {:map-key key}
+                                       :else key))]
                 (when (required-map-projection? ctx type field)
                   (assoc subject :path field))))))))))
 

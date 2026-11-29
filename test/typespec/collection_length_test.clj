@@ -529,6 +529,39 @@
     (is (= ["0" "0" "2" "0"]
            (mapv #(second (re-find #"is called with (\d+) argument" (:message %))) ds)))))
 
+(deftest rseq-preserves-nonempty-counts-and-reversed-tuple-positions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/tuple string? int?))
+(s/fdef length-last :args (s/cat :pair ::pair) :ret int?)
+(defn length-last [pair]
+  (let [[n text] (rseq pair)] (+ n (count text))))
+(s/fdef total :args (s/cat :xs (s/coll-of int? :kind vector? :min-count 1)) :ret int?)
+(defn total [xs] (reduce (fn [a b] (+ a b)) (rseq xs)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/length-last [\"left\" 2]))
+(a/length-last [2 \"wrong\"])
+(let [[n text] (rseq [\"abc\" 2])] (subs text n))
+(let [[n text] (rseq [\"abc\" 2])] (subs n 0))
+(let [[k n] (first (rseq (sorted-map :a 1 :b 2)))] (+ (count (name k)) n))
+(inc (first (rseq [])))
+(rseq {:x 1})
+(rseq (list 1 2))
+(rseq (int-array [1 2]))
+(rseq nil)
+(rseq)
+(apply rseq [(sorted-map :x 1)])
+(apply rseq [(list 1 2)])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 7 "TSP2531"] ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2345"]
+            ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP2345"] ["client.clj" 12 "TSP2554"]
+            ["client.clj" 14 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= '(2 "abc") (rseq ["abc" 2])))
+  (is (nil? (rseq [])))
+  (is (thrown? ClassCastException (rseq (list 1 2)))))
+
 (deftest for-preserves-generator-bounds-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/coll-of int? :kind vector? :count 2))

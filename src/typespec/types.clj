@@ -706,9 +706,10 @@
                                    (sub? env index (dissoc t :min-count :max-count))
                                    (or (not *strict-shapes*) (:complete-keys? s)
                                        (inconclusive! :unsupported))))
-                    :class (if-let [record (:record s)]
-                             (some #(class-sub? % (:name t)) (:interfaces record))
-                             (prim-is-class? :map (:name t)))
+                    :class (cond
+                             (:record s) (some #(class-sub? % (:name t)) (get-in s [:record :interfaces]))
+                             (:jvm-class s) (class-sub? (:jvm-class s) (:name t))
+                             :else (prim-is-class? :map (:name t)))
                     false)
       (= :map-of st) (case tt
                        :map-of (and (map-length-fits? s t)
@@ -719,7 +720,9 @@
                        :map (if (:map-index t)
                               (map-sub? env {:map-index s} t)
                               (empty? (:req t)))
-                       :class (prim-is-class? :map (:name t))
+                       :class (if-let [cname (:jvm-class s)]
+                                (class-sub? cname (:name t))
+                                (prim-is-class? :map (:name t)))
                        false)
       (= :atom st) (and (= :class tt) (class-sub? "clojure.lang.Atom" (:name t)))
       (= :coll st) (case tt

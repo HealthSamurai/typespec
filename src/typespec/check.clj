@@ -9371,6 +9371,37 @@
         (do (report! ctx (first args) "TSP2345" (str "reverse cannot sequence " (t/show invalid))) t/unknown)
         (sequence-with-kind ctx source :seq (comp vec rseq))))))
 
+(defn- rseq-member [ctx member]
+  (let [vector? (vector-member? member)
+        tree-map? (= "clojure.lang.PersistentTreeMap" (:jvm-class member))]
+    (if (or vector? tree-map?)
+      (let [source (if tree-map? (or (map-entry-sequence member) member) member)
+            sequence (sequence-with-kind ctx source :seq (when vector? (comp vec rseq)))
+            [lo hi] (length/bounds sequence)]
+        (if (= 0 hi)
+          t/nil-t
+          (let [nonempty (length/with-bounds sequence (max 1 lo) hi)]
+            (cond-> nonempty (zero? lo) (t/union t/nil-t)))))
+      (t/union (t/prim :seq) t/nil-t))))
+
+(defmethod special 'rseq [ctx node _]
+  (let [[arg :as args] (args-of node)
+        [source :as types] (mapv #(eff ctx (infer ctx %)) args)]
+    (cond
+      (not= 1 (count types))
+      (do (report! ctx node "TSP2554" "rseq expects one argument") t/unknown)
+
+      (= t/never source) t/never
+
+      :else
+      (let [env (:env ctx)
+            expected (t/class-type "clojure.lang.Reversible")]
+        (assignable! ctx arg source expected)
+        (if (= :mismatch (:status (t/sub-result env source expected)))
+          t/unknown
+          (t/with-assumption (apply t/union (map #(rseq-member ctx %) (t/members env source)))
+                             (t/assumption source)))))))
+
 (doseq [[head minimum] {'sort 1 'sort-by 2}]
   (defmethod special head [ctx node _]
     (let [args (args-of node)

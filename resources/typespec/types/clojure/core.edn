@@ -47,6 +47,7 @@
  clojure.core/count      [t/count-input :-> int?]
  clojure.core/counted?   [any? :-> boolean?]
  clojure.core/list       [& any? :-> list?]
+ clojure.core/rseq       [clojure.lang.Reversible :-> (s/nilable seq?)]
  clojure.core/file-seq   [java.io.File :-> (s/coll-of java.io.File :kind seq? :min-count 1)]
  clojure.core/iterator-seq    [java.util.Iterator :-> (s/nilable (s/coll-of t/unknown :kind seq? :min-count 1))]
  clojure.core/enumeration-seq [java.util.Enumeration :-> (s/nilable (s/coll-of t/unknown :kind seq? :min-count 1))]

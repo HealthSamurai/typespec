@@ -1076,6 +1076,35 @@
     (is (= [["client.clj" 4 "TSP2345"]] (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest homogeneous-iseq-contracts-type-map-destructuring
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::args (s/coll-of keyword? :kind list? :min-count 2 :max-count 2))
+(s/def ::odd-args (s/coll-of keyword? :kind list? :min-count 3 :max-count 3))
+(s/fdef label :args (s/cat :args ::args) :ret (s/tuple string? (s/map-of keyword? keyword?)))
+(defn label [args]
+  (let [{:keys [label] :as all :or {label :default}} args]
+    [(name label) all]))
+(s/fdef broken :args (s/cat :args ::args))
+(defn broken [args] (let [{:keys [label] :or {label :default}} args] (inc label)))
+(s/fdef odd-form :args (s/cat :args ::odd-args))
+(defn odd-form [args] (let [{:keys [label]} args] label))
+(s/fdef one-map :args (s/cat :args (s/coll-of (s/map-of keyword? string?) :kind list? :min-count 1 :max-count 1)) :ret string?)
+(defn one-map [args] (let [{:keys [label] :or {label \"default\"}} args] (subs label 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label (list :label :ready))
+(a/label (list :other :ready))
+(a/label (list :label 42))
+(a/one-map (list {:label \"ready\"}))")
+        diagnostics (:diagnostics (check/check-files [api client] {}))]
+    (is (= [["api.clj" 9 "TSP2345"] ["api.clj" 11 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= [:ready {:label :ready}]
+         (let [{:keys [label] :as all} (list :label :ready)] [label all])))
+  (is (= "ready" (let [{:keys [label]} (list {:label "ready"})] label)))
+  (is (thrown? IllegalArgumentException
+               (let [{:keys [label]} (list :label :ready :odd)] label))))
+
 (deftest odd-sequence-tails-check-map-entry-positions
   (let [issues (diagnostics "(let [{:keys [n]} (list :n \"old\" (list (find {:n 4} :n)))] (inc n))
 (let [{:keys [n]} (list :n 2 (list))] (inc n))

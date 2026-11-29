@@ -1621,6 +1621,23 @@
                 :else [member]))
             (remove invalid-destructuring-tail? members))))
 
+(defn- destructuring-map-from-elements [ctx pattern member]
+  (let [env (:env ctx)
+        element (:of member)
+        members (when element (t/members env element))
+        [lower upper] (length/bounds member)]
+    (if (and (seq members)
+             (not (t/nilable? (assoc env :strict-nil true) element))
+             (every? invalid-destructuring-tail? members))
+      (if (and (= lower upper) (odd? lower))
+        (do (report! ctx pattern "TSP2345"
+                     (str "map destructuring cannot append " (t/show element)
+                          " after an odd number of sequence items"))
+            t/never)
+        (length/with-bounds {:t :map-of :k element :v element}
+                            (if (<= 2 lower) 1 0) (some-> upper (quot 2))))
+      t/unknown)))
+
 (defn- destructuring-sequence-map [ctx pattern member]
   (let [env (:env ctx)
         items (:items member)
@@ -1628,7 +1645,11 @@
     (cond
       (= 0 (second (length/bounds member))) empty-map-shape
 
-      (nil? items) t/unknown
+      (nil? items) (let [result (destructuring-map-from-elements ctx pattern member)
+                         [lower upper] (length/bounds member)]
+                     (if (and (= t/unknown result) (= 1 lower upper) (:of member))
+                       (recur ctx pattern (assoc member :items [(:of member)]))
+                       result))
 
       (= 1 count-items)
       (let [item (first items)]

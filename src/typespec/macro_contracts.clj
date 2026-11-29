@@ -270,18 +270,31 @@
       (t/qualification-target predicate))))
 
 (defn- malli-schema-type [registry context root]
-  (let [budget (volatile! 256)]
-    (letfn [(read-schema [context node seen depth]
-              (when (and node (< depth 64) (empty? (:directives node)) (not (neg? (vswap! budget dec))))
-                (case (:op node)
-                  :kw (let [key (:val node)]
-                        (or (malli-builtin-types key)
-                            (when-not (seen key)
-                              (when-let [{:keys [context schema]} (get registry key)]
-                                (read-schema context schema (conj seen key) (inc depth))))))
-                  :sym (malli-predicate-type context (:val node))
-                  :vector (malli-vector-type #(read-schema context % seen (inc depth)) node)
-                  nil)))]
+  (let [budget (volatile! 512)
+        cutoffs (volatile! 0)
+        named-types (volatile! {})]
+    (letfn [(stop! [] (vswap! cutoffs inc) nil)
+            (read-named [key seen depth]
+              (if (seen key)
+                (stop!)
+                (if-let [cached (find @named-types key)]
+                  (val cached)
+                  (when-let [{:keys [context schema]} (get registry key)]
+                    (let [before @cutoffs
+                          result (read-schema context schema (conj seen key) (inc depth))]
+                      ;; A truncated expansion depends on the active references and budget.
+                      (when (= before @cutoffs) (vswap! named-types assoc key result))
+                      result)))))
+            (read-schema [context node seen depth]
+              (when (and node (empty? (:directives node)))
+                (if (or (>= depth 64) (neg? (vswap! budget dec)))
+                  (stop!)
+                  (case (:op node)
+                    :kw (let [key (:val node)]
+                          (or (malli-builtin-types key) (read-named key seen depth)))
+                    :sym (malli-predicate-type context (:val node))
+                    :vector (malli-vector-type #(read-schema context % seen (inc depth)) node)
+                    nil))))]
       (read-schema context root #{} 0))))
 
 (declare ^:private strip-malli-bindings)

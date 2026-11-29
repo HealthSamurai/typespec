@@ -833,6 +833,38 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-shared-schemas-leave-room-for-later-branches
+  (let [fields (str/join " " (map #(str "[:optional" % " {:optional true} :string]") (range 180)))
+        schemas (parse/parse-string "rules.clj"
+                                   (str "(ns rules (:require [demo.registry :as reg]))
+(reg/def ::details [:map " fields "])
+(reg/def ::text [:map [:text :string] [:a ::details] [:b ::details] [:c ::details]])
+(reg/def ::counter [:map [:count :int] [:shared ::details]])
+(reg/def ::event [:and [:map [:kind :keyword] [:scope :string]]
+                  [:multi {:dispatch :kind} [:text ::text] [:count ::counter]]])
+(reg/def ::left [:map [:title :string] [:other {:optional true} ::right]])
+(reg/def ::right [:map [:code :int] [:next {:optional true} ::left]])
+(reg/def ::recursive [:map [:left ::left] [:right ::right]])"))
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [rules :as r]))
+(m/defn render :- :string [event :- ::r/event]
+  (case (:kind event) :text (subs (:text event) 0) :count (str (inc (:count event)))))
+(m/defn recursive-label :- [:maybe :string] [value :- ::r/recursive]
+  (when-let [next (get-in value [:right :next])] (subs (:title next) 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render {:kind :text :scope \"x\" :text \"y\" :a {} :b {} :c {}})
+(a/render {:kind :count :scope \"x\" :count 2 :shared {}})
+(a/render {:kind :text :scope \"x\" :text 2 :a {} :b {} :c {}})
+(a/render {:kind :count :scope \"x\" :count 2})
+(a/recursive-label {:left {:title \"x\"} :right {:code 1 :next {:title \"ok\"}}})
+(a/recursive-label {:left {:title \"x\"} :right {:code 1 :next {:title 42}}})")
+        issues (:diagnostics (check/check-files [client schemas api]
+                                               {:macro-contracts
+                                                '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                                           :registry-def demo.registry/def}}}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-keyword-dispatch-checks-implicit-map-tags
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [malli.experimental :as m]))

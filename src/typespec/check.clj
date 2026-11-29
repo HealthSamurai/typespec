@@ -3514,7 +3514,10 @@
       ["TSP2554" (str "expects a callback accepting " n " argument(s) for " name)])))
 
 (defn- java-arg-ok? [ctx a pclass]
-  (let [p (t/class-type pclass) env (:env ctx)
+  (let [p (if (= "char" pclass)
+            (t/union (t/class-type "char") (t/class-type "java.lang.Character"))
+            (t/class-type pclass))
+        env (:env ctx)
         actual (t/resolve-t env a)
         known-fn? (or (= :fn (:t actual)) (some #(= :fn (:t %)) (:types actual)))
         num? (fn [x] (t/sub? env x (t/prim :number)))]
@@ -3526,8 +3529,7 @@
               (t/members env (t/remove-nil env actual)))
       (or (#{:unknown :any} (:t actual))
           (t/sub? env (if (t/primitives pclass) a (t/remove-nil env a)) p)
-          (and (num? (t/remove-nil env a)) (num? p))
-          (and (= "char" pclass) (= :class (:t a)))))))
+          (and (num? (t/remove-nil env a)) (num? p))))))
 
 (defn- java-required-value [ctx value]
   (let [env (assoc (:env ctx) :strict-nil true)

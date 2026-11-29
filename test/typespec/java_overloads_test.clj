@@ -4,6 +4,27 @@
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
+(deftest primitive-character-parameters-require-character-values
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(deftype Unit [^char letter])
+(s/fdef high-surrogate :args (s/cat :letter char?) :ret boolean?)
+(defn high-surrogate [letter] (Character/isHighSurrogate letter))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]) (:import [api Unit]))
+(a/high-surrogate (Character/valueOf \\a))
+(Character/isHighSurrogate (Character/highSurrogate 65536))
+(Character/isHighSurrogate (Character/valueOf \\A))
+(Unit. (Character/valueOf \\A))
+(Character/isHighSurrogate (StringBuilder. \"x\"))
+(Character/isHighSurrogate (Object.))
+(Character/isHighSurrogate 65)
+(Unit. (StringBuilder. \"x\"))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") (range 6 10))
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (Character/isHighSurrogate (Character/highSurrogate 65536)))
+  (is (thrown? ClassCastException (Character/isHighSurrogate (StringBuilder. "x")))))
+
 (deftest vector-literals-distinguish-compiler-and-runtime-java-classes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef length-of :args (s/cat :x int?) :ret int?)

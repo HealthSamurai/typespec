@@ -663,7 +663,8 @@
     nil? t/nil-t
     int? t/fixed-integer-type
     integer? t/integer-type
-    (when-let [primitive (pre-preds head)] (t/prim primitive))))
+    (or (t/fixed-integer-predicate-range head)
+        (when-let [primitive (pre-preds head)] (t/prim primitive)))))
 
 (defn- precondition-head [file test]
   (let [operator (first (:children test))
@@ -794,6 +795,9 @@
     ;; any? permits every input, even though ordinary subtyping treats it as a bypass.
     (some #(= :any (:t %)) (t/members env type)) previous
     (t/sub? env type previous) type
+
+    (and (:int-range previous) (:int-range type))
+    (t/intersect-int-ranges [(:int-range previous) (:int-range type)])
 
     (or (= :union (:t previous)) (= :union (:t type)))
     (let [[alternatives other] (if (= :union (:t previous))

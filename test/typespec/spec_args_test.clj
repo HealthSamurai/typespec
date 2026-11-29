@@ -36,6 +36,33 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest fixed-integer-guards-from-preconditions-use-ranges
+  (let [provider (parse/parse-string "ids.clj" "(ns ids (:require [clojure.spec.alpha :as s]))
+(defn positive [value] {:pre [(pos-int? value)]} value)
+(defn natural [value] {:pre [(nat-int? value)]} value)
+(defn signed [value] {:pre [(integer? value) ((some-fn pos-int? neg-int?) value)]} value)
+(defn impossible [value] {:pre [(pos-int? value) (neg-int? value)]} value)
+(s/fdef bounded :args (s/cat :value (s/int-in -5 10)) :ret (s/int-in 1 10))
+(defn bounded [value] {:pre [(pos-int? value)]} value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [ids :as i]))
+(i/positive 1)
+(i/positive 0)
+(i/positive 1N)
+(i/natural 0)
+(i/natural -1)
+(i/signed -2)
+(i/signed 2)
+(i/signed 0)
+(i/signed 2N)
+(i/impossible 1)
+(i/bounded 7)")
+        result (check/check-files [client provider] {})
+        issues (:diagnostics result)]
+    (is (= (conj (mapv #(vector "client.clj" % "TSP2345") [3 4 6 9 10 11])
+                 ["ids.clj" 5 "TSP114-01"])
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest preconditions-distinguish-core-vars-from-shadowed-predicates
   (let [api (parse/parse-string "api.clj" "(ns api (:refer-clojure :exclude [string?]))
 (defn string? [x] (number? x))

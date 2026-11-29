@@ -11529,6 +11529,9 @@
                                                      (if (= t/never present) current present))
                                  (t/sub? env current type) current
                                  (t/sub? env type current) type
+                                 (and (:int-range current) (:int-range type))
+                                 (let [overlap (t/intersect-int-ranges [(:int-range current) (:int-range type)])]
+                                   (if (= t/never overlap) current overlap))
                                  :else current))))))
             ctx facts)))
 

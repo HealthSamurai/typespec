@@ -65,8 +65,8 @@
   api/Display
   (render ([this] this) ([this prefix] (subs prefix 1))))
 (api/render nil 42)
-(reify java.util.Comparator (compare [_ a b] \"opaque Java body\"))")]
-    (is (= [[5 "TSP2322"] [9 "TSP2345"]]
+(reify java.util.Comparator (compare [_ a b] \"invalid Java result\"))")]
+    (is (= [[5 "TSP2322"] [9 "TSP2345"] [10 "TSP2322"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))
     (is (= 'catalog.display/Display (get-in r [:env :vars 'catalog.display/render :protocol])))
     (is (= [[:implementation 4] [:implementation 5] [:implementation 8] [:call 9]]

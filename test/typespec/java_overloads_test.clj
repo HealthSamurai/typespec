@@ -89,6 +89,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest reify-checks-java-method-result-values
+  (let [helpers (parse/parse-string "helpers.clj" "(ns helpers (:require [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (str value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [helpers :as h])
+  (:import [java.util.function IntSupplier BooleanSupplier DoubleSupplier Supplier]))
+(reify IntSupplier (getAsInt [_] (identity 1.5)))
+(reify IntSupplier (getAsInt [_] (h/label \"invalid\")))
+(reify IntSupplier (getAsInt [_] \\A))
+(reify IntSupplier (getAsInt [_] nil))
+(reify BooleanSupplier (getAsBoolean [_] false))
+(reify BooleanSupplier (getAsBoolean [_] :truthy))
+(reify DoubleSupplier (getAsDouble [_] 1/2))
+(reify Object (toString [_] (h/label \"ok\")))
+(reify Object (toString [_] :wrong))
+(reify Object (toString [_] nil))
+(reify Supplier (get [_] nil))
+(reify Runnable (run [_] 42))")
+        issues (:diagnostics (check/check-files [client helpers] {}))]
+    (is (= (mapv #(vector "client.clj" % "TSP2322") [4 5 6 8 11])
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #"IntSupplier.getAsInt" (:message (first issues))))))
+
 (deftest metadata-map-tags-participate-in-interop-and-project-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn upper ^{:tag String} [^{:tag String} ^Long text]

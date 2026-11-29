@@ -10968,7 +10968,7 @@
                            (dissoc ctx :recur-types :load-time?) (map vector fixed types))
         actual (infer-body method-ctx body)]
     (when expected
-      (check-return! method-ctx (or (last body) params method) actual (:ret expected)))))
+      (check-return! method-ctx (or (last body) params method) actual (:ret expected) (:implementation expected)))))
 
 (defn- check-protocol-group [ctx protocol methods receiver form-kind]
   (let [full (qualified-var (:file ctx) (:val protocol))
@@ -11025,6 +11025,15 @@
       (t/primitives class-name) type
       :else (t/platform type (java/short-name class-name)))))
 
+(defn- java-implementation-return [class-name]
+  (case class-name
+    "void" t/unknown
+    "boolean" (t/prim :boolean)
+    "char" (t/class-type "java.lang.Character")
+    (if (t/primitives class-name)
+      (t/prim :number)
+      (t/union (t/class-type class-name) t/nil-t))))
+
 (defn- check-java-reify-group [ctx interface methods]
   (when-let [class-name (class-symbol-name ctx interface)]
     (when (or (= "java.lang.Object" class-name)
@@ -11038,8 +11047,11 @@
               :when (and (seq fixed) (nil? rest))
               :let [candidates (filter #(= (dec (count fixed)) (count (:params %))) overloads)]
               :when (= 1 (count candidates))]
-        (let [inputs (into [t/unknown] (map java-implementation-input) (:params (first candidates)))]
-          (check-protocol-body ctx method fixed body params {:params inputs :ret t/unknown} nil))))))
+        (let [{:keys [ret] parameter-classes :params} (first candidates)
+              expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
+                        :ret (java-implementation-return ret)
+                        :implementation (str (java/short-name class-name) "." (:val method))}]
+          (check-protocol-body ctx method fixed body params expected nil))))))
 
 (defmethod special 'reify [ctx node _]
   (doseq [[protocol methods] (method-groups (args-of node) #{:sym})]

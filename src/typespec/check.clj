@@ -7086,7 +7086,8 @@
       :else
       (let [key-types (mapv #(eff ctx %) (or typed-keys (map #(infer ctx %) ks)))
             choices (when map-shapes?
-                      (mapv (fn [key ty] (if key [key] (finite-map-keys env ty))) keys key-types))
+                      (mapv (fn [key ty] (if (some? key) [key] (finite-map-keys env ty map-lookup-key)))
+                            keys key-types))
             variants (when (and choices (every? seq choices))
                        (bounded-combinations [(into [members] choices)]))]
         (cond

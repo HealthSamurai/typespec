@@ -336,6 +336,26 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest dissoc-removes-integer-and-boolean-map-keys-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef accept :args (s/cat :row (s/tuple #{:missing} string?)) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef wrong-kind :args (s/cat :row (s/tuple #{:present} string?)) :ret keyword?)
+(defn wrong-kind [_] :ok)
+(defn direct [] (let [m (dissoc {0 :present false \"right\"} 0)] [(get m 0 :missing) (get m false)]))
+(defn spread [] (let [m (apply dissoc [{0 \"right\" false :present} false])] [(get m false :missing) (get m 0)]))
+(s/fdef selected :args (s/cat :key boolean?))
+(defn selected [key] (let [m (dissoc {2 \"right\" true :on false :off} key)] (get m 2)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/direct))
+(a/accept (a/spread))
+(a/wrong-kind (a/direct))
+(subs (a/selected false) 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest assoc-retains-integer-and-boolean-map-keys-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef accept :args (s/cat :row (s/tuple int? string?)) :ret keyword?)

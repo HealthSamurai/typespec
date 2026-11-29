@@ -984,6 +984,34 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest fixed-malli-sequence-expressions-preserve-positions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn label :- :string [[text offset] :- [:catn [:text :string] [:offset :int]]]
+  (subs text offset))
+(m/defn positional [[text tag] :- [:cat :string :keyword]] (str text tag))
+(m/defn empty-count [xs :- [:cat]] (count xs))
+(m/defn nested [f :- [:=> [:cat [:cat :string :int]] :int]] (f \"text\" 1))
+(m/defn wrapped [f :- [:=> [:cat [:schema [:cat :string :int]]] :int]] (f [\"text\" 1]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label [\"text\" 1])
+(a/label (list \"text\" 1))
+(a/label [\"text\" :bad])
+(a/label [\"text\"])
+(a/positional [\"text\" :tag])
+(a/positional [\"text\" \"tag\"])
+(a/empty-count [])
+(a/empty-count nil)
+(a/nested (fn [text offset] (count (subs text offset))))
+(a/wrapped (fn [[text offset]] (count (subs text offset))))")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 5 "TSP210-01"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP330-01"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-regex-schemas-expect-text-on-the-jvm
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (m/defn token [value :- [:re {:title \"token\"} #\"^item-\"]] value)

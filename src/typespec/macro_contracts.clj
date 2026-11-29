@@ -253,12 +253,9 @@
                    {:t :coll :kind kind :of element})]
         (length/with-bounds type lower upper)))))
 
-(defn- malli-fixed-arrow [read-schema params output]
-  (when output
-    (let [types (mapv read-schema params)
-          ret (read-schema output)]
-      (when (and ret (every? some? types))
-        (with-meta {:t :fn :arities [{:params types :ret ret}]} {::t/unchecked-contract true})))))
+(defn- malli-fixed-arrow [params ret]
+  (when (and params ret)
+    (with-meta {:t :fn :arities [{:params params :ret ret}]} {::t/unchecked-contract true})))
 
 (defn- malli-named-entry [entry]
   (when (and (= :vector (:op entry)) (empty? (:directives entry)))
@@ -269,21 +266,32 @@
           [(:val literal) schema])))))
 
 (defn- malli-named-children [elements]
-  (let [entries (mapv malli-named-entry elements)]
-    (when (and (every? some? entries) (apply distinct? (map first entries)))
-      (mapv second entries))))
+  (when (some? elements)
+    (let [entries (mapv malli-named-entry elements)]
+      (when (and (every? some? entries) (apply distinct? (map first entries)))
+        (mapv second entries)))))
+
+(defn- malli-sequence-expression? [node]
+  (and (= :vector (:op node)) (#{:cat :catn} (:val (first (:children node))))))
+
+(defn- malli-position-types [read-schema elements]
+  (when (some? elements)
+    (let [groups (mapv (fn [node]
+                         (when-let [type (read-schema node)]
+                           (if (::sequence-expression (meta type))
+                             (when (malli-sequence-expression? node) (:items type))
+                             [type])))
+                       elements)]
+      (when (every? some? groups) (into [] cat groups)))))
+
+(defn- malli-positional-type [read-schema elements]
+  (when-let [positions (malli-position-types read-schema elements)]
+    (vary-meta (assoc (t/tuple positions) :kind :sequential) assoc ::sequence-expression true)))
 
 (defn- malli-arrow-type [read-schema children]
-  (let [[input output] children
-        [head & params] (:children input)]
-    (when (and (<= 2 (count children) 3) (= :vector (:op input)) (empty? (:directives input))
-               (= :kw (:op head)) (empty? (:directives head)))
-      (when-let [elements (malli-schema-children (malli-arguments params))]
-        (case (:val head)
-          :cat (malli-fixed-arrow read-schema elements output)
-          :catn (when-let [schemas (malli-named-children elements)]
-                  (malli-fixed-arrow read-schema schemas output))
-          nil)))))
+  (let [[input output] children]
+    (when (and (<= 2 (count children) 3) (malli-sequence-expression? input))
+      (malli-fixed-arrow (:items (read-schema input)) (read-schema output)))))
 
 (defn- malli-function-type [read-schema children]
   (when (and (seq children)
@@ -323,15 +331,22 @@
                          (when (and child (empty? more)
                                     (or (= :schema kind)
                                         (and (= :kw (:op child)) (qualified-keyword? (:val child)))))
-                           (read-schema child)))
+                           (let [type (read-schema child)]
+                             (if (and type (= :schema kind))
+                               (vary-meta type dissoc ::sequence-expression)
+                               type))))
         :and (malli-and-type (read-conjuncts children))
         :merge (malli-merge-type read-schema children)
         :multi (malli-multi-type read-schema args)
         :re (let [[pattern & more] children]
               (when (and (#{:regex :str} (:op pattern)) (empty? more) (empty? (:directives pattern)))
                 malli-regex-contract))
+        :cat (malli-positional-type read-schema children)
+        :catn (malli-positional-type read-schema (malli-named-children children))
         :=> (malli-arrow-type read-schema children)
-        :-> (malli-fixed-arrow read-schema (butlast children) (last children))
+        :-> (when (seq children)
+              (malli-fixed-arrow (malli-position-types read-schema (or (butlast children) []))
+                                 (read-schema (last children))))
         :function (malli-function-type read-schema children)
         :fn (malli-predicate-schema context children)
         :maybe (when (= 1 (count children))

@@ -909,9 +909,10 @@
         (let [ks (map-pattern-keys node)
               ty (fn [k] (if (get-in env [:specs k]) (t/ref-t k) t/unknown))]
           (when (seq ks)
-            {:t :map :inferred true ; a lower bound read from the pattern, not a declaration
-             :req (into (array-map) (for [[k req?] ks :when req?] [k (ty k)]))
-             :opt (into (array-map) (for [[k req?] ks :when (not req?)] [k (ty k)]))})))
+            (let [required (into (array-map) (for [[k req?] ks :when req?] [k (ty k)]))
+                  optional (into (array-map) (for [[k req?] ks :when (not req?)] [k (ty k)]))]
+              (cond-> {:t :map :inferred true :req required :opt optional}
+                (attr-get node :as) (assoc :unchecked-extra-keys? true :unchecked-keys (set (keys optional))))))))
       t/unknown))
 
 (defn- uses-map-alias? [pattern body]

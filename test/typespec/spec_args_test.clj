@@ -36,6 +36,26 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest inferred-map-aliases-leave-unobserved-keys-unproved
+  (let [api (parse/parse-string "render.clj" "(ns render (:require [clojure.spec.alpha :as s]))
+(s/def ::id int?)
+(s/def ::label string?)
+(s/fdef needs-id :args (s/cat :row (s/keys :req-un [::id])))
+(defn needs-id [row] (:id row))
+(defn forwarded [{:keys [label] :as row}] (let [copy row] (needs-id copy)))
+(defn read-and-forward [{:keys [id] :as row}] (needs-id row))
+(s/fdef explicit :args (s/cat :row (s/keys :opt-un [::id ::label])))
+(defn explicit [{:keys [label] :as row}] (needs-id row))")
+        client (parse/parse-string "client.clj" "(ns client (:require [render :as r]))
+(r/forwarded {:label \"ok\" :id 3})
+(r/needs-id {:label \"missing\"})
+(r/explicit {})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2741"] ["render.clj" 6 "TSP210-01"]
+            ["render.clj" 7 "TSP210-01"] ["render.clj" 9 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest nested-map-alias-reads-accept-nil-for-known-nonempty-paths
   (let [provider (parse/parse-string "options.clj" "(ns options (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

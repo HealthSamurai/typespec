@@ -447,6 +447,27 @@
                                           (str "(ns interop (:import " owner "))\n" source))]
                       opts)))
 
+(deftest mutation-results-retain-the-previous-java-element-type
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn labels ^java.util.Map [] (GenericReturns/mutableEntries))
+(defn names ^java.util.List [] (GenericReturns/mutableLabels))
+(defn nullable-names ^java.util.List [] (GenericReturns/nullableLabels))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(.length ^String (.put (a/labels) \"missing\" \"new\"))
+(.length ^String (.putIfAbsent (a/labels) \"missing\" \"new\"))
+(.length ^String (.replace (a/labels) \"missing\" \"new\"))
+(when-let [old (.replace (a/labels) \"done\" \"new\")] (.length ^String old))
+(when-let [old (.put (a/labels) \"done\" \"new\")] (inc old))
+(.length ^String (.set (a/names) 0 \"new\"))
+(.length ^String (.set (a/nullable-names) 1 \"new\"))
+(when-some [old (.set (a/nullable-names) 0 \"new\")] (.length ^String old))
+(if (.replace (a/labels) \"done\" \"ready\" \"new\") :replaced :missing)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(into ["client.clj"] %) [[2 "TSP2531"] [3 "TSP2531"] [4 "TSP2531"]
+                                           [6 "TSP2345"] [8 "TSP2531"]])
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest map-writes-check-key-and-value-types-and-do-not-restrict-lookups
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn labels ^java.util.Map [] (GenericReturns/mutableEntries))

@@ -4197,9 +4197,13 @@
     ["next" []] (java-receiver-element ctx receiver cname "java.util.Iterator")
     ["nextElement" []] (java-receiver-element ctx receiver cname "java.util.Enumeration")
     ["previous" []] (java-receiver-element ctx receiver cname "java.util.ListIterator")
-    ["get" ["int"]] (java-receiver-element ctx receiver cname "java.util.List")
+    (["get" ["int"]] ["set" ["int" "java.lang.Object"]])
+    (java-receiver-element ctx receiver cname "java.util.List")
     (["get" ["java.lang.Object"]]
-     ["remove" ["java.lang.Object"]])
+     ["remove" ["java.lang.Object"]]
+     ["put" ["java.lang.Object" "java.lang.Object"]]
+     ["putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
+     ["replace" ["java.lang.Object" "java.lang.Object"]])
     (some-> (java-receiver-map-entry ctx receiver cname 1) first (vector nil))
     ["getOrDefault" ["java.lang.Object" "java.lang.Object"]]
     (java-receiver-map-entry ctx receiver cname 1)

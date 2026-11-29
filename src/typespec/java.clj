@@ -317,6 +317,9 @@
 ;; An omitted parameter vector applies to every overload.
 (def ^:private nullable-returns
   #{["java.util.Map" "get"] ["java.util.Map" "remove" ["java.lang.Object"]]
+    ["java.util.Map" "put" ["java.lang.Object" "java.lang.Object"]]
+    ["java.util.Map" "putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
+    ["java.util.Map" "replace" ["java.lang.Object" "java.lang.Object"]]
     ["java.util.Queue" "poll"] ["java.util.Queue" "peek"]
     ["java.lang.System" "getenv" ["java.lang.String"]]
     ["java.lang.System" "getProperty" ["java.lang.String"]]

@@ -851,8 +851,11 @@
           file (update file :locals #(into (set %) names))
           [form] body
           [_ test then otherwise & extra] (:children form)
-          test (if (= 'and (precondition-head file test)) (second (:children test)) test)
-          fields (disj (set (parameter-bindings pattern)) (:val alias))]
+          fields (disj (set (parameter-bindings pattern)) (:val alias))
+          field-guard? (fn [test]
+                         (let [leading (if (= 'and (precondition-head file test))
+                                         (second (:children test)) test)]
+                           (and (= :sym (:op leading)) (contains? fields (:val leading)))))]
       (and (= 1 (count body))
            (= (count names) (count (distinct names)))
            (= :sym (:op alias))
@@ -862,12 +865,17 @@
                               (= :vector (:op value))
                               (every? #(#{:sym :kw} (:op %)) (:children value)))))
                    pairs)
-           (= :sym (:op test)) (contains? fields (:val test))
            (case (precondition-head file form)
-             if (and then (empty? extra)
+             if (and (field-guard? test) then (empty? extra)
                      (or (nil? otherwise) (= :nil (:op otherwise))
                          (and (= :sym (:op otherwise)) (= (:val alias) (:val otherwise)))))
-             when (some? then)
+             when (and (field-guard? test) (some? then))
+             (cond-> cond->>)
+             (let [[_ seed & steps] (:children form)]
+               (and seed (even? (count steps)) (not (uses-map-alias? pattern [seed]))
+                    (every? (fn [[test step]]
+                              (or (field-guard? test) (not (uses-map-alias? pattern [test step]))))
+                            (partition 2 steps))))
              false)))))
 
 (defn- positional-pattern-type [env file params node body delegated-nil?]

@@ -603,6 +603,46 @@
     (is (nil? (index-stage nil)))
     (is (= {:aggregation [1] :order-by '(2 1)} (index-stage {:aggregation [1] :order-by [1 2]})))))
 
+(deftest conditional-threading-allows-nil-options-when-its-field-skips-the-use
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef attach :args (s/cat :value any? :opts map?) :ret map?)
+(defn attach [value opts] {:pre [(map? opts)]} {:value value :opts opts})
+(s/fdef attach-last :args (s/cat :opts map? :value any?) :ret map?)
+(defn attach-last [opts value] {:pre [(map? opts)]} {:value value :opts opts})
+(defn decorate [{:keys [decorate?] :as opts}]
+  (cond-> {:base true}
+    false (assoc :unused true)
+    decorate? (attach opts)))
+(defn decorate-last [{:keys [decorate? note] :as opts}]
+  (cond->> {:base true}
+    (and decorate? note) (attach-last opts)))
+(defn unconditional [{:keys [decorate?] :as opts}]
+  (cond-> {:base true} true (attach opts)))
+(defn defaults [{:keys [decorate?] :or {decorate? true} :as opts}]
+  (cond-> {:base true} decorate? (attach opts)))
+(defn separate-control [enabled? {:keys [decorate?] :as opts}]
+  (cond-> {} enabled? (attach opts)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/decorate nil)
+(a/decorate {:decorate? true})
+(a/decorate-last nil)
+(a/decorate-last {:decorate? true :note :add})
+(a/unconditional nil)
+(a/defaults nil)
+(a/separate-control true nil)")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [attach (fn [value opts] {:pre [(map? opts)]} {:value value :opts opts})
+        decorate (fn [{:keys [decorate?] :as opts}]
+                   (cond-> {:base true} decorate? (attach opts)))
+        unconditional (fn [{:keys [decorate?] :as opts}]
+                        (cond-> {:base true} true (attach opts)))]
+    (is (= {:base true} (decorate nil)))
+    (is (= {:value {:base true} :opts {:decorate? true}} (decorate {:decorate? true})))
+    (is (thrown? AssertionError (unconditional nil)))))
+
 (deftest destructuring-defaults-run-for-absent-keys-and-preserve-stored-nil
   (let [source "(let [{n :count :or {n 7}} {}] (inc n))
 (let [{n \"count\" :or {n 7}} nil] (inc n))

@@ -39,6 +39,29 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest body-function-macros-check-forwarded-arguments-and-callbacks
+  (let [framework (parse/parse-string "framework.clj" "(ns framework (:require [clojure.spec.alpha :as s]))
+(s/fdef run-label :args (s/cat :label string? :body (s/fspec :args (s/cat) :ret string?)) :ret string?)
+(defn run-label [_ f] (f))
+(defmacro with-label [label & body] `(run-label ~label (fn [] ~@body)))
+(defmacro with-once [label & body] `(run-label ~label (^:once fn* [] ~@body)))
+(defmacro computed [label & body] `(run-label ~(str label) (fn [] ~@body)))")
+        facade (parse/parse-string "facade.clj" "(ns facade (:require [framework :as f] [potemkin :as p]))
+(p/import-macro f/with-label run)")
+        client (parse/parse-string "client.clj" "(ns client (:require [framework :as f] [facade :as m]))
+(let [value \"label\"] (subs (m/run \"ok\" (subs value 0)) 0))
+(m/run 7 \"body\")
+(f/with-label \"ok\" (inc \"wrong\") \"body\")
+(f/with-label \"ok\" 42)
+(f/with-label)
+(inc (f/with-once \"ok\" \"only string\"))
+(f/computed \"form\" (inc \"opaque\"))")
+        issues (:diagnostics (check/check-files [client facade framework] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 6 "TSP2554"] ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP7031"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest expression-macro-results-are-typed-across-files-and-wrappers
   (let [framework (parse/parse-string "demo/i18n.clj"
                     "(ns demo.i18n (:require [clojure.spec.alpha :as s]))

@@ -67,6 +67,14 @@
       {:op tag :pos pos
        :children (mapv #(template-node % opts (dec depth))
                        (remove #(skip-tags (n/tag %)) (n/children node)))}
+      (and (pos? depth) (#{:meta :meta*} tag))
+      (let [[metadata target & extra] (remove #(skip-tags (n/tag %)) (n/children node))
+            flag (when metadata (template-node metadata opts (dec depth)))
+            form (when target (template-node target opts (dec depth)))]
+        (if (and (empty? extra) (= :kw (:op flag)) (= :once (:val flag))
+                 (= :sym (:op form)) (= 'fn* (:val form)))
+          (update form :meta #(into [flag] %))
+          {:op :opaque :pos pos}))
       (and (= :map tag) (every? #(skip-tags (n/tag %)) (n/children node)))
       {:op :map :pos pos :children []}
       :else {:op :opaque :pos pos})))

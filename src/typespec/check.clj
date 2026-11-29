@@ -12203,6 +12203,19 @@
                         arity " argument(s), got " (count args)))
           t/unknown))))
 
+(defn- check-body-function-macro [ctx node {:keys [target arity]} args]
+  (if (<= arity (count args))
+    (let [[fixed body] (split-at arity args)
+          synthetic {:op :list :synthetic true :pos (:pos node)}
+          callback (assoc synthetic :children (into [{:op :sym :val 'clojure.core/fn}
+                                                      {:op :vector :children []}]
+                                                     body))
+          callee {:op :sym :val target :pos (:pos (first (:children node))) :synthetic true}]
+      (infer ctx (assoc synthetic :children (conj (into [callee] fixed) callback))))
+    (do (report! ctx node "TSP2554"
+                 (str (parse/unparse (first (:children node))) " expects at least " arity " argument(s)"))
+        t/unknown)))
+
 (defn- check-unknown-call [ctx args]
   (let [binding-vector (first args)
         bindings (:children binding-vector)
@@ -12443,6 +12456,8 @@
             let-result-binding (or (get-in ctx [:env :let-result-macros contract-sym])
                                    (when origin (get-in ctx [:env :let-result-macros origin])))
             constructor (source-constructor (:env ctx) contract-sym)
+            body-function (or (get-in ctx [:env :body-function-macros contract-sym])
+                              (when origin (get-in ctx [:env :body-function-macros origin])))
             import-forwarder? (contains? (get-in ctx [:env :import-vars-forwarders]) contract-sym)
             r (cond (#{:malli-defn :malli-defmethod} (:shape contract))
                     (do (report! ctx h "TSP7031"
@@ -12462,6 +12477,7 @@
                     spec-contract (check-spec-macro ctx node contract-sym spec-contract args)
                     let-result-binding (check-let-result-macro ctx node let-result-binding args)
                     constructor (check-constructor-macro ctx node constructor args)
+                    body-function (check-body-function-macro ctx node body-function args)
                     ;; a macro of Clojure itself without a rule yet: its body is not checked
                     (and (not own?) (not extern?) (core/stdlib-macro? core-sym)) t/unknown
                     :else ::none)

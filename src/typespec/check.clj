@@ -40,7 +40,7 @@
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
-         java-element-type quietly filter-splitter)
+         java-element-type quietly filter-splitter closed-map-keys)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -503,6 +503,7 @@
    :class-name #(when-let [name (t/resolve-class (:imports (:file ctx)) %)]
                   (when-let [class (t/load-class name)]
                     (when-not (.isPrimitive ^Class class) name)))
+   :contains-keys #(closed-map-keys ctx %)
    :macro? #(and % (or (contains? (get-in ctx [:env :macros]) %)
                        (contains? (get-in ctx [:env :macro-contracts]) %)
                        (core/stdlib-macro? %)))
@@ -1120,19 +1121,25 @@
         stopped (join-contexts ctx stopped)]
     (if and? [last-path stopped] [stopped last-path])))
 
-(defn- closed-map-key-contexts [ctx source selector]
+(defn- closed-map-keys [ctx source]
   (when (and (not (:guards-disabled? ctx)) (#{:sym :map} (:op source))
              (empty? (:directives source)) (not (env/tag-node source))
-             (stable-path ctx selector))
-    (let [{:keys [t req opt complete-keys? map-index record jvm-class]}
+             (not (get-in ctx [:env :var-declarations 'clojure.core/contains? :root-may-change?])))
+    (let [{:keys [t req opt complete-keys? map-index record jvm-class] :as source-type}
           (t/resolve-t (:env ctx) (quietly ctx source))
           keys (keys req)]
       (when (and (= :map t) complete-keys? (empty? opt) (not (or map-index record jvm-class))
+                 (nil? (t/assumption source-type))
                  (<= (count keys) map-path-budget)
                  (every? #(or (keyword? %) (string? %) (symbol? %)) keys))
-        (short-circuit-contexts ctx keys
-                                (fn [branch key] (equality-contexts branch selector key))
-                                false)))))
+        (vec keys)))))
+
+(defn- closed-map-key-contexts [ctx source selector]
+  (when (stable-path ctx selector)
+    (when-let [keys (closed-map-keys ctx source)]
+      (short-circuit-contexts ctx keys
+                              (fn [branch key] (equality-contexts branch selector key))
+                              false))))
 
 (defn- logical-contexts [ctx args and?]
   (short-circuit-contexts ctx args narrow and?))

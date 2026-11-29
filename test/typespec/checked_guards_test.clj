@@ -14,6 +14,35 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest map-membership-guards-refine-their-argument-across-files
+  (let [options (parse/parse-string "options.clj" "(ns options)
+(def labels {:ready \"Ready\" :waiting \"Waiting\"})
+(def mutable {:ready \"Ready\"})
+(defn replace! [] (alter-var-root #'mutable (constantly {:later \"Later\"})))
+(defn known-label? [state] (contains? labels state))
+(defn unproved? [state] (contains? mutable state))
+(defn contains-ready? [state] (contains? {:ready \"Ready\"} state))")
+        api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [options :as o]))
+(s/fdef label :args (s/cat :state keyword?) :ret string?)
+(defn label [state]
+  (if (o/known-label? state) (subs (o/labels state) 1) \"missing\"))
+(s/fdef only-ready :args (s/cat :state #{:ready}) :ret keyword?)
+(defn only-ready [state] state)
+(s/fdef pass :args (s/cat :state keyword?) :ret keyword?)
+(defn pass [state]
+  (if (o/contains-ready? state) (only-ready state) :missing))
+(s/fdef unproved :args (s/cat :state keyword?) :ret keyword?)
+(defn unproved [state]
+  (if (o/unproved? state) (only-ready state) :missing))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label :ready)
+(a/label \"ready\")
+(a/pass :ready)")
+        issues (:diagnostics (check/check-files [client options api] {}))]
+    (is (= [["api.clj" 12 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest fixed-arity-guards-refine-arguments-independently-across-files
   (let [rules (parse/parse-string "rules.clj" "(ns rules (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

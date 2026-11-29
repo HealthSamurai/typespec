@@ -31,7 +31,7 @@
 (defn- compile-body-in-scope
   "The resolver returns the actual var symbol for a head, without loading it.
   Scope entries either identify the original parameter or hold a saved condition recipe."
-  [{:keys [resolve-head class-name macro? callable?]} initial-scope body]
+  [{:keys [resolve-head class-name macro? callable? contains-keys]} initial-scope body]
   (let [nodes (vec (take 257 (mapcat #(tree-seq (comp seq :children) :children %) body)))
         unsupported? (fn [node]
                        (let [head (resolve-head node)]
@@ -110,6 +110,12 @@
                         (cond (count-argument? scope a) [:count-equal 0]
                               (argument? scope a) [:numeric-zero]
                               :else [:opaque])
+                        [:opaque])
+                      clojure.core/contains?
+                      (if-let [keys (when (and contains-keys (= 2 (count args)) (argument? scope b)
+                                               (not (contains? scope (:val a))))
+                                     (contains-keys a))]
+                        [:or (mapv #(vector :equal %) keys)]
                         [:opaque])
                       clojure.spec.alpha/valid?
                       (if (and (= 2 (count args)) (= :kw (:op a)) (argument? scope b))

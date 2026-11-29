@@ -3663,6 +3663,10 @@
 (defn- core-callback-refiner [ctx node]
   (some-> (core-callback-head ctx node unary-callback-refiners) unary-callback-refiners))
 
+(defn- assoc-callback-result [ctx node inputs]
+  (when (core-callback-head ctx node #{'assoc})
+    (assoc-call ctx node (parse/unparse node) (repeat (count inputs) node) inputs)))
+
 (defn apply-fn-node [ctx fnode arg-types & [require-match?]]
   (case (:op fnode)
     :kw (read-key ctx (first arg-types) (:val fnode) fnode)
@@ -3693,7 +3697,8 @@
 
         :else
         (let [label (parse/unparse fnode)
-              result (or (callable-data-result ctx fnode fnode label ty
+              result (or (assoc-callback-result ctx fnode arg-types)
+                         (callable-data-result ctx fnode fnode label ty
                                                (repeat (count arg-types) fnode) arg-types)
                          (apply-type ctx ty arg-types fnode label require-match?))
               refine (when (= 1 (count arg-types)) (core-callback-refiner ctx fnode))]
@@ -7633,7 +7638,8 @@
       (noncallable-scalar? type)
       (do (report! ctx f "TSP2345" (str "callback expects a callable value, got " (t/show type)))
           t/unknown)
-      :else (call-inferred-target ctx f {:type type :label (parse/unparse f)} inputs))))
+      :else (or (assoc-callback-result ctx f inputs)
+                (call-inferred-target ctx f {:type type :label (parse/unparse f)} inputs)))))
 
 (defn- apply-merge-with [ctx node label nodes [callback & maps]]
   (if callback

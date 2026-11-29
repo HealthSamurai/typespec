@@ -290,6 +290,30 @@
   (is (= {:count 2} (apply update {} :count (fnil + 0) [2])))
   (is (thrown? ClassCastException (apply update {:count 1} :count + ["bad"]))))
 
+(deftest assoc-callback-preserves-fields-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
+  (:refer-clojure :rename {assoc put}))
+(s/def ::label string?)
+(s/def ::flag boolean?)
+(s/def ::row (s/keys :req-un [::label ::flag]))
+(s/fdef line :args (s/cat :rows (s/tuple ::row)) :ret boolean?)
+(defn line [_] true)
+(defn direct [] (update [{:label \"old\"}] 0 put :flag true))
+(defn spread [] (apply update [[{:label \"old\"}] 0 clojure.core/assoc :flag true]))
+(defn wrong [] (update [{:label \"old\"}] 0 put :flag \"no\"))
+(defn invalid [] (update [1] 0 put :flag true))
+(defn odd-arity [] (update [{}] 0 put :flag))
+(defn shadowed [] (let [put (fn [row k v] {:label row :flag v})] (update [\"old\"] 0 put :flag true)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as api]))
+(api/line (api/direct))
+(api/line (api/spread))
+(api/line (api/wrong))
+(api/line (api/shadowed))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 11 "TSP2345"] ["api.clj" 12 "TSP2554"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest apply-assoc-types-pairs-from-contracts-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef add-settings :args (s/cat :pair (s/tuple #{:host} string?)))

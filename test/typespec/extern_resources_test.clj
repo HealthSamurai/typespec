@@ -144,6 +144,36 @@
           (is (= :hints (get-in result [:env :vars 'api.text/fixed :source])))
           (is (= :extern (get-in result [:env :vars 'api.text/joined :source]))))))))
 
+(deftest source-preconditions-refine-parameters-declared-in-a-sidecar
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "api.clj")
+            client (io/file root "src" "client.clj")]
+        (io/make-parents source)
+        (spit source "(ns api)
+(defn length [value]
+  {:pre [(some? value)]}
+  (.length ^String value))
+(defn field-length [{:keys [value]}]
+  {:pre [(some? value)]}
+  (.length ^String value))
+(defn unchecked [value] (.length ^String value))")
+        (spit (io/file root "src" "api.types.edn")
+              "{:api/value string?
+                api/length [(s/nilable string?) :-> int?]
+                api/field-length [(s/keys :opt-un [:api/value]) :-> int?]
+                api/unchecked [(s/nilable string?) :-> int?]}")
+        (spit client "(ns client (:require [api :as a]))
+(a/length \"ready\")
+(a/field-length {:value \"ready\"})
+(a/length 7)
+(a/field-length {:value 7})")
+        (let [diagnostics (:diagnostics (main/run-check root nil {}))]
+          (is (= [["src/api.clj" 8 "TSP2531"]
+                  ["src/client.clj" 4 "TSP2345"] ["src/client.clj" 5 "TSP2322"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+              (pr-str diagnostics)))))))
+
 (deftest sidecar-signatures-are-checked-against-source-hints
   (with-project []
     (fn [root]

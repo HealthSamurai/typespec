@@ -11837,7 +11837,8 @@
                      (hint-conflicts? env (:ret declared) ret-hint))
             (report! ctx ret-tag "TSP2322"
                      (str "hint " (t/show ret-hint) " contradicts the signature: " (t/show (:ret declared)))))
-          (let [facts (when (and (#{:sig :fdef :hints} (:source v)) (seq (env/pre-conditions body)))
+          (let [facts (when (and (or (#{:sig :fdef :hints} (:source v)) (:sidecar? v))
+                                 (seq (env/pre-conditions body)))
                         (seq (env/pre-facts env (assoc file :locals (set (keys (:locals ctx)))) params body)))
                 forms (if facts
                         (do (infer ctx' (first body)) (next body))

@@ -515,6 +515,21 @@
          (:map :vector :set) (every? literal-constant? (:children node))
          false)))
 
+(defn- finite-set-members [node]
+  (when (and (= :set (:op node)) (empty? (:directives node)) (not (tag-node node))
+             (<= (count (:children node)) 64))
+    (let [members (mapv (fn [member]
+                          (when (and (empty? (:directives member)) (not (tag-node member)))
+                            (case (:op member)
+                              (:kw :str :bool :char) (t/lit (:val member))
+                              :nil t/nil-t
+                              (when-let [sym (parse/quoted-symbol member)]
+                                (when-not (re-matches #"%(?:&|[0-9]+)?" (name sym))
+                                  (t/lit sym))))))
+                        (:children node))]
+      ;; Numeric equality may accept different runtime representations of a member.
+      (when (every? some? members) members))))
+
 (defn- scalar-literal-initializer [node]
   (when (and (empty? (:directives node)) (not (tag-node node)))
     (let [value (:val node)]
@@ -742,6 +757,19 @@
                  (into [{:op :sym :val logical :pos (:pos combination)}]
                        (map #(assoc test :children [% subject]) predicates))))))))
 
+(defn- set-precondition-fact [head test]
+  (when (and (= :list (:op test)) (empty? (:directives test)) (not (tag-node test)))
+    (let [[operator a b & more] (:children test)
+          membership? (= 'contains? head)
+          subject (if membership? b a)
+          set-node (if membership? a operator)]
+      (when (and (= :sym (:op subject)) (empty? (:directives subject)) (not (tag-node subject))
+                 (if membership? (empty? more) (nil? b)))
+        (when-let [members (finite-set-members set-node)]
+          (let [accepted (if membership? members
+                             (remove #(or (= t/nil-t %) (= (t/lit false) %)) members))]
+            [[(:val subject) (apply t/union accepted) test]]))))))
+
 (defn- condition-facts [file test]
   (let [head (precondition-head file test)
         args (rest (:children test))
@@ -756,9 +784,11 @@
       (and class (= :sym (:op b))) [[(:val b) class test]]
       (and (= 'clojure.spec.alpha/valid? head) (= :kw (:op a)) (= :sym (:op b)) (empty? more))
       [[(:val b) (t/ref-t (:val a)) test]]
-      (and (= :sym (:op a)) (nil? b))
-      (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
-        (condition-facts file expanded)))))
+      :else
+      (or (set-precondition-fact head test)
+          (when (and (= :sym (:op a)) (nil? b))
+            (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
+              (condition-facts file expanded)))))))
 
 (defn- precondition-key-facts [file test]
   (let [[argument key & more :as args] (rest (:children test))]

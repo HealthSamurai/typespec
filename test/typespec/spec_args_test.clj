@@ -999,6 +999,32 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest alternative-preconditions-join-types-of-the-same-map-field
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn title [opts]
+  {:pre [(map? opts) (or (nil? (:label opts)) (string? (:label opts)))]}
+  (or (:label opts) \"untitled\"))
+(defn token [opts]
+  {:pre [(map? opts) (or (keyword? (:label opts)) (string? (get opts :label)))]}
+  (name (:label opts)))
+(defn by-label-or-id [opts]
+  {:pre [(map? opts) (or (string? (:label opts)) (int? (:id opts)))]}
+  :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/title {})
+(a/title {:label nil})
+(a/title {:label \"ready\"})
+(a/title {:label 42})
+(a/token {:label :ready})
+(a/token {:label \"ready\"})
+(a/token {})
+(a/token {:label 42})
+(a/by-label-or-id {:label 42 :id 42})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2322"] ["client.clj" 8 "TSP2741"] ["client.clj" 9 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest nilable-field-preconditions-preserve-optional-and-required-keys
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::text (s/nilable string?))

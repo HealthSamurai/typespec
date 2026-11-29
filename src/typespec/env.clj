@@ -812,13 +812,13 @@
 
 (declare condition-facts)
 
-(defn- disjunction-fact [env file test args]
-  (let [branches (mapv #(condition-facts env file %) args)]
+(defn- disjunction-fact [facts-of test args]
+  (let [branches (mapv facts-of args)]
     (when (and (seq branches) (every? #(= 1 (bounded-count 2 %)) branches))
       (let [facts (mapv first branches)
-            param (ffirst facts)]
-        (when (every? #(= param (first %)) facts)
-          [[param (apply t/union (map second facts)) test]])))))
+            [param _ _ key] (first facts)]
+        (when (every? (fn [[p type _ k]] (and type (= p param) (= k key))) facts)
+          [(cond-> [param (apply t/union (map second facts)) test] key (conj key))])))))
 
 (defn- negated-nil-fact [file test predicate]
   (let [[_ arg & more] (:children predicate)
@@ -867,7 +867,7 @@
         class (when (and (= 'instance? head) b (nil? form)) (precondition-class file a))]
     (cond
       (= 'and head) (mapcat #(condition-facts env file %) args)
-      (= 'or head) (disjunction-fact env file test args)
+      (= 'or head) (disjunction-fact (partial condition-facts env file) test args)
       (and (= 'not head) a (nil? b)) (negated-nil-fact file test a)
       (and type (= :sym (:op a))) [[(:val a) type test]]
       (and class (= :sym (:op b))) [[(:val b) class test]]
@@ -893,6 +893,7 @@
         head (precondition-head file test)]
     (case head
       and (mapcat #(precondition-key-facts env file %) args)
+      or (disjunction-fact (partial precondition-key-facts env file) test args)
       contains? (when (and (= :sym (:op argument)) (= :kw (:op key)) (empty? more)
                            (empty? (:directives argument)) (empty? (:directives key))
                            (not (tag-node argument)) (not (tag-node key)))

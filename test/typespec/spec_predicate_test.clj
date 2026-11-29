@@ -651,6 +651,40 @@
     (is (= [:api/title :schema/alias :schema/maybe-title]
            (get dependencies :schema/maybe-title)))))
 
+(deftest unary-spec-predicates-share-direct-core-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.core :as c]))
+(s/def ::price #(c/decimal? %))
+(s/def ::identifier (fn [x] (qualified-keyword? x)))
+(s/def ::ratios (s/coll-of #(ratio? %) :kind vector?))
+(s/def ::deferred (s/nilable #(delay? %)))
+(s/fdef price :args (s/cat :x ::price) :ret ::price)
+(defn price [x] x)
+(s/fdef identifier :args (s/cat :x ::identifier) :ret ::identifier)
+(defn identifier [x] x)
+(s/fdef ratios :args (s/cat :x ::ratios))
+(defn ratios [x] x)
+(s/fdef deferred :args (s/cat :x ::deferred))
+(defn deferred [x] x)")
+        shadow (parse/parse-string "shadow.clj"
+                 "(ns shadow (:refer-clojure :exclude [decimal?]) (:require [clojure.spec.alpha :as s]))
+(defn decimal? [value] (keyword? value))
+(s/def ::custom #(decimal? %))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/price 1.25M)
+(a/price 1.25)
+(a/identifier :shop/item)
+(a/identifier :item)
+(a/ratios [1/2 2/3])
+(a/ratios [1])
+(a/deferred nil)
+(a/deferred (delay 7))
+(a/deferred 7)")
+        issues (:diagnostics (check/check-files [client api shadow] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 10 "TSP2345"] ["shadow.clj" 3 "TSP9002"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-literal-set-vars-distinguish-lookup-from-membership
   (let [options (parse/parse-string "options.clj" "(ns options)
 (def states #{:idle :ready false nil 'sleep})

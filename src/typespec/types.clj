@@ -1304,12 +1304,8 @@
         or (let [branches (mapv #(predicate-expression-type ctx parameter? %) (rest expression))]
              (when (and (seq branches) (every? some? branches))
                (apply union branches)))
-        (when (and (= 2 (count expression)) (parameter? arg)
-                   (contains? '#{list? vector? map? set? seqable? sequential? counted? associative? reversible? indexed? string? keyword?
-                                 symbol? boolean?
-                                 true? false? nil? some? any? char? bytes? class? int? integer? number?
-                                 pos-int? nat-int? neg-int? even? odd? pos? neg? zero?} op))
-          (parse-type (dissoc ctx :type-vars) (symbol "clojure.core" (name op))))))))
+        (when (and (= 2 (count expression)) (parameter? arg))
+          (or (qualification-target op) (builtin-predicate-type op)))))))
 
 (defn predicate-spec-type
   "Type of a recognized unary Spec predicate, or nil for an opaque expression."

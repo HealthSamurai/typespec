@@ -3764,7 +3764,7 @@
     (when (and (= 1 (count ms)) (#{:map :map-of} (:t (first ms)))) (first ms))))
 
 (defn- check-key-value!
-  "Check a qualified key's Spec and use its declared type after a diagnostic."
+  "Check a qualified key's Spec. Recover with the declaration after a definite mismatch."
   [ctx k vnode vtype]
   (if (and (qualified-keyword? k) (get-in (:env ctx) [:specs k]))
     (let [actual (eff ctx vtype) expected (t/ref-t k)
@@ -3776,7 +3776,7 @@
                     (apply report! ctx vnode code msg (mapcat identity details))
                     (report! ctx vnode "TSP2322" (str (t/show actual) " is not assignable to " (show-ref ctx expected))))
         :proved nil)
-      (if (= :proved (:status result)) vtype expected))
+      (if (= :mismatch (:status result)) expected vtype))
     vtype))
 
 (defn- written-key-type [ctx k node vtype]
@@ -6437,13 +6437,8 @@
     (vec writes)))
 
 (defn- store-map-path-writes [ctx mty selector-type value vty writes]
-  (let [env (:env ctx)
-        stored (into {} (for [k (distinct (map first writes))]
-                         (let [spec (when (get-in env [:specs k]) (t/ref-t k))]
-                           (check-key-value! ctx k value vty)
-                           [k (if (and spec (not (t/sub? env (eff ctx vty) spec)))
-                                spec
-                                (dissoc vty :fresh))])))]
+  (let [stored (into {} (for [k (distinct (map first writes))]
+                         [k (dissoc (check-key-value! ctx k value vty) :fresh)]))]
     (t/with-assumption
      (apply t/union (map (fn [[k _ rebuild]] (rebuild (get stored k))) writes))
      (or (t/assumption mty) (t/assumption selector-type)))))

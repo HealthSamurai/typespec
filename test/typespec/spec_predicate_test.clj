@@ -1710,3 +1710,27 @@
            (mapv (juxt (comp :row :pos) :code :severity) default)) (pr-str default))
     (is (= #{:unknown} (:reasons (first default))))
     (is (= ["TSP210-01" :error] ((juxt :code :severity) (first (issues {:strict true})))))))
+
+(deftest unknown-qualified-key-writes-do-not-prove-reads-in-another-file
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def :job/label string?)
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (subs value 0))
+(defn from-literal [value] {:job/label value})
+(defn from-assoc [value] (assoc {} :job/label value))
+(defn from-update [value] (update {:job/label \"old\"} :job/label (constantly value)))
+(defn from-path [value] (assoc-in {} [:job :job/label] value))
+(defn from-good [] (assoc {} :job/label \"ready\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label (:job/label (a/from-literal 42)))
+(a/label (:job/label (a/from-assoc 42)))
+(a/label (:job/label (a/from-update 42)))
+(a/label (get-in (a/from-path 42) [:job :job/label]))
+(a/label (:job/label (a/from-good)))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 5] ["api.clj" 6] ["api.clj" 7] ["api.clj" 8]
+            ["client.clj" 2] ["client.clj" 3] ["client.clj" 4] ["client.clj" 5]]
+           (mapv (juxt :file (comp :row :pos)) diagnostics))
+        (pr-str diagnostics))
+    (is (every? #(and (= "TSP210-01" (:code %)) (= #{:unknown} (:reasons %)))
+                diagnostics))))

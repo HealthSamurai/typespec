@@ -6929,11 +6929,8 @@
          (or (t/assumption source) (t/assumption key-type) (t/assumption value))))
       (forget-map-keys ctx source))))
 
-(defn- assoc-vector-value [ctx shape node key-type value]
-  (let [key (t/resolve-t (:env ctx) (eff ctx key-type))
-        index (when (= :lit (:t key)) (indexed-get-index shape (:val key)))
-        [lower upper] (length/bounds shape)]
-    (assignable! ctx node key-type t/integer-type)
+(defn- assoc-vector-position [ctx shape node index value]
+  (let [[lower upper] (length/bounds shape)]
     (cond
       (and index (or (neg? index) (and upper (> index upper))))
       (do (report! ctx node "TSP330-02" (str "index " index " is out of bounds for length " (length/describe shape)))
@@ -6950,6 +6947,17 @@
           (let [written-length (inc' index)]
             (length/with-bounds result (max lower written-length) (some-> upper (max written-length))))
           (dissoc result :max-count))))))
+
+(defn- assoc-vector-value [ctx shape node key-type value & [budget]]
+  (let [limit (or budget map-path-budget)
+        keys (vec (take (inc limit) (t/members (:env ctx) (eff ctx key-type))))
+        indices (mapv #(when (= :lit (:t %)) (indexed-get-index shape (:val %))) keys)]
+    (assignable! ctx node key-type t/integer-type)
+    (if (and (<= 1 (count indices) limit) (every? some? indices))
+      (t/with-assumption
+       (apply t/union (map #(assoc-vector-position ctx shape node % value) (distinct indices)))
+       (t/assumption key-type))
+      (assoc-vector-position ctx shape node nil value))))
 
 (defn- assoc-entries [ctx base entries]
   (reduce (fn [ty [[k v] [kt vt]]]
@@ -6976,7 +6984,8 @@
                                              (not fits?) (update :k t/union (widen kt))
                                              (not fits?) (update :v t/union (widen vt))))))
                           (vector-member? shape)
-                          (assoc-vector-value ctx shape k kt vt)
+                          (assoc-vector-value ctx shape k kt vt
+                                              (max 1 (quot map-path-budget (count members))))
                           (some? literal-key)
                           (assoc-key-type ctx base literal-key written v vt)
                           (= :nil (:t shape)) (t/prim :map)

@@ -1302,6 +1302,28 @@
   (is (nil? (nthnext nil :unused)))
   (is (thrown? ClassCastException (nthnext [] :invalid))))
 
+(deftest vector-writes-preserve-finite-index-alternatives
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef edit :args (s/cat :index #{0 1}))
+(defn edit [index] (assoc [7 \"old\"] index :changed))
+(s/fdef updated :args (s/cat :index #{0 1}))
+(defn updated [index] (update [7 \"old\"] index (constantly :changed)))
+(s/fdef accept :args (s/cat :value (s/or :left (s/tuple keyword? string?) :right (s/tuple int? keyword?))) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef fixed :args (s/cat :value (s/tuple int? string?)) :ret keyword?)
+(defn fixed [_] :ok)
+(s/fdef bad :args (s/cat :index #{0 2}))
+(defn bad [index] (assoc [7] index 1))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/edit 0))
+(a/accept (a/updated 1))
+(a/fixed (a/edit 0))
+(a/accept (apply assoc [[7 \"old\"] (if (System/getProperty \"branch\") 0 1) :changed]))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 11 "TSP330-02"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest vector-path-writes-preserve-neighboring-items-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/tuple int? string?))

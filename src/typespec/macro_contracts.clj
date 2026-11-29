@@ -257,13 +257,18 @@
       (when (and ret (every? some? types))
         (with-meta {:t :fn :arities [{:params types :ret ret}]} {::t/unchecked-contract true})))))
 
-(defn- malli-named-argument [entry]
+(defn- malli-named-entry [entry]
   (when (and (= :vector (:op entry)) (empty? (:directives entry)))
     (let [[tag & args] (:children entry)
           [schema & extra] (malli-schema-children (malli-arguments args))]
       (when (and schema (empty? extra))
         (when-let [literal (malli-literal-type tag)]
           [(:val literal) schema])))))
+
+(defn- malli-named-children [elements]
+  (let [entries (mapv malli-named-entry elements)]
+    (when (and (every? some? entries) (apply distinct? (map first entries)))
+      (mapv second entries))))
 
 (defn- malli-arrow-type [read-schema children]
   (let [[input output] children
@@ -273,9 +278,8 @@
       (when-let [elements (malli-schema-children (malli-arguments params))]
         (case (:val head)
           :cat (malli-fixed-arrow read-schema elements output)
-          :catn (let [entries (mapv malli-named-argument elements)]
-                  (when (and (every? some? entries) (apply distinct? (map first entries)))
-                    (malli-fixed-arrow read-schema (mapv second entries) output)))
+          :catn (when-let [schemas (malli-named-children elements)]
+                  (malli-fixed-arrow read-schema schemas output))
           nil)))))
 
 (defn- malli-function-type [read-schema children]
@@ -295,6 +299,11 @@
             (if (= t/some-t type)
               (with-meta (t/non-nil-leaf t/unknown) (meta type))
               type)))))))
+
+(defn- malli-alternatives [read-schema children]
+  (let [branches (mapv read-schema children)]
+    (when (and (seq branches) (every? some? branches))
+      (vary-meta (apply t/union branches) dissoc ::plain-map))))
 
 (defn- malli-vector-type [context read-schema read-conjuncts node]
   (let [[head & args] (:children node)
@@ -322,9 +331,8 @@
         :maybe (when (= 1 (count children))
                  (when-let [type (read-schema (first children))]
                    (t/union type t/nil-t)))
-        :or (let [branches (mapv read-schema children)]
-              (when (and (seq branches) (every? some? branches))
-                (vary-meta (apply t/union branches) dissoc ::plain-map)))
+        :or (malli-alternatives read-schema children)
+        :orn (malli-alternatives read-schema (malli-named-children children))
         := (when (= 1 (count children)) (malli-literal-type (first children)))
         :enum (let [members (mapv malli-literal-type children)]
                 (when (and (seq members) (every? some? members))

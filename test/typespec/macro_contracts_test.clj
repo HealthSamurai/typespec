@@ -984,6 +984,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-orn-checks-the-values-of-named-alternatives
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(def Route [:orn
+            {:title \"route\"}
+            [:host {:title \"host\"} [:tuple [:= :host] :string]]
+            [:port [:tuple [:= :port] :int]]])
+(m/defn route [value :- Route] value)
+(m/defn nested [value :- [:map [:route Route]]] value)
+(m/defn opaque [value :- [:orn [:port :int] [:custom other/schema]]] value)
+(m/defn duplicate [value :- [:orn [:same :int] [:same :string]]] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/route [:host \"west\"])
+(a/route [:port 9000])
+(a/route [:host 7])
+(a/route [:port \"9000\"])
+(a/route [:unknown \"west\"])
+(a/nested {:route [:port 9000]})
+(a/nested {:route [:port \"9000\"]})
+(a/opaque :other)
+(a/duplicate :other)")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [4 5 6 8] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= :error (:severity %)) issues))))
+
 (deftest malli-schemas-can-reference-stable-literal-vars
   (let [schemas (parse/parse-string "schemas.clj" "(ns schemas)
 (def Field :string)

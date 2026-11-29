@@ -11515,12 +11515,12 @@
 
 (defn- apply-preconditions [ctx facts]
   (let [env (:env ctx)]
-    (reduce (fn [ctx [param type test]]
-              (let [ctx (or (when (seq (get-in ctx [:projections param :path]))
+    (reduce (fn [ctx [param type test key]]
+              (let [ctx (or (when (or key (seq (get-in ctx [:projections param :path])))
                               (first (narrow ctx test)))
                             ctx)]
                 (cond-> ctx
-                  (contains? (:locals ctx) param)
+                  (and type (contains? (:locals ctx) param))
                   (update-in [:locals param]
                              (fn [current]
                                (cond

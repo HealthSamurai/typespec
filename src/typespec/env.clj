@@ -760,13 +760,24 @@
       (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
         (condition-facts file expanded)))))
 
+(defn- precondition-key-facts [file test]
+  (let [[argument key & more :as args] (rest (:children test))]
+    (case (precondition-head file test)
+      and (mapcat #(precondition-key-facts file %) args)
+      contains? (when (and (= :sym (:op argument)) (= :kw (:op key)) (empty? more)
+                           (empty? (:directives argument)) (empty? (:directives key))
+                           (not (tag-node argument)) (not (tag-node key)))
+                  [[(:val argument) nil test (:val key)]])
+      nil)))
+
 (defn pre-facts
   "Facts about parameter bindings with their source conditions from supported :pre forms."
   [file params body]
   (when-let [tests (seq (pre-conditions body))]
     (let [bindings (frequencies (parameter-bindings params))
           file (update file :locals #(into (set %) (keys bindings)))]
-      (filter #(= 1 (get bindings (first %))) (mapcat #(condition-facts file %) tests)))))
+      (filter #(= 1 (get bindings (first %)))
+              (mapcat #(concat (condition-facts file %) (precondition-key-facts file %)) tests)))))
 
 (defn- precondition-domain [ty]
   (case (:t ty)
@@ -809,8 +820,8 @@
     (incompatible-preconditions? env previous type) t/never
     :else previous))
 
-(defn- pre-types [env file params body conflict!]
-  (when-let [conditions (seq (pre-facts file params body))]
+(defn- pre-types [env params facts conflict!]
+  (when-let [conditions (seq facts)]
     (let [fixed (into #{}
                       (mapcat (fn [pattern]
                                 (case (:op pattern)
@@ -827,7 +838,7 @@
                   (when (and previous (= t/never next-type) (not= t/never previous))
                     (conflict! test param previous type))
                   (assoc facts param next-type)))
-              {} (filter #(fixed (first %)) conditions)))))
+              {} (filter (fn [[param type]] (and type (fixed param))) conditions)))))
 
 (defn pattern-type
   "Type a parameter must have, as far as its hint or destructuring pattern says."
@@ -947,6 +958,16 @@
     (:str :num :kw :bool) (t/lit (:val node))
     nil))
 
+(defn- require-precondition-keys [type facts]
+  (if (and (seq facts) (or (= :map (:t type)) (= (t/prim :map) type)))
+    (reduce (fn [shape [_ _ _ key]]
+              (-> shape
+                  (assoc-in [:req key] (or (get-in shape [:req key]) (get-in shape [:opt key]) t/unknown))
+                  (update :opt dissoc key)))
+            (if (= :map (:t type)) type {:t :map :req {} :opt {} :inferred true})
+            facts)
+    type))
+
 (defn- precondition-map-fields [env pattern type pre]
   (if (and (seq pre) (= :map (:t type)) (:inferred type))
     (let [defaults (into {} (map (fn [[key value]] [(:val key) value]))
@@ -996,13 +1017,20 @@
     {:t :fn
      :arities (vec (for [{:keys [params body]} (:arities parts)
                          :let [{:keys [fixed rest]} (split-params params)
-                               pre (pre-types env file params body conflict!)
+                               facts (pre-facts file params body)
+                               pre (pre-types env params facts conflict!)
+                               presence (group-by first (filter #(nth % 3 nil) facts))
                                forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]
                      (cond-> {:params (mapv (fn [index node]
                                               (or (:declared-parameter-type node)
-                                                  (when (= :sym (:op node)) (get pre (:val node)))
-                                                  (let [type (positional-pattern-type env file params node body (forwarded? index))]
-                                                    (precondition-map-fields env node type pre))))
+                                                  (let [name (case (:op node)
+                                                               :sym (:val node)
+                                                               :map (:val (attr-get node :as))
+                                                               nil)
+                                                        type (or (when (= :sym (:op node)) (get pre name))
+                                                                 (precondition-map-fields
+                                                                  env node (positional-pattern-type env file params node body (forwarded? index)) pre))]
+                                                    (require-precondition-keys type (get presence name)))))
                                             (range) fixed)
                               :ret (or (:declared-return-type (:name parts))
                                        (:type (return-hint file (:name parts) params))

@@ -36,6 +36,33 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest map-key-preconditions-keep-present-nil-and-exclude-absent-keys
+  (let [provider (parse/parse-string "options.clj" "(ns options (:require [clojure.spec.alpha :as s]))
+(s/def ::token (s/nilable string?))
+(defn options [{:keys [label] :as data}] {:pre [(contains? data :token)]} (:token data))
+(defn direct [data] {:pre [(and (map? data) (contains? data :token))]} (:token data))
+(defn polymorphic [data] {:pre [(contains? data :token)]} true)
+(s/fdef seen :args (s/cat :data (s/keys :opt-un [::token])) :ret (s/keys :req-un [::token]))
+(defn seen [data] {:pre [(contains? data :token)]} data)
+(defn either [{:keys [label] :as data}]
+  {:pre [(or (contains? data :token) (contains? data :alternate))]}
+  (or (:token data) (:alternate data)))
+(defn shadow [contains? {:keys [label] :as data}] {:pre [(contains? data :token)]} label)")
+        client (parse/parse-string "client.clj" "(ns client (:require [options :as o]))
+(o/options {:token nil})
+(o/options {})
+(o/direct {:token nil})
+(o/direct {})
+(o/polymorphic #{:token})
+(o/seen {:token nil})
+(o/either {:alternate \"value\"})
+(o/shadow (constantly true) {})")
+        result (check/check-files [client provider] {})
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 3 "TSP2741"] ["client.clj" 5 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest fixed-integer-guards-from-preconditions-use-ranges
   (let [provider (parse/parse-string "ids.clj" "(ns ids (:require [clojure.spec.alpha :as s]))
 (defn positive [value] {:pre [(pos-int? value)]} value)

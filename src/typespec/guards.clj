@@ -444,6 +444,18 @@
     (when-not (= t/never refined)
       (or refined member))))
 
+(defn- array-count-shape? [member]
+  (and (= :class (:t member)) (not (:platform member))
+       (str/starts-with? (:name member) "[")))
+
+(defn- array-count-part [member bounds]
+  (let [size (:array-length member)
+        [lower upper] (length/intersect [[(or size 0) (or size Integer/MAX_VALUE)] bounds])]
+    (cond
+      (> lower upper) nil
+      (= lower upper) (assoc member :array-length lower)
+      :else member)))
+
 (defn count-parts
   "Split a collection type by an exact count. A nil part is unreachable."
   [size member]
@@ -454,6 +466,8 @@
     (if (= [size size] (length/bounds (t/map-length member)))
       [member nil]
       [(map-count-part member [size size]) member])
+    (array-count-shape? member)
+    [(array-count-part member [size size]) (when-not (= size (:array-length member)) member)]
     :else
     (if-let [shape (count-refinement-shape member)]
       (let [[lo hi] (length/bounds shape)]
@@ -473,6 +487,8 @@
     (= :nil (:t member)) (if (pos? cutoff) [member nil] [nil member])
     (= :map (:t member))
     [(map-count-part member [0 (dec' cutoff)]) (map-count-part member [cutoff nil])]
+    (array-count-shape? member)
+    [(array-count-part member [0 (dec' cutoff)]) (array-count-part member [cutoff nil])]
     :else
     (if-let [shape (count-refinement-shape member)]
       (let [[lo hi] (length/bounds shape)]

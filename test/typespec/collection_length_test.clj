@@ -3245,6 +3245,23 @@
     (is (= ["\"kept\"" "nil?" "nil?" "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest count-guards-refine-exact-array-lengths-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef length-two :args (s/cat :x bytes?) :ret #{2})
+(defn length-two [x] (if (= 2 (count x)) (alength x) 2))
+(s/fdef empty-length :args (s/cat :x bytes?) :ret #{0})
+(defn empty-length [x] (if (< (count x) 1) (alength x) 0))
+(s/fdef bad-read :args (s/cat :x bytes?) :ret any?)
+(defn bad-read [x] (when (= 2 (count x)) (aget x 2)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/length-two (byte-array 2)))
+(inc (a/empty-length (byte-array 0)))
+(a/length-two (int-array 2))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 7 "TSP330-02"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest string-count-guards-distinguish-unknown-and-incompatible-upper-bounds
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/and string? #(= 2 (count %))))

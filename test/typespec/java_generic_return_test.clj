@@ -447,6 +447,31 @@
                                           (str "(ns interop (:import " owner "))\n" source))]
                       opts)))
 
+(deftest jspecify-map-entry-nullability-reaches-views-and-reducers
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn maybe [] (GenericReturns/nullableEntries))
+(defn ready [] (GenericReturns/presentEntries))
+(defn mixed [flag] (if flag (maybe) (ready)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(doseq [label (.values ^java.util.Map (a/maybe))] (.length ^String label))
+(doseq [label (.keySet ^java.util.Map (a/maybe))] (.length ^String label))
+(doseq [label (.values ^java.util.Map (a/maybe))] (when (some? label) (.length ^String label)))
+(doseq [label (.values ^java.util.Map (a/ready))] (.length ^String label))
+(.forEach ^java.util.Map (a/maybe) (fn [k v] (+ (.length ^String k) (.length ^String v))))
+(reduce-kv (fn [acc k v] (+ acc (.length ^String k) (.length ^String v))) 0 (a/maybe))
+(.length ^String (.getOrDefault ^java.util.Map (a/maybe) \"done\" \"fallback\"))
+(.length ^String (.getOrDefault ^java.util.Map (a/ready) \"missing\" \"fallback\"))
+(.length ^String (.get ^java.util.Map (a/ready) \"missing\"))
+(doseq [label (.values ^java.util.Map (a/mixed true))] (.length ^String label))
+(.length ^String (get (a/maybe) \"done\" \"fallback\"))
+(.length ^String (get (a/ready) \"missing\" \"fallback\"))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(vector "client.clj" % "TSP2531") [2 3 6 6 7 7 8 10 11 12])
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (= [:nullable :nullable] (-> (java/methods-named owner "nullableEntries" true) first :map-nullness)))
+    (is (= [:non-null :non-null] (-> (java/methods-named owner "presentEntries" true) first :map-nullness)))))
+
 (deftest jspecify-return-annotations-check-nullable-results-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn maybe-text [] (GenericReturns/maybeText))

@@ -158,6 +158,13 @@
   (and method (= "equals" (.getName method)) (= ["java.lang.Object"] params)
        (.isRecord (.getDeclaringClass method))))
 
+(defn- type-arguments-nullness [annotated marked?]
+  (when (instance? AnnotatedParameterizedType annotated)
+    (mapv (fn [^AnnotatedType argument]
+            (when-not (instance? WildcardType (.getType argument))
+              (type-use-nullness argument marked?)))
+          (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated))))
+
 (defn- with-signature-nullness [signature ^Executable executable]
   (try
     (let [^Method method (when (instance? Method executable) executable)
@@ -166,17 +173,19 @@
           annotated-return (when (and method (not (.isPrimitive (.getReturnType method))))
                              (.getAnnotatedReturnType method))
           return-nullness (when annotated-return (type-use-nullness annotated-return marked?))
-          element-nullness (when (and (:element-class signature)
-                                      (instance? AnnotatedParameterizedType annotated-return))
-                             (let [[element] (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated-return)]
-                               (when (and element (not (instance? WildcardType (.getType ^AnnotatedType element))))
-                                 (type-use-nullness element marked?))))
+          arguments-nullness (when (or (:element-class signature) (:map-classes signature))
+                               (type-arguments-nullness annotated-return marked?))
+          element-nullness (when (:element-class signature) (first arguments-nullness))
+          map-nullness (when (:map-classes signature)
+                         (mapv (fn [class-name nullness] (when class-name nullness))
+                               (:map-classes signature) arguments-nullness))
           annotated-params (.getAnnotatedParameterTypes executable)
           parameter-nullness (when (= (count annotated-params) (count (:params signature)))
                                (mapv #(type-use-nullness % parameter-marked?) annotated-params))]
       (cond-> signature
         return-nullness (assoc :return-nullness return-nullness)
         element-nullness (assoc :element-nullness element-nullness)
+        (some some? map-nullness) (assoc :map-nullness map-nullness)
         (some some? parameter-nullness) (assoc :parameter-nullness parameter-nullness)))
     (catch TypeNotPresentException _ signature)
     (catch MalformedParameterizedTypeException _ signature)

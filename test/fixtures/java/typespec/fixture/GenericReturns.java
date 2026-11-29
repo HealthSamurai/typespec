@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.NullUnmarked;
@@ -114,6 +115,19 @@ public final class GenericReturns {
 
     public static @Nullable List<@Nullable String> nullableList() {
         return null;
+    }
+
+    @NullMarked
+    public static Map<@Nullable String, @Nullable String> nullableEntries() {
+        Map<@Nullable String, @Nullable String> entries = new HashMap<>();
+        entries.put(null, "ready");
+        entries.put("done", null);
+        return entries;
+    }
+
+    @NullMarked
+    public static Map<String, String> presentEntries() {
+        return Map.of("done", "ready");
     }
 
     public static int required(@NonNull String value) {

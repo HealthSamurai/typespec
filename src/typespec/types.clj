@@ -34,7 +34,11 @@
 ;; These facts do not change the nominal type.
 (defn strip [t]
   (dissoc t :platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box?
-          :regex-groups :java-element-class :java-element-nullness :java-map-classes :var-symbols :fixed-int?))
+          :regex-groups :java-element-class :java-element-nullness :java-map-classes :java-map-nullness
+          :var-symbols :fixed-int?))
+
+(defn- join-java-nullness [left right]
+  (if (= left right) left (some #{:nullable} [left right])))
 
 (defn union [& ts]
   (let [[flat nullable?]
@@ -59,10 +63,16 @@
                                     (not= (:regex-groups %) (:regex-groups x)) (dissoc :regex-groups)
                                     (not= (:java-element-nullness %) (:java-element-nullness x))
                                     (assoc :java-element-nullness
-                                           (some #{:nullable} [(:java-element-nullness %) (:java-element-nullness x)]))
+                                           (join-java-nullness (:java-element-nullness %) (:java-element-nullness x)))
                                     (not= (:java-element-class %) (:java-element-class x))
                                     (dissoc :java-element-class :java-element-nullness)
-                                    (not= (:java-map-classes %) (:java-map-classes x)) (dissoc :java-map-classes)
+                                    (not= (:java-map-classes %) (:java-map-classes x))
+                                    (dissoc :java-map-classes :java-map-nullness)
+                                    (and (= (:java-map-classes %) (:java-map-classes x))
+                                         (not= (:java-map-nullness %) (:java-map-nullness x)))
+                                    (assoc :java-map-nullness
+                                           (mapv join-java-nullness
+                                                 (:java-map-nullness % [nil nil]) (:java-map-nullness x [nil nil])))
                                     (and (:var-symbols %) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
                                     (not (:var-symbols x)) (dissoc :var-symbols)
                                     (not= (literal-number-class %) (literal-number-class x))

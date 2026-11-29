@@ -36,6 +36,31 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest nested-map-alias-reads-accept-nil-for-known-nonempty-paths
+  (let [provider (parse/parse-string "options.clj" "(ns options (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/def ::nested (s/keys :req-un [::label]))
+(defn label [{:keys [::nested] :as data}]
+  (get-in data [::nested :label] \"fallback\"))
+(defn maybe-label [{:keys [::nested] :as data}] (get-in data [::nested :label]))
+(defn unsafe-empty [{:keys [::nested] :as data}]
+  {:pre [(map? (get-in data []))]}
+  (get-in data []))
+(defn unsafe-computed [{:keys [::nested] :as data} path]
+  {:pre [(some? (get-in data path))]}
+  (get-in data path))")
+        client (parse/parse-string "client.clj" "(ns client (:require [options :as o]))
+(o/label nil)
+(o/label {::o/nested {:label \"valid\"}})
+(o/maybe-label nil)
+(o/label {::o/nested {:label 7}})
+(o/unsafe-empty nil)
+(o/unsafe-computed nil [])")
+        issues (:diagnostics (check/check-files [client provider] {}))]
+    (is (= [["client.clj" 5 "TSP2322"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest set-var-preconditions-use-one-stable-literal-initializer
   (let [options (parse/parse-string "options.clj" "(ns options)
 (def styles #{:url :comma nil})

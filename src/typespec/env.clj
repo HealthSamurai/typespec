@@ -921,7 +921,12 @@
                              :children %) body))))
 
 (def ^:private nil-safe-map-reads
-  {'get #{2 3} 'contains? #{2} 'find #{2} 'select-keys #{2} 'keys #{1} 'vals #{1}})
+  {'get #{2 3} 'get-in #{2 3} 'contains? #{2} 'find #{2} 'select-keys #{2} 'keys #{1} 'vals #{1}})
+
+(defn- nil-safe-map-read? [head arity path]
+  (and (contains? (nil-safe-map-reads head) arity)
+       (or (not= 'get-in head)
+           (and (= :vector (:op path)) (seq (:children path)) (empty? (:directives path))))))
 
 (def ^:private nil-safe-alias-contexts
   '#{let let* loop loop* if if-not when when-not if-let when-let if-some when-some
@@ -966,7 +971,7 @@
                                   (not (alias? operator)) (not-any? alias? more)
                                   (if (= :kw (:op operator))
                                     (<= 1 arity 2)
-                                    (contains? (nil-safe-map-reads (precondition-head file node)) arity)))))))
+                                    (nil-safe-map-read? (precondition-head file node) arity (first more))))))))
                    nodes)))))
 
 (defn- guard-skips-map-alias-on-nil? [file params pattern body]

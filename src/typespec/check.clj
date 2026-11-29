@@ -8935,6 +8935,7 @@
             (t/with-assumption
              (cond-> (length/with-bounds (coll-of kind element) minimum maximum)
                positions (assoc :items positions)
+               (= :vector kind) (assoc :jvm-class "clojure.lang.PersistentVector")
                (= :seq kind) (assoc :jvm-class "clojure.lang.LazySeq"))
              (or (some t/assumption sources) (t/assumption element)))))))))
 
@@ -9087,7 +9088,8 @@
                                  (if (= 'remove head) no yes)))
                     maximum (if (= t/never selected) 0 upper)]
                 (t/with-assumption
-                 (length/with-bounds {:t :coll :kind kind :of (dissoc selected :fresh)} 0 maximum)
+                 (cond-> (length/with-bounds {:t :coll :kind kind :of (dissoc selected :fresh)} 0 maximum)
+                   (= :vector kind) (assoc :jvm-class "clojure.lang.PersistentVector"))
                  (t/assumption source))))))))))
 
 (defmethod special 'clojure.set/select [ctx node _]

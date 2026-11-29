@@ -47,6 +47,27 @@
     (is (re-find #"clojure\.lang\.LazySeq" (:message (first issues))))
     (is (re-find #"clojure\.lang\.PersistentList" (:message (last issues))))))
 
+(deftest eager-vector-transforms-retain-persistent-vector-class
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
+  (:import [clojure.lang PersistentVector]))
+(s/fdef index :args (s/cat :values #(instance? PersistentVector %)) :ret int?)
+(defn index [^PersistentVector values] (.indexOf values 2))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a])
+  (:import [clojure.lang PersistentVector]))
+(a/index (mapv inc nil))
+(a/index (mapv inc [1 2]))
+(a/index (mapv + [1 2] [2 3]))
+(a/index (mapv + [1 2] [2 3] [4 5] [6 7]))
+(a/index (filterv pos? [-1 1 2]))
+(let [values (mapv inc [1 2])] (.indexOf ^PersistentVector values 2))
+(a/index (list 1 2))
+(inc (first (mapv str [1])))
+(subs (first (filterv string? [\"x\" 1])) 0)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest metadata-map-tags-participate-in-interop-and-project-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn upper ^{:tag String} [^{:tag String} ^Long text]

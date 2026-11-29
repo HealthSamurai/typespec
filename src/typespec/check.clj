@@ -12616,7 +12616,8 @@
               (report! ctx f "TSP430-01" (str var " requires an implementation accepting " (str/join " or " (sort arities)) " argument(s)"))
               (seq expected)
               (assignable! ctx f actual {:t :fn :arities expected})))
-          (assignable! ctx f actual (t/class-type "clojure.lang.IFn")))))))
+          (assignable! ctx f actual (t/class-type "clojure.lang.IFn")))))
+    actual))
 
 (defmethod special 'extend [ctx node _]
   (let [[target & groups] (args-of node)
@@ -12637,6 +12638,37 @@
               (do (infer ctx protocol) (infer ctx method-map))))
           (run! #(infer ctx %) groups))
         (if (= t/never target-type) t/never t/nil-t)))))
+
+(defn- metadata-method [ctx key]
+  (when (and (empty? (:directives key)) (not (env/tag-node key)))
+    (let [syntax-symbol (:syntax-symbol key)
+          method (if syntax-symbol
+                   (when-not (str/ends-with? (name syntax-symbol) "#")
+                     (qualified-var (:file ctx) syntax-symbol))
+                   (parse/quoted-symbol key))
+          protocol (get-in ctx [:env :vars method :protocol])
+          declaration (when protocol (get-in ctx [:env :protocols protocol (symbol (name method))]))]
+      (when (:metadata-dispatch? declaration)
+        [(assoc key :op :sym :val protocol) (assoc key :op :kw :val (keyword (name method)))]))))
+
+(defmethod special 'with-meta [ctx node _]
+  (let [[value metadata & more] (args-of node)
+        plain-map? #(and (= :map (:op %)) (empty? (:directives %)) (not (env/tag-node %)))
+        entries (when (and (empty? more) (plain-map? value) (plain-map? metadata))
+                  (mapv (fn [[key f]] [key f (metadata-method ctx key)]) (partition 2 (:children metadata))))]
+    (if (some #(nth % 2) entries)
+      (let [receiver (infer ctx value)
+            values (mapv (fn [[key f [protocol method]]]
+                           (if protocol
+                             (if-let [inline (inline-extension-method ctx method f)]
+                               (check-protocol-group ctx protocol [inline] receiver :extend)
+                               (check-extension-method-value ctx protocol receiver method f))
+                             (let [key-type (infer ctx key)
+                                   value-type (infer ctx f)]
+                               (if (= t/never key-type) t/never value-type))))
+                         entries)]
+        (if (or (= t/never receiver) (some #{t/never} values)) t/never receiver))
+      ::none)))
 
 (defn- guard-claim [env entry]
   (when-let [node (env/attr-get (get-in entry [:parts :attr]) :t/guard)]

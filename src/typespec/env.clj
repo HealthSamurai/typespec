@@ -1259,6 +1259,13 @@
             (not @failed?) (do (note diags file node "TSP9001" ":t/sig must declare a function type")
                                nil)))))))
 
+(defn- metadata-protocol? [forms]
+  (let [options (take-while #(not= :list (:op %)) forms)
+        enabled (last (for [[key value] (partition 2 1 options)
+                            :when (= :extend-via-metadata (:val key))]
+                        value))]
+    (= [:bool true] [(:op enabled) (:val enabled)])))
+
 (defn- protocol-methods
   ([file forms] (protocol-methods file forms false))
   ([file forms interface?]
@@ -1467,8 +1474,12 @@
          (let [[_ nm & forms] (:children form)]
            (if (and (= :sym (:op nm)) (simple-symbol? (:val nm)))
              (let [interface? (contains? potemkin-interface-macros h)
-                   bucket (if interface? :interfaces :protocols)]
-               (assoc-in acc [bucket (symbol (str (:ns file)) (name (:val nm)))] (protocol-methods file forms interface?)))
+                   bucket (if interface? :interfaces :protocols)
+                   methods (protocol-methods file forms interface?)
+                   methods (if (and (= 'defprotocol h) (metadata-protocol? forms))
+                             (update-vals methods #(assoc % :metadata-dispatch? true))
+                             methods)]
+               (assoc-in acc [bucket (symbol (str (:ns file)) (name (:val nm)))] methods))
              acc))
 
          constructor

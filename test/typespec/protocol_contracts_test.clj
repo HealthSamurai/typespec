@@ -45,6 +45,27 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest literal-with-meta-checks-protocol-methods
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display \"Literal extensions\" :extend-via-metadata true (render [this suffix]))
+(s/fdef render :args (s/cat :this any? :suffix string?) :ret string?)
+(defprotocol Plain (plain [this]))
+(s/fdef plain :args (s/cat :this any?) :ret string?)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(defn ready [] (with-meta {:name \"Ada\"} {`a/render (fn [this suffix] (str (subs (:name this) 0) suffix))}))
+(defn bad [] (with-meta {} {'api/render (fn [_ _] 17)}))
+(defn invalid-input [] (with-meta {} {`a/render (fn [_ suffix] (str (inc suffix)))}))
+(defn disabled [] (with-meta {} {`a/plain (fn [_] 17)}))
+(defn arbitrary-data [] (with-meta {} {'a/render (fn [_ _] 17)}))
+(subs (a/render (ready) \"!\") 0)
+(subs (:name (ready)) 0)")
+        {:keys [diagnostics uses]} (check/check-files [client api] {:track-uses true})]
+    (is (= [[3 "TSP2322"] [4 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (= [2 3 4]
+           (mapv (comp :row :pos) (filter #(and (= :implementation (:kind %)) (= 'api/render (:var %))) uses))))))
+
 (deftest extend-checks-named-method-values-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defprotocol Display (render [this text]) (summary [this]))

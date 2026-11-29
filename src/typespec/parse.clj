@@ -118,12 +118,14 @@
                        (when t (update t :meta #(into [m] %))))
       :quote {:op :quote :children (convert-seq (n/children x) opts) :pos pos}
       :syntax-quote
-      (let [[body & more] (remove #(skip-tags (n/tag %)) (n/children x))]
+      (let [[body & more] (remove #(skip-tags (n/tag %)) (n/children x))
+            token (when (and body (empty? more) (= :token (n/tag body))) (convert body opts))]
         ;; The ordinary AST walk treats this as opaque. Macro analysis can
         ;; match the inert template without expanding it.
         (cond-> {:op :opaque :pos pos}
           (and body (empty? more) (= :list (n/tag body)))
-          (assoc :syntax-template (template-node body opts 8))))
+          (assoc :syntax-template (template-node body opts 8))
+          (= :sym (:op token)) (assoc :syntax-symbol (:val token))))
       :var {:op :var :children (convert-seq (n/children x) opts) :pos pos}
       :fn {:op :fn-lit :children (convert-seq (n/children x) opts) :pos pos}
       :deref {:op :list :pos pos

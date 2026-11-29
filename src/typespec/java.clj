@@ -65,6 +65,10 @@
   #{java.util.Map java.util.SortedMap java.util.NavigableMap
     java.util.concurrent.ConcurrentMap java.util.concurrent.ConcurrentNavigableMap})
 
+(defn generic-container? [class-name]
+  (when-let [cls (t/load-class class-name)]
+    (or (element-parameter-classes cls) (map-parameter-classes cls))))
+
 (defn- return-argument-class [^Class receiver ^Class owner argument]
   (let [argument (if (instance? WildcardType argument)
                    (let [[upper & more] (.getUpperBounds ^WildcardType argument)]

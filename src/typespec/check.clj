@@ -2786,6 +2786,13 @@
             (dissoc :load-time? :pending-callbacks ::binding-stop)))
       fctx)))
 
+(defn- with-java-return-facts [env observed hint]
+  (let [present (t/remove-nil env observed)]
+    (if (and (or (:java-element-class present) (:java-map-classes present))
+             (t/sub? env present hint))
+      (hinted-value-type env observed hint)
+      hint)))
+
 (defn var-type
   "Type of a var. A function with no declared return type gets it inferred from its body, once."
   [ctx sym]
@@ -2799,6 +2806,11 @@
                         (spec-inference-bodies v arities))
           infer-return? (and missing-return? (not (:generated-declaration? (:definition v)))
                              (or (= :hints (:source v)) (some some? spec-bodies)))
+          generic-hint? (fn [{:keys [ret]}]
+                          (and stable? (= :hints (:source v))
+                               (not (:generated-declaration? (:definition v)))
+                               (= :class (:t ret)) (:platform ret)
+                               (java/generic-container? (:name ret))))
           shape-candidate? (and (#{:hints :sig :fdef} (:source v))
                                 stable?
                                 (= 1 (count arities) (count bodies))
@@ -2808,37 +2820,40 @@
       (cond
         (and (not stable?) (#{:hints :sig} (:source v)) (get-in ctx [:env :var-declarations sym :conditional-function?]))
         t/unknown
-        (not (or infer-return? shape-candidate?)) (:type v)
+        (not (or infer-return? shape-candidate? (some generic-hint? arities))) (:type v)
         (contains? @*rets* sym) (get @*rets* sym)
         :else
         (do (swap! *rets* assoc sym (:type v)) ; a recursive call sees the declared part only
             (let [fctx (function-context ctx v)
                   ars (mapv (fn [a {:keys [params body]}]
-                              (if (or (nil? params)
-                                      (and (not shape-candidate?) (not= :unknown (:t (:ret a)))))
-                                a
-                                (let [{:keys [fixed rest]} (env/split-params params)
-                                      c (reduce (fn [c [p ty]] (bind-pattern c p ty)) fctx (map vector fixed (:params a)))
-                                      c (if rest
-                                          (bind-pattern c rest (or (when (or spec-bodies (:rest a))
-                                                                     (arity-body-tail c (count fixed) a))
-                                                                  (:kwargs a) t/unknown))
-                                          c)
-                                      a (if (and infer-return? (= :unknown (:t (:ret a))))
-                                          (let [facts (when (seq (env/pre-conditions body))
-                                                        (let [file (assoc (:pfile v) :locals (set (keys (:locals fctx))))]
-                                                          (seq (env/pre-facts (:env ctx) file params body))))
-                                                forms (if facts (next body) body)
-                                                ret (binding [*types* nil *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
-                                                      (infer-body (apply-preconditions c facts) forms))]
-                                            (assoc a :ret (inferred-return-type c (last forms) ret) :inferred true))
-                                          a)
-                                      param (first fixed)
-                                      expr (first body)
-                                      edits (when (and shape-candidate? (not rest) (= :sym (:op param)) (= 1 (count body))
-                                                       (not-any? :directives (tree-seq (comp seq :children) :children expr)))
-                                              (seq (infer-map-edits c (:val param) expr)))]
-                                  (cond-> a edits (assoc :map-edits (vec edits))))))
+                              (let [hinted? (generic-hint? a)
+                                    inferred? (and infer-return? (= :unknown (:t (:ret a))))]
+                                (if (or (nil? params) (not (or shape-candidate? inferred? hinted?)))
+                                  a
+                                  (let [{:keys [fixed rest]} (env/split-params params)
+                                        c (reduce (fn [c [p ty]] (bind-pattern c p ty)) fctx (map vector fixed (:params a)))
+                                        c (if rest
+                                            (bind-pattern c rest (or (when (or spec-bodies (:rest a))
+                                                                       (arity-body-tail c (count fixed) a))
+                                                                    (:kwargs a) t/unknown))
+                                            c)
+                                        a (if (or inferred? hinted?)
+                                            (let [facts (when (seq (env/pre-conditions body))
+                                                          (let [file (assoc (:pfile v) :locals (set (keys (:locals fctx))))]
+                                                            (seq (env/pre-facts (:env ctx) file params body))))
+                                                  forms (if facts (next body) body)
+                                                  ret (binding [*types* nil *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
+                                                        (infer-body (apply-preconditions c facts) forms))]
+                                              (if inferred?
+                                                (assoc a :ret (inferred-return-type c (last forms) ret) :inferred true)
+                                                (assoc a :ret (with-java-return-facts (:env ctx) ret (:ret a)))))
+                                            a)
+                                        param (first fixed)
+                                        expr (first body)
+                                        edits (when (and shape-candidate? (not rest) (= :sym (:op param)) (= 1 (count body))
+                                                         (not-any? :directives (tree-seq (comp seq :children) :children expr)))
+                                                (seq (infer-map-edits c (:val param) expr)))]
+                                    (cond-> a edits (assoc :map-edits (vec edits)))))))
                             arities (or spec-bodies bodies))
                   ty (assoc (:type v) :arities ars)]
               (swap! *rets* assoc sym ty)

@@ -948,9 +948,7 @@
     delay? "clojure.lang.Delay"
     class? "java.lang.Class"
     var? "clojure.lang.Var"
-    volatile? "clojure.lang.Volatile"
-    decimal? "java.math.BigDecimal"
-    ratio? "clojure.lang.Ratio"})
+    volatile? "clojure.lang.Volatile"})
 
 (defn- predicate-parts [ctx head target leaf]
   (let [tag (:t leaf)
@@ -990,15 +988,6 @@
       [nil leaf]
       ;; A BigInteger subclass can implement collection and callable interfaces.
       :else [leaf leaf])))
-
-(defn- rational-predicate-parts [ctx leaf]
-  (let [target (t/builtin-predicate-type 'rational?)]
-    (cond
-      (= t/never leaf) [nil nil]
-      (finite-value? leaf) (if (rational? (:val leaf)) [leaf nil] [nil leaf])
-      (guards/proves? (:env ctx) leaf target) [leaf nil]
-      (= (t/prim :double) (t/strip leaf)) [nil leaf]
-      :else [target leaf])))
 
 (defn- final-value-class [leaf]
   (let [^Class candidate (case (:t leaf)
@@ -1140,12 +1129,13 @@
   (let [head (builtin-head ctx node)]
     (when (or (primitive-predicates head)
               (jvm-type-predicates head)
+              (guards/exact-number-predicates head)
               (t/qualification-target head)
               (blank-guard? ctx head)
               (guard-call ctx node)
               (literal-set-guard node)
               (env/predicate-combination-test (partial builtin-head ctx) node)
-              (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer? 'rational?
+              (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                  'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
       {:test node
        :head head
@@ -1324,8 +1314,10 @@
       (and (= 'integer? h) (= 1 (count args)))
       (or (refine-path ctx a #(integer-predicate-parts ctx %)) [ctx ctx])
 
-      (and (= 'rational? h) (= 1 (count args)) (not (:guards-disabled? ctx)))
-      (or (refine-path ctx a #(rational-predicate-parts ctx %)) [ctx ctx])
+      (and (guards/exact-number-predicates h) (= 1 (count args)) (not (:guards-disabled? ctx)))
+      (or (refine-path ctx a #(mapv (fn [type] (when-not (= t/never type) type))
+                                    (guards/exact-number-parts env h %)))
+          [ctx ctx])
 
       (and (primitive-predicates h) (= 1 (count args)))
       (let [[kind predicate] (primitive-predicates h)]

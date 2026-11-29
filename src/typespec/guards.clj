@@ -13,6 +13,9 @@
    'clojure.core/set? [:set set?] 'clojure.core/boolean? [:boolean boolean?]
    'clojure.core/symbol? [:symbol symbol?]})
 
+(def exact-number-predicates
+  {'decimal? decimal? 'ratio? ratio? 'rational? rational?})
+
 (def ^:private flow-heads
   '#{clojure.core/and clojure.core/or clojure.core/not clojure.core/if clojure.core/if-not
      clojure.core/when clojure.core/when-not clojure.core/do clojure.core/let clojure.core/throw})
@@ -127,6 +130,9 @@
                           (and (= "clojure.core" (some-> head namespace))
                                (t/qualification-target (symbol (name head))))
                           [:qualification (t/qualification-target (symbol (name head)))]
+                          (and (= "clojure.core" (some-> head namespace))
+                               (exact-number-predicates (symbol (name head))))
+                          [:exact-number (symbol (name head))]
                           (predicates head) [:predicate head]
                           (callable? head) [:call head]
                           :else [:opaque])
@@ -149,7 +155,7 @@
 
 (defn useful? [plan]
   (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :blank :equal :count-equal
-                                     :numeric-zero :key-equal :class :spec :call :boolean-identity}
+                                     :numeric-zero :exact-number :key-equal :class :spec :call :boolean-identity}
                                    (first %)))
                  (tree-seq vector? seq plan))))
 
@@ -289,6 +295,19 @@
     (or (:fixed-int? leaf) (:int-range leaf))
     (fixed-integer-range-parts leaf (t/fixed-int-range 0 1))
     :else [leaf leaf]))
+
+(defn exact-number-parts [env predicate leaf]
+  (let [target (t/builtin-predicate-type predicate)]
+    (cond
+      (= t/never leaf) [leaf leaf]
+      (#{:lit :nil} (:t leaf))
+      (if ((exact-number-predicates predicate) (:val leaf)) [leaf t/never] [t/never leaf])
+      (proves? env leaf target) [leaf t/never]
+      (and (= :prim (:t leaf))
+           (or (#{:string :keyword :symbol :boolean :uuid :double} (:name leaf))
+               (and (= :int (:name leaf)) (not= 'rational? predicate))))
+      [t/never leaf]
+      :else [target leaf])))
 
 (defn- predicate-split [env leaf [kind predicate] head]
   (let [target (t/prim kind)
@@ -435,6 +454,7 @@
     :key-equal (keyword-field-split env leaf (:key value) (:value value))
     :count-equal (mapv #(or % t/never) (count-parts value leaf))
     :numeric-zero (numeric-zero-parts leaf)
+    :exact-number (exact-number-parts env value leaf)
     :spec (let [ref (t/ref-t value)]
             (if (evidence-type? env ref) [(if (proves? env leaf ref) leaf ref) leaf] [leaf leaf]))))
 

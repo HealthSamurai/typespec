@@ -212,6 +212,35 @@
         (pr-str issues))
     (is (re-find #"\(s/int-in -2 0\)" (:message (first issues))))))
 
+(deftest exact-number-guards-refine-external-callers-and-filters
+  (let [weights (parse/parse-string "weights.clj" "(ns weights (:require [clojure.spec.alpha :as s]))
+(defn decimal-value? [v] (decimal? v))
+(defn ratio-value? [v] (ratio? v))
+(defn rational-value? {:t/guard '{:type rational? :mode :checked :two-sided true}} [v] (rational? v))
+(s/fdef scale :args (s/cat :value decimal?) :ret int?)
+(defn scale [^java.math.BigDecimal value] (.scale value))
+(s/fdef as-ratio :args (s/cat :value ratio?) :ret ratio?)
+(defn as-ratio [value] value)
+(s/fdef as-rational :args (s/cat :value rational?) :ret rational?)
+(defn as-rational [value] value)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [clojure.spec.alpha :as s] [weights :as w]))
+(s/fdef scale :args (s/cat :v number?))
+(defn scale [v] (let [decimal (w/decimal-value? v)] (when decimal (w/scale v))))
+(s/fdef ratio :args (s/cat :v number?))
+(defn ratio [v] (when (w/ratio-value? v) (w/as-ratio v)))
+(s/fdef rational :args (s/cat :v number?))
+(defn rational [v] (when (w/rational-value? v) (w/as-rational v)))
+(s/fdef wrong :args (s/cat :v number?))
+(defn wrong [v] (when (w/decimal-value? v) (w/as-ratio v)))
+(s/fdef decimals :args (s/cat :vs (s/coll-of number? :kind vector?))
+                 :ret (s/coll-of decimal? :kind seq?))
+(defn decimals [vs] (filter w/decimal-value? vs))")
+        issues (:diagnostics (check/check-files [client weights] {}))]
+    (is (= [["client.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest zero-guards-preserve-representation-and-complement
   (let [helper (parse/parse-string "predicates.clj"
                  "(ns predicates)

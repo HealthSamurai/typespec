@@ -942,6 +942,7 @@
 (def ^:private jvm-type-predicates
   '{future? "java.util.concurrent.Future"
     reversible? "clojure.lang.Reversible"
+    sequential? "clojure.lang.Sequential"
     delay? "clojure.lang.Delay"
     class? "java.lang.Class"
     var? "clojure.lang.Var"
@@ -1001,6 +1002,14 @@
     (= "java.lang.Object" class-name)
     [(when-not (#{:nil :never} (:t leaf)) leaf)
      (when (#{:nil :unknown :any} (:t leaf)) t/nil-t)]
+
+    (and (= "clojure.lang.Sequential" class-name)
+         (= :prim (:t leaf)) (#{:keyword :symbol} (:name leaf)))
+    [nil leaf]
+
+    (and (= "clojure.lang.Sequential" class-name) (#{:unknown :any} (:t leaf)))
+    ;; Sequential is a marker interface. Its methods do not guarantee seq or count.
+    [(assoc (t/non-nil-leaf t/unknown) :upper-bound (t/class-type class-name)) leaf]
 
     (when-let [^Class actual (final-value-class leaf)]
       (when-let [^Class expected (t/load-class class-name)]

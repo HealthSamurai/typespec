@@ -13,6 +13,26 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest sequential-guards-preserve-tuple-positions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::column (s/or :keyword keyword? :symbol symbol? :aliased (s/tuple any? keyword?)))
+(s/fdef alias :args (s/cat :input ::column) :ret (s/or :keyword keyword? :symbol symbol?))
+(defn alias [input] (if (sequential? input) (second input) input))
+(s/fdef saved :args (s/cat :input ::column) :ret (s/or :keyword keyword? :symbol symbol?))
+(defn saved [input] (let [row? (sequential? input)] (if row? (second input) input)))
+(s/fdef broken :args (s/cat :input ::column) :ret string?)
+(defn broken [input] (if (sequential? input) (subs (second input) 0) \"empty\"))
+(defn length-if-sequential [value] (if (sequential? value) (count value) 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/alias :north)
+(a/alias 'north)
+(a/saved [:column :north])
+(a/alias [:column \"north\"])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2345"] ["api.clj" 9 "TSP210-01"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest when-first-checks-the-element-even-when-it-is-falsy
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::entry (s/tuple string? int?))

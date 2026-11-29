@@ -703,6 +703,31 @@
   (is (simple-symbol? 'plain))
   (is (thrown? NullPointerException (str/upper-case (namespace 'plain)))))
 
+(deftest symbol-guards-compose-with-simple-symbol-and-map-destructuring
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
+(s/def ::name (s/or :sym symbol? :kw keyword? :text string?))
+(s/def ::entry (s/keys :req-un [::name]))
+(s/fdef normalize :args (s/cat :form any?) :ret any?)
+(defn normalize [form]
+  (if (symbol? form) (if (simple-symbol? form) form (symbol (namespace form))) form))
+(s/fdef upper :args (s/cat :entry ::entry) :ret (s/nilable string?))
+(defn upper [{:keys [name]}]
+  (when (and (symbol? name) (not (simple-symbol? name))) (str/upper-case (namespace name))))
+(s/fdef unsafe :args (s/cat :form any?) :ret (s/nilable string?))
+(defn unsafe [form] (when (symbol? form) (str/upper-case (namespace form))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/normalize 'plain)
+(a/normalize 'scope/form)
+(a/upper {:name 'scope/form})
+(a/upper {:name 42})")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 11 "TSP2531"] ["client.clj" 5 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (let [normalize (fn [form] (if (symbol? form) (if (simple-symbol? form) form (symbol (namespace form))) form))]
+    (is (= ['plain 'scope :scope/form] (mapv normalize ['plain 'scope/form :scope/form]))))
+  (is (thrown? NullPointerException (when (symbol? 'plain) (str/upper-case (namespace 'plain))))))
+
 (deftest keyword-construction-retains-the-namespace-and-nil-result
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef tag :args (s/cat :text string?) :ret qualified-keyword?)

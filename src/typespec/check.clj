@@ -737,7 +737,7 @@
   {'string? [:string string?] 'int? [:int int?] 'number? [:number number?]
    'pos-int? [:int pos-int?] 'nat-int? [:int nat-int?] 'neg-int? [:int neg-int?]
    'keyword? [:keyword keyword?] 'map? [:map map?] 'vector? [:vector vector?]
-   'set? [:set set?] 'boolean? [:boolean boolean?]})
+   'set? [:set set?] 'boolean? [:boolean boolean?] 'symbol? [:symbol symbol?]})
 
 (defn- truth-part [env ty truthy?]
   (let [members (t/members env ty)

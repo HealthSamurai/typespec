@@ -4,6 +4,30 @@
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
+(deftest chained-java-access-checks-each-step-and-exports-its-result
+  (let [api (parse/parse-string "api.clj" "(ns api (:import [java.net URI]))
+(defn link [^URI base ^String part] (.. base (resolve part) toString))
+(defn wrong-overload [^URI base] (.. base (resolve 7) toString))
+(defn wrong-member [^URI base] (.. base (resolve \"part\") missing))
+(defrecord Counter [^long value])
+(defn value [] (.. (->Counter 3) -value))
+(defn root-tag [] (.. java.util.Locale -ROOT toLanguageTag))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]) (:import [java.net URI]))
+(subs (a/link (URI. \"https://example.org/\") \"item\") 0)
+(inc (a/link (URI. \"https://example.org/\") \"item\"))
+(inc (a/value))
+(subs (a/value) 0)
+(subs (a/root-tag) 0)
+(.. (URI. \"https://example.org/\"))
+(.. \"string\" :member)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 3 "TSP2345"] ["api.clj" 4 "TSP2339"] ["client.clj" 3 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2554"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= "https://example.org/item" (.. (java.net.URI. "https://example.org/") (resolve "item") toString)))
+  (is (= "und" (.. java.util.Locale -ROOT toLanguageTag))))
+
 (deftest primitive-character-parameters-require-character-values
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (deftype Unit [^char letter])

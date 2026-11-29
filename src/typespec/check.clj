@@ -4400,6 +4400,16 @@
           :else
           (method-call ctx node receiver member (munge member-name) arg-nodes field-fallback))))))
 
+(defmethod special '.. [ctx node _]
+  (let [[receiver & members] (args-of node)]
+    (if (seq members)
+      (infer ctx (reduce (fn [target member]
+                           {:op :list :pos (:pos member) :synthetic true
+                            :children [{:op :sym :val '.} target member]})
+                         receiver members))
+      (do (report! ctx node "TSP2554" ".. expects a receiver and at least one member")
+          t/unknown))))
+
 (def ^:private opaque-declarations
   (into '#{ns comment declare require import in-ns defmacro defprotocol defmulti
            definterface clojure.spec.alpha/def clojure.spec.alpha/fdef}

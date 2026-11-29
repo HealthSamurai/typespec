@@ -365,7 +365,7 @@
         em (t/members env expected)
         source (first am)
         target (t/collection-target source (first em))
-        map-source (when (and (or (= :map-of (:t target))
+        map-source (when (and (or (#{:map :map-of} (:t target))
                                   (and (some? (:counted-max (first em))) (not (:kind target))))
                               (length/constrained? target))
                      (t/map-length source))

@@ -459,19 +459,24 @@
     nil))
 
 (defn collection-target
-  "Apply a Spec :count upper bound when the source is known to implement Counted."
+  "Apply stored Spec bounds when the source supports the collection size check."
   [source target]
-  (if (and (some? (:counted-max target))
-           (or (#{:map :map-of} (:t source))
-               (#{:vector :set} (:kind source))
-               (and (= :prim (:t source)) (#{:map :vector :set} (:name source)))
-               (when-let [class (or (:jvm-class source) (when (= :class (:t source)) (:name source)))]
-                 (class-sub? class counted-class))))
+  (cond
+    (:checked-map-count? target)
+    (let [[lower upper] (length/bounds (map-length target))]
+      (length/with-bounds target lower upper))
+
+    (and (some? (:counted-max target))
+         (or (#{:map :map-of} (:t source))
+             (#{:vector :set} (:kind source))
+             (and (= :prim (:t source)) (#{:map :vector :set} (:name source)))
+             (when-let [class (or (:jvm-class source) (when (= :class (:t source)) (:name source)))]
+               (class-sub? class counted-class))))
     (let [maximum (:counted-max target)]
       (-> target
           (dissoc :counted-max)
           (update :max-count #(min (or % maximum) maximum))))
-    target))
+    :else target))
 
 (defn- map-length-fits? [source target]
   (or (not (length/constrained? target))
@@ -761,7 +766,10 @@
                                           (length/constrained? t) (inconclusive! :collection-length)
                                           *strict-shapes* (inconclusive! :unsupported)
                                           :else true))))
-                     :map (and (= :map (:name s)) (unconstrained-inferred-map? t))
+                     :map (and (= :map (:name s))
+                               (if (:checked-map-count? t)
+                                 (inconclusive! :collection-length)
+                                 (unconstrained-inferred-map? t)))
                      :map-of (and (= :map (:name s))
                                   (cond (length/constrained? t) (inconclusive! :collection-length)
                                         *strict-shapes* (inconclusive! :unsupported)
@@ -803,7 +811,7 @@
                               (inconclusive! :collection-length))
                       false)
       (= :map st) (case tt
-                    :map (and (map-keys-fit? s t) (map-sub? env s t))
+                    :map (and (map-length-fits? s t) (map-keys-fit? s t) (map-sub? env s t))
                     :prim (contains? #{:map :coll} (:name t))
                     :coll (map-as-collection? env s t)
                     :map-of (and (map-length-fits? s t)
@@ -823,11 +831,12 @@
                                         (and (sub? env (:k s) (:k t)) (sub? env (:v s) (:v t)))))
                        :prim (contains? #{:map :coll} (:name t))
                        :coll (map-as-collection? env s t)
-                       :map (if (:map-index t)
-                              (map-sub? env {:map-index s} t)
-                              (and (empty? (:req t))
-                                   (or (not *preserve-map-keys*) (not (:complete-keys? t))
-                                       (= 0 (:max-count s)))))
+                       :map (and (map-length-fits? s t)
+                                 (if (:map-index t)
+                                   (map-sub? env {:map-index s} t)
+                                   (and (empty? (:req t))
+                                        (or (not *preserve-map-keys*) (not (:complete-keys? t))
+                                            (= 0 (:max-count s))))))
                        :class (if-let [cname (:jvm-class s)]
                                 (class-sub? cname (:name t))
                                 (prim-is-class? :map (:name t)))
@@ -1930,7 +1939,7 @@
 
 (defn- count-shape [type]
   (case (:t type)
-    (:coll :map-of :nil) type
+    (:coll :map :map-of :nil) type
     :prim (when-let [shape (case (:name type)
                             (:vector :set) {:t :coll :kind (:name type) :of unknown}
                             :map {:t :map-of :k unknown :v unknown}
@@ -1959,9 +1968,9 @@
       (= :s/nonconforming operator)
       (when-let [inner (wrapped-spec-form :s/nonconforming form)]
         (let [input (conjunction-input-shape ctx inner seen)]
-          (when (#{:coll :map-of} (:t input)) input)))
+          (when (#{:coll :map :map-of} (:t input)) input)))
 
-      (= :s/tuple operator) (parse-type ctx form)
+      (#{:s/keys :s/tuple} operator) (parse-type ctx form)
 
       (= :s/and operator) (count-range-spec ctx (rest form) seen)
 
@@ -1979,23 +1988,34 @@
             (when (= :vector (:kind model)) model)))))))
 
 (defn- refine-count-bounds [input [minimum maximum]]
-  (let [nil-input? (= :nil (:t input))
-        [lower upper] (if nil-input? [0 0] (length/bounds input))
-        lower (max lower minimum)
-        upper (if maximum (min (or upper maximum) maximum) upper)]
-    (with-meta (cond
+  (let [kind (:t input)
+        [input-lower input-upper] (case kind
+                                    :nil [0 0]
+                                    :map (length/bounds (map-length input))
+                                    (length/bounds input))
+        lower (max input-lower minimum)
+        upper (if maximum (min (or input-upper maximum) maximum) input-upper)
+        result (cond
                  (or (> lower Integer/MAX_VALUE) (and upper (> lower upper))) never
-                 nil-input? input
-                 :else (length/with-bounds input lower upper))
-      (meta input))))
+                 (= :nil kind) input
+                 (= :map kind)
+                 (cond
+                   (= upper (count (:req input)))
+                   (-> input
+                       (assoc :complete-keys? true :checked-map-count? true :opt {})
+                       (dissoc :map-index :unchecked-extra-keys? :unchecked-keys))
+                   (= [lower upper] [input-lower input-upper]) input)
+                 :else (length/with-bounds input lower upper))]
+    (some-> result (with-meta (meta input)))))
 
 (defn- refine-count-shapes [input bounds]
   (if (= :never (:t input))
     input
     (let [shapes (mapv count-shape (if (= :union (:t input)) (:types input) [input]))]
       (when (every? some? shapes)
-        (vary-meta (apply union (map #(refine-count-bounds % bounds) shapes))
-                   merge (meta input))))))
+        (let [refined (mapv #(refine-count-bounds % bounds) shapes)]
+          (when (every? some? refined)
+            (vary-meta (apply union refined) merge (meta input))))))))
 
 (defn refine-count-predicate
   "Apply a recognized count predicate to a known collection or string shape."

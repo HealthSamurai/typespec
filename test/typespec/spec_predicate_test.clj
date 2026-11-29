@@ -1437,6 +1437,32 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-checks-maps-when-required-keys-fill-the-size
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::id int?)
+(s/def ::label string?)
+(s/def ::base (s/keys :req [::id] :opt [::label]))
+(s/def ::single (s/and ::base #(= 1 (count %))))
+(s/def ::impossible (s/and ::base #(zero? (count %))))
+(s/fdef size-of :args (s/cat :m ::single) :ret #{1})
+(defn size-of [m] (count m))
+(s/fdef impossible :args (s/cat :m ::impossible) :ret keyword?)
+(defn impossible [_] :ok)
+(s/fdef conformed-size :args (s/cat :raw any?) :ret #{1})
+(defn conformed-size [raw]
+  (let [m (s/conform ::single raw)] (if (s/invalid? m) 1 (count m))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/size-of {:api/id 1})
+(a/size-of {:api/id 1 :extra true})
+(a/size-of {:api/id 1 :api/label \"extra\"})
+(a/size-of {:api/id \"bad\"})
+(a/impossible {:api/id 1})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP330-01"]
+            ["client.clj" 5 "TSP2322"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-count-keeps-vector-input-size-through-transformed-elements
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/and (s/coll-of (s/or :i int? :s string?) :kind vector? :into [])

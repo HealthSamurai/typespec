@@ -126,6 +126,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest assoc-checks-and-coerces-primitive-record-fields
+  (let [result (checked
+                "(ns sample.record-write (:require [clojure.spec.alpha :as s]))
+(defrecord Row [^long n ^double rate label])
+(s/fdef expect-int :args (s/cat :value int?) :ret int?)
+(defn expect-int [value] value)
+(defn typed [^Row row] (assoc row :n 2.5))
+(defn changed [] (assoc (->Row 1 0.0 nil) :n 2.5 :rate 7 :label \"new\"))
+(defn choose-field [flag] (assoc (->Row 1 0.0 nil) (if flag :n :label) \"bad\"))"
+                "(ns sample.client (:require [sample.record-write :as a]))
+(a/expect-int (:n (a/changed)))
+(a/expect-int (:n (a/typed (a/->Row 1 0.0 nil))))
+(a/expect-int (:n (apply assoc [(a/->Row 1 0.0 nil) :n 3.5])))
+(a/expect-int (:n (assoc (a/->Row 1 0.0 nil) :n \\A)))
+(assoc (a/->Row 1 0.0 nil) :n \"wrong\")
+(apply assoc [(a/->Row 1 0.0 nil) :rate nil])
+(subs (:label (a/changed)) 0)
+(subs (:note (assoc (a/->Row 1 0.0 nil) :note \"extra\")) 0)")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["provider.cljc" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest merge-with-uses-the-first-record-as-its-result-class
   (let [result (checked
                 "(ns sample.merge-record (:require [clojure.spec.alpha :as s]))

@@ -181,6 +181,22 @@
     "double" {:t :class :name "java.lang.Double"}
     t/unknown))
 
+(defn- source-record-layout [env class]
+  (get-in env [:source-class-imports :constructors class 0]))
+
+(defn- source-record-shape [env type]
+  (if (source-record-member? env type)
+    (let [{:keys [record-fields record]} (source-record-layout env (:name type))]
+      (assoc unchecked-map-shape :record record
+             :req (into {} (map (fn [[key boxed]] [key (or boxed t/unknown)])) record-fields)))
+    type))
+
+(defn- boxed-record-field [env shape key]
+  (when-let [class (get-in shape [:record :class])]
+    (let [field (source-record-field env {:t :class :name class} key)
+          boxed (source-record-field-type field)]
+      (when-not (= t/unknown boxed) boxed))))
+
 (defn- lookup-key [ctx ty k & [path?]]
   (let [env (:env ctx)
         ms (remove #(= :nil (:t %)) (t/members env ty))
@@ -6658,8 +6674,9 @@
 (defn- map-assoc-source? [member]
   (or (#{:map :map-of :nil} (:t member)) (= (t/prim :map) (t/strip member))))
 
-(defn- assoc-key-type [ctx ty k value]
-  (let [members (t/members (:env ctx) ty)]
+(defn- assoc-key-type [ctx ty k value & [value-node input]]
+  (let [env (:env ctx)
+        members (mapv #(source-record-shape env %) (t/members env ty))]
     (if (every? map-assoc-source? members)
       (t/with-assumption
        (apply t/union
@@ -6668,8 +6685,12 @@
                                   :nil empty-map-shape
                                   :prim unchecked-map-shape
                                   :map-of (indexed-map-shape member)
-                                  member)]]
-                (assoc-map-key shape k value)))
+                                  member)
+                          boxed (boxed-record-field env shape k)]]
+                (do
+                  (when (and boxed value-node)
+                    (assignable! ctx value-node input (t/prim :number)))
+                  (assoc-map-key shape k (or boxed value)))))
        (t/assumption ty))
       ty)))
 
@@ -6821,7 +6842,7 @@
                   written (when (some? literal-key) (written-key-type ctx literal-key v vt))
                   env (:env ctx)
                   members (t/members env ty)
-                  maps? (every? map-assoc-source? members)
+                  maps? (every? #(or (map-assoc-source? %) (source-record-member? env %)) members)
                   keys (when (and (nil? literal-key) maps?)
                          (finite-map-keys env (eff ctx kt)))
                   add (fn [base shape]
@@ -6848,7 +6869,7 @@
                           (= (t/prim :vector) shape)
                           (do (assignable! ctx k kt (t/prim :int)) base)
                           (some? literal-key)
-                          (assoc-key-type ctx base literal-key written)
+                          (assoc-key-type ctx base literal-key written v vt)
                           (= :nil (:t shape)) (t/prim :map)
                           :else (forget-map-keys ctx base)))]
               (cond
@@ -6856,7 +6877,7 @@
                 (let [written (mapv #(written-key-type ctx % v vt) keys)]
                   (if (<= (* (count keys) (count members)) map-path-budget)
                     (t/with-assumption
-                     (apply t/union (map #(assoc-key-type ctx ty %1 %2) keys written))
+                     (apply t/union (map #(assoc-key-type ctx ty %1 %2 v vt) keys written))
                      (or (t/assumption ty) (t/assumption kt)))
                     (t/remove-nil env (forget-map-keys ctx ty))))
 
@@ -6957,16 +6978,6 @@
             (assoc empty-map-shape :complete-keys? (boolean (and (:complete-keys? left) (:complete-keys? right))))
             keys)))
 
-(defn- source-record-layout [env class]
-  (get-in env [:source-class-imports :constructors class 0]))
-
-(defn- merge-record-shape [env type]
-  (if (source-record-member? env type)
-    (let [{:keys [record-fields record]} (source-record-layout env (:name type))]
-      (assoc unchecked-map-shape :record record
-             :req (into {} (map (fn [[key boxed]] [key (or boxed t/unknown)])) record-fields)))
-    type))
-
 (defn- finish-map-merge [env record shape]
   (if record
     (reduce (fn [shape [key boxed]]
@@ -6999,7 +7010,7 @@
   (let [env (:env ctx)]
     (if (some #{t/never} inputs)
       t/never
-      (let [domains (mapv #(mapv (partial merge-record-shape env) (t/members env %)) inputs)
+      (let [domains (mapv #(mapv (partial source-record-shape env) (t/members env %)) inputs)
             supported? #(or (#{:nil :map :map-of} (:t %)) (= (t/prim :map) (t/strip %)))
             branches (when (every? supported? (mapcat identity domains)) (bounded-combinations [domains]))]
         (if branches
@@ -7053,7 +7064,7 @@
       (every? #(or (= t/nil-t %) (= (t/lit false) %)) types) t/nil-t
       (= 1 (count types)) (first types)
       :else
-      (let [members (mapv #(merge-record-shape env %) types)
+      (let [members (mapv #(source-record-shape env %) types)
             record (:record (first members))
             maps (remove #{t/nil-t} members)
             shape (cond

@@ -442,7 +442,12 @@
 (defn- string-length-sub? [source target]
   (or (not (and (= :string (:name target)) (length/constrained? target)))
       (length/subset? source target)
-      (and (not (length/constrained? source)) (inconclusive! :string-length))))
+      (let [[lower upper] (length/bounds source)
+            [minimum maximum] (length/bounds target)]
+        (and (or (not (length/constrained? source))
+                 (and (::length/guarded-minimum? source) (nil? upper) maximum
+                      (<= minimum lower maximum)))
+             (inconclusive! :string-length)))))
 
 (defn map-of-entry [env ty k]
   (when (and (not= 0 (:max-count ty))

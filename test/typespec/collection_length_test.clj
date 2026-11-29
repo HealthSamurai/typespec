@@ -3223,6 +3223,28 @@
     (is (= ["\"kept\"" "nil?" "nil?" "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest string-count-guards-distinguish-unknown-and-incompatible-upper-bounds
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/and string? #(= 2 (count %))))
+(s/fdef possible :args (s/cat :s string?) :ret ::pair)
+(defn possible [s] (if (>= (count s) 2) s \"ok\"))
+(s/fdef impossible :args (s/cat :s string?) :ret ::pair)
+(defn impossible [s] (if (> (count s) 2) s \"ok\"))
+(s/fdef exact :args (s/cat :s string?) :ret ::pair)
+(defn exact [s] (if (= 2 (count s)) s \"ok\"))
+(s/def ::at-least-two (s/and string? #(>= (count %) 2)))
+(s/fdef from-declared :args (s/cat :s ::at-least-two) :ret ::pair)
+(defn from-declared [s] s)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/exact \"long\") 0)
+(a/exact 42)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 4 "TSP210-01"] ["api.clj" 6 "TSP2322"]
+            ["api.clj" 11 "TSP2322"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= #{:string-length} (:reasons (first issues))))))
+
 (deftest count-guards-refine-structured-maps-with-required-spec-keys
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::id int?)

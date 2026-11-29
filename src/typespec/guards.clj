@@ -434,6 +434,11 @@
     (when (or (#{:coll :map-of} (:t shape)) (= :string (:name shape)))
       shape)))
 
+(defn- with-count-bounds [shape lower upper]
+  (cond-> (length/with-bounds shape lower upper)
+    (and (= :string (:name shape)) (nil? upper) (not (length/constrained? shape)))
+    (assoc ::length/guarded-minimum? true)))
+
 (defn- map-count-part [member bounds]
   (let [refined (t/refine-count-bounds member bounds)]
     (when-not (= t/never refined)
@@ -455,7 +460,7 @@
         (if (or (< size lo) (and hi (> size hi)))
           [nil member]
           (let [shorter (when (< lo size) (length/with-bounds shape lo (dec' size)))
-                longer (when (or (nil? hi) (< size hi)) (length/with-bounds shape (inc' size) hi))]
+                longer (when (or (nil? hi) (< size hi)) (with-count-bounds shape (inc' size) hi))]
             [(if (= lo hi) member (length/with-bounds shape size size))
              (if (and shorter longer) (t/union shorter longer) (or shorter longer))])))
       [member member])))
@@ -475,7 +480,7 @@
           (and hi (< hi cutoff)) [member nil]
           (>= lo cutoff) [nil member]
           :else [(length/with-bounds shape lo (dec' cutoff))
-                 (length/with-bounds shape cutoff hi)]))
+                 (with-count-bounds shape cutoff hi)]))
       [member member])))
 
 (defn- atoms [env [op value] leaf]

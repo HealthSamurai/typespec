@@ -1302,6 +1302,33 @@
   (is (nil? (nthnext nil :unused)))
   (is (thrown? ClassCastException (nthnext [] :invalid))))
 
+(deftest vector-update-checks-callbacks-and-preserves-known-positions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef parts :args (s/cat :items (s/tuple int? string?)))
+(defn parts [items] (update items 1 subs 1))
+(defn append-one [] (update [7] 1 (fn [old] (if (nil? old) \"new\" (subs old 0)))))
+(defn applied [] (apply update [[7 \"word\"] 1 subs 1]))
+(s/fdef accept :args (s/cat :items (s/tuple int? string?)) :ret string?)
+(defn accept [[_ label]] label)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/parts [7 \"word\"]))
+(a/accept (a/append-one))
+(a/accept (a/applied))
+(update [7 \"wrong\"] 1 inc)
+(update [7] 2 (constantly \"out of range\"))
+(assoc [7] -1 \"out of range\")
+(nth (a/append-one) 2)
+(a/accept (update [7] 4294967297N (constantly \"new\")))
+(a/accept (assoc [7 \"old\"] 4294967297N \"new\"))
+(update [7] 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[5 "TSP2345"] [6 "TSP330-02"] [7 "TSP330-02"] [8 "TSP330-02"] [11 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= [7 "ord"] (update [7 "word"] 1 subs 1)))
+  (is (= [7 "new"] (update [7] 4294967297N (fn [previous] (when (nil? previous) "new")))))
+  (is (thrown? IndexOutOfBoundsException (update [7] 2 (constantly "out of range")))))
+
 (deftest partitionv-padding-preserves-positions-and-requires-seq-only-when-used
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef padded :args (s/cat :items (s/tuple int?)))

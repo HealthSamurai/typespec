@@ -38,7 +38,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         assoc-call dissoc-call
+         assoc-call dissoc-call apply-arity!
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind)
@@ -6925,6 +6925,28 @@
          (or (t/assumption source) (t/assumption key-type) (t/assumption value))))
       (forget-map-keys ctx source))))
 
+(defn- assoc-vector-value [ctx shape node key-type value]
+  (let [key (t/resolve-t (:env ctx) (eff ctx key-type))
+        index (when (= :lit (:t key)) (indexed-get-index shape (:val key)))
+        [lower upper] (length/bounds shape)]
+    (assignable! ctx node key-type t/integer-type)
+    (cond
+      (and index (or (neg? index) (and upper (> index upper))))
+      (do (report! ctx node "TSP330-02" (str "index " index " is out of bounds for length " (length/describe shape)))
+          t/never)
+
+      (and index (:items shape))
+      (t/tuple (assoc (:items shape) index value))
+
+      (= :prim (:t shape)) shape
+
+      :else
+      (let [result (update (dissoc shape :items) :of t/union (widen value))]
+        (if index
+          (let [written-length (inc' index)]
+            (length/with-bounds result (max lower written-length) (some-> upper (max written-length))))
+          (dissoc result :max-count))))))
+
 (defn- assoc-entries [ctx base entries]
   (reduce (fn [ty [[k v] [kt vt]]]
             (let [literal-key (if (= :kw (:op k)) (:val k) (stable-map-key k))
@@ -6949,17 +6971,8 @@
                               (grow-map-of (cond-> shape
                                              (not fits?) (update :k t/union (widen kt))
                                              (not fits?) (update :v t/union (widen vt))))))
-                          (= :vector (:kind shape))
-                          (let [index (:val kt)
-                                present? (and (= :lit (:t kt)) (integer? index)
-                                              (= :present (length/position shape index)))]
-                            (assignable! ctx k kt (t/prim :int))
-                            (if (and (:items shape) present?)
-                              (t/tuple (assoc (:items shape) (int index) vt))
-                              (-> (cond-> (dissoc shape :items) (not present?) (dissoc :max-count))
-                                  (update :of t/union (widen vt)))))
-                          (= (t/prim :vector) shape)
-                          (do (assignable! ctx k kt (t/prim :int)) base)
+                          (vector-member? shape)
+                          (assoc-vector-value ctx shape k kt vt)
                           (some? literal-key)
                           (assoc-key-type ctx base literal-key written v vt)
                           (= :nil (:t shape)) (t/prim :map)
@@ -7052,16 +7065,36 @@
           (when (and (<= 1 (count keys) map-path-budget) (every? supported-key? keys))
             (mapv (fn [key] [[node key]]) keys)))))))
 
+(defn- vector-update? [ctx source]
+  (every? vector-member? (t/members (:env ctx) (eff ctx source))))
+
+(defn- update-vector-value [ctx source key key-type f invoke]
+  (let [members (t/members (:env ctx) (eff ctx source))
+        previous (read-indexed-get ctx members (eff ctx key-type) t/nil-t)
+        value (invoke previous)]
+    (if (some #{t/never} [key-type value])
+      t/never
+      (assoc-entries ctx source [[[key f] [key-type value]]]))))
+
 (defmethod special 'update [ctx node _]
-  (let [[m k f & args] (args-of node)
+  (let [[m k f & args :as arguments] (args-of node)
         mty (infer ctx m)
         arg-types (mapv #(infer ctx %) args)]
-    (if (= :kw (:op k))
+    (cond
+      (nil? f)
+      (do (when k (infer ctx k)) (apply-arity! ctx node "update" ["3+"] (count arguments)))
+
+      (vector-update? ctx mty)
+      (update-vector-value ctx mty k (infer ctx k) f #(apply-fn-node ctx f (into [%] arg-types)))
+
+      (= :kw (:op k))
       (let [cur (read-key ctx mty (:val k) k)
             ret (apply-fn-node ctx f (into [cur] arg-types))]
         (assoc-key-type ctx mty (:val k) (written-key-type ctx (:val k) f ret) f ret))
+
+      :else
       (let [key-type (infer ctx k)]
-        (if-let [paths (when f (map-update-paths ctx mty k key-type))]
+        (if-let [paths (map-update-paths ctx mty k key-type)]
           (write-map-paths ctx mty key-type paths f arg-types true)
           (do (infer ctx f) (forget-map-keys ctx mty)))))))
 
@@ -7597,18 +7630,20 @@
 (defn- apply-update [ctx node label [_ selector f] [source selector-type callback & args :as inputs] nested?]
   (if callback
     (let [selector-type (eff ctx (quoted-map-key-type selector selector-type))
-          paths (if nested?
-                  (let [paths (fixed-map-key-sequences ctx selector selector-type path-write-key-type?)]
-                    (when (every? seq paths) paths))
-                  (map-update-paths ctx source selector selector-type))
-          writes (prepare-map-path-writes ctx source paths)]
-      (if (seq writes)
-        (let [previous (apply t/union (map second writes))
-              value (invoke-spread-callback ctx f callback (into [previous] args))]
-          (if (= t/never value)
-            t/never
-            (store-map-path-writes ctx source selector-type f value writes)))
-        t/unknown))
+          invoke #(invoke-spread-callback ctx f callback (into [%] args))]
+      (if (and (not nested?) (vector-update? ctx source))
+        (update-vector-value ctx source selector selector-type f invoke)
+        (let [paths (if nested?
+                      (let [paths (fixed-map-key-sequences ctx selector selector-type path-write-key-type?)]
+                        (when (every? seq paths) paths))
+                      (map-update-paths ctx source selector selector-type))
+              writes (prepare-map-path-writes ctx source paths)]
+          (if (seq writes)
+            (let [value (invoke (apply t/union (map second writes)))]
+              (if (= t/never value)
+                t/never
+                (store-map-path-writes ctx source selector-type f value writes)))
+            t/unknown))))
     (apply-arity! ctx node label ["3+"] (count inputs))))
 
 (defn- some-fn-result [ctx node stages args]

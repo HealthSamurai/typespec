@@ -77,6 +77,11 @@
                  (or (integer? (:val member)) (boolean? (:val member))))
         (:val member))))
 
+(defn- lookup-key-choice [member]
+  (let [value (map-lookup-key member)]
+    (when (or (some? value) (= :nil (:t member)))
+      [value])))
+
 (defn- quoted-map-key-type [node ty]
   (let [key (when (= (t/prim :symbol) ty) (static-map-key node))]
     (if (symbol? key) (t/with-assumption (t/lit key) (t/assumption ty)) ty)))
@@ -556,8 +561,10 @@
       (when (= :lit (:t member)) (:val member)))))
 
 (defn- stable-lookup-key [ctx node]
-  (or (stable-map-key node)
-      (selector-literal-key (stable-local-member ctx node))))
+  (or (some-> (stable-map-key node) vector)
+      (lookup-key-choice (if (literal-node? node)
+                           (t/lit (:val node))
+                           (stable-local-member ctx node)))))
 
 (defn- nil-lookup-default? [ctx node]
   (or (nil? node)
@@ -865,9 +872,9 @@
           {:keys [head test]} (active-condition ctx local)]
       (when (= 'find head)
         (let [[_ source key-node] (:children test)]
-          (when-let [key (stable-lookup-key ctx key-node)]
+          (when-let [[key] (stable-lookup-key ctx key-node)]
             (when-let [{:keys [type path] :as subject} (stable-path ctx source)]
-              (let [field (conj path key)]
+              (let [field (conj path (if (nil? key) t/nil-t key))]
                 (when (required-map-projection? ctx type field)
                   (assoc subject :path field))))))))))
 
@@ -1135,10 +1142,7 @@
 
 (defn- presence-contexts [ctx source key-node]
   (when-not (:guards-disabled? ctx)
-    (if-some [key (if (literal-node? key-node)
-                    (map-lookup-key (literal-type (:val key-node)))
-                    (or (stable-map-key key-node)
-                        (map-lookup-key (stable-local-member ctx key-node))))]
+    (if-let [[key] (stable-lookup-key ctx key-node)]
       (let [env (:env ctx)
             index (when (integer? key) (lookup-index key))]
         (refine-path ctx source (fn [member]
@@ -1679,11 +1683,6 @@
    (let [members (mapcat expand-boolean (t/members env ty))
          keys (mapv select-key (take (inc map-path-budget) members))]
      (when (and (<= 1 (count keys) map-path-budget) (every? some? keys)) keys))))
-
-(defn- lookup-key-choice [member]
-  (let [value (map-lookup-key member)]
-    (when (or (some? value) (= :nil (:t member)))
-      [value])))
 
 (defn- finite-lookup-keys [env type]
   (some->> (finite-map-keys env type lookup-key-choice) (mapv first)))

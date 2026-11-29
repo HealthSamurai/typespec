@@ -1418,6 +1418,31 @@
            (alternatives (infer-type source {'flag (t/prim :boolean) 'path (t/prim :vector)})))
         source)))
 
+(deftest presence-guards-refine-nil-map-keys-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::rows (s/map-of nil? string?))
+(s/fdef by-contains :args (s/cat :m ::rows) :ret string?)
+(defn by-contains [m] (if (contains? m nil) (subs (get m nil) 0) \"missing\"))
+(s/fdef by-find :args (s/cat :m ::rows) :ret string?)
+(defn by-find [m] (let [key nil] (if (find m key) (subs (get m key) 0) \"missing\")))
+(s/fdef nullable :args (s/cat :m (s/map-of nil? (s/nilable string?))) :ret string?)
+(defn nullable [m] (if (contains? m nil) (subs (get m nil) 0) \"missing\"))
+(s/fdef via-entry :args (s/cat :m (s/map-of nil? (s/nilable string?))) :ret string?)
+(defn via-entry [m]
+  (if-let [entry (find m nil)]
+    (if (some? (val entry)) (subs (get m nil) 0) \"missing\")
+    \"missing\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/by-contains {nil \"ready\"}) 0)
+(subs (a/by-find {}) 0)
+(a/by-find {nil 7})
+(subs (a/via-entry {nil nil}) 0)
+(subs (a/via-entry {nil \"ready\"}) 0)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2531"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest get-and-get-in-guards-refine-nil-map-keys-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::rows (s/map-of nil? (s/nilable string?)))

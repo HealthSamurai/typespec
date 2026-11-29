@@ -1085,6 +1085,24 @@
         (pr-str issues))
     (is (every? #(re-find #":domain/id" (:message %)) issues))))
 
+(deftest updates-with-nil-keys-use-the-previous-field-value-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn direct [] (update {nil \"ready\" :kept 1} nil subs 1))
+(defn spread [] (apply update {nil \"ready\" :kept 1} [nil subs 1]))
+(defn bad [] (update {nil \"ready\"} nil inc))
+(defn missing [] (update {} nil subs 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (get (a/direct) nil) 0)
+(subs (get (a/spread) nil) 0)
+(inc (:kept (a/direct)))
+(inc (:kept (a/spread)))
+(inc (get (a/direct) nil))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 4 "TSP2345"] ["api.clj" 5 "TSP2531"]
+            ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest map-edits-with-nil-keys-preserve-neighboring-fields-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn stamped [] (assoc {:kept 1} nil \"ready\"))

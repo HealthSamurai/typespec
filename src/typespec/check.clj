@@ -1665,13 +1665,13 @@
          keys (mapv select-key (take (inc map-path-budget) members))]
      (when (and (<= 1 (count keys) map-path-budget) (every? some? keys)) keys))))
 
+(defn- lookup-key-choice [member]
+  (let [value (map-lookup-key member)]
+    (when (or (some? value) (= :nil (:t member)))
+      [value])))
+
 (defn- finite-lookup-keys [env type]
-  (when-let [keys (finite-map-keys env type
-                                  (fn [member]
-                                    (let [value (map-lookup-key member)]
-                                      (when (or (some? value) (= :nil (:t member)))
-                                        [value]))))]
-    (mapv first keys)))
+  (some->> (finite-map-keys env type lookup-key-choice) (mapv first)))
 
 (defn- select-map-entries [ctx source selector selector-type keys]
   (let [entries (mapv #(destructuring-key-info ctx source % selector) (distinct keys))
@@ -7165,7 +7165,7 @@
       (when (every? #(or (#{:map :map-of :nil :never} (:t %)) (vector-member? %)) members)
         (let [keys (vec (take (inc map-path-budget) (mapcat expand-boolean (t/members env (eff ctx key-type)))))
               supported-key? (if (some #(and (= :map (:t %)) (not (:map-index %))) members)
-                               #(some? (map-lookup-key %)) path-write-key-type?)]
+                               lookup-key-choice path-write-key-type?)]
           (when (and (<= 1 (count keys) map-path-budget) (every? supported-key? keys))
             (mapv (fn [key] [[node key]]) keys)))))))
 

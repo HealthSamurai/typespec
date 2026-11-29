@@ -9871,12 +9871,22 @@
     (sequence-summary ctx (t/with-assumption normalized (t/assumption source)))))
 
 (defmethod special 'mapcat [ctx node _]
-  (let [[f & colls] (args-of node)]
-    (if (empty? colls)
-      (do (infer ctx f) t/unknown)
-      (let [inputs (mapv #(:element (mapping-source-summary ctx (eff ctx (infer ctx %)))) colls)
-            ret (eff ctx (apply-fn-node ctx f inputs))]
-        (coll-of :seq (:element (mapping-source-summary ctx ret)))))))
+  (let [[f & colls] (args-of node)
+        sources (mapv #(eff ctx (infer ctx %)) colls)]
+    (cond
+      (nil? f) (apply-arity! ctx node "mapcat" ["1+"] 0)
+      (empty? colls) (do (infer ctx f) t/unknown)
+      (some #{t/never} sources) (do (infer ctx f) t/never)
+      (report-invalid-sequence-args! ctx 'mapcat colls sources) (do (infer ctx f) t/unknown)
+      :else
+      (let [parts (mapv #(mapping-source-summary ctx %) sources)]
+        (if (some #(= 0 (:upper %)) parts)
+          (do (infer ctx f) (length/with-bounds (coll-of :seq t/never) 0 0))
+          (let [ret (eff ctx (apply-fn-node ctx f (mapv :element parts)))
+                invalid (unsupported-sequence-member ctx ret)]
+            (when invalid
+              (report! ctx f "TSP2345" (str "mapcat cannot sequence callback result " (t/show invalid))))
+            (coll-of :seq (if invalid t/unknown (:element (mapping-source-summary ctx ret))))))))))
 
 (defn- map-lookup-positions [ctx callback sources maximum]
   (when (and maximum (<= 1 maximum 64) (not (callback-node? ctx callback)))

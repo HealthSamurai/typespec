@@ -1228,6 +1228,25 @@
         (pr-str ds))
     (is (= "int?" (main/type-at r "client.clj" 4 8)))))
 
+(deftest mapcat-checks-the-input-and-callback-sequences
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef normalize :args (s/cat :input (s/coll-of int? :kind vector?)) :ret seq?)
+(defn normalize [input] (mapcat #(when (pos? %) [1 %]) input))
+(s/fdef bad-return :args (s/cat :input (s/coll-of int? :kind vector?)) :ret seq?)
+(defn bad-return [input] (mapcat identity input))
+(defn bad-input [] (mapcat vector 42))
+(defn empty-input [] (mapcat (fn [_] 42) []))
+(defn empty-zip [] (mapcat (fn [_ _] 42) [1] []))
+(mapcat)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/normalize [1 -1])
+(a/normalize [\"wrong\"])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 5 "TSP2345"] ["api.clj" 6 "TSP2345"]
+            ["api.clj" 9 "TSP2554"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest map-indexed-passes-map-entry-types-to-the-callback
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::catalog (s/map-of symbol? string?))

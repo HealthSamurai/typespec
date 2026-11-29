@@ -382,6 +382,47 @@
   (is (= [true false]
          (mapv #(s/valid? (fn [x] (contains? #{'pause 'resume} x)) %) ['resume :resume]))))
 
+(deftest literal-first-equality-in-spec-predicates
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::mode (some-fn qualified-keyword? #(= :default %)))
+(s/def ::label (fn [value] (clojure.core/= \"ready\" value)))
+(s/def ::choice (fn [value] (= 'pause value)))
+(s/def ::reversed #(= % :default))
+(s/def ::reader-symbol #(= '% %))
+(s/def ::off #(= false %))
+(s/def ::nil-only #(= nil %))
+(s/fdef mode :args (s/cat :value ::mode) :ret ::mode)
+(s/fdef label :args (s/cat :value ::label) :ret ::label)
+(s/fdef choice :args (s/cat :value ::choice) :ret ::choice)
+(s/fdef off :args (s/cat :value ::off) :ret ::off)
+(s/fdef nil-only :args (s/cat :value ::nil-only) :ret ::nil-only)
+(defn mode [value] value)
+(defn label [value] value)
+(defn choice [value] value)
+(defn off [value] value)
+(defn nil-only [value] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/mode :default)
+(a/mode :domain/ready)
+(a/mode :different)
+(a/label \"ready\")
+(a/label \"wrong\")
+(a/choice 'pause)
+(a/choice :pause)
+(a/off false)
+(a/off nil)
+(a/nil-only nil)
+(a/nil-only false)")
+        diagnostics (:diagnostics (check/check-files [api client] {}))]
+    (is (= (into [["api.clj" 5 "TSP9002"] ["api.clj" 6 "TSP9002"]]
+                 (map #(vector "client.clj" % "TSP2345") [4 6 8 10 12]))
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (let [custom (proxy [Object] [] (equals [other] (= :default other)))]
+    (is (s/valid? #(= % :default) custom))
+    (is (not (s/valid? #(= :default %) custom)))
+    (is (not (s/valid? #(= '% %) '%)))))
+
 (deftest invoked-sets-in-unary-specs-retain-truthy-members
   (let [states (parse/parse-string "states.clj" "(ns states) (def allowed #{:ready :done false nil})")
         api (parse/parse-string "api.clj" "(ns api (:require [states :as st :refer [allowed]] [clojure.spec.alpha :as s]))

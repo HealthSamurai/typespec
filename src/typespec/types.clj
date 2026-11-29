@@ -1231,14 +1231,22 @@
   (when-let [members (source-var-value ctx form :set)]
     (apply union (if membership? members (filter :val members)))))
 
+(defn- reader-parameter-symbol? [ctx value]
+  (and (::reader-fn ctx) (simple-symbol? value)
+       (re-matches #"%(?:&|[0-9]+)?" (name value))))
+
 (defn- runtime-set-predicate-type [ctx parameter? form membership?]
   (or (when-let [values (runtime-literal-set-values form)]
-        (when-not (and (::reader-fn ctx)
-                       (some #(and (simple-symbol? %)
-                                   (re-matches #"%(?:&|[0-9]+)?" (name %)))
-                             values))
+        (when-not (some #(reader-parameter-symbol? ctx %) values)
           (literal-set-type (if membership? values (filter identity values)))))
       (when-not (parameter? form) (source-set-type ctx form membership?))))
+
+(defn- literal-equality-type [ctx form]
+  (cond
+    (nil? form) nil-t
+    (or (boolean? form) (keyword? form) (string? form)) (lit form)
+    :else (when-let [value (quoted-set-symbol form)]
+            (when-not (reader-parameter-symbol? ctx value) (lit value)))))
 
 (defn- parse-literal-set [ctx form quoted?]
   (when-let [values (literal-set-values form (or quoted? (not (:spec? ctx))) quoted?)]
@@ -1308,6 +1316,9 @@
                     (runtime-set-predicate-type ctx parameter? arg true))
         instance? (when (and (parameter? value) (empty? more))
                     (instance-predicate-type ctx arg))
+        ;; With a literal first, the argument cannot supply a custom equals implementation.
+        = (when (and (parameter? value) (empty? more))
+            (literal-equality-type ctx arg))
         and (let [checks (mapv (fn [clause] [clause (predicate-expression-type ctx parameter? clause)])
                                (rest expression))]
               (when-let [known (seq (keep second checks))]

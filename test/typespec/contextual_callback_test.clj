@@ -1228,6 +1228,28 @@
         (pr-str ds))
     (is (= "int?" (main/type-at r "client.clj" 4 8)))))
 
+(deftest mapcat-retains-typed-map-entries-as-input-and-result
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labels (s/map-of keyword? string?))
+(s/fdef tokens :args (s/cat :labels ::labels) :ret (s/coll-of string? :kind seq?))
+(defn tokens [labels]
+  (mapcat (fn [[key value]] [(name key) (subs value 1)]) labels))
+(s/fdef bad :args (s/cat :labels ::labels) :ret (s/coll-of number? :kind seq?))
+(defn bad [labels]
+  (mapcat (fn [[_ value]] [(inc value)]) labels))
+(s/fdef flattened :args (s/cat :labels ::labels) :ret (s/coll-of string? :kind seq?))
+(defn flattened [labels]
+  (map (fn [[key value]] (str (name key) \"=\" (subs value 1)))
+       (mapcat identity [labels])))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/tokens {:status \"ready\"})
+(a/tokens {:status 42})
+(a/flattened {:status \"done\"})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest fixed-apply-map-contextualizes-inline-callbacks
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of keyword? string?))

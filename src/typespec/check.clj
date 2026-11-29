@@ -9864,15 +9864,18 @@
       (empty? args) (infer ctx f)
       :else (or (partial-function ctx node f args) t/unknown))))
 
-(doseq [h '[keep mapcat]]
-  (defmethod special h [ctx node _]
-    (let [[f & colls] (args-of node)
-          els (mapv #(elem-type ctx (infer ctx %)) colls)]
-      (if (empty? colls)
-        (do (infer ctx f) t/unknown)
-        (let [ret (apply-fn-node ctx f els)
-              ret (case h keep (t/remove-nil (:env ctx) ret) mapcat (elem-type ctx ret) ret)]
-          (coll-of :seq ret))))))
+(defn- mapping-source-summary [ctx source]
+  (let [members (t/members (:env ctx) source)
+        normalized (apply t/union (map #(or (map-entry-sequence %) %) members))]
+    (sequence-summary ctx (t/with-assumption normalized (t/assumption source)))))
+
+(defmethod special 'mapcat [ctx node _]
+  (let [[f & colls] (args-of node)]
+    (if (empty? colls)
+      (do (infer ctx f) t/unknown)
+      (let [inputs (mapv #(:element (mapping-source-summary ctx (eff ctx (infer ctx %)))) colls)
+            ret (eff ctx (apply-fn-node ctx f inputs))]
+        (coll-of :seq (:element (mapping-source-summary ctx ret)))))))
 
 (defn- map-lookup-positions [ctx callback sources maximum]
   (when (and maximum (<= 1 maximum 64) (not (callback-node? ctx callback)))
@@ -9891,10 +9894,6 @@
 (defn- shortest-sequence-bounds [parts]
   [(apply min (map :lower parts))
    (when-let [maxima (seq (keep :upper parts))] (apply min maxima))])
-
-(defn- mapping-source-summary [ctx source]
-  (let [members (t/members (:env ctx) source)]
-    (sequence-summary ctx (apply t/union (map #(or (map-entry-sequence %) %) members)))))
 
 (defn- apply-map-sequences [ctx node label [f & colls] [callback & inputs] contextual?]
   (let [sources (mapv #(eff ctx %) inputs)

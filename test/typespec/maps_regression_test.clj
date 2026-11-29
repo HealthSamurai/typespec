@@ -440,6 +440,27 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest select-keys-projects-integer-and-boolean-keys-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef absent :args (s/cat :x #{:missing}) :ret keyword?)
+(defn absent [_] :ok)
+(s/fdef project :args (s/cat :ks (s/tuple #{2} boolean?)))
+(defn project [ks] (select-keys {2 \"name\" true 7 false 8 :extra :secret} ks))
+(defn direct [] (select-keys {2 \"name\" true 7 false 8 :extra :secret} [2 false]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(let [m (a/project [2 false])]
+  (subs (get m 2) 0)
+  (inc (get m false 0))
+  (a/absent (get m :extra :missing))
+  (inc (get m 2)))
+(let [m (a/direct)]
+  (inc (get m false))
+  (a/absent (get m true :missing)))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest assoc-retains-integer-and-boolean-map-keys-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef accept :args (s/cat :row (s/tuple int? string?)) :ret keyword?)

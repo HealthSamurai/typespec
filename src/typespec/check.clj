@@ -7387,7 +7387,7 @@
       (some #{t/never} types) t/never
 
       :else
-      (if-let [paths (fixed-map-key-sequences ctx (second args) keys-type literal-map-key-type?)]
+      (if-let [paths (fixed-map-key-sequences ctx (second args) keys-type (comp some? map-lookup-key))]
         (t/with-assumption
          (apply t/union (map #(project-map-keys ctx mty %) paths))
          (or (t/assumption mty) (t/assumption keys-type)))

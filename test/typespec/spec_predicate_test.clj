@@ -651,6 +651,36 @@
     (is (= [:api/title :schema/alias :schema/maybe-title]
            (get dependencies :schema/maybe-title)))))
 
+(deftest rational-number-predicates-check-spec-fields-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::amount decimal?)
+(s/def ::weight ratio?)
+(s/def ::line (s/keys :req-un [::amount ::weight]))
+(s/fdef line :args (s/cat :value ::line) :ret (s/tuple ::amount ::weight))
+(defn line [{:keys [amount weight]}] [amount weight])
+(s/fdef rational :args (s/cat :value rational?) :ret rational?)
+(defn rational [value] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/line {:amount 4.25M :weight 3/4})
+(a/line {:amount 4.25 :weight 3/4})
+(a/line {:amount 4.25M :weight 3})
+(a/rational 4.25M)
+(a/rational 3/4)
+(a/rational 3N)
+(a/rational (biginteger 3))
+(a/rational 3.0)
+(a/rational (float 3.0))
+(a/rational :bad)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2322"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [values [4.25M 3/4 3N (biginteger 3) 3 3.0 (float 3.0) :bad]]
+    (is (= [true false false false false false false false] (mapv #(s/valid? decimal? %) values)))
+    (is (= [false true false false false false false false] (mapv #(s/valid? ratio? %) values)))
+    (is (= [true true true true true false false false] (mapv #(s/valid? rational? %) values)))))
+
 (deftest primitive-casts-check-inputs-and-export-result-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef numeric-code :args (s/cat :value (t/or number? char?)) :ret int?)

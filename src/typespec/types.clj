@@ -631,12 +631,14 @@
                     (= (:val s) (:val t))
                     (and (numeric-literal-fits? s (:numeric-predicates t))
                          (integer-literal-fits? s t)
-                         (sub1? env (let [value (:val s)
-                                          size (when (and (string? value) (length/constrained? t)) (count value))]
-                                      (cond-> (lit-prim value)
-                                        (contains? t :qualified?) (assoc :qualified? (name-qualification s))
-                                        (some? size) (length/with-bounds size size)))
-                                (dissoc t :int-range))))
+                         (if-let [number-class (when (= :class tt) (literal-number-class s))]
+                           (class-sub? (.getName ^Class number-class) (:name t))
+                           (sub1? env (let [value (:val s)
+                                            size (when (and (string? value) (length/constrained? t)) (count value))]
+                                        (cond-> (lit-prim value)
+                                          (contains? t :qualified?) (assoc :qualified? (name-qualification s))
+                                          (some? size) (length/with-bounds size size)))
+                                  (dissoc t :int-range)))))
       (= :lit tt) false
       (= :prim st) (case tt
                      :prim (and (prim-sub? (:name s) (:name t))
@@ -1116,6 +1118,12 @@
       nil? nil-t
       int? fixed-integer-type
       integer? integer-type
+      decimal? (assoc (class-type "java.math.BigDecimal") :as "decimal?")
+      ratio? (assoc (class-type "clojure.lang.Ratio") :as "ratio?")
+      rational? (assoc (union integer-type
+                              (class-type "java.math.BigDecimal")
+                              (class-type "clojure.lang.Ratio"))
+                       :as "rational?")
       seqable? seqable-type
       sequential? (assoc (class-type sequential-class) :as "sequential?")
       counted? (assoc (class-type counted-class) :as "counted?")

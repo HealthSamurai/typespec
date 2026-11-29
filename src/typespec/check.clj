@@ -6359,7 +6359,7 @@
 (defn- find-map-entry [ctx source key-type]
   (case (:t source)
     :nil t/nil-t
-    :map (if (= :lit (:t key-type))
+    :map (if (finite-value? key-type)
            (let [{:keys [status type]} (lookup-key ctx source (:val key-type))]
              (case status
                (:nil :absent) t/nil-t

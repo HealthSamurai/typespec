@@ -1085,6 +1085,22 @@
         (pr-str issues))
     (is (every? #(re-find #":domain/id" (:message %)) issues))))
 
+(deftest find-distinguishes-a-nil-key-from-a-missing-entry-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn present [] (find {nil \"ready\" :other 1} nil))
+(defn absent [] (find {:other 1} nil))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(subs (val (a/present)) 0)
+(s/fdef entry-key :args (s/cat) :ret nil?)
+(defn entry-key [] (key (a/present)))
+(s/fdef missing :args (s/cat) :ret nil?)
+(defn missing [] (a/absent))
+(inc (val (a/present)))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest updates-with-nil-keys-use-the-previous-field-value-across-files
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn direct [] (update {nil \"ready\" :kept 1} nil subs 1))

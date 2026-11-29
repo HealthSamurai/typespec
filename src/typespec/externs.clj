@@ -148,6 +148,8 @@
                               (do (error! f (str "extern " k " requires :externs-core :override") key-pos) acc)
                               (and old (not (t/alpha-equivalent? ty (:type old))))
                               (do (error! f (str "conflicting extern " k "; first declared in " (:extern/path old)) key-pos) acc)
+                              ;; An identical external declaration cannot erase local ownership checks.
+                              (::sidecar-owner old) acc
                               :else (assoc-in acc [bucket k]
                                               (cond-> {:type ty :source :extern :extern/path path
                                                        :file (str f) :pos (or key-pos position) :complete? true}

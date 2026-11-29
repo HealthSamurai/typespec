@@ -144,6 +144,36 @@
           (is (= :hints (get-in result [:env :vars 'api.text/fixed :source])))
           (is (= :extern (get-in result [:env :vars 'api.text/joined :source]))))))))
 
+(deftest duplicate-externs-retain-sidecar-ownership
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "library.clj")
+            client (io/file root "src" "client.clj")
+            declarations "{library/existing [string? :-> string?]
+                           library/missing [string? :-> string?]"]
+        (io/make-parents source)
+        (spit source "(ns library)\n(defn existing [value] value)")
+        (spit (io/file root "src" "library.types.edn") (str declarations "}"))
+        (spit (io/file root "declared.edn")
+              (str declarations " third.party/actual [string? :-> string?]}"))
+        (spit client "(ns client (:require [library :as lib] [third.party :as tp]))
+(lib/existing \"one\")
+(lib/missing \"one\")
+(tp/actual \"one\")
+(tp/actual 42)")
+        (let [result (main/run-check root nil {:externs ["declared.edn"]})
+              diagnostics (:diagnostics result)
+              vars (get-in result [:env :vars])]
+          (is (some #(and (= "src/library.types.edn" (:file %))
+                          (= 2 (get-in % [:pos :row]))
+                          (= "TSP9003" (:code %))) diagnostics) (pr-str diagnostics))
+          (is (some #(and (= "src/client.clj" (:file %))
+                          (= 5 (get-in % [:pos :row]))
+                          (= "TSP2345" (:code %))) diagnostics) (pr-str diagnostics))
+          (is (nil? (get vars 'library/missing)))
+          (is (= "src/library.types.edn" (:extern/path (get vars 'library/existing))))
+          (is (= "declared.edn" (:extern/path (get vars 'third.party/actual)))))))))
+
 (deftest file-externs-can-declare-branded-arguments-and-results
   (with-project []
     (fn [root]

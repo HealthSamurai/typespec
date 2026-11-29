@@ -127,6 +127,10 @@ public final class GenericReturns {
         return new ArrayList<>();
     }
 
+    public static List<? extends CharSequence> wildcardLabels() {
+        return List.of("ready");
+    }
+
     public static @Nullable List<@Nullable String> nullableList() {
         return null;
     }

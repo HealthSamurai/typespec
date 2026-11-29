@@ -35,7 +35,7 @@
 (defn strip [t]
   (dissoc t :platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box?
           :regex-groups :java-element-class :java-element-nullness :java-map-classes :java-map-nullness
-          :var-symbols :fixed-int?))
+          :java-known-args :var-symbols :fixed-int?))
 
 (defn- join-java-nullness [left right]
   (if (= left right) left (some #{:nullable} [left right])))
@@ -73,6 +73,7 @@
                                     (assoc :java-map-nullness
                                            (mapv join-java-nullness
                                                  (:java-map-nullness % [nil nil]) (:java-map-nullness x [nil nil])))
+                                    (not= (:java-known-args %) (:java-known-args x)) (dissoc :java-known-args)
                                     (and (:var-symbols %) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
                                     (not (:var-symbols x)) (dissoc :var-symbols)
                                     (not= (literal-number-class %) (literal-number-class x))
@@ -140,6 +141,25 @@
 ;; ---- Java classes ----
 
 (def primitives #{"long" "int" "double" "float" "boolean" "short" "byte" "char"})
+
+(def java-generic-parameter-count
+  {"java.lang.Iterable" 1
+   "java.util.Iterator" 1
+   "java.util.ListIterator" 1
+   "java.util.Enumeration" 1
+   "java.util.Collection" 1
+   "java.util.List" 1
+   "java.util.Set" 1
+   "java.util.SortedSet" 1
+   "java.util.NavigableSet" 1
+   "java.util.Queue" 1
+   "java.util.Deque" 1
+   "java.util.stream.Stream" 1
+   "java.util.Map" 2
+   "java.util.SortedMap" 2
+   "java.util.NavigableMap" 2
+   "java.util.concurrent.ConcurrentMap" 2
+   "java.util.concurrent.ConcurrentNavigableMap" 2})
 
 (def load-class
   (memoize
@@ -650,6 +670,11 @@
       (= :nil st) (boolean (:platform t))
       (= :some tt) true
       (= :nil tt) false
+      (and (= :class tt) (:java-type-args t))
+      (and (sub1? env s (dissoc t :java-type-args))
+           (if-let [actual (or (:java-type-args s) (:java-known-args s))]
+             (= actual (:java-type-args t))
+             (inconclusive! :java-type-arguments)))
       (and (= :class tt) (seq (:interfaces t)))
       (every? #(sub1? env s {:t :class :name %}) (cons (:name t) (:interfaces t)))
       (and (= :class tt) (contains? (:source-class-names env) (:name t)))
@@ -1074,7 +1099,9 @@
       :prim (show-primitive t)
       :lit (pr-str (:val t))
       :ref (show-kw (:name t))
-      :class (:name t)
+      :class (if-let [args (:java-type-args t)]
+               (str "(t/class " (:name t) " " (str/join " " args) ")")
+               (:name t))
       :brand (str "(t/brand " (show (:base t)) " " (pr-str (:id t)) ")")
       :atom (str "(t/atom " (show (:of t)) ")")
       :intersection (str "(t/and " (str/join " " (map show (:types t))) ")")
@@ -1803,6 +1830,18 @@
            (let [value (:val base)]
              (or (string? value) (ident? value) (number? value) (boolean? value))))))
 
+(defn- parse-java-class-type [ctx [_ class-form & arguments]]
+  (when-let [name (resolve-class (:imports ctx) class-form)]
+    (let [type (class-type name)]
+      (if (empty? arguments)
+        type
+        (when (= (java-generic-parameter-count name) (count arguments))
+          (let [classes (mapv #(when (symbol? %) (resolve-class (:imports ctx) %)) arguments)]
+            (when (every? #(and % (not (primitives %)) (not= "void" %)) classes)
+              (case (count classes)
+                1 (assoc type :java-type-args classes :java-element-class (first classes))
+                2 (assoc type :java-type-args classes :java-map-classes classes)))))))))
+
 (defn parse-type
   "Reads a type form (plain data). ctx: {:aliases :imports :fail (fn [form])}."
   [ctx form]
@@ -1883,7 +1922,7 @@
                 (parse-sig ctx (second form)))
         (:fn* :fn) (or (predicate-spec-type ctx form) (fail))
         :partial (or (partial-instance-type ctx form) (fail))
-        :t/class (if-let [c (resolve-class (:imports ctx) (second form))] (class-type c) (fail))
+        :t/class (or (parse-java-class-type ctx form) (fail))
         (:t/pick :t/omit :t/partial :t/keys-of :t/get)
         (if (:operator-error ctx) (parse-operator ctx (first form) form) (fail))
         (or (callable-predicate-type ctx form) (fail)))

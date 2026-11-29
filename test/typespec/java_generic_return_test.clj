@@ -447,6 +447,36 @@
                                           (str "(ns interop (:import " owner "))\n" source))]
                       opts)))
 
+(deftest explicit-java-container-types-check-concrete-arguments-invariantly
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn append-valid {:t/sig '[(t/class java.util.List String) :-> boolean?]}
+  [labels] (.add ^java.util.List labels \"ready\"))
+(defn append-bad {:t/sig '[(t/class java.util.List String) :-> boolean?]}
+  [labels] (.add ^java.util.List labels 42))
+(defn widen {:t/sig '[(t/class java.util.List String) :-> (t/class java.util.List Object)]}
+  [labels] labels)
+(defn lookup {:t/sig '[(t/class java.util.Map String String) :-> int?]}
+  [labels] (if-some [v (.get ^java.util.Map labels \"title\")] (.length ^String v) 0))
+(defn expose {:t/sig '[:-> (t/class java.util.List String)]}
+  [] (GenericReturns/mutableLabels))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]) (:import typespec.fixture.GenericReturns))
+(a/append-valid (GenericReturns/mutableLabels))
+(a/append-valid (java.util.ArrayList.))
+(a/append-valid (GenericReturns/integerValues))
+(a/lookup (GenericReturns/mutableEntries))
+(a/lookup (GenericReturns/nullableEntries))
+(a/lookup (System/getProperties))
+(a/append-valid (a/expose))
+(a/append-valid (GenericReturns/wildcardLabels))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 5 "TSP2345"] ["api.clj" 7 "TSP2322"]
+            ["client.clj" 3 "TSP210-01"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 7 "TSP210-01"] ["client.clj" 9 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (every? #(= #{:java-type-arguments} (:reasons %))
+                (filter #(= "TSP210-01" (:code %)) diagnostics)))))
+
 (deftest generic-java-writes-preserve-the-box-of-numeric-literals
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn integer-values ^java.util.List [] (GenericReturns/integerValues))

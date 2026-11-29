@@ -56,19 +56,6 @@
                      (catch LinkageError _ nil)))]
     (.getName ^Class (if (and resolved (.isAssignableFrom ^Class erased resolved)) resolved erased))))
 
-(def ^:private element-parameter-classes
-  #{Iterable java.util.Iterator java.util.ListIterator java.util.Enumeration java.util.Collection java.util.List
-    java.util.Set java.util.SortedSet java.util.NavigableSet java.util.Queue java.util.Deque
-    java.util.stream.Stream})
-
-(def ^:private map-parameter-classes
-  #{java.util.Map java.util.SortedMap java.util.NavigableMap
-    java.util.concurrent.ConcurrentMap java.util.concurrent.ConcurrentNavigableMap})
-
-(defn generic-container? [class-name]
-  (when-let [cls (t/load-class class-name)]
-    (or (element-parameter-classes cls) (map-parameter-classes cls))))
-
 (defn- return-argument-class [^Class receiver ^Class owner argument]
   (let [argument (if (instance? WildcardType argument)
                    (let [[upper & more] (.getUpperBounds ^WildcardType argument)]
@@ -81,13 +68,15 @@
     (when (and resolved (not= Object resolved))
       (.getName resolved))))
 
-(defn- method-argument-classes [^Class receiver ^Method method]
+(defn- method-type-arguments [^Class receiver ^Method method]
   (try
     (let [generic (.getGenericReturnType method)]
       (when (instance? ParameterizedType generic)
-        (let [owner (.getDeclaringClass method)]
-          (mapv #(return-argument-class receiver owner %)
-                (.getActualTypeArguments ^ParameterizedType generic)))))
+        (let [owner (.getDeclaringClass method)
+              arguments (.getActualTypeArguments ^ParameterizedType generic)]
+          {:classes (mapv #(return-argument-class receiver owner %) arguments)
+           :exact (when (every? #(instance? Class %) arguments)
+                    (mapv #(.getName ^Class %) arguments))})))
     (catch TypeNotPresentException _ nil)
     (catch MalformedParameterizedTypeException _ nil)
     (catch LinkageError _ nil)))
@@ -211,18 +200,18 @@
       (mapv (fn [ps]
               (let [^Method m (select-method (get by-params ps))
                     erased (.getReturnType m)
-                    element-return? (element-parameter-classes erased)
-                    map-return? (map-parameter-classes erased)
-                    arguments (when (or element-return? map-return?) (method-argument-classes c m))
-                    element (when element-return? (first arguments))]
+                    generic-count (t/java-generic-parameter-count (.getName erased))
+                    {:keys [classes exact]} (when generic-count (method-type-arguments c m))
+                    element (when (= 1 generic-count) (first classes))]
                 (with-signature-nullness
                   (cond-> {:params ps
                            :varargs (.isVarArgs m)
                            :ret (method-return c m)
                            :declaring (.getName (.getDeclaringClass m))}
                     element (assoc :element-class element)
-                    (and map-return? (= 2 (count arguments)) (some some? arguments))
-                    (assoc :map-classes arguments))
+                    (and (= 2 generic-count (count classes)) (some some? classes))
+                    (assoc :map-classes classes)
+                    (= generic-count (count exact)) (assoc :type-arguments exact))
                   m)))
             (distinct (map params methods))))))
 

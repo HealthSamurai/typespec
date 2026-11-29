@@ -1900,7 +1900,8 @@
   (let [members (t/members env original)
         present (remove #(= :nil (:t %)) members)
         [facts & others] (distinct (map #(select-keys % [:java-element-class :java-element-nullness
-                                                       :java-map-classes :java-map-nullness :future-result]) present))
+                                                       :java-map-classes :java-map-nullness :java-known-args
+                                                       :future-result]) present))
         hint (cond-> hint
                (and (= :class (:t hint)) (seq facts) (empty? others)
                     (every? #(t/sub? env % hint) present))
@@ -2809,7 +2810,7 @@
 
 (defn- with-java-return-facts [env observed hint]
   (let [present (t/remove-nil env observed)]
-    (if (and (or (:java-element-class present) (:java-map-classes present))
+    (if (and (or (:java-element-class present) (:java-map-classes present) (:java-known-args present))
              (t/sub? env present hint))
       (hinted-value-type env observed hint)
       hint)))
@@ -2831,7 +2832,7 @@
                           (and stable? (= :hints (:source v))
                                (not (:generated-declaration? (:definition v)))
                                (= :class (:t ret)) (:platform ret)
-                               (java/generic-container? (:name ret))))
+                               (t/java-generic-parameter-count (:name ret))))
           shape-candidate? (and (#{:hints :sig :fdef} (:source v))
                                 stable?
                                 (= 1 (count arities) (count bodies))
@@ -4315,15 +4316,18 @@
                                                                      [class-name (:element-nullness %)])
                                                                    (java-returned-element ctx receiver cname mname (:params %)))
                                                                 candidates))
-                    [map-facts & other-maps] (distinct (map #(select-keys % [:map-classes :map-nullness]) candidates))
+                    [generic-facts & other-facts] (distinct (map #(select-keys % [:map-classes :map-nullness :type-arguments])
+                                                                candidates))
                     [element-class element-nullness] returned-element
                     facts (cond-> {}
                             (and element-class (empty? others)) (assoc :java-element-class element-class)
                             (and element-nullness (empty? others)) (assoc :java-element-nullness element-nullness)
-                            (and (:map-classes map-facts) (empty? other-maps))
-                            (assoc :java-map-classes (:map-classes map-facts))
-                            (and (:map-nullness map-facts) (empty? other-maps))
-                            (assoc :java-map-nullness (:map-nullness map-facts)))]
+                            (and (:map-classes generic-facts) (empty? other-facts))
+                            (assoc :java-map-classes (:map-classes generic-facts))
+                            (and (:map-nullness generic-facts) (empty? other-facts))
+                            (assoc :java-map-nullness (:map-nullness generic-facts))
+                            (and (:type-arguments generic-facts) (empty? other-facts))
+                            (assoc :java-known-args (:type-arguments generic-facts)))]
                 (if (seq facts) (with-java-class-facts result facts) result))
               t/unknown)))]
     (if (some #(= :never (:t %)) (cons receiver arg-types)) t/never result)))
@@ -11549,7 +11553,8 @@
             (t/prim (:kind ty))
             (dissoc ty :items :min-count :max-count :fresh :entry-map))
     :union (apply t/union (map initial-atom-content (:types ty)))
-    (widen (dissoc ty :fresh :java-element-class :java-element-nullness :java-map-classes :java-map-nullness))))
+    (widen (dissoc ty :fresh :java-element-class :java-element-nullness
+                   :java-map-classes :java-map-nullness :java-known-args))))
 
 (defn- atom-contents [ctx node ty]
   (let [members (t/members (:env ctx) (eff ctx ty))

@@ -999,6 +999,31 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest contains-preconditions-require-keys-in-known-nested-maps
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn require-tag [request]
+  {:pre [(map? request) (contains? (get request :meta) :tag) (map? (:meta request))]}
+  :ok)
+(defn deep [request]
+  {:pre [(map? request) (map? (:meta request)) (map? (get-in request [:meta :route]))
+         (contains? (get-in request [:meta :route]) \"key\")]}
+  :ok)
+(defn associative [request]
+  {:pre [(map? request) (contains? (:meta request) :tag)]}
+  :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/require-tag {:meta {:tag nil}})
+(a/require-tag {:meta {:tag false}})
+(a/require-tag {:meta {}})
+(a/deep {:meta {:route {\"key\" nil}}})
+(a/deep {:meta {:route {}}})
+(a/associative {:meta (java.util.HashMap. {:tag 1})})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2741" [:meta :tag]]
+            ["client.clj" 6 "TSP2741" [:meta :route "key"]]]
+           (mapv (juxt :file (comp :row :pos) :code :type-path) issues))
+        (pr-str issues))))
+
 (deftest projected-preconditions-check-string-and-symbol-map-keys
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn login [payload]

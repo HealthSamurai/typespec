@@ -917,9 +917,10 @@
       or (disjunction-fact (partial precondition-key-facts env file) test args)
       nil (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
             (precondition-key-facts env file expanded))
-      contains? (when (and (= :sym (:op argument)) (empty? more) (plain-precondition-node? argument))
+      contains? (when (empty? more)
                   (when-let [key (literal-precondition-key key)]
-                    [[(:val argument) nil test [key]]]))
+                    (when-let [[param path] (precondition-projection file argument)]
+                      [[param nil test (conj path key)]])))
       (let [[expression field-type]
             (cond
               (and (= 'not head) (nil? key)) (negated-nil-test file argument)

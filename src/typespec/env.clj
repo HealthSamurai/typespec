@@ -515,6 +515,17 @@
          (:map :vector :set) (every? literal-constant? (:children node))
          false)))
 
+(defn- literal-collection? [node]
+  (if-let [quoted (parse/quoted-node node)]
+    (when (and (#{:map :vector :list} (:op quoted))
+               (empty? (:directives node)) (not (tag-node node)))
+      (let [forms (vec (take 257 (tree-seq :children :children quoted)))]
+        (and (<= (count forms) 256)
+             (every? #(and (#{:map :vector :list :set :sym :kw :str :num :bool :char :nil} (:op %))
+                           (empty? (:directives %)) (not (tag-node %)))
+                     forms))))
+    (and (#{:map :vector :set} (:op node)) (literal-constant? node))))
+
 (defn- finite-set-member [quoted? member]
   (when (and (empty? (:directives member)) (not (tag-node member)))
     (case (:op member)
@@ -614,8 +625,7 @@
                   constant (when data-initializer (constant-initializer file target value conversion))
                   literal-root (when (and nondynamic-root? (not constant))
                                  (:type (scalar-literal-initializer value)))
-                  collection-initializer (when (and nondynamic-root? (not constant)
-                                                    (#{:map :vector :set} (:op value)) (literal-constant? value))
+                  collection-initializer (when (and nondynamic-root? (not constant) (literal-collection? value))
                                            {:file file :node value :literal? true})
                   set-root (when nondynamic-root? (finite-set-members value))
                   regex-initializer? (and data-initializer

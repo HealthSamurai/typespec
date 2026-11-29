@@ -708,6 +708,33 @@ p/reassigned")
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest stable-quoted-collections-preserve-symbols-and-positions
+  (let [result (checked "(def task '{:worker stage/run :retries 2})
+(def invalid '{:worker \"stage/run\" :retries 2})
+(defonce ticket (quote [stage/save 7]))
+(def bad-ticket '[stage/save \"7\"])
+(defonce handlers '(stage/run stage/save))
+(def wrong-handlers '(stage/run 42))
+(def replaced '[stage/run 3])
+(defn replace! [] (alter-var-root #'replaced (constantly [42 \"x\"])))"
+                        "(clojure.spec.alpha/def ::worker symbol?)
+(clojure.spec.alpha/def ::retries int?)
+(clojure.spec.alpha/fdef run-task :args
+  (clojure.spec.alpha/cat :task (clojure.spec.alpha/keys :req-un [::worker ::retries])
+                         :ticket (clojure.spec.alpha/tuple symbol? int?)
+                         :handlers (clojure.spec.alpha/coll-of symbol? :kind list?)))
+(defn run-task [{:keys [worker retries]} [ticket n] handlers] [worker retries ticket n handlers])
+(run-task p/task p/ticket p/handlers)
+(run-task p/invalid p/ticket p/handlers)
+(run-task p/task p/bad-ticket p/handlers)
+(run-task p/task p/ticket p/wrong-handlers)
+(run-task p/task p/replaced p/handlers)")
+        diagnostics (:diagnostics result)]
+    (is (= [["consumer.clj" 10 "TSP2322"] ["consumer.clj" 11 "TSP2345"]
+            ["consumer.clj" 12 "TSP2345"] ["consumer.clj" 13 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest literal-const-collections-preserve-map-fields-and-tuple-positions
   (let [result (checked "(def ^:const deployment {:mode :auto :port 443})
 (def ^:const invalid {:mode :auto :port \"443\"})

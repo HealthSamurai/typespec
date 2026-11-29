@@ -2,6 +2,7 @@
   "Collects declarations from source text: s/def, s/fdef, {:t/sig ...}, type hints. No code is loaded."
   (:require [typespec.parse :as parse]
             [typespec.types :as t]
+            [typespec.length :as length]
             [typespec.core-types :as core]
             [typespec.recursive-types :as recursive]
             [typespec.type-operators :as operators]
@@ -1011,6 +1012,11 @@
 
     (and (:int-range previous) (:int-range type))
     (t/intersect-int-ranges [(:int-range previous) (:int-range type)])
+
+    (and (length/constrained? previous) (length/constrained? type)
+         (= (dissoc previous :min-count :max-count) (dissoc type :min-count :max-count)))
+    (let [[lower upper] (length/intersect [(length/bounds previous) (length/bounds type)])]
+      (if (and upper (> lower upper)) t/never (length/with-bounds previous lower upper)))
 
     (or (= :union (:t previous)) (= :union (:t type)))
     (let [[alternatives other] (if (= :union (:t previous))

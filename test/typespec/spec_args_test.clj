@@ -1299,6 +1299,25 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest separate-vector-size-preconditions-intersect-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn size-of [xs]
+  {:pre [(vector? xs) (<= 2 (count xs)) (<= (count xs) 4)]}
+  (count xs))
+(defn impossible [xs]
+  {:pre [(vector? xs) (<= 2 (count xs)) (zero? (count xs))]}
+  :unreachable)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/size-of [1 2]))
+(a/size-of [1])
+(a/size-of [1 2 3 4 5])
+(a/impossible [1 2])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 6 "TSP114-01"] ["client.clj" 3 "TSP330-01"]
+            ["client.clj" 4 "TSP330-01"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest vector-size-preconditions-check-cross-namespace-arguments
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn size-of [xs]

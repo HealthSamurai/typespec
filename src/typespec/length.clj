@@ -6,6 +6,13 @@
     [(count items) (count items)]
     [(get ty :min-count 0) (:max-count ty)]))
 
+(defn intersect
+  "Intersect a nonempty sequence of inclusive size intervals."
+  [ranges]
+  [(apply max (map first ranges))
+   (when-let [uppers (seq (keep second ranges))]
+     (apply min uppers))])
+
 (defn constrained? [ty]
   (or (contains? ty :min-count) (contains? ty :max-count)))
 

@@ -38,7 +38,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         assoc-call dissoc-call apply-arity! assoc-vector-value
+         assoc-call dissoc-call apply-arity! assoc-vector-value record-write-value
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind)
@@ -2797,19 +2797,21 @@
                   before args)
           (when-let [after (map-edits ctx head args)] (into before after)))))))
 
-(defn- specialize-map-return [ctx {:keys [map-edits ret]} arg]
+(defn- specialize-map-return [ctx node {:keys [map-edits ret]} arg]
   (if (or (not map-edits) (:guards-disabled? ctx))
     ret
-    (let [members (t/members (:env ctx) (eff ctx arg))]
+    (let [env (:env ctx)
+          members (map #(source-record-shape env %) (t/members env (eff ctx arg)))]
       (if (every? #(= :map (:t %)) members)
         (let [result (apply t/union
                             (for [m members]
                               (reduce (fn [shape [k v]]
                                         (if v
-                                          (assoc-map-key shape k (widen (dissoc v :fresh)))
+                                          (assoc-map-key shape k
+                                                         (record-write-value ctx shape k (widen (dissoc v :fresh)) node v))
                                           (dissoc-map-key shape k true)))
                                       (dissoc m :fresh) map-edits)))]
-          (if (t/sub? (:env ctx) result ret) (t/with-assumption result (t/assumption arg)) ret))
+          (if (t/sub? env result ret) (t/with-assumption result (t/assumption arg)) ret))
         ret))))
 
 (defn- record-map-value [ctx node shape fields]
@@ -2938,7 +2940,7 @@
               (run-composition ctx node steps input default))
       (::promoting-operator arity)
       (or (promoting-result ctx (::promoting-operator arity) inputs) (:ret arity))
-      :else (specialize-map-return ctx arity (first arg-types)))))
+      :else (specialize-map-return ctx node arity (first arg-types)))))
 
 (defn- spec-inference-bodies [entry arities]
   (let [bodies (into {} (map (fn [{:keys [params] :as body}]

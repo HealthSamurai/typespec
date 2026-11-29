@@ -214,6 +214,23 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest named-assoc-coerces-primitive-record-fields-at-typed-calls
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defrecord Row [^long value label])
+(s/fdef expect-long :args (s/cat :x (partial instance? Long)) :ret keyword?)
+(defn expect-long [_] :ok)
+(defn patched [m] (assoc m :value 2.75))
+(defn invalid [m] (assoc m :value \"bad\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(defn good [^api.Row row] (a/expect-long (:value (a/patched row))))
+(a/expect-long (:value (a/patched (a/->Row 1 \"ready\"))))
+(a/invalid (a/->Row 1 \"ready\"))
+(subs (:value (a/invalid {})) 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest assoc-checks-and-coerces-primitive-record-fields
   (let [result (checked
                 "(ns sample.record-write (:require [clojure.spec.alpha :as s]))

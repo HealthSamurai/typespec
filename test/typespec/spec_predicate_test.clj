@@ -1437,6 +1437,26 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-inspects-nonconforming-collection-inputs
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::input (s/nonconforming (s/coll-of int? :kind vector? :into #{})))
+(s/def ::pair (s/and ::input #(= 2 (count %))))
+(s/def ::output (s/and (s/coll-of int? :kind vector? :into #{}) #(= 2 (count %))))
+(s/fdef second-of :args (s/cat :x ::pair) :ret int?)
+(defn second-of [x] (get x 1))
+(s/fdef accept-output :args (s/cat :values ::output) :ret keyword?)
+(defn accept-output [_] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/second-of [1 1])
+(a/second-of [1 2])
+(a/second-of [1])
+(a/second-of [1 1 2])
+(a/accept-output [1 1 2])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP330-01"] ["client.clj" 5 "TSP330-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spec-and-count-predicates-preserve-exact-vector-lengths
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]) (:refer-clojure :rename {count size}))
 (s/def ::pair (s/and vector? #(= 2 (size %))))

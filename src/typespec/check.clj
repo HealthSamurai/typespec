@@ -9818,6 +9818,10 @@
   [(apply min (map :lower parts))
    (when-let [maxima (seq (keep :upper parts))] (apply min maxima))])
 
+(defn- mapping-source-summary [ctx source]
+  (let [members (t/members (:env ctx) source)]
+    (sequence-summary ctx (apply t/union (map #(or (map-entry-sequence %) %) members)))))
+
 (defn- apply-map-sequences [ctx node label [f & colls] [callback & inputs]]
   (let [sources (mapv #(eff ctx %) inputs)]
     (cond
@@ -9826,7 +9830,7 @@
       (some #{t/never} sources) t/never
       (report-invalid-sequence-args! ctx 'map colls sources) t/unknown
       :else
-      (let [parts (mapv #(sequence-summary ctx %) sources)
+      (let [parts (mapv #(mapping-source-summary ctx %) sources)
             [minimum maximum] (shortest-sequence-bounds parts)
             arguments (mapv :element parts)
             element (cond
@@ -9859,7 +9863,7 @@
         (do (infer ctx f) t/unknown)
 
         :else
-        (let [parts (mapv #(sequence-summary ctx %) sources)
+        (let [parts (mapv #(mapping-source-summary ctx %) sources)
               [minimum maximum] (shortest-sequence-bounds parts)
               positions (map-lookup-positions ctx f sources maximum)
               element (cond

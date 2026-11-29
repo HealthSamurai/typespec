@@ -4070,11 +4070,19 @@
 (defn- check-java-null-arguments! [ctx label arg-nodes arg-types candidates]
   (doseq [[i arg type] (map vector (range) arg-nodes arg-types)
           :when (and (every? #(or (t/primitives (get (:params %) i))
-                                 (= :non-null (get (:parameter-nullness %) i)))
+                                 (= :non-null (get (:parameter-nullness %) i))
+                                 (= :non-null (get-in % [:generic-inputs i 1])))
                              candidates)
                      (t/nilable? (:env ctx) (eff ctx type)))]
     (report! ctx arg "TSP2531"
              (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))
+
+(defn- check-java-generic-arguments! [ctx arg-nodes arg-types candidates]
+  (when (some :generic-inputs candidates)
+    (doseq [[i node type] (map vector (range) arg-nodes arg-types)
+            :let [[class-name & others] (distinct (map #(get-in % [:generic-inputs i 0]) candidates))]
+            :when (and class-name (empty? others))]
+      (assignable! ctx node (t/remove-nil (:env ctx) (eff ctx type)) (t/class-type class-name)))))
 
 (defn- checked-java-overloads [ctx node label arg-nodes arg-types candidates]
   ;; Clojure calls the JVM descriptor directly, with one array argument for varargs.
@@ -4090,7 +4098,9 @@
         (let [ctx (cond-> ctx (next fits) (dissoc :java-direct?))
               ok (filterv #(every? boolean (map (partial java-arg-ok? ctx) arg-types (:params %))) fits)]
           (if (seq ok)
-            (do (check-java-null-arguments! ctx label arg-nodes arg-types ok) ok)
+            (do (check-java-null-arguments! ctx label arg-nodes arg-types ok)
+                (check-java-generic-arguments! ctx arg-nodes arg-types ok)
+                ok)
             (do (report-java-argument-mismatch! ctx node label arg-nodes arg-types fits)
                 fits)))))))
 
@@ -4155,6 +4165,19 @@
 (defn- java-receiver-map-entry [ctx receiver cname i]
   (java-receiver-fact ctx receiver cname "java.util.Map" #(java-map-entry-info % i)))
 
+(defn- java-collection-write-inputs [ctx receiver cname mname params]
+  (let [[owner i] (case [mname params]
+                    ["add" ["java.lang.Object"]]
+                    [(if (t/sub? {} (t/class-type cname) (t/class-type "java.util.ListIterator"))
+                       "java.util.ListIterator" "java.util.Collection") 0]
+                    ["set" ["java.lang.Object"]] ["java.util.ListIterator" 0]
+                    (["add" ["int" "java.lang.Object"]]
+                     ["set" ["int" "java.lang.Object"]]) ["java.util.List" 1]
+                    nil)]
+    (when owner
+      (when-let [element (java-receiver-element ctx receiver cname owner)]
+        {i element}))))
+
 (defn- java-read-element [ctx receiver cname mname params]
   (case [mname params]
     ["next" []] (java-receiver-element ctx receiver cname "java.util.Iterator")
@@ -4205,9 +4228,11 @@
 
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback & [{:keys [tags receiver]}]]
   (let [ms (map (fn [method]
-                  (let [inputs (java-callback-inputs ctx receiver cname mname (:params method))]
+                  (let [inputs (java-callback-inputs ctx receiver cname mname (:params method))
+                        generic-inputs (when receiver (java-collection-write-inputs ctx receiver cname mname (:params method)))]
                     (cond-> (assoc method :name mname)
-                      inputs (assoc :callback-input-types {0 inputs}))))
+                      inputs (assoc :callback-input-types {0 inputs})
+                      generic-inputs (assoc :generic-inputs generic-inputs))))
                 (java/methods-named cname mname static?))
         field (when (and (empty? arg-nodes)
                                (case field-fallback

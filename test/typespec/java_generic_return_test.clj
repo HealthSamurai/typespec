@@ -447,6 +447,28 @@
                                           (str "(ns interop (:import " owner "))\n" source))]
                       opts)))
 
+(deftest collection-writes-check-the-element-type-after-erased-overload-selection
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn names ^java.util.List [] (GenericReturns/mutableLabels))
+(defn nullable-names ^java.util.List [] (GenericReturns/nullableLabels))
+(defn raw-names ^java.util.List [] (java.util.ArrayList.))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(.add (a/names) \"valid\")
+(.add (a/names) 42)
+(.add (a/names) 0 42)
+(.set (a/names) 0 nil)
+(.set (a/nullable-names) 0 nil)
+(.set (a/nullable-names) 0 :bad)
+(.add (a/raw-names) 42)
+(.remove (a/names) (Object.))
+(.set (a/names) \"wrong-index\" \"valid\")
+(when-let [cursor (.listIterator (a/names))] (.add ^java.util.ListIterator cursor nil))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(into ["client.clj"] %) [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2531"]
+                                           [7 "TSP2345"] [10 "TSP2345"] [11 "TSP2531"]])
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest jspecify-map-entry-nullability-reaches-views-and-reducers
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn maybe [] (GenericReturns/nullableEntries))

@@ -1,5 +1,6 @@
 package typespec.fixture;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -111,6 +112,11 @@ public final class GenericReturns {
     @NullMarked
     public static List<String> labels() {
         return List.of("ready");
+    }
+
+    @NullMarked
+    public static List<String> mutableLabels() {
+        return new ArrayList<>(List.of("ready"));
     }
 
     public static @Nullable List<@Nullable String> nullableList() {

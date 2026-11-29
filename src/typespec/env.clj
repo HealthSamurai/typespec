@@ -820,14 +820,13 @@
         (when (every? (fn [[p type _ k]] (and type (= p param) (= k key))) facts)
           [(cond-> [param (apply t/union (map second facts)) test] key (conj key))])))))
 
-(defn- negated-nil-fact [file test predicate]
-  (let [[_ arg & more] (:children predicate)
-        complement (case (precondition-head file predicate)
-                     nil? t/some-t
-                     some? t/nil-t
-                     nil)]
-    (when (and complement (= :sym (:op arg)) (empty? more))
-      [[(:val arg) complement test]])))
+(defn- negated-nil-test [file predicate]
+  (let [[_ arg & more] (:children predicate)]
+    (when (and arg (empty? more))
+      (case (precondition-head file predicate)
+        nil? [arg t/some-t]
+        some? [arg t/nil-t]
+        nil))))
 
 (defn predicate-combination-test
   "Expands the truth test of a direct predicate combinator call on one argument."
@@ -868,7 +867,9 @@
     (cond
       (= 'and head) (mapcat #(condition-facts env file %) args)
       (= 'or head) (disjunction-fact (partial condition-facts env file) test args)
-      (and (= 'not head) a (nil? b)) (negated-nil-fact file test a)
+      (and (= 'not head) a (nil? b))
+      (when-let [[arg type] (negated-nil-test file a)]
+        (when (= :sym (:op arg)) [[(:val arg) type test]]))
       (and type (= :sym (:op a))) [[(:val a) type test]]
       (and class (= :sym (:op b))) [[(:val b) class test]]
       (and (= 'clojure.spec.alpha/valid? head) (= :kw (:op a)) (= :sym (:op b)) (empty? more))
@@ -902,6 +903,7 @@
                   [[(:val argument) nil test (:val key)]])
       (let [[expression field-type]
             (cond
+              (and (= 'not head) (nil? key)) (negated-nil-test file argument)
               (and (= 'clojure.spec.alpha/valid? head) (= :kw (:op argument)) key (empty? more))
               [key (t/runtime-spec-type env (:val argument))]
               (nil? key) [argument (precondition-predicate-type head)])]

@@ -999,6 +999,27 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest negated-nil-checks-infer-map-field-presence
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn with-label [opts]
+  {:pre [(map? opts) (not (nil? (:label opts)))]}
+  (:label opts))
+(defn no-label [opts]
+  {:pre [(map? opts) (not (some? (get opts :label)))]}
+  :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/with-label {:label false})
+(a/with-label {:label \"ready\"})
+(a/with-label {})
+(a/with-label {:label nil})
+(a/no-label {})
+(a/no-label {:label nil})
+(a/no-label {:label false})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2741"] ["client.clj" 5 "TSP2322"] ["client.clj" 8 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest predicate-combinators-refine-projected-fields-in-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn title [opts]

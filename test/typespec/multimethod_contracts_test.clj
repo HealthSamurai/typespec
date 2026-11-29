@@ -137,6 +137,34 @@
   (is (thrown? AssertionError (derive ::child :unqualified-parent)))
   (is (isa? (derive (make-hierarchy) :child :unqualified-parent) :child :unqualified-parent)))
 
+(deftest dispatch-can-return-an-unchanged-argument
+  (let [provider (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef render :args (s/alt :text (s/cat :mode #{:text} :payload string?)
+                           :count (s/cat :mode #{:count} :payload int?))
+        :ret string?)
+(defmulti render (fn [mode _] mode))
+(s/fdef direct :args (s/cat :mode #{:text :count}) :ret string?)
+(defmulti direct identity)
+(s/fdef reader :args (s/cat :mode #{:text :count}) :ret string?)
+(defmulti reader #(identity %))
+(s/fdef shadowed :args (s/alt :text (s/cat :f ifn? :mode #{:text} :payload string?)
+                             :count (s/cat :f ifn? :mode #{:count} :payload int?))
+        :ret string?)
+(defmulti shadowed (fn [identity mode _] (identity mode)))")
+        extension (parse/parse-string "extension.clj" "(ns extension (:require [api :as a]))
+(defmethod a/render :text [_ payload] (subs payload 1))
+(defmethod a/render :count [_ payload] (str (inc payload)))
+(defmethod a/direct :text [mode] (if (= mode :text) \"ready\" 42))
+(defmethod a/reader :text [mode] (if (= mode :text) \"ready\" 42))
+(defmethod a/shadowed :text [_ _ payload] (subs payload 1))
+(a/render :text \"ready\")
+(a/render :count 4)
+(a/render :text 7)")
+        result (check/check-files [extension provider] {})]
+    (is (= [["extension.clj" 6 "TSP2345"] ["extension.clj" 9 "TSP2345"]]
+           (locations result))
+        (pr-str (:diagnostics result)))))
+
 (deftest dispatch-preserves-correlated-spec-arity-alternatives
   (let [provider (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def :display.text/kind #{:text})

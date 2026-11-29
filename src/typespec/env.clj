@@ -1176,7 +1176,7 @@
       (when (and (#{'fn 'fn*} (t/core-name file (:val head)))
                  (= :vector (:op params)) (every? simple-symbol? names)
                  (not-any? #{'&} names) (= (count names) (count (distinct names)))
-                 (empty? extra) (= :list (:op body)))
+                 (empty? extra) (#{:sym :list} (:op body)))
         {:names names :parameters parameters :body body}))))
 
 (defn- dispatch-parameter-index [{:keys [names reader?]} target]
@@ -1187,12 +1187,21 @@
 (defn- dispatch-projection [file dispatch]
   (case (:op dispatch)
     :kw {:index 0 :key (:val dispatch) :arity 1}
+    :sym (when (and (= 'identity (t/core-name file (:val dispatch)))
+                    (empty? (:directives dispatch)) (not (tag-node dispatch)))
+           {:index 0 :arity 1})
     (:list :fn-lit)
-    (when-let [{:keys [names body] :as function} (dispatch-function file dispatch)]
-      (let [[key target & args] (:children body)]
-        (when (and (= :kw (:op key)) (empty? args))
+    (when-let [{:keys [names parameters body] :as function} (dispatch-function file dispatch)]
+      (let [[head value & extra] (:children body)
+            ctx (update file :locals #(into (set %) names))
+            key? (= :kw (:op head))
+            target (cond
+                     (= :sym (:op body)) body
+                     (and (empty? extra) (or key? (= 'identity (t/core-name ctx (:val head))))) value)]
+        (when (every? #(and (empty? (:directives %)) (not (tag-node %))) (into parameters [body head target]))
           (when-let [index (dispatch-parameter-index function target)]
-            {:index index :key (:val key) :arity (count names)}))))
+            (cond-> {:index index :arity (count names)}
+              key? (assoc :key (:val head)))))))
     nil))
 
 (defn- class-function-projection [file dispatch]

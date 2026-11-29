@@ -1528,3 +1528,23 @@
            (mapv #(s/valid? spec %) [["ok" 1] (list "ok" 1) ["ok"] "ok" custom])))
     (is (= 1 (nth custom 1)))
     (is (thrown? UnsupportedOperationException (count custom)))))
+(deftest jvm-value-preconditions-narrow-bodies-and-cross-namespace-arguments
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn size [x] {:pre [(bytes? x)]} (alength x))
+(defn upper [x] {:pre [(char? x)]} (Character/isUpperCase x))
+(defn class-name [x] {:pre [(class? x)]} (Class/.getName x))")
+        shadow (parse/parse-string "shadow.clj" "(ns shadow (:refer-clojure :exclude [char?]))
+(defn char? [x] (string? x))
+(defn label [x] {:pre [(char? x)]} x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [shadow :as shadow]))
+(a/size (byte-array 3))
+(a/size (int-array 3))
+(a/upper \\A)
+(a/upper \"A\")
+(a/class-name String)
+(a/class-name \"java.lang.String\")
+(shadow/label \"plain\")")
+        issues (:diagnostics (check/check-files [client shadow api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))

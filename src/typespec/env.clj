@@ -773,7 +773,7 @@
 
 (defn- precondition-predicate-type [head]
   (case head
-    (some? nil? int? integer? decimal? ratio? rational?) (t/builtin-predicate-type head)
+    (some? nil? int? integer? decimal? ratio? rational? bytes? char? class?) (t/builtin-predicate-type head)
     (or (t/fixed-integer-predicate-range head)
         (t/qualification-target head)
         (when-let [primitive (pre-preds head)] (t/prim primitive)))))

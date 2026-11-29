@@ -939,6 +939,42 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-merge-reapplies-conjuncts-to-the-merged-map-prefix
+  (let [schemas (parse/parse-string "rules.clj"
+                  "(ns rules (:require [demo.registry :as reg]))
+(reg/def ::base [:and
+  [:and [:map [:priority :int] [:score :int]] [:map [:score [:int {:min 1}]]]]
+  [:fn vendor/valid-score?]])
+(reg/def ::settings [:merge [:ref ::base]
+  [:and [:map [:priority {:optional true} :string] [:extra :int]] [:map [:extra [:int {:max 4}]]]]])")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [rules :as r] [malli.experimental :as m]))
+(m/defn score :- :int [{:keys [priority score extra]} :- ::r/settings]
+  (when priority (subs priority 0))
+  (+ score extra))
+(m/defn nested [v :- [:merge [:map [:item [:and [:map [:val :int]] [:map [:val :int]]]]]
+                           [:map [:item [:map [:val :string]]]]]] v)
+(m/defn opaque [v :- [:merge [:and [:fn vendor/predicate?] [:map [:score :int]]] [:map [:extra :int]]]] v)")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/score {:score 1 :extra 2})
+(a/score {:score 1 :extra 4 :priority \"high\"})
+(a/score {:score 1 :extra 2 :priority 1})
+(a/score {:score 0 :extra 2})
+(a/score {:score 1 :extra 5})
+(a/score {:score 1})
+(a/nested {:item {:val \"value\"}})
+(a/opaque {})")
+        issues (:diagnostics
+                (check/check-files [client schemas api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}}))]
+    (is (= [["client.clj" 4 "TSP2322"] ["client.clj" 5 "TSP2322"] ["client.clj" 6 "TSP2322"]
+            ["client.clj" 7 "TSP2741"] ["client.clj" 8 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-defmethod-bodies-use-the-multimethod-spec-across-files
   (let [macro (parse/parse-string "demo/malli.clj"
                 "(ns demo.malli (:refer-clojure :exclude [defmethod]))

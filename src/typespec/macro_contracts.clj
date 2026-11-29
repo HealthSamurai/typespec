@@ -116,13 +116,31 @@
           (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
                   malli-open-map fields))))))
 
-(defn- merge-malli-maps [left right]
+(defn- malli-map-prefix [type]
+  (or (-> type meta ::map-prefix)
+      (when (-> type meta ::plain-map) type)))
+
+(defn- malli-and-types [first-type more]
+  (-> (reduce (fn [left right]
+                (or (t/conjoin-open-map-rows left right)
+                    (t/predicate-intersection [left right])))
+              first-type more)
+      (vary-meta dissoc ::plain-map ::map-prefix ::and-constraints)
+      (vary-meta assoc ::t/unchecked-contract true)))
+
+(defn- malli-map-and [prefix constraints]
+  (-> (malli-and-types prefix constraints)
+      (vary-meta assoc ::map-prefix prefix ::and-constraints constraints)))
+
+(declare merge-malli-maps)
+
+(defn- merge-malli-map-prefixes [left right]
   (let [fields (for [section [:req :opt]
                      [key type] (get right section)]
                  [section key type])]
     (reduce (fn [shape [section key right-type]]
               (let [left-type (or (get-in shape [:req key]) (get-in shape [:opt key]))
-                    type (if (and (-> left-type meta ::plain-map) (-> right-type meta ::plain-map))
+                    type (if (and (malli-map-prefix left-type) (malli-map-prefix right-type))
                            (merge-malli-maps left-type right-type)
                            right-type)
                     other (if (= :req section) :opt :req)]
@@ -130,19 +148,24 @@
             (assoc malli-open-map :req (get left :req {}) :opt (get left :opt {}))
             fields)))
 
+(defn- merge-malli-maps [left right]
+  (let [prefix (merge-malli-map-prefixes (malli-map-prefix left) (malli-map-prefix right))]
+    (if (or (-> left meta ::map-prefix) (-> right meta ::map-prefix))
+      (malli-map-and prefix (into (vec (-> left meta ::and-constraints))
+                                 (-> right meta ::and-constraints)))
+      prefix)))
+
 (defn- malli-merge-type [read-schema children]
   (let [types (mapv read-schema children)]
-    (when (and (seq types) (every? (comp ::plain-map meta) types))
+    (when (and (seq types) (every? malli-map-prefix types))
       (reduce merge-malli-maps types))))
 
 (defn- malli-and-type [read-schema children]
-  (when-let [[first-type & more] (seq (keep read-schema children))]
-    (-> (reduce (fn [left right]
-                  (or (t/conjoin-open-map-rows left right)
-                      (t/predicate-intersection [left right])))
-                first-type more)
-        (vary-meta dissoc ::plain-map)
-        (vary-meta assoc ::t/unchecked-contract true))))
+  (let [[first-type & more :as types] (mapv read-schema children)]
+    (if-let [prefix (malli-map-prefix first-type)]
+      (malli-map-and prefix (into (vec (-> first-type meta ::and-constraints)) (keep identity) more))
+      (when-let [[known & more] (seq (keep identity types))]
+        (malli-and-types known more)))))
 
 (defn- malli-literal-type [node]
   (when (empty? (:directives node))

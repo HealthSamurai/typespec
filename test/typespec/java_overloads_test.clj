@@ -294,6 +294,40 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest reify-retains-each-declared-java-interface-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn operation []
+  (reify java.util.function.IntSupplier
+    (getAsInt [this] (.run this) 7)
+    Runnable
+    (run [_] nil)))
+(defn receiver []
+  (reify java.util.function.IntConsumer
+    (^void accept [_ ^int x] nil)
+    java.util.function.Consumer
+    (^void accept [_ ^Object x] nil)))
+(s/fdef read-value :args (s/cat :x java.util.function.IntSupplier) :ret int?)
+(defn read-value [^java.util.function.IntSupplier x] (.getAsInt x))
+(s/fdef run-value :args (s/cat :x Runnable) :ret any?)
+(defn run-value [^Runnable x] (.run x))
+(s/fdef meta-of :args (s/cat :x clojure.lang.IObj) :ret any?)
+(defn meta-of [^clojure.lang.IObj x] (.meta x))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/read-value (a/operation)))
+(a/run-value (a/operation))
+(a/meta-of (a/operation))
+(a/read-value (reify Runnable (run [_] nil)))
+(.accept (a/receiver) (int 7))
+(.accept (a/receiver) \"ready\")
+(.accept (a/receiver))
+(.accept ^java.util.function.IntConsumer (a/receiver) \"bad\")")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP7023"] ["client.clj" 7 "TSP7023"]
+            ["client.clj" 8 "TSP2554"] ["client.clj" 8 "TSP7023"] ["client.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (every? #(empty? (:fixes %)) issues))))
+
 (deftest java-reify-methods-know-their-receiver
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
   (:import [java.util Iterator]))

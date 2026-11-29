@@ -12814,9 +12814,12 @@
         compiler-classes (concat (:compiler-params expected) (repeat nil))
         method-ctx (reduce (fn [c [p ty class-name]]
                              (record! c p ty)
-                             (if (and class-name (= :sym (:op p)) (not= "java.lang.Object" class-name))
+                             (cond
+                               (and (= ::generated-class class-name) (= :sym (:op p)))
+                               (bind c (:val p) ty :hinted true)
+                               (and class-name (= :sym (:op p)) (not= "java.lang.Object" class-name))
                                (bind c (:val p) ty :compiler-class class-name :hinted (not (t/primitives class-name)))
-                               (bind-pattern c p ty)))
+                               :else (bind-pattern c p ty)))
                            (dissoc ctx :recur-types :load-time?) (map vector fixed types compiler-classes))
         actual (infer-body method-ctx body)
         result-node (or (last body) params method)]
@@ -12932,10 +12935,10 @@
                               (filter (comp #{:sym} :op) (args-of node)))
         interfaces (distinct (remove #{"java.lang.Object" "clojure.lang.IObj"} (keep :class implementations)))
         protocols (into #{} (keep :protocol) implementations)]
-    (when (and (seq implementations) (every? #(or (:class %) (:protocol %)) implementations)
-               (<= (count interfaces) 1))
-      (let [type (if-let [primary (first interfaces)]
-                   (assoc (t/class-type primary) :interfaces ["clojure.lang.IObj"])
+    (when (and (seq implementations) (every? #(or (:class %) (:protocol %)) implementations))
+      (let [[primary & additional] interfaces
+            type (if primary
+                   (assoc (t/class-type primary) :interfaces (into ["clojure.lang.IObj"] additional))
                    (t/class-type "clojure.lang.IObj"))]
         (cond-> type (seq protocols) (assoc :protocols protocols))))))
 
@@ -12951,8 +12954,12 @@
             :let [candidate (java-implementation-overload (:file ctx) method fixed overloads)]
             :when candidate]
       (let [{:keys [ret] parameter-classes :params} candidate
+            ;; The compiler knows the generated receiver class even without a source-level name.
+            receiver-class (if (anonymous-java-parents? (:env ctx) receiver)
+                             ::generated-class
+                             (:name receiver))
             expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
-                      :compiler-params (into [(:name receiver)] parameter-classes)
+                      :compiler-params (into [receiver-class] parameter-classes)
                       :ret (java-implementation-return ret)
                       :java-return ret
                       :implementation (str (java/short-name class-name) "." (:val method))}]

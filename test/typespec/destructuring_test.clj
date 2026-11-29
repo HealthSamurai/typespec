@@ -1262,6 +1262,25 @@
     (is (= [["client.clj" 7 "TSP2345"]] (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest final-java-character-sequences-preserve-positional-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef letter :args (s/cat :x char?) :ret char?)
+(defn letter [x] x)
+(s/def ::text (s/or :builder (partial instance? StringBuilder) :buffer (partial instance? StringBuffer)))
+(s/fdef read-head :args (s/cat :text ::text))
+(defn read-head [text] (let [[x] text] x))
+(s/fdef wrong :args (s/cat :text ::text))
+(defn wrong [text] (let [[x] text] (when (some? x) (inc x))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(when-some [x (a/read-head (StringBuilder. \"abc\"))] (a/letter x))
+(when-some [x (a/read-head (StringBuilder. \"abc\"))] (subs x 0))
+(a/letter (nth (StringBuffer. \"abc\") 1))
+(a/letter (let [[first-letter & _] (StringBuffer. \"abc\")] first-letter))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest odd-sequence-tails-use-the-source-map-of-seq
   (let [issues (diagnostics "(let [{:keys [n]} (list :n \"old\" (seq {:n 4 :other 3}))] (inc n))
 (let [{:keys [n]} (list :n 2 (seq {:other \"unrelated\"}))] (inc n))

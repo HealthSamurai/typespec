@@ -1927,6 +1927,12 @@
             :else t/unknown)
     entry-fields (with-java-class-facts {:java-entry-fields entry-fields})))
 
+(defn- character-sequence-class? [member]
+  (when-let [^Class cls (final-value-class member)]
+    (and (.isAssignableFrom CharSequence cls)
+         (not-any? #(.isAssignableFrom ^Class % cls)
+                   [clojure.lang.Indexed clojure.lang.Seqable java.lang.Iterable]))))
+
 (defn- member-element [member]
   (case (:t member)
     :coll (:of member)
@@ -1935,6 +1941,7 @@
     :map (if (:map-index member) (t/prim :vector) t/unknown)
     :class (cond
              (str/starts-with? (:name member) "[") (array-sequence-element member)
+             (character-sequence-class? member) (t/class-type "java.lang.Character")
              (and (:java-element-class member) (t/sub? {} member (t/class-type "java.lang.Iterable")))
              (let [info (java-element-info member)]
                (java-element-type info (java/short-name (first info))))

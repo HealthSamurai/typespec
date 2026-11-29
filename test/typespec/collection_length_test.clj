@@ -2323,7 +2323,8 @@
            (mapv (juxt (comp :row :pos) (comp :col :pos)) (:diagnostics r)))
         (pr-str (:diagnostics r)))
     (is (every? #(= "TSP2345" (:code %)) (:diagnostics r)))
-    (is (= (repeat 7 "[Ljava.lang.Object;") (mapv #(at r %) [10 11 12 13 14 15 17])))
+    (is (= "(t/or [Ljava.lang.Character; [Ljava.lang.Object;)" (at r 10)))
+    (is (= (repeat 6 "[Ljava.lang.Object;") (mapv #(at r %) [11 12 13 14 15 17])))
     (is (= "[Ljava.lang.Object;" (main/type-at r "length.clj" 18 29)))
     (is (= "t/unknown" (at r 6)))))
 

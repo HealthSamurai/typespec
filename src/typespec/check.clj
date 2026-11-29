@@ -6922,19 +6922,27 @@
           (nil? paths) t/unknown
           :else (store-map-path-writes ctx mty selector-type value vty writes))))))
 
-(defn- write-path-alternatives [ctx node type]
-  (let [paths (fixed-map-key-sequences ctx node type path-write-key-type?)]
-    (when (every? seq paths) paths)))
+(defn- write-path-alternatives [ctx node type label]
+  (let [invalid (some (fn [member]
+                        (when (or (non-seqable-input? member)
+                                  (and (= :prim (:t member)) (= :int (:name member))))
+                          member))
+                      (t/members (:env ctx) type))]
+    (if invalid
+      (report! ctx node "TSP2345" (str label " cannot read a path from " (t/show invalid)))
+      (let [paths (fixed-map-key-sequences ctx node type path-write-key-type?)]
+        (when (every? seq paths) paths)))))
 
 (defn- write-path [ctx node update?]
   (let [[m path value & args :as arguments] (args-of node)
-        mty (infer ctx m)]
+        mty (infer ctx m)
+        label (if update? "update-in" "assoc-in")]
     (if (or (nil? value) (and (not update?) (seq args)))
       (do (run! #(infer ctx %) (rest arguments))
-          (report! ctx node "TSP2554" (str (if update? "update-in" "assoc-in") " is called with " (count arguments) " argument(s)"))
+          (report! ctx node "TSP2554" (str label " is called with " (count arguments) " argument(s)"))
           t/unknown)
       (let [path-type (eff ctx (infer ctx path))
-            paths (write-path-alternatives ctx path path-type)
+            paths (write-path-alternatives ctx path path-type label)
             arg-types (mapv #(infer ctx %) args)]
         (write-map-paths ctx mty path-type paths value arg-types update?)))))
 
@@ -7704,7 +7712,7 @@
     (not= 3 (count inputs)) (apply-arity! ctx node label [3] (count inputs))
     (some #{t/never} inputs) t/never
     :else (let [path-type (eff ctx path-type)]
-            (if-let [paths (write-path-alternatives ctx path path-type)]
+            (if-let [paths (write-path-alternatives ctx path path-type label)]
               (store-map-path-writes ctx source path-type value-node value
                                      (prepare-map-path-writes ctx source paths))
               t/unknown))))
@@ -7718,7 +7726,7 @@
       (if (and (not nested?) (vector-update? ctx source))
         (update-vector-value ctx source selector selector-type f invoke)
         (let [paths (if nested?
-                      (write-path-alternatives ctx selector selector-type)
+                      (write-path-alternatives ctx selector selector-type label)
                       (map-update-paths ctx source selector selector-type))
               writes (prepare-map-path-writes ctx source paths)]
           (if (seq writes)

@@ -249,6 +249,30 @@
   (is (= ["aa"] (keys (sorted-map-by #(compare (count %1) (count %2)) "aa" 1 "bb" 2))))
   (is (thrown? NullPointerException (sorted-map-by nil :a 1 :b 2))))
 
+(deftest associative-writes-check-path-container-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]) (:import [java.time Instant]))
+(s/def ::label string?)
+(s/def ::row (s/keys :req-un [::label]))
+(s/fdef accept :args (s/cat :row ::row) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef scalar-path :args (s/cat :path int?))
+(defn scalar-path [path] (assoc-in {} path \"text\"))
+(defn bad-update [] (update-in {} :path (constantly \"text\")))
+(defn bad-spread [] (apply assoc-in [{} Instant/EPOCH \"text\"]))
+(defn bad-spread-update [] (apply update-in [{} 7 (constantly \"text\")]))
+(defn from-list [] (assoc-in {} (list :label) \"text\"))
+(defn from-spread [] (apply assoc-in [{} [:label] \"text\"]))
+(defn empty-path [] (assoc-in {} nil \"text\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/from-list))
+(a/accept (a/from-spread))
+(a/empty-path)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 7 "TSP2345"] ["api.clj" 8 "TSP2345"]
+            ["api.clj" 9 "TSP2345"] ["api.clj" 10 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest apply-assoc-in-preserves-nested-tuple-positions-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/tuple int? string?))

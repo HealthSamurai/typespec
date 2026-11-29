@@ -12406,6 +12406,19 @@
   (let [domain (guards/input-type type)]
     (if (#{:any :unknown} (:t (t/resolve-t env domain))) t/unknown domain)))
 
+(defn- positional-guard-plan [compiler pattern body]
+  (let [positions (:children pattern)
+        names (mapv :val positions)]
+    (when (and (= :vector (:op pattern)) (<= 1 (count positions) 8)
+               (every? #(and (= :sym (:op %)) (not= '& (:val %))
+                             (empty? (:directives %)) (not (env/tag-node %))) positions)
+               (apply distinct? names))
+      (let [plans (keep-indexed (fn [index name]
+                                  (let [plan (guards/compile-body compiler names body name)]
+                                    (when (guards/useful? plan) [:position index plan])))
+                                names)]
+        (when (seq plans) [:and (vec plans)])))))
+
 (defn- guard-candidate [env [sym entry]]
   (when-let [definition (:definition entry)]
     (let [claim (guard-claim env entry)
@@ -12415,8 +12428,9 @@
           arities (get-in entry [:type :arities])
           inputs (:params (first arities))
           fixed? (and (= 1 (count parts) (count arities)) (= (count fixed) (count inputs))
-                      (nil? rest) (every? #(= :sym (:op %)) fixed)
+                      (nil? rest)
                       (not (:rest (first arities))) (not (:kwargs (first arities))))
+          simple? (every? #(= :sym (:op %)) fixed)
           unary? (and fixed? (= 1 (count fixed)))
           stable? (and (= 1 (get-in env [:root-definitions sym]))
                        (not (dynamic-definition? entry)))
@@ -12424,8 +12438,11 @@
           ctx {:env env :file (:pfile entry) :locals {}}
           compiler (guard-compiler ctx)
           params (mapv :val fixed)
-          plan (when (and unary? stable?) (guards/compile-body compiler params body))
-          projections (when (and (not claim) fixed? stable? (<= 2 (count fixed) 4))
+          plan (when (and unary? stable?)
+                 (if simple?
+                   (guards/compile-body compiler params body)
+                   (when-not claim (positional-guard-plan compiler (first fixed) body))))
+          projections (when (and (not claim) fixed? simple? stable? (<= 2 (count fixed) 4))
                         (into (sorted-map)
                               (keep-indexed (fn [i param]
                                               (let [plan (guards/compile-body compiler params body param)]
@@ -12435,7 +12452,7 @@
                               params))]
       (when (or claim (guards/useful? plan) (seq projections))
         [sym {:claim claim :entry entry :definition definition :ctx ctx
-              :unary? unary? :stable? stable? :domain domain :plan plan
+              :unary? (and unary? (or simple? (some? plan))) :stable? stable? :domain domain :plan plan
               :arity (count inputs) :projections (not-empty projections)}]))))
 
 (defn- compile-guards [env opts]

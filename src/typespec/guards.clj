@@ -470,7 +470,18 @@
   "Return [truthy-type falsy-type]. Exhausting the budget retains the input on both paths."
   [env plan input]
   (let [budget (volatile! 256)]
-    (letfn [(run [[op a b c] ty active]
+    (letfn [(position-parts [member index plan active]
+              (if-let [items (when (= :coll (:t member)) (:items member))]
+                (let [parts (run plan (get items index t/nil-t) active)]
+                  (mapv (fn [part]
+                          (cond
+                            (= t/never part) part
+                            (>= index (count items)) member
+                            :else (let [narrowed (assoc items index part)]
+                                    (assoc member :items narrowed :of (apply t/union narrowed)))))
+                        parts))
+                [member member]))
+            (run [[op a b c] ty active]
               (cond
                 (= t/never ty) [ty ty]
                 (neg? (vswap! budget dec)) [ty ty]
@@ -499,7 +510,12 @@
                   (let [members (vec (take (inc @budget) (t/members env (input-type ty))))]
                     (if (neg? (vswap! budget - (count members)))
                       [ty ty]
-                      (let [parts (mapv #(if (= t/never %) [t/never t/never] (atoms env [op a] %)) members)]
+                      (let [parts (mapv (fn [member]
+                                          (cond
+                                            (= t/never member) [t/never t/never]
+                                            (= :position op) (position-parts member a b active)
+                                            :else (atoms env [op a] member)))
+                                        members)]
                         [(apply t/union (map first parts)) (apply t/union (map second parts))]))))))]
       (run plan input #{}))))
 

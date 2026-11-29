@@ -43,6 +43,31 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest guards-can-refine-destructured-tuple-positions-across-files
+  (let [rules (parse/parse-string "rules.clj" "(ns rules)
+(defn text-row? [[_ text]] (string? text))
+(defn numbered-text? [[position text]] (and (number? position) (string? text)))")
+        api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [rules :as r]))
+(s/def ::row (s/tuple (s/or :index int? :name string?) (s/nilable string?)))
+(s/fdef item :args (s/cat :row ::row) :ret string?)
+(defn item [row] (if (r/text-row? row) (subs (nth row 1) 1) \"\"))
+(s/fdef labels :args (s/cat :rows (s/coll-of ::row :kind vector?)) :ret vector?)
+(defn labels [rows] (mapv (fn [[_ text]] (subs text 1)) (filter r/text-row? rows)))
+(s/fdef numbered :args (s/cat :row ::row) :ret string?)
+(defn numbered [row]
+  (if (r/numbered-text? row) (str (inc (nth row 0)) (subs (nth row 1) 1)) \"\"))
+(s/fdef bad :args (s/cat :row ::row) :ret number?)
+(defn bad [row] (if (r/text-row? row) (inc (nth row 1)) 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/item [1 \"ready\"])
+(a/item [1 nil])
+(a/item [1 42])
+(a/labels [[\"x\" nil] [2 \"done\"]])")
+        issues (:diagnostics (check/check-files [client rules api] {}))]
+    (is (= [["api.clj" 11 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest fixed-arity-guards-refine-arguments-independently-across-files
   (let [rules (parse/parse-string "rules.clj" "(ns rules (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

@@ -2093,6 +2093,11 @@
                  (str "hint " (t/show h) " contradicts the " what ": " (t/show (dissoc actual :platform))))))
     h))
 
+(defn- anonymous-java-parents? [env member]
+  (and (= :class (:t member))
+       (< 1 (count (:interfaces member)))
+       (not (contains? (:source-class-names env) (:name member)))))
+
 (defn- hinted-value-type [env original hint]
   (let [members (t/members env original)
         present (remove #(= :nil (:t %)) members)
@@ -2109,7 +2114,8 @@
                        (when (:null-return (meta original)) t/nil-t))]
     (cond
       (= :never (:t original)) original
-      (and (some #(= :brand (:t %)) present) (every? #(t/sub? env % hint) present)) original
+      (and (some #(or (= :brand (:t %)) (anonymous-java-parents? env %)) present)
+           (every? #(t/sub? env % hint) present)) original
       (and nil-member (= :any (:t hint))) original
       (and (nil? nil-member) (not (:platform original)) (::java-non-null (meta original)))
       (with-meta (dissoc hint :platform) (meta original))
@@ -3153,10 +3159,12 @@
       (when (and (> (count text) 1) (str/ends-with? text ".") (not (str/starts-with? text ".")))
         (symbol (subs text 0 (dec (count text))))))))
 
-(defn- proxy-parent-class [ctx node]
+(defn- proxy-parents [ctx node]
   (let [[parents arguments] (args-of node)]
-    (when (and (= :vector (:op parents) (:op arguments)) (= 1 (count (:children parents))))
-      (class-symbol-name ctx (first (:children parents))))))
+    (when (and (= :vector (:op parents) (:op arguments)) (seq (:children parents)))
+      (let [[primary & interfaces :as names] (mapv #(class-symbol-name ctx %) (:children parents))]
+        (when (and primary (every? #(some-> ^Class (t/load-class %) .isInterface) interfaces))
+          names)))))
 
 (declare ^:private reify-result-type ^:private compiler-value-class)
 
@@ -3178,7 +3186,7 @@
                         (or (str/starts-with? n ".") (str/ends-with? n ".") (= "new" n)
                             (compiler-tagged-fns (:val h))))
                    (case (builtin-head ctx node)
-                     proxy (proxy-parent-class ctx node)
+                     proxy (proxy-parents ctx node)
                      reify (reify-result-type ctx node)
                      if (compiler-value-class ctx node)
                      nil)
@@ -4749,23 +4757,35 @@
                             (compiler-var-class ctx (:val target)))
                    :vector (compiler-vector-class ctx target)
                    nil))
-        direct? (if (and hinted
-                         (or (= "clojure.lang.PersistentVector" inferred)
-                             (= hinted (::catch-class (meta tty)))))
-                  (boolean (seq (java/methods-named hinted mname false)))
-                  (compiler-knows? ctx target))
-        cname (if (and hinted (not= hinted inferred) (not (t/primitives hinted))
-                       (empty? (java/methods-named inferred mname false))
-                       (seq (java/methods-named hinted mname false)))
-                hinted inferred)
         member (single-member ctx (t/remove-nil env tty))
+        multiple-parents? (anonymous-java-parents? env member)
+        hinted-arity? (when (and multiple-parents? hinted)
+                        (some #(= (count arg-nodes) (count (:params %)))
+                              (java/methods-named hinted mname false)))
+        direct? (cond
+                  (and multiple-parents? hinted) hinted-arity?
+                  (and hinted (or (= "clojure.lang.PersistentVector" inferred)
+                                  (= hinted (::catch-class (meta tty)))))
+                  (boolean (seq (java/methods-named hinted mname false)))
+                  :else (compiler-knows? ctx target))
+        cname (cond
+                hinted-arity? hinted
+                (and hinted (not= hinted inferred) (not (t/primitives hinted))
+                     (empty? (java/methods-named inferred mname false))
+                     (seq (java/methods-named hinted mname false))) hinted
+                :else inferred)
         interfaces (or (:interfaces member)
                        (get-in member [:record :interfaces])
                        (get-in env [:source-class-imports :interfaces inferred]))
         source-class (when (and (contains? (:source-class-names env) cname)
                                 (not (java/has-class? cname)))
                        cname)
-        overloads (when source-class (interface-overloads interfaces mname))
+        generated-parents (when (and multiple-parents? (not hinted-arity?))
+                            (cons inferred interfaces))
+        overloads (cond
+                    source-class (interface-overloads interfaces mname)
+                    generated-parents (interface-overloads generated-parents mname))
+        multiple-owners? (and generated-parents (< 1 (count (distinct (map :lookup-class overloads)))))
         source-field? (and (empty? arg-nodes) field-fallback
                            (contains? (get-in env [:source-class-imports :instance-fields inferred]) (munge mname)))
         zero-arg-owner (when source-field?
@@ -4799,15 +4819,22 @@
       :else
       (do
         (check-nil-receiver! ctx target tty)
-        (when (and (java/has-class? cname) (not direct?) (seq (java/methods-named cname mname false)))
-          (let [hint (java/short-name (or source-class cname))]
+        (when (and (java/has-class? cname) (not direct?)
+                   (or overloads (seq (java/methods-named cname mname false))))
+          (if (or multiple-owners? (and generated-parents hinted))
             (report! ctx node "TSP7023"
-                     (str "reflective call, but " (parse/unparse target) " is known to be " hint)
-                     :severity :warning
-                     :fixes [{:title (str "Add hint ^" hint) :risk "safe"
-                              :edits [{:range {:start [(:row (:pos target)) (:col (:pos target))]
-                                               :end [(:row (:pos target)) (:col (:pos target))]}
-                                       :text (str "^" hint " ")}]}])))
+                     (str "reflective call: " mname " on " (parse/unparse target)
+                          (if multiple-owners? " has JVM overloads across its parents"
+                              " has no matching overload on the hinted type"))
+                     :severity :warning)
+            (let [hint (if generated-parents cname (java/short-name (or source-class cname)))]
+              (report! ctx node "TSP7023"
+                       (str "reflective call, but " (parse/unparse target) " is known to be " hint)
+                       :severity :warning
+                       :fixes [{:title (str "Add hint ^" hint) :risk "safe"
+                                :edits [{:range {:start [(:row (:pos target)) (:col (:pos target))]
+                                                 :end [(:row (:pos target)) (:col (:pos target))]}
+                                         :text (str "^" hint " ")}]}]))))
         (java-call (assoc ctx :java-direct? direct?)
                    node member-node cname mname false arg-nodes field-fallback
                    {:receiver tty :overloads overloads :source-class source-class})))))
@@ -12841,7 +12868,7 @@
 
 (defmethod special 'proxy [ctx node _]
   (let [[_ arguments] (args-of node)
-        parent (proxy-parent-class ctx node)
+        [parent & interfaces] (proxy-parents ctx node)
         ^Class class (some-> parent t/load-class)
         final-parent? (and class (Modifier/isFinal (.getModifiers class)))
         constructors (when (and class (not final-parent?))
@@ -12861,7 +12888,7 @@
               (checked-java-overloads (assoc ctx :java-direct? true) node label arg-nodes inputs constructors)
               (report! ctx node "TSP2339" (str label " has no available superclass constructor")))))
         (if parent
-          {:t :class :name parent :interfaces ["clojure.lang.IProxy"]}
+          {:t :class :name parent :interfaces (into ["clojure.lang.IProxy"] interfaces)}
           t/unknown)))))
 
 (defn- java-implementation-input [class-name]

@@ -438,6 +438,43 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest proxy-with-multiple-parents-keeps-their-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn stream []
+  (proxy [java.io.ByteArrayOutputStream Runnable] [8] (run [] nil)))
+(defn handler []
+  (proxy [Runnable java.lang.AutoCloseable] [] (run [] nil) (close [] nil)))
+(defn invalid []
+  (proxy [java.io.ByteArrayOutputStream Runnable] [\"bad\"] (run [] nil)))
+(defn lookup []
+  (proxy [java.util.HashMap java.util.function.Supplier] []
+    (get ([] \"ready\") ([key] (proxy-super get key)))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef consume :args (s/cat :x Runnable) :ret keyword?)
+(defn consume [_] :ok)
+(s/fdef closeable :args (s/cat :x java.lang.AutoCloseable) :ret keyword?)
+(defn closeable [_] :ok)
+(consume (a/stream))
+(closeable (a/handler))
+(.run ^Runnable (a/stream))
+(.close (a/handler))
+(inc (.size ^java.io.ByteArrayOutputStream (a/stream)))
+(inc (.run ^Runnable (a/stream)))
+(.get (a/lookup))
+(.get (a/lookup) :missing)
+(.get (a/lookup) :one :two)
+(.get ^java.util.function.Supplier (a/lookup))
+(.get ^java.util.HashMap (a/lookup))
+(.get ^java.util.function.Supplier (a/lookup) :missing)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 7 "TSP2345"] ["client.clj" 9 "TSP7023"] ["client.clj" 11 "TSP2531"]
+            ["client.clj" 12 "TSP7023"] ["client.clj" 13 "TSP7023"] ["client.clj" 14 "TSP2554"]
+            ["client.clj" 14 "TSP7023"] ["client.clj" 16 "TSP7023"] ["client.clj" 17 "TSP7023"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "Add hint ^java.lang.AutoCloseable" (-> issues second :fixes first :title)))
+    (is (every? #(empty? (:fixes %)) (drop 2 issues)))))
+
 (deftest proxy-preserves-a-single-jvm-parent-type
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn stream [] (proxy [java.io.ByteArrayOutputStream] []))

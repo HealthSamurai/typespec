@@ -999,6 +999,34 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest projected-preconditions-check-string-and-symbol-map-keys
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn login [payload]
+  {:pre [(map? payload) (string? (get payload \"login\"))]}
+  (subs (get payload \"login\") 0))
+(defn empty-route [data]
+  {:pre [(map? data) (contains? data 'route) (nil? (get data 'route))]}
+  :ok)
+(defn nested [data]
+  {:pre [(map? data) (map? (get data \"route\")) (string? (get-in data [\"route\" 'label]))]}
+  (get-in data [\"route\" 'label]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/login {\"login\" \"ok\"})
+(a/login {\"login\" 42})
+(a/login {})
+(a/empty-route {'route nil})
+(a/empty-route {})
+(a/empty-route {'route 42})
+(subs (a/nested {\"route\" {'label \"ok\"}}) 0)
+(a/nested {\"route\" {'label 42}})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2741"]
+            ["client.clj" 6 "TSP2741"] ["client.clj" 7 "TSP2322"]
+            ["client.clj" 9 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= ["route" 'label] (:type-path (last issues))))))
+
 (deftest nested-field-preconditions-use-required-map-prefixes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.string :as str]))
 (defn label [request]

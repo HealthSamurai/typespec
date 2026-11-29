@@ -883,6 +883,13 @@
 (defn- plain-precondition-node? [node]
   (and (empty? (:directives node)) (not (tag-node node))))
 
+(defn- literal-precondition-key [node]
+  (when (plain-precondition-node? node)
+    (case (:op node)
+      (:kw :str) (:val node)
+      (:quote :list) (parse/quoted-symbol node)
+      nil)))
+
 (defn- precondition-projection [file expression]
   (when (plain-precondition-node? expression)
     (case (:op expression)
@@ -890,15 +897,16 @@
       :list
       (let [[head source key & extra] (:children expression)
             op (precondition-head file expression)
-            keys (cond
-                   (and (= :kw (:op head)) (nil? key)) [head]
-                   (seq extra) nil
-                   (and (= 'get op) (= :kw (:op key))) [key]
-                   (and (= 'get-in op) (= :vector (:op key)) (plain-precondition-node? key))
-                   (seq (:children key)))]
-        (when (and keys (every? #(and (= :kw (:op %)) (plain-precondition-node? %)) keys))
+            key-nodes (cond
+                        (and (= :kw (:op head)) (nil? key)) [head]
+                        (seq extra) nil
+                        (= 'get op) [key]
+                        (and (= 'get-in op) (= :vector (:op key)) (plain-precondition-node? key))
+                        (:children key))
+            keys (mapv literal-precondition-key key-nodes)]
+        (when (and (seq keys) (every? some? keys))
           (when-let [[param path] (precondition-projection file source)]
-            [param (into path (map :val) keys)])))
+            [param (into path keys)])))
       nil)))
 
 (defn- precondition-key-facts [env file test]
@@ -909,9 +917,9 @@
       or (disjunction-fact (partial precondition-key-facts env file) test args)
       nil (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
             (precondition-key-facts env file expanded))
-      contains? (when (and (= :sym (:op argument)) (= :kw (:op key)) (empty? more)
-                           (every? plain-precondition-node? [argument key]))
-                  [[(:val argument) nil test [(:val key)]]])
+      contains? (when (and (= :sym (:op argument)) (empty? more) (plain-precondition-node? argument))
+                  (when-let [key (literal-precondition-key key)]
+                    [[(:val argument) nil test [key]]]))
       (let [[expression field-type]
             (cond
               (and (= 'not head) (nil? key)) (negated-nil-test file argument)
@@ -1127,7 +1135,7 @@
 (defn- apply-precondition-field [env type key [param field-type test path] conflict!]
   (let [shape (if (= :map (:t type)) type {:t :map :req {} :opt {} :inferred true})
         current (or (get-in shape [:req key]) (get-in shape [:opt key]) t/unknown)
-        subject (if (= 1 (count path)) (list key param) (list 'get-in param path))
+        subject (if (and (= 1 (count path)) (keyword? key)) (list key param) (list 'get-in param path))
         field (if field-type (combine-preconditions env current field-type test subject conflict!) current)
         required? (or (contains? (:req shape) key) (nil? field-type)
                       (= :mismatch (:status (t/sub-result env t/nil-t field-type))))]

@@ -1310,16 +1310,17 @@
          (#{'defn 'defn-} h)
          (let [parts (defn-parts form)
                sig-node (some-> (:attr parts) (attr-get :t/sig))
+               sig (when sig-node
+                     (t/parse-type (assoc (type-ctx file (fail sig-node))
+                                          :operator-error (operator-errors diags file (:pos sig-node)))
+                                   (parse/node->data sig-node true)))
                sym (qualify (:val (:name parts)))
                capture (get (::wrapped-functions file) (:pos form))
                declaration {:file (cond-> file capture (assoc :locals (:locals capture)))
                             :parts parts :pos (:pos (:name parts)) :bindings (:bindings capture)
                             :definition form
                             :sig-pos (:pos sig-node)
-                            :sig (when sig-node
-                                   (t/parse-type (assoc (type-ctx file (fail sig-node))
-                                                        :operator-error (operator-errors diags file (:pos sig-node)))
-                                                 (parse/node->data sig-node true)))}]
+                            :sig (when-not (-> sig meta ::t/malformed-signature) sig)}]
            (-> acc
                (update-in [:root-definitions sym] (fnil inc 0))
                (cond-> (:conditional? capture) (update :conditional-defns (fnil conj []) [sym declaration])

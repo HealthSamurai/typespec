@@ -144,6 +144,40 @@
           (is (= :hints (get-in result [:env :vars 'api.text/fixed :source])))
           (is (= :extern (get-in result [:env :vars 'api.text/joined :source]))))))))
 
+(deftest malformed-rest-signatures-do-not-install-a-partial-arity
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "api.clj")
+            client (io/file root "src" "client.clj")]
+        (io/make-parents source)
+        (spit source "(ns api)
+(defn valid {:t/sig '[string? & string? :-> string?]}
+  [first & tail] (apply str first tail))
+(defn missing {:t/sig '[string? & :-> string?]}
+  [first & tail] (apply str first tail))
+(defn extra {:t/sig '[string? & int? string? :-> string?]}
+  [first & tail] (apply str first tail))
+(defn repeated {:t/sig '[string? & & :-> string?]}
+  [first & tail] (apply str first tail))
+(defn registered [base & args] (apply str base args))")
+        (spit (io/file root "src" "api.types.edn")
+              "{api/registered ([string? :-> string?] [string? & string? string? :-> string?])}")
+        (spit client "(ns client (:require [api :as a]))
+(a/valid \"a\" \"b\")
+(a/valid \"a\" 42)
+(a/missing \"a\" \"b\")
+(a/extra \"a\" 42)
+(a/repeated \"a\" \"b\")
+(a/registered \"a\" \"b\")")
+        (let [{:keys [env diagnostics]} (main/run-check root nil {})]
+          (is (= [["src/api.clj" 4 "TSP9001"] ["src/api.clj" 6 "TSP9001"] ["src/api.clj" 8 "TSP9001"]
+                  ["src/api.types.edn" 1 "TSP9003"] ["src/client.clj" 3 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+              (pr-str diagnostics))
+          (is (= [:sig :hints :hints :hints :hints]
+                 (mapv #(get-in env [:vars % :source])
+                       ['api/valid 'api/missing 'api/extra 'api/repeated 'api/registered]))))))))
+
 (deftest sidecars-refine-static-spec-types-without-changing-validation
   (with-project []
     (fn [root]

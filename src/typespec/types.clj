@@ -1731,15 +1731,22 @@
 (defn parse-sig
   "[A B :-> R], [A & B :-> R], or a list of such vectors."
   [ctx form]
-  (let [one (fn [v]
-              (let [[ps [arrow ret & extra]] (split-with #(not= :-> %) v)
-                    [fixed [_ r]] (split-with #(not= '& %) ps)]
-                (if (or (not= :-> arrow) extra (= 1 (count (drop-while #(not= :-> %) v))))
-                  (do ((:fail ctx) v) nil)
-                  {:params (mapv #(parse-type ctx %) fixed) :rest (when r (parse-type ctx r)) :ret (parse-type ctx ret)})))]
-    (cond (vector? form) (if-let [a (one form)] {:t :fn :arities [a]} unknown)
-          (and (seq? form) (seq form) (every? vector? form)) {:t :fn :arities (vec (keep one form))}
-          :else (do ((:fail ctx) form) unknown))))
+  (let [malformed (vary-meta unknown assoc ::malformed-signature true)
+        one (fn [v]
+              (let [[params [arrow ret :as result]] (split-with #(not= :-> %) v)
+                    [fixed [_ rest-type :as tail]] (split-with #(not= '& %) params)]
+                (if (and (= :-> arrow) (= 2 (count result))
+                         (or (empty? tail) (and (= 2 (count tail)) (not= '& rest-type))))
+                  {:params (mapv #(parse-type ctx %) fixed)
+                   :rest (when (seq tail) (parse-type ctx rest-type))
+                   :ret (parse-type ctx ret)}
+                  (do ((:fail ctx) v) nil))))
+        shapes (cond (vector? form) [form]
+                     (and (seq? form) (seq form) (every? vector? form)) form)]
+    (if shapes
+      (let [arities (mapv one shapes)]
+        (if (every? some? arities) {:t :fn :arities arities} malformed))
+      (do ((:fail ctx) form) malformed))))
 
 (defn- parse-all [ctx form]
   (let [[_ declarations body & extra] form

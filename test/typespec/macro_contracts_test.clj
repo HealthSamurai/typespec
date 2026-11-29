@@ -39,6 +39,29 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest expression-macro-results-are-typed-across-files-and-wrappers
+  (let [framework (parse/parse-string "demo/i18n.clj"
+                    "(ns demo.i18n (:require [clojure.spec.alpha :as s]))
+(s/def ::text string?)
+(defmacro translate [& args] `(str ~@args))
+(defmacro label [& args] `(translate \"Label: \" ~@args))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [demo.i18n :as i]))
+(subs (i/translate \"value\") 0)
+(subs (i/label \"value\") 0)
+(inc (i/translate \"value\"))
+(i/translate \"value\" (inc :wrong))")
+        opts {:macro-contracts '{demo.i18n/translate {:shape :expression-args :ret :demo.i18n/text}}}
+        result (check/check-files [client framework] opts)
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= :demo.i18n/text (get-in result [:env :macro-contracts 'demo.i18n/translate :ret :name])))
+    (let [invalid (assoc-in opts [:macro-contracts 'demo.i18n/translate :ret] :demo.i18n/missing)
+          issues (:diagnostics (check/check-files [framework client] invalid))]
+      (is (some #(and (= "TSP9004" (:code %)) (re-find #"unknown type reference" (:message %))) issues)))))
+
 (deftest configured-macro-expression-arguments-retain-caller-types
   (let [framework (parse/parse-string "framework.clj" "(ns framework)
 (defmacro tracef [enabled & args] `(when ~enabled (str ~@args)))")

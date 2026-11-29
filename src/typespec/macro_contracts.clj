@@ -35,6 +35,10 @@
        (every? #{:shape :read-schemas? :registry-def} (keys contract))
        (malli-schema-options? contract)))
 
+(defn- expression-args-definition? [contract]
+  (and (map? contract) (= :expression-args (:shape contract))
+       (every? #{:shape :ret} (keys contract))))
+
 (defn- keyword-options [nodes]
   (when (even? (count nodes))
     (let [pairs (partition 2 nodes)]
@@ -476,8 +480,10 @@
             (when (built-in? sym)
               (throw (ex-info "this form already has a built-in rule" {})))
             (cond
-              (or (malli-definition? contract) (malli-method-definition? contract) (setting-definition? contract)
-                  (= {:shape :expression-args} contract)) (assoc acc sym contract)
+              (or (malli-definition? contract) (malli-method-definition? contract) (setting-definition? contract))
+              (assoc acc sym contract)
+              (expression-args-definition? contract)
+              (assoc acc sym (cond-> contract (contains? contract :ret) (update :ret parse)))
               (and (map? contract)
                    (= #{:shape :bindings :ret} (set (keys contract)))
                    (= :binding-body (:shape contract))
@@ -489,7 +495,7 @@
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
-                                   " {:shape :setting-accessors}, or {:shape :expression-args}") {})))
+                                   " {:shape :setting-accessors}, or {:shape :expression-args :ret type}") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))

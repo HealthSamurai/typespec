@@ -6950,6 +6950,27 @@
         t/unknown))
     (apply-arity! ctx node label ["3+"] (count inputs))))
 
+(defn- some-fn-result [ctx node stages args]
+  (if (> (* (count stages) (count args)) map-path-budget)
+    t/unknown
+    (let [env (:env ctx)
+          [prefix rest-args] (split-at 3 args)
+          few-stages? (<= (count stages) 3)
+          keep-last? (and few-stages? (empty? rest-args))
+          prefix-calls (for [stage stages, arg prefix] [stage arg])
+          rest-calls (if few-stages?
+                       (for [arg rest-args, stage stages] [stage arg])
+                       (for [stage stages, arg rest-args] [stage arg]))]
+      (loop [[[stage arg] & more] (concat prefix-calls rest-calls) result t/never]
+        (if stage
+          (let [value (eff ctx (call-inferred-target ctx node stage [arg]))
+                found (t/union result (truth-part env value true))]
+            (cond
+              (and keep-last? (empty? more)) (t/union result value)
+              (= t/never (truth-part env value false)) found
+              :else (recur more found)))
+          (t/union result t/nil-t))))))
+
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator]} args]
   (case op
     :unary-identity (if (or (:guards-disabled? ctx)
@@ -6963,6 +6984,7 @@
                           collection-reducer
                           (reduction-result ctx node (with-meta type {::collection-reducer collection-reducer}) args)
                           :else (call-inferred-target ctx node target args)))
+    :some-fn (some-fn-result ctx node stages args)
     :juxt (let [prefix (constructed-vector ctx (mapv #(call-inferred-target ctx node % args) stages))]
             (if (or (nil? spread) (= t/never prefix))
               prefix
@@ -9294,6 +9316,18 @@
   (if-let [functions (seq (args-of node))]
     (juxt-type (mapv #(inferred-call-target ctx head %) functions))
     (do (report! ctx node "TSP2554" "juxt expects at least one function") t/unknown)))
+
+(defmethod special 'some-fn [ctx node head]
+  (if-let [functions (seq (args-of node))]
+    (let [stages (mapv #(inferred-call-target ctx head %) functions)]
+      (if (some #(= t/never (:type %)) stages)
+        t/never
+        (t/with-assumption
+         {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
+                           :deferred-call {:op :some-fn :stages stages}}]}
+         (some (comp t/assumption :type) stages))))
+    (do (report! ctx node "TSP2554" "some-fn expects at least one function")
+        t/unknown)))
 
 (defmethod special 'fnil [ctx node head]
   (let [[function & defaults :as args] (args-of node)]

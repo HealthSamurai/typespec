@@ -11,6 +11,42 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest some-fn-checks-reachable-callbacks-in-clojure-order
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::first-label (s/nilable string?))
+(s/def ::other-label string?)
+(s/fdef title :args (s/cat :input (s/keys :req-un [::other-label] :opt-un [::first-label])) :ret string?)
+(defn title [input] ((some-fn :first-label :other-label) input))
+(defn picker [] (some-fn :one :two))
+(defn guarded [] ((some-fn :first inc) {:first \"label\"}))
+(defn invalid [] ((some-fn :first inc) {}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/title {:other-label \"label\"}) 0)
+(inc (a/title {:other-label \"label\"}))
+(subs (a/guarded) 0)
+(inc (first (mapv (a/picker) [{:two 4}])))
+(inc (apply (a/picker) [{:two 4}]))
+((a/picker) {:two :earlier-argument} {:one :earlier-function})
+((a/picker) {} {} {} {:two :earlier-argument} {:one :earlier-function})
+((some-fn :one :two :three :four) {} {} {} {:two :earlier-argument} {:one :earlier-function})
+((a/picker) {:two false})
+((some-fn :one :two :three :four) {:four false})
+((a/picker))
+(some-fn)")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 8 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 13 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= [":earlier-function" ":earlier-argument" ":earlier-function" "false" "nil?" "nil?"]
+           (mapv #(main/type-at result "client.clj" % 1) (range 7 13)))))
+  (is (= [:earlier-function :earlier-argument :earlier-function false nil]
+         [((some-fn :one :two) {:two :earlier-argument} {:one :earlier-function})
+          ((some-fn :one :two) {} {} {} {:two :earlier-argument} {:one :earlier-function})
+          ((some-fn :one :two :three :four) {} {} {} {:two :earlier-argument} {:one :earlier-function})
+          ((some-fn :one :two) {:two false})
+          ((some-fn :one :two :three :four) {:four false})])))
+
 (deftest captured-position-callbacks-use-invocation-types-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::row (s/tuple string? int?))

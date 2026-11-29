@@ -147,6 +147,35 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest extended-record-constructors-preserve-disjoint-key-values
+  (let [result (checked
+                "(ns sample.items (:require [clojure.spec.alpha :as s]))
+(defrecord Entry [^long id ^String label])
+(s/def ::id int?)
+(s/def ::label string?)
+(s/def ::tag keyword?)
+(s/def ::tagged (s/keys :req-un [::id ::label ::tag]))
+(s/fdef consume :args (s/cat :entry ::tagged) :ret string?)
+(defn consume [{:keys [label tag]}] (str label (name tag)))
+(s/fdef same-type :args (s/cat :entry #(instance? Entry %)) :ret #(instance? Entry %))
+(defn same-type [entry] entry)"
+                "(ns sample.client (:require [sample.items :as d]) (:import [sample.items Entry]))
+(d/consume (Entry. 1 \"ok\" {:meta true} {:tag :done}))
+(d/consume (new Entry 2 \"ok\" nil {:tag :done} 0 0))
+(d/consume (new Entry 3 \"wrong\" nil {:tag \"not-keyword\"}))
+(subs (.-label (Entry. 1 \"ok\" nil nil)) 0)
+(subs (.-label (Entry. 1 :wrong nil nil)) 0)
+(inc (:missing (Entry. 1 \"ok\" nil nil)))
+(d/same-type (dissoc (Entry. 1 \"ok\" nil {:tag :done}) :tag))
+(d/same-type (dissoc (Entry. 1 \"ok\" nil {:tag :done}) :id))
+(inc (:id (Entry. 1 \"ok\" nil {:id :duplicate})))
+(inc (get (Entry. 1 \"ok\" nil {:id :duplicate}) :unwritten))")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2531"] ["client.clj" 9 "TSP2345"] ["client.clj" 11 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest nominal-record-contracts-preserve-declared-key-types
   (let [result (checked
                 "(ns sample.records (:require [clojure.spec.alpha :as s]))
@@ -168,8 +197,8 @@
 (let [[id score] (r/metrics (Entry. 5 1.25 :note))] (inc id) (+ score 0.25))
 (r/metrics (Other. 1 2.5))
 (subs (:ledger-id (Entry. 1 2.5 \"note\") \"missing\") 0)
-(inc (get (new Entry 1 2.5 \"note\" nil {:extra 42}) :note))
-(inc (get (new Entry 1 2.5 \"note\" nil {:extra 42}) :ledger_id))")
+(inc (get (new Entry 1 2.5 \"note\" nil {:ledger-id :duplicate}) :note))
+(inc (get (new Entry 1 2.5 \"note\" nil {:ledger-id :duplicate}) :ledger_id))")
         issues (:diagnostics result)]
     (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
             ["client.clj" 5 "TSP210-01"] ["client.clj" 6 "TSP210-01"]]

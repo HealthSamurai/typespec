@@ -2398,6 +2398,27 @@
                  shape)]
     (t/with-assumption result (some t/assumption inputs))))
 
+(defn- record-with-extension [ctx record extension]
+  (let [fields (:req record)
+        members (t/members (:env ctx) (eff ctx extension))
+        disjoint? (fn [member]
+                    (case (:t member)
+                      :nil true
+                      :map (and (:complete-keys? member)
+                                (not (:map-index member))
+                                (not-any? #(or (contains? (:req member) %) (contains? (:opt member) %))
+                                          (keys fields)))
+                      false))
+        result (if (every? disjoint? members)
+                 (apply t/union
+                        (for [member members]
+                          (if (= :nil (:t member))
+                            record
+                            (assoc (reduce-kv assoc-map-key (dissoc member :fresh :record) fields)
+                                   :record (:record record)))))
+                 (t/class-type (get-in record [:record :class])))]
+    (t/with-assumption result (or (t/assumption record) (t/assumption extension)))))
+
 (defn- specialize-call-return [ctx node arity arg-types]
   (let [inputs (if-let [captured (:captured-args arity)]
                  (into captured arg-types)
@@ -3828,7 +3849,7 @@
 
 (defn- constructor-call [ctx node cname arg-nodes]
   (let [source (get-in ctx [:env :source-class-imports :constructors cname])
-        positional (first source)
+        source-match (some #(when (= (count arg-nodes) (count (:params %))) %) source)
         ^Class cls (when (and cname (not source)) (t/load-class cname))
         constructors (or source (when cls (java/constructors cls)))
         abstract? (and cls (Modifier/isAbstract (.getModifiers cls)))
@@ -3847,8 +3868,11 @@
                                   node (str "the " shown " constructor") arg-nodes arg-types constructors))))
     (cond
       (some #(= :never (:t %)) arg-types) t/never
-      (and (:record positional) (= (count arg-types) (count (:params positional))))
-      (specialize-record-return ctx node positional arg-types)
+      (:record source-match)
+      (let [record (specialize-record-return ctx node source-match arg-types)]
+        (if-let [extension-index (:record-extension-index source-match)]
+          (record-with-extension ctx record (nth arg-types extension-index))
+          record))
       ;; Direct instantiation of Object produces a concrete value.
       (= cname "java.lang.Object") {:t :class :name cname}
       cname (t/class-type cname)

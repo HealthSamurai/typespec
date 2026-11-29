@@ -210,10 +210,12 @@
   (let [field-nodes (:children fields)
         params (mapv #(source-field-class file %) field-nodes)]
     (if (= 'defrecord operator)
-      (let [layout (record-fields file field-nodes)]
-        [{:params params :record-fields layout :record (record-layout class-name interfaces layout)}
-         {:params (into params ["java.lang.Object" "java.lang.Object"])}
-         {:params (into params ["java.lang.Object" "java.lang.Object" "int" "int"])}])
+      (let [layout (record-fields file field-nodes)
+            positional {:params params :record-fields layout :record (record-layout class-name interfaces layout)}
+            extended (assoc positional :record-extension-index (inc (count params)))]
+        [positional
+         (assoc extended :params (into params ["java.lang.Object" "java.lang.Object"]))
+         (assoc extended :params (into params ["java.lang.Object" "java.lang.Object" "int" "int"]))])
       [{:params params}])))
 
 (defn- mutable-field? [field]

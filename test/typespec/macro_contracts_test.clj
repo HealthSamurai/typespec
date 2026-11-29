@@ -293,6 +293,37 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-endpoints-check-response-schemas-before-encoding
+  (let [schema (parse/parse-string "schema.clj" "(ns schema (:require [registry :as r]))
+(r/def ::label :string)
+(r/def ::response [:map [:label ::label] [:count [:int {:min 1}]]])")
+        logic (parse/parse-string "logic.clj" "(ns logic (:require [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (str value))")
+        api (parse/parse-string "api.clj" "(ns api (:require [framework :as f] [logic :as l] [schema :as s]))
+(f/defendpoint :get \"/good\" :- ::s/response
+  []
+  {:label (l/label \"ok\") :count 1})
+(f/defendpoint :get \"/wrong\" :- ::s/response
+  []
+  {:label 123 :count 0})
+(f/defendpoint :get \"/missing\" :- [:map [:label :string]]
+  []
+  {:other \"ok\"})
+(f/defendpoint :get \"/empty\" :- :string [])
+(f/defendpoint :get \"/nilable\" :- [:maybe :string] [] nil)
+(f/defendpoint :get \"/throw\" :- :string [] (throw (Exception. \"no response\")))
+(f/defendpoint :get \"/opaque\" :- unknown-schema [] [])")
+        opts {:macro-contracts
+              '{framework/defendpoint {:shape :malli-defendpoint
+                                       :read-schemas? true :registry-def registry/def}}}
+        issues (:diagnostics (check/check-files [api logic schema] opts))]
+    (is (= [[7 "TSP2322"] [7 "TSP2322"] [10 "TSP2741"] [11 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #"value of :label" (:message (first issues))))
+    (is (re-find #"value of :count" (:message (second issues))))))
+
 (deftest syntax-quoted-constructors-check-only-forwarded-runtime-expressions
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.util ArrayList]))
 (defn validate [forms] (assert (sequential? forms)))

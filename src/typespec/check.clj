@@ -11271,12 +11271,14 @@
   (let [file (:file ctx)
         context (env/type-ctx (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])) nil)
         registry (get-in ctx [:env :malli-registries (:registry-def contract)])]
-    (if-let [{:keys [params body]} (macros/endpoint-body context contract registry args)]
+    (if-let [{:keys [params body return-type]} (macros/endpoint-body context contract registry args)]
       (let [body-ctx (reduce (fn [c {:keys [binding type]}]
                               (record! c binding type)
                               (bind-pattern c binding type))
-                            (dissoc ctx :load-time? :recur-types) params)]
-        (infer-body body-ctx body))
+                            (dissoc ctx :load-time? :recur-types) params)
+            actual (infer-body body-ctx body return-type)]
+        (when return-type
+          (check-return! body-ctx (or (last body) head) actual return-type "Malli endpoint response")))
       (report! ctx head "TSP7031"
                (str "macro " (:val head) " does not match the supported Malli endpoint")
                :severity :warning)))

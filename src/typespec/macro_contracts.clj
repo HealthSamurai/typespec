@@ -478,21 +478,24 @@
   [context {:keys [read-schemas?]} registry [method route & tail]]
   (when (and (= :kw (:op method)) (#{:get :post :put :delete :patch} (:val method))
              (endpoint-route? route))
-    (let [tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
+    (let [response-schema (when (= :- (:val (first tail))) (second tail))
+          tail (if response-schema (drop 2 tail) tail)
           tail (if (= :str (:op (first tail))) (rest tail) tail)
           tail (if (= :map (:op (first tail))) (rest tail) tail)
           [params & body] tail]
       (when (= :vector (:op params))
         (let [{:keys [async] :as parsed} (s/conform ::endpoint-params (:children params))]
           (when-not (= ::s/invalid parsed)
-            (let [callbacks (when async (map (fn [k] {:binding (get async k)}) [:respond :raise]))
+            (let [read-schema (when read-schemas? (partial malli-schema-type registry context))
+                  callbacks (when async (map (fn [k] {:binding (get async k)}) [:respond :raise]))
                   params (concat callbacks (keep parsed [:route :query :body :request]))]
               {:params (mapv (fn [{:keys [binding annotation]}]
                                {:binding binding
-                                :type (or (when (and read-schemas? (:schema annotation))
-                                            (malli-schema-type registry context (:schema annotation)))
+                                :type (or (when (and read-schema (:schema annotation))
+                                            (read-schema (:schema annotation)))
                                           t/unknown)})
                              params)
+               :return-type (when (and read-schema response-schema) (read-schema response-schema))
                :body body})))))))
 
 (defn- declaration-symbol [file form]

@@ -124,16 +124,15 @@
     (is (= [[:inconclusive :overload]] (statuses (compare-api single-union split-union))))
     (is (empty? (compare-api split-union single-union)))))
 
-(deftest cannot-claim-a-break-when-structural-variants-may-cover-a-union
+(deftest equivalent-tagged-map-unions-are-compatible
   (let [specs "(s/def :a/tag #{:a})
 (s/def :b/tag #{:b})
 (s/def ::tag #{:a :b})"
         old (str specs "(s/fdef f :args (s/cat) :ret
                           (s/or :a (s/keys :req-un [:a/tag]) :b (s/keys :req-un [:b/tag])))")
-        new (str specs "(s/fdef f :args (s/cat) :ret (s/keys :req-un [::tag]))")
-        issue (first (compare-api old new))]
-    (is (= [:inconclusive :return [:structural-union]]
-           ((juxt :status :kind :reasons) issue)))))
+        new (str specs "(s/fdef f :args (s/cat) :ret (s/keys :req-un [::tag]))")]
+    (is (empty? (compare-api old new)))
+    (is (empty? (compare-api new old)))))
 
 (deftest distinguishes-removing-a-public-var-from-dropping-its-contract
   (let [old "(s/fdef f :args (s/cat :x int?) :ret int?) (defn f [x] x)"]

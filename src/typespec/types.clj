@@ -818,6 +818,33 @@
 
 (declare seqable-type)
 
+(defn- finite-keyword-tags [env type]
+  (let [values (vec (take 9 (members env type)))]
+    (when (and (<= 1 (count values) 8)
+               (every? #(and (= :lit (:t %)) (keyword? (:val %))) values))
+      values)))
+
+(defn- tagged-map-sub? [env source targets]
+  (when (and (= :map (:t source)) (next targets))
+    (let [rows (vec (take 17 (filter #(= :map (:t %)) targets)))]
+      (when (<= 2 (count rows) 16)
+        (some (fn [[key type]]
+                (when (#{:union :ref} (:t type))
+                  (let [tags (finite-keyword-tags env type)]
+                    (when (next tags)
+                      (let [row-tags (mapv (fn [row]
+                                            [row (some->> (finite-keyword-tags env (get-in row [:req key]))
+                                                          (into #{} (map :val)))])
+                                          rows)]
+                        (when (every? second row-tags)
+                          (every? (fn [tag]
+                                    (let [variant (assoc-in source [:req key] tag)]
+                                      (some (fn [[row names]]
+                                              (and (contains? names (:val tag)) (sub1? env variant row)))
+                                            row-tags)))
+                                  tags)))))))
+              (:req source))))))
+
 (defn- ordinary-sub? [env s t]
   (if (> *depth* 12)
     (inconclusive! :depth)
@@ -826,6 +853,7 @@
         (every? (fn [s1]
                   (or (and (= :sequential (:kind s1)) (every? (set tt) (:types seqable-type)))
                       (some #(sub1? env s1 %) tt)
+                      (tagged-map-sub? env s1 tt)
                       ;; A structural value can be covered by several alternatives
                       ;; even when it is not contained in any one of them.
                       (when (and *contract-subtyping* (#{:map :coll} (:t s1))

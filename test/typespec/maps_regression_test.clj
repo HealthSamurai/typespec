@@ -16,6 +16,41 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest finite-map-discriminators-are-checked-against-whole-alternatives
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def :one/kind #{:one})
+(s/def :two/kind #{:two})
+(s/def ::kind #{:one :two})
+(s/def :extra/kind #{:one :two :extra})
+(s/def :one/value int?)
+(s/def :two/value string?)
+(s/def ::value int?)
+(s/def ::known (s/or :one (s/keys :req-un [:one/kind]) :two (s/keys :req-un [:two/kind])))
+(s/def ::payload (s/or :one (s/keys :req-un [:one/kind :one/value]) :two (s/keys :req-un [:two/kind :two/value])))
+(s/fdef accept :args (s/cat :item ::known))
+(defn accept [item] (:kind item))
+(s/fdef payload :args (s/cat :item ::payload))
+(defn payload [item] (:value item))
+(s/fdef either :args (s/cat :item (s/keys :req-un [::kind])))
+(defn either [item] (accept item))
+(s/fdef outside :args (s/cat :item (s/keys :req-un [:extra/kind])))
+(defn outside [item] (accept item))
+(s/fdef incompatible :args (s/cat :item (s/keys :req-un [::kind ::value])))
+(defn incompatible [item] (payload item))
+(s/fdef accept-rows :args (s/cat :rows (s/coll-of ::known :kind vector?)))
+(defn accept-rows [rows] rows)
+(s/fdef either-rows :args (s/cat :rows (s/coll-of (s/keys :req-un [::kind]) :kind vector?)))
+(defn either-rows [rows] (accept-rows rows))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/either {:kind :one})
+(a/either {:kind :two})
+(a/either {:kind :extra})
+(a/either-rows [{:kind :one} {:kind :two}])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 18 "TSP2345"] ["api.clj" 20 "TSP2345"] ["client.clj" 4 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest keyword-lookup-in-a-map-or-scalar-union-is-nilable
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [clojure.spec.alpha :as s]))

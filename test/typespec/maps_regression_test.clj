@@ -16,6 +16,26 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest direct-dissoc-checks-arity-and-target-when-removing-a-key
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/fdef accept :args (s/cat :value (s/keys :req-un [::label])) :ret string?)
+(defn accept [x] (:label x))
+(defn keep-label [] (dissoc {:label \"ok\" :unused true} :unused))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/keep-label))
+(inc (dissoc 7))
+(inc (apply dissoc [7]))
+(dissoc)
+(dissoc 42 :key)
+(dissoc (java.util.HashMap.) :key)
+(apply dissoc [42 :key])
+(nil? (dissoc nil :key))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[5 "TSP2554"] [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest direct-assoc-checks-arity-pairs-and-target-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

@@ -38,7 +38,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         assoc-call
+         assoc-call dissoc-call
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind)
@@ -7037,8 +7037,8 @@
                        (or (map-index-domain member) (forget-map-keys ctx member)))))))))))
 
 (defmethod special 'dissoc [ctx node _]
-  (let [[m & keys] (args-of node)]
-    (dissoc-input-types ctx (infer ctx m) keys nil)))
+  (let [args (args-of node)]
+    (dissoc-call ctx node "dissoc" args (mapv #(infer ctx %) args))))
 
 (defn- map-update-paths [ctx source node key-type]
   (if-let [key (stable-map-key node)]
@@ -7442,6 +7442,16 @@
                              (map (fn [[key _ :as pair] [kt vt]]
                                     [pair [(quoted-map-key-type key kt) vt]])
                                   (partition 2 (rest nodes)) (partition 2 (rest inputs))))))))
+
+(defn- dissoc-call [ctx node label nodes inputs]
+  (cond
+    (empty? inputs) (apply-arity! ctx node label ["1+"] 0)
+    (some #{t/never} inputs) t/never
+    :else
+    (let [target (first inputs)]
+      (when (next inputs)
+        (check-collection-target! ctx (first nodes) target "clojure.lang.IPersistentMap"))
+      (dissoc-input-types ctx target (rest nodes) (subvec inputs 1)))))
 
 (defn- apply-key-lookup [ctx node label key args]
   (let [[source not-found] args
@@ -7914,12 +7924,7 @@
                             (when (seq items)
                               (check-collection-target! ctx (first nodes) target "clojure.lang.IPersistentCollection"))
                             (conj-input-types ctx target (rest nodes) items))
-                          (= 'dissoc constructor)
-                          (if-let [target (first types)]
-                            (do (when (next types)
-                                  (check-collection-target! ctx (first nodes) target "clojure.lang.IPersistentMap"))
-                                (dissoc-input-types ctx target (rest nodes) (subvec types 1)))
-                            (apply-arity! ctx node label ["1+"] 0))
+                          (= 'dissoc constructor) (dissoc-call ctx node label nodes types)
                           selector (checked-key-selection ctx node label nodes types)
                           (or (some? positional-index) (some? entry-index))
                           (if (= 1 (count types))

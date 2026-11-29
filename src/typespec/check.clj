@@ -13,6 +13,7 @@
             [typespec.java :as java]
             [typespec.core-types :as core]
             [typespec.guards :as guards]
+            [typespec.recursive-types :as recursive]
             [typespec.macro-contracts :as macros])
   (:import [clojure.lang Reflector]
            [java.lang.reflect Modifier]
@@ -154,7 +155,7 @@
         one (fn [m]
               (case (:t m)
                 :map (cond (contains? (:req m) k) [:req (get (:req m) k)]
-                           (contains? (:opt m) k) [:opt (get (:opt m) k)]
+                           (contains? (:opt m) k) [:opt (get (:opt m) k) (contains? (:unchecked-keys m) k)]
                            (:map-index m) (indexed-map-entry env (:map-index m) k)
                            (:complete-keys? m) [:absent nil]
                            spec [:opt spec]
@@ -182,17 +183,20 @@
           (some #(= :missing (first %)) rs) {:status :missing}
           (every? #(= :req (first %)) rs) {:status :req :type (ty-of)}
           (every? #(= :unknown (first %)) rs) {:status :unknown :type (ty-of)}
-          :else {:status :opt :type (ty-of)})))
+          :else {:status :opt :type (ty-of)
+                 :unchecked-presence? (every? (fn [[status _ unchecked?]]
+                                                (or (#{:req :unknown} status) unchecked?)) rs)})))
 
 (defn- key-info
   "{:type :optional? :declared?} for reading key k from a value of type ty; reports unknown keys at node."
   [ctx ty k node & [path?]]
   (let [env (:env ctx)
-        {:keys [status type]} (lookup-key ctx ty k path?)
+        {:keys [status type unchecked-presence?]} (lookup-key ctx ty k path?)
         spec-keys (keys (:specs env))]
     (case status
       :req {:type type :optional? (t/nilable? env ty) :declared? true :status :req}
-      :opt {:type type :optional? true :declared? true}
+      :opt {:type type :optional? true :declared? true
+            :unchecked-presence? (and unchecked-presence? (not (t/nilable? env ty)))}
       :nil {:type t/never :optional? true :declared? true}
       :absent {:type t/never :optional? true :declared? true}
       :unknown (do (when (and (qualified-keyword? k) (not (get-in env [:specs k]))
@@ -201,7 +205,7 @@
                      (report! ctx node "TSP2304" (str "no spec for " k (hint-suffix k spec-keys))))
                    ;; nothing is known about the map: nil is not checked, as for other platform types
                    {:type (if (#{:unknown :any} (:t type)) type (assoc type :platform true))
-                    :optional? (boolean path?) :declared? false})
+                    :optional? (boolean path?) :declared? false :unchecked-presence? true})
       :missing (do (report! ctx node "TSP2339"
                             (str k " is not a key of " (t/show (t/remove-nil env ty))
                                  (hint-suffix k (concat (mapcat #(concat (keys (:req %)) (keys (:opt %))) (map-members ctx ty))
@@ -296,8 +300,11 @@
         am (remove #(= :nil (:t %)) (t/members env actual))
         em (remove #(= :nil (:t %)) (t/members env expected))]
     (when (and (= 1 (count am) (count em)) (= :map (:t (first am)) (:t (first em))) (not (t/nilable? env actual)))
-      (when-let [k (first (remove #(contains? (:req (first am)) %) (keys (:req (first em)))))]
-        [k (contains? (:opt (first am)) k)]))))
+      (let [source (first am)]
+        (when-let [k (first (remove #(or (contains? (:req source) %)
+                                        (recursive/presence-unchecked? source %))
+                                    (keys (:req (first em)))))]
+          [k (contains? (:opt source) k)])))))
 
 (defn- collection-problem [ctx actual expected]
   (let [env (:env ctx)
@@ -5767,11 +5774,16 @@
                       :else t/unknown)))
            (t/assumption path-type)))))))
 
+(defn- forget-unchecked-key [shape key]
+  (if-let [remaining (not-empty (disj (:unchecked-keys shape) key))]
+    (assoc shape :unchecked-keys remaining)
+    (dissoc shape :unchecked-keys)))
+
 (defn- assoc-map-key [m k ty]
-  (-> m (dissoc :fresh) (assoc-in [:req k] ty) (update :opt dissoc k)))
+  (-> m (dissoc :fresh) (assoc-in [:req k] ty) (update :opt dissoc k) (forget-unchecked-key k)))
 
 (defn- dissoc-map-key [shape key track-absence?]
-  (cond-> (-> shape (update :req dissoc key) (update :opt dissoc key))
+  (cond-> (-> shape (update :req dissoc key) (update :opt dissoc key) (forget-unchecked-key key))
     (and track-absence? (not (:complete-keys? shape))) (assoc-in [:opt key] t/never)))
 
 (defn- map-assoc-source? [member]
@@ -6207,10 +6219,11 @@
 (defn- project-map-keys [ctx source keys]
   (reduce (fn [shape [node key-type]]
             (let [k (:val key-type)
-                  {:keys [type optional? declared?]} (key-info ctx source k node)]
+                  {:keys [type optional? declared? unchecked-presence?]} (key-info ctx source k node)]
               (if (= t/never type)
                 shape
-                (assoc-in shape [(if (or optional? (not declared?)) :opt :req) k] type))))
+                (cond-> (assoc-in shape [(if (or optional? (not declared?)) :opt :req) k] type)
+                  unchecked-presence? (update :unchecked-keys (fnil conj #{}) k)))))
           empty-map-shape keys))
 
 (defmethod special 'select-keys [ctx node _]

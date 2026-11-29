@@ -162,17 +162,26 @@
 (defn- unknown-proof [reason] {:status :inconclusive :reasons #{reason}})
 (defn- mismatch [a b] {:status :mismatch :actual a :expected b})
 
+(defn presence-unchecked?
+  "The original source of an optional map key had no checked presence information."
+  [shape k]
+  (and (contains? (:unchecked-keys shape) k)
+       (contains? (:opt shape) k)
+       (not= :never (get-in shape [:opt k :t]))))
+
 (defn- map-obligation [a b strict-contracts?]
   (let [required (sort-by pr-str (keys (:req b)))
         optional (sort-by pr-str (keys (:opt b)))
+        unchecked (set (filter #(presence-unchecked? a %) required))
         source-field #(or (get (:req a) %) (get (:opt a) %))]
-    (if-let [missing (first (remove #(contains? (:req a) %) required))]
+    (if-let [missing (first (remove #(or (contains? (:req a) %) (unchecked %)) required))]
       (assoc (mismatch a b) :path [missing] :missing-key missing)
-      {:all (into (mapv (fn [k] [k (get (:req a) k) (get (:req b) k)]) required)
-                  (for [k optional
-                        :let [source (or (source-field k) (when strict-contracts? {:t :any}))]
-                        :when source]
-                    [k source (get (:opt b) k)]))})))
+      (cond-> {:all (into (mapv (fn [k] [k (source-field k) (get (:req b) k)]) required)
+                          (for [k optional
+                                :let [source (or (source-field k) (when strict-contracts? {:t :any}))]
+                                :when source]
+                            [k source (get (:opt b) k)]))}
+        (seq unchecked) (assoc :incomplete-reasons #{:key-presence})))))
 
 (defn- collection-obligation [a b leaf]
   (let [actual (:items a)
@@ -262,7 +271,9 @@
                                                (let [edges (mapv #(subvec % 0 2) children)]
                                                  (cond-> {:op (if (:all node) :all :any) :edges edges}
                                                    (seq (:preferred node))
-                                                   (assoc :explain-edges (mapv edges (:preferred node)))))
+                                                   (assoc :explain-edges (mapv edges (:preferred node)))
+                                                   (:incomplete-reasons node)
+                                                   (assoc :incomplete-reasons (:incomplete-reasons node))))
                                                node))]
                   (recur (into pending (map #(subvec % 1) children)) graph
                          (reduce (fn [reverse [_ child]] (update reverse child (fnil conj #{}) key))
@@ -277,9 +288,12 @@
   ;; failures and incomplete checks through the graph before publishing it.
   (loop [queue (into empty-queue (keys graph)) states {}]
     (if-let [key (peek queue)]
-      (let [{:keys [op edges status]} (graph key)
+      (let [{:keys [op edges status incomplete-reasons]} (graph key)
             inputs (map #(get states (second %) 2) edges)
-            result (case op :all (reduce min 2 inputs) :any (reduce max 0 inputs) (rank status))]
+            result (case op
+                     :all (reduce min (if (seq incomplete-reasons) 1 2) inputs)
+                     :any (reduce max 0 inputs)
+                     (rank status))]
         (if (< result (get states key 2))
           (recur (into (pop queue) (dependents key)) (assoc states key result))
           (recur (pop queue) states)))
@@ -289,7 +303,8 @@
   (loop [queue (conj empty-queue [root []]) seen #{} fallback nil reasons #{}]
     (if-let [[key path] (peek queue)]
       (let [queue (pop queue)
-            {:keys [status edges explain-edges] :as node} (graph key)]
+            {:keys [status edges explain-edges incomplete-reasons] :as node} (graph key)
+            reasons (if (= 1 answer) (into reasons incomplete-reasons) reasons)]
         (cond
           (contains? seen key) (recur queue seen fallback reasons)
           status (let [path (into path (:path node))]

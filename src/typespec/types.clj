@@ -431,14 +431,18 @@
        (every? #{unknown any} (vals (:opt target)))))
 
 (defn- map-sub? [env s t]
-  (let [required (fn [[k tv]] (when-let [sv (get (:req s) k)] (sub? env sv tv)))
+  (let [required (fn [[k tv]]
+                   (if-let [sv (get (:req s) k)]
+                     (sub? env sv tv)
+                     (when (and (recursive/presence-unchecked? s k) (sub? env (get (:opt s) k) tv))
+                       (inconclusive! :key-presence))))
         optional (fn [[k tv]]
                    (if-let [sv (or (get (:req s) k) (get (:opt s) k)
                                    (when-let [index (:map-index s)]
                                      (or (map-of-entry env index k) never)))]
                      (sub? env sv tv)
                      (or (not *contract-subtyping*) (sub? env any tv))))]
-    (if *contract-subtyping*
+    (if (or *contract-subtyping* (seq (:unchecked-keys s)))
       ;; Isolate the reasons from each field. An incompatible field is decisive
       ;; even if the shape also contains an opaque sibling.
       (let [proof (fn [check field]

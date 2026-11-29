@@ -1293,6 +1293,39 @@
     (is (= (alternatives expected)
            (alternatives (infer-type source {'flag (t/prim :boolean)}))) source)))
 
+(deftest select-keys-distinguishes-unchecked-presence-from-known-absence
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::id string?)
+(s/def ::label string?)
+(s/def ::record (s/keys :req-un [::id ::label]))
+(s/def ::partial (s/keys :req-un [::label] :opt-un [::id]))
+(s/def ::child (s/nilable ::tree))
+(s/def ::tree (s/keys :req-un [::id] :opt-un [::child]))
+(s/fdef need :args (s/cat :m ::record) :ret ::record)
+(s/fdef need-tree :args (s/cat :m ::tree) :ret ::tree)
+(defn need [m] m)
+(defn need-tree [m] m)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(defn from-opaque [m] (a/need (select-keys m [:id :label])))
+(a/need (select-keys {:id \"ok\" :label \"ok\" :extra 0} [:id :label]))
+(s/fdef declared-opt :args (s/cat :m :api/partial))
+(defn declared-opt [m] (a/need (select-keys m [:id :label])))
+(defn unrequested [m] (a/need (select-keys m [:label])))
+(defn wrong [m] (a/need (assoc (select-keys m [:id]) :label 4)))
+(defn removed [m] (a/need (dissoc (select-keys m [:id :label]) :id)))
+(defn supplied [m] (a/need (assoc (select-keys m [:id :label]) :id \"ok\" :label \"ok\")))
+(s/fdef output :args (s/cat :m any?) :ret :api/record)
+(defn output [m] (select-keys m [:id :label]))
+(defn recursive [m] (a/need-tree (select-keys m [:id])))
+(defn twice [m] (a/need (select-keys (select-keys m [:id :label]) [:id :label])))
+(a/need-tree (select-keys {:child nil} [:child]))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[2 "TSP210-01"] [5 "TSP2741"] [6 "TSP2741"] [7 "TSP2345"] [8 "TSP2741"]
+            [11 "TSP210-01"] [12 "TSP210-01"] [13 "TSP210-01"] [14 "TSP2741"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (contains? (:reasons (first (filter #(= 12 (get-in % [:pos :row])) issues))) :key-presence))))
+
 (deftest select-keys-uses-the-shape-of-the-key-sequence
   (let [row (map-type {:id (t/prim :int)} {"name" (t/prim :string)})
         columns (t/tuple [(t/lit :id) (t/lit "name")])

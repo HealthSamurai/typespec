@@ -71,6 +71,11 @@
       (when (every? schema-metadata-key? (keys options)) (rest args)))
     (or args [])))
 
+(defn- malli-arguments [args]
+  (if (and (= :nil (:op (first args))) (empty? (:directives (first args))))
+    (rest args)
+    args))
+
 (def ^:private malli-open-map
   (with-meta {:t :map :req {} :opt {} :inferred true} {::plain-map true}))
 
@@ -245,12 +250,21 @@
                    {:t :coll :kind kind :of element})]
         (length/with-bounds type lower upper)))))
 
+(defn- malli-arrow-type [read-schema children]
+  (let [[input output] children
+        [head & params] (:children input)]
+    (when (and (<= 2 (count children) 3) (= :vector (:op input)) (empty? (:directives input))
+               (= :kw (:op head)) (= :cat (:val head)) (empty? (:directives head)))
+      (when-let [elements (malli-schema-children (malli-arguments params))]
+        (let [types (mapv read-schema elements)
+              ret (read-schema output)]
+          (when (and ret (every? some? types))
+            (with-meta {:t :fn :arities [{:params types :ret ret}]} {::t/unchecked-contract true})))))))
+
 (defn- malli-vector-type [read-schema read-conjuncts node]
   (let [[head & args] (:children node)
         kind (:val head)
-        args (if (and (= :nil (:op (first args))) (empty? (:directives (first args))))
-               (rest args)
-               args)
+        args (malli-arguments args)
         children (malli-schema-children args)]
     (when (and (= :kw (:op head)) (empty? (:directives head)))
       (case kind
@@ -266,6 +280,7 @@
         :and (malli-and-type (read-conjuncts children))
         :merge (malli-merge-type read-schema children)
         :multi (malli-multi-type read-schema args)
+        :=> (malli-arrow-type read-schema children)
         :maybe (when (= 1 (count children))
                  (when-let [type (read-schema (first children))]
                    (t/union type t/nil-t)))

@@ -984,6 +984,32 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-fixed-arrow-types-check-callbacks-and-returned-functions
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [malli.experimental :as m]))
+(m/defn run :- :int [measure :- [:=> [:cat :string] :int]] (measure \"sample\"))
+(m/defn bad-input :- :int [measure :- [:=> [:cat :string] :int]] (measure 7))
+(m/defn factory :- [:=> [:cat nil :string] :int] [] (fn [value] (count value)))
+(m/defn wrong-result :- [:=> [:cat :string] :int] [] (fn [_] :wrong))
+(m/defn empty-args :- :int [f :- [:=> [:cat] :int]] (f))
+(m/defn variadic [f :- [:=> [:cat [:* :string]] :int]] (f \"left\" \"right\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/run count))
+(a/run (fn [] 1))
+(a/run (fn [text] (subs text 0)))
+(inc ((a/factory) \"string\"))
+((a/factory) :wrong)
+((a/factory))
+(inc (a/empty-args (constantly 7)))
+(a/variadic (fn [& _] 7))")
+        result (check/check-files [client api]
+                                  {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}})
+        issues (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [["api.clj" 3 "TSP2345"] ["api.clj" 5 "TSP2322"] ["client.clj" 3 "TSP2554"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
 (deftest malli-and-keeps-small-conjuncts-after-a-large-reference
   (let [slots (apply str (for [i (range 525)] (str " [:slot" i " {:optional true} :int]")))
         schemas (parse/parse-string "rules.clj"

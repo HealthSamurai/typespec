@@ -2227,7 +2227,8 @@
     (when (and (= :sym (:op node)) (empty? (:directives node)) (not (env/tag-node node))
                (not (t/primitives (str sym))) (not (contains? (:locals ctx) sym))
                (not (contains? (:refers file) sym))
-               (not (contains? (get-in env [:ns-defs (:ns file)]) sym)))
+               (or (contains? (:local-record-names file) sym)
+                   (not (contains? (get-in env [:ns-defs (:ns file)]) sym))))
       (t/resolve-class (:imports file) sym))))
 
 (defn- dot-static-class [ctx node]
@@ -11957,7 +11958,8 @@
               *rets* (atom {})]
       (doseq [f files]
         (binding [t/*cur-ns* (:ns f)]
-          (let [ctx {:env env :file f :opts opts :locals {} :load-time? true}]
+          (let [ctx {:env env :file (env/with-record-imports f (:record-imports env))
+                     :opts opts :locals {} :load-time? true}]
             (doseq [form (:forms f)] (infer ctx form)))))
       (let [{:keys [valid invalid] ignore-count :count} (collect-ignores files)
             ;; Inner ranges win; equal ranges retain source directive order.

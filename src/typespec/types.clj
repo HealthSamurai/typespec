@@ -1127,7 +1127,8 @@
   (when (and (symbol? class-form) (not (primitives (str class-form)))
              (not (contains? (:locals ctx) class-form))
              (not (contains? (:refers ctx) class-form))
-             (not (contains? (:defined-symbols ctx) class-form)))
+             (or (contains? (:local-record-names ctx) class-form)
+                 (not (contains? (:defined-symbols ctx) class-form))))
     (when-let [class-name (resolve-class (:imports ctx) class-form)]
       (if (= "java.lang.Object" class-name) some-t (class-type class-name)))))
 

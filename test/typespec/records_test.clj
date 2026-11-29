@@ -57,6 +57,29 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest record-types-resolve-from-source-without-an-explicit-import
+  (let [result (checked
+                "(ns records.provider-data (:require [clojure.spec.alpha :as s]))
+(defrecord User [id])
+(defrecord Team [id])
+(s/fdef own :args (s/cat :x #(instance? User %)) :ret #(instance? User %))
+(defn own [^User x] x)
+(defn make ^User [] (->User 0))
+(defn wrong ^User [] (->Team 0))
+(defn wrong-local [] (let [^User x (->Team 0)] x))"
+                "(ns records.client (:require [records.provider-data :as r]))
+(defn take-user {:t/sig '[records.provider_data.User :-> records.provider_data.User]} [x] x)
+(take-user (r/->User 1))
+(take-user (r/->Team 1))
+(r/own {:id 1})
+(r/own (r/->User 1))
+(r/own (r/make))")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["provider.cljc" 7 "TSP2322"] ["provider.cljc" 8 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest potemkin-record-factories-preserve-fields-and-arity
   (let [result (checked
                 "(ns records.provider (:require [potemkin.types :as p] [potemkin :refer [defrecord+]]))

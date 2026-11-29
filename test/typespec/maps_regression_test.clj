@@ -1574,6 +1574,24 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest empty-and-nil-paths-write-the-nil-key-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn from-empty [] (assoc-in {:keep 1} [] \"ready\"))
+(defn from-nil [] (update-in {:keep 1 nil \"old\"} nil subs 1))
+(defn from-apply [] (apply assoc-in {} [nil \"ready\"]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (get (a/from-empty) nil) 0)
+(inc (:keep (a/from-empty)))
+(subs (get (a/from-nil) nil) 0)
+(subs (get (a/from-apply) nil) 0)
+(inc (get (a/from-empty) nil))
+(assoc-in [1] [] \"bad\")
+(subs (get-in (assoc-in {} [nil :label] \"ready\") [nil :label]) 0)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2339"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest literal-key-path-writes-rebuild-the-map
   (is (= (t/lit "text")
          (infer-type "(get-in (assoc-in nil [:a :b] \"text\") [:a :b])")))

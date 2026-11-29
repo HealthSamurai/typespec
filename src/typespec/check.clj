@@ -6811,7 +6811,7 @@
       (and (= :prim (:t ty)) (#{:keyword :string :symbol} (:name ty)))))
 
 (defn- path-write-key-type? [ty]
-  (or (some? (map-lookup-key ty)) (map-path-key-type? ty)))
+  (or (= :nil (:t ty)) (some? (map-lookup-key ty)) (map-path-key-type? ty)))
 
 (defn- fixed-map-key-sequences [ctx path path-type supported-key?]
   (let [env (:env ctx)
@@ -6828,6 +6828,11 @@
                     (t/members env path-type))]
     (when (every? #(and (some? %) (every? seq %)) paths)
       (bounded-combinations paths))))
+
+(defn- fixed-write-paths [ctx node type]
+  (when-let [paths (fixed-map-key-sequences ctx node type path-write-key-type?)]
+    ;; Destructuring the empty path supplies nil as the final key.
+    (mapv #(if (seq %) % [[node t/nil-t]]) paths)))
 
 (defn- grow-map-of [ty]
   (if (length/constrained? ty)
@@ -6847,7 +6852,7 @@
       :map-of
       (if (= 0 (:max-count m))
         (recur ctx empty-map-shape key-node key-type)
-        [(if (some? k)
+        [(if (finite-value? key-type)
            (t/union (or (t/map-of-entry env m k) t/never) t/nil-t)
            (read-map-of ctx m key-type t/nil-t))
          (fn [value _]
@@ -6855,7 +6860,7 @@
                           (not (t/sub? env key-type (:k m))) (update :k t/union key-type))))])
 
       :map
-      (if (some? k)
+      (if (finite-value? key-type)
         [(cond
            (contains? (:req m) k) (get (:req m) k)
            (contains? (:opt m) k) (t/union (get (:opt m) k) t/nil-t)
@@ -6948,8 +6953,7 @@
 (defn- write-path-alternatives [ctx node type label]
   (if-let [invalid (invalid-path-source ctx type)]
     (report! ctx node "TSP2345" (str label " cannot read a path from " (t/show invalid)))
-    (let [paths (fixed-map-key-sequences ctx node type path-write-key-type?)]
-      (when (every? seq paths) paths))))
+    (fixed-write-paths ctx node type)))
 
 (defn- write-path [ctx node update?]
   (let [[m path value & args :as arguments] (args-of node)
@@ -11108,10 +11112,9 @@
     (if-let [invalid (unsupported-sequence-member ctx path)]
       (do (report! ctx f "TSP2345" (str "assoc-in cannot read a path from " (t/show invalid)))
           t/never)
-      (let [paths (fixed-map-key-sequences ctx f (eff ctx path) path-write-key-type?)]
-        (if (and (seq paths) (every? seq paths))
-          (store-map-path-writes ctx target path f value (prepare-map-path-writes ctx target paths))
-          t/unknown)))))
+      (if-let [paths (seq (fixed-write-paths ctx f (eff ctx path)))]
+        (store-map-path-writes ctx target path f value (prepare-map-path-writes ctx target paths))
+        t/unknown))))
 
 (defn- reduction-result [ctx f ty args]
   (case (::collection-reducer (meta ty))

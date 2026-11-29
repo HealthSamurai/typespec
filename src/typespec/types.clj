@@ -1889,13 +1889,16 @@
           (let [target (:into options)]
             (or (nil? target) (vector? target) (set? target) (map? target)))))))
 
+(defn- count-parameter? [ctx parameter? form]
+  (and (seq? form) (= 2 (count form)) (= 'count (core-name ctx (first form)))
+       (parameter? (second form))))
+
 (defn- count-comparison [ctx parameter? operator [left right]]
   (let [size-first? (integer? left)
         [size call] (if size-first? [left right] [right left])
         comparison (if size-first? (get '{< > <= >= > < >= <=} operator operator) operator)]
     (when (and (integer? size) (<= Integer/MIN_VALUE size Integer/MAX_VALUE)
-               (seq? call) (= 2 (count call)) (= 'count (core-name ctx (first call)))
-               (parameter? (second call)))
+               (count-parameter? ctx parameter? call))
       (case comparison
         = [size size]
         < [0 (dec size)]
@@ -1904,10 +1907,18 @@
         >= [size nil]))))
 
 (defn- count-range-predicate [ctx parameter? expression]
-  (when (and (seq? expression) (<= 3 (count expression) 4))
+  (when (seq? expression)
     (let [[head & operands] expression
           operator (core-name ctx head)]
-      (when (#{'= '< '<= '> '>=} operator)
+      (cond
+        (and (= 1 (count operands)) (count-parameter? ctx parameter? (first operands)))
+        (case operator
+          zero? [0 0]
+          pos? [1 nil]
+          neg? [0 -1]
+          nil)
+
+        (and (<= 2 (count operands) 3) (#{'= '< '<= '> '>=} operator))
         (let [ranges (mapv (partial count-comparison ctx parameter? operator) (partition 2 1 operands))]
           (when (every? some? ranges)
             [(apply max (map first ranges))

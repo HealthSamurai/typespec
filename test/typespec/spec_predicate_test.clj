@@ -1519,6 +1519,28 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest spec-count-sign-tests-refine-empty-and-nonempty-inputs
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::nonempty (s/and (s/coll-of string? :kind vector?) #(pos? (count %))))
+(s/def ::empty-text (s/and string? (fn [x] (zero? (count x)))))
+(s/def ::impossible (s/and vector? #(neg? (count %))))
+(s/fdef first-label :args (s/cat :xs ::nonempty) :ret string?)
+(defn first-label [xs] (get xs 0))
+(s/fdef measure :args (s/cat :x ::empty-text) :ret #{0})
+(defn measure [x] (count x))
+(s/fdef impossible :args (s/cat :x ::impossible) :ret keyword?)
+(defn impossible [_] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/first-label [\"content\"])
+(a/first-label [])
+(a/measure \"\")
+(a/measure \"nonempty\")
+(a/impossible [])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spec-and-preserves-homogeneous-collection-inputs
   (let [domain (parse/parse-string "domain.clj" "(ns domain
   (:refer-clojure :exclude [vector?])

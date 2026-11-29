@@ -8725,7 +8725,8 @@
 (defn- exact-sequence-length [member]
   (let [n (case (:t member)
             :nil 0
-            :coll (let [[lo hi] (length/bounds member)] (when (= lo hi) lo))
+            (:coll :prim) (when (or (= :coll (:t member)) (= :string (:name member)))
+                            (let [[lo hi] (length/bounds member)] (when (= lo hi) lo)))
             :class (:array-length member)
             :lit (literal-string-size member)
             nil)]

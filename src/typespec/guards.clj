@@ -1,5 +1,5 @@
 (ns typespec.guards
-  "Compile unary guard bodies to bounded recipes over the type of a stable argument."
+  "Compile guard bodies to bounded recipes over the type of a stable argument."
   (:require [clojure.string :as str]
             [typespec.length :as length]
             [typespec.types :as t]))
@@ -25,10 +25,10 @@
 (defn- literal? [node]
   (#{:kw :str :num :bool :nil} (:op node)))
 
-(defn compile-body
+(defn- compile-body-in-scope
   "The resolver returns the actual var symbol for a head, without loading it.
   Scope entries either identify the original parameter or hold a saved condition recipe."
-  [{:keys [resolve-head class-name macro? callable?]} params body]
+  [{:keys [resolve-head class-name macro? callable?]} initial-scope body]
   (let [nodes (vec (take 257 (mapcat #(tree-seq (comp seq :children) :children %) body)))
         unsupported? (fn [node]
                        (let [head (resolve-head node)]
@@ -131,9 +131,15 @@
                         [:opaque])))))
               (result [scope forms]
                 (if-let [form (last forms)] (recipe scope form) [:constant false]))]
-        (let [plan (result (zipmap params (repeat :argument)) body)]
+        (let [plan (result initial-scope body)]
           (when (<= (count (take 257 (tree-seq vector? seq plan))) 256)
             plan))))))
+
+(defn compile-body
+  ([compiler aliases body]
+   (compile-body-in-scope compiler (zipmap aliases (repeat :argument)) body))
+  ([compiler params body argument]
+   (compile-body-in-scope compiler (assoc (zipmap params (repeat :opaque)) argument :argument) body)))
 
 (defn dependencies [plan]
   (into #{} (keep #(when (and (vector? %) (= :call (first %))) (second %)))
@@ -439,7 +445,7 @@
                                                [ty t/never] a)]
                     (if and? [live stopped] [stopped live]))
                   :call (if-let [{:keys [mode plan domain]} (get-in env [:guards a])]
-                          (if (and (= :checked mode) (not (active a))
+                          (if (and plan (= :checked mode) (not (active a))
                                    (or (= t/unknown domain) (proves? env ty domain)))
                             (run plan ty (conj active a)) [ty ty])
                           [ty ty])

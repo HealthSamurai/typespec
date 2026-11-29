@@ -464,9 +464,11 @@
 
 (defn- guard-call [ctx node]
   (when (and (not (:guards-disabled? ctx))
-             (= :list (:op node)) (= 2 (count (:children node)))
+             (= :list (:op node))
              (empty? (:directives node)) (not (env/tag-node node)))
-    (get-in ctx [:env :guards (guard-symbol ctx (first (:children node)))])))
+    (when-let [summary (get-in ctx [:env :guards (guard-symbol ctx (first (:children node)))])]
+      (when (= (inc (:arity summary 1)) (count (:children node)))
+        summary))))
 
 (defn- blank-guard? [ctx head]
   (and (= 'clojure.string/blank? head) (not (:guards-disabled? ctx))
@@ -833,6 +835,22 @@
                            (assoc-in [:locals projected-local]
                                      (apply t/union (keep #(nth (first %) i) parts)))))))]
         [(branch 0) (branch 1)]))))
+
+(defn- guard-call-contexts [ctx args summary]
+  (let [env (:env ctx)
+        refine (fn [branch arg projection]
+                 (refine-path branch arg #(mapv (fn [ty] (when-not (= t/never ty) ty))
+                                                (guards/apply-summary env projection %))))]
+    (if-let [projections (:projections summary)]
+      (reduce-kv (fn [branches index projection]
+                   (mapv (fn [branch sign]
+                           (when branch
+                             (if-let [refined (refine branch (nth args index) projection)]
+                               (nth refined sign)
+                               branch)))
+                         branches [0 1]))
+                 [ctx ctx] projections)
+      (refine ctx (first args) summary))))
 
 (defn- equality-parts [ctx value leaf]
   (let [literal (literal-type value)
@@ -1277,8 +1295,7 @@
                 (when-let [expanded (env/predicate-combination-test (partial builtin-head ctx) test)]
                   (narrow ctx expanded))
                 (when-let [summary (guard-call ctx test)]
-                  (refine-path ctx a #(mapv (fn [ty] (when-not (= t/never ty) ty))
-                                            (guards/apply-summary env summary %))))
+                  (guard-call-contexts ctx args summary))
                 (truth-contexts ctx test) [ctx ctx]))))
 
 (defn- condition-contexts [ctx test]
@@ -5191,7 +5208,7 @@
                  (= head (t/core-name (:file ctx) (:val predicate))))
           head
           (let [summary (get-in ctx [:env :guards (guard-symbol ctx predicate)])]
-            (when (= :checked (:mode summary)) summary)))))))
+            (when (and (= :checked (:mode summary)) (not (:projections summary))) summary)))))))
 
 (defn- match-pattern [ctx pattern]
   (let [value (:val pattern)]
@@ -9441,7 +9458,8 @@
 (defn- filter-splitter [ctx f]
   (let [env (:env ctx)]
     (if-let [summary (get-in env [:guards (guard-symbol ctx f)])]
-      (when (empty? (:directives f)) #(guards/apply-summary env summary %))
+      (when (and (empty? (:directives f)) (not (:projections summary)))
+        #(guards/apply-summary env summary %))
       (let [descriptor (deferred-callback ctx f)
             node (or (:node descriptor) f)
             captured (if descriptor (callback-scope descriptor) ctx)
@@ -11828,6 +11846,10 @@
                 (or (= :dynamic form) (and (map? form) (:dynamic form)))))
             (get-in entry [:parts :name :meta]))))
 
+(defn- guard-domain [env type]
+  (let [domain (guards/input-type type)]
+    (if (#{:any :unknown} (:t (t/resolve-t env domain))) t/unknown domain)))
+
 (defn- guard-candidate [env [sym entry]]
   (when-let [definition (:definition entry)]
     (let [claim (guard-claim env entry)
@@ -11835,20 +11857,30 @@
           body (:body (first parts))
           {:keys [fixed rest]} (env/split-params (:params (first parts)))
           arities (get-in entry [:type :arities])
-          param (first fixed)
-          unary? (and (= 1 (count parts) (count fixed) (count arities))
-                      (= 1 (count (:params (first arities))))
-                      (nil? rest) (= :sym (:op param))
+          inputs (:params (first arities))
+          fixed? (and (= 1 (count parts) (count arities)) (= (count fixed) (count inputs))
+                      (nil? rest) (every? #(= :sym (:op %)) fixed)
                       (not (:rest (first arities))) (not (:kwargs (first arities))))
+          unary? (and fixed? (= 1 (count fixed)))
           stable? (and (= 1 (get-in env [:root-definitions sym]))
                        (not (dynamic-definition? entry)))
-          domain (guards/input-type (get-in arities [0 :params 0]))
-          domain (if (#{:any :unknown} (:t (t/resolve-t env domain))) t/unknown domain)
+          domain (when unary? (guard-domain env (first inputs)))
           ctx {:env env :file (:pfile entry) :locals {}}
-          plan (when (and unary? stable?) (guards/compile-body (guard-compiler ctx) [(:val param)] body))]
-      (when (or claim (guards/useful? plan))
+          compiler (guard-compiler ctx)
+          params (mapv :val fixed)
+          plan (when (and unary? stable?) (guards/compile-body compiler params body))
+          projections (when (and (not claim) fixed? stable? (<= 2 (count fixed) 4))
+                        (into (sorted-map)
+                              (keep-indexed (fn [i param]
+                                              (let [plan (guards/compile-body compiler params body param)]
+                                                (when (guards/useful? plan)
+                                                  [i {:mode :checked :plan plan
+                                                      :domain (guard-domain env (nth inputs i))}]))))
+                              params))]
+      (when (or claim (guards/useful? plan) (seq projections))
         [sym {:claim claim :entry entry :definition definition :ctx ctx
-              :unary? unary? :stable? stable? :domain domain :plan plan}]))))
+              :unary? unary? :stable? stable? :domain domain :plan plan
+              :arity (count inputs) :projections (not-empty projections)}]))))
 
 (defn- compile-guards [env opts]
   (let [candidates (into {} (keep #(guard-candidate env %)) (:vars env))
@@ -11874,13 +11906,14 @@
                 (>= (count path) 64) :limit
                 (contains? @solved sym) (get @solved sym)
                 :else
-                (when-let [{:keys [claim unary? stable? domain plan] :as candidate} (get candidates sym)]
+                (when-let [{:keys [claim unary? stable? domain plan arity projections] :as candidate} (get candidates sym)]
                   (let [{:keys [valid? mode target two-sided]} claim
-                        deps (when (and plan (not= :trusted mode)) (guards/dependencies plan))
+                        deps (when (not= :trusted mode)
+                               (into (guards/dependencies plan) (mapcat (comp guards/dependencies :plan)) (vals projections)))
                         dependency-error (some #{:recursive :limit} (map #(visit % (conj path sym)) (sort deps)))
                         proof-env (assoc env :guards @summaries)]
                     (cond
-                      (or (and claim (not valid?)) (not unary?))
+                      (or (and claim (not valid?)) (not (or unary? projections)))
                       (do (reject! candidate "TSP250-03" "invalid guard declaration or unsupported parameter list" :invalid-guard)
                           (finish sym :invalid))
 
@@ -11892,7 +11925,7 @@
                       (do (swap! summaries assoc sym {:mode :trusted :domain domain :target target})
                           (finish sym :trusted))
 
-                      (or dependency-error (not (guards/useful? plan)))
+                      (or dependency-error (not (or projections (guards/useful? plan))))
                       (do (reject! candidate "TSP250-03" "guard body cannot provide checked facts"
                                    (or dependency-error :unsupported-body))
                           (finish sym (or dependency-error :unsupported)))
@@ -11900,6 +11933,10 @@
                       (not (body-valid? candidate))
                       (do (reject! candidate "TSP250-03" "guard body has type errors" :body-errors)
                           (finish sym :invalid))
+
+                      projections
+                      (do (swap! summaries assoc sym {:mode :checked :arity arity :projections projections})
+                          (finish sym :checked))
 
                       :else
                       (let [[yes no] (guards/split proof-env plan domain)]

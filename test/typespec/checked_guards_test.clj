@@ -14,6 +14,36 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest fixed-arity-guards-refine-arguments-independently-across-files
+  (let [rules (parse/parse-string "rules.clj" "(ns rules (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/def ::entry (s/keys :req-un [::label]))
+(s/fdef usable? :args (s/cat :enabled boolean? :entry (s/nilable ::entry)) :ret any?)
+(defn usable? [enabled entry] (and enabled entry (not= (:label entry) \"\")))
+(defn loose? [enabled entry] (or enabled entry))
+(defn both? [left right] (and (string? left) (string? right)))
+(defn shadowed? [string? right] (string? right))
+(defn ^:dynamic unstable? [enabled entry] (and enabled entry))")
+        client (parse/parse-string "client.clj" "(ns client (:require [clojure.spec.alpha :as s] [rules :as r]))
+(s/fdef good :args (s/cat :enabled boolean? :entry (s/nilable ::r/entry)) :ret string?)
+(defn good [enabled entry] (let [ok? (r/usable? enabled entry)] (if ok? (subs (:label entry) 0) \"\")))
+(s/fdef unsound :args (s/cat :enabled boolean? :entry (s/nilable ::r/entry)) :ret string?)
+(defn unsound [enabled entry] (if (r/loose? enabled entry) (subs (:label entry) 0) \"\"))
+(s/fdef pair :args (s/cat :left (s/nilable string?) :right (s/nilable string?)) :ret string?)
+(defn pair [left right] (if (r/both? left right) (str (subs left 0) (subs right 0)) \"\"))
+(s/fdef negative :args (s/cat :left (s/nilable string?) :right (s/nilable string?)) :ret string?)
+(defn negative [left right] (if (r/both? left right) \"\" (subs right 0)))
+(s/fdef shadows :args (s/cat :test any? :right (s/nilable string?)) :ret string?)
+(defn shadows [test right] (if (r/shadowed? test right) (subs right 0) \"\"))
+(s/fdef mutable :args (s/cat :enabled boolean? :entry (s/nilable ::r/entry)) :ret string?)
+(defn mutable [enabled entry] (if (r/unstable? enabled entry) (subs (:label entry) 0) \"\"))")
+        result (check/check-files [client rules] {:strict-nil true})
+        issues (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [["client.clj" 5 "TSP2531"] ["client.clj" 9 "TSP2531"]
+            ["client.clj" 11 "TSP2531"] ["client.clj" 13 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
 (deftest scalar-and-collection-predicates-preserve-filtered-tuple-fields
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::entry (s/tuple string? int?))

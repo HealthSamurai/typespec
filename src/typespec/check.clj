@@ -11736,7 +11736,7 @@
         v (or (:prior-defn v) v)
         ftype (if (= :all (:t (:type v))) (solver/open-rigid (:type v)) (:type v))
         bodies (:arities parts)
-        plans (when (and (= :fdef (:source v))
+        plans (when (and (or (= :fdef (:source v)) (:sidecar? v))
                          (not (:return-only? v))
                          (or (some :keyword-regex? (:arities ftype))
                              (not-any? #(= :map (:op (:rest (env/split-params (:params %))))) bodies)))

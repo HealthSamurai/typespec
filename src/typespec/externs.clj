@@ -200,6 +200,16 @@
     (and (seq arities)
          (every? #(and (= arity (count (:params %))) (not (:rest %)) (not (:kwargs %))) arities))))
 
+(defn- accepts-sidecar-arities? [source external]
+  (if (and (seq (get-in source [:parts :arities]))
+           (or (= :hints (:source source)) (:return-only? source)))
+    (let [runtime (mapv #(cond-> % (:kwargs %) (assoc :rest t/unknown))
+                        (get-in source [:type :arities]))
+          declared (:type external)
+          declared (if (= :all (:t declared)) (:body declared) declared)]
+      (every? #(t/dispatch-plan runtime %) (:arities declared)))
+    true))
+
 (defn- fill-spec-arguments [source external]
   (when (:return-only? source)
     (let [result (get-in source [:type :arities 0 :ret])
@@ -246,6 +256,11 @@
                                                          (str "extern " k " must have the generated factory arity "
                                                               factory-arity) (:pos ext)))
                              env)
+                         (and owner (= :vars bucket) (not (accepts-sidecar-arities? old ext)))
+                         (do (swap! diags conj (diagnostic (:file ext) "TSP2790"
+                                                         (str "implementation of " k " does not accept every arity in "
+                                                              (t/show (:type ext))) (:pos ext)))
+                             env)
                          combined (assoc-in env [bucket k] combined)
                          source-contract?
                          (do (when (not (t/alpha-equivalent? (:type old) (:type ext)))
@@ -255,7 +270,10 @@
                              env)
                          :else
                          (assoc-in env [bucket k]
-                                   (if old (merge old (select-keys ext [:type :source :extern/path :extern/resource :complete?])) ext)))))
+                                   (if old
+                                     (cond-> (merge old (select-keys ext [:type :source :extern/path :extern/resource :complete?]))
+                                       owner (assoc :sidecar? true))
+                                     ext)))))
                    env (get externs bucket {})))
                 env [:specs :vars])]
     (letfn [(missing [ty seen]

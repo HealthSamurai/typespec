@@ -106,6 +106,44 @@
               (pr-str issues))
           (is (every? #(= "src/app/text.types.edn" (:file %)) issues)))))))
 
+(deftest sidecar-contracts-follow-source-arity-dispatch
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "api" "text.clj")
+            client (io/file root "src" "client.clj")]
+        (io/make-parents source)
+        (spit source "(ns api.text)
+(defn fixed [value] value)
+(defn prefix [title & labels] title)
+(defn joined
+  ([label] label)
+  ([label suffix & more] (apply str label suffix more)))
+(defn broken
+  ([label] label)
+  ([label suffix & more] 42))")
+        (spit (io/file root "src" "api" "text.types.edn")
+              "{api.text/fixed ([string? :-> string?] [string? string? :-> string?])
+                api.text/prefix [string? & string? :-> string?]
+                api.text/joined [string? & string? :-> string?]
+                api.text/broken [string? & string? :-> string?]}")
+        (spit client "(ns client (:require [api.text :as t]))
+(t/fixed \"one\")
+(t/fixed \"one\" \"two\")
+(t/prefix \"title\" \"tag\")
+(t/joined \"one\")
+(t/joined \"one\" \"two\" \"three\")
+(t/joined \"one\" 2)")
+        (let [result (main/run-check root nil {})
+              diagnostics (:diagnostics result)]
+          (is (= [["src/api/text.clj" 9 "TSP2322"]
+                  ["src/api/text.types.edn" 1 "TSP2790"]
+                  ["src/client.clj" 3 "TSP2554"]
+                  ["src/client.clj" 7 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+              (pr-str diagnostics))
+          (is (= :hints (get-in result [:env :vars 'api.text/fixed :source])))
+          (is (= :extern (get-in result [:env :vars 'api.text/joined :source]))))))))
+
 (deftest file-externs-can-declare-branded-arguments-and-results
   (with-project []
     (fn [root]

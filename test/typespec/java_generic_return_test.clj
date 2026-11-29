@@ -582,6 +582,22 @@
     (is (= [:nullable :nullable] (-> (java/methods-named owner "nullableEntries" true) first :map-nullness)))
     (is (= [:non-null :non-null] (-> (java/methods-named owner "presentEntries" true) first :map-nullness)))))
 
+(deftest java-entry-accessors-retain-known-key-and-value-nullability
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn ready ^java.util.Map [] (GenericReturns/presentEntries))
+(defn maybe ^java.util.Map [] (GenericReturns/nullableEntries))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(for [entry (a/ready)] (subs (.getKey ^java.util.Map$Entry entry) 0))
+(for [entry (a/ready)] (inc (.getValue ^java.util.Map$Entry entry)))
+(doseq [entry (a/maybe)] (.length ^String (.getKey ^java.util.Map$Entry entry)))
+(doseq [entry (a/maybe)] (.length ^String (.getValue ^java.util.Map$Entry entry)))
+(for [entry (a/maybe) :let [value (.getValue ^java.util.Map$Entry entry)] :when (some? value)]
+  (.length ^String value))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2531"] ["client.clj" 5 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest java-map-sequences-preserve-the-types-of-destructured-entry-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn ready ^java.util.Map [] (GenericReturns/presentEntries))

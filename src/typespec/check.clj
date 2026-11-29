@@ -4307,7 +4307,14 @@
                                                           (= "get" mname)
                                                           (#{[] ["long" "java.util.concurrent.TimeUnit"]} (:params method)))
                                                  (java-receiver-fact ctx receiver cname "java.util.concurrent.Future" :future-result))
-                                  result (or future-value
+                                  entry-value (when (and (= "java.lang.Object" (:ret method))
+                                                         (nil? (:return-nullness method))
+                                                         (empty? (:params method))
+                                                         (#{"getKey" "getValue"} mname))
+                                                (let [index (if (= "getKey" mname) 0 1)]
+                                                  (java-receiver-fact ctx receiver cname "java.util.Map$Entry"
+                                                                      #(get (:java-entry-fields %) index))))
+                                  result (or future-value entry-value
                                              (java-ret ctx cname
                                                        (cond-> method
                                                          element (assoc :ret element)

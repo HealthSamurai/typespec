@@ -1437,6 +1437,23 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-follows-spec-and-generator-wrappers
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::source (s/coll-of int? :kind vector?))
+(s/def ::sized (s/and (s/with-gen (s/spec ::source) (fn [] (throw (ex-info \"generator called\" {}))))
+                     #(= 2 (count %))))
+(s/fdef pick :args (s/cat :values ::sized) :ret int?)
+(defn pick [values] (get values 1))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/pick [1 2])
+(a/pick [1])
+(a/pick [1 2 3])
+(a/pick [1 \"bad\"])")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP330-01"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spec-count-refines-nullable-collection-inputs
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::vector (s/coll-of string? :kind vector?))

@@ -1941,6 +1941,10 @@
     (cond
       (qualified-keyword? form) (named-spec-input ctx form seen count-preserving-input)
       simple-shape simple-shape
+      (#{:s/spec :s/with-gen} operator)
+      (when-let [inner (wrapped-spec-form operator form)]
+        (count-preserving-input ctx inner seen))
+
       (= :s/nilable operator)
       (when (= 2 (count form))
         (when-let [inner (count-preserving-input ctx (second form) seen)]

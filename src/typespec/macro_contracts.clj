@@ -423,7 +423,7 @@
 (defn- malli-predicate-type [context sym]
   (let [predicate (t/core-name context sym)]
     (case predicate
-      (any? some? nil? true? false? string? keyword? symbol? boolean? uuid? int? integer? number?
+      (any? some? nil? true? false? string? keyword? symbol? boolean? uuid? int? integer? number? decimal? ratio? rational?
         pos-int? nat-int? neg-int? char? bytes? map? vector? set? sequential? seq? coll? list?)
       (t/builtin-predicate-type predicate)
       (t/qualification-target predicate))))

@@ -984,6 +984,29 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-rational-predicates-check-map-fields-and-tuple-positions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn amounts :- [:tuple decimal? ratio?]
+  [{:keys [amount ratio]} :- [:map [:amount decimal?] [:ratio clojure.core/ratio?]]]
+  [amount ratio])
+(m/defn numbers :- rational? [value :- rational?] value)
+(m/defn wrong :- [:tuple decimal? ratio?] [] [2.0 1/2])")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/amounts {:amount 2M :ratio 1/2})
+(a/amounts {:amount 2.0 :ratio 1/2})
+(a/amounts {:amount 2M :ratio 1})
+(a/numbers 5N)
+(a/numbers 1/2)
+(a/numbers 3.5)")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["api.clj" 6 "TSP2322"] ["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2322"]
+            ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest stable-schema-aliases-preserve-their-types-across-namespaces
   (let [base (parse/parse-string "base.clj" "(ns base)
 (def Counter [:int {:min 1}])")

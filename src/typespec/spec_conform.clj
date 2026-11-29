@@ -181,7 +181,8 @@
                                              (assoc :t :coll :kind :vector
                                                     :of (conformed-entry key-result value-result conform-keys)))
                                          (cond-> (assoc input :k key-result :v value-result)
-                                           (or conform-keys into) (dissoc :min-count)))]
+                                           (and conform-keys (not (unchanged-value? key-result)))
+                                           (dissoc :min-count)))]
                             (vary-meta result assoc ::structured true))
                           t/unknown))
                       :s/coll-of

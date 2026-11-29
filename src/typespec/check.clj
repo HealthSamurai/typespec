@@ -7627,15 +7627,21 @@
           t/unknown)
       (let [prefix (vec (butlast args))
             tail (last args)
-            prefix-types (mapv #(infer ctx %) prefix)
+            constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
+                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat
+                                                    'map 'juxt 'sorted-map 'sorted-map-by})
+            inline-map-callback (let [candidate (first prefix)]
+                                  (when (and (= 'map constructor) (inline-callback? ctx candidate)
+                                             (empty? (:directives candidate)) (not (env/tag-node candidate)))
+                                    candidate))
+            prefix-types (if inline-map-callback
+                           (into [(t/prim :fn)] (map #(infer ctx %) (rest prefix)))
+                           (mapv #(infer ctx %) prefix))
             tail-type (infer ctx tail)
             tail-members (mapv #(or (map-entry-sequence %) %) (t/members (:env ctx) (eff ctx tail-type)))
             spreads (spread-tail-types ctx tail tail-members)
             known-spreads (finite-spreads spreads tail-members)
             exact? (some? known-spreads)
-            constructor (core-callback-head ctx f #{'vector 'list 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'conj 'update 'update-in 'concat
-                                                    'map 'juxt 'sorted-map 'sorted-map-by})
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
@@ -7649,7 +7655,12 @@
             candidates (when-not exact? (spread-call-candidates ctx shape (count prefix) tail-members spreads))
             merged-maps (when (= 'merge constructor) (merge-spread-maps ctx prefix-types tail-type))
             invalid-tail (or (unsupported-sequence-member ctx tail-type)
-                             (impossible-spread-member tail-members))]
+                             (impossible-spread-member tail-members))
+            contextual-map? (and inline-map-callback exact? (not invalid-tail)
+                                 (not-any? #{t/never} (conj prefix-types tail-type)))
+            prefix-types (if (and inline-map-callback (not contextual-map?))
+                           (assoc prefix-types 0 (infer ctx inline-map-callback))
+                           prefix-types)]
         (cond
           (some #(= :never (:t %)) (into [ftype tail-type] prefix-types))
           (do (when callback? (infer ctx f (some-> (first known-spreads) spread-context)))
@@ -7681,7 +7692,7 @@
                           (= 'sorted-map-by constructor) (sorted-map-by-result ctx node label (first nodes) types true)
                           (= 'merge constructor) (merge-input-types ctx types)
                           (= 'concat constructor) (checked-concat ctx nodes types)
-                          (= 'map constructor) (apply-map-sequences ctx node label nodes types)
+                          (= 'map constructor) (apply-map-sequences ctx node label nodes types contextual-map?)
                           (= 'juxt constructor)
                           (if (seq types)
                             (juxt-type (mapv #(checked-call-target ctx 'juxt %1 %2) nodes types))
@@ -9839,20 +9850,24 @@
   (let [members (t/members (:env ctx) source)]
     (sequence-summary ctx (apply t/union (map #(or (map-entry-sequence %) %) members)))))
 
-(defn- apply-map-sequences [ctx node label [f & colls] [callback & inputs]]
-  (let [sources (mapv #(eff ctx %) inputs)]
+(defn- apply-map-sequences [ctx node label [f & colls] [callback & inputs] contextual?]
+  (let [sources (mapv #(eff ctx %) inputs)
+        uninvoked (fn [type]
+                    (when contextual? (infer ctx f))
+                    type)]
     (cond
       (nil? callback) (apply-arity! ctx node label ["1+"] 0)
-      (empty? sources) t/unknown
-      (some #{t/never} sources) t/never
-      (report-invalid-sequence-args! ctx 'map colls sources) t/unknown
+      (empty? sources) (uninvoked t/unknown)
+      (some #{t/never} sources) (uninvoked t/never)
+      (report-invalid-sequence-args! ctx 'map colls sources) (uninvoked t/unknown)
       :else
       (let [parts (mapv #(mapping-source-summary ctx %) sources)
             [minimum maximum] (shortest-sequence-bounds parts)
             arguments (mapv :element parts)
             element (cond
-                      (= 0 maximum) t/never
+                      (= 0 maximum) (uninvoked t/never)
                       (core-callback-head ctx f #{'vector}) (constructed-vector ctx arguments)
+                      contextual? (apply-fn-node ctx f arguments)
                       :else (invoke-spread-callback ctx f callback arguments))]
         (t/with-assumption
          (assoc (length/with-bounds (coll-of :seq element) minimum maximum) :jvm-class "clojure.lang.LazySeq")

@@ -1228,6 +1228,25 @@
         (pr-str ds))
     (is (= "int?" (main/type-at r "client.clj" 4 8)))))
 
+(deftest fixed-apply-map-contextualizes-inline-callbacks
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labels (s/map-of keyword? string?))
+(s/fdef trim :args (s/cat :labels ::labels) :ret (s/coll-of string? :kind seq?))
+(defn trim [labels]
+  (apply map (fn [[_ value]] (subs value 1)) [labels]))
+(s/fdef invalid :args (s/cat :labels ::labels) :ret (s/coll-of number? :kind seq?))
+(defn invalid [labels]
+  (apply map (fn [[_ value]] (inc value)) [labels]))
+(defn opaque [sources]
+  (apply map (fn [_] (subs 42 1)) sources))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(first (a/trim {:status \"ready\"}))
+(a/trim {:status 42})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2345"] ["api.clj" 10 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest named-callbacks-forward-through-apply-and-collections-without-looping
   (let [r (check-source "(let [prefix \"start\"
       render (fn step

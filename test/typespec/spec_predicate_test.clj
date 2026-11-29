@@ -1437,6 +1437,29 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-constraints-and-some-preserve-each-others-facts
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::data (s/and (s/coll-of int? :kind vector?) some? #(= 2 (count %))))
+(s/fdef label :args (s/cat :x ::data) :ret int?)
+(defn label [x] (get x 1))
+(s/def ::present (s/and (s/nilable (s/coll-of int? :kind vector?)) #(zero? (count %)) some?))
+(s/fdef empty-size :args (s/cat :x ::present) :ret #{0})
+(defn empty-size [x] (count x))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label [1 2])
+(a/label [1])
+(a/label [1 2 3])
+(a/label [1 \"bad\"])
+(a/empty-size [])
+(a/empty-size nil)
+(a/empty-size [1])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP330-01"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]
+            ["client.clj" 8 "TSP330-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest consecutive-spec-count-constraints-intersect-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::allowed (s/and (s/coll-of int? :kind vector?) #(< 1 (count %)) #(<= (count %) 4)))

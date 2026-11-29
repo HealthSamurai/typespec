@@ -1983,10 +1983,12 @@
       (meta input))))
 
 (defn- refine-count-shapes [input bounds]
-  (let [shapes (mapv count-shape (if (= :union (:t input)) (:types input) [input]))]
-    (when (every? some? shapes)
-      (vary-meta (apply union (map #(refine-count-bounds % bounds) shapes))
-                 merge (meta input)))))
+  (if (= :never (:t input))
+    input
+    (let [shapes (mapv count-shape (if (= :union (:t input)) (:types input) [input]))]
+      (when (every? some? shapes)
+        (vary-meta (apply union (map #(refine-count-bounds % bounds) shapes))
+                   merge (meta input))))))
 
 (defn refine-count-predicate
   "Apply a recognized count predicate to a known collection or string shape."
@@ -1995,10 +1997,11 @@
     (refine-count-shapes input bounds)))
 
 (defn- count-range-spec [ctx [source & predicates] seen]
-  (when (seq predicates)
-    (let [ranges (mapv #(read-predicate-body ctx % count-range-predicate) predicates)]
-      (when (every? some? ranges)
-        (when-let [input (count-preserving-input ctx source seen)]
+  (let [{nonnil true measurements false} (group-by #(= 'some? (core-name ctx %)) predicates)
+        ranges (mapv #(read-predicate-body ctx % count-range-predicate) measurements)]
+    (when (and (seq ranges) (every? some? ranges))
+      (when-let [input (count-preserving-input ctx source seen)]
+        (let [input (if nonnil (with-meta (remove-nil {} input) (meta input)) input)]
           (refine-count-shapes input (intersect-count-ranges ranges)))))))
 
 (defn- scalar-brand-base? [base]

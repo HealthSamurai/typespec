@@ -842,6 +842,27 @@
   (is (nil? (ex-message (ex-info nil nil nil))))
   (is (thrown? ClassCastException (ex-info "wrong cause" {} :cause))))
 
+(deftest catch-binding-uses-the-remaining-exception-class
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::info (partial instance? clojure.lang.ExceptionInfo))
+(s/def ::other (partial instance? IllegalArgumentException))
+(s/fdef data-of :args (s/cat :e ::info) :ret map?)
+(defn data-of [^clojure.lang.ExceptionInfo e] (.getData e))
+(s/fdef data :args (s/cat :ex ::info) :ret map?)
+(defn data [ex] (try (throw ex) (catch Exception caught (data-of caught))))
+(s/fdef after-nil :args (s/cat :ex (s/nilable ::info)) :ret map?)
+(defn after-nil [ex] (try (throw ex) (catch NullPointerException _ {}) (catch Exception caught (.getData caught))))
+(s/fdef both :args (s/cat :ex (s/or :info ::info :other ::other)))
+(defn both [ex] (try (throw ex) (catch Exception caught (data-of caught))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(count (a/data (ex-info \"test\" {:a 1})))
+(count (a/after-nil nil))
+(a/both (IllegalArgumentException.))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 9 "TSP7023"] ["api.clj" 11 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest direct-throw-uses-only-compatible-catch-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::problem (partial instance? IllegalArgumentException))

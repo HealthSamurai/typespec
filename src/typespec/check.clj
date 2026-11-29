@@ -4669,7 +4669,9 @@
                             (compiler-var-class ctx (:val target)))
                    :vector (compiler-vector-class ctx target)
                    nil))
-        direct? (if (and (= "clojure.lang.PersistentVector" inferred) hinted)
+        direct? (if (and hinted
+                         (or (= "clojure.lang.PersistentVector" inferred)
+                             (= hinted (::catch-class (meta tty)))))
                   (boolean (seq (java/methods-named hinted mname false)))
                   (compiler-knows? ctx target))
         cname (if (and hinted (not= hinted inferred) (not (t/primitives hinted))
@@ -6056,14 +6058,22 @@
         (let [[class-name local & body] (args-of clause)
               name (t/resolve-class imports (:val class-name))
               class (when name (t/load-class name))
+              candidates (when class
+                           (distinct
+                            (keep (fn [^Class exception]
+                                    (cond
+                                      (.isAssignableFrom ^Class class exception) exception
+                                      (.isAssignableFrom exception class) class))
+                                  remaining)))
               reachable? (and (or (nil? class) (not-any? #(.isAssignableFrom ^Class % class) caught))
-                              (or (nil? remaining)
-                                  (some #(or (nil? class)
-                                             (.isAssignableFrom ^Class % class)
-                                             (.isAssignableFrom ^Class class %))
-                                        remaining)))
+                              (or (nil? remaining) (seq candidates) (and (nil? class) (seq remaining))))
               known-catch? (and class reachable? (.isAssignableFrom Throwable class))
-              body-ctx (bind ctx (:val local) (if name (t/class-type name) t/unknown) :hinted true)
+              actual (when (and reachable? (seq candidates) (nil? (next candidates)))
+                       (.getName ^Class (first candidates)))
+              narrowed? (and actual (not= actual name))
+              type (if name (t/class-type (or actual name)) t/unknown)
+              body-ctx (bind ctx (:val local) (cond-> type narrowed? (vary-meta assoc ::catch-class name))
+                             :hinted true :compiler-class (when narrowed? name))
               value (infer-body (cond-> body-ctx (not reachable?) (dissoc :recur-types)) body)]
           (recur more
                  (cond-> caught known-catch? (conj class))

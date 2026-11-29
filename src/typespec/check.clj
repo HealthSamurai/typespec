@@ -2193,8 +2193,13 @@
              [sym (update (get core/table sym) :arities
                           #(mapv (fn [arity] (assoc arity ::promoting-operator sym)) %))])))
 
+(def ^:private numeric-extremum-types
+  (into {} (for [sym '[clojure.core/min clojure.core/max]]
+             [sym (assoc-in (get core/table sym) [:arities 0 :deferred-call]
+                            {:op :unary-identity :operator sym})])))
+
 (defn- builtin-var-type [sym]
-  (or (get promoting-operator-types sym) (get core/table sym)))
+  (or (get promoting-operator-types sym) (get numeric-extremum-types sym) (get core/table sym)))
 
 (defn- lookup-var-type [ctx sym]
   (or (var-type ctx sym)
@@ -6824,8 +6829,12 @@
         t/unknown))
     (apply-arity! ctx node label ["3+"] (count inputs))))
 
-(defn- run-deferred-call [ctx node {:keys [op stages spread target defaults]} args]
+(defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator]} args]
   (case op
+    :unary-identity (if (or (:guards-disabled? ctx)
+                            (get-in ctx [:env :var-declarations operator :root-may-change?]))
+                      t/unknown
+                      (first args))
     :juxt (let [prefix (constructed-vector ctx (mapv #(call-inferred-target ctx node % args) stages))]
             (if (or (nil? spread) (= t/never prefix))
               prefix

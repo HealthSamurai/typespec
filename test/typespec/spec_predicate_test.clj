@@ -869,6 +869,43 @@
   (is (instance? clojure.lang.BigInt (+' Long/MAX_VALUE 1 -1)))
   (is (instance? clojure.lang.BigInt (*' Long/MAX_VALUE 2 0))))
 
+(deftest extrema-preserve-unary-values-and-integer-precision
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef at-most :args (s/cat :x integer? :y integer?) :ret integer?)
+(defn at-most [x y] (min x y))
+(s/fdef at-least :args (s/cat :x integer? :y integer?) :ret integer?)
+(defn at-least [x y] (max x y))
+(s/fdef exact :args (s/cat :x integer?) :ret integer?)
+(defn exact [x] x)
+(s/fdef fixed :args (s/cat :x int?) :ret int?)
+(defn fixed [x] x)
+(s/fdef default-key :args (s/cat) :ret keyword?)
+(defn default-key [] (min :default))
+(s/fdef empty-value :args (s/cat) :ret nil?)
+(defn empty-value [] (max nil))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/exact (a/at-most 2N 3))
+(a/exact (a/at-least 1N 3))
+(a/exact ((fnil min Long/MAX_VALUE Long/MAX_VALUE) nil 2N))
+(a/fixed (max 2 6 1))
+(a/fixed (min 2N 3))
+(a/exact (max 2.5M 3))
+(max 1 :wrong)
+(min)
+(subs (apply max [\"label\"]) 0)
+(subs ((partial min \"label\")) 0)
+(subs ((comp str min) :label) 0)
+(a/fixed (min :default))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]
+            ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2554"]
+            ["client.clj" 13 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= :default (min :default)))
+  (is (nil? (max nil)))
+  (is (instance? clojure.lang.BigInt ((fnil min Long/MAX_VALUE Long/MAX_VALUE) nil 2N))))
+
 (deftest quotient-and-remainder-preserve-integer-results
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef parts :args (s/cat :n integer?) :ret (s/tuple integer? integer? integer? integer?))

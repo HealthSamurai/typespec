@@ -42,8 +42,14 @@
  clojure.core/<=         [number? & number? :-> boolean?]
  clojure.core/>=         [number? & number? :-> boolean?]
  clojure.core/compare    [any? any? :-> int?]
- clojure.core/min        ([int? & int? :-> int?] [number? & number? :-> number?])
- clojure.core/max        ([int? & int? :-> int?] [number? & number? :-> number?])
+ clojure.core/min        ([any? :-> t/unknown]
+                          [int? int? & int? :-> int?]
+                          [integer? integer? & integer? :-> integer?]
+                          [number? number? & number? :-> number?])
+ clojure.core/max        ([any? :-> t/unknown]
+                          [int? int? & int? :-> int?]
+                          [integer? integer? & integer? :-> integer?]
+                          [number? number? & number? :-> number?])
  clojure.core/min-key    [t/unknown t/unknown & t/unknown :-> t/unknown]
  clojure.core/max-key    [t/unknown t/unknown & t/unknown :-> t/unknown]
  clojure.core/quot       ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])

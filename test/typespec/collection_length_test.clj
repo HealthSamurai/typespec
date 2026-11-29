@@ -529,6 +529,35 @@
     (is (= ["0" "0" "2" "0"]
            (mapv #(second (re-find #"is called with (\d+) argument" (:message %))) ds)))))
 
+(deftest sorted-set-preserves-reversibility-and-comparator-equality
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::reversible reversible?)
+(s/fdef describe :args (s/cat :x ::reversible) :ret (s/nilable seq?))
+(defn describe [x] (rseq x))
+(s/def ::exact-two (s/coll-of number? :kind vector? :count 2))
+(s/fdef count-two :args (s/cat :xs ::exact-two) :ret int?)
+(defn count-two [xs] (count xs))
+(s/fdef fixed :args (s/cat :n int?) :ret int?)
+(defn fixed [n] n)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/describe (sorted-set 3 1 2))
+(inc (reduce (fn [a b] (+ a b)) (rseq (sorted-set 3 1 2))))
+(a/count-two (vec (rseq (sorted-set 1 1.0 2))))
+(a/count-two (vec (rseq (sorted-set 1 1.0))))
+(sorted-set 1 \"not comparable\")
+(inc (first (rseq (sorted-set))))
+(a/describe (sorted-set nil \"ok\"))
+(a/fixed (first (rseq (sorted-set 1 1.0))))
+(a/fixed (first (rseq (sorted-set 1.0 1))))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP330-01"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2531"] ["client.clj" 10 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= '(2 1) (rseq (sorted-set 1 1.0 2))))
+  (is (int? (first (sorted-set 1 1.0))))
+  (is (double? (first (sorted-set 1.0 1)))))
+
 (deftest rseq-preserves-nonempty-counts-and-reversed-tuple-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/tuple string? int?))

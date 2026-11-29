@@ -6827,17 +6827,21 @@
         (number? value) :number
         (or (ident? value) (string? value) (boolean? value)) (:name (t/lit-prim value))))))
 
-(defn- constructed-sorted-map [ctx node label inputs arg-nodes]
-  (let [keys (for [[at type] (map vector (take-nth 2 arg-nodes) (take-nth 2 inputs))
+(defn- incompatible-sorted-literal [ctx inputs arg-nodes]
+  (let [keys (for [[at type] (map vector arg-nodes inputs)
                    :let [type (t/resolve-t (:env ctx) (eff ctx type))
                          kind (sorted-key-kind type)]
                    :when kind]
                [at type kind])
-        [_ _ kind] (first keys)
-        [at type] (when (and (even? (count inputs)) (not-any? #{t/never} inputs))
-                    (first (remove #(= kind (nth % 2)) (rest keys))))]
+        [_ first-type kind] (first keys)
+        [at type] (first (remove #(= kind (nth % 2)) (rest keys)))]
+    (when at [at type first-type])))
+
+(defn- constructed-sorted-map [ctx node label inputs arg-nodes]
+  (let [[at type first-type] (when (and (even? (count inputs)) (not-any? #{t/never} inputs))
+                              (incompatible-sorted-literal ctx (take-nth 2 inputs) (take-nth 2 arg-nodes)))]
     (if at
-      (do (report! ctx at "TSP2345" (str label " cannot compare " (t/show type) " with " (t/show (second (first keys)))))
+      (do (report! ctx at "TSP2345" (str label " cannot compare " (t/show type) " with " (t/show first-type)))
           t/never)
       (let [result (constructed-map ctx node label inputs arg-nodes)]
         (cond-> result
@@ -6856,6 +6860,30 @@
       (t/with-assumption
        (length/with-bounds result (or size (min 1 (count types))) (or size (count types)))
        (some t/assumption types)))))
+
+(defn- literal-sorted-set [types]
+  (when (and (<= (count types) map-path-budget)
+             (every? #(and (not (:ambiguous-number-box? %))
+                           (or (= t/nil-t %) (sorted-key-kind %))) types))
+    (try (apply sorted-set (map :val types))
+         (catch RuntimeException _ nil))))
+
+(defmethod special 'sorted-set [ctx node _]
+  (let [args (args-of node)
+        inputs (mapv #(eff ctx (infer ctx %)) args)]
+    (if (some #{t/never} inputs)
+      t/never
+      (if-let [[at type first-type] (incompatible-sorted-literal ctx inputs args)]
+        (do (report! ctx at "TSP2345" (str "sorted-set cannot compare " (t/show type) " with " (t/show first-type)))
+            t/never)
+        (let [values (literal-sorted-set inputs)
+              size (when values (count values))
+              elements (if values (map literal-type values) inputs)]
+          (t/with-assumption
+           (length/with-bounds {:t :coll :kind :set :of (apply t/union elements)
+                                :jvm-class "clojure.lang.PersistentTreeSet"}
+                               (or size (min 1 (count inputs))) (or size (count inputs)))
+           (some t/assumption inputs)))))))
 
 (defmethod special 'hash-set [ctx node _]
   (constructed-set (mapv #(infer ctx %) (args-of node))))
@@ -9395,8 +9423,9 @@
 
 (defn- rseq-member [ctx member]
   (let [vector? (vector-member? member)
-        tree-map? (= "clojure.lang.PersistentTreeMap" (:jvm-class member))]
-    (if (or vector? tree-map?)
+        tree-map? (= "clojure.lang.PersistentTreeMap" (:jvm-class member))
+        tree-set? (= "clojure.lang.PersistentTreeSet" (:jvm-class member))]
+    (if (or vector? tree-map? tree-set?)
       (let [source (if tree-map? (or (map-entry-sequence member) member) member)
             sequence (sequence-with-kind ctx source :seq (when vector? (comp vec rseq)))
             [lo hi] (length/bounds sequence)]

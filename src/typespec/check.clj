@@ -38,6 +38,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
+         assoc-call
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind)
@@ -6982,15 +6983,8 @@
           base entries))
 
 (defmethod special 'assoc [ctx node _]
-  (let [[m & kvs] (args-of node)
-        base (infer ctx m)
-        pairs (partition 2 kvs)
-        types (mapv (fn [[k v]]
-                      (let [vt (infer ctx v)
-                            kt (if (= :kw (:op k)) (t/lit (:val k)) (quoted-map-key-type k (infer ctx k)))]
-                        [kt vt]))
-                    pairs)]
-    (assoc-entries ctx base (map vector pairs types))))
+  (let [args (args-of node)]
+    (assoc-call ctx node "assoc" args (mapv #(infer ctx %) args))))
 
 (defn- dissoc-map-keys [member keys track-absence?]
   (let [shape (cond
@@ -7431,20 +7425,23 @@
   (let [args (args-of node)]
     (sorted-map-by-result ctx node "sorted-map-by" (first args) (mapv #(infer ctx %) args) true)))
 
-(defn- check-spread-collection-target! [ctx node type class-name]
+(defn- check-collection-target! [ctx node type class-name]
   (let [expected (t/union t/nil-t (t/class-type class-name))]
     (when (= :mismatch (:status (t/sub-result (:env ctx) (eff ctx type) expected)))
       (assignable! ctx node type expected))))
 
-(defn- apply-assoc [ctx node label nodes inputs]
+(defn- assoc-call [ctx node label nodes inputs]
   (let [arity (count inputs)]
     (cond
       (< arity 3) (apply-arity! ctx node label ["3+"] arity)
-      (even? arity) (do (report! ctx node "TSP2554" "apply assoc expects complete key/value pairs") t/unknown)
+      (even? arity) (do (report! ctx node "TSP2554" (str label " expects complete key/value pairs")) t/unknown)
+      (some #{t/never} inputs) t/never
       :else (let [target (first inputs)]
-              (check-spread-collection-target! ctx (first nodes) target "clojure.lang.Associative")
+              (check-collection-target! ctx (first nodes) target "clojure.lang.Associative")
               (assoc-entries ctx target
-                             (map vector (partition 2 (rest nodes)) (partition 2 (rest inputs))))))))
+                             (map (fn [[key _ :as pair] [kt vt]]
+                                    [pair [(quoted-map-key-type key kt) vt]])
+                                  (partition 2 (rest nodes)) (partition 2 (rest inputs))))))))
 
 (defn- apply-key-lookup [ctx node label key args]
   (let [[source not-found] args
@@ -7911,16 +7908,16 @@
                           (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
                           (#{'update 'update-in} constructor)
                           (apply-update ctx node label nodes types (= 'update-in constructor))
-                          (= 'assoc constructor) (apply-assoc ctx node label nodes types)
+                          (= 'assoc constructor) (assoc-call ctx node label nodes types)
                           (= 'conj constructor)
                           (let [[target & items] types]
                             (when (seq items)
-                              (check-spread-collection-target! ctx (first nodes) target "clojure.lang.IPersistentCollection"))
+                              (check-collection-target! ctx (first nodes) target "clojure.lang.IPersistentCollection"))
                             (conj-input-types ctx target (rest nodes) items))
                           (= 'dissoc constructor)
                           (if-let [target (first types)]
                             (do (when (next types)
-                                  (check-spread-collection-target! ctx (first nodes) target "clojure.lang.IPersistentMap"))
+                                  (check-collection-target! ctx (first nodes) target "clojure.lang.IPersistentMap"))
                                 (dissoc-input-types ctx target (rest nodes) (subvec types 1)))
                             (apply-arity! ctx node label ["1+"] 0))
                           selector (checked-key-selection ctx node label nodes types)

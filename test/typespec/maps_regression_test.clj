@@ -16,6 +16,26 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest direct-assoc-checks-arity-pairs-and-target-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/fdef label :args (s/cat :items (s/keys :req-un [::label])) :ret string?)
+(defn label [items] (:label items))
+(s/fdef with-label :args (s/cat :text string?))
+(defn with-label [text] (assoc nil :label text))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label (a/with-label \"ok\"))
+(subs (nth (assoc [1 \"old\"] 1 \"new\") 1) 0)
+(assoc {} :x)
+(assoc {} :x 1 :dangling)
+(assoc 42 :x 1)
+(assoc (java.util.HashMap.) :x 1)
+(apply assoc [42 :x 1])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[4 "TSP2554"] [5 "TSP2554"] [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest merge-with-checks-overlapping-open-spec-fields
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::amount int?)

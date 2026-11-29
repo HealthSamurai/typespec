@@ -585,11 +585,16 @@
       (when-not (neg? index) {:vector-index index}))))
 
 (defn- scalar-lookup-step [value]
-  (if (boolean? value) value (vector-lookup-step value)))
+  (cond
+    (nil? value) t/nil-t
+    (boolean? value) value
+    :else (vector-lookup-step value)))
 
 (defn- selector-path-step [member]
-  (when (= :lit (:t member))
-    (or (selector-literal-key member) (scalar-lookup-step (:val member)))))
+  (case (:t member)
+    :nil t/nil-t
+    :lit (or (selector-literal-key member) (scalar-lookup-step (:val member)))
+    nil))
 
 (defn- stable-lookup-step [ctx node]
   (or (stable-map-key node)
@@ -613,6 +618,9 @@
 
 (defn- position-step? [step]
   (or (integer? step) (some? (optional-position-index step))))
+
+(defn- map-projection-key [step]
+  (when-not (= t/nil-t step) step))
 
 (defn- optional-step-presence [member step]
   (when-let [index (optional-position-index step)]
@@ -688,7 +696,7 @@
                                     field)
                                   (when (missing-optional-position? member key) t/nil-t)))]
                 (if (every? some? positions) (apply t/union positions) (reduced nil)))
-              (let [{:keys [type status]} (lookup-key ctx current key)]
+              (let [{:keys [type status]} (lookup-key ctx current (map-projection-key key))]
                 (case status
                   :req (if (t/nilable? (:env ctx) current) (t/union type t/nil-t) type)
                   :opt (t/union type t/nil-t)
@@ -699,7 +707,7 @@
 (defn- required-map-projection? [ctx ty path]
   (when (and (seq path) (not (position-step? (peek path))))
     (when-let [parent (projected-type ctx ty (pop path))]
-      (and (= :req (:status (lookup-key ctx parent (peek path))))
+      (and (= :req (:status (lookup-key ctx parent (map-projection-key (peek path)))))
            (not (t/nilable? (:env ctx) parent))))))
 
 (defn- refine-origin [ctx {:keys [local origin]} ty]
@@ -764,8 +772,9 @@
      (letfn [(walk [ty path]
                (let [members (vec (take (inc @budget) (t/members env (eff ctx ty))))]
                  (when (and (seq members) (not (neg? (vswap! budget - (count members)))))
-                   (if-let [[key & more] (seq path)]
-                     (let [required (fn [m field]
+                   (if-let [[step & more] (seq path)]
+                     (let [key (map-projection-key step)
+                           required (fn [m field]
                                       (when-let [children (walk field more)]
                                         (for [[leaf rebuild] children]
                                           [leaf #(assoc-in m [:req key] (rebuild %))])))

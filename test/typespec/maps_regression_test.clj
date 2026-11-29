@@ -1418,6 +1418,29 @@
            (alternatives (infer-type source {'flag (t/prim :boolean) 'path (t/prim :vector)})))
         source)))
 
+(deftest get-and-get-in-guards-refine-nil-map-keys-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::rows (s/map-of nil? (s/nilable string?)))
+(s/fdef label :args (s/cat :m ::rows) :ret string?)
+(defn label [m]
+  (if (some? (get m nil)) (subs (get m nil) 0) \"missing\"))
+(s/fdef by-path :args (s/cat :m ::rows) :ret string?)
+(defn by-path [m]
+  (let [path [nil]]
+    (if (some? (get-in m path)) (subs (get-in m [nil]) 0) \"missing\")))
+(s/fdef wrong :args (s/cat :m ::rows) :ret number?)
+(defn wrong [m]
+  (if (some? (get m nil)) (inc (get m nil)) 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/label {nil \"ready\"}) 0)
+(subs (a/by-path {nil nil}) 0)
+(a/label {nil 7})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 12 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "string? is not assignable to number?" (:message (first issues))))))
+
 (deftest get-and-get-in-guards-refine-boolean-map-keys-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::rows (s/map-of boolean? (s/nilable string?)))

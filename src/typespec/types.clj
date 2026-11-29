@@ -1988,12 +1988,14 @@
 
       (= :s/coll-of operator)
       (when-let [{:keys [kind into distinct]} (spec-option-map (drop 2 form))]
-        (when (and (= 'vector? (core-name ctx kind))
-                   (or (nil? into) (= [] into)
-                       (and (= #{} into) (true? distinct)
-                            (transparent-predicate-type ctx (second form) seen))))
+        (when (case (core-name ctx kind)
+                vector? (or (nil? into) (= [] into)
+                            (and (= #{} into) (true? distinct)
+                                 (transparent-predicate-type ctx (second form) seen)))
+                set? (and (nil? into) (transparent-predicate-type ctx (second form) seen))
+                false)
           (let [model (parse-type ctx form)]
-            (when (= :vector (:kind model)) model)))))))
+            (when (= :coll (:t model)) model)))))))
 
 (defn refine-count-bounds
   "Restrict one known count shape to an inclusive size interval."

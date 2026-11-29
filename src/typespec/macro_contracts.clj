@@ -79,6 +79,9 @@
 (def ^:private malli-open-map
   (with-meta {:t :map :req {} :opt {} :inferred true} {::plain-map true}))
 
+(def ^:private malli-regex-contract
+  (with-meta (t/class-type "java.lang.CharSequence") {::t/unchecked-contract true}))
+
 (def ^:private malli-builtin-types
   {:any t/any
    :string (t/prim :string)
@@ -324,6 +327,9 @@
         :and (malli-and-type (read-conjuncts children))
         :merge (malli-merge-type read-schema children)
         :multi (malli-multi-type read-schema args)
+        :re (let [[pattern & more] children]
+              (when (and (#{:regex :str} (:op pattern)) (empty? more) (empty? (:directives pattern)))
+                malli-regex-contract))
         :=> (malli-arrow-type read-schema children)
         :-> (malli-fixed-arrow read-schema (butlast children) (last children))
         :function (malli-function-type read-schema children)
@@ -423,6 +429,7 @@
                       :sym (or (malli-predicate-type context (:val node))
                                (when-let [key (source-schema-symbol context (:val node))]
                                  (read-named key seen depth)))
+                      :regex malli-regex-contract
                       :list (instance-schema-call context node)
                       :vector (let [read-child #(read-schema context % seen (inc depth))]
                                 (malli-vector-type context read-child (partial read-conjuncts read-child) node))

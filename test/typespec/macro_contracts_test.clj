@@ -984,6 +984,31 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-regex-schemas-expect-text-on-the-jvm
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn token [value :- [:re {:title \"token\"} #\"^item-\"]] value)
+(m/defn token-length :- :int [^CharSequence value :- #\"^item-\"] (.length value))
+(m/defn fields [value :- [:map-of [:re \"^x-\"] :string]] value)
+(m/defn unknown [value :- [:re (make-pattern)]] value)
+(m/defn raw [value :- #\"^item-\"] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/token \"item-1\")
+(a/token (StringBuilder. \"item-1\"))
+(a/token :item)
+(inc (a/token-length (StringBuilder. \"item-1\")))
+(a/token-length 7)
+(a/fields {\"x-value\" \"valid\"})
+(a/fields {:x-value \"invalid-key\"})
+(a/unknown :anything)
+(a/raw \"item-2\")
+(a/raw 7)")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [4 6 8 11] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= :error (:severity %)) issues))))
+
 (deftest malli-bytes-predicate-preserves-the-primitive-array-type
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (m/defn first-byte [value :- bytes?] (aget value 0))

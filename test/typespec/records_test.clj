@@ -126,6 +126,27 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest computed-assoc-retains-record-class-and-possible-field-writes
+  (let [result (checked
+                "(ns sample.record-write (:require [clojure.spec.alpha :as s]))
+(defrecord Row [label count])
+(s/fdef checked :args (s/cat :key keyword?) :ret Row)
+(defn checked [key] (assoc (->Row \"old\" 3) key false))
+(s/fdef safe :args (s/cat :key string?))
+(defn safe [key] (assoc (->Row \"old\" 3) key false))
+(s/fdef dynamic :args (s/cat :key keyword?))
+(defn dynamic [key] (apply assoc [(->Row \"old\" 3) key false]))
+(s/fdef conditional :args (s/cat :flag boolean? :key keyword?) :ret Row)
+(defn conditional [flag key] (assoc (when flag (->Row \"old\" 3)) key false))"
+                "(ns sample.client (:require [sample.record-write :as a]))
+(subs (:label (a/safe \"extra\")) 0)
+(subs (:label (a/dynamic :label)) 0)
+(a/checked :label)")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 3 "TSP2345"] ["provider.cljc" 10 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest path-writes-check-and-coerce-primitive-record-fields
   (let [result (checked
                 "(ns sample.record-write (:require [clojure.spec.alpha :as s]))

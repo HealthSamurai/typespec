@@ -6892,6 +6892,35 @@
 (defmethod special 'assoc-in [ctx node _] (write-path ctx node false))
 (defmethod special 'update-in [ctx node _] (write-path ctx node true))
 
+(defn- assoc-unresolved-key [ctx source key-type value]
+  (let [env (:env ctx)
+        members (t/members env source)]
+    (if (some #(record-member? env %) members)
+      (let [written (dissoc (widen value) :fresh)]
+        (t/with-assumption
+         (apply t/union
+                (for [member members
+                      :let [shape (source-record-shape env member)]]
+                  (cond
+                    (:record shape)
+                    (let [update-fields (fn [fields]
+                                          (into {}
+                                                (map (fn [[key previous]]
+                                                       (let [fits? (not= :mismatch (:status (t/sub-result env (literal-type key) key-type)))]
+                                                         [key (if fits?
+                                                                (or (boxed-record-field env shape key) (t/union previous written))
+                                                                previous)])))
+                                                fields))]
+                      (-> shape
+                          (dissoc :fresh :map-index :complete-keys? :unchecked-keys)
+                          (assoc :unchecked-extra-keys? true)
+                          (update :req update-fields)
+                          (update :opt update-fields)))
+                    (= :nil (:t member)) (t/prim :map)
+                    :else (forget-map-keys ctx member))))
+         (or (t/assumption source) (t/assumption key-type) (t/assumption value))))
+      (forget-map-keys ctx source))))
+
 (defn- assoc-entries [ctx base entries]
   (reduce (fn [ty [[k v] [kt vt]]]
             (let [literal-key (if (= :kw (:op k)) (:val k) (stable-map-key k))
@@ -6903,6 +6932,9 @@
                          (finite-map-keys env (eff ctx kt)))
                   add (fn [base shape]
                         (cond
+                          (and (nil? literal-key) (record-member? env shape))
+                          (assoc-unresolved-key ctx base kt vt)
+
                           (and (nil? literal-key) (:map-index shape))
                           (let [domain (map-index-domain shape)] (recur domain domain))
 
@@ -6927,7 +6959,7 @@
                           (some? literal-key)
                           (assoc-key-type ctx base literal-key written v vt)
                           (= :nil (:t shape)) (t/prim :map)
-                          :else (forget-map-keys ctx base)))]
+                          :else (assoc-unresolved-key ctx base kt vt)))]
               (cond
                 keys
                 (let [written (mapv #(written-key-type ctx % v vt) keys)]
@@ -6935,7 +6967,7 @@
                     (t/with-assumption
                      (apply t/union (map #(assoc-key-type ctx ty %1 %2 v vt) keys written))
                      (or (t/assumption ty) (t/assumption kt)))
-                    (t/remove-nil env (forget-map-keys ctx ty))))
+                    (t/remove-nil env (assoc-unresolved-key ctx ty kt vt))))
 
                 (and (next members)
                      (some #(or (= :map-of (:t %)) (= :vector (:kind %)) (= (t/prim :vector) %)

@@ -139,6 +139,38 @@
     (is (= "t/unknown" (main/type-at result "client.clj" 9 1)))
     (is (= "t/unknown" (main/type-at result "client.clj" 10 1)))))
 
+(deftest setting-macros-preserve-non-nil-site-wide-defaults
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [framework :refer [defsetting]]))
+(defsetting startup \"Startup\" :type :double :default 0.0)
+(defsetting delay-ms \"Delay\" :type :integer :default 48)
+(defsetting mode \"Mode\" :type :keyword :default :appdb :setter :none)
+(defsetting label \"Label\" :default \"\")
+(defsetting flag \"Flag\" :type :boolean :default false)
+(defsetting port \"Port\" :type :positive-integer :default 80)
+(defsetting local-delay \"Local\" :type :integer :default 3 :database-local :allowed)
+(defsetting local-flag \"Local Flag\" :type :boolean :default true :user-local :only)
+(defsetting unknown-delay \"Unknown\" :type :integer :default nil)
+(defsetting invalid-default \"Invalid\" :type :integer :default \"3\")")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(+ 10 (a/startup))
+(* 60 (a/delay-ms))
+(name (a/mode))
+(subs (a/label) 0)
+(defn flag {:t/sig '[:-> boolean?]} [] (a/flag))
+(inc (a/port))
+(inc (a/local-delay))
+(defn local-flag {:t/sig '[:-> boolean?]} [] (a/local-flag))
+(inc (a/unknown-delay))
+(inc (a/invalid-default))
+(subs (a/startup) 0)")
+        result (check/check-files [client api]
+                                  {:macro-contracts '{framework/defsetting {:shape :setting-accessors :read-types? true}}})
+        issues (:diagnostics result)]
+    (is (= [[7 "TSP2531"] [8 "TSP2531"] [9 "TSP2322"] [10 "TSP2531"]
+            [11 "TSP2531"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest setting-macros-read-default-setter-types-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [framework :refer [defsetting]] [clojure.spec.alpha :as s]))
 (defsetting port \"Port\" :type :positive-integer)

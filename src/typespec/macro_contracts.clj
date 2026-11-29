@@ -374,6 +374,20 @@
              (or (nil? setting-type) (= :kw (:op setting-type))))
     (get setting-type :val :string)))
 
+(defn- setting-default-present? [kind {:keys [default user-local database-local]}]
+  (let [site-wide? #(or (nil? %) (= :never (:val %)))]
+    (and (site-wide? user-local) (site-wide? database-local)
+         ;; Site-wide overrides are nonempty strings. For these types their
+         ;; parsers either produce a value or throw, leaving the default as
+         ;; the only remaining successful result.
+         (case kind
+           :string (= :str (:op default))
+           :boolean (= :bool (:op default))
+           :integer (and (= :num (:op default)) (integer? (:val default)))
+           :double (and (= :num (:op default)) (double? (:val default)))
+           :keyword (= :kw (:op default))
+           false))))
+
 (defn- setting-getter-type [{:keys [getter default] :as options}]
   (when-not getter
     (let [kind (default-setting-kind options)
@@ -390,7 +404,9 @@
                             :double (t/prim :double)
                             :keyword (t/prim :keyword)
                             nil)]
-          (t/union result t/nil-t))))))
+          (if (setting-default-present? kind options)
+            result
+            (t/union result t/nil-t)))))))
 
 (defn- setting-setter-types [options]
   (when-not (:setter options)

@@ -1203,6 +1203,18 @@
                                                          (default-arity n)))}}
                    (= :protocol kind) (assoc :protocol protocol))]))))
 
+(defn- impossible-factory-return? [env class-name declared]
+  (let [disjoint? (fn [{:keys [t name]}]
+                    (case t
+                      :nil true
+                      :prim (#{:boolean :string :keyword :symbol :uuid :number :int :double} name)
+                      :class (and (not= class-name name) (not= "java.lang.Object" name)
+                                  (or (contains? (:source-class-names env) name)
+                                      (when-let [^Class target (t/load-class name)]
+                                        (not (.isInterface target)))))
+                      false))]
+    (every? disjoint? (t/members env declared))))
+
 (defn- factory-var [env sym {:keys [file pos factory-arity factory-kind field-nodes record-map?
                                     class-name class-interfaces]} fdef diags]
   (let [contracts (get-in fdef [:type :arities])
@@ -1228,18 +1240,26 @@
                   (mapv (fn [arity]
                           (update arity :params #(mapv (partial t/intersect-input env) % params)))
                         valid)
-                  [{:params params :ret (or return-only default-result)}])]
+                  [{:params params :ret (or return-only default-result)}])
+        bad-return (when (and use-spec? class-name)
+                     (some (fn [{:keys [ret]}] (when (impossible-factory-return? env class-name ret) ret)) arities))]
     (when (and fdef (some (complement matches?) contracts))
       (note diags fdef fdef "TSP2790"
             (str "s/fdef of " sym " must have the generated factory arity " factory-arity)))
+    (when bad-return
+      (note diags fdef fdef "TSP2790"
+            (str "s/fdef of " sym " declares " (t/show bad-return)
+                 ", but the generated factory returns " class-name)))
     {:file (:file file) :pos pos :factory-arity factory-arity
      :source (if use-spec? :fdef factory-kind)
      :contract (when use-spec? (select-keys fdef [:file :pos]))
-     :type {:t :fn :arities (mapv #(cond-> %
-                                     (and (= :record factory-kind) (or check-boxes? (= t/unknown (:ret %))))
-                                     (assoc :record-fields fields :record-map? record-map?)
-                                     (and record (= t/unknown (:ret %))) (assoc :record record))
-                                  arities)}}))
+     :type {:t :fn :arities (mapv (fn [arity]
+                                   (let [arity (cond-> arity (= bad-return (:ret arity)) (assoc :ret default-result))]
+                                     (cond-> arity
+                                       (and (= :record factory-kind) (or check-boxes? (= t/unknown (:ret arity))))
+                                       (assoc :record-fields fields :record-map? record-map?)
+                                       (and record (= t/unknown (:ret arity))) (assoc :record record))))
+                                 arities)}}))
 
 (defn- function-var [env operator-env sym d fd diags]
   (let [sig (when (:sig d)

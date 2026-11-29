@@ -746,6 +746,34 @@
         (pr-str ds))
     (is (= :fdef (get-in r [:env :vars 'records.provider/->Entry :source])))))
 
+(deftest source-factories-reject-impossible-result-contracts
+  (let [result (checked
+                "(ns records.provider (:require [clojure.spec.alpha :as s]))
+(defrecord Entry [id])
+(s/fdef ->Entry :args (s/cat :id int?) :ret string?)
+(s/fdef map->Entry :ret #(instance? String %))
+(deftype Meter [^long reading])
+(s/fdef ->Meter :ret keyword?)
+(s/def ::id int?)
+(s/def ::entry (s/keys :req-un [::id]))
+(defrecord Declared [id])
+(s/fdef ->Declared :args (s/cat :id int?) :ret ::entry)
+(deftype Ordered [] Comparable (compareTo [_ other] 0))
+(s/fdef ->Ordered :ret #(instance? Comparable %))"
+                "(ns records.client (:require [records.provider :as p]))
+(inc (:id (p/->Entry 1)))
+(inc (:id (apply p/map->Entry [{:id 1}])))
+(inc (.-reading (p/->Meter 2)))
+(inc (:id (p/->Declared 1)))
+(p/->Ordered)
+(subs (p/->Entry 1) 0)
+(p/->Entry \"wrong\")")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]
+            ["provider.cljc" 3 "TSP2790"] ["provider.cljc" 4 "TSP2790"] ["provider.cljc" 6 "TSP2790"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest record-factories-keep-return-only-specs-and-generated-arities
   (let [r (checked "(ns records.provider (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

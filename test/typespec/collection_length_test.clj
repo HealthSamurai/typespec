@@ -1302,6 +1302,32 @@
   (is (nil? (nthnext nil :unused)))
   (is (thrown? ClassCastException (nthnext [] :invalid))))
 
+(deftest vector-path-writes-preserve-neighboring-items-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/tuple int? string?))
+(s/def ::config (s/keys :req-un [::pair]))
+(s/fdef trim-label :args (s/cat :settings ::config))
+(defn trim-label [settings] (update-in settings [:pair 1] subs 1))
+(s/fdef trim-spread :args (s/cat :settings ::config))
+(defn trim-spread [settings] (apply update-in [settings [:pair 1] subs 1]))
+(defn appended [] (assoc-in [7] [1 :label] \"new\"))
+(s/def ::label string?)
+(s/fdef accept :args (s/cat :items (s/tuple int? (s/keys :req-un [::label]))) :ret string?)
+(defn accept [[_ opts]] (:label opts))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (get-in (a/trim-label {:pair [7 \"word\"]}) [:pair 1]) 0)
+(subs (get-in (a/trim-spread {:pair [7 \"word\"]}) [:pair 1]) 0)
+(a/accept (a/appended))
+(subs (get-in (a/trim-label {:pair [7 \"word\"]}) [:pair 0]) 0)
+(update-in {:pair [7 \"wrong\"]} [:pair 1] inc)
+(assoc-in [7] [2 :label] \"out\")")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= {:pair [7 "ord"]} (update-in {:pair [7 "word"]} [:pair 1] subs 1)))
+  (is (= [7 {:label "new"}] (assoc-in [7] [1 :label] "new"))))
+
 (deftest vector-update-checks-callbacks-and-preserves-known-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef parts :args (s/cat :items (s/tuple int? string?)))

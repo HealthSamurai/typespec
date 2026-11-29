@@ -38,7 +38,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         assoc-call dissoc-call apply-arity!
+         assoc-call dissoc-call apply-arity! assoc-vector-value
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind)
@@ -6790,14 +6790,18 @@
       (length/with-bounds ty (max 1 lo) (some-> hi inc')))
     ty))
 
-(defn- map-path-entry [ctx member key-type]
+(defn- map-path-entry [ctx member key-node key-type]
   (let [env (:env ctx)
         k (:val key-type)
         m (if (= :nil (:t member)) empty-map-shape member)]
     (case (:t m)
+      (:coll :prim)
+      [(read-indexed-get ctx [m] key-type t/nil-t)
+       (fn [value _] (assoc-vector-value ctx m key-node key-type value))]
+
       :map-of
       (if (= 0 (:max-count m))
-        (recur ctx empty-map-shape key-type)
+        (recur ctx empty-map-shape key-node key-type)
         [(if (some? k)
            (t/union (or (t/map-of-entry env m k) t/never) t/nil-t)
            (read-map-of ctx m key-type t/nil-t))
@@ -6817,7 +6821,7 @@
          (fn [value node]
            (assoc-map-key m k (record-write-value ctx m k value node value)))]
         (if-let [domain (map-index-domain m)]
-          (recur ctx domain key-type)
+          (recur ctx domain key-node key-type)
           (when (and (:complete-keys? m) (empty? (:req m)) (empty? (:opt m)))
             [t/nil-t (fn [value _] {:t :map-of :k key-type :v value})]))))))
 
@@ -6835,9 +6839,10 @@
                   (into []
                         (mapcat
                          (fn [member]
-                           (case (:t member)
-                             (:map :nil :map-of)
-                             (if-let [[previous store] (map-path-entry ctx member key-type)]
+                           (cond
+                             (or (#{:map :nil :map-of} (:t member))
+                                 (and (integer? k) (vector-member? member)))
+                             (if-let [[previous store] (map-path-entry ctx member key key-type)]
                                (if (seq more)
                                  (for [[leaf rebuild] (walk previous more)]
                                    [leaf (fn [value node]
@@ -6846,13 +6851,12 @@
                                              (store child key)))])
                                  [[previous store]])
                                [unchecked])
-                             :never []
-                             (:any :unknown :class :var :rigid :ivar) [unchecked]
-                             (if (or (and (= :prim (:t member)) (= :map (:name member)))
-                                     (and (integer? k) (vector-member? member)))
-                               [unchecked]
-                               (do (report! ctx key "TSP2339" (str "cannot write " (or k (t/show key-type)) " into " (t/show member)))
-                                   []))))
+                             (= :never (:t member)) []
+                             (or (#{:any :unknown :class :var :rigid :ivar} (:t member))
+                                 (= (t/prim :map) (t/strip member))) [unchecked]
+                             :else
+                             (do (report! ctx key "TSP2339" (str "cannot write " (or k (t/show key-type)) " into " (t/show member)))
+                                 [])))
                         members)))))]
       (walk root keys))))
 

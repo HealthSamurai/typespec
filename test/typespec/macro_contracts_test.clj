@@ -984,6 +984,42 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-schemas-can-reference-stable-literal-vars
+  (let [schemas (parse/parse-string "schemas.clj" "(ns schemas)
+(def Field :string)
+(def Options [:map [:label Field] [:mode {:optional true} :keyword]])
+(defonce Nested [:map [:options Options]])
+(def ^:dynamic *Dynamic* [:enum :initial])
+(def Rebound [:enum :initial])
+(def Duplicate [:enum :initial])
+(def Duplicate [:enum :other])")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]
+                                              [demo.registry :as reg]
+                                              [schemas :as schema :refer [Options]]))
+(reg/def ::options Options)
+(m/defn copy :- ::options [value :- Options] value)
+(m/defn nested [value :- schema/Nested] value)
+(m/defn dynamic [value :- schema/*Dynamic*] value)
+(m/defn rebound [value :- schema/Rebound] value)
+(m/defn duplicate [value :- schema/Duplicate] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [schemas :as schema]))
+(a/copy {:label \"valid\" :mode :ready})
+(a/copy {:label 7})
+(a/copy {})
+(a/nested {:options {:label \"valid\"}})
+(a/nested {:options {:label \"valid\" :mode 7}})
+(a/dynamic :other)
+(with-redefs [schema/Rebound :any] (a/rebound :other))
+(a/duplicate :other)")
+        issues (:diagnostics
+                (check/check-files [client api schemas]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}}))]
+    (is (= [["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2741"] ["client.clj" 6 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-instance-schema-builders-are-read-from-their-source
   (let [factories (parse/parse-string "factories.clj" "(ns factories)
 (defn instance-schema [^Class c] [:fn (partial instance? c)])

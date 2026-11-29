@@ -349,19 +349,22 @@
   [file]
   (assoc (env/type-ctx file nil)
          :locals (:locals file)
-         ::instance-schema-builders (::instance-schema-builders file)))
+         ::instance-schema-builders (::instance-schema-builders file)
+         ::literal-schema-vars (::literal-schema-vars file)))
+
+(defn- source-schema-symbol [context sym]
+  (when-not (contains? (:locals context) sym)
+    (let [target (env/resolve-sym context sym)]
+      (if (simple-symbol? target) (symbol (str (:ns context)) (name target)) target))))
 
 (defn- instance-schema-call [context node]
   (when (seq (::instance-schema-builders context))
     (let [[head class-node & more] (:children node)
           sym (:val head)]
       (when (and (= :sym (:op head) (:op class-node)) (empty? more)
-                 (not (contains? (:locals context) sym))
                  (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head class-node]))
-        (let [target (env/resolve-sym context sym)
-              target (if (simple-symbol? target) (symbol (str (:ns context)) (name target)) target)]
-          (when ((::instance-schema-builders context) target)
-            (t/instance-predicate-type context (:val class-node))))))))
+        (when ((::instance-schema-builders context) (source-schema-symbol context sym))
+          (t/instance-predicate-type context (:val class-node)))))))
 
 (defn- malli-schema-type [registry context root]
   (let [budget (volatile! 512)
@@ -393,7 +396,8 @@
                 (stop!)
                 (if-let [cached (find @named-types key)]
                   (val cached)
-                  (when-let [{:keys [context schema]} (get registry key)]
+                  (when-let [{:keys [context schema]}
+                             (get (if (symbol? key) (::literal-schema-vars context) registry) key)]
                     (let [before @cutoffs
                           result (read-schema context schema (conj seen key) (inc depth))]
                       ;; A truncated expansion depends on the active references and budget.
@@ -408,7 +412,9 @@
                     (case (:op node)
                       :kw (let [key (:val node)]
                             (or (malli-builtin-types key) (read-named key seen depth)))
-                      :sym (malli-predicate-type context (:val node))
+                      :sym (or (malli-predicate-type context (:val node))
+                               (when-let [key (source-schema-symbol context (:val node))]
+                                 (read-named key seen depth)))
                       :list (instance-schema-call context node)
                       :vector (let [read-child #(read-schema context % seen (inc depth))]
                                 (malli-vector-type context read-child (partial read-conjuncts read-child) node))
@@ -689,19 +695,34 @@
            (not-any? env/tag-node [op class-node])
            (every? empty? [more other-body other-predicates extra])))))
 
-(defn- instance-schema-builders [files]
+(defn- literal-schema-initializer [file form]
+  (when (#{'def 'defonce} (core-form-head file form))
+    (let [node (env/definition-initializer form)]
+      (when (and (empty? (:directives node)) (not (env/tag-node node))
+                 (or (= :kw (:op node))
+                     (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))))
+        node))))
+
+(defn- source-schema-declarations [files]
   (let [candidates (for [file files, form (:forms file)
                          :let [target (second (:children form))]
-                         :when (and (= :sym (:op target)) (simple-symbol? (:val target))
-                                    (instance-schema-builder? file form))]
-                     [(symbol (str (:ns file)) (name (:val target))) (:file file) (:pos form)])]
+                         :when (and (= :sym (:op target)) (simple-symbol? (:val target)))
+                         :let [literal (literal-schema-initializer file form)]
+                         :when (or literal (instance-schema-builder? file form))]
+                     [(symbol (str (:ns file)) (name (:val target))) file (:pos form) literal])]
     (when-let [candidates (seq candidates)]
-      (let [namespace-env (env/namespace-vars files #{})]
-        (into #{}
-              (keep (fn [[sym file position]]
-                      (let [initializer (env/stable-var-initializer namespace-env sym)]
-                        (when (and (= file (:file initializer)) (= position (:pos initializer))) sym))))
-              candidates)))))
+      (let [namespace-env (env/namespace-vars files #{})
+            stable (filter (fn [[sym file position]]
+                             (let [initializer (env/stable-var-initializer namespace-env sym)]
+                               (and (= (:file file) (:file initializer)) (= position (:pos initializer)))))
+                           candidates)
+            builders (into #{} (keep (fn [[sym _ _ literal]] (when-not literal sym))) stable)
+            literals (into {} (keep (fn [[sym file _ literal]]
+                                      (when literal
+                                        [sym {:schema literal
+                                              :context (malli-type-context (assoc file ::instance-schema-builders builders))}])))
+                           stable)]
+        {:builders builders :literals literals}))))
 
 (defn- malli-registries [files definitions]
   (let [operators (into #{} (comp (filter :read-schemas?) (keep :registry-def)) (vals definitions))]
@@ -736,8 +757,10 @@
             files (if defined-names
                     (mapv #(update % :defined-symbols (fnil into #{}) (get defined-names (:ns %))) files)
                     files)
-            builders (when defined-names (instance-schema-builders files))
-            files (if (seq builders) (mapv #(assoc % ::instance-schema-builders builders) files) files)
+            {:keys [builders literals]} (when defined-names (source-schema-declarations files))
+            files (if (or (seq builders) (seq literals))
+                    (mapv #(assoc % ::instance-schema-builders builders ::literal-schema-vars literals) files)
+                    files)
             registries (malli-registries files definitions)]
         {:files
          (mapv (fn [file]

@@ -3223,6 +3223,29 @@
     (is (= ["\"kept\"" "nil?" "nil?" "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest count-guards-refine-structured-maps-with-required-spec-keys
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::id int?)
+(s/def ::label string?)
+(s/def ::request (s/keys :req [::id] :opt [::label]))
+(s/fdef exact :args (s/cat :m ::request) :ret #{:absent})
+(defn exact [m] (if (= 1 (count m)) (get m ::label :absent) :absent))
+(s/fdef ordered :args (s/cat :m ::request) :ret #{:absent})
+(defn ordered [m] (if (< (count m) 2) (get m ::label :absent) :absent))
+(s/fdef count-or-zero :args (s/cat :m ::request) :ret #{1})
+(defn count-or-zero [m] (if (zero? (count m)) 0 1))
+(s/fdef bad :args (s/cat :m ::request) :ret string?)
+(defn bad [m] (if (= 1 (count m)) (get m ::label :absent) \"ready\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/exact {:api/id 1})
+(a/ordered {:api/id 1 :api/label \"two\"})
+(inc (a/count-or-zero {:api/id 1}))
+(a/exact {:api/id \"bad\"})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 12 "TSP2322"] ["client.clj" 5 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest count-guards-refine-plain-collection-and-string-specs
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef exact :args (s/cat :xs vector?) :ret #{2})

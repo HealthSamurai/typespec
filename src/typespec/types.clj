@@ -1987,7 +1987,9 @@
           (let [model (parse-type ctx form)]
             (when (= :vector (:kind model)) model)))))))
 
-(defn- refine-count-bounds [input [minimum maximum]]
+(defn refine-count-bounds
+  "Restrict one known count shape to an inclusive size interval."
+  [input [minimum maximum]]
   (let [kind (:t input)
         [input-lower input-upper] (case kind
                                     :nil [0 0]
@@ -1999,11 +2001,11 @@
                  (= :nil kind) input
                  (= :map kind)
                  (cond
+                   (= [lower upper] [input-lower input-upper]) input
                    (= upper (count (:req input)))
                    (-> input
                        (assoc :complete-keys? true :checked-map-count? true :opt {})
-                       (dissoc :map-index :unchecked-extra-keys? :unchecked-keys))
-                   (= [lower upper] [input-lower input-upper]) input)
+                       (dissoc :map-index :unchecked-extra-keys? :unchecked-keys)))
                  :else (length/with-bounds input lower upper))]
     (some-> result (with-meta (meta input)))))
 

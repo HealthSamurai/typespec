@@ -434,12 +434,21 @@
     (when (or (#{:coll :map-of} (:t shape)) (= :string (:name shape)))
       shape)))
 
+(defn- map-count-part [member bounds]
+  (let [refined (t/refine-count-bounds member bounds)]
+    (when-not (= t/never refined)
+      (or refined member))))
+
 (defn count-parts
   "Split a collection type by an exact count. A nil part is unreachable."
   [size member]
   (cond
     (= :never (:t member)) [nil nil]
     (= :nil (:t member)) (if (zero? size) [member nil] [nil member])
+    (= :map (:t member))
+    (if (= [size size] (length/bounds (t/map-length member)))
+      [member nil]
+      [(map-count-part member [size size]) member])
     :else
     (if-let [shape (count-refinement-shape member)]
       (let [[lo hi] (length/bounds shape)]
@@ -457,6 +466,8 @@
   (cond
     (= :never (:t member)) [nil nil]
     (= :nil (:t member)) (if (pos? cutoff) [member nil] [nil member])
+    (= :map (:t member))
+    [(map-count-part member [0 (dec' cutoff)]) (map-count-part member [cutoff nil])]
     :else
     (if-let [shape (count-refinement-shape member)]
       (let [[lo hi] (length/bounds shape)]

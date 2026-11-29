@@ -147,6 +147,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest record-alternatives-of-the-same-class-preserve-java-access
+  (let [result (checked
+                "(ns sample.api (:require [clojure.spec.alpha :as s])
+  (:import [java.util.function LongSupplier]))
+(defrecord Entry [^long id label] LongSupplier (getAsLong [_] id))
+(s/fdef direct-id :args (s/cat :flag boolean?) :ret int?)
+(defn direct-id [flag]
+  (let [entry (if flag (Entry. 1 \"left\") (new Entry 2 \"right\"))]
+    (.getAsLong entry)))
+(s/fdef factory-id :args (s/cat :flag boolean?) :ret int?)
+(defn factory-id [flag]
+  (.getAsLong (if flag (->Entry 1 \"left\") (->Entry 2 \"right\"))))
+(s/fdef field-value :args (s/cat :flag boolean?) :ret string?)
+(defn field-value [flag]
+  (.-label (if flag (->Entry 1 \"left\") (->Entry 2 \"right\"))))
+(defn invalid-field [flag]
+  (subs (.-label (if flag (->Entry 1 \"left\") (->Entry 2 :bad))) 0))"
+                "(ns sample.client (:require [sample.api :as a]))
+(inc (a/direct-id false))
+(inc (a/factory-id true))
+(subs (a/field-value false) 0)
+(a/direct-id :invalid)")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 5 "TSP2345"] ["provider.cljc" 10 "TSP7023"] ["provider.cljc" 15 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest extended-record-constructors-preserve-disjoint-key-values
   (let [result (checked
                 "(ns sample.items (:require [clojure.spec.alpha :as s]))

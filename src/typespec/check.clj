@@ -3508,17 +3508,24 @@
 
 ;; ---- Java interop ----
 
+(defn- source-member-class [env member]
+  (or (get-in member [:record :class])
+      (when (and (= :class (:t member)) (contains? (:source-class-names env) (:name member)))
+        (:name member))))
+
 (defn- class-of [ctx ty]
-  (let [ms (remove #(= :nil (:t %)) (t/members (:env ctx) ty))]
-    (when (= 1 (count ms))
-      (let [m (first ms)]
-        (case (:t m)
-          :class (:name m)
-          :map (get-in m [:record :class])
-          :coll (:jvm-class m)
-          :prim (t/prim->class (:name m))
-          :lit (t/prim->class (:name (t/lit-prim (:val m))))
-          nil)))))
+  (let [env (:env ctx)
+        [member & alternatives] (remove #(= :nil (:t %)) (t/members env ty))]
+    (if (seq alternatives)
+      (when-let [cname (source-member-class env member)]
+        (when (every? #(= cname (source-member-class env %)) alternatives) cname))
+      (case (:t member)
+        :class (:name member)
+        :map (get-in member [:record :class])
+        :coll (:jvm-class member)
+        :prim (t/prim->class (:name member))
+        :lit (t/prim->class (:name (t/lit-prim (:val member))))
+        nil))))
 
 (defn- functional-return-type [ctx {:keys [ret clojure-comparator?]}]
   (cond
@@ -3956,9 +3963,13 @@
 
 (defn- java-field-read [ctx member-node cname fname static? & [receiver]]
   (if-let [{^Class field-type :type :keys [class-name record-key]} (lookup-java-field ctx member-node cname fname static?)]
-    (or (when (and receiver record-key)
-          (get-in (single-member ctx (t/remove-nil (:env ctx) receiver)) [:req record-key]))
-        (if (= "java.lang.Object" class-name) t/unknown (java-field-type (.getName field-type))))
+    (let [env (:env ctx)
+          values (when (and receiver record-key)
+                   (map #(get-in % [:req record-key]) (t/members env (t/remove-nil env receiver))))]
+      (cond
+        (and (seq values) (every? some? values)) (apply t/union values)
+        (= "java.lang.Object" class-name) t/unknown
+        :else (java-field-type (.getName field-type))))
     t/unknown))
 
 (defn- instance-field-read [ctx target member-node fname]
@@ -4026,8 +4037,7 @@
         member (single-member ctx (t/remove-nil env tty))
         interfaces (or (:interfaces member)
                        (get-in member [:record :interfaces])
-                       (when (= :class (:t member))
-                         (get-in env [:source-class-imports :interfaces (:name member)])))
+                       (get-in env [:source-class-imports :interfaces inferred]))
         cname (if (and (seq interfaces) (empty? (java/methods-named cname mname false)))
                 (or (some #(when (seq (java/methods-named % mname false)) %) interfaces) cname)
                 cname)

@@ -1437,6 +1437,29 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-checks-distinct-vectors-conformed-to-a-set
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/and (s/coll-of int? :kind vector? :distinct true :into #{})
+                    #(= 2 (count %))))
+(s/def ::collapse (s/and (s/coll-of (s/coll-of int? :kind vector? :into #{})
+                                  :kind vector? :distinct true :into #{})
+                        #(= 1 (count %))))
+(s/fdef size-of :args (s/cat :x ::pair) :ret #{2})
+(defn size-of [x] (count x))
+(s/fdef collapsed :args (s/cat :x ::collapse) :ret keyword?)
+(defn collapsed [_] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/size-of [1 2])
+(a/size-of [1])
+(a/size-of [1 2 3])
+(a/size-of [1 1])
+(a/collapsed [[1] [1 1]])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP330-01"]
+            ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-count-checks-maps-when-required-keys-fill-the-size
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::id int?)

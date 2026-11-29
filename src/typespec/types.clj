@@ -1977,8 +1977,11 @@
             (when (= :map-of (:t model)) model))))
 
       (= :s/coll-of operator)
-      (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
-        (when (and (= 'vector? (core-name ctx kind)) (or (nil? into) (= [] into)))
+      (when-let [{:keys [kind into distinct]} (spec-option-map (drop 2 form))]
+        (when (and (= 'vector? (core-name ctx kind))
+                   (or (nil? into) (= [] into)
+                       (and (= #{} into) (true? distinct)
+                            (transparent-predicate-type ctx (second form) seen))))
           (let [model (parse-type ctx form)]
             (when (= :vector (:kind model)) model)))))))
 

@@ -2801,7 +2801,14 @@
   (if (or (not map-edits) (:guards-disabled? ctx))
     ret
     (let [env (:env ctx)
-          members (map #(if (= :map-of (:t %)) (indexed-map-shape %) (source-record-shape env %))
+          ;; An unknown record can coerce writes to one of its declared fields.
+          open-map-edits? (every? (fn [[key value]]
+                                    (or (nil? value) (not (keyword? key)) (qualified-keyword? key)))
+                                  map-edits)
+          members (map #(cond
+                          (= :map-of (:t %)) (indexed-map-shape %)
+                          (and open-map-edits? (= (t/prim :map) (t/strip %))) unchecked-map-shape
+                          :else (source-record-shape env %))
                        (t/members env (eff ctx arg)))]
       (if (every? #(#{:map :nil} (:t %)) members)
         (let [result (apply t/union

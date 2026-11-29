@@ -326,6 +326,25 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest named-map-edits-refine-open-map-contracts-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn stamp [m] (-> m (assoc :result/label \"ready\") (dissoc :obsolete)))
+(defn removed [m] (dissoc m :obsolete))
+(defn put-int [m] (assoc m 7 42))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :m map?) :ret string?)
+(defn label [m] (:result/label (a/stamp m)))
+(s/fdef missing :args (s/cat :m map?) :ret #{:absent})
+(defn missing [m] (get (a/removed m) :obsolete :absent))
+(s/fdef value :args (s/cat :m map?) :ret int?)
+(defn value [m] (get (a/put-int m) 7))
+(s/fdef invalid :args (s/cat :m map?) :ret int?)
+(defn invalid [m] (:result/label (a/stamp m)))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 9 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest named-map-edits-preserve-dictionary-types-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef absent :args (s/cat :value #{:missing}) :ret keyword?)

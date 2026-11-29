@@ -6868,28 +6868,44 @@
       (walk root keys))))
 
 (defn- prepare-map-path-writes [ctx mty paths]
-  (let [budget (volatile! map-path-budget)
-        writes (for [keys paths
-                     [previous rebuild] (path-writes ctx mty keys budget)]
-                 [(:val (second (peek keys))) previous rebuild])]
-    (vec writes)))
+  (let [budget (volatile! map-path-budget)]
+    (into []
+          (keep (fn [keys]
+                  (when-let [writes (seq (path-writes ctx mty keys budget))]
+                    [(:val (second (peek keys))) writes])))
+          paths)))
 
-(defn- store-map-path-writes [ctx mty selector-type value vty writes]
-  (let [stored (into {} (for [k (distinct (map first writes))]
+(defn- store-map-path-writes [ctx mty selector-type value vty branches]
+  (let [stored (into {} (for [k (distinct (map first branches))]
                          [k (dissoc (check-key-value! ctx k value vty) :fresh)]))]
     (t/with-assumption
-     (apply t/union (map (fn [[k _ rebuild]] (rebuild (get stored k) value)) writes))
+     (apply t/union (for [[key writes] branches, [_ rebuild] writes]
+                      (rebuild (get stored key) value)))
      (or (t/assumption mty) (t/assumption selector-type)))))
+
+(defn- update-map-path-writes [ctx source selector-type callback branches invoke]
+  (t/with-assumption
+   (apply t/union
+          (for [[key writes] branches
+                :let [value (invoke (apply t/union (map first writes)))]
+                :when (not= t/never value)
+                :let [stored (dissoc (check-key-value! ctx key callback value) :fresh)]
+                [_ rebuild] writes]
+            (rebuild stored callback)))
+   (or (t/assumption source) (t/assumption selector-type))))
 
 (defn- write-map-paths [ctx mty selector-type paths value arg-types update?]
   (let [writes (prepare-map-path-writes ctx mty paths)
-        vty (if (and update? (seq writes))
-              (apply-fn-node ctx value (into [(apply t/union (map second writes))] arg-types))
-              (infer ctx value))]
-    (cond
-      (some #{t/never} (into [mty selector-type vty] arg-types)) t/never
-      (nil? paths) t/unknown
-      :else (store-map-path-writes ctx mty selector-type value vty writes))))
+        evaluated (into [mty selector-type] arg-types)]
+    (if (and update? (seq writes))
+      (let [result (update-map-path-writes ctx mty selector-type value writes
+                                           #(apply-fn-node ctx value (into [%] arg-types)))]
+        (if (some #{t/never} evaluated) t/never result))
+      (let [vty (infer ctx value)]
+        (cond
+          (some #{t/never} (conj evaluated vty)) t/never
+          (nil? paths) t/unknown
+          :else (store-map-path-writes ctx mty selector-type value vty writes))))))
 
 (defn- write-path [ctx node update?]
   (let [[m path value & args :as arguments] (args-of node)
@@ -7676,10 +7692,7 @@
                       (map-update-paths ctx source selector selector-type))
               writes (prepare-map-path-writes ctx source paths)]
           (if (seq writes)
-            (let [value (invoke (apply t/union (map second writes)))]
-              (if (= t/never value)
-                t/never
-                (store-map-path-writes ctx source selector-type f value writes)))
+            (update-map-path-writes ctx source selector-type f writes invoke)
             t/unknown))))
     (apply-arity! ctx node label ["3+"] (count inputs))))
 

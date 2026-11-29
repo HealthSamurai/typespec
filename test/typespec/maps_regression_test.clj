@@ -271,6 +271,29 @@
   (is (= {:stats {:count 2}} (apply update-in nil [:stats :count] (fnil + 0) [2])))
   (is (= {nil 2} (apply update-in {} [] (fnil + 0) [2]))))
 
+(deftest update-in-correlates-callback-results-with-possible-paths
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/tuple int? string?))
+(s/def ::rows (s/keys :req-un [::pair]))
+(s/fdef accept :args (s/cat :rows ::rows) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef direct :args (s/cat :rows ::rows :index #{0 1}))
+(defn direct [rows index] (update-in rows [:pair index] identity))
+(s/fdef spread :args (s/cat :rows ::rows :path (s/tuple #{:pair} #{0 1})))
+(defn spread [rows path] (apply update-in [rows path identity]))
+(s/fdef wrong :args (s/cat :rows ::rows :index #{0 1}))
+(defn wrong [rows index] (update-in rows [:pair index] inc))
+(s/fdef wrong-result :args (s/cat :rows ::rows :index #{0 1}))
+(defn wrong-result [rows index] (update-in rows [:pair index] (constantly 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/direct {:pair [1 \"x\"]} 0))
+(a/accept (a/spread {:pair [1 \"x\"]} [:pair 1]))
+(a/accept (a/wrong-result {:pair [1 \"x\"]} 1))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 11 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest apply-update-checks-spread-callbacks-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::count int?)

@@ -9404,29 +9404,41 @@
                     selected (assoc :items selected))))
          (or (t/assumption n) (t/assumption source)))))))
 
-(defn- partition-all-type [ctx source size step]
+(defn- fixed-vector-partitions [items size step]
+  (when (and items (some? size) step (pos? step))
+    (let [count-items (count items)
+          width (min count-items (max 0 size))]
+      (when (<= (* (max 1 width) (partition-count count-items step)) map-path-budget)
+        (mapv #(subvec items (int %) (int (min count-items (+' % width)))) (range 0 count-items step))))))
+
+(defn- partition-all-type [ctx source size step chunk-kind]
   (t/with-assumption
    (apply t/union
           (for [member (t/members (:env ctx) source)
                 :let [[lo hi] (if (= :nil (:t member)) [0 0] (length/bounds member))
                       minimum (or (partition-count lo step) (min 1 lo))
                       maximum (partition-count hi step)
+                      positions (when (= :vector chunk-kind)
+                                  (some->> (fixed-vector-partitions (:items member) size step)
+                                           (mapv t/tuple)))
                       chunk (cond
                               (= 0 hi) t/never
-                              (and size (not (pos? size))) (length/with-bounds (coll-of :seq t/never) 0 0)
-                              :else (length/with-bounds (coll-of :seq (elem-type ctx member))
+                              positions (apply t/union positions)
+                              (and size (not (pos? size))) (length/with-bounds (coll-of chunk-kind t/never) 0 0)
+                              :else (length/with-bounds (coll-of chunk-kind (elem-type ctx member))
                                                         (if size 1 0)
                                                         (cond (and size hi) (min size hi) size size :else hi)))]]
-            (length/with-bounds (coll-of :seq chunk) minimum maximum)))
+            (cond-> (length/with-bounds (coll-of :seq chunk) minimum maximum)
+              positions (assoc :items positions))))
    (t/assumption source)))
 
-(defmethod special 'partition-all [ctx node _]
+(defn- check-partition-all [ctx node head chunk-kind]
   (let [[n step-or-coll coll :as args] (args-of node)
         types (mapv #(infer ctx %) args)
         arity (count args)]
     (cond
       (not (#{1 2 3} arity))
-      (do (report! ctx node "TSP2554" "partition-all expects 1, 2 or 3 arguments") t/unknown)
+      (do (report! ctx node "TSP2554" (str head " expects 1, 2 or 3 arguments")) t/unknown)
 
       (some #{t/never} types) t/never
 
@@ -9444,9 +9456,15 @@
                 size (value (first types))
                 step (if coll (value (second types)) size)]
             (if-let [invalid (unsupported-sequence-member ctx source)]
-              (do (report! ctx (last args) "TSP2345" (str "partition-all cannot sequence " (t/show invalid)))
+              (do (report! ctx (last args) "TSP2345" (str head " cannot sequence " (t/show invalid)))
                   t/unknown)
-              (partition-all-type ctx source size step))))))))
+              (partition-all-type ctx source size step chunk-kind))))))))
+
+(defmethod special 'partition-all [ctx node _]
+  (check-partition-all ctx node 'partition-all :seq))
+
+(defmethod special 'partitionv-all [ctx node _]
+  (check-partition-all ctx node 'partitionv-all :vector))
 
 (defn- interposed-length [size]
   (when (some? size)
@@ -11534,7 +11552,7 @@
         ;; Once dropping ends, later inputs pass without a predicate call.
         drop-while (if (= t/never no) t/never input)))))
 
-(defn- partition-all-transducer-output [ctx size {:keys [element upper]}]
+(defn- partition-all-transducer-output [ctx head size {:keys [element upper]}]
   (let [amount (infer ctx size)
         value (:val (t/resolve-t (:env ctx) (eff ctx amount)))
         capacity (when (number? value)
@@ -11545,7 +11563,7 @@
     (assignable! ctx size amount (t/prim :number))
     (cond
       (and (number? value) (or (nil? capacity) (neg? capacity)))
-      (do (report! ctx size "TSP2345" "partition-all size must convert to a nonnegative Java int")
+      (do (report! ctx size "TSP2345" (str head " size must convert to a nonnegative Java int"))
           (transducer-output t/never 0))
 
       (or (= t/never amount) (= t/never element)) (transducer-output t/never 0)
@@ -11577,7 +11595,7 @@
               comp (and (seq args) (every? #(known-transducer-form? ctx %) args))
               (distinct dedupe) (empty? args)
               (map map-indexed filter remove take-while drop-while keep keep-indexed mapcat partition-by
-                   partition-all interpose random-sample take-nth take drop) (= 1 (count args))
+                   partition-all partitionv-all interpose random-sample take-nth take drop) (= 1 (count args))
               false))))))
 
 (defn- transducer-construction [ctx node]
@@ -11587,7 +11605,7 @@
           args (args-of node)
           infer-arg (if (= 'comp head) transducer-construction infer)
           types (mapv #(infer-arg ctx %) args)]
-      (when (= 'partition-all head)
+      (when (#{'partition-all 'partitionv-all} head)
         (assignable! ctx (first args) (first types) (t/prim :number)))
       (record! ctx node (if (some #{t/never} types) t/never (t/prim :fn))))))
 
@@ -11643,8 +11661,8 @@
           (if (= t/never element) (infer ctx f) (apply-fn-node ctx f [element]))
           (assoc input :lower (min 1 lower)))
 
-      (and (= 'partition-all head) f (empty? more))
-      (let [output (partition-all-transducer-output ctx f input)]
+      (and (#{'partition-all 'partitionv-all} head) f (empty? more))
+      (let [output (partition-all-transducer-output ctx head f input)]
         (record! ctx xf (t/prim :fn))
         output)
 

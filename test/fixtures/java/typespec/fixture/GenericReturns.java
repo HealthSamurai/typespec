@@ -4,6 +4,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 public final class GenericReturns {
     static {
@@ -72,5 +74,25 @@ public final class GenericReturns {
 
     public static ProductMap products() {
         return new ProductMap();
+    }
+
+    public static @Nullable String maybeText() {
+        return null;
+    }
+
+    public static @NonNull String text() {
+        return "ready";
+    }
+
+    public static @Nullable Object maybeObject() {
+        return null;
+    }
+
+    public static String @Nullable [] nullableArray() {
+        return null;
+    }
+
+    public static @Nullable String[] nullableElements() {
+        return new String[] {null};
     }
 }

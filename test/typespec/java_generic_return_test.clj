@@ -421,13 +421,15 @@
   (fn [test]
     (let [root (.toFile (Files/createTempDirectory "typespec-java-return-" (make-array FileAttribute 0)))
           compiler (ToolProvider/getSystemJavaCompiler)
-          source "test/fixtures/java/typespec/fixture/GenericReturns.java"
+          sources ["test/fixtures/java/typespec/fixture/GenericReturns.java"
+                   "test/fixtures/java/org/jspecify/annotations/Nullable.java"
+                   "test/fixtures/java/org/jspecify/annotations/NonNull.java"]
           thread (Thread/currentThread)
           original (.getContextClassLoader thread)]
       (try
         (when-not (and compiler
-                       (zero? (.run compiler nil nil nil (into-array String ["-d" (str root) source]))))
-          (throw (ex-info "Could not compile the generic return fixture" {:source source})))
+                       (zero? (.run compiler nil nil nil (into-array String (into ["-d" (str root)] sources)))))
+          (throw (ex-info "Could not compile the generic return fixture" {:sources sources})))
         (with-open [loader (URLClassLoader. (into-array URL [(.toURL (.toURI root))]) original)]
           (.setContextClassLoader thread loader)
           (try (test)
@@ -442,6 +444,24 @@
    (check/check-files [(parse/parse-string "interop.clj"
                                           (str "(ns interop (:import " owner "))\n" source))]
                       opts)))
+
+(deftest jspecify-return-annotations-check-nullable-results-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn maybe-text [] (GenericReturns/maybeText))
+(defn text [] (GenericReturns/text))
+(defn object-result [] (GenericReturns/maybeObject))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(.length ^String (a/text))
+(when-let [x (a/maybe-text)] (.length ^String x))
+(.length ^String (a/maybe-text))
+(.toString ^Object (a/object-result))")]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [issues (:diagnostics (check/check-files [client api] opts))]
+        (is (= [["client.clj" 4 "TSP2531"] ["client.clj" 5 "TSP2531"]]
+               (mapv (juxt :file (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (is (= :nullable (-> (java/methods-named owner "nullableArray" true) first :return-nullness)))
+  (is (nil? (-> (java/methods-named owner "nullableElements" true) first :return-nullness))))
 
 (deftest inherits-class-variables-through-classes-and-interfaces
   (let [result (checked "(-> (GenericReturns/builder) (.settings nil) .fromInterface .build)")]

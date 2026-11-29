@@ -1857,6 +1857,9 @@
     (cond
       (= :never (:t original)) original
       (and (some #(= :brand (:t %)) present) (every? #(t/sub? env % hint) present)) original
+      (and nil-member (= :any (:t hint))) original
+      (and (nil? nil-member) (not (:platform original)) (::java-non-null (meta original)))
+      (with-meta (dissoc hint :platform) (meta original))
       (nil? nil-member) hint
       (every? #(= :nil (:t %)) members) nil-member
       :else (with-meta (t/union (dissoc hint :platform) nil-member)
@@ -3893,15 +3896,21 @@
      (t/assumption source))))
 
 (defn- java-ret [ctx cname m arg-types]
-  (let [base (t/class-type (:ret m))
+  (let [nullness (:return-nullness m)
+        base (if (and nullness (= "java.lang.Object" (:ret m)))
+               {:t :class :name "java.lang.Object"}
+               (t/class-type (:ret m)))
         shown (java/short-name (:ret m))
         property-default? (and (#{"java.lang.System" "java.util.Properties"} (:declaring m))
                                (= "getProperty" (:name m))
                                (= ["java.lang.String" "java.lang.String"] (:params m)))
         fallback (when property-default? (eff ctx (second arg-types)))
-        nullable? (if property-default?
-                    (some t/may-be-nil-leaf? (t/members (:env ctx) fallback))
-                    (java/nullable-return? cname (:name m) (:params m)))]
+        nullable? (case nullness
+                    :nullable true
+                    :non-null false
+                    (if property-default?
+                      (some t/may-be-nil-leaf? (t/members (:env ctx) fallback))
+                      (java/nullable-return? cname (:name m) (:params m))))]
     (cond
       (and (= "clojure.lang.LazilyPersistentVector" (:declaring m))
            (= "createOwning" (:name m))
@@ -3920,6 +3929,7 @@
 
       nullable?
       (with-meta (t/union base t/nil-t) {:null-return (str (java/short-name (:declaring m)) "." (:name m) " may return null")})
+      (= :non-null nullness) (vary-meta base assoc ::java-non-null true)
       property-default? (t/with-assumption base (t/assumption fallback))
       (#{:nil :any} (:t base)) base
       :else (t/platform base shown))))

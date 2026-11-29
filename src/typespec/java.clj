@@ -2,7 +2,8 @@
   "Java members, read by reflection from classes that are loaded but never initialized."
   (:require [typespec.types :as t])
   (:import [clojure.lang Reflector]
-           [java.lang.reflect Constructor Field MalformedParameterizedTypeException Method Modifier
+           [java.lang.annotation Annotation AnnotationFormatError]
+           [java.lang.reflect AnnotatedElement Constructor Field MalformedParameterizedTypeException Method Modifier
             ParameterizedType TypeVariable WildcardType]))
 
 (defn- nominal-class [bindings ty]
@@ -108,6 +109,24 @@
            first))
     (first methods)))
 
+(def ^:private jspecify-kinds
+  {"org.jspecify.annotations.Nullable" :nullable
+   "org.jspecify.annotations.NonNull" :non-null})
+
+(defn- jspecify-annotations [^AnnotatedElement element]
+  (into #{} (keep #(get jspecify-kinds (.getName (.annotationType ^Annotation %))))
+        (.getDeclaredAnnotations element)))
+
+(defn- return-nullness [^Method method]
+  (when-not (.isPrimitive (.getReturnType method))
+    (try
+      (let [kinds (jspecify-annotations (.getAnnotatedReturnType method))]
+        (when (= 1 (count kinds)) (first kinds)))
+      (catch TypeNotPresentException _ nil)
+      (catch MalformedParameterizedTypeException _ nil)
+      (catch AnnotationFormatError _ nil)
+      (catch LinkageError _ nil))))
+
 (defn methods-named
   "Public overloads with erased parameters and the most specific known nominal return."
   [cname mname static?]
@@ -126,11 +145,13 @@
                     element-return? (element-parameter-classes erased)
                     map-return? (map-parameter-classes erased)
                     arguments (when (or element-return? map-return?) (method-argument-classes c m))
+                    nullness (return-nullness m)
                     element (when element-return? (first arguments))]
                 (cond-> {:params ps
                          :varargs (.isVarArgs m)
                          :ret (method-return c m)
                          :declaring (.getName (.getDeclaringClass m))}
+                  nullness (assoc :return-nullness nullness)
                   element (assoc :element-class element)
                   (and map-return? (= 2 (count arguments)) (some some? arguments))
                   (assoc :map-classes arguments))))

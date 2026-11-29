@@ -293,7 +293,9 @@
       (and (= :prim (:t leaf)) (not (t/sub? env target leaf))) [t/never leaf]
       :else [target leaf])))
 
-(defn- scalar-without-keys? [leaf]
+(defn scalar-without-keys?
+  "True for modeled scalars on which a keyword lookup always misses."
+  [leaf]
   (case (:t leaf)
     :nil true
     :lit (let [value (:val leaf)]

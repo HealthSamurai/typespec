@@ -16,6 +16,40 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest keyword-lookup-in-a-map-or-scalar-union-is-nilable
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::engine string?)
+(s/def ::config (s/keys :req-un [::engine]))
+(s/def ::database (s/or :description ::config :id int?))
+(s/fdef driver :args (s/cat :input ::database) :ret string?)
+(defn driver [input] (if-let [engine (:engine input)] (subs engine 0) \"fallback\"))
+(s/fdef nullable :args (s/cat :input ::database) :ret (s/nilable string?))
+(defn nullable [input] (:engine input))
+(s/fdef invalid :args (s/cat :input ::database) :ret string?)
+(defn invalid [input] (subs (:engine input) 0))
+(s/fdef scalar :args (s/cat :input int?) :ret any?)
+(defn scalar [input] (:engine input))
+(s/def ::strategy keyword?)
+(s/def ::strategy-input (s/or :wrapped (s/keys :req-un [::strategy]) :raw #{:left :right}))
+(s/fdef choose :args (s/cat :input ::strategy-input) :ret keyword?)
+(defn choose [input] (or (:strategy input) :left))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/driver 7)
+(a/driver {:engine \"sql\"})
+(a/driver {:engine :sql})
+(a/nullable 7)
+(a/nullable {:engine \"sql\"})
+(a/choose :right)
+(a/choose {:strategy :right})")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 10 "TSP2531"] ["api.clj" 12 "TSP2339"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "(s/nilable ::engine)" (main/type-at result "api.clj" 8 25)))))
+
 (deftest assoc-builds-a-non-nil-map-from-a-nilable-generic-map
   (let [api (parse/parse-string
              "api.clj"

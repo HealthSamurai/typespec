@@ -165,17 +165,20 @@
                 :coll (if (and path? (nil? (:kind m))) loose [:not-map nil])
                 :class (if-let [value (java-map-value-type m)] [:opt value] loose)
                 (:unknown :any :var :rigid :ivar) loose
-                :prim (if (or (= :map (:name m)) (and path? (= :coll (:name m))))
-                        loose
-                        [:not-map nil])
+                :prim (cond
+                        (or (= :map (:name m)) (and path? (= :coll (:name m)))) loose
+                        (guards/scalar-without-keys? m) [:scalar-miss nil]
+                        :else [:not-map nil])
+                :lit (if (guards/scalar-without-keys? m) [:scalar-miss nil] [:not-map nil])
                 [:not-map nil]))
         rs (map one ms)
         ty-of #(t/with-assumption (apply t/union (keep second rs)) (t/assumption ty))]
     (cond (= :never (:t ty)) {:status :req :type t/never}
           (empty? ms) (if path? {:status :absent} {:status :nil :type t/nil-t})
           (or (every? #(= :absent (first %)) rs)
-              (and path? (every? #(#{:absent :not-map} (first %)) rs))) {:status :absent}
-          (and (not path?) (some #(= :not-map (first %)) rs)) {:status :not-map}
+              (and path? (every? #(#{:absent :not-map :scalar-miss} (first %)) rs))) {:status :absent}
+          (and (not path?) (or (some #(= :not-map (first %)) rs)
+                               (every? #(= :scalar-miss (first %)) rs))) {:status :not-map}
           (some #(= :missing (first %)) rs) {:status :missing}
           (every? #(= :req (first %)) rs) {:status :req :type (ty-of)}
           (every? #(= :unknown (first %)) rs) {:status :unknown :type (ty-of)}

@@ -225,12 +225,12 @@
 (s/fdef invalid :args (s/cat :token ::token) :ret any?)
 (defn invalid [token] (when (= :label (:kind token)) (inc (:text token))))
 (s/fdef shadowed :args (s/cat :token ::token) :ret any?)
-(defn shadowed [token] (let [= (constantly true)] (= (:kind token) :label)))
-(s/fdef misuse :args (s/cat :token ::token) :ret any?)
+(defn shadowed [token] (let [= (constantly true)] (when (= (:kind token) :label) (subs (:text token) 0))))
+(s/fdef misuse :args (s/cat :token string?) :ret any?)
 (defn misuse [token] (:kind token))
 (= (:label #{:label}) :label)")
         issues (:diagnostics result)]
-    (is (= [[11 "TSP2345"] [13 "TSP2339"] [15 "TSP2339"]]
+    (is (= [[11 "TSP2345"] [13 "TSP2531"] [15 "TSP2339"]]
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 

@@ -1935,6 +1935,8 @@
             (with-meta shape (meta type)))
     nil))
 
+(declare count-range-spec)
+
 (defn- count-preserving-input [ctx form seen]
   (let [simple-shape (some-> (core-name ctx form) pred-prims prim count-shape)
         operator (when (seq? form) (type-form-op ctx (first form)))]
@@ -1956,6 +1958,8 @@
           (when (#{:coll :map-of} (:t input)) input)))
 
       (= :s/tuple operator) (parse-type ctx form)
+
+      (= :s/and operator) (count-range-spec ctx (rest form) seen)
 
       (= :s/coll-of operator)
       (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
@@ -1986,11 +1990,11 @@
   (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
     (refine-count-shapes input bounds)))
 
-(defn- count-range-spec [ctx forms]
+(defn- count-range-spec [ctx forms seen]
   (when (= 2 (count forms))
     (let [[source predicate] forms]
       (when-let [bounds (read-predicate-body ctx predicate count-range-predicate)]
-        (when-let [input (count-preserving-input ctx source #{})]
+        (when-let [input (count-preserving-input ctx source seen)]
           (refine-count-shapes input bounds))))))
 
 (defn- scalar-brand-base? [base]
@@ -2053,7 +2057,7 @@
         :s/or (vary-meta (apply union (map p (take-nth 2 (drop 2 form))))
                          assoc ::shape-form 's/or ::spec-tags (vec (take-nth 2 (rest form))))
         :t/or (vary-meta (apply union (map p (rest form))) assoc ::shape-form 't/or)
-        :s/and (if-let [counted (when (:spec? ctx) (count-range-spec ctx (rest form)))]
+        :s/and (if-let [counted (when (:spec? ctx) (count-range-spec ctx (rest form) #{}))]
                  (vary-meta counted assoc ::shape-form (first form))
                  (vary-meta
                   (if (:spec? ctx)

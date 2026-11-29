@@ -1437,6 +1437,26 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest nested-spec-count-constraints-intersect-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::minimum (s/and (s/coll-of int? :kind vector?) #(<= 2 (count %))))
+(s/def ::bounded (s/and ::minimum #(<= (count %) 4)))
+(s/def ::impossible (s/and ::minimum #(<= (count %) 1)))
+(s/fdef label :args (s/cat :x ::bounded) :ret int?)
+(defn label [x] (get x 1))
+(s/fdef impossible :args (s/cat :x ::impossible) :ret keyword?)
+(defn impossible [_] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label [1 2 3])
+(a/label [1])
+(a/label [1 2 3 4 5])
+(a/impossible [1 2 3])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP330-01"]
+            ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-count-checks-fixed-tuple-lengths
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/tuple int? string?))

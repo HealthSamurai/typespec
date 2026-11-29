@@ -3627,43 +3627,48 @@
         fits (filterv #(or (:rest %) (<= n (count (:params %)))) (:arities shape))
         inputs (infer-call-arguments ctx node args fits)
         candidates (mapv (fn [arity] [arity (vec (arg-problems ctx arity args inputs node))]) fits)
-        valid (filterv (comp empty? second) candidates)
-        incomplete (some (fn [[_ ps]] (when (and (seq ps) (every? #(= "TSP210-01" (first (second %))) ps)) ps))
-                         candidates)
+        possible? (fn [[_ problems]] (every? #(= "TSP210-01" (first (second %))) problems))
+        possible (filterv possible? candidates)
+        incomplete (some (comp seq second) possible)
         rest-minimum (when (::t/dispatch (meta shape))
-                       (some (fn [[a _]] (when (:rest a) (t/arity-minimum a))) valid))
+                       (some (fn [[a _]] (when (:rest a) (t/arity-minimum a))) possible))
         blocked (when rest-minimum
-                  (into #{} (keep (fn [[a ps]]
-                                    (when (and (seq ps) (not (:rest a))) (count (:params a)))))
-                        candidates))]
+                  (into #{} (keep (fn [[a _]] (when-not (:rest a) (count (:params a)))))
+                        (remove possible? candidates)))]
     (cond
       (empty? fits) (report! ctx node "TSP2554" (str "partial: no arity accepts " n " captured argument(s)"))
-      (or incomplete (empty? valid))
-      (doseq [[at [code message extra]] (or incomplete (second (apply min-key (comp count second) candidates)))]
+      (empty? possible)
+      (doseq [[at [code message extra]] (second (apply min-key (comp count second) candidates))]
         (apply report! ctx at code message (mapcat identity extra)))
       (some #(> % rest-minimum) blocked)
       (unchecked-hof! ctx node "partial: residual dispatch not checked" :unsupported-function)
       :else
-      (assoc shape :arities
-             (mapv (fn [[arity _]]
-                     ;; A rejected fixed branch at the variadic minimum still
-                     ;; wins at runtime. The remaining rest arity starts above it.
-                     (let [minimum (t/arity-minimum arity)
-                           minimum (if (and (:rest arity) (contains? blocked minimum)) (inc minimum) minimum)
-                           remaining (max 0 (- minimum (max n (count (:params arity)))))
-                           residual (-> arity
-                                        (update :params #(vec (drop n %)))
-                                        (dissoc :rest-min :map-edits :composition :captured-args))
-                           deferred? (or (:deferred-call arity)
-                                         (and (:composition arity) (or (seq (:params residual)) (next valid))))]
-                       (cond-> residual
-                         (or deferred? (::promoting-operator arity))
-                         (assoc :captured-args (into (or (:captured-args arity) []) inputs))
-                         (and deferred? (:composition arity)) (assoc :composition (:composition arity))
-                         (and (not deferred?) (or (:map-edits arity) (:composition arity)))
-                         (assoc :ret (or (specialize-call-return ctx node arity inputs) t/unknown))
-                         (pos? remaining) (assoc :rest-min remaining))))
-                   valid)))))
+      (do
+        (doseq [[at [code message extra]] incomplete]
+          (apply report! ctx at code message (mapcat identity extra)))
+        (assoc shape :arities
+               (mapv (fn [[arity problems]]
+                       ;; A rejected fixed branch at the variadic minimum still
+                       ;; wins at runtime. The remaining rest arity starts above it.
+                       (let [minimum (t/arity-minimum arity)
+                             minimum (if (and (:rest arity) (contains? blocked minimum)) (inc minimum) minimum)
+                             remaining (max 0 (- minimum (max n (count (:params arity)))))
+                             residual (cond-> (-> arity
+                                                  (update :params #(vec (drop n %)))
+                                                  (dissoc :rest-min :map-edits :composition :captured-args))
+                                        (pos? remaining) (assoc :rest-min remaining))
+                             deferred? (or (:deferred-call arity)
+                                           (and (:composition arity) (or (seq (:params residual)) (next possible))))]
+                         (if (seq problems)
+                           (assoc (select-keys residual [:params :rest :rest-min :kwargs :keyword-regex?])
+                                  :ret t/unknown)
+                           (cond-> residual
+                             (or deferred? (::promoting-operator arity))
+                             (assoc :captured-args (into (or (:captured-args arity) []) inputs))
+                             (and deferred? (:composition arity)) (assoc :composition (:composition arity))
+                             (and (not deferred?) (or (:map-edits arity) (:composition arity)))
+                             (assoc :ret (or (specialize-call-return ctx node arity inputs) t/unknown))))))
+                     possible))))))
 
 (defn- partial-function [ctx node f args]
   (let [ty (t/resolve-t (:env ctx) (eff ctx (infer ctx f)))]

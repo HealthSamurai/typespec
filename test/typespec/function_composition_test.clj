@@ -318,6 +318,25 @@
   (is (thrown? IllegalArgumentException (mapv [10 20] ["zero"])))
   (is (thrown? IndexOutOfBoundsException (mapv [10 20] [2]))))
 
+(deftest partial-keeps-remaining-parameters-when-the-prefix-is-unproved
+  (let [provider (parse/parse-string "format.clj" "(ns format)
+(defn combine
+  ([value] (str value))
+  ([^String prefix ^String value] (str (.substring prefix 0) (.substring value 0))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [format :as f]))
+(defn format-with [prefix]
+  (let [render (partial f/combine prefix)]
+    (subs (render) 0)
+    (render \"valid\")
+    (render :wrong)
+    (render \"extra\" \"argument\")
+    (inc (render \"valid\"))))")
+        issues (:diagnostics (check/check-files [client provider] {}))]
+    (is (= [["client.clj" 3 "TSP210-01"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2554"] ["client.clj" 8 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest partial-keeps-a-return-only-function-spec
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defmulti render (fn [tag & _] tag))

@@ -313,6 +313,29 @@
   (is (= {:count 2} (apply update {} :count (fnil + 0) [2])))
   (is (thrown? ClassCastException (apply update {:count 1} :count + ["bad"]))))
 
+(deftest update-preserves-vector-and-map-results-of-nullable-sources
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::row (s/tuple int? string?))
+(s/def ::value (s/or :row ::row :indexed (s/map-of int? int?)))
+(s/fdef accept :args (s/cat :value ::value) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef row-only :args (s/cat :value ::row) :ret keyword?)
+(defn row-only [_] :ok)
+(s/fdef change :args (s/cat :source (s/nilable ::row)))
+(defn change [source] (update source 0 (fnil inc 0)))
+(s/fdef spread :args (s/cat :source (s/nilable ::row)))
+(defn spread [source] (apply update [source 0 (fnil inc 0)]))
+(s/fdef invalid :args (s/cat :source (s/nilable ::row)))
+(defn invalid [source] (update source 1 (fnil inc 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/change nil))
+(a/accept (a/spread [7 \"label\"]))
+(a/row-only (a/change nil))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 13 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest assoc-retains-integer-and-boolean-map-keys-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef accept :args (s/cat :row (s/tuple int? string?)) :ret keyword?)

@@ -7112,7 +7112,7 @@
     [[[node (t/with-assumption (t/lit key) (t/assumption key-type))]]]
     (let [env (:env ctx)
           members (map #(source-record-shape env %) (t/members env (eff ctx source)))]
-      (when (every? #(#{:map :map-of :nil :never} (:t %)) members)
+      (when (every? #(or (#{:map :map-of :nil :never} (:t %)) (vector-member? %)) members)
         (let [keys (vec (take (inc map-path-budget) (mapcat expand-boolean (t/members env (eff ctx key-type)))))
               supported-key? (if (some #(and (= :map (:t %)) (not (:map-index %))) members)
                                #(some? (map-lookup-key %)) path-write-key-type?)]

@@ -10703,12 +10703,37 @@
 (defn- reduction-step [ctx f ty args]
   (split-reduced ctx (reduction-result ctx f ty args)))
 
+(defn- join-indexed-map-growth [env type]
+  (when (= :union (:t type))
+    (let [members (t/members env type)
+          indexed (filter #(= :map-of (:t %)) members)
+          first-map (first indexed)
+          domain (dissoc first-map :v)]
+      (when (and (next indexed) (not (:java-map-classes first-map))
+                 (not-any? t/assumption indexed)
+                 (every? #(= domain (dissoc % :v)) indexed))
+        (let [values (vec (take (inc map-path-budget) (mapcat #(t/members env (:v %)) indexed)))]
+          (when (and (seq values) (<= (count values) map-path-budget)
+                     (every? #(and (= :map (:t %)) (:complete-keys? %)
+                                   (not (or (:map-index %) (:record %) (:jvm-class %) (t/assumption %))))
+                             values))
+            (let [possible (apply merge-with t/union (map #(merge (:req %) (:opt %)) values))
+                  ;; A key is required after the join only if every alternative requires it.
+                  {required true optional false}
+                  (group-by (fn [[k]] (every? #(contains? (:req %) k) values)) possible)
+                  entry-shape (assoc empty-map-shape :req (into {} required) :opt (into {} optional))]
+              (t/with-assumption
+               (apply t/union (assoc first-map :v entry-shape) (remove (set indexed) members))
+               (t/assumption type)))))))))
+
 (defn- join-accumulator [ctx acc step]
   (if (and (= :coll (:t acc) (:t step)) (= (:kind acc) (:kind step))
            (= (:list-kind? acc) (:list-kind? step)))
     (update (dissoc acc :items :min-count :max-count :entry-map) :of t/union (:of step))
     (let [joined (t/union acc step)]
-      (or (widen-vector-growth (:env ctx) joined) joined))))
+      (or (widen-vector-growth (:env ctx) joined)
+          (join-indexed-map-growth (:env ctx) joined)
+          joined))))
 
 (defn- array-reduction-invariant [ctx seed infer-step]
   (loop [acc seed, iterations 0]

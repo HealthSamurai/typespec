@@ -91,12 +91,17 @@
                     (:types result))
         env (:env result)
         branches (t/members env index)
-        entries (mapcat #(t/members env (:v %)) branches)]
+        entries (mapcat #(t/members env (:v %)) branches)
+        extensions #{"json" "tgz"}
+        supports-extensions? (fn [key-set {:keys [req opt]}]
+                               (and (every? key-set (keys req))
+                                    (every? #(or (contains? req %) (not= t/never (get opt % t/never))) key-set)))]
     (assert (and (seq branches)
                  (every? #(and (= :map-of (:t %)) (= (t/prim :string) (:k %))) branches)
-                 (every? :complete-keys? entries)
-                 (= #{#{"json"} #{"tgz"} #{"json" "tgz"}}
-                    (into #{} (map (comp set keys :req)) entries)))
+                 (every? #(and (:complete-keys? %) (every? extensions (concat (keys (:req %)) (keys (:opt %)))))
+                         entries)
+                 (every? (fn [keys] (some #(supports-extensions? keys %) entries))
+                         [#{"json"} #{"tgz"} extensions]))
             "Expected assoc-in in re-index to retain each extension and permit both for one package"))
   (when (= mode "contracts")
     (let [semver-file "src/fhir/registry/semver.clj"

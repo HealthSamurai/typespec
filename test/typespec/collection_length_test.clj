@@ -646,6 +646,26 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest reducer-invariants-join-growing-nested-maps
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::rows (s/coll-of (s/tuple string? string? int?) :kind vector?))
+(s/def ::files (s/map-of string? int?))
+(s/def ::index (s/map-of string? ::files))
+(s/fdef index-files :args (s/cat :rows ::rows) :ret ::index)
+(defn index-files [rows]
+  (reduce (fn [acc [name ext bytes]]
+            (if (contains? #{\"json\" \"xml\" \"edn\" \"csv\" \"txt\" \"html\"} ext)
+              (assoc-in acc [name ext] bytes)
+              acc))
+          {} rows))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/index-files [[\"item\" \"json\" 10] [\"item\" \"xml\" 20] [\"item\" \"edn\" 30] [\"item\" \"csv\" 40]])
+(a/index-files [[\"item\" \"csv\" \"wrong\"]])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest reducer-invariants-retain-keys-added-on-later-steps
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::rows (s/coll-of (s/tuple string? string? string?) :kind vector?))

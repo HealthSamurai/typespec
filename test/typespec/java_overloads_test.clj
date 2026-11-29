@@ -4,6 +4,31 @@
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
+(deftest source-classes-expose-overloads-from-multiple-java-interfaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defrecord Lookup [value]
+  java.util.function.Supplier
+  (get [_] value))
+(defn lookup [] (->Lookup \"ready\"))
+(deftype Receiver []
+  java.util.function.IntConsumer
+  (^void accept [_ ^int x] nil)
+  java.util.function.Consumer
+  (^void accept [_ ^Object x] nil))
+(defn receiver [] (->Receiver))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]) (:import [api Lookup Receiver]))
+(.get ^Lookup (a/lookup))
+(.get ^Lookup (a/lookup) :value)
+(.get ^Lookup (a/lookup) :one :two)
+(.accept ^Receiver (a/receiver) (int 7))
+(.accept ^Receiver (a/receiver) \"ready\")
+(.accept ^Receiver (a/receiver))
+(.accept ^java.util.function.IntConsumer (a/receiver) \"bad\")")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2554"] ["client.clj" 7 "TSP2554"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest chained-java-access-checks-each-step-and-exports-its-result
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.net URI]))
 (defn link [^URI base ^String part] (.. base (resolve part) toString))

@@ -4506,23 +4506,25 @@
     (when (some some? elements)
       (mapv #(java-element-type % (some-> (first %) java/short-name)) elements))))
 
-(defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback & [{:keys [tags receiver]}]]
+(defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
+                  & [{:keys [tags receiver overloads source-class]}]]
   (let [ms (map (fn [method]
-                  (let [inputs (java-callback-inputs ctx receiver cname mname (:params method))
+                  (let [owner (:lookup-class method cname)
+                        inputs (java-callback-inputs ctx receiver owner mname (:params method))
                         generic-inputs (when receiver
-                                         (or (java-collection-write-inputs ctx receiver cname mname (:params method))
-                                             (java-map-write-inputs ctx receiver cname mname (:params method))))]
+                                         (or (java-collection-write-inputs ctx receiver owner mname (:params method))
+                                             (java-map-write-inputs ctx receiver owner mname (:params method))))]
                     (cond-> (assoc method :name mname)
                       inputs (assoc :callback-input-types {0 inputs})
                       generic-inputs (assoc :generic-inputs generic-inputs))))
-                (java/methods-named cname mname static?))
+                (or overloads (java/methods-named cname mname static?)))
         field (when (and (empty? arg-nodes)
                                (case field-fallback
                                  :no-methods (empty? ms)
                                  :no-zero-arg-method (not-any? #(empty? (:params %)) ms)
                                  false))
                 (java/field-info cname mname static?))
-        shown (java/short-name cname)
+        shown (java/short-name (or source-class cname))
         label (str shown "." mname)
         methods (when (and (not field) (seq ms)) (if tags (tagged-java-overload ctx tags label ms) ms))
         arg-types (infer-java-arguments ctx arg-nodes methods)
@@ -4540,21 +4542,22 @@
                                                      node label arg-nodes arg-types methods))
                 rets (distinct
                       (for [method candidates
-                            :let [[element element-nullness fields] (when (= "java.lang.Object" (:ret method))
-                                                               (java-read-element ctx receiver cname mname (:params method)))
+                            :let [owner (:lookup-class method cname)
+                                  [element element-nullness fields] (when (= "java.lang.Object" (:ret method))
+                                                                      (java-read-element ctx receiver owner mname (:params method)))
                                   future-value (when (and (= "java.lang.Object" (:ret method))
                                                           (= "get" mname)
                                                           (#{[] ["long" "java.util.concurrent.TimeUnit"]} (:params method)))
-                                                 (java-receiver-fact ctx receiver cname "java.util.concurrent.Future" :future-result))
+                                                 (java-receiver-fact ctx receiver owner "java.util.concurrent.Future" :future-result))
                                   entry-value (when (and (= "java.lang.Object" (:ret method))
                                                          (nil? (:return-nullness method))
                                                          (#{["getKey" []] ["getValue" []] ["setValue" ["java.lang.Object"]]}
                                                           [mname (:params method)]))
                                                 (let [index (if (= "getKey" mname) 0 1)]
-                                                  (java-receiver-fact ctx receiver cname "java.util.Map$Entry"
+                                                  (java-receiver-fact ctx receiver owner "java.util.Map$Entry"
                                                                       #(java-entry-field-type % index))))
                                   result (or future-value entry-value
-                                             (java-ret ctx cname
+                                             (java-ret ctx owner
                                                        (cond-> method
                                                          element (assoc :ret element)
                                                          (and element-nullness (nil? (:return-nullness method)))
@@ -4566,7 +4569,7 @@
                           result)))]
             (if (= 1 (count rets))
               (let [result (first rets)
-                    [returned-element & others] (distinct (map #(java-method-element ctx receiver cname mname %)
+                    [returned-element & others] (distinct (map #(java-method-element ctx receiver (:lookup-class % cname) mname %)
                                                                 candidates))
                     [generic-facts & other-facts] (distinct (map #(select-keys % [:map-classes :map-nullness :type-arguments])
                                                                 candidates))
@@ -4725,6 +4728,16 @@
           (report! ctx target "TSP2345" "Cannot assign to the result of a Java method")
           (lookup-java-field ctx target cname field-name static?))))))
 
+(defn- interface-overloads [interfaces mname]
+  (->> (for [owner interfaces
+             method (java/methods-named owner mname false)]
+         (assoc method :lookup-class owner))
+       (group-by :params)
+       vals
+       (map first)
+       (sort-by (juxt (comp count :params) :params))
+       seq))
+
 (defn- method-call [ctx node target member-node mname arg-nodes field-fallback]
   (let [tty (java-receiver-type ctx target)
         env (:env ctx)
@@ -4749,6 +4762,10 @@
         interfaces (or (:interfaces member)
                        (get-in member [:record :interfaces])
                        (get-in env [:source-class-imports :interfaces inferred]))
+        source-class (when (and (contains? (:source-class-names env) cname)
+                                (not (java/has-class? cname)))
+                       cname)
+        overloads (when source-class (interface-overloads interfaces mname))
         source-field? (and (empty? arg-nodes) field-fallback
                            (contains? (get-in env [:source-class-imports :instance-fields inferred]) (munge mname)))
         zero-arg-owner (when source-field?
@@ -4783,7 +4800,7 @@
       (do
         (check-nil-receiver! ctx target tty)
         (when (and (java/has-class? cname) (not direct?) (seq (java/methods-named cname mname false)))
-          (let [hint (java/short-name cname)]
+          (let [hint (java/short-name (or source-class cname))]
             (report! ctx node "TSP7023"
                      (str "reflective call, but " (parse/unparse target) " is known to be " hint)
                      :severity :warning
@@ -4792,7 +4809,8 @@
                                                :end [(:row (:pos target)) (:col (:pos target))]}
                                        :text (str "^" hint " ")}]}])))
         (java-call (assoc ctx :java-direct? direct?)
-                   node member-node cname mname false arg-nodes field-fallback {:receiver tty})))))
+                   node member-node cname mname false arg-nodes field-fallback
+                   {:receiver tty :overloads overloads :source-class source-class})))))
 
 ;; ---- special forms ----
 

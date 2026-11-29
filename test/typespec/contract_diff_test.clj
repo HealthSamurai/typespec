@@ -102,7 +102,7 @@
 
 (deftest an-opaque-sibling-does-not-hide-an-incompatible-field
   (let [signature (fn [field]
-                    (str "(s/def ::count pos-int?)
+                    (str "(s/def ::count even?)
 (s/def ::id " field ")
 (s/def ::result (s/keys :req-un [::count ::id]))
 (s/fdef f :args (s/cat) :ret ::result)"))]

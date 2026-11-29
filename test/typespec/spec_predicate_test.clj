@@ -767,6 +767,38 @@
   (is (= [true true false]
          (mapv #(s/valid? zero? %) [0 -0.0 0.1]))))
 
+(deftest fixed-sign-spec-predicates-check-computed-integer-ranges
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::positive pos-int?)
+(s/def ::natural nat-int?)
+(s/def ::negative neg-int?)
+(s/fdef id :args (s/cat :value ::positive) :ret string?)
+(defn id [value] (str value))
+(s/fdef unsafe :args (s/cat :value (s/int-in -5 6)) :ret string?)
+(defn unsafe [value] (id value))
+(s/fdef safe :args (s/cat :value (s/int-in 1 6)) :ret string?)
+(defn safe [value] (id value))
+(s/fdef invalid-result :args (s/cat :value (s/int-in -4 0)) :ret ::natural)
+(defn invalid-result [value] value)
+(s/fdef natural :args (s/cat :value ::positive) :ret ::natural)
+(defn natural [value] value)
+(s/fdef negative :args (s/cat :value (s/int-in -4 0)) :ret ::negative)
+(defn negative [value] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/id 5)
+(a/id 5N)
+(a/id 0)
+(a/safe 4)
+(a/safe -1)
+(a/natural 4)
+(a/negative -1)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2345"] ["api.clj" 12 "TSP2322"]
+            ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-and-applies-shape-contracts-after-value-preserving-predicates
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::id int?)

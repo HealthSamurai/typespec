@@ -94,9 +94,9 @@
                          #_(t/satisfies true?) false
                          (defn assumed? {:t/guard 'string?} [x] (number? x))
                          (defn consumes [x] (when (assumed? x) #_(t/satisfies string?) x))")]
-    (is (= ["TSP2345" "TSP330-01" "TSP280-01" "TSP280-01" "TSP2345" "TSP280-01"]
+    (is (= ["TSP2345" "TSP330-01" "TSP280-01" "TSP2345" "TSP2345" "TSP280-01"]
            (codes result)) (pr-str (:diagnostics result)))
-    (is (= [nil nil #{:unsupported-contract} #{:unsupported-contract} nil #{:trusted-guard}]
+    (is (= [nil nil #{:unsupported-contract} nil nil #{:trusted-guard}]
            (mapv :reasons (:diagnostics result))))))
 
 (deftest nested-platform-values-and-qualified-key-diagnostics

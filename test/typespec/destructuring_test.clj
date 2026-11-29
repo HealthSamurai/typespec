@@ -14,6 +14,27 @@
 (defn- locations [issues]
   (mapv (juxt (comp :row :pos) :code) issues))
 
+(deftest constructed-map-diagnostics-name-the-incompatible-field
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/def ::retries int?)
+(s/fdef render :args (s/cat :opts (s/keys :req-un [::label] :opt-un [::retries])) :ret string?)
+(defn render [{:keys [label retries]}] (str label retries))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render (hash-map :label \"ready\" :retries 3))
+(a/render (hash-map :label 42))
+(a/render (array-map :label \"ready\" :retries \"3\"))
+(a/render (apply hash-map [:label 42]))
+(a/render (hash-map :label 42 :label \"ready\"))
+(a/render (array-map :label \"ready\" :label 42))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2322" ":label"] ["client.clj" 4 "TSP2322" ":retries"]
+            ["client.clj" 5 "TSP2322" ":label"] ["client.clj" 7 "TSP2322" ":label"]]
+           (mapv (fn [{:keys [file pos code message]}]
+                   [file (:row pos) code (second (re-find #"^value of (:[a-z]+)" message))])
+                 issues))
+        (pr-str issues))))
+
 (deftest renamed-core-calls-preserve-collection-shapes-and-callback-context
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)
@@ -30,7 +51,7 @@
 (s/fdef strip :args (s/cat :input (s/coll-of string? :kind vector?)) :ret vector?)
 (defn strip [input] (transform #(subs % 1) input))")
         issues (:diagnostics (check/check-files [client api] {}))]
-    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2322"]]
+    (is (= [["client.clj" 5 "TSP2322"] ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2322"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 

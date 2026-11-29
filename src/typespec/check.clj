@@ -304,7 +304,7 @@
 (defn- fresh-problems [ctx actual expected]
   (let [env (:env ctx)
         ms (remove #(= :nil (:t %)) (t/members env expected))]
-    (when (and (or (:fresh actual) (::literal-var (meta actual)))
+    (when (and (or (:fresh actual) (::known-map-fields (meta actual)))
                (seq ms) (every? #(= :map (:t %)) ms))
       (let [fields #(merge (:opt %) (:req %))
             m (first ms)
@@ -2940,7 +2940,7 @@
           (let [context {:env (:env ctx) :file file :opts (:opts ctx)
                          :locals {} :preserve-literals? true :load-time? true}
                 type (dissoc (quietly context node) :fresh)
-                type (cond-> type literal? (vary-meta assoc ::literal-var true))]
+                type (cond-> type literal? (vary-meta assoc ::known-map-fields true))]
             (swap! *rets* assoc sym type)
             type))))
 
@@ -7525,7 +7525,8 @@
                       pairs)]
       (t/with-assumption
        (if (every? #(literal-map-key-type? (first %)) pairs)
-         (reduce (fn [shape [k v]] (assoc-map-key shape (:val k) v)) empty-map-shape pairs)
+         (vary-meta (reduce (fn [shape [k v]] (assoc-map-key shape (:val k) v)) empty-map-shape pairs)
+                    assoc ::known-map-fields true)
          (length/with-bounds {:t :map-of
                               :k (apply t/union (map first pairs))
                               :v (apply t/union (map second pairs))}

@@ -11953,7 +11953,7 @@
               (when-not (and receiver (disjoint-dispatch-classes? target receiver))
                 (first (instance-parts ctx class-name leaf))))))))))
 
-(defn- narrow-dispatch-params [ctx types {:keys [arity index key default kind]} dispatch]
+(defn- dispatch-argument-types [ctx types {:keys [arity index key default kind]} dispatch]
   (let [class? (= :class kind)
         literal-kind (case (:op dispatch)
                        :str string?
@@ -11967,11 +11967,10 @@
     (if narrow
       (let [original (nth types index)
             alternatives (path-alternatives ctx original (if key [key] []) class?)
-            exact-leaf? (fn [[leaf]] (and (= :lit (:t leaf)) (literal-kind (:val leaf))))
-            matches (when (or class? (every? exact-leaf? alternatives))
-                      (keep (fn [[leaf rebuild]] (some-> (narrow leaf) rebuild)) alternatives))]
-        (if (seq matches)
-          (assoc types index (t/with-assumption (apply t/union matches) (t/assumption original)))
+            exact-leaf? (fn [[leaf]] (and (= :lit (:t leaf)) (literal-kind (:val leaf))))]
+        (if (and (seq alternatives) (or class? (every? exact-leaf? alternatives)))
+          (when-let [matches (seq (keep (fn [[leaf rebuild]] (some-> (narrow leaf) rebuild)) alternatives))]
+            (assoc types index (t/with-assumption (apply t/union matches) (t/assumption original))))
           types))
       types)))
 
@@ -11992,8 +11991,13 @@
     (when sym (record-var-use! ctx sym target :implementation))
     (doseq [{:keys [params body]} arities
             :let [{:keys [fixed rest]} (env/split-params params)
+                  choices (map second (get by-params params))
+                  choices (if (and selector (not= :class (:kind selector)) (nil? rest) (next choices))
+                            (or (seq (filter #(dispatch-argument-types ctx (:params %) selector dispatch) choices))
+                                choices)
+                            choices)
                   expected (or (when return-only {:ret return-only})
-                               (merge-implementation-contracts (count fixed) (map second (get by-params params))))
+                               (merge-implementation-contracts (count fixed) choices))
                   types (mapv (fn [param shared-type]
                                 (if (and shared-type (not (#{:unknown :any} (:t shared-type))))
                                   shared-type
@@ -12001,7 +12005,7 @@
                               fixed (concat (:params expected) (repeat nil)))
                   types (if (and selector (nil? rest)
                                  (or (:params expected) (= :class (:kind selector))))
-                          (narrow-dispatch-params ctx types selector dispatch)
+                          (or (dispatch-argument-types ctx types selector dispatch) types)
                           types)
                   method-ctx (reduce (fn [c [param type]]
                                        (when (or expected (:declared-parameter-type param)) (record! c param type))

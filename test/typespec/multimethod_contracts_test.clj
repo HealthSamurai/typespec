@@ -137,6 +137,34 @@
   (is (thrown? AssertionError (derive ::child :unqualified-parent)))
   (is (isa? (derive (make-hierarchy) :child :unqualified-parent) :child :unqualified-parent)))
 
+(deftest dispatch-preserves-correlated-spec-arity-alternatives
+  (let [provider (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def :display.text/kind #{:text})
+(s/def :display.count/kind #{:count})
+(s/def ::text (s/keys :req-un [:display.text/kind]))
+(s/def ::count (s/keys :req-un [:display.count/kind]))
+(s/fdef display :args (s/alt :text (s/cat :options ::text :payload string?)
+                            :count (s/cat :options ::count :payload int?))
+        :ret string?)
+(defmulti display (fn [options _] (:kind options)))
+(s/def ::optional (s/keys :opt-un [:display.text/kind]))
+(s/fdef mixed :args (s/alt :text (s/cat :options ::text :payload string?)
+                          :unknown (s/cat :options ::optional :payload int?))
+        :ret string?)
+(defmulti mixed (fn [options _] (:kind options)))")
+        consumer (parse/parse-string "consumer.clj" "(ns consumer (:require [api :as a]))
+(defmethod a/display :text [_ payload] (subs payload 1))
+(defmethod a/display :count [_ payload] (str (inc payload)))
+(defmethod a/display :default [_ payload] (subs payload 1))
+(defmethod a/mixed :text [_ payload] (subs payload 1))
+(a/display {:kind :text} \"ready\")
+(a/display {:kind :count} 4)
+(a/display {:kind :text} 7)")
+        result (check/check-files [consumer provider] {})]
+    (is (= (mapv #(vector "consumer.clj" % "TSP2345") [4 5 8])
+           (locations result))
+        (pr-str (:diagnostics result)))))
+
 (deftest string-dispatch-narrows-the-selected-spec-argument
   (let [provider (parse/parse-string "display.clj"
                                     (str "(ns catalog.display (:require [clojure.spec.alpha :as s]))"

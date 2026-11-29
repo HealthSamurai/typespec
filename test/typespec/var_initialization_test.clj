@@ -699,6 +699,45 @@ p/calculated")
         (pr-str issues))
     (is (= "7" (main/type-at result "consumer.clj" 2 13)))))
 
+(deftest stable-conversion-initializers-export-runtime-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(def ^:private scalar -9007199254740991)
+(def exact (bigint scalar))
+(defonce wide (biginteger \"9007199254740991000\"))
+(def decimal (bigdec \"3.14\"))
+(def floating (double scalar))
+(def rewritten (bigint 12))
+(defn rewrite! [] (alter-var-root #'rewritten (constantly :changed)))
+(def ^:dynamic *dynamic* (bigint 12))
+(s/fdef accept-int :args (s/cat :n integer?) :ret integer?)
+(defn accept-int [n] n)
+(s/fdef accept-decimal :args (s/cat :n #(instance? java.math.BigDecimal %)) :ret int?)
+(defn accept-decimal [^java.math.BigDecimal n] (.scale n))")
+        shadow (parse/parse-string "shadow.clj" "(ns shadow (:refer-clojure :exclude [bigint]))
+(defn bigint [_] \"custom\")
+(def custom (bigint 42))
+(def builtin (clojure.core/bigint 42))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [shadow :as s]))
+(a/accept-int a/exact)
+(a/accept-int a/wide)
+(a/accept-int s/builtin)
+(a/accept-decimal a/decimal)
+(inc (.scale a/decimal))
+(a/accept-int a/floating)
+(a/accept-int a/decimal)
+(a/accept-int a/rewritten)
+(a/accept-int a/*dynamic*)
+(a/accept-int s/custom)
+(with-redefs [a/exact :changed] (a/accept-int a/exact))")
+        result (check/check-files [client shadow api] {})
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 6 "TSP7023"] ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]
+            ["client.clj" 9 "TSP210-01"] ["client.clj" 10 "TSP210-01"]
+            ["client.clj" 11 "TSP210-01"] ["client.clj" 12 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "java.math.BigInteger" (main/type-at result "client.clj" 3 15)))))
+
 (deftest locking-body-can-change-a-scalar-root
   (let [result (checked
                  "(defonce system nil)

@@ -474,7 +474,7 @@
          (:map :vector :set) (every? literal-constant? (:children node))
          false)))
 
-(defn- scalar-initializer [node]
+(defn- scalar-literal-initializer [node]
   (when (and (empty? (:directives node)) (not (tag-node node)))
     (let [value (:val node)]
       (case (:op node)
@@ -483,27 +483,28 @@
         :nil {:type t/nil-t}
         nil))))
 
-(defn- constant-initializer [file target initializer]
+(defn- scalar-conversion-initializer [file initializer]
+  (when (and (= :list (:op initializer)) (= 2 (count (:children initializer)))
+             (empty? (:directives initializer)) (not (tag-node initializer))
+             (#{'boolean 'byte 'short 'int 'long 'double 'float 'char 'bigint 'biginteger 'bigdec}
+              (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (get-in initializer [:children 0 :val]))))
+    {:node initializer :file file}))
+
+(defn- constant-initializer [file target initializer conversion]
   (let [flag (some (fn [metadata]
                      (if (and (= :kw (:op metadata)) (= :const (:val metadata)))
                        {:val true}
                        (attr-get metadata :const)))
                    (:meta target))]
     (when (true? (:val flag))
-      (cond
-        (literal-constant? initializer)
-        (or (scalar-initializer initializer)
+      (if (literal-constant? initializer)
+        (or (scalar-literal-initializer initializer)
             {:node initializer :file file :literal? true
              :class (case (:op initializer)
                       :map "java.util.Map"
                       :vector "java.util.List"
                       :set "java.util.Set")})
-
-        (and (not (dynamic-var? target)) (= :list (:op initializer))
-             (= 2 (count (:children initializer))) (empty? (:directives initializer)) (not (tag-node initializer))
-             (#{'boolean 'byte 'short 'int 'long 'double 'float 'char}
-              (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (get-in initializer [:children 0 :val]))))
-        {:node initializer :file file}))))
+        conversion))))
 
 (defn- var-declarations [files macros]
   (letfn [(collect [by-name file form at-load?]
@@ -533,9 +534,11 @@
                   init? (or function-init? multimethod-init? (seq factories) data-initializer)
                   hinted-function (when data-initializer (hinted-var-function file target))
                   hint (when (and data-initializer (not hinted-function)) (hint-type file target))
-                  constant (when data-initializer (constant-initializer file target value))
-                  literal-root (when (and data-initializer (not constant) (not (dynamic-var? target)))
-                                 (:type (scalar-initializer value)))
+                  scalar-root? (and data-initializer (not (dynamic-var? target)))
+                  conversion (when scalar-root? (scalar-conversion-initializer file value))
+                  constant (when data-initializer (constant-initializer file target value conversion))
+                  literal-root (when (and scalar-root? (not constant))
+                                 (:type (scalar-literal-initializer value)))
                   regex-initializer? (and data-initializer
                                           (or (= :regex (:op value)) (= 're-pattern (head file value)))
                                           (not (dynamic-var? target)) (empty? (:directives value))
@@ -545,6 +548,7 @@
                                 hint (assoc :hint {:type hint :class (hint-class file (tag-node target))})
                                 constant (assoc :constant constant)
                                 literal-root (assoc :literal-root literal-root)
+                                (and conversion (not constant)) (assoc :conversion-initializer conversion)
                                 regex-initializer? (assoc :regex-initializer {:node value :file file}))
                   by-name (cond-> by-name later-write (assoc-in [later-write :root-may-change?] true))
                   by-name (reduce (fn [acc sym]

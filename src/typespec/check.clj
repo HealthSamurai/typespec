@@ -2447,6 +2447,16 @@
                 (when *rets* (swap! *rets* assoc sym type))
                 type))))))
 
+(defn- scalar-initializer-type [ctx sym {:keys [file node literal?]}]
+  (or (get @*rets* sym)
+      (do (swap! *rets* assoc sym t/unknown)
+          (let [context {:env (:env ctx) :file file :opts (:opts ctx)
+                         :locals {} :preserve-literals? true :load-time? true}
+                type (dissoc (quietly context node) :fresh)
+                type (cond-> type literal? (vary-meta assoc ::literal-var true))]
+            (swap! *rets* assoc sym type)
+            type))))
+
 (defn- function-context [ctx {:keys [pfile bindings]}]
   (let [fctx {:env (:env ctx) :file pfile :opts (:opts ctx) :locals {} :quiet true}]
     (if (seq bindings)
@@ -2518,24 +2528,17 @@
               (let [ty (quietly {:env (:env ctx) :file file :opts (:opts ctx) :locals {} :load-time? true} node)]
                 (swap! *rets* assoc sym ty)
                 ty)))
-      (let [{:keys [constant hint hinted-function literal-root regex-initializer]}
+      (let [{:keys [constant hint hinted-function literal-root conversion-initializer regex-initializer]}
             (env/unique-var-initializer (:env ctx) sym)
             rewritten? (get-in ctx [:env :var-declarations sym :root-may-change?])]
         (or (:type constant)
-            (when-let [node (:node constant)]
-              (when (or (:literal? constant) (not rewritten?))
-                (or (get @*rets* sym)
-                    (do (swap! *rets* assoc sym t/unknown)
-                        (let [context {:env (:env ctx) :file (:file constant) :opts (:opts ctx)
-                                       :locals {} :preserve-literals? true :load-time? true}
-                              type (dissoc (quietly context node) :fresh)
-                              type (cond-> type (:literal? constant) (vary-meta assoc ::literal-var true))]
-                          (swap! *rets* assoc sym type)
-                          type)))))
+            (when (and (:node constant) (or (:literal? constant) (not rewritten?)))
+              (scalar-initializer-type ctx sym constant))
             hinted-function
             (:type hint)
             (when (and (not rewritten?) (not (:guards-disabled? ctx)))
               (or literal-root
+                  (when conversion-initializer (scalar-initializer-type ctx sym conversion-initializer))
                   (when regex-initializer (regex-initializer-type ctx sym regex-initializer)))))))))
 
 (defn- why-of [ctx init ty]

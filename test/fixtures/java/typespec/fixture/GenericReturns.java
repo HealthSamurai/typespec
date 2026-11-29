@@ -5,6 +5,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 
 public final class GenericReturns {
@@ -94,5 +96,31 @@ public final class GenericReturns {
 
     public static @Nullable String[] nullableElements() {
         return new String[] {null};
+    }
+
+    public static class UnmarkedParent {
+        public String inherited() {
+            return null;
+        }
+    }
+
+    @NullMarked
+    public static final class Marked extends UnmarkedParent {
+        public static String text() {
+            return "ready";
+        }
+
+        @NullUnmarked
+        public static String unspecified() {
+            return null;
+        }
+
+        public static @Nullable String maybe() {
+            return null;
+        }
+
+        public static <T extends @Nullable Object> T typeVariable() {
+            return null;
+        }
     }
 }

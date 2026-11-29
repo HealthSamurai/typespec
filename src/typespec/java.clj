@@ -3,7 +3,7 @@
   (:require [typespec.types :as t])
   (:import [clojure.lang Reflector]
            [java.lang.annotation Annotation AnnotationFormatError]
-           [java.lang.reflect AnnotatedElement Constructor Field MalformedParameterizedTypeException Method Modifier
+           [java.lang.reflect AnnotatedElement Constructor Executable Field MalformedParameterizedTypeException Method Modifier
             ParameterizedType TypeVariable WildcardType]))
 
 (defn- nominal-class [bindings ty]
@@ -111,17 +111,48 @@
 
 (def ^:private jspecify-kinds
   {"org.jspecify.annotations.Nullable" :nullable
-   "org.jspecify.annotations.NonNull" :non-null})
+   "org.jspecify.annotations.NonNull" :non-null
+   "org.jspecify.annotations.NullMarked" :marked
+   "org.jspecify.annotations.NullUnmarked" :unmarked
+   "kotlin.Metadata" :kotlin})
 
 (defn- jspecify-annotations [^AnnotatedElement element]
   (into #{} (keep #(get jspecify-kinds (.getName (.annotationType ^Annotation %))))
         (.getDeclaredAnnotations element)))
 
+(defn- enclosing-declaration [declaration]
+  (cond
+    (instance? Class declaration)
+    (let [^Class owner declaration]
+      (or (.getEnclosingMethod owner) (.getEnclosingConstructor owner) (.getEnclosingClass owner)))
+
+    (instance? Executable declaration)
+    (.getDeclaringClass ^Executable declaration)))
+
+(defn- declaration-nullness [declaration]
+  (let [kinds (jspecify-annotations declaration)
+        marked? (contains? kinds :marked)
+        unmarked? (contains? kinds :unmarked)]
+    (cond
+      (not= marked? unmarked?) (if marked? :marked :unmarked)
+      (and (contains? kinds :kotlin) (instance? Class declaration)
+           (nil? (.getEnclosingClass ^Class declaration))) :unmarked)))
+
+(defn- null-marked? [^Method method]
+  (let [^Class owner (.getDeclaringClass method)
+        scopes (concat (take-while some? (iterate enclosing-declaration method))
+                       [(.getPackage owner) (.getModule owner)])]
+    (= :marked (some declaration-nullness (remove nil? scopes)))))
+
 (defn- return-nullness [^Method method]
   (when-not (.isPrimitive (.getReturnType method))
     (try
-      (let [kinds (jspecify-annotations (.getAnnotatedReturnType method))]
-        (when (= 1 (count kinds)) (first kinds)))
+      (let [annotated (.getAnnotatedReturnType method)
+            kinds (filter #{:nullable :non-null} (jspecify-annotations annotated))]
+        (if (= 1 (count kinds))
+          (first kinds)
+          (when (and (not (instance? TypeVariable (.getType annotated))) (null-marked? method))
+            :non-null)))
       (catch TypeNotPresentException _ nil)
       (catch MalformedParameterizedTypeException _ nil)
       (catch AnnotationFormatError _ nil)

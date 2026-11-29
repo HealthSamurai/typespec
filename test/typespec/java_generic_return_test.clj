@@ -423,7 +423,9 @@
           compiler (ToolProvider/getSystemJavaCompiler)
           sources ["test/fixtures/java/typespec/fixture/GenericReturns.java"
                    "test/fixtures/java/org/jspecify/annotations/Nullable.java"
-                   "test/fixtures/java/org/jspecify/annotations/NonNull.java"]
+                   "test/fixtures/java/org/jspecify/annotations/NonNull.java"
+                   "test/fixtures/java/org/jspecify/annotations/NullMarked.java"
+                   "test/fixtures/java/org/jspecify/annotations/NullUnmarked.java"]
           thread (Thread/currentThread)
           original (.getContextClassLoader thread)]
       (try
@@ -462,6 +464,22 @@
             (pr-str issues)))))
   (is (= :nullable (-> (java/methods-named owner "nullableArray" true) first :return-nullness)))
   (is (nil? (-> (java/methods-named owner "nullableElements" true) first :return-nullness))))
+
+(deftest jspecify-return-defaults-follow-the-method-declaration
+  (let [marked (str owner "$Marked")
+        nullness (fn [name static?] (-> (java/methods-named marked name static?) first :return-nullness))
+        file (parse/parse-string "scope.clj" "(ns scope (:import [typespec.fixture GenericReturns$Marked]))
+(.length ^String (GenericReturns$Marked/text))
+(.length ^String (GenericReturns$Marked/unspecified))
+(.length ^String (GenericReturns$Marked/maybe))
+(when-let [label (GenericReturns$Marked/maybe)] (.length ^String label))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [:non-null nil :nullable nil nil]
+           [(nullness "text" true) (nullness "unspecified" true) (nullness "maybe" true)
+            (nullness "inherited" false) (nullness "typeVariable" true)]))
+    (is (= [[3 "TSP2531"] [4 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
 
 (deftest inherits-class-variables-through-classes-and-interfaces
   (let [result (checked "(-> (GenericReturns/builder) (.settings nil) .fromInterface .build)")]

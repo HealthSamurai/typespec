@@ -984,6 +984,35 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-resolves-stable-regex-pattern-vars
+  (let [patterns (parse/parse-string "patterns.clj" "(ns patterns)
+(def Label #\"^item-\")
+(def Nested [:re Label])
+(def Wrapped [:schema #\"^item-\"])
+(def Rebound #\"^other-\")")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [patterns :as p]))
+(m/defn direct [value :- p/Label] value)
+(m/defn explicit [value :- [:re p/Label]] value)
+(m/defn nested [value :- p/Nested] value)
+(m/defn opaque [value :- [:re p/Wrapped]] value)
+(m/defn rebound [value :- p/Rebound] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [patterns :as p]))
+(a/direct \"item-1\")
+(a/direct 7)
+(a/explicit (StringBuilder. \"item-1\"))
+(a/explicit :bad)
+(a/nested \"item-1\")
+(a/nested 7)
+(a/opaque :unproved)
+(with-redefs [p/Rebound :any] (a/rebound 7))")
+        issues (:diagnostics
+                (check/check-files [client api patterns]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-function-contracts-dispatch-an-optional-tail
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (m/defn run :- :int [f :- [:=> [:catn [:text :string] [:offset [:? :int]]] :int]]

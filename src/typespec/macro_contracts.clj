@@ -340,6 +340,18 @@
     (when (and (seq branches) (every? some? branches))
       (vary-meta (apply t/union branches) dissoc ::plain-map))))
 
+(defn- source-schema-symbol [context sym]
+  (when-not (contains? (:locals context) sym)
+    (let [target (env/resolve-sym context sym)]
+      (if (simple-symbol? target) (symbol (str (:ns context)) (name target)) target))))
+
+(defn- malli-regex-pattern? [context pattern]
+  (when (empty? (:directives pattern))
+    (case (:op pattern)
+      (:regex :str) true
+      :sym (= :regex (get-in context [::literal-schema-vars (source-schema-symbol context (:val pattern)) :schema :op]))
+      false)))
+
 (defn- malli-vector-type [context read-schema read-conjuncts node]
   (let [[head & args] (:children node)
         kind (:val head)
@@ -363,7 +375,7 @@
         :merge (malli-merge-type read-schema children)
         :multi (malli-multi-type read-schema args)
         :re (let [[pattern & more] children]
-              (when (and (#{:regex :str} (:op pattern)) (empty? more) (empty? (:directives pattern)))
+              (when (and (empty? more) (malli-regex-pattern? context pattern))
                 malli-regex-contract))
         :cat (malli-positional-type read-schema children)
         :catn (malli-positional-type read-schema (malli-named-children children))
@@ -405,11 +417,6 @@
          ::instance-schema-builders (::instance-schema-builders file)
          ::literal-schema-vars (::literal-schema-vars file)))
 
-(defn- source-schema-symbol [context sym]
-  (when-not (contains? (:locals context) sym)
-    (let [target (env/resolve-sym context sym)]
-      (if (simple-symbol? target) (symbol (str (:ns context)) (name target)) target))))
-
 (defn- instance-schema-call [context node]
   (when (seq (::instance-schema-builders context))
     (let [[head class-node & more] (:children node)
@@ -423,7 +430,8 @@
   (let [budget (volatile! 512)
         conjunct-budget (volatile! 64)
         cutoffs (volatile! 0)
-        named-types (volatile! {})]
+        named-types (volatile! {})
+        literals (::literal-schema-vars context)]
     (letfn [(stop! [] (vswap! cutoffs inc) nil)
             (read-with-conjunct-budget [read-child child reserved]
               (let [extra (min 32 @reserved)]
@@ -449,10 +457,11 @@
                 (stop!)
                 (if-let [cached (find @named-types key)]
                   (val cached)
-                  (when-let [{:keys [context schema]}
-                             (get (if (symbol? key) (::literal-schema-vars context) registry) key)]
+                  (when-let [{source-context :context schema :schema}
+                             (get (if (symbol? key) literals registry) key)]
                     (let [before @cutoffs
-                          result (read-schema context schema (conj seen key) (inc depth))]
+                          result (read-schema (assoc source-context ::literal-schema-vars literals)
+                                              schema (conj seen key) (inc depth))]
                       ;; A truncated expansion depends on the active references and budget.
                       (when (= before @cutoffs) (vswap! named-types assoc key result))
                       result)))))
@@ -753,7 +762,7 @@
   (when (#{'def 'defonce} (core-form-head file form))
     (let [node (env/definition-initializer form)]
       (when (and (empty? (:directives node)) (not (env/tag-node node))
-                 (or (= :kw (:op node))
+                 (or (#{:kw :regex} (:op node))
                      (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))))
         node))))
 

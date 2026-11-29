@@ -7799,7 +7799,7 @@
         it (eff ctx (infer ctx index))
         default-type (when default (infer ctx default))
         env (:env ctx)
-        members (t/members env ty)
+        members (mapv entry-positions (t/members env ty))
         indices (t/members env it)
         literal-indices (when (every? #(and (= :lit (:t %)) (number? (:val %))) indices)
                           (vec (distinct (map :val indices))))

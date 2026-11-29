@@ -10646,6 +10646,12 @@
   (let [[f & more :as args] (args-of xf)
         head (when (empty? (:directives (first (:children xf)))) (builtin-head ctx xf))]
     (cond
+      (and (= 'clojure.core/identity (guard-symbol ctx xf))
+           (empty? (:directives xf)) (not (env/tag-node xf))
+           (not (:guards-disabled? ctx))
+           (not (get-in ctx [:env :var-declarations 'clojure.core/identity :root-may-change?])))
+      (do (infer ctx xf) input)
+
       (and (= 'clojure.core/cat (guard-symbol ctx xf))
            (= 'cat (t/core-name (:file ctx) (:val xf)))
            (empty? (:directives xf)) (not (env/tag-node xf)))
@@ -10756,8 +10762,63 @@
 
       :else
       (do (infer ctx xf)
-          (unchecked-hof! ctx xf "into: transducer input and output types not checked" :unsupported-function)
+          (unchecked-hof! ctx xf (str (get ctx :transducer-consumer 'into)
+                                     ": transducer input and output types not checked")
+                          :unsupported-function)
           nil))))
+
+(defn- transduce-step-plan [ctx f seed {:keys [element lower upper]} init-calls]
+  (let [start (reduction-start ctx f (widen (dissoc seed :fresh)))
+        repeat? (or (nil? upper) (> upper 1))
+        invariant (if repeat? (reduction-accumulator ctx f start [element] (seq init-calls)) start)
+        args [(or invariant start) element]
+        [step stopped] (probe ctx #(reduction-step % f (reduction-function % f (conj init-calls args)) args))]
+    {:args args
+     :completion (if invariant (t/union (if (zero? lower) seed t/never) step stopped) t/unknown)}))
+
+(defn- transducing-result [ctx f initial output]
+  (let [init-calls (if initial [] [[]])
+        init-type (when-not initial (probe ctx #(reduction-function % f init-calls)))
+        missing-init? (and (seq (:arities (call-shape init-type))) (empty? (matching-arities init-type 0)))
+        output (when-not missing-init? output)
+        seed (or initial (probe ctx #(reduction-result % f init-type [])))
+        step-plan (when (and output (not= t/never seed) (not= 0 (:upper output)))
+                    (transduce-step-plan ctx f seed output init-calls))
+        completion (when output (or (:completion step-plan) seed))
+        call-completion? (and completion (not= t/never completion))
+        calls (cond-> init-calls
+                step-plan (conj (:args step-plan))
+                call-completion? (conj [completion]))
+        reducer (reduction-function ctx f calls)]
+    (if (noncallable-scalar? reducer)
+      (do (report! ctx f "TSP2345" (str "transduce expects a reducing function, got " (t/show reducer)))
+          t/unknown)
+      (let [seed (or initial (reduction-result ctx f reducer []))]
+        (when (and step-plan (not= t/never seed))
+          (reduction-step ctx f reducer (:args step-plan)))
+        (cond
+          (= t/never seed) t/never
+          (nil? completion) t/unknown
+          call-completion? (reduction-result ctx f reducer [completion])
+          :else t/never)))))
+
+(defmethod special 'transduce [ctx node _]
+  (let [[xf f a b :as args] (args-of node)]
+    (if-not (<= 3 (count args) 4)
+      (do (run! #(infer ctx %) args)
+          (report! ctx node "TSP2554" "transduce expects 3 or 4 arguments")
+          t/unknown)
+      (let [initial (when b (infer ctx a))
+            source-node (or b a)
+            source (eff ctx (infer ctx source-node))]
+        (cond
+          (some #{t/never} [initial source]) (do (infer ctx xf) (infer ctx f) t/never)
+          (report-invalid-sequence-args! ctx 'transduce [source-node] [source])
+          (do (infer ctx xf) (infer ctx f) t/unknown)
+          :else (let [input (transducer-source ctx source-node source)
+                      output (apply-transducer (assoc ctx :transducer-consumer 'transduce) xf input)]
+                  (t/with-assumption (transducing-result ctx f initial output)
+                                     (or (t/assumption source) (t/assumption (:element output))))))))))
 
 (defn- into-transformed-map [ctx target {:keys [node element lower]}]
   (let [domain (map-conj-domain target)

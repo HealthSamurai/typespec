@@ -53,6 +53,45 @@
             "(s/coll-of t/never :kind vector?)"]
            (mapv #(main/type-at result "callbacks.clj" % 1) (range start (+ start (count forms))))))))
 
+(deftest transduce-checks-initialization-stepping-and-completion
+  (let [rf (parse/parse-string "rf.clj" "(ns rf)
+(defn aggregate
+  {:t/sig '(t/fn ([:-> int?] [int? :-> string?] [int? int? :-> int?]))}
+  ([] 10)
+  ([x] (str x))
+  ([x y] (+ x y)))
+(defn step-only {:t/sig '[int? int? :-> int?]} [x y] (+ x y))
+(defn no-init {:t/sig '(t/fn ([int? :-> string?] [int? int? :-> int?]))}
+  ([x] (str x))
+  ([x y] (+ x y)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [clojure.spec.alpha :as s] [rf :as r]))
+(s/fdef sum-lines :args (s/cat :xs (s/coll-of string? :kind vector?)) :ret string?)
+(defn sum-lines [xs] (transduce (map count) r/aggregate xs))
+(subs (transduce (map count) r/no-init 0 []) 0)
+(inc (transduce (map count) r/aggregate [\"ab\" \"c\"]))
+(transduce (map str) r/aggregate 0 [1])
+(transduce (map count) r/step-only 0 [])
+(transduce (map count) r/no-init [])
+(transduce (map inc) r/aggregate)
+(transduce (map inc) r/aggregate 0 :bad)
+(subs (transduce (comp (map count) (filter pos?))
+                 (fn ([] 10) ([a] (str (inc a))) ([a x] (+ a x))) [\"abc\" \"\"]) 0)
+(subs (transduce identity (fn ([] 0) ([a] (str (inc a))) ([a x] (reduced (+ a x)))) [1 2 3]) 0)
+(subs (transduce (map (fn [[_ value]] (count value))) r/aggregate {:a \"good\"}) 0)
+(subs (transduce (take 0) r/no-init 0 [\"never passed to step\"]) 0)")
+        diagnostics (:diagnostics (check/check-files [client rf] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2554"] ["client.clj" 8 "TSP2554"]
+            ["client.clj" 9 "TSP2554"] ["client.clj" 10 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (let [rf (fn ([] 10) ([acc] (str acc)) ([acc x] (+ acc x)))
+        early (fn ([] 0) ([acc] (str acc)) ([acc x] (reduced (+ acc x))))]
+    (is (= "13" (transduce (map count) rf ["ab" "c"])))
+    (is (= "0" (transduce (map count) rf 0 [])))
+    (is (= "1" (transduce identity early [1 2 3])))
+    (is (thrown? clojure.lang.ArityException (transduce (map count) (fn [a x] (+ a x)) 0 [])))))
+
 (deftest into-map-transducers-check-entry-shapes-and-value-types
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [clojure.spec.alpha :as s]))
@@ -112,13 +151,13 @@
 (into [] (filter (fn [x y] true)) [1])
 (into [] (map #(inc %)) [\"bad\"])
 (into [] (map str) 42)
-(into [] identity [1])
+(into [] (fn [rf] rf) [1])
 (let [map (fn [f] identity)] (into [] (map inc) [1]))")]
     (is (= ["TSP2345" "TSP2554" "TSP2345" "TSP2345" "TSP210-01" "TSP210-01"]
            (codes result)) (pr-str (:diagnostics result)))
     (is (= "(s/coll-of t/unknown :kind vector?)" (main/type-at result "callbacks.clj" 10 1)))
     (is (every? #(= #{:unsupported-function} (:reasons %)) (take-last 2 (:diagnostics result)))))
-  (let [r (check-source "(into [] identity [1])" {:strict true})]
+  (let [r (check-source "(into [] (fn [rf] rf) [1])" {:strict true})]
     (is (= [["TSP210-01" :error]] (mapv (juxt :code :severity) (:diagnostics r)))))
   (let [r (check-source "(into [] (map (fn [n] (str #_(t/any \"fixture\") n))) [1])")]
     (is (= {:cast 0 :ignore 0 :any 1} (:trust r)))))
@@ -778,10 +817,10 @@
 (deftest into-reports-failing-transducer-links-and-opaque-stages
   (let [forms ["(into [] (comp (map str/trim) (map str)) [1])"
                "(into [] (comp (map str) (map inc)) [1])"
-               "(into [] (comp (map inc) identity (filter (fn [_] false))) [\"bad\"])"
-               "(into [] (comp (filter (fn [_] false)) identity) [])"
+               "(into [] (comp (map inc) (fn [rf] rf) (filter (fn [_] false))) [\"bad\"])"
+               "(into [] (comp (filter (fn [_] false)) (fn [rf] rf)) [])"
                "(let [comp (fn [& stages] identity)] (into [] (comp (map str) (map inc)) [1]))"
-               "(into [] (comp identity (map (fn [_] (inc \"bad\")))) [1])"]
+               "(into [] (comp (fn [rf] rf) (map (fn [_] (inc \"bad\")))) [1])"]
         result (check-source (str/join "\n" forms))
         start (inc (count (str/split-lines spec-source)))
         diagnostics (:diagnostics result)]
@@ -790,7 +829,7 @@
     (is (= (mapv #(+ start %) [0 1 2 2 3 4 5 5])
            (mapv (comp :row :pos) diagnostics)))
     (is (= (inc (str/index-of (second forms) "inc")) (get-in diagnostics [1 :pos :col])))
-    (is (= (inc (str/index-of (nth forms 2) "identity")) (get-in diagnostics [3 :pos :col])))
+    (is (= (inc (str/index-of (nth forms 2) "(fn [rf] rf)")) (get-in diagnostics [3 :pos :col])))
     (is (= "(s/coll-of t/unknown :kind vector?)" (main/type-at result "callbacks.clj" (+ start 3) 1))))
   (let [result (check-source "(into [] (comp (map #(str #_(t/any \"fixture\") %)) (map count)) [1])")]
     (is (empty? (codes result)) (pr-str (:diagnostics result)))

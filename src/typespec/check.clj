@@ -11038,7 +11038,7 @@
                 :let [{method :name arities :arities} (implementation-parts form)
                       method-name (when (= :sym (:op method))
                                     ;; extend-type and extend-protocol key the method by its name.
-                                    (if (= :reify form-kind) (:val method) (symbol (name (:val method)))))
+                                    (if (#{:reify :record} form-kind) (:val method) (symbol (name (:val method)))))
                       {:keys [var] allowed :arities} (get declared method-name)]]
           (if-not (and var (seq arities))
             (report! ctx (or method form) "TSP430-01"
@@ -11135,12 +11135,15 @@
                       :implementation (str (java/short-name class-name) "." (:val method))}]
         (check-protocol-body ctx method fixed body params expected receiver)))))
 
+(defn- check-instance-methods [ctx declarations receiver form-kind]
+  (doseq [[interface methods] (method-groups declarations #{:sym})]
+    (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val interface))])
+      (check-protocol-group ctx interface methods nil form-kind)
+      (check-java-method-group ctx interface methods receiver))))
+
 (defmethod special 'reify [ctx node _]
   (let [receiver (reify-result-type ctx node)]
-    (doseq [[protocol methods] (method-groups (args-of node) #{:sym})]
-      (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
-        (check-protocol-group ctx protocol methods nil :reify)
-        (check-java-method-group ctx protocol methods receiver)))
+    (check-instance-methods ctx (args-of node) receiver :reify)
     (or receiver t/unknown)))
 
 (defn- bind-record-fields [ctx fields]
@@ -11155,9 +11158,7 @@
 (defmethod special 'defrecord [ctx node _]
   (let [[target fields & declarations] (args-of node)]
     (when (env/factory-shape? target fields)
-      (let [record-ctx (bind-record-fields ctx fields)]
-        (doseq [[interface methods] (method-groups declarations #{:sym})]
-          (check-java-method-group record-ctx interface methods nil)))))
+      (check-instance-methods (bind-record-fields ctx fields) declarations nil :record)))
   t/unknown)
 
 (defn- extension-receiver [ctx target]

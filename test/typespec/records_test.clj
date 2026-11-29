@@ -106,6 +106,34 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest record-protocol-methods-use-contracts-from-other-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Renderable
+  (render [this prefix])
+  (scale [this n]))
+(s/fdef render :args (s/cat :this any? :prefix string?) :ret string?)
+(s/fdef scale :args (s/cat :this any? :n integer?) :ret integer?)")
+        impl (parse/parse-string "impl.clj" "(ns impl (:require [api :as a]))
+(defrecord Good [^long score]
+  a/Renderable
+  (render [_ prefix] (str prefix score))
+  (scale [_ n] n))
+(defrecord Bad [^long score]
+  a/Renderable
+  (render [_ prefix] (inc score))
+  (scale [_ n] (subs n 0) score))
+(defrecord Incomplete []
+  a/Renderable
+  (render [_ prefix] prefix))")
+        client (parse/parse-string "use.clj" "(ns use (:require [api :as a] [impl :as r]))
+(a/render (r/->Good 2) \"score\")
+(a/render (r/->Good 2) 4)")
+        issues (:diagnostics (check/check-files [client impl api] {}))]
+    (is (= [["impl.clj" 8 "TSP2322"] ["impl.clj" 9 "TSP2345"] ["impl.clj" 11 "TSP430-02"]
+            ["use.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest potemkin-record-factories-preserve-fields-and-arity
   (let [result (checked
                 "(ns records.provider (:require [potemkin.types :as p] [potemkin :refer [defrecord+]]))

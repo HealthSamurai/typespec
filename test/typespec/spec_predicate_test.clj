@@ -1437,6 +1437,24 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-applies-to-maps-with-unchanged-conformed-keys
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::key (s/nilable keyword?))
+(s/def ::pair (s/and (s/map-of ::key (s/or :i int? :s string?) :conform-keys true :into {})
+                    #(= 2 (count %))))
+(s/fdef size-of :args (s/cat :m ::pair) :ret #{2})
+(defn size-of [m] (count m))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/size-of {nil 1 :b \"two\"})
+(a/size-of {nil 1})
+(a/size-of {nil 1 :b 2 :c 3})
+(a/size-of {nil 1 :b :bad})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP330-01"]
+            ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-count-checks-distinct-vectors-conformed-to-a-set
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/and (s/coll-of int? :kind vector? :distinct true :into #{})

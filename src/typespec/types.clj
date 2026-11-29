@@ -1979,7 +1979,10 @@
       (= :s/map-of operator)
       (when-let [{:keys [conform-keys into] :as options}
                  (when (nnext form) (spec-option-map (drop 3 form)))]
-        (when (and (contains? #{nil false} conform-keys) (or (nil? into) (= {} into)))
+        (when (and (or (nil? into) (= {} into))
+                   (or (contains? #{nil false} conform-keys)
+                       (and (true? conform-keys)
+                            (transparent-predicate-type ctx (second form) seen))))
           (let [model (map-of-type ctx form options)]
             (when (= :map-of (:t model)) model))))
 

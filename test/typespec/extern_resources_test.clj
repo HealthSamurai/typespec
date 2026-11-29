@@ -58,6 +58,23 @@
   (with-project ["{vendor/f [int? :-> int?]}"]
     #(is (empty? (:diagnostics (load-resource % {:extern-resources [resource resource]}))))))
 
+(deftest file-externs-can-declare-branded-arguments-and-results
+  (with-project []
+    (fn [root]
+      (let [extern (io/file root "api.edn")
+            source (io/file root "src" "client.clj")]
+        (spit extern "{vendor/issue [string? :-> (t/brand string? :user/id)]
+                        vendor/render [(t/brand string? :user/id) :-> string?]}")
+        (io/make-parents source)
+        (spit source "(ns client (:require [vendor :as v]))
+(v/render (v/issue \"user\"))
+(v/render \"plain\")")
+        (is (errors? (externs/load-contracts root {:externs ["api.edn"]})))
+        (let [issues (:diagnostics (main/run-check root nil {:brands true :externs ["api.edn"]}))]
+          (is (= [["src/client.clj" 3 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) issues))
+              (pr-str issues)))))))
+
 (deftest path-and-config-validation
   (is (empty? (:diagnostics (externs/load-contracts "." {}))))
   (is (empty? (:diagnostics (externs/load-contracts "." {:extern-resources []}))))

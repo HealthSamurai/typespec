@@ -758,13 +758,15 @@
         boolean? #(and (= :prim (:t %)) (= :boolean (:name %)))
         false-literal? #(and (= :lit (:t %)) (false? (:val %)))]
     (if (and truthy?
-             (not-any? #(or (false-literal? %) (boolean? %) (opaque? %) (= :some (:t %))) members))
+             (not-any? #(or (false-literal? %) (boolean? %) (opaque? %) (#{:some :brand} (:t %))) members))
       (t/remove-nil env ty)
       (apply t/union
              (for [m members
                    :let [falsy? (or (= :nil (:t m)) (false-literal? m))]
-                   :when (or (opaque? m) (boolean? m) (= :some (:t m))
-                             (= truthy? (not falsy?)))]
+                   :when (if (= :brand (:t m))
+                           (not= t/never (truth-part env (:base m) truthy?))
+                           (or (opaque? m) (boolean? m) (= :some (:t m))
+                               (= truthy? (not falsy?))))]
                (cond
                  (boolean? m) (t/lit truthy?)
                  (and (= :some (:t m)) (not truthy?)) (t/lit false)
@@ -954,6 +956,8 @@
         pred (second (primitive-predicates head))
         range (t/fixed-integer-predicate-range head)]
     (cond
+      (= :brand tag)
+      (mapv #(when % (assoc leaf :base %)) (predicate-parts ctx head target (:base leaf)))
       (= 'int? head) (mapv #(when-not (= t/never %) %) (guards/fixed-integer-parts leaf))
       range (mapv #(when-not (= t/never %) %) (guards/fixed-integer-range-parts leaf range))
       (= :never tag) [nil nil]
@@ -1852,6 +1856,7 @@
                        (when (:null-return (meta original)) t/nil-t))]
     (cond
       (= :never (:t original)) original
+      (and (some #(= :brand (:t %)) present) (every? #(t/sub? env % hint) present)) original
       (nil? nil-member) hint
       (every? #(= :nil (:t %)) members) nil-member
       :else (with-meta (t/union (dissoc hint :platform) nil-member)
@@ -3802,6 +3807,7 @@
       (when-let [cname (source-member-class env member)]
         (when (every? #(= cname (source-member-class env %)) alternatives) cname))
       (case (:t member)
+        :brand (class-of ctx (:base member))
         :class (:name member)
         :map (get-in member [:record :class])
         :coll (:jvm-class member)
@@ -12873,7 +12879,8 @@
 (defn check-files
   "Checks parsed files. With ::diagnostics-only, omit expression types and the signature index."
   [files opts]
-  (let [{:keys [files malli-registries]} (macros/prepare-files files (:macro-contracts opts))
+  (let [files (cond->> files (true? (:brands opts)) (mapv #(assoc % :brands true)))
+        {:keys [files malli-registries]} (macros/prepare-files files (:macro-contracts opts))
         [env0 env-diags] (env/build files (:extern-contracts opts))
         compiled (macros/compile-contracts
                   (get opts :macro-contracts {}) env0

@@ -603,9 +603,12 @@
            (or (not *contract-subtyping*) (not (#{:map :coll} st)))) true
       (#{:any :unknown} tt) (or (not (:non-nil? t)) (sub? env s some-t))
       (= :never st) true
-      (= :any st) (not *contract-subtyping*)
+      (= :any st) (and (not *contract-subtyping*)
+                       (or (not= :brand tt) (#{:any :cast} (assumption s))))
       (= :intersection tt) (every? #(sub? env s %) (:types t))
       (= :intersection st) (boolean (some #(sub? env % t) (:types s)))
+      (= :brand tt) (and (= :brand st) (= (:id s) (:id t)) (sub? env (:base s) (:base t)))
+      (= :brand st) (sub? env (:base s) t)
       (= :unknown st) (cond
                         (and (:non-nil? s) (= :some tt)) true
                         (and (:non-nil? s) (= :nil tt)) false
@@ -1047,6 +1050,7 @@
       :lit (pr-str (:val t))
       :ref (show-kw (:name t))
       :class (:name t)
+      :brand (str "(t/brand " (show (:base t)) " " (pr-str (:id t)) ")")
       :atom (str "(t/atom " (show (:of t)) ")")
       :intersection (str "(t/and " (str/join " " (map show (:types t))) ")")
       :union (cond
@@ -1749,6 +1753,13 @@
           (let [target (:into options)]
             (or (nil? target) (vector? target) (set? target) (map? target)))))))
 
+(defn- scalar-brand-base? [base]
+  (or (and (= :prim (:t base))
+           (#{:string :keyword :symbol :boolean :uuid :int :double} (:name base)))
+      (and (= :lit (:t base))
+           (let [value (:val base)]
+             (or (string? value) (ident? value) (number? value) (boolean? value))))))
+
 (defn parse-type
   "Reads a type form (plain data). ctx: {:aliases :imports :fail (fn [form])}."
   [ctx form]
@@ -1774,6 +1785,13 @@
       (case (type-form-op ctx (first form))
         :t/all (parse-all ctx form)
         :t/atom (if (= 2 (count form)) {:t :atom :of (p (second form))} (fail))
+        :t/brand (if (and (true? (:brands ctx)) (not (:spec? ctx))
+                          (= 3 (count form)) (qualified-keyword? (nth form 2)))
+                   (let [base (p (second form))]
+                     (if (scalar-brand-base? base)
+                       {:t :brand :base base :id (nth form 2)}
+                       (fail)))
+                   (fail))
         :quote (let [value (second form)]
                  (if (set? value)
                    (or (parse-literal-set ctx value true) (fail))

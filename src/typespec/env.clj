@@ -677,7 +677,8 @@
                      top-level (concat (keys declarations) macros))}))
 
 (defn type-ctx [file fail]
-  (assoc (select-keys file [:ns :aliases :refers :imports :refer-clojure :defined-symbols :local-source-class-names]) :fail fail))
+  (assoc (select-keys file [:ns :aliases :refers :imports :refer-clojure :defined-symbols :local-source-class-names :brands])
+         :fail fail))
 
 (defn- map-pattern-keys
   "[[key required?] ...] of a map destructuring pattern, without positions."

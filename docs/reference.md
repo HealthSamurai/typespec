@@ -441,19 +441,23 @@ The foundation is **TypeScript**, and we stick to its ideas as much as possible.
              {:kind :openapi :file "api/openapi.yaml" :ns :api}]}
 ```
 
-**Brands.** Tags exist only during checking and are erased, as in TS:
+**Brands.** Set `{:brands true}` in `typespec.edn` to use nominal scalar types in `:t/sig`, extern function signatures and explicit cast directives.
 
 ```clojure
-;; typespec/types.edn
-{:patient/id   (t/brand string? :patient/id)
- :encounter/id (t/brand string? :encounter/id)}
+(defn assume-patient-id
+  {:t/sig '[string? :-> (t/brand string? :patient/id)]}
+  [value]
+  #_(t/cast (t/brand string? :patient/id)) value)
 
-;; code
-(find-patient ctx (:encounter/id e))
-;; TSP2345: :encounter/id is not assignable to :patient/id
+(defn display-patient-id
+  {:t/sig '[(t/brand string? :patient/id) :-> string?]}
+  [id] id)
+
+(display-patient-id (assume-patient-id "p-17"))
+(display-patient-id "p-17")  ;; TSP2345
 ```
 
-Units of measure are a special case: `(t/brand double? :unit/mg)`.
+The tag exists during checking. `t/cast` records a trust escape. A type such as `(t/brand double? :unit/mg)` distinguishes units at a call boundary.
 
 **Row polymorphism.** A function can take a map with the keys it needs and return "the rest" without `any?`. This is what generics with a constraint and `T & {...}` give you in TS:
 

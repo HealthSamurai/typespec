@@ -13,6 +13,52 @@
 (defn- diagnostic-codes [result]
   (mapv :code (:diagnostics result)))
 
+(deftest opt-in-brands-distinguish-identifiers-across-files
+  (let [domain (parse/parse-string "domain.clj" "(ns domain (:require [clojure.spec.alpha :as s]))
+(defn assume-user {:t/sig '[string? :-> (t/brand string? :user/id)]} [value]
+  #_(t/cast (t/brand string? :user/id)) value)
+(defn assume-order {:t/sig '[string? :-> (t/brand string? :order/id)]} [value]
+  #_(t/cast (t/brand string? :order/id)) value)
+(defn label {:t/sig '[(t/brand string? :user/id) :-> string?]} [id] (subs id 0))
+(defn forward {:t/sig '[(t/brand string? :user/id) :-> (t/brand string? :user/id)]} [^String id]
+  (if (string? id) (let [saved id] saved) (throw (Exception.))))
+(defn maybe-label {:t/sig '[(s/nilable (t/brand string? :user/id)) :-> string?]} [id]
+  (if (some? id) (label id) \"missing\"))
+(defn fake {:t/sig '[string? :-> (t/brand string? :user/id)]} [value] value)
+(defn unchecked {:t/sig '[any? :-> (t/brand string? :user/id)]} [value] value)
+(defn rewrite {:t/sig '[(t/brand string? :user/id) :-> (t/brand string? :user/id)]} [id] (str id))
+(defn flagged {:t/sig '[(t/brand boolean? :feature/enabled) :-> number?]} [value]
+  (if value 1 (inc \"unchecked branch\")))
+(defn seconds {:t/sig '[(t/brand double? :unit/seconds) :-> double?]} [n] (+ n 1.0))
+(defn add-seconds {:t/sig '[(t/brand double? :unit/seconds) :-> (t/brand double? :unit/seconds)]} [n] (+ n 1.0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [domain :as d]))
+(d/label (d/forward (d/assume-user \"u1\")))
+(d/label (d/assume-order \"o1\"))
+(d/label \"plain\")
+(d/maybe-label nil)
+(defn ambiguous [value] (d/label value))
+(d/label #_(t/any) \"explicit escape\")")
+        result (check/check-files [client domain] {:brands true})]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["domain.clj" 11 "TSP2322"] ["domain.clj" 12 "TSP2322"] ["domain.clj" 13 "TSP2322"]
+            ["domain.clj" 15 "TSP2345"] ["domain.clj" 17 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= {:cast 2 :any 1 :ignore 0} (:trust result)))
+    (is (= "(t/brand string? :user/id)"
+           (main/type-at result "client.clj" 2 20)))
+    (is (some #(= "TSP9001" (:code %)) (:diagnostics (check/check-files [domain] {}))))))
+
+(deftest invalid-brand-bases-and-identifiers-are-reported
+  (let [file (parse/parse-string "domain.clj" "(ns domain)
+(defn unqualified {:t/sig '[(t/brand string? :bad) :-> any?]} [id] id)
+(defn container {:t/sig '[(t/brand map? :bad/container) :-> any?]} [id] id)
+(defn nested {:t/sig '[(t/brand (t/brand string? :id/inner) :id/outer) :-> any?]} [id] id)")
+        diagnostics (:diagnostics (check/check-files [file] {:brands true}))]
+    (is (= [[2 "TSP9001"] [3 "TSP9001"] [4 "TSP9001"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest precondition-contracts-require-the-predicate-arity
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::text string?)

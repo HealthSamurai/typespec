@@ -93,7 +93,7 @@
                     (try
                       (when-not (or (qualified-symbol? k) (keyword? k))
                         (throw (ex-info "extern key must be a qualified symbol or keyword" {})))
-                      (let [ctx {:aliases {} :imports {}
+                      (let [ctx {:aliases {} :imports {} :brands (and (true? (:brands cfg)) (symbol? k))
                                  :operator-error (fn [code _ message] (throw (ex-info message {:code code})))
                                  :fail (fn [bad] (throw (ex-info (str "not a type: " (pr-str bad)) {})))}
                             ty (if (and (symbol? k) (seq? form) (every? vector? form))

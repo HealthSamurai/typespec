@@ -1140,6 +1140,32 @@
     (is (= [["client.clj" 4 "TSP2345"]] (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest bounded-iseq-destructuring-retains-singleton-and-map-results
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::short (s/coll-of keyword? :kind list? :max-count 1))
+(s/def ::more (s/coll-of keyword? :kind list? :min-count 1 :max-count 4))
+(s/fdef bind-short :args (s/cat :items ::short))
+(defn bind-short [{:as value}] value)
+(s/fdef bind-more :args (s/cat :items ::more))
+(defn bind-more [{:as value}] value)
+(s/fdef limit :args (s/cat :items (s/coll-of int? :kind list? :max-count 1)) :ret int?)
+(defn limit [{:keys [n] :or {n 9}}] (inc n))
+(s/fdef returns-map :args (s/cat :items ::short) :ret map?)
+(defn returns-map [{:as value}] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/limit (list)))
+(inc (a/limit (list 7)))
+(let [value (a/bind-short (list :ready))] (if (keyword? value) (name value) (count value)))
+(let [value (a/bind-more (list :n :ready))] (if (keyword? value) (name value) (count value)))
+(a/limit (list 1 2))
+(find (a/bind-short (list :ready)) :n)
+(find (a/bind-more (list :ready)) :n)")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [["api.clj" 11 "TSP2322"]
+            ["client.clj" 6 "TSP330-01"] ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest singleton-iseq-binds-its-element-and-reads-fields-from-it
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef single :args (s/cat :args (s/coll-of keyword? :kind list? :min-count 1 :max-count 1)))

@@ -1604,6 +1604,7 @@
 (defn- destructuring-key-info [ctx ty key node]
   (let [env (:env ctx)]
     (if (some #(or (= :seq (:kind %))
+                   (and (not= :nil (:t %)) (guards/scalar-without-keys? %))
                    (#{:indexed :set :fallback} (get-source-kind env %)))
               (t/members env ty))
       (literal-path-step ctx ty node key)
@@ -1785,9 +1786,11 @@
       (= 1 count-items) (first items)
 
       (nil? items)
-      (if (= 1 lower upper)
-        (or (:of member) t/unknown)
-        (destructuring-map-from-elements ctx pattern member))
+      (if (> lower 1)
+        (destructuring-map-from-elements ctx pattern member)
+        (cond-> (or (:of member) t/unknown)
+          (zero? lower) (t/union empty-map-shape)
+          (not= 1 upper) (t/union (destructuring-map-from-elements ctx pattern (assoc member :min-count 2)))))
 
       :else
       (let [pairs (partition 2 items)

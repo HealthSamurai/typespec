@@ -1089,6 +1089,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-regex-schemas-recognize-core-pattern-construction
+  (let [patterns (parse/parse-string "patterns.clj" "(ns patterns)
+(def Prefix \"^item-\")
+(def Label [:re (re-pattern Prefix)])
+(def Explicit [:re (clojure.core/re-pattern (str Prefix \"[0-9]+$\"))])
+(def Opaque (let [re-pattern identity] [:re (re-pattern \"^item-\")]))")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [patterns :as p]))
+(m/defn label [value :- p/Label] value)
+(m/defn explicit [value :- p/Explicit] value)
+(m/defn opaque [value :- p/Opaque] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label \"item-1\")
+(a/label 7)
+(a/explicit (StringBuilder. \"item-1\"))
+(a/explicit :bad)
+(a/opaque 7)")
+        issues (:diagnostics
+                (check/check-files [client api patterns]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-resolves-stable-regex-pattern-vars
   (let [patterns (parse/parse-string "patterns.clj" "(ns patterns)
 (def Label #\"^item-\")

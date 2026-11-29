@@ -356,11 +356,19 @@
     (when (and (seq branches) (every? some? branches))
       (vary-meta (apply t/union branches) dissoc ::plain-map))))
 
+(defn- core-form-head [file node]
+  (let [head (first (:children node))]
+    (when (and (= :list (:op node)) (= :sym (:op head))
+               (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head]))
+      (t/core-name file (:val head)))))
+
 (defn- malli-regex-pattern? [context pattern]
   (when (empty? (:directives pattern))
     (case (:op pattern)
       (:regex :str) true
       :sym (= :regex (:op (source-schema-initializer context (:val pattern))))
+      :list (and (= 're-pattern (core-form-head context pattern))
+                 (= 2 (count (:children pattern))))
       false)))
 
 (defn- malli-vector-type [context read-schema read-conjuncts node]
@@ -731,12 +739,6 @@
     (when (and (= :list (:op form)) (= :kw (:op key)) (qualified-keyword? (:val key)) schema
                (empty? (:directives form)) (empty? (:directives key)))
       [(:val key) schema])))
-
-(defn- core-form-head [file node]
-  (let [head (first (:children node))]
-    (when (and (= :list (:op node)) (= :sym (:op head))
-               (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head]))
-      (t/core-name file (:val head)))))
 
 (defn- instance-builder-arity [file form]
   (case (core-form-head file form)

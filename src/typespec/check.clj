@@ -12656,8 +12656,9 @@
 
 (defmethod special 'with-meta [ctx node _]
   (let [[value metadata & more] (args-of node)
-        plain-map? #(and (= :map (:op %)) (empty? (:directives %)) (not (env/tag-node %)))
-        entries (when (and (empty? more) (plain-map? value) (plain-map? metadata))
+        plain? #(and (empty? (:directives %)) (not (env/tag-node %)))
+        entries (when (and (empty? more) (#{:map :vector :set} (:op value)) (= :map (:op metadata))
+                           (plain? value) (plain? metadata))
                   (mapv (fn [[key f]] [key f (metadata-method ctx key)]) (partition 2 (:children metadata))))]
     (if (some #(nth % 2) entries)
       (let [receiver (infer ctx value)

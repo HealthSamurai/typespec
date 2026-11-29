@@ -62,6 +62,25 @@
            (mapv (juxt (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest with-meta-preserves-vector-positions-and-set-members
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display :extend-via-metadata true (render [this]))
+(s/fdef render :args (s/cat :this any?) :ret string?)
+(s/fdef accept :args (s/cat :value (s/tuple int? string?)) :ret int?)
+(defn accept [[n _]] n)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(defn good [] (with-meta [7 \"name\"] {`a/render (fn [[n label]] (str (inc n) label))}))
+(defn bad [] (with-meta [7 \"name\"] {`a/render (fn [[_ label]] (str (inc label)))}))
+(defn tags [] (with-meta #{:ready} {`a/render (fn [this] (name (get this :ready)))}))
+(inc (a/accept (good)))
+(a/accept (with-meta [\"wrong\" \"name\"] {`a/render (fn [_] \"ok\")}))
+(subs (a/render (good)) 0)
+(subs (a/render (tags)) 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[3 "TSP2345"] [6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest literal-with-meta-checks-protocol-methods
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defprotocol Display \"Literal extensions\" :extend-via-metadata true (render [this suffix]))

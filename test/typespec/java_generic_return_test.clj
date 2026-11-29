@@ -498,6 +498,22 @@
                (mapv (juxt :file (comp :row :pos) :code) issues))
             (pr-str issues))))))
 
+(deftest jspecify-field-writes-check-nullability
+  (let [file (parse/parse-string "writes.clj"
+               "(ns writes (:require [clojure.spec.alpha :as s]) (:import typespec.fixture.GenericReturns))
+(set! GenericReturns/presentText \"ready\")
+(set! GenericReturns/nullableText nil)
+(set! GenericReturns/presentText nil)
+(set! GenericReturns/presentText 7)
+(s/fdef unsafe :args (s/cat :value (s/nilable string?)))
+(defn unsafe [value] (set! GenericReturns/presentText value))
+(s/fdef guarded :args (s/cat :value (s/nilable string?)))
+(defn guarded [value] (when (some? value) (set! GenericReturns/presentText value)))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[4 "TSP2531"] [5 "TSP2345"] [7 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest jspecify-argument-checks-follow-java-overload-selection
   (let [source (parse/parse-string "interop.clj"
                  "(ns interop (:import [typespec.fixture GenericReturns GenericReturns$Marked GenericReturns$Required]))

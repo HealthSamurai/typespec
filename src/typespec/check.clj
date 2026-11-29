@@ -8260,7 +8260,7 @@
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "set! expects a target and a value")
           t/unknown)
-      (let [{^Class field-type :type :keys [final?] :as field} (field-assignment-target ctx target)
+      (let [{^Class field-type :type :keys [final? nullness] :as field} (field-assignment-target ctx target)
             value-type (infer ctx value)]
         (when field-type
           (record! ctx target (java-field-type field))
@@ -8273,6 +8273,10 @@
                            "boolean" (t/prim :boolean)
                            "char" (t/class-type "java.lang.Character")
                            (t/prim :number)))
+
+            (and (= :non-null nullness) (t/nilable? (:env ctx) (eff ctx value-type)))
+            (report! ctx value "TSP2531"
+                     (str "Cannot assign a value that may be nil to non-null JVM field " (:name field)))
 
             :else
             (report-store-problem!

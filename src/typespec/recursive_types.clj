@@ -178,7 +178,7 @@
         optional (sort-by pr-str (keys (:opt b)))
         unchecked (set (filter #(presence-unchecked? a %) required))
         source-field #(or (get (:req a) %) (get (:opt a) %))]
-    (if-let [missing (first (remove #(or (contains? (:req a) %) (unchecked %)) required))]
+    (if-let [[missing] (seq (remove #(or (contains? (:req a) %) (contains? unchecked %)) required))]
       (assoc (mismatch a b) :path [missing] :missing-key missing)
       (cond-> {:all (into (mapv (fn [k] [k (or (source-field k) {:t :unknown}) (get (:req b) k)]) required)
                           (for [k optional

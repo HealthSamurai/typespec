@@ -290,14 +290,18 @@
 (defn- length-message [actual expected]
   (str "expected collection length " (length/describe expected) ", got " (length/describe actual)))
 
-(defn- nested-type-problem [ctx code {:keys [path missing-key actual expected length?]}]
+(defn- show-map-key [key]
+  (if (nil? key) "nil" (str key)))
+
+(defn- nested-type-problem [ctx code {:keys [path missing-key actual expected length?] :as problem}]
   (when (seq path)
-    [(cond missing-key "TSP2741" length? "TSP330-01" :else code)
-     (str "at " (pr-str path) ": "
-          (cond missing-key (str "required key " missing-key " is missing")
-                length? (length-message actual expected)
-                :else (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected))))
-     {:type-path path}]))
+    (let [missing? (contains? problem :missing-key)]
+      [(cond missing? "TSP2741" length? "TSP330-01" :else code)
+       (str "at " (pr-str path) ": "
+            (cond missing? (str "required key " (show-map-key missing-key) " is missing")
+                  length? (length-message actual expected)
+                  :else (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected))))
+       {:type-path path}])))
 
 (defn- nested-platform-problem [ctx code actual expected result]
   (when-let [{:keys [path platform-origin expected]}
@@ -305,9 +309,6 @@
     [code (str "at " (pr-str path) ": " (show-ref ctx platform-origin)
                " may be nil, expected " (show-ref ctx expected))
      {:type-path path}]))
-
-(defn- show-map-key [key]
-  (if (nil? key) "nil" (str key)))
 
 (defn- fresh-field-problems [ctx actual fields]
   (for [[k v] (:req actual)
@@ -358,7 +359,7 @@
         em (remove #(= :nil (:t %)) (t/members env expected))]
     (when (and (= 1 (count am) (count em)) (= :map (:t (first am)) (:t (first em))) (not (t/nilable? env actual)))
       (let [source (first am)]
-        (when-let [k (first (remove #(or (contains? (:req source) %)
+        (when-let [[k] (seq (remove #(or (contains? (:req source) %)
                                         (recursive/presence-unchecked? source %))
                                     (keys (:req (first em)))))]
           [k (and (contains? (:opt source) k) (not= t/never (get-in source [:opt k])))])))))
@@ -442,7 +443,8 @@
       [(incomplete-problem ctx actual expected {:reasons #{:java-downcast}})]
       :else
       (if-let [[k opt?] (missing-req ctx actual expected)]
-        [["TSP2741" (str "required key " k " is missing in " (t/show actual) (when opt? " (it is optional there)"))]]
+        [["TSP2741" (str "required key " (show-map-key k) " is missing in " (t/show actual)
+                         (when opt? " (it is optional there)"))]]
         [["TSP2345" (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected))]]))))
 
 (defn- assignable! [ctx node actual expected]

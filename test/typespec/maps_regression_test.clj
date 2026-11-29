@@ -1085,6 +1085,25 @@
         (pr-str issues))
     (is (every? #(re-find #":domain/id" (:message %)) issues))))
 
+(deftest missing-false-and-nil-keys-report-the-full-path-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn required [m]
+  {:pre [(map? m) (map? (:branch m))
+         (contains? (:branch m) nil) (contains? (:branch m) false)]}
+  :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/required {:branch {nil nil false nil}})
+(a/required {:branch {nil nil}})
+(a/required {:branch {false nil}})
+(def only-false {:branch {false nil}})
+(a/required only-false)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2741" [:branch false]]
+            ["client.clj" 4 "TSP2741" [:branch nil]]
+            ["client.clj" 6 "TSP2741" [:branch nil]]]
+           (mapv (juxt :file (comp :row :pos) :code :type-path) issues))
+        (pr-str issues))))
+
 (deftest find-distinguishes-a-nil-key-from-a-missing-entry-across-files
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn present [] (find {nil \"ready\" :other 1} nil))

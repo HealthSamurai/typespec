@@ -1085,6 +1085,27 @@
         (pr-str issues))
     (is (every? #(re-find #":domain/id" (:message %)) issues))))
 
+(deftest map-literals-preserve-required-nil-keys-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn rows [label] {nil (str label) :count 42})
+(defn nil-key [] nil)
+(defn dynamic-nil [label] {(nil-key) (str label)})")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef presence :args (s/cat) :ret #{true})
+(defn presence [] (contains? (a/rows \"ready\") nil))
+(subs (get (a/rows \"ready\") nil) 0)
+(subs (get-in (a/dynamic-nil \"ready\") [nil]) 0)
+(inc (:count (a/rows \"ready\")))
+(inc (get (a/rows \"ready\") nil))
+(s/fdef nil-keys :args (s/cat :m (s/map-of nil? string?)) :ret string?)
+(defn nil-keys [m] (str (get m nil)))
+(nil-keys (a/dynamic-nil \"ready\"))
+(nil-keys {:other \"bad\"})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 7 "TSP2345"] ["client.clj" 11 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest computed-map-literals-preserve-key-and-value-types
   (let [domain (parse/parse-string "domain.clj" "(ns domain (:require [clojure.spec.alpha :as s]))
 (s/def ::id int?)

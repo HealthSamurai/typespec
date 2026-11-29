@@ -13643,11 +13643,12 @@
                         (let [key-type (t/resolve-t env (eff ctx key-type))
                               key (if (some? literal-key) literal-key (map-lookup-key key-type))]
                           {:key key
+                           :known? (or (some? key) (= :nil (:t key-type)))
                            :key-type key-type
                            :value-type (dissoc (check-key-value! ctx key vnode value-type) :fresh)}))
                       pairs static-keys (partition 2 types))
-        known (filterv (comp some? :key) entries)
-        dynamic (filterv (comp nil? :key) entries)
+        known (filterv :known? entries)
+        dynamic (remove :known? entries)
         shape (assoc empty-map-shape :fresh true
                      :req (into (array-map) (map (juxt :key :value-type)) known))
         index (when (and (seq dynamic) (every? #(not (#{:unknown :any} (get-in % [:key-type :t]))) dynamic))

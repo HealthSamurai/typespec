@@ -11,7 +11,7 @@
 (def nil-t {:t :nil})
 (def some-t {:t :some})
 (defn prim [n] {:t :prim :name n})
-(defn lit [v] {:t :lit :val v})
+(defn lit [v] (if (nil? v) nil-t {:t :lit :val v}))
 (defn ref-t [k] {:t :ref :name k})
 (defn assumption [ty] (::assumption (meta ty)))
 (defn with-assumption [ty reason]

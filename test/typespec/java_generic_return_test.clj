@@ -498,6 +498,28 @@
                (mapv (juxt :file (comp :row :pos) :code) issues))
             (pr-str issues))))))
 
+(deftest jspecify-collection-element-nullability-reaches-callers
+  (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
+(defn nullable-labels [] (GenericReturns/nullableLabels))
+(defn labels [] (GenericReturns/labels))
+(defn nullable-list [] (GenericReturns/nullableList))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(.length ^String (.get ^java.util.List (a/nullable-labels) 1))
+(doseq [label (a/nullable-labels)] (.length ^String label))
+(when-let [cursor (.iterator ^java.util.List (a/nullable-labels))]
+  (doseq [label (iterator-seq cursor)] (.length ^String label)))
+(doseq [label (a/nullable-labels) :when (some? label)] (.length ^String label))
+(.length ^String (.get ^java.util.List (a/labels) 0))
+(defn choose [flag]
+  (doseq [label (if flag (a/labels) (a/nullable-labels))] (.length ^String label)))
+(when-let [values (a/nullable-list)]
+  (doseq [label values] (.length ^String label)))")]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [issues (:diagnostics (check/check-files [client api] opts))]
+        (is (= [[2 "TSP2531"] [3 "TSP2531"] [5 "TSP2531"] [9 "TSP2531"] [11 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest jspecify-field-writes-check-nullability
   (let [file (parse/parse-string "writes.clj"
                "(ns writes (:require [clojure.spec.alpha :as s]) (:import typespec.fixture.GenericReturns))

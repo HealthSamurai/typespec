@@ -1727,6 +1727,24 @@
       (assoc (t/remove-nil {} element) :platform true)
       element)))
 
+(defn- annotated-java-type [class-name nullness nil-explanation]
+  (let [base (if (= "java.lang.Object" class-name)
+               {:t :class :name class-name}
+               (t/class-type class-name))]
+    (case nullness
+      :nullable (with-meta (t/union base t/nil-t) {:null-return nil-explanation})
+      :non-null (vary-meta base assoc ::java-non-null true))))
+
+(defn- java-element-info [member]
+  (when-let [class-name (:java-element-class member)]
+    [class-name (:java-element-nullness member)]))
+
+(defn- java-element-type [[class-name nullness] shown]
+  (cond
+    nullness (annotated-java-type class-name nullness "the Java collection can contain null")
+    class-name (t/platform (t/class-type class-name) shown)
+    :else t/unknown))
+
 (defn- member-element [member]
   (case (:t member)
     :coll (:of member)
@@ -1736,8 +1754,8 @@
     :class (cond
              (str/starts-with? (:name member) "[") (array-sequence-element member)
              (and (:java-element-class member) (t/sub? {} member (t/class-type "java.lang.Iterable")))
-             (let [class-name (:java-element-class member)]
-               (t/platform (t/class-type class-name) (java/short-name class-name)))
+             (let [info (java-element-info member)]
+               (java-element-type info (java/short-name (first info))))
              :else t/unknown)
     (:prim :lit) (if (or (= :string (:name member)) (string? (:val member)))
                    (t/class-type "java.lang.Character") t/unknown)
@@ -1860,7 +1878,8 @@
 (defn- hinted-value-type [env original hint]
   (let [members (t/members env original)
         present (remove #(= :nil (:t %)) members)
-        [facts & others] (distinct (map #(select-keys % [:java-element-class :java-map-classes :future-result]) present))
+        [facts & others] (distinct (map #(select-keys % [:java-element-class :java-element-nullness
+                                                       :java-map-classes :future-result]) present))
         hint (cond-> hint
                (and (= :class (:t hint)) (seq facts) (empty? others)
                     (every? #(t/sub? env % hint) present))
@@ -2437,14 +2456,6 @@
                       full
                       (env/referred-core-var file resolved))]
       (or (:class constant) (:class hint) (get core/root-classes core-root)))))
-
-(defn- annotated-java-type [class-name nullness nil-explanation]
-  (let [base (if (= "java.lang.Object" class-name)
-               {:t :class :name class-name}
-               (t/class-type class-name))]
-    (case nullness
-      :nullable (with-meta (t/union base t/nil-t) {:null-return nil-explanation})
-      :non-null (vary-meta base assoc ::java-non-null true))))
 
 (defn- java-field-type [{^Class field-type :type :keys [nullness declaring name]}]
   (let [class-name (.getName field-type)
@@ -4103,7 +4114,7 @@
       (fact (t/remove-nil env receiver)))))
 
 (defn- java-receiver-element [ctx receiver cname owner]
-  (java-receiver-fact ctx receiver cname owner :java-element-class))
+  (java-receiver-fact ctx receiver cname owner java-element-info))
 
 (defn- java-read-element [ctx receiver cname mname params]
   (case [mname params]
@@ -4114,7 +4125,7 @@
     (["get" ["java.lang.Object"]]
      ["remove" ["java.lang.Object"]]
      ["getOrDefault" ["java.lang.Object" "java.lang.Object"]])
-    (second (java-receiver-fact ctx receiver cname "java.util.Map" :java-map-classes))
+    (some-> (second (java-receiver-fact ctx receiver cname "java.util.Map" :java-map-classes)) (vector nil))
     nil))
 
 (defn- java-returned-element [ctx receiver cname mname params]
@@ -4128,26 +4139,29 @@
     ["filter" ["java.util.function.Predicate"]]
     (java-receiver-element ctx receiver cname "java.util.stream.Stream")
     ["values" []]
-    (second (java-receiver-fact ctx receiver cname "java.util.Map" :java-map-classes))
+    (some-> (second (java-receiver-fact ctx receiver cname "java.util.Map" :java-map-classes)) (vector nil))
     ["keySet" []]
-    (first (java-receiver-fact ctx receiver cname "java.util.Map" :java-map-classes))
+    (some-> (first (java-receiver-fact ctx receiver cname "java.util.Map" :java-map-classes)) (vector nil))
     nil))
 
 (defn- java-callback-inputs [ctx receiver cname mname params]
-  (let [classes (case [mname params]
+  (let [elements (case [mname params]
                   ["forEach" ["java.util.function.Consumer"]]
                   [(java-receiver-element ctx receiver cname "java.lang.Iterable")]
                   ["filter" ["java.util.function.Predicate"]]
                   [(java-receiver-element ctx receiver cname "java.util.stream.Stream")]
                   ["forEach" ["java.util.function.BiConsumer"]]
-                  (java-receiver-fact ctx receiver cname "java.util.Map" :java-map-classes)
+                  (map #(some-> % (vector nil)) (java-receiver-fact ctx receiver cname "java.util.Map" :java-map-classes))
                   nil)]
-    (when (some some? classes)
-      (mapv (fn [class-name]
-              (if class-name
-                (t/platform (t/class-type class-name) (java/short-name class-name))
-                t/unknown))
-            classes))))
+    (when (some some? elements)
+      (mapv #(java-element-type % (some-> (first %) java/short-name)) elements))))
+
+(defn- with-java-element [type [class-name nullness]]
+  (case (:t type)
+    :class (cond-> (assoc type :java-element-class class-name)
+             nullness (assoc :java-element-nullness nullness))
+    :union (update type :types #(mapv (fn [member] (with-java-element member [class-name nullness])) %))
+    type))
 
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback & [{:keys [tags receiver]}]]
   (let [ms (map (fn [method]
@@ -4179,26 +4193,31 @@
                                                      node label arg-nodes arg-types methods))
                 rets (distinct
                       (for [method candidates
-                            :let [element (when (= "java.lang.Object" (:ret method))
-                                            (java-read-element ctx receiver cname mname (:params method)))
+                            :let [[element element-nullness] (when (= "java.lang.Object" (:ret method))
+                                                               (java-read-element ctx receiver cname mname (:params method)))
                                   future-value (when (and (= "java.lang.Object" (:ret method))
                                                           (= "get" mname)
                                                           (#{[] ["long" "java.util.concurrent.TimeUnit"]} (:params method)))
                                                  (java-receiver-fact ctx receiver cname "java.util.concurrent.Future" :future-result))
                                   result (or future-value
-                                             (java-ret ctx cname (cond-> method element (assoc :ret element)) arg-types))]]
+                                             (java-ret ctx cname
+                                                       (cond-> method
+                                                         element (assoc :ret element)
+                                                         (and element-nullness (nil? (:return-nullness method)))
+                                                         (assoc :return-nullness element-nullness))
+                                                       arg-types))]]
                         (if (and element (= "getOrDefault" mname))
                           (t/union result (second arg-types))
                           result)))]
             (if (= 1 (count rets))
               (let [result (first rets)
-                    [returned-element & others] (distinct (map #(or (:element-class %)
+                    [returned-element & others] (distinct (map #(or (when-let [class-name (:element-class %)]
+                                                                     [class-name (:element-nullness %)])
                                                                    (java-returned-element ctx receiver cname mname (:params %)))
                                                                 candidates))
                     [map-classes & other-maps] (distinct (map :map-classes candidates))]
                 (cond-> result
-                  (and (= :class (:t result)) returned-element (empty? others))
-                  (assoc :java-element-class returned-element)
+                  (and returned-element (empty? others)) (with-java-element returned-element)
                   (and (= :class (:t result)) map-classes (empty? other-maps))
                   (assoc :java-map-classes map-classes)))
               t/unknown)))]
@@ -4732,10 +4751,10 @@
           [element & others] (when (and (not= 'file-seq head) (= 1 (count inputs)))
                                (->> (t/members env (first inputs))
                                     (remove #(= :nil (:t %)))
-                                    (map :java-element-class)
+                                    (map java-element-info)
                                     distinct))
           element-type (when (and element (empty? others))
-                         (t/platform (t/class-type element) element))]
+                         (java-element-type element (first element)))]
       (t/with-assumption
        (apply t/union
               (for [member (t/members env result)]
@@ -11422,7 +11441,7 @@
             (t/prim (:kind ty))
             (dissoc ty :items :min-count :max-count :fresh :entry-map))
     :union (apply t/union (map initial-atom-content (:types ty)))
-    (widen (dissoc ty :fresh :java-element-class :java-map-classes))))
+    (widen (dissoc ty :fresh :java-element-class :java-element-nullness :java-map-classes))))
 
 (defn- atom-contents [ctx node ty]
   (let [members (t/members (:env ctx) (eff ctx ty))

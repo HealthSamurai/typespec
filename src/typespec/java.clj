@@ -3,7 +3,7 @@
   (:require [typespec.types :as t])
   (:import [clojure.lang Reflector]
            [java.lang.annotation Annotation AnnotationFormatError]
-           [java.lang.reflect AnnotatedElement AnnotatedType Constructor Executable Field Member MalformedParameterizedTypeException Method Modifier
+           [java.lang.reflect AnnotatedElement AnnotatedParameterizedType AnnotatedType Constructor Executable Field Member MalformedParameterizedTypeException Method Modifier
             ParameterizedType TypeVariable WildcardType]))
 
 (defn- nominal-class [bindings ty]
@@ -163,13 +163,20 @@
     (let [^Method method (when (instance? Method executable) executable)
           marked? (delay (null-marked? executable))
           parameter-marked? (if (record-equals? method (:params signature)) (delay false) marked?)
-          return-nullness (when (and method (not (.isPrimitive (.getReturnType method))))
-                            (type-use-nullness (.getAnnotatedReturnType method) marked?))
+          annotated-return (when (and method (not (.isPrimitive (.getReturnType method))))
+                             (.getAnnotatedReturnType method))
+          return-nullness (when annotated-return (type-use-nullness annotated-return marked?))
+          element-nullness (when (and (:element-class signature)
+                                      (instance? AnnotatedParameterizedType annotated-return))
+                             (let [[element] (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated-return)]
+                               (when (and element (not (instance? WildcardType (.getType ^AnnotatedType element))))
+                                 (type-use-nullness element marked?))))
           annotated-params (.getAnnotatedParameterTypes executable)
           parameter-nullness (when (= (count annotated-params) (count (:params signature)))
                                (mapv #(type-use-nullness % parameter-marked?) annotated-params))]
       (cond-> signature
         return-nullness (assoc :return-nullness return-nullness)
+        element-nullness (assoc :element-nullness element-nullness)
         (some some? parameter-nullness) (assoc :parameter-nullness parameter-nullness)))
     (catch TypeNotPresentException _ signature)
     (catch MalformedParameterizedTypeException _ signature)
@@ -195,15 +202,15 @@
                     map-return? (map-parameter-classes erased)
                     arguments (when (or element-return? map-return?) (method-argument-classes c m))
                     element (when element-return? (first arguments))]
-                (cond-> (with-signature-nullness
-                          {:params ps
+                (with-signature-nullness
+                  (cond-> {:params ps
                            :varargs (.isVarArgs m)
                            :ret (method-return c m)
                            :declaring (.getName (.getDeclaringClass m))}
-                          m)
-                  element (assoc :element-class element)
-                  (and map-return? (= 2 (count arguments)) (some some? arguments))
-                  (assoc :map-classes arguments))))
+                    element (assoc :element-class element)
+                    (and map-return? (= 2 (count arguments)) (some some? arguments))
+                    (assoc :map-classes arguments))
+                  m)))
             (distinct (map params methods))))))
 
 (defn method-names [cname]

@@ -102,6 +102,20 @@ public final class GenericReturns {
         return new String[] {null};
     }
 
+    @NullMarked
+    public static List<@Nullable String> nullableLabels() {
+        return java.util.Arrays.asList("ready", null);
+    }
+
+    @NullMarked
+    public static List<String> labels() {
+        return List.of("ready");
+    }
+
+    public static @Nullable List<@Nullable String> nullableList() {
+        return null;
+    }
+
     public static int required(@NonNull String value) {
         return value.length();
     }

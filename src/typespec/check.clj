@@ -12028,16 +12028,19 @@
           t/unknown))))
 
 (defn- initial-atom-content [ty]
-  (case (:t ty)
-    :map (t/prim :map)
-    :map-of (dissoc ty :min-count :max-count :fresh)
-    :coll (if (and (= :never (:t (:of ty))) (:kind ty))
-            (t/prim (:kind ty))
-            (dissoc ty :items :min-count :max-count :fresh :entry-map))
-    :union (apply t/union (map initial-atom-content (:types ty)))
-    (widen (dissoc ty :fresh :java-element-class :java-element-nullness
-                   :java-map-classes :java-map-nullness :java-entry-fields :java-element-entry-fields
-                   :java-known-args))))
+  ;; IObj is an implicit interface of reify, independent of its protocols.
+  (if (and (= "clojure.lang.IObj" (:name ty)) (seq (:protocols ty)))
+    t/unknown
+    (case (:t ty)
+      :map (t/prim :map)
+      :map-of (dissoc ty :min-count :max-count :fresh)
+      :coll (if (and (= :never (:t (:of ty))) (:kind ty))
+              (t/prim (:kind ty))
+              (dissoc ty :items :min-count :max-count :fresh :entry-map))
+      :union (apply t/union (map initial-atom-content (:types ty)))
+      (widen (dissoc ty :fresh :java-element-class :java-element-nullness
+                     :java-map-classes :java-map-nullness :java-entry-fields :java-element-entry-fields
+                     :java-known-args)))))
 
 (defn- atom-contents [ctx node ty]
   (let [members (t/members (:env ctx) (eff ctx ty))

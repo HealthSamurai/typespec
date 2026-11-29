@@ -12,6 +12,25 @@
 (defn- locations [result]
   (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
 
+(deftest protocol-reify-initializer-keeps-mutable-content-open
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display (render [this]))
+(s/fdef render :args (s/cat :this any?) :ret string?)
+(defn initial [] (reify Display (render [_] \"initial\")))
+(deftype Alternative [] Display (render [_] \"replacement\"))
+(defonce state (atom (initial)))
+(s/fdef exact-cell :args (s/cat) :ret (t/atom clojure.lang.IObj))
+(defn exact-cell [] (atom (initial)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(reset! a/state (a/->Alternative))
+(reset! (a/exact-cell) (a/->Alternative))
+(reset! (a/exact-cell) (a/initial))")
+        result (check/check-files [client api] {})]
+    (is (= [["client.clj" 2 "TSP210-01"] ["client.clj" 3 "TSP2345"]]
+           (locations result))
+        (pr-str (:diagnostics result)))
+    (is (= #{:atom-content} (:reasons (first (:diagnostics result)))))))
+
 (deftest nil-initializers-leave-lazy-cache-content-open
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defonce cached-var (atom nil))

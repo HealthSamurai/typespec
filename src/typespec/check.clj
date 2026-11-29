@@ -2803,14 +2803,17 @@
     (let [env (:env ctx)
           members (map #(if (= :map-of (:t %)) (indexed-map-shape %) (source-record-shape env %))
                        (t/members env (eff ctx arg)))]
-      (if (every? #(= :map (:t %)) members)
+      (if (every? #(#{:map :nil} (:t %)) members)
         (let [result (apply t/union
                             (for [m members]
                               (reduce (fn [shape [k v]]
-                                        (if v
-                                          (assoc-map-key shape k
-                                                         (record-write-value ctx shape k (widen (dissoc v :fresh)) node v))
-                                          (dissoc-map-key shape k true)))
+                                        (let [nil-source? (= :nil (:t shape))]
+                                          (cond
+                                            v (let [target (if nil-source? empty-map-shape shape)
+                                                    value (record-write-value ctx target k (widen (dissoc v :fresh)) node v)]
+                                                (assoc-map-key target k value))
+                                            nil-source? shape
+                                            :else (dissoc-map-key shape k true))))
                                       (dissoc m :fresh) map-edits)))]
           (if (t/sub? env result ret) (t/with-assumption result (t/assumption arg)) ret))
         ret))))

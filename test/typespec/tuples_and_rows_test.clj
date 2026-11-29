@@ -344,6 +344,27 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest named-map-edits-apply-clojure-nil-semantics-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::ready boolean?)
+(s/def ::state (s/keys :req-un [::ready]))
+(s/fdef accept :args (s/cat :state ::state) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef nothing :args (s/cat :state nil?) :ret keyword?)
+(defn nothing [_] :ok)
+(defn initialize [m] (-> m (dissoc :old) (assoc :ready true)))
+(defn strip [m] (dissoc m :old))
+(defn clear [m] (-> m (assoc :old 1) (dissoc :old)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/initialize nil))
+(a/nothing (a/strip nil))
+(a/nothing (a/clear nil))
+(subs (:ready (a/initialize nil)) 0)")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest named-map-transformations-preserve-caller-fields
   (let [r (checked "(defn normalize [m] (-> m (assoc :version 1) (dissoc :temp)))
 (let [f normalize] (:name (f {:name \"Ada\" :version \"old\" :temp true})))

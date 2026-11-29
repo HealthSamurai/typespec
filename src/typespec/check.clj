@@ -704,7 +704,7 @@
 (def ^:private primitive-predicates
   {'string? [:string string?] 'int? [:int int?] 'number? [:number number?]
    'keyword? [:keyword keyword?] 'map? [:map map?] 'vector? [:vector vector?]
-   'boolean? [:boolean boolean?]})
+   'set? [:set set?] 'boolean? [:boolean boolean?]})
 
 (defn- truth-part [env ty truthy?]
   (let [members (t/members env ty)

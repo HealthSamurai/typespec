@@ -66,6 +66,34 @@
     (is (= "(s/coll-of some? :kind seq?)"
            (main/type-at r "client.clj" 2 36)))))
 
+(deftest set-guards-preserve-element-types-in-branches-and-transducers
+  (let [predicates (parse/parse-string "predicates.clj"
+                     "(ns predicates) (defn type-set? [value] (set? value))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s] [predicates :as p]))
+(s/def ::types (s/or :unknown #{::unknown} :known (s/coll-of keyword? :kind set? :min-count 1)))
+(s/def ::inputs (s/coll-of ::types :kind vector?))
+(s/fdef label :args (s/cat :value ::types) :ret string?)
+(defn label [value] (if (set? value) (name (first value)) (name value)))
+(s/fdef labels :args (s/cat :values ::inputs) :ret (s/coll-of keyword? :kind set?))
+(defn labels [values] (into #{} (comp (filter p/type-set?) (map first)) values))
+(s/fdef wrong :args (s/cat :value ::types) :ret any?)
+(defn wrong [value] (when (set? value) (inc (first value))))
+(s/fdef shadowed :args (s/cat :value ::types) :ret any?)
+(defn shadowed [value] (let [set? (constantly true)] (when (set? value) (first value))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label :api/unknown)
+(a/label #{:label})
+(a/label #{1})
+(a/labels [:api/unknown #{:label}])
+(a/labels [:api/unknown #{1}])")
+        issues (:diagnostics (check/check-files [client api predicates] {}))]
+    (is (= [["api.clj" 9 "TSP2345"] ["api.clj" 11 "TSP2345"]
+            ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "keyword? is not assignable to number?" (:message (first issues))))))
+
 (deftest checked-guard-excludes-collections-for-fixed-integer-contracts
   (let [helper (parse/parse-string "helper.clj"
                  "(ns helper)

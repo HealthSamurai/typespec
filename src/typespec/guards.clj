@@ -7,7 +7,8 @@
   {'clojure.core/string? [:string string?] 'clojure.core/keyword? [:keyword keyword?]
    'clojure.core/number? [:number number?] 'clojure.core/int? [:int int?]
    'clojure.core/map? [:map map?] 'clojure.core/vector? [:vector vector?]
-   'clojure.core/boolean? [:boolean boolean?] 'clojure.core/symbol? [:symbol symbol?]})
+   'clojure.core/set? [:set set?] 'clojure.core/boolean? [:boolean boolean?]
+   'clojure.core/symbol? [:symbol symbol?]})
 
 (def ^:private flow-heads
   '#{clojure.core/and clojure.core/or clojure.core/not clojure.core/if clojure.core/if-not

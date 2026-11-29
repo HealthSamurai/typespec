@@ -9979,7 +9979,7 @@
             invalid (do (infer ctx f)
                         (report! ctx coll "TSP2345" (str "map-indexed cannot sequence " (t/show invalid)))
                         t/unknown)
-            :else (let [{:keys [lower upper element]} (sequence-summary ctx source)
+            :else (let [{:keys [lower upper element]} (mapping-source-summary ctx source)
                         result (if (= 0 upper)
                                  (do (infer ctx f) t/never)
                                  (apply-indexed-callback ctx f element))]

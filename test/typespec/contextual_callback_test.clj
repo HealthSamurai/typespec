@@ -1228,6 +1228,23 @@
         (pr-str ds))
     (is (= "int?" (main/type-at r "client.clj" 4 8)))))
 
+(deftest map-indexed-passes-map-entry-types-to-the-callback
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::catalog (s/map-of symbol? string?))
+(s/fdef indexed :args (s/cat :catalog ::catalog) :ret (s/coll-of string? :kind seq?))
+(defn indexed [catalog]
+  (map-indexed (fn [index [tag label]] (str (inc index) \":\" (name tag) \":\" (subs label 1))) catalog))
+(s/fdef bad :args (s/cat :catalog ::catalog) :ret (s/coll-of number? :kind seq?))
+(defn bad [catalog]
+  (map-indexed (fn [_ [_ label]] (inc label)) catalog))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/indexed {'phase/start \"ready\"})
+(a/indexed {'phase/start 42})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest mapcat-retains-typed-map-entries-as-input-and-result
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of keyword? string?))

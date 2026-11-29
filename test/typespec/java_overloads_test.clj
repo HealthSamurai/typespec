@@ -68,6 +68,27 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest reify-checks-unambiguous-java-method-inputs-and-bodies
+  (let [helpers (parse/parse-string "helpers.clj" "(ns helpers (:require [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (str value))")
+        client (parse/parse-string "client.clj" "(ns client (:require [helpers :as h])
+  (:import [java.util.function IntUnaryOperator] [java.util Comparator]))
+(reify IntUnaryOperator
+  (applyAsInt [_ x] (inc x)))
+(reify IntUnaryOperator
+  (applyAsInt [_ x] (h/label x) (inc x)))
+(reify Runnable
+  (run [_] (inc \"broken\")))
+(reify Comparator
+  (compare [_ a b] (if (string? a) (count (h/label a)) 0)))
+(reify Object
+  (toString [_] (h/label 4)))")
+        issues (:diagnostics (check/check-files [client helpers] {}))]
+    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"] ["client.clj" 12 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest metadata-map-tags-participate-in-interop-and-project-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn upper ^{:tag String} [^{:tag String} ^Long text]

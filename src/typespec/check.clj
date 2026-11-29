@@ -10958,6 +10958,9 @@
 (defn- protocol-diagnostic! [ctx at code message]
   (report! ctx at code message :severity (if (:strict (:opts ctx)) :error :warning)))
 
+(defn- implementation-parts [form]
+  (env/defn-parts (update form :children #(into [{:op :sym :val 'defn}] %))))
+
 (defn- check-protocol-body [ctx method fixed body params expected receiver]
   (let [types (or (:params expected) (mapv #(env/pattern-type (:env ctx) (:file ctx) %) fixed))
         types (if receiver (assoc types 0 receiver) types)
@@ -10973,8 +10976,7 @@
     (when declared
       (let [covered (volatile! #{})]
         (doseq [form methods
-                :let [{method :name arities :arities}
-                      (env/defn-parts (update form :children #(into [{:op :sym :val 'defn}] %)))
+                :let [{method :name arities :arities} (implementation-parts form)
                       method-name (when (= :sym (:op method))
                                     ;; extend-type and extend-protocol key the method by its name.
                                     (if (= :reify form-kind) (:val method) (symbol (name (:val method)))))
@@ -11015,9 +11017,35 @@
       t/never
       (or (some-> (proxy-parent-class ctx node) t/class-type) t/unknown))))
 
+(defn- java-implementation-input [class-name]
+  (let [type (t/class-type (if (= "char" class-name) "java.lang.Character" class-name))]
+    (cond
+      (= t/any type) t/unknown
+      (contains? #{"byte" "short" "int" "long"} class-name) t/fixed-integer-type
+      (t/primitives class-name) type
+      :else (t/platform type (java/short-name class-name)))))
+
+(defn- check-java-reify-group [ctx interface methods]
+  (when-let [class-name (class-symbol-name ctx interface)]
+    (when (or (= "java.lang.Object" class-name)
+              (some-> ^Class (t/load-class class-name) .isInterface))
+      (doseq [form methods
+              :let [{method :name arities :arities} (implementation-parts form)]
+              :when (= :sym (:op method))
+              :let [overloads (java/methods-named class-name (name (:val method)) false)]
+              {:keys [params body]} arities
+              :let [{:keys [fixed rest]} (env/split-params params)]
+              :when (and (seq fixed) (nil? rest))
+              :let [candidates (filter #(= (dec (count fixed)) (count (:params %))) overloads)]
+              :when (= 1 (count candidates))]
+        (let [inputs (into [t/unknown] (map java-implementation-input) (:params (first candidates)))]
+          (check-protocol-body ctx method fixed body params {:params inputs :ret t/unknown} nil))))))
+
 (defmethod special 'reify [ctx node _]
   (doseq [[protocol methods] (method-groups (args-of node) #{:sym})]
-    (check-protocol-group ctx protocol methods nil :reify))
+    (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
+      (check-protocol-group ctx protocol methods nil :reify)
+      (check-java-reify-group ctx protocol methods)))
   t/unknown)
 
 (defn- extension-receiver [ctx target]

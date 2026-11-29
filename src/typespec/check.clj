@@ -5868,7 +5868,9 @@
     (let [env (:env ctx)
           source (eff ctx type)
           keys (when (some #(or (= :map (:t %)) (source-record-member? env %)) (t/members env source))
-                 (finite-map-keys env key-type map-lookup-key))]
+                 (if (= t/nil-t (t/resolve-t env key-type))
+                   [nil]
+                   (finite-map-keys env key-type map-lookup-key)))]
       (if keys
         (t/with-assumption
          (apply t/union (map #(read-literal-map-key ctx source % not-found) keys))
@@ -10427,22 +10429,47 @@
 (defmethod special 'update-keys [ctx node _]
   (check-kv-rewrite ctx node 'update-keys :key rewritten-map-keys))
 
+(defn- inversion-key [env type]
+  (let [member (t/resolve-t env type)
+        key (map-lookup-key member)]
+    (when (or (= t/nil-t member) (some? key)) [key])))
+
+(defn- invert-vector-positions [ctx source]
+  (when-let [items (when (vector-member? source) (:items source))]
+    (when (<= (count items) map-path-budget)
+      (let [keys (mapv #(inversion-key (:env ctx) %) items)
+            ordered? (= "clojure.lang.PersistentVector" (:jvm-class source))]
+        (when (every? some? keys)
+          (t/with-assumption
+           (reduce-kv (fn [shape index [key]]
+                        (let [position (cond-> (t/lit (int index))
+                                         (not ordered?) (assoc :fixed-int? true :ambiguous-number-box? true))
+                              prior (when-not ordered? (get-in shape [:req key]))]
+                          (assoc-in shape [:req key] (if prior (t/union prior position) position))))
+                      empty-map-shape keys)
+           (some t/assumption items)))))))
+
 (defn- invert-map-fields [ctx source]
   (let [{[lo hi] :bounds key :key value :value} (kv-rewrite-input source)
         open? (and (= :map (:t source)) (not (:complete-keys? source)) (not (:map-index source)))
+        vector? (vector-member? source)
+        positions (when vector? (invert-vector-positions ctx source))
         fields (concat (:req source) (remove (comp #{t/never} val) (:opt source)))
-        pairs (mapv (fn [[k v]] [k (selector-literal-key (t/resolve-t (:env ctx) v))]) fields)]
+        pairs (mapv (fn [[k v]] [k (inversion-key (:env ctx) v)]) fields)]
     (cond
       (= :never (:t source)) t/never
       (= 0 hi) empty-map-shape
+      positions positions
       (and (:complete-keys? source) (every? (comp some? second) pairs))
-      (reduce-kv (fn [shape v entries]
+      (reduce-kv (fn [shape [v] entries]
                    (let [keys (map first entries)
                          slot (if (some #(contains? (:req source) %) keys) :req :opt)]
-                     (assoc-in shape [slot v] (apply t/union (map t/lit keys)))))
+                     (assoc-in shape [slot v] (apply t/union (map literal-type keys)))))
                  empty-map-shape (group-by second pairs))
-      :else (length/with-bounds {:t :map-of :k (if open? t/unknown value) :v (if open? t/unknown key)}
-                               (min 1 lo) hi))))
+      :else (let [value-type (cond open? t/unknown
+                                  vector? (t/fixed-int-range 0 (or hi Integer/MAX_VALUE))
+                                  :else key)]
+              (length/with-bounds {:t :map-of :k (if open? t/unknown value) :v value-type} (min 1 lo) hi)))))
 
 (defmethod special 'clojure.set/map-invert [ctx node _]
   (let [[coll :as args] (args-of node)]

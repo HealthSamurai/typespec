@@ -113,6 +113,38 @@
   (is (= {:ready :source} (clojure.set/map-invert {:source :ready})))
   (is (contains? #{:left :right} (:ready (clojure.set/map-invert {:left :ready :right :ready})))))
 
+(deftest map-invert-preserves-known-vector-positions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.set :as set]))
+(s/def ::titles (s/tuple #{\"row\"} #{\"pivot-grouping\"} #{\"measure\"}))
+(s/def ::second (s/int-in 1 2))
+(s/def ::third (s/int-in 2 3))
+(s/fdef pivot-index :args (s/cat :titles ::titles) :ret ::second)
+(defn pivot-index [titles] (get (set/map-invert (vec titles)) \"pivot-grouping\"))
+(s/fdef last-index :args (s/cat) :ret ::third)
+(defn last-index [] (get (set/map-invert [\"pivot-grouping\" \"skip\" \"pivot-grouping\"]) \"pivot-grouping\"))
+(s/fdef nil-index :args (s/cat) :ret ::second)
+(defn nil-index [] (get (set/map-invert [\"title\" nil]) nil))
+(s/fdef wrong-index :args (s/cat) :ret ::second)
+(defn wrong-index [] (get (set/map-invert [\"title\" \"skip\" \"pivot-grouping\"]) \"pivot-grouping\"))
+(s/fdef bounded-index :args (s/cat :titles (s/coll-of string? :kind vector? :max-count 3)) :ret (s/nilable (s/int-in 0 3)))
+(defn bounded-index [titles] (get (set/map-invert titles) \"pivot-grouping\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.set :as set]))
+(inc (a/pivot-index [\"row\" \"pivot-grouping\" \"measure\"]))
+(a/pivot-index [\"row\" \"measure\" \"pivot-grouping\"])
+(inc (get (set/map-invert [\"a\"]) \"missing\"))
+(inc (get (set/map-invert [false 2]) 2))
+(inc (get (set/map-invert [false 2]) false))
+(name (get (set/map-invert {:pending nil}) nil))
+(set/map-invert #{:wrong})")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 12 "TSP2322"] ["client.clj" 3 "TSP2345"]
+            ["client.clj" 4 "TSP2531"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= {"pivot-grouping" 2 "skip" 1} (clojure.set/map-invert ["pivot-grouping" "skip" "pivot-grouping"])))
+  (is (= 1 (get (clojure.set/map-invert ["title" nil]) nil)))
+  (is (instance? Integer (get (clojure.set/map-invert [false 2]) false))))
+
 (deftest project-preserves-selected-field-types-and-set-cardinality
   (let [r (checked "(:n (first (clojure.set/project #{{:n 2 :other \"word\"}} [:n])))
 (:other (first (clojure.set/project #{{:n 2 :other \"word\"}} [:n])) :default)

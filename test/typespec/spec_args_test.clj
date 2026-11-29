@@ -36,6 +36,35 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest numeric-preconditions-export-decimal-and-ratio-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn amount [{:keys [value]}]
+  {:pre [(decimal? value)]}
+  (.scale value))
+(defn weight [value] {:pre [(clojure.core/ratio? value)]} value)
+(defn units [value] {:pre [(rational? value)]} value)
+(s/fdef rational-scale :args (s/cat :value number?))
+(defn rational-scale [value]
+  {:pre [(rational? value) (decimal? value)]}
+  (.scale value))
+(defn shadow [decimal? value] {:pre [(decimal? value)]} value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/amount {:value 4.25M}))
+(a/amount {:value 4.25})
+(a/amount {})
+(a/weight 2/3)
+(a/weight 2M)
+(a/units (biginteger 2))
+(a/units 2.0)
+(inc (a/rational-scale 4.25M))
+(a/shadow string? \"label\")")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [["api.clj" 4 "TSP7023"] ["api.clj" 10 "TSP7023"]
+            ["client.clj" 3 "TSP2322"] ["client.clj" 4 "TSP2741"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest name-preconditions-preserve-qualification-across-files
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn simple [x] {:pre [(simple-keyword? x)]} x)

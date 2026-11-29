@@ -705,10 +705,7 @@
 
 (defn- precondition-predicate-type [head]
   (case head
-    some? t/some-t
-    nil? t/nil-t
-    int? t/fixed-integer-type
-    integer? t/integer-type
+    (some? nil? int? integer? decimal? ratio? rational?) (t/builtin-predicate-type head)
     (or (t/fixed-integer-predicate-range head)
         (t/qualification-target head)
         (when-let [primitive (pre-preds head)] (t/prim primitive)))))

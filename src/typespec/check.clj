@@ -11953,7 +11953,7 @@
               (when-not (and receiver (disjoint-dispatch-classes? target receiver))
                 (first (instance-parts ctx class-name leaf))))))))))
 
-(defn- dispatch-argument-types [ctx types {:keys [arity index key default kind]} dispatch]
+(defn- dispatch-argument-types [ctx types {:keys [arity index path default kind]} dispatch]
   (let [class? (= :class kind)
         literal-kind (case (:op dispatch)
                        :str string?
@@ -11966,7 +11966,7 @@
                      #(when (= (:val dispatch) (:val %)) %))))]
     (if narrow
       (let [original (nth types index)
-            alternatives (path-alternatives ctx original (if key [key] []) class?)
+            alternatives (path-alternatives ctx original path class?)
             exact-leaf? (fn [[leaf]] (and (= :lit (:t leaf)) (literal-kind (:val leaf))))]
         (if (and (seq alternatives) (or class? (every? exact-leaf? alternatives)))
           (when-let [matches (seq (keep (fn [[leaf rebuild]] (some-> (narrow leaf) rebuild)) alternatives))]

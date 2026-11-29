@@ -137,6 +137,41 @@
   (is (thrown? AssertionError (derive ::child :unqualified-parent)))
   (is (isa? (derive (make-hierarchy) :child :unqualified-parent) :child :unqualified-parent)))
 
+(deftest dispatch-can-project-literal-get-paths
+  (let [provider (parse/parse-string "api.clj" "(ns api
+  (:refer-clojure :rename {get-in lookup})
+  (:require [clojure.spec.alpha :as s]))
+(s/def :view.text/kind #{:text})
+(s/def :view.item/kind #{:item})
+(s/def :view.text/payload string?)
+(s/def :view.item/payload keyword?)
+(s/def :view.text/details (s/keys :req-un [:view.text/kind :view.text/payload]))
+(s/def :view.item/details (s/keys :req-un [:view.item/kind :view.item/payload]))
+(s/def ::text (s/keys :req-un [:view.text/details]))
+(s/def ::item (s/keys :req-un [:view.item/details]))
+(s/def ::request (s/or :text ::text :item ::item))
+(s/fdef nested :args (s/cat :value ::request) :ret string?)
+(defmulti nested #(lookup % [:details :kind]))
+(s/fdef by-class :args (s/cat :value ::request) :ret string?)
+(defmulti by-class (fn [value] (class (lookup value [:details :payload]))))
+(s/def ::direct (s/or :text :view.text/details :item :view.item/details))
+(s/fdef at-key :args (s/cat :value ::direct) :ret string?)
+(defmulti at-key (fn [value] (get value :kind)))
+(s/fdef with-default :args (s/cat :value ::request) :ret string?)
+(defmulti with-default #(lookup % [:details :kind] :text))")
+        extension (parse/parse-string "extension.clj" "(ns extension (:require [api :as a]))
+(defmethod a/nested :text [value] (subs (get-in value [:details :payload]) 1))
+(defmethod a/by-class String [value] (subs (get-in value [:details :payload]) 1))
+(defmethod a/at-key :text [{:keys [payload]}] (subs payload 1))
+(defmethod a/with-default :text [value] (subs (get-in value [:details :payload]) 1))
+(a/nested {:details {:kind :text :payload \"ready\"}})
+(a/nested {:details {:kind :text :payload :bad}})
+(a/at-key {:kind :text :payload \"ready\"})")
+        result (check/check-files [extension provider] {})]
+    (is (= [["extension.clj" 5 "TSP2345"] ["extension.clj" 7 "TSP2345"]]
+           (locations result))
+        (pr-str (:diagnostics result)))))
+
 (deftest dispatch-can-return-an-unchanged-argument
   (let [provider (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef render :args (s/alt :text (s/cat :mode #{:text} :payload string?)

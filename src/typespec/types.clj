@@ -1974,7 +1974,7 @@
 
       (= :s/coll-of operator)
       (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
-        (when (and (= 'vector? (core-name ctx kind)) (nil? into))
+        (when (and (= 'vector? (core-name ctx kind)) (or (nil? into) (= [] into)))
           (let [model (parse-type ctx form)]
             (when (= :vector (:kind model)) model)))))))
 

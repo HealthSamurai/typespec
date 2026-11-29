@@ -1437,6 +1437,23 @@
     (is (= [:api/record :schema/row-alias :schema/row] (get dependencies :schema/row)))
     (is (= [:api/entry :schema/pair] (get dependencies :schema/pair)))))
 
+(deftest spec-count-keeps-vector-input-size-through-transformed-elements
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/and (s/coll-of (s/or :i int? :s string?) :kind vector? :into [])
+                    #(= 2 (count %))))
+(s/fdef size-of :args (s/cat :pair ::pair) :ret #{2})
+(defn size-of [pair] (count pair))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/size-of [1 \"two\"])
+(a/size-of [1])
+(a/size-of [1 2 3])
+(a/size-of [1 :bad])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP330-01"] ["client.clj" 4 "TSP330-01"]
+            ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest spec-count-refines-dictionaries-that-preserve-their-keys
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::rows (s/map-of keyword? (s/or :one int? :word string?)))

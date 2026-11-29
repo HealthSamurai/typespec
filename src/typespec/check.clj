@@ -7008,7 +7008,7 @@
                   members (t/members env ty)
                   maps? (every? #(or (map-assoc-source? %) (source-record-member? env %)) members)
                   keys (when (and (nil? literal-key) maps?)
-                         (finite-map-keys env (eff ctx kt)))
+                         (finite-map-keys env (eff ctx kt) map-lookup-key))
                   add (fn [base shape]
                         (cond
                           (and (nil? literal-key) (record-member? env shape))

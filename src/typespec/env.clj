@@ -902,7 +902,7 @@
               (and (= 'clojure.spec.alpha/valid? head) (= :kw (:op argument)) key (empty? more))
               [key (t/runtime-spec-type env (:val argument))]
               (nil? key) [argument (precondition-predicate-type head)])]
-        (when (and field-type (= :mismatch (:status (t/sub-result env t/nil-t field-type))))
+        (when (and field-type (not (#{:unknown :any} (:t (t/resolve-t env field-type)))))
           (when-let [[param field] (precondition-field-read file expression)]
             [[param field-type test field]]))))))
 
@@ -1105,15 +1105,19 @@
     (:str :num :kw :bool) (t/lit (:val node))
     nil))
 
-(defn- require-precondition-keys [env type facts]
+(defn- apply-precondition-fields [env type facts]
   (if (and (seq facts) (or (= :map (:t type)) (= (t/prim :map) type)))
     (reduce (fn [shape [_ field-type _ key]]
               (let [current (or (get-in shape [:req key]) (get-in shape [:opt key]) t/unknown)
                     field (cond
                             (nil? field-type) current
                             (= :unknown (:t current)) field-type
-                            :else (intersect-precondition env current field-type))]
-                (-> shape (assoc-in [:req key] field) (update :opt dissoc key))))
+                            :else (intersect-precondition env current field-type))
+                    required? (or (contains? (:req shape) key) (nil? field-type)
+                                  (= :mismatch (:status (t/sub-result env t/nil-t field-type))))]
+                (if required?
+                  (-> shape (assoc-in [:req key] field) (update :opt dissoc key))
+                  (assoc-in shape [:opt key] field))))
             (if (= :map (:t type)) type {:t :map :req {} :opt {} :inferred true})
             facts)
     type))
@@ -1169,7 +1173,7 @@
                          :let [{:keys [fixed rest]} (split-params params)
                                facts (pre-facts env file params body)
                                pre (pre-types env params facts conflict!)
-                               presence (group-by first (filter #(nth % 3 nil) facts))
+                               field-facts (group-by first (filter #(nth % 3 nil) facts))
                                forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]
                      (cond-> {:params (mapv (fn [index node]
                                               (or (:declared-parameter-type node)
@@ -1180,7 +1184,7 @@
                                                         type (or (when (= :sym (:op node)) (get pre name))
                                                                  (precondition-map-fields
                                                                   env node (positional-pattern-type env file params node body (forwarded? index)) pre))]
-                                                    (require-precondition-keys env type (get presence name)))))
+                                                    (apply-precondition-fields env type (get field-facts name)))))
                                             (range) fixed)
                               :ret (or (:declared-return-type (:name parts))
                                        (:type (return-hint file (:name parts) params))

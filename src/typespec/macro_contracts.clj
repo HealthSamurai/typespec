@@ -348,7 +348,7 @@
   (let [predicate (t/core-name context sym)]
     (case predicate
       (any? some? nil? true? false? string? keyword? symbol? boolean? uuid? int? integer? number?
-        pos-int? nat-int? neg-int? char? map? vector? set? sequential? seq? coll? list?)
+        pos-int? nat-int? neg-int? char? bytes? map? vector? set? sequential? seq? coll? list?)
       (t/builtin-predicate-type predicate)
       (t/qualification-target predicate))))
 

@@ -984,6 +984,23 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-bytes-predicate-preserves-the-primitive-array-type
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn first-byte [value :- bytes?] (aget value 0))
+(m/defn hand-off :- clojure.core/bytes? [value :- bytes?] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/first-byte (byte-array [1])))
+(a/first-byte (int-array [1]))
+(a/first-byte \"text\")
+(inc (aget (a/hand-off (byte-array [1])) 0))")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-orn-checks-the-values-of-named-alternatives
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (def Route [:orn

@@ -6674,6 +6674,13 @@
 (defn- map-assoc-source? [member]
   (or (#{:map :map-of :nil} (:t member)) (= (t/prim :map) (t/strip member))))
 
+(defn- record-write-value [ctx shape key value node input]
+  (if-let [boxed (boxed-record-field (:env ctx) shape key)]
+    (do
+      (when node (assignable! ctx node input (t/prim :number)))
+      boxed)
+    value))
+
 (defn- assoc-key-type [ctx ty k value & [value-node input]]
   (let [env (:env ctx)
         members (mapv #(source-record-shape env %) (t/members env ty))]
@@ -6685,12 +6692,8 @@
                                   :nil empty-map-shape
                                   :prim unchecked-map-shape
                                   :map-of (indexed-map-shape member)
-                                  member)
-                          boxed (boxed-record-field env shape k)]]
-                (do
-                  (when (and boxed value-node)
-                    (assignable! ctx value-node input (t/prim :number)))
-                  (assoc-map-key shape k (or boxed value)))))
+                                  member)]]
+                (assoc-map-key shape k (record-write-value ctx shape k value value-node input))))
        (t/assumption ty))
       ty)))
 
@@ -6743,7 +6746,7 @@
         [(if (some? k)
            (t/union (or (t/map-of-entry env m k) t/never) t/nil-t)
            (read-map-of ctx m key-type t/nil-t))
-         (fn [value]
+         (fn [value _]
            (grow-map-of (cond-> (update m :v t/union value)
                           (not (t/sub? env key-type (:k m))) (update :k t/union key-type))))])
 
@@ -6756,11 +6759,12 @@
            (:complete-keys? m) t/nil-t
            (get-in env [:specs k]) (t/union (t/ref-t k) t/nil-t)
            :else t/unknown)
-         #(assoc-map-key m k %)]
+         (fn [value node]
+           (assoc-map-key m k (record-write-value ctx m k value node value)))]
         (if-let [domain (map-index-domain m)]
           (recur ctx domain key-type)
           (when (and (:complete-keys? m) (empty? (:req m)) (empty? (:opt m)))
-            [t/nil-t (fn [value] {:t :map-of :k key-type :v value})]))))))
+            [t/nil-t (fn [value _] {:t :map-of :k key-type :v value})]))))))
 
 (defn- path-writes
   "Find the previous leaf and rebuild each possible root after a map-path write."
@@ -6769,7 +6773,8 @@
         unchecked [t/unknown (constantly t/unknown)]]
     (letfn [(walk [ty [[key key-type] & more]]
               (let [k (:val key-type)
-                    members (vec (take (inc @budget) (t/members env (eff ctx ty))))]
+                    members (mapv (partial source-record-shape env)
+                                  (take (inc @budget) (t/members env (eff ctx ty))))]
                 (if (neg? (vswap! budget - (count members)))
                   [unchecked]
                   (into []
@@ -6780,10 +6785,10 @@
                              (if-let [[previous store] (map-path-entry ctx member key-type)]
                                (if (seq more)
                                  (for [[leaf rebuild] (walk previous more)]
-                                   [leaf (fn [value]
-                                           (let [child (rebuild value)]
+                                   [leaf (fn [value node]
+                                           (let [child (rebuild value node)]
                                              (when-not (= :unknown (:t child)) (check-key-value! ctx k key child))
-                                             (store child)))])
+                                             (store child key)))])
                                  [[previous store]])
                                [unchecked])
                              :never []
@@ -6807,7 +6812,7 @@
   (let [stored (into {} (for [k (distinct (map first writes))]
                          [k (dissoc (check-key-value! ctx k value vty) :fresh)]))]
     (t/with-assumption
-     (apply t/union (map (fn [[k _ rebuild]] (rebuild (get stored k))) writes))
+     (apply t/union (map (fn [[k _ rebuild]] (rebuild (get stored k) value)) writes))
      (or (t/assumption mty) (t/assumption selector-type)))))
 
 (defn- write-map-paths [ctx mty selector-type paths value arg-types update?]
@@ -6942,7 +6947,7 @@
   (if-let [key (stable-map-key node)]
     [[[node (t/with-assumption (t/lit key) (t/assumption key-type))]]]
     (let [env (:env ctx)
-          members (t/members env (eff ctx source))]
+          members (map #(source-record-shape env %) (t/members env (eff ctx source)))]
       (when (every? #(#{:map :map-of :nil :never} (:t %)) members)
         (let [keys (vec (take (inc map-path-budget) (t/members env (eff ctx key-type))))
               supported-key? (if (some #(and (= :map (:t %)) (not (:map-index %))) members)
@@ -6957,7 +6962,7 @@
     (if (= :kw (:op k))
       (let [cur (read-key ctx mty (:val k) k)
             ret (apply-fn-node ctx f (into [cur] arg-types))]
-        (assoc-key-type ctx mty (:val k) (written-key-type ctx (:val k) f ret)))
+        (assoc-key-type ctx mty (:val k) (written-key-type ctx (:val k) f ret) f ret))
       (let [key-type (infer ctx k)]
         (if-let [paths (when f (map-update-paths ctx mty k key-type))]
           (write-map-paths ctx mty key-type paths f arg-types true)

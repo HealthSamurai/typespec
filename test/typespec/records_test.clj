@@ -126,6 +126,28 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest path-writes-check-and-coerce-primitive-record-fields
+  (let [result (checked
+                "(ns sample.record-write (:require [clojure.spec.alpha :as s]))
+(defrecord Row [^long n ^double rate])
+(s/fdef expect-int :args (s/cat :value int?) :ret int?)
+(defn expect-int [value] value)
+(defn patched [^Row row] (update-in {:row row} [:row :n] (constantly 2.5)))
+(defn reassigned [] (assoc-in (->Row 1 0.0) [:n] 3.5))
+(defn spread [] (apply update-in [(->Row 1 0.0) [:n] (constantly 4.5)]))"
+                "(ns sample.client (:require [sample.record-write :as a]))
+(a/expect-int (get-in (a/patched (a/->Row 1 0.0)) [:row :n]))
+(a/expect-int (:n (a/reassigned)))
+(a/expect-int (:n (a/spread)))
+(update (a/->Row 1 0.0) :n (constantly \"wrong\"))
+(assoc-in (a/->Row 1 0.0) [:rate] nil)
+(apply update-in [(a/->Row 1 0.0) [:n] (constantly \\A)])
+(a/expect-int (:n (update (a/->Row 1 0.0) :n (constantly 2.5))))")
+        issues (:diagnostics result)]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") [5 6 7])
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest assoc-checks-and-coerces-primitive-record-fields
   (let [result (checked
                 "(ns sample.record-write (:require [clojure.spec.alpha :as s]))

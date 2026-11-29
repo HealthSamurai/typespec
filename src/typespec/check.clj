@@ -10333,14 +10333,19 @@
       (and (#{'take 'drop} head) f (empty? more))
       (let [amount (infer ctx f)
             limit (literal-transducer-limit f)
+            take? (= 'take head)
+            minimum (cond
+                      (nil? limit) 0
+                      take? (min lower limit)
+                      :else (max 0 (-' lower limit)))
             maximum (cond
                       (nil? limit) upper
-                      (= 'take head) (if upper (min upper limit) limit)
-                      upper (max 0 (- upper limit)))]
+                      take? (if upper (min upper limit) limit)
+                      upper (max 0 (-' upper limit)))]
         (record! ctx xf (t/prim :fn))
         (when-not (= t/never element)
           (assignable! ctx f amount (t/prim :number)))
-        (transducer-output element maximum))
+        (transducer-output element minimum maximum))
 
       (and (#{'map 'map-indexed 'filter 'remove 'take-while 'drop-while
               'keep 'keep-indexed 'mapcat 'partition-by} head) f (empty? more))

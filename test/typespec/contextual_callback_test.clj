@@ -247,6 +247,34 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest into-take-and-drop-prove-length-bounds-with-literal-counts
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::words (s/coll-of string? :kind vector? :min-count 3))
+(s/def ::pair (s/tuple string? string?))
+(s/fdef window :args (s/cat :words ::words) :ret ::pair)
+(defn window [words] (into [] (comp (drop 1) (take 2)) words))
+(s/fdef negative-drop :args (s/cat :words ::pair) :ret ::pair)
+(defn negative-drop [words] (into [] (drop -1) words))
+(s/fdef bounded-take :args (s/cat :words ::words) :ret (s/tuple string?))
+(defn bounded-take [words] (into [] (take 0.5) words))
+(s/fdef may-drop-all :args (s/cat :words ::pair :n number?) :ret ::pair)
+(defn may-drop-all [words n] (into [] (drop n) words))
+(s/fdef always-empty :args (s/cat :words ::pair) :ret ::pair)
+(defn always-empty [words] (into [] (take 0) words))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(a/window [\"a\" \"b\" \"c\"])
+(a/window [\"a\" \"b\"])
+(a/negative-drop [\"a\" \"b\"])
+(a/negative-drop [1 \"b\"])
+(a/bounded-take [\"a\" \"b\" \"c\" \"d\"])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 11 "TSP330-01"] ["api.clj" 13 "TSP330-01"]
+            ["client.clj" 3 "TSP330-01"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest into-keep-transducers-preserve-length-for-nonnil-callbacks
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [clojure.spec.alpha :as s]))
@@ -420,7 +448,7 @@
     (is (= [[9 "TSP2345"] [10 "TSP2345"] [13 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of string? :kind vector? :max-count 2)"
+    (is (= ["(s/coll-of string? :kind vector? :min-count 2 :max-count 2)"
             "nil?"
             "nil?"
             "(s/coll-of int? :kind vector? :max-count 3)"

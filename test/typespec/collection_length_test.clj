@@ -1006,7 +1006,7 @@
     (is (= [[8 "TSP330-02"] [9 "TSP330-02"] [14 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of int? :kind vector? :min-count 1 :max-count 2)"
+    (is (= ["(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of (t/or 0 int?) :kind set? :min-count 1 :max-count 3)"
             "(s/nilable (s/coll-of int? :kind seq? :min-count 1 :max-count 2))"
             "nil?"

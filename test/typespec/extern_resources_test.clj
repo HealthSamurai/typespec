@@ -82,6 +82,30 @@
           (is (nil? (get-in result [:env :vars 'app.text/missing])))
           (is (nil? (get-in result [:env :vars 'other.ns/decorate]))))))))
 
+(deftest sidecar-diagnostics-point-to-the-entry
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "app" "text.clj")]
+        (io/make-parents source)
+        (spit source "(ns app.text)\n(defn decorate {:t/sig '[string? :-> string?]} [text] text)")
+        (spit (io/file root "src" "app" "text.types.edn")
+              "#:app.text{
+                ;; Keys in a namespaced map use the declared namespace.
+                other.ns/foreign [int? :-> int?]
+                missing [string? :-> string?]
+                decorate [int? :-> int?]
+                :bad (t/missing string?)
+                :unresolved :app.text/absent}")
+        (let [issues (:diagnostics (main/run-check root nil {}))]
+          (is (= [[3 17 33 "TSP9003"]
+                  [4 17 24 "TSP9003"]
+                  [5 17 25 "TSP2790"]
+                  [6 22 41 "TSP9003"]
+                  [7 17 28 "TSP9003"]]
+                 (mapv (fn [{:keys [pos code]}] [(:row pos) (:col pos) (:end-col pos) code]) issues))
+              (pr-str issues))
+          (is (every? #(= "src/app/text.types.edn" (:file %)) issues)))))))
+
 (deftest file-externs-can-declare-branded-arguments-and-results
   (with-project []
     (fn [root]

@@ -6,14 +6,15 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [typespec.parse :as parse]
             [typespec.types :as t]
             [typespec.type-operators :as operators]
             [typespec.core-types :as core]))
 
 (def position {:row 1 :col 1 :end-row 1 :end-col 1})
 
-(defn diagnostic [path code message]
-  {:code code :severity :error :file (str path) :pos position :message message})
+(defn diagnostic [path code message & [pos]]
+  {:code code :severity :error :file (str path) :pos (or pos position) :message message})
 
 (defn- read-map [path]
   (with-open [r (java.io.PushbackReader. (io/reader path))]
@@ -24,6 +25,15 @@
       (when-not (identical? eof (edn/read opts r))
         (throw (ex-info "expected exactly one EDN map" {})))
       data)))
+
+(defn- read-sidecar [file]
+  (let [text (slurp file)
+        entries (read-map (java.io.StringReader. text))
+        form (first (:forms (parse/parse-string (str file) text)))
+        locations (into {}
+                        (map (fn [[k v]] [(parse/node->data k) {:key (:pos k) :value (:pos v)}]))
+                        (partition 2 (:children form)))]
+    [entries locations]))
 
 (defn- valid-resource? [resource]
   (and (string? resource)
@@ -87,7 +97,8 @@
   and :extern/resource as the original name. File provenance is unchanged."
   [root cfg & [files]]
   (let [diags (atom [])
-        error! #(swap! diags conj (diagnostic %1 "TSP9003" %2))
+        error! (fn [path message & [pos]]
+                 (swap! diags conj (diagnostic path "TSP9003" message pos)))
         paths (:externs cfg [])
         resources (:extern-resources cfg [])
         policy (:externs-core cfg :error)
@@ -106,40 +117,48 @@
                (try
                  (when (next owners)
                    (throw (ex-info (str "sidecar has several namespace owners " (pr-str (sort owners))) {})))
-                 (reduce
-                  (fn [acc [k form]]
-                    (try
-                      (when-not (or (qualified-symbol? k) (keyword? k))
-                        (throw (ex-info "extern key must be a qualified symbol or keyword" {})))
-                      (when (and owner
-                                 (if (symbol? k) (not= (str owner) (namespace k)) (not (qualified-keyword? k))))
-                        (throw (ex-info (str "sidecar expects a Var in " owner " or a qualified keyword") {})))
-                      (let [ctx {:aliases {} :imports {} :brands (and (true? (:brands cfg)) (symbol? k))
-                                 :operator-error (fn [code _ message] (throw (ex-info message {:code code})))
-                                 :fail (fn [bad] (throw (ex-info (str "not a type: " (pr-str bad)) {})))}
-                            ty (if (and (symbol? k) (seq? form) (every? vector? form))
-                                 (t/parse-sig ctx form)
-                                 (t/parse-type ctx form))
-                            _ (when (and (symbol? k) (not (#{:fn :all} (:t ty))))
-                                (throw (ex-info "extern var must have a callable signature" {})))
-                            bucket (if (symbol? k) :vars :specs)
-                            old (get-in acc [bucket k])
-                            builtin? (and (symbol? k) (or (= "clojure.core" (namespace k)) (contains? core/table k)))]
-                        (cond
-                          (and builtin? (not= :override policy))
-                          (do (error! f (str "extern " k " requires :externs-core :override")) acc)
-                          (and old (not (t/alpha-equivalent? ty (:type old))))
-                          (do (error! f (str "conflicting extern " k "; first declared in " (:extern/path old))) acc)
-                          :else (assoc-in acc [bucket k]
-                                          (cond-> {:type ty :source :extern :extern/path path
-                                                   :file (str f) :pos position :complete? true}
-                                            owner (assoc ::sidecar-owner owner)
-                                            resource? (assoc :extern/resource name)))))
-                      (catch Exception e
-                        (swap! diags conj (diagnostic f (get (ex-data e) :code "TSP9003")
-                                                       (str "invalid extern " (pr-str k) ": " (.getMessage e))))
-                        acc)))
-                  acc (sort-by (comp pr-str key) (if resource? (read-resource name) (read-map f))))
+                 (let [[entries locations] (case kind
+                                             :sidecar (read-sidecar f)
+                                             :resource [(read-resource name)]
+                                             [(read-map f)])]
+                   (reduce
+                    (fn [acc [k form]]
+                      (let [{key-pos :key value-pos :value} (get locations k)]
+                        (try
+                          (when-not (or (qualified-symbol? k) (keyword? k))
+                            (throw (ex-info "extern key must be a qualified symbol or keyword" {})))
+                          (when (and owner
+                                     (if (symbol? k) (not= (str owner) (namespace k)) (not (qualified-keyword? k))))
+                            (throw (ex-info (str "sidecar expects a Var in " owner " or a qualified keyword") {})))
+                          (let [ctx {:aliases {} :imports {} :brands (and (true? (:brands cfg)) (symbol? k))
+                                     :operator-error (fn [code _ message]
+                                                       (throw (ex-info message {:code code :pos value-pos})))
+                                     :fail (fn [bad]
+                                             (throw (ex-info (str "not a type: " (pr-str bad)) {:pos value-pos})))}
+                                ty (if (and (symbol? k) (seq? form) (every? vector? form))
+                                     (t/parse-sig ctx form)
+                                     (t/parse-type ctx form))
+                                _ (when (and (symbol? k) (not (#{:fn :all} (:t ty))))
+                                    (throw (ex-info "extern var must have a callable signature" {:pos value-pos})))
+                                bucket (if (symbol? k) :vars :specs)
+                                old (get-in acc [bucket k])
+                                builtin? (and (symbol? k) (or (= "clojure.core" (namespace k)) (contains? core/table k)))]
+                            (cond
+                              (and builtin? (not= :override policy))
+                              (do (error! f (str "extern " k " requires :externs-core :override") key-pos) acc)
+                              (and old (not (t/alpha-equivalent? ty (:type old))))
+                              (do (error! f (str "conflicting extern " k "; first declared in " (:extern/path old)) key-pos) acc)
+                              :else (assoc-in acc [bucket k]
+                                              (cond-> {:type ty :source :extern :extern/path path
+                                                       :file (str f) :pos (or key-pos position) :complete? true}
+                                                owner (assoc ::sidecar-owner owner)
+                                                resource? (assoc :extern/resource name)))))
+                          (catch Exception e
+                            (swap! diags conj (diagnostic f (get (ex-data e) :code "TSP9003")
+                                                           (str "invalid extern " (pr-str k) ": " (.getMessage e))
+                                                           (or (:pos (ex-data e)) key-pos)))
+                          acc))))
+                    acc (sort-by (comp pr-str key) entries)))
                  (catch Exception e (error! f (str "cannot read extern: " (.getMessage e))) acc))))
            {:vars {} :specs {}} (let [automatic (set (map #(.getCanonicalFile (project-file root %)) (keys sidecars)))]
                                 (concat (map (fn [[path owners]] [:sidecar path owners]) sidecars)
@@ -168,7 +187,8 @@
                                          #(operators/normalize env %
                                             (fn [code _ message]
                                               (swap! diags conj (diagnostic (:file entry) code
-                                                                             (str "invalid extern " k ": " message))))))])))
+                                                                             (str "invalid extern " k ": " message)
+                                                                             (:pos entry))))))])))
           scope (fn [specs] {:specs (merge specs source-specs)})
           specs (normalize (scope (:specs contracts)) (:specs contracts))
           vars (normalize (scope specs) (:vars contracts))]
@@ -218,18 +238,20 @@
                          (and owner (= :vars bucket)
                               (not (contains? (get-in env [:ns-defs owner]) (symbol (name k)))))
                          (do (swap! diags conj (diagnostic (:file ext) "TSP9003"
-                                                         (str "sidecar Var " k " has no declaration in checked source")))
+                                                         (str "sidecar Var " k " has no declaration in checked source")
+                                                         (:pos ext)))
                              env)
                          (and (some? factory-arity) (not (factory-signature? factory-arity (:type ext))))
                          (do (swap! diags conj (diagnostic (:file ext) "TSP2790"
                                                          (str "extern " k " must have the generated factory arity "
-                                                              factory-arity)))
+                                                              factory-arity) (:pos ext)))
                              env)
                          combined (assoc-in env [bucket k] combined)
                          source-contract?
                          (do (when (not (t/alpha-equivalent? (:type old) (:type ext)))
                                (swap! diags conj (diagnostic (:file ext) "TSP2790"
-                                                            (str "extern " k " conflicts with source contract in " (:file old)))))
+                                                            (str "extern " k " conflicts with source contract in " (:file old))
+                                                            (:pos ext))))
                              env)
                          :else
                          (assoc-in env [bucket k]
@@ -251,7 +273,7 @@
                            (if (seq refs)
                              (do (swap! diags conj (diagnostic (:file ext) "TSP9003"
                                                               (str "extern " k " refers to undefined types: "
-                                                                   (pr-str (sort refs)))))
+                                                                   (pr-str (sort refs))) (:pos ext)))
                                  (if (= :extern (get-in env [bucket k :source]))
                                    (assoc-in env [bucket k :complete?] false) env))
                              env)))

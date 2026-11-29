@@ -137,6 +137,34 @@
   (is (thrown? AssertionError (derive ::child :unqualified-parent)))
   (is (isa? (derive (make-hierarchy) :child :unqualified-parent) :child :unqualified-parent)))
 
+(deftest dispatch-can-use-literal-tuple-positions
+  (let [provider (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::row (s/or :text (s/tuple #{:text} string?)
+                        :count (s/tuple #{:count} int?)))
+(s/def ::reverse-row (s/or :text (s/tuple string? #{:text})
+                                :count (s/tuple int? #{:count})))
+(s/fdef by-first :args (s/cat :value ::row) :ret string?)
+(defmulti by-first first)
+(s/fdef by-nth :args (s/cat :value ::row) :ret string?)
+(defmulti by-nth #(nth % 0))
+(s/fdef by-second :args (s/cat :value ::reverse-row) :ret string?)
+(defmulti by-second (fn [value] (second value)))")
+        extension (parse/parse-string "extension.clj" "(ns extension (:require [api :as a]))
+(defmethod a/by-first :text [[_ value]] (subs value 1))
+(defmethod a/by-first :count [[_ value]] (str (inc value)))
+(defmethod a/by-nth :text [[_ value]] (subs value 1))
+(defmethod a/by-second :count [[value]] (str (inc value)))
+(defmethod a/by-first :default [[_ value]] (subs value 1))
+(a/by-first [:text \"ready\"])
+(a/by-first [:count 4])
+(a/by-first [:text 4])
+(a/by-nth [:text \"ready\"])
+(a/by-second [4 :count])")
+        result (check/check-files [extension provider] {})]
+    (is (= [["extension.clj" 6 "TSP2345"] ["extension.clj" 9 "TSP2345"]]
+           (locations result))
+        (pr-str (:diagnostics result)))))
+
 (deftest dispatch-can-project-literal-get-paths
   (let [provider (parse/parse-string "api.clj" "(ns api
   (:refer-clojure :rename {get-in lookup})

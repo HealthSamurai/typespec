@@ -1187,50 +1187,64 @@
 (defn- plain-dispatch-node? [node]
   (and (empty? (:directives node)) (not (tag-node node))))
 
-(defn- dispatch-field-access [ctx node]
+(defn- dispatch-position [op key]
+  (case op
+    first (when (nil? key) 0)
+    second (when (nil? key) 1)
+    nth (let [value (:val key)]
+          (when (and (= :num (:op key)) (integer? value) (<= 0 value Integer/MAX_VALUE))
+            (int value)))
+    nil))
+
+(defn- dispatch-access [ctx node]
   (when (= :list (:op node))
     (let [[head target key & more] (:children node)
           op (t/core-name ctx (:val head))
+          position (dispatch-position op key)
           keys (cond
                  (and (= :kw (:op head)) (nil? key)) [head]
-                 (and (= 'get op) (empty? more)) [key]
-                 (and (= 'get-in op) (= :vector (:op key)) (empty? more)) (:children key))]
-      (when (and (seq keys) (every? #(= :kw (:op %)) keys)
-                 (every? plain-dispatch-node? (into [node head target key] keys)))
-        {:target target :path (mapv :val keys)}))))
+                 (= 'get op) [key]
+                 (and (= 'get-in op) (= :vector (:op key))) (:children key))]
+      (when (and (empty? more) (every? plain-dispatch-node? (into [node head target key] keys)))
+        (cond
+          (some? position) {:target target :path [position]}
+          (and (seq keys) (every? #(= :kw (:op %)) keys)) {:target target :path (mapv :val keys)})))))
 
 (defn- dispatch-projection [file dispatch]
   (case (:op dispatch)
     :kw {:index 0 :path [(:val dispatch)] :arity 1}
-    :sym (when (and (= 'identity (t/core-name file (:val dispatch)))
-                    (plain-dispatch-node? dispatch))
-           {:index 0 :arity 1})
+    :sym (when (plain-dispatch-node? dispatch)
+           (let [op (t/core-name file (:val dispatch))]
+             (if (= 'identity op)
+               {:index 0 :arity 1}
+               (when-some [position (dispatch-position op nil)]
+                 {:index 0 :path [position] :arity 1}))))
     (:list :fn-lit)
     (when-let [{:keys [names parameters body] :as function} (dispatch-function file dispatch)]
       (let [[head value & extra] (:children body)
             ctx (update file :locals #(into (set %) names))
-            field (dispatch-field-access ctx body)
+            access (dispatch-access ctx body)
             target (cond
                      (= :sym (:op body)) body
-                     field (:target field)
+                     access (:target access)
                      (and (empty? extra) (= 'identity (t/core-name ctx (:val head)))) value)]
         (when (every? plain-dispatch-node? (into parameters [body head target]))
           (when-let [index (dispatch-parameter-index function target)]
             (cond-> {:index index :arity (count names)}
-              field (assoc :path (:path field)))))))
+              access (assoc :path (:path access)))))))
     nil))
 
 (defn- class-function-projection [file dispatch]
   (when-let [{:keys [names parameters body] :as function} (dispatch-function file dispatch)]
     (let [[head value & more] (:children body)
           ctx (update file :locals #(into (set %) names))
-          field (dispatch-field-access ctx value)
-          target (or (:target field) value)]
+          access (dispatch-access ctx value)
+          target (or (:target access) value)]
       (when (and (= 'class (t/core-name ctx (:val head))) (empty? more)
                  (every? plain-dispatch-node? (into parameters [body head value target])))
         (when-let [index (dispatch-parameter-index function target)]
           (cond-> {:kind :class :index index :arity (count names)}
-            field (assoc :path (:path field))))))))
+            access (assoc :path (:path access))))))))
 
 (defn- class-dispatch-projection [file dispatch]
   (when (plain-dispatch-node? dispatch)

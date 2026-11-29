@@ -10586,8 +10586,10 @@
                                  (if (= 'remove head) no yes)))
                     maximum (if (= t/never selected) 0 upper)]
                 (t/with-assumption
-                 (cond-> (length/with-bounds {:t :coll :kind kind :of (dissoc selected :fresh)} 0 maximum)
-                   (= :vector kind) (assoc :jvm-class "clojure.lang.PersistentVector"))
+                 (assoc (length/with-bounds {:t :coll :kind kind :of (dissoc selected :fresh)} 0 maximum)
+                        :jvm-class (if (= :vector kind)
+                                     "clojure.lang.PersistentVector"
+                                     "clojure.lang.LazySeq"))
                  (t/assumption source))))))))))
 
 (defmethod special 'clojure.set/select [ctx node _]

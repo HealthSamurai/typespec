@@ -1109,6 +1109,28 @@
             "(s/coll-of t/never :kind vector? :max-count 0)"]
            (mapv #(at r %) [2 3 4])))))
 
+(deftest filter-and-remove-preserve-sequential-results-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::input (s/coll-of string? :kind vector?))
+(s/def ::output (s/coll-of string? :kind sequential?))
+(s/fdef filtered :args (s/cat :xs ::input) :ret ::output)
+(defn filtered [xs] (filter seq xs))
+(s/fdef without-empty :args (s/cat :xs ::input))
+(defn without-empty [xs] (remove empty? xs))
+(s/fdef needs-seq :args (s/cat :xs sequential?) :ret int?)
+(defn needs-seq [_] 0)
+(s/fdef needs-vector :args (s/cat :xs vector?) :ret int?)
+(defn needs-vector [xs] (count xs))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/needs-seq (a/filtered [\"\" \"ok\"]))
+(a/needs-seq (a/without-empty [\"\" \"ok\"]))
+(a/needs-seq (filter seq []))
+(a/needs-vector (a/without-empty [\"ok\"]))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest filter-and-remove-keep-the-upper-bound-and-narrow-elements
   (let [r (checked "(filter some? [nil 2 3])
 (remove nil? [nil 2 3])

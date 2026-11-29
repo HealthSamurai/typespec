@@ -842,6 +842,46 @@
   (is (nil? (ex-message (ex-info nil nil nil))))
   (is (thrown? ClassCastException (ex-info "wrong cause" {} :cause))))
 
+(deftest direct-throw-uses-only-compatible-catch-types
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::problem (partial instance? IllegalArgumentException))
+(s/fdef handle :args (s/cat :problem ::problem) :ret int?)
+(defn handle [problem]
+  (try (throw problem)
+       (catch NullPointerException _ \"impossible\")
+       (catch IllegalArgumentException _ 7)))
+(s/fdef nullable :args (s/cat :problem (s/nilable ::problem)))
+(defn nullable [problem]
+  (try (throw problem)
+       (catch NullPointerException _ \"nil\")
+       (catch IllegalArgumentException _ 7)))
+(defn null-only []
+  (try (throw nil)
+       (catch IllegalArgumentException _ \"impossible\")
+       (catch NullPointerException _ 8)))
+(s/fdef hinted :ret int?)
+(defn hinted [^IllegalArgumentException problem]
+  (try (throw problem)
+       (catch NullPointerException _ \"still possible\")
+       (catch IllegalArgumentException _ 7)))
+(s/fdef covered :args (s/cat :problem ::problem))
+(defn covered [problem]
+  (try (throw problem)
+       (catch IllegalArgumentException _ 9)
+       (catch RuntimeException _ \"unreachable\")))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/handle (NumberFormatException.)))
+(inc (a/nullable nil))
+(inc (a/null-only))
+(inc (a/covered (NumberFormatException.)))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 19 "TSP2322"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (= "nil" (try (throw nil)
+                    (catch IllegalArgumentException _ :unreachable)
+                    (catch NullPointerException _ "nil")))))
+
 (deftest shadowed-catches-do-not-contribute-return-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef parse-port :args (s/cat :text string?) :ret int?)

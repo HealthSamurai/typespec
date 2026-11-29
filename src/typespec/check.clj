@@ -6028,19 +6028,49 @@
 (defmethod special 'fn* [ctx node _] (infer-fn ctx node nil))
 (defmethod special 'bound-fn [ctx node _] (infer-fn ctx node nil))
 
-(defn- catch-result-types [ctx clauses]
+(defn- direct-throw-classes [ctx body]
+  (let [[form & more] body
+        [operand & extra] (args-of form)]
+    (when (and (empty? more) (= 'throw (builtin-head ctx form)) operand (empty? extra))
+      (let [local (plain-local ctx operand)
+            type (cond
+                   (and (= :nil (:op operand)) (literal-node? operand)) t/nil-t
+                   (and local (not (env/tag-node operand))) (get-in ctx [:locals local]))
+            env (assoc (:env ctx) :strict-nil true)]
+        (when type
+          (let [classes (mapv (fn [member]
+                                (case (:t member)
+                                  :nil NullPointerException
+                                  :class (when-let [class (t/load-class (:name member))]
+                                           (when (.isAssignableFrom Throwable class) class))
+                                  nil))
+                              (t/members env type))]
+            (when (and (seq classes) (every? some? classes))
+              (cond-> classes
+                (contains? (:hinted ctx) local) (conj NullPointerException)))))))))
+
+(defn- catch-result-types [ctx clauses thrown]
   (let [imports (:imports (:file ctx))]
-    (loop [[clause & more] clauses, caught [], types []]
+    (loop [[clause & more] clauses, caught [], remaining thrown, types []]
       (if clause
         (let [[class-name local & body] (args-of clause)
               name (t/resolve-class imports (:val class-name))
               class (when name (t/load-class name))
-              shadowed? (and class (some #(.isAssignableFrom ^Class % class) caught))
+              reachable? (and (or (nil? class) (not-any? #(.isAssignableFrom ^Class % class) caught))
+                              (or (nil? remaining)
+                                  (some #(or (nil? class)
+                                             (.isAssignableFrom ^Class % class)
+                                             (.isAssignableFrom ^Class class %))
+                                        remaining)))
+              known-catch? (and class reachable? (.isAssignableFrom Throwable class))
               body-ctx (bind ctx (:val local) (if name (t/class-type name) t/unknown) :hinted true)
-              value (infer-body (cond-> body-ctx shadowed? (dissoc :recur-types)) body)]
+              value (infer-body (cond-> body-ctx (not reachable?) (dissoc :recur-types)) body)]
           (recur more
-                 (cond-> caught (and class (not shadowed?) (.isAssignableFrom Throwable class)) (conj class))
-                 (cond-> types (not shadowed?) (conj value))))
+                 (cond-> caught known-catch? (conj class))
+                 (if (and known-catch? (some? remaining))
+                   (filterv #(not (.isAssignableFrom ^Class class %)) remaining)
+                   remaining)
+                 (cond-> types reachable? (conj value))))
         types))))
 
 (defmethod special 'try [ctx node _]
@@ -6048,7 +6078,8 @@
         catch? #(= 'catch (env/head (:file ctx) %))
         finally? #(= 'finally (env/head (:file ctx) %))
         body (remove #(or (catch? %) (finally? %)) forms)
-        normal (apply t/union (infer-body ctx body) (catch-result-types ctx (filter catch? forms)))
+        normal (apply t/union (infer-body ctx body)
+                      (catch-result-types ctx (filter catch? forms) (direct-throw-classes ctx body)))
         cleanup (mapv #(infer-body ctx (args-of %)) (filter finally? forms))]
     (if (some #(= :never (:t %)) cleanup) t/never normal)))
 

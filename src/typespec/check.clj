@@ -10976,8 +10976,17 @@
 (defn- check-protocol-body [ctx method fixed body params expected receiver]
   (let [types (or (:params expected) (mapv #(env/pattern-type (:env ctx) (:file ctx) %) fixed))
         types (if receiver (assoc types 0 receiver) types)
-        method-ctx (reduce (fn [c [p ty]] (record! c p ty) (bind-pattern c p ty))
-                           (dissoc ctx :recur-types :load-time?) (map vector fixed types))
+        compiler-classes (concat (:compiler-params expected) (repeat nil))
+        method-ctx (reduce (fn [c [p ty class-name]]
+                             (record! c p ty)
+                             (let [bound (bind-pattern c p ty)
+                                   local (when (and class-name (= :sym (:op p)) (not (env/tag-node p))
+                                                    (not= "java.lang.Object" class-name))
+                                           (:val p))]
+                               (cond-> bound
+                                 local (assoc-in [:compiler-local-classes local] class-name)
+                                 (and local (not (t/primitives class-name))) (update :hinted conj local))))
+                           (dissoc ctx :recur-types :load-time?) (map vector fixed types compiler-classes))
         actual (infer-body method-ctx body)
         result-node (or (last body) params method)]
     (when expected
@@ -11066,6 +11075,7 @@
               :when (= 1 (count candidates))]
         (let [{:keys [ret] parameter-classes :params} (first candidates)
               expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
+                        :compiler-params (into [nil] parameter-classes)
                         :ret (java-implementation-return ret)
                         :java-return ret
                         :implementation (str (java/short-name class-name) "." (:val method))}]

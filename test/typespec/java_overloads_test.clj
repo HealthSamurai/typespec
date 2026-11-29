@@ -134,6 +134,27 @@
     (is (re-find #"primitive result double cannot implement return type int"
                  (:message (first issues))))))
 
+(deftest reify-parameters-retain-compiler-classes
+  (let [file (parse/parse-string "app.clj" "(ns app
+  (:import [java.io FilenameFilter] [java.util.function IntToDoubleFunction]))
+(set! *warn-on-reflection* true)
+(reify FilenameFilter
+  (accept [_ directory filename]
+    (and (.isDirectory directory)
+         (.endsWith filename \".edn\"))))
+(reify FilenameFilter
+  (accept [_ _ filename]
+    (.endsWith filename 23)))
+(reify IntToDoubleFunction (applyAsDouble [_ n] (double n)))
+(reify IntToDoubleFunction (applyAsDouble [_ n] n))")
+        issues (:diagnostics (check/check-files [file] {}))
+        strict-issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[10 "TSP2345"] [12 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= [6 7 10] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) strict-issues)))
+        (pr-str strict-issues))))
+
 (deftest metadata-map-tags-participate-in-interop-and-project-contracts
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn upper ^{:tag String} [^{:tag String} ^Long text]

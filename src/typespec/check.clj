@@ -2934,12 +2934,11 @@
                 (when *rets* (swap! *rets* assoc sym type))
                 type))))))
 
-(defn- initializer-type [ctx sym {:keys [file node literal? constructor]}]
+(defn- initializer-type [ctx sym {:keys [file node literal?]}]
   (or (get @*rets* sym)
       (do (swap! *rets* assoc sym t/unknown)
           (let [context {:env (:env ctx) :file file :opts (:opts ctx)
                          :locals {} :preserve-literals? true :load-time? true}
-                node (cond-> node constructor (assoc-in [:children 0 :val] constructor))
                 type (dissoc (quietly context node) :fresh)
                 type (cond-> type literal? (vary-meta assoc ::literal-var true))]
             (swap! *rets* assoc sym type)
@@ -13012,16 +13011,17 @@
               (apply-type ctx ft types node (str (:val h))))))
         (call-typed-value ctx node h (get-in ctx [:locals (:val h)]) args nil))
       :else
-      (let [sym (:val h) n (name sym) head (env/head file node)
+      (let [sym (:val h) n (name sym) source-head (env/head file node)
             resolved (env/resolve-sym file sym)
             own? (and (nil? (namespace resolved))
-                      (contains? (get-in (:env ctx) [:ns-defs (:ns file)]) head))
+                      (contains? (get-in (:env ctx) [:ns-defs (:ns file)]) source-head))
+            head (or (when-not own? (t/core-name file sym)) source-head)
             core-sym (if (namespace head) head (symbol "clojure.core" (name head)))
             extern? (= :extern (get-in ctx [:env :vars core-sym :source]))
             has-rule? (and (not own?) (not extern?) (not= (get-method special head) (get-method special ::none)))
             ;; An unqualified, unreferred head names a contract only when this
             ;; namespace itself defines that macro: never a function or core form.
-            local-sym (symbol (str (:ns file)) (name head))
+            local-sym (symbol (str (:ns file)) (name source-head))
             contract-sym (cond (namespace resolved) resolved
                                (contains? (:macros (:env ctx)) local-sym) local-sym)
             origin (when contract-sym (get-in ctx [:env :var-imports contract-sym]))

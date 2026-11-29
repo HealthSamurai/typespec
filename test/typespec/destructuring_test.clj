@@ -14,6 +14,26 @@
 (defn- locations [issues]
   (mapv (juxt (comp :row :pos) :code) issues))
 
+(deftest renamed-core-calls-preserve-collection-shapes-and-callback-context
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label string?)
+(s/fdef consume :args (s/cat :opts (s/keys :req-un [::label]) :entry (s/tuple string? int?)) :ret string?)
+(defn consume [{:keys [label]} [name count]] (str label name count))")
+        client (parse/parse-string "client.clj" "(ns client
+  (:refer-clojure :rename {array-map row vector tuple mapv transform})
+  (:require [api :as a] [clojure.spec.alpha :as s]))
+(a/consume (row :label \"ready\") (tuple \"root\" 7))
+(a/consume (row :label 42) (tuple \"root\" 7))
+(a/consume (row :label \"ready\") (tuple 42 7))
+(let [row (fn [_ _] {:label 42})]
+  (a/consume (row :label \"ready\") (tuple \"root\" 7)))
+(s/fdef strip :args (s/cat :input (s/coll-of string? :kind vector?)) :ret vector?)
+(defn strip [input] (transform #(subs % 1) input))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest mapping-over-maps-passes-typed-entries-to-the-callback
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of keyword? string?))

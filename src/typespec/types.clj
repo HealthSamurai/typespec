@@ -1913,28 +1913,29 @@
             [(apply max (map first ranges))
              (when-let [uppers (seq (keep second ranges))] (apply min uppers))]))))))
 
-(defn- count-preserving-vector [ctx form seen]
+(defn- count-preserving-input [ctx form seen]
   (cond
-    (qualified-keyword? form) (named-spec-input ctx form seen count-preserving-vector)
+    (qualified-keyword? form) (named-spec-input ctx form seen count-preserving-input)
     (= 'vector? (core-name ctx form)) {:t :coll :kind :vector :of unknown}
+    (= 'string? (core-name ctx form)) (prim :string)
     (and (seq? form) (= :s/coll-of (type-form-op ctx (first form))))
     (when-let [{:keys [kind into]} (spec-option-map (drop 2 form))]
       (when (and (= 'vector? (core-name ctx kind)) (nil? into))
         (let [model (parse-type ctx form)]
           (when (= :vector (:kind model)) model))))))
 
-(defn- vector-count-spec [ctx forms]
+(defn- count-range-spec [ctx forms]
   (when (= 2 (count forms))
     (let [[source predicate] forms]
       (when-let [[minimum maximum] (read-predicate-body ctx predicate count-range-predicate)]
-        (when-let [vector-type (count-preserving-vector ctx source #{})]
-          (let [[lower upper] (length/bounds vector-type)
+        (when-let [input (count-preserving-input ctx source #{})]
+          (let [[lower upper] (length/bounds input)
                 lower (max lower minimum)
                 upper (if maximum (min (or upper maximum) maximum) upper)]
             (with-meta (if (or (> lower Integer/MAX_VALUE) (and upper (> lower upper)))
                          never
-                         (length/with-bounds vector-type lower upper))
-              (meta vector-type))))))))
+                         (length/with-bounds input lower upper))
+              (meta input))))))))
 
 (defn- scalar-brand-base? [base]
   (or (and (= :prim (:t base))
@@ -1996,7 +1997,7 @@
         :s/or (vary-meta (apply union (map p (take-nth 2 (drop 2 form))))
                          assoc ::shape-form 's/or ::spec-tags (vec (take-nth 2 (rest form))))
         :t/or (vary-meta (apply union (map p (rest form))) assoc ::shape-form 't/or)
-        :s/and (if-let [counted (when (:spec? ctx) (vector-count-spec ctx (rest form)))]
+        :s/and (if-let [counted (when (:spec? ctx) (count-range-spec ctx (rest form)))]
                  (vary-meta counted assoc ::shape-form (first form))
                  (vary-meta
                   (if (:spec? ctx)

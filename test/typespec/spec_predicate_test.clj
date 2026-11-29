@@ -1497,6 +1497,28 @@
            (mapv (juxt (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest spec-count-bounds-string-length-in-utf16
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/and string? #(= 2 (count %))))
+(s/def ::short (s/and string? #(<= 1 (count %) 3)))
+(s/fdef second-char :args (s/cat :text ::pair) :ret char?)
+(defn second-char [text] (get text 1))
+(s/fdef first-char :args (s/cat :text ::short) :ret char?)
+(defn first-char [text] (get text 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/second-char \"ab\")
+(a/second-char \"😀\")
+(a/second-char \"a\")
+(a/second-char \"long\")
+(a/first-char \"é\")
+(a/first-char \"\")
+(a/first-char \"long\")")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spec-and-preserves-homogeneous-collection-inputs
   (let [domain (parse/parse-string "domain.clj" "(ns domain
   (:refer-clojure :exclude [vector?])

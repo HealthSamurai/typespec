@@ -10705,7 +10705,7 @@
           calls (cond-> [] empty-call? (conj []) true (conj args))
           step (probe ctx #(first (reduction-step % f (reduction-function % f calls) args)))]
       (cond
-        (t/sub? (:env ctx) step acc) acc
+        (t/sub-preserving-map-keys? (:env ctx) step acc) acc
         (= :unknown (:t step)) nil
         (= iterations 7) nil
         :else (recur (join-accumulator ctx acc (widen (dissoc step :fresh))) (inc iterations))))))

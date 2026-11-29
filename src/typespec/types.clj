@@ -345,6 +345,7 @@
   The solver binds it; ordinary gradual checks keep the lenient rule."
   false)
 (def ^:dynamic ^:private *contract-subtyping* false)
+(def ^:dynamic ^:private *preserve-map-keys* false)
 
 (defn- inconclusive! [reason]
   (when *inconclusive* (swap! *inconclusive* conj reason))
@@ -519,6 +520,13 @@
        (not (:complete-keys? target))
        (not (length/constrained? target))
        (every? #{unknown any} (vals (:opt target)))))
+
+(defn- map-keys-fit? [source target]
+  (or (not *preserve-map-keys*) (not (:complete-keys? target))
+      (and (:complete-keys? source) (not (:map-index source))
+           (every? (fn [[k v]]
+                     (or (= never v) (contains? (:req target) k) (contains? (:opt target) k)))
+                   (concat (:req source) (:opt source))))))
 
 (defn- map-sub? [env s t]
   (let [required (fn [[k tv]]
@@ -795,7 +803,7 @@
                               (inconclusive! :collection-length))
                       false)
       (= :map st) (case tt
-                    :map (map-sub? env s t)
+                    :map (and (map-keys-fit? s t) (map-sub? env s t))
                     :prim (contains? #{:map :coll} (:name t))
                     :coll (map-as-collection? env s t)
                     :map-of (and (map-length-fits? s t)
@@ -817,7 +825,9 @@
                        :coll (map-as-collection? env s t)
                        :map (if (:map-index t)
                               (map-sub? env {:map-index s} t)
-                              (empty? (:req t)))
+                              (and (empty? (:req t))
+                                   (or (not *preserve-map-keys*) (not (:complete-keys? t))
+                                       (= 0 (:max-count s)))))
                        :class (if-let [cname (:jvm-class s)]
                                 (class-sub? cname (:name t))
                                 (prim-is-class? :map (:name t)))
@@ -963,6 +973,12 @@
     (do (run! inconclusive! (:reasons result))
         (= :proved (:status result)))
     (ordinary-sub? env s t)))
+
+(defn sub-preserving-map-keys?
+  "Containment that retains known key absence when proving a loop invariant."
+  [env source target]
+  (binding [*preserve-map-keys* true]
+    (sub? env source target)))
 
 (defn sub-result
   "Companion to sub?: {:status :proved|:mismatch|:inconclusive :reasons #{...}}.

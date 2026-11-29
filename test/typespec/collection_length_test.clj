@@ -646,6 +646,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest reducer-invariants-retain-keys-added-on-later-steps
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::rows (s/coll-of (s/tuple string? string? string?) :kind vector?))
+(s/fdef index-files :args (s/cat :rows ::rows))
+(defn index-files [rows]
+  (reduce (fn [acc [p ext blob]]
+            (if (contains? #{\"json\" \"tgz\"} ext)
+              (assoc-in acc [p ext] blob)
+              acc))
+          {} rows))")
+        client (parse/parse-string "client.clj" "(ns client (:require [clojure.spec.alpha :as s] [api :as a]))
+(s/fdef inspect-index :args (s/cat :rows :api/rows) :ret string?)
+(defn inspect-index [rows]
+  (let [file (get (a/index-files rows) \"example\")]
+    (if (and (contains? file \"json\") (contains? file \"tgz\"))
+      (subs 42 0)
+      \"missing\")))
+(inspect-index [[\"example\" \"json\" \"one\"]])
+(inspect-index [[\"example\" \"tgz\" 42]])")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest reduce-imports-nonempty-specs-across-namespaces
   (let [api (parse/parse-string
              "groups.clj"

@@ -5,6 +5,7 @@
          '[typespec.parse :as parse]
          '[typespec.check :as check]
          '[typespec.main :as main]
+         '[typespec.types :as t]
          '[typespec.externs :as externs])
 (import '[java.security MessageDigest] '[java.util HexFormat])
 (assert (>= (.feature (Runtime/version)) 25) "Use JDK >=25 (Java catalogue baseline)")
@@ -83,9 +84,20 @@
   (assert (= "(s/map-of t/unknown (s/coll-of t/unknown :kind vector? :min-count 1))"
              (main/type-at result "src/fhir/registry/index.clj" 274 22))
           "Expected group-by in reindex-tgz to keep each group's non-empty vector type")
-  (assert (= "(s/map-of string? (s/map-of string? t/unknown))"
-             (main/type-at result "src/fhir/registry/gcs.clj" 191 32))
-          "Expected assoc-in in re-index to infer both levels of the artifact index")
+  (let [index (some (fn [{:keys [file pos type]}]
+                      (when (and (= "src/fhir/registry/gcs.clj" file)
+                                 (= [191 32] ((juxt :row :col) pos)))
+                        type))
+                    (:types result))
+        env (:env result)
+        branches (t/members env index)
+        entries (mapcat #(t/members env (:v %)) branches)]
+    (assert (and (seq branches)
+                 (every? #(and (= :map-of (:t %)) (= (t/prim :string) (:k %))) branches)
+                 (every? :complete-keys? entries)
+                 (= #{#{"json"} #{"tgz"} #{"json" "tgz"}}
+                    (into #{} (map (comp set keys :req)) entries)))
+            "Expected assoc-in in re-index to retain each extension and permit both for one package"))
   (when (= mode "contracts")
     (let [semver-file "src/fhir/registry/semver.clj"
           latest-type (main/type-at result semver-file 81 3)

@@ -797,6 +797,42 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-and-keeps-map-requirements-in-every-dispatch-branch
+  (let [rules (parse/parse-string "rules.clj" "(ns rules (:require [demo.registry :as reg]))
+(reg/def ::base [:map [:id :int] [:kind :keyword]])
+(reg/def ::text [:map [:text :string]])
+(reg/def ::count [:map [:number :int]])
+(reg/def ::item
+  [:and ::base [:multi {:dispatch :kind} [:text ::text] [:count ::count]]])
+(reg/def ::opposite
+  [:and [:multi {:dispatch :kind} [:text ::text] [:count ::count]]
+        [:map [:kind [:= :text]] [:ok :boolean]]])")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [rules :as r]))
+(m/defn text :- :string [row :- [:map [:text :string]]] (subs (:text row) 0))
+(m/defn count-text :- :string [row :- [:map [:number :int]]] (str (inc (:number row))))
+(m/defn render :- :string [{:keys [kind id] :as row} :- ::r/item]
+  (case kind :text (str id (text row)) :count (str id (count-text row))))
+(m/defn opposite :- :string [row :- ::r/opposite] (text row))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render {:id 1 :kind :text :text \"abc\"})
+(a/render {:id 2 :kind :count :number 3})
+(a/render {:id 1 :kind :text})
+(a/render {:kind :count :number 3})
+(a/render {:id 1 :kind :unknown :text \"abc\"})
+(a/render {:id 1 :kind :text :text 9})
+(a/opposite {:kind :text :ok true :text \"abc\"})
+(a/opposite {:kind :count :ok true :number 9})
+(a/opposite {:kind :text :text \"abc\"})")
+        issues (:diagnostics (check/check-files [client rules api]
+                                               {:macro-contracts
+                                                '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                                           :registry-def demo.registry/def}}}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]
+            ["client.clj" 9 "TSP2322"] ["client.clj" 9 "TSP2741"] ["client.clj" 10 "TSP2741"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-keyword-dispatch-checks-implicit-map-tags
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [malli.experimental :as m]))

@@ -927,6 +927,21 @@
                             row row))]
     {:t :map :req (refine required) :opt (refine optional)}))
 
+(defn conjoin-open-map-rows
+  "Keep the field constraints of two bounded unions of open map shapes."
+  [left right]
+  (let [left (bounded-branches (members {} left))
+        right (bounded-branches (members {} right))
+        open-row? #(and (= :map (:t %)) (not (or (:complete-keys? %) (:map-index %) (:record %))))]
+    (when (and (seq left) (seq right) (<= (* (count left) (count right)) 64)
+               (every? open-row? left) (every? open-row? right))
+      (apply union
+             (for [a left, b right
+                   :let [shape (merge-spec-maps {} #{} a b)]]
+               (if (some #{never} (vals (:req shape)))
+                 never
+                 (assoc shape :inferred true)))))))
+
 ;; ---- printing ----
 
 (def ^:dynamic *cur-ns* nil)

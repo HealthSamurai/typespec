@@ -135,6 +135,15 @@
     (when (and (seq types) (every? (comp ::plain-map meta) types))
       (reduce merge-malli-maps types))))
 
+(defn- malli-and-type [read-schema children]
+  (when-let [[first-type & more] (seq (keep read-schema children))]
+    (-> (reduce (fn [left right]
+                  (or (t/conjoin-open-map-rows left right)
+                      (t/predicate-intersection [left right])))
+                first-type more)
+        (vary-meta dissoc ::plain-map)
+        (vary-meta assoc ::t/unchecked-contract true))))
+
 (defn- malli-literal-type [node]
   (when (empty? (:directives node))
     (case (:op node)
@@ -232,7 +241,7 @@
                                     (or (= :schema kind)
                                         (and (= :kw (:op child)) (qualified-keyword? (:val child)))))
                            (read-schema child)))
-        :and (some-> (t/predicate-intersection (keep read-schema children)) (vary-meta dissoc ::plain-map))
+        :and (malli-and-type read-schema children)
         :merge (malli-merge-type read-schema children)
         :multi (malli-multi-type read-schema args)
         :maybe (when (= 1 (count children))

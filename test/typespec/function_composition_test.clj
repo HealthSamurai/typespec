@@ -11,6 +11,23 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest local-calls-keep-literal-identifiers-in-context
+  (let [api (parse/parse-string "options.clj" "(ns options (:require [clojure.spec.alpha :as s]))
+(s/fdef mode-label :args (s/cat :mode #{::current ::previous}) :ret string?)
+(defn mode-label [mode] (name mode))
+(s/fdef flag-label :args (s/cat :flag #{'ready 'stopped}) :ret string?)
+(defn flag-label [flag] (name flag))")
+        client (parse/parse-string "client.clj" "(ns client (:require [options :as o]))
+(defn current [] (letfn [(label [mode] (o/mode-label mode))] (label ::o/current)))
+(defn saved [] (let [label (fn [mode] (o/mode-label mode))] (label ::o/previous)))
+(defn flag [] (letfn [(label [flag] (o/flag-label flag))] (label 'ready)))
+(defn invalid [] (letfn [(label [mode] (o/mode-label mode))] (label ::o/invalid)))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #":options/invalid" (:message (first issues))))))
+
 (deftest nested-callback-results-receive-their-own-contracts
   (let [provider (parse/parse-string "render.clj" "(ns render (:require [clojure.spec.alpha :as s]))
 (s/def ::renderer (s/fspec :args (s/cat :text string?) :ret string?))

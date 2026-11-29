@@ -1758,7 +1758,7 @@
     (is (= [":done" "java.util.concurrent.Future" "java.util.concurrent.Future"
             "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
-            "(s/coll-of t/never :kind seq?)" "t/never" "keyword?"]
+            "(s/coll-of t/never :kind seq?)" "t/never" ":local"]
            (mapv #(main/type-at r "app.clj" % 1) (range 5 13))))))
 
 (deftest with-test-exposes-wrapped-definitions-across-namespaces

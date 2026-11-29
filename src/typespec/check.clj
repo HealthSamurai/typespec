@@ -2404,21 +2404,29 @@
              ty)
      (:platform ty) (assoc :platform true))))
 
+(defn- finite-literal-type? [type predicate]
+  (let [alternatives (if (= :union (:t type)) (:types type) [type])]
+    (and (<= (count alternatives) 16)
+         (every? #(and (#{:lit :nil} (:t %)) (predicate (:val %))) alternatives))))
+
 (defn- inferred-return-type [ctx form result]
-  (let [result (dissoc result :fresh)
-        alternatives (if (= :union (:t result)) (:types result) [result])]
+  (let [result (dissoc result :fresh)]
     (if (and (= 'case (builtin-head ctx form))
-             (<= (count alternatives) 16)
-             (every? #(or (= :nil (:t %)) (and (= :lit (:t %)) (keyword? (:val %)))) alternatives))
+             (finite-literal-type? result #(or (nil? %) (keyword? %))))
       result
       (widen result true))))
 
 (defn- direct-callback-context
   ([types] (direct-callback-context types true))
   ([types widen?]
-   (with-meta {:t :fn :arities [{:params (if widen? (mapv #(widen (dissoc % :fresh)) types) types)
-                                 :ret t/unknown}]}
-     {::actual-call true})))
+   (let [params (if widen?
+                  (mapv (fn [type]
+                          (let [type (dissoc type :fresh)]
+                            (if (finite-literal-type? type ident?) type (widen type))))
+                        types)
+                  types)]
+     (with-meta {:t :fn :arities [{:params params :ret t/unknown}]}
+       {::actual-call true}))))
 
 (defn- vector-member? [member]
   (or (= :vector (:kind member))

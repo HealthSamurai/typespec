@@ -96,6 +96,35 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest nominal-record-contracts-preserve-declared-key-types
+  (let [result (checked
+                "(ns sample.records (:require [clojure.spec.alpha :as s]))
+(defrecord Entry [^long ledger-id ^double score ^String note])
+(defrecord Other [^long ledger-id ^double score])
+(s/fdef metrics :args (s/cat :entry #(instance? Entry %))
+  :ret (s/tuple int? double? int? int? double? int? true?))
+(defn metrics [entry]
+  (let [{:keys [ledger-id] :or {ledger-id :unused}} entry
+        key :score]
+    [(:ledger-id entry)
+     (get entry :score)
+     ledger-id
+     (get-in entry [:ledger-id])
+     (get entry key)
+     (val (find entry :ledger-id))
+     (contains? entry :ledger-id)]))"
+                "(ns sample.client (:require [sample.records :as r]) (:import [sample.records Entry Other]))
+(let [[id score] (r/metrics (Entry. 5 1.25 :note))] (inc id) (+ score 0.25))
+(r/metrics (Other. 1 2.5))
+(subs (:ledger-id (Entry. 1 2.5 \"note\") \"missing\") 0)
+(inc (get (Entry. 1 2.5 \"note\") :note))
+(inc (get (Entry. 1 2.5 \"note\") :ledger_id))")
+        issues (:diagnostics result)]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 5 "TSP210-01"] ["client.clj" 6 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest imported-record-contracts-require-the-source-class
   (let [result (checked
                 "(ns records.provider-data)

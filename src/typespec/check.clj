@@ -149,6 +149,20 @@
   (when-let [cname (second (:java-map-classes member))]
     (t/platform (t/class-type cname) (java/short-name cname))))
 
+(defn- source-record-member? [env member]
+  (and (= :class (:t member)) (contains? (:record-classes env) (:name member))))
+
+(defn- source-record-field [env member k]
+  (when (and (simple-keyword? k) (source-record-member? env member))
+    (let [field (get-in env [:source-class-imports :instance-fields (:name member) (munge (name k))])]
+      (when (= k (:record-key field)) field))))
+
+(defn- source-record-field-type [{:keys [class-name]}]
+  (case class-name
+    "long" {:t :class :name "java.lang.Long"}
+    "double" {:t :class :name "java.lang.Double"}
+    t/unknown))
+
 (defn- lookup-key [ctx ty k & [path?]]
   (let [env (:env ctx)
         ms (remove #(= :nil (:t %)) (t/members env ty))
@@ -166,7 +180,9 @@
                            :else [:missing nil])
                 :map-of (indexed-map-entry env m k)
                 :coll (if (and path? (nil? (:kind m))) loose [:not-map nil])
-                :class (if-let [value (java-map-value-type m)] [:opt value] loose)
+                :class (if-let [field (source-record-field env m k)]
+                         [:req (source-record-field-type field)]
+                         (if-let [value (java-map-value-type m)] [:opt value] loose))
                 (:unknown :any :var :rigid :ivar) loose
                 :prim (cond
                         (or (= :map (:name m)) (and path? (= :coll (:name m)))) loose
@@ -3109,8 +3125,7 @@
            :reasons #{reason}))
 
 (defn- record-member? [env member]
-  (or (:record member)
-      (and (= :class (:t member)) (contains? (:record-classes env) (:name member)))))
+  (or (:record member) (source-record-member? env member)))
 
 (defn- noncallable-record [env members]
   (some #(when (and (record-member? env %) (not (t/sub? env % (t/class-type "clojure.lang.IFn")))) %)
@@ -5437,6 +5452,10 @@
              (recur ctx domain key-type)
              t/unknown))
     :map-of (found-map-entry key-type (read-map-of ctx source key-type t/never) true)
+    :class (if-let [field (when (= :lit (:t key-type))
+                            (source-record-field (:env ctx) source (:val key-type)))]
+             (found-map-entry key-type (source-record-field-type field) false)
+             t/unknown)
     t/unknown))
 
 (defn- vector-element-at [member index]
@@ -5577,7 +5596,8 @@
         (contains? (:req source) key) true
         (= t/never (get (:opt source) key)) false
         (and (:complete-keys? source) (not (contains? (:opt source) key))) false))
-    (and (= :map-of (:t source)) (= 0 (:max-count source))) false))
+    (and (= :map-of (:t source)) (= 0 (:max-count source))) false
+    (source-record-field env source (:val key-type)) true))
 
 (defmethod special 'contains? [ctx node _]
   (let [[target key-node :as args] (args-of node)
@@ -5623,7 +5643,7 @@
     (read-key ctx type (:val key-node) key-node not-found t/unknown)
     (let [env (:env ctx)
           source (eff ctx type)
-          keys (when (some #(= :map (:t %)) (t/members env source))
+          keys (when (some #(or (= :map (:t %)) (source-record-member? env %)) (t/members env source))
                  (finite-map-keys env key-type map-lookup-key))]
       (if keys
         (t/with-assumption
@@ -5634,12 +5654,14 @@
 (defn- read-java-map-get [members not-found]
   (apply t/union not-found (keep java-map-value-type members)))
 
-(defn- get-source-kind [member]
+(defn- get-source-kind [env member]
   (cond
     (#{:nil :never} (:t member)) (:t member)
     (indexed-get-source? member) :indexed
     (set-type? member) :set
-    (or (#{:map :map-of} (:t member)) (= (t/prim :map) (t/strip member))) :map
+    (or (#{:map :map-of} (:t member))
+        (= (t/prim :map) (t/strip member))
+        (source-record-member? env member)) :map
     (second (:java-map-classes member)) :java-map
     (or (= {:t :class :name "java.lang.Object"} (t/strip member))
         (unsupported-lookup-member? member get-lookup-classes)) :fallback
@@ -5657,7 +5679,7 @@
             not-found (if default (infer ctx default) t/nil-t)
             env (:env ctx)
             members (t/members env source)
-            groups (group-by get-source-kind members)
+            groups (group-by (partial get-source-kind env) members)
             kinds (set (keys (dissoc groups :nil :never)))
             assumption (or (t/assumption source) (t/assumption key-type))]
         (cond
@@ -5737,7 +5759,7 @@
 (defn- literal-path-step [ctx source node value]
   (let [env (:env ctx)
         path-source-kind (fn [member]
-                           (case (get-source-kind member)
+                           (case (get-source-kind env member)
                              :set :set
                              :java-map :java-map
                              :fallback :absent

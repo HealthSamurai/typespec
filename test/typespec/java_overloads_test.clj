@@ -551,6 +551,18 @@
     (is (= ["int" "int" "int" "String" "int" "Class"]
            (mapv #(main/type-at result "qualified.clj" % 1) [3 4 5 6 15 16])))))
 
+(deftest java-parameter-tags-select-static-overloads
+  (let [source (parse/parse-string "static.clj" "(ns static)
+(^[String] Integer/parseInt \"42\")
+(^[CharSequence] Integer/parseInt \"42\")
+(^{:param-tags [Object]} String/valueOf nil)
+(^[int] String/valueOf \"label\")
+(^[_] String/valueOf \"label\")")
+        issues (:diagnostics (check/check-files [source] {}))]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest qualified-instance-parameter-tags-select-a-single-jvm-overload
   (let [source "(ns example.param-tags (:import [java.io InputStream ByteArrayInputStream]))
 (defn stream [] (ByteArrayInputStream. (byte-array [7])))

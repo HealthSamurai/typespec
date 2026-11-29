@@ -12689,7 +12689,8 @@
           (constructor-call ctx node (t/resolve-class (:imports file) constructor-sym) args)
           cname (if (and (> (count n) 1) (str/starts-with? n "."))
                   (qualified-instance-call ctx node h cname args)
-                  (java-call ctx node h cname n true args :no-methods))
+                  (java-call ctx node h cname n true args :no-methods
+                             {:tags (java-parameter-tags h)}))
           (contains? (:macros (:env ctx)) (:sym (resolve-var (assoc ctx :quiet true) sym h)))
           (do (report! ctx h "TSP7031" (str "macro " sym " is not described: its body is not checked") :severity :warning)
               t/unknown)

@@ -529,6 +529,35 @@
     (is (= ["0" "0" "2" "0"]
            (mapv #(second (re-find #"is called with (\d+) argument" (:message %))) ds)))))
 
+(deftest for-preserves-generator-bounds-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/coll-of int? :kind vector? :count 2))
+(s/fdef sum-shifted :args (s/cat :xs ::pair) :ret int?)
+(defn sum-shifted [xs]
+  (reduce (fn [a b] (+ a b)) (for [x xs :let [y (inc x)]] y)))
+(s/fdef pairwise :args (s/cat :xs ::pair :ys ::pair)
+  :ret (s/coll-of int? :kind seq? :count 4))
+(defn pairwise [xs ys] (for [x xs y ys] (+ x y)))
+(s/fdef requires-two :args (s/cat :xs ::pair) :ret int?)
+(defn requires-two [xs] (reduce + xs))
+(s/fdef unsafe-filtered :args (s/cat :xs ::pair) :ret int?)
+(defn unsafe-filtered [xs]
+  (reduce (fn [a b] (+ a b)) (for [x xs :when (pos? x)] x)))
+(s/fdef empty-rows :args (s/cat) :ret (s/coll-of int? :kind seq? :count 0))
+(defn empty-rows [] (for [x [1 2] :while true y []] y))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/sum-shifted [1 2]))
+(a/sum-shifted [1])
+(a/requires-two (vec (for [x [1 2] :when true] x)))
+(a/requires-two (vec (for [x [1 2] y [3 4]] (+ x y))))
+(a/requires-two (vec (for [x [0 1] :while (pos? x)] x)))")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 13 "TSP210-01"] ["api.clj" 13 "TSP2554"]
+            ["client.clj" 3 "TSP330-01"] ["client.clj" 5 "TSP330-01"] ["client.clj" 6 "TSP330-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest reduce-imports-nonempty-specs-across-namespaces
   (let [api (parse/parse-string
              "groups.clj"

@@ -1600,6 +1600,16 @@
     [size size]
     (length/bounds member)))
 
+(defn- sequence-summary [ctx source]
+  (let [parts (for [member (t/members (:env ctx) source)
+                    :let [element (elem-type ctx member)
+                          [lo hi] (if (= t/never element) [0 0] (sequence-member-bounds member))]]
+                {:lower lo :upper hi
+                 :element (if (= 0 hi) t/never element)})]
+    {:lower (apply min (map :lower parts))
+     :upper (when (every? :upper parts) (apply max (map :upper parts)))
+     :element (t/with-assumption (apply t/union (map :element parts)) (t/assumption source))}))
+
 (defn- positional-bounds? [member]
   (or (:items member) (length/constrained? member) (= :nil (:t member))
       (some? (:array-length member)) (some? (literal-string-size member))))
@@ -2731,23 +2741,30 @@
     false))
 
 (defn- bind-seq-pairs [ctx head bindings]
-  (reduce (fn [ctx [p init]]
+  (reduce (fn [{:keys [ctx lower upper assumption] :as state} [p init]]
             (if (= :kw (:op p))
               (case (:val p)
-                :let (bind-pairs ctx init)
-                (:when :while) (or (first (condition-contexts ctx init)) (reduced nil))
-                ctx)
-              (let [source (infer ctx init)
+                :let (assoc state :ctx (bind-pairs ctx init))
+                (:when :while) (let [[yes no] (condition-contexts ctx init)]
+                                 (if yes
+                                   (cond-> (assoc state :ctx yes) no (assoc :lower 0))
+                                   (reduced nil)))
+                state)
+              (let [source (eff ctx (infer ctx init))
                     {compatible false incompatible true} (group-by #(boolean (non-seqable-input? %))
                                                                     (t/members (:env ctx) source))
                     _ (when-let [bad (first incompatible)]
                         (report! ctx init "TSP2345" (str head " cannot sequence " (t/show bad))))
-                    elements (for [member compatible
-                                   :let [member (or (map-entry-sequence member) member)]
-                                   :when (not= 0 (second (sequence-member-bounds member)))]
-                               (member-element member))]
-                (bind-pattern ctx p (t/with-assumption (apply t/union elements) (t/assumption source))))))
-          ctx (partition 2 (:children bindings))))
+                    entries (apply t/union (map #(or (map-entry-sequence %) %) compatible))
+                    {lo :lower hi :upper element :element} (sequence-summary ctx entries)]
+                {:ctx (bind-pattern ctx p (t/with-assumption element (t/assumption source)))
+                 :lower (*' lower lo)
+                 :upper (cond
+                          (or (= 0 upper) (= 0 hi)) 0
+                          (and upper hi) (*' upper hi))
+                 :assumption (or assumption (t/assumption source))})))
+          {:ctx ctx :lower 1 :upper 1}
+          (partition 2 (:children bindings))))
 
 (defn- conditional-function [ctx form]
   (get-in ctx [:env :conditional-functions [(get-in ctx [:file :file]) (:pos form)]]))
@@ -5346,14 +5363,17 @@
 
 (defmethod special 'doseq [ctx node _]
   (let [[bindings & body] (args-of node)]
-    (when-let [body-ctx (bind-seq-pairs ctx 'doseq bindings)]
+    (when-let [body-ctx (:ctx (bind-seq-pairs ctx 'doseq bindings))]
       (infer-body body-ctx body))
     t/nil-t))
 
 (defmethod special 'for [ctx node _]
   (let [[bindings & body] (args-of node)]
-    (if-let [body-ctx (bind-seq-pairs ctx 'for bindings)]
-      {:t :coll :kind :seq :of (widen (dissoc (infer-body body-ctx body) :fresh))}
+    (if-let [{body-ctx :ctx :keys [lower upper assumption]} (bind-seq-pairs ctx 'for bindings)]
+      (t/with-assumption
+       (length/with-bounds {:t :coll :kind :seq :of (widen (dissoc (infer-body body-ctx body) :fresh))}
+                           lower upper)
+       assumption)
       (length/with-bounds {:t :coll :kind :seq :of t/never} 0 0))))
 
 (defmethod special 'dotimes [ctx node _]
@@ -8645,16 +8665,6 @@
            (apply t/union
                   (map #(trim-tail-type ctx :seq % n) (t/members (:env ctx) source)))
            (t/assumption source)))))))
-
-(defn- sequence-summary [ctx source]
-  (let [parts (for [member (t/members (:env ctx) source)
-                    :let [element (elem-type ctx member)
-                          [lo hi] (if (= t/never element) [0 0] (sequence-member-bounds member))]]
-                {:lower lo :upper hi
-                 :element (if (= 0 hi) t/never element)})]
-    {:lower (apply min (map :lower parts))
-     :upper (when (every? :upper parts) (apply max (map :upper parts)))
-     :element (t/with-assumption (apply t/union (map :element parts)) (t/assumption source))}))
 
 (defn- check-map-relation [ctx node head result]
   (let [[coll selector :as args] (args-of node)

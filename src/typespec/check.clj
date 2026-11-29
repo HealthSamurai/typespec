@@ -6805,7 +6805,8 @@
   (let [env (:env ctx)
         key-nodes (concat (path-key-nodes path) (repeat path))
         choices (fn [node ty]
-                  (let [keys (t/members env (quoted-map-key-type node (eff ctx ty)))]
+                  (let [keys (mapcat expand-boolean
+                                     (t/members env (quoted-map-key-type node (eff ctx ty))))]
                     (when (every? supported-key? keys)
                       (mapv (fn [key-type] [node key-type]) keys))))
         paths (mapv (fn [member]

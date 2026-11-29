@@ -316,6 +316,27 @@
   (is (= {:stats {:count 2}} (apply update-in nil [:stats :count] (fnil + 0) [2])))
   (is (= {nil 2} (apply update-in {} [] (fnil + 0) [2]))))
 
+(deftest associative-writes-enumerate-boolean-path-steps
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef accept :args (s/cat :row (s/tuple int? string?)) :ret keyword?)
+(defn accept [_] :ok)
+(s/fdef keep-path :args (s/cat :flag boolean?))
+(defn keep-path [flag]
+  (let [m (update-in {:flags {true 1 false \"old\"}} [:flags flag] identity)]
+    [(get-in m [:flags true]) (get-in m [:flags false])]))
+(s/fdef change-path :args (s/cat :path (s/tuple #{:flags} boolean?)))
+(defn change-path [path]
+  (let [m (apply assoc-in [{:flags {true 1 false \"old\"}} path :changed])]
+    [(get-in m [:flags true]) (get-in m [:flags false])]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/accept (a/keep-path true))
+(a/accept (a/keep-path false))
+(a/accept (a/change-path [:flags true]))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest update-in-correlates-callback-results-with-possible-paths
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/tuple int? string?))

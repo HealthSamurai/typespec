@@ -12074,10 +12074,7 @@
 
 (defn- apply-body-preconditions [ctx facts tests]
   (reduce (fn [ctx test]
-            (let [[predicate source & extra] (args-of test)]
-              (or (when (and source (empty? extra) (= 'every? (builtin-head ctx test)))
-                    (first (every-collection-contexts ctx 'every? predicate source)))
-                  ctx)))
+            (or (first (narrow ctx test)) ctx))
           (apply-preconditions ctx facts) tests))
 
 (defn- check-defn [ctx node]

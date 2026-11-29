@@ -999,6 +999,32 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest projected-preconditions-refine-map-fields-and-inferred-returns
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::segment (s/nilable string?))
+(s/def ::route (s/keys :opt-un [::segment]))
+(s/fdef segment :args (s/cat :route ::route))
+(defn segment [route]
+  {:pre [(string? (:segment route))]}
+  (:segment route))
+(s/fdef suffix :args (s/cat :route ::route) :ret string?)
+(defn suffix [route]
+  {:pre [(string? (get route :segment))]}
+  (subs (:segment route) 1))
+(s/fdef bad :args (s/cat :route ::route) :ret number?)
+(defn bad [route]
+  {:pre [(string? (:segment route))]}
+  (inc (:segment route)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(subs (a/segment {:segment \"ready\"}) 1)
+(a/suffix {:segment \"ready\"})
+(a/suffix {:segment 42})
+(a/suffix {})")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 15 "TSP2345"] ["client.clj" 4 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest every-preconditions-refine-vector-elements-before-the-body
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::pair (s/tuple (s/nilable string?) (s/nilable string?)))

@@ -8209,25 +8209,28 @@
 (defn- infer-nth-positions [ctx index members values default-type]
   (let [candidates (mapv (fn [value] [value (checked-int-index value)]) values)
         positions (vec (distinct (keep second candidates)))
-        accesses (for [i positions, member members]
-                   [i member (when (= :coll (:t member)) (length/position member i))])]
+        accesses (for [i positions, member members
+                       :let [bounds (when (or (= :coll (:t member)) (= :string (:name member))
+                                              (literal-string-size member) (array-component member))
+                                      (sequence-member-bounds member))]]
+                   [i member bounds (when bounds (indexed-get-position bounds i))])]
     (when-let [[bad] (first (filter (comp nil? second) candidates))]
       (report! ctx index "TSP330-02" (str "index " bad " cannot be represented as a JVM int")))
-    (when-let [[i member] (and (nil? default-type) (first (filter #(= :absent (last %)) accesses)))]
+    (when-let [[i _ bounds] (and (nil? default-type) (first (filter #(= :absent (last %)) accesses)))]
       (report! ctx index "TSP330-02"
                (str "index " i
                     (if (and (= 1 (count values)) (every? #(= :absent (last %)) accesses)) " is" " may be")
-                    " out of bounds for length " (length/describe member))))
+                    " out of bounds for length " (length/describe (apply length/with-bounds {} bounds)))))
     (if (seq positions)
       (apply t/union
-             (for [[i member presence] accesses]
+             (for [[i member _ presence] accesses]
                (cond
                  (= :never (:t member)) t/never
                  (= :nil (:t member)) (or default-type t/nil-t)
                  (and default-type (neg? i) (invalid-position-input? false member)) default-type
                  (= :absent presence) (or default-type t/never)
                  (:items member) (nth (:items member) i)
-                 (= :present presence) (:of member)
+                 (= :present presence) (member-element member)
                  :else (t/union (elem-type ctx member) (or default-type t/never)))))
       t/unknown)))
 

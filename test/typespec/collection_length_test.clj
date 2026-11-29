@@ -1302,6 +1302,32 @@
   (is (nil? (nthnext nil :unused)))
   (is (thrown? ClassCastException (nthnext [] :invalid))))
 
+(deftest nth-applies-known-string-and-array-lengths
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::pair (s/and string? #(= 2 (count %))))
+(s/fdef second-char :args (s/cat :text ::pair) :ret char?)
+(defn second-char [text] (nth text 1 nil))
+(s/fdef second-number :ret int?)
+(defn second-number [] (nth (int-array [3 4]) 1 nil))
+(s/fdef absent :ret #{:missing})
+(defn absent [] (nth \"a\" 1 :missing))
+(s/fdef nil-case :ret #{:missing})
+(defn nil-case [] (nth nil 99 :missing))
+(defn outside-string [] (nth \"😀\" 2))
+(defn outside-array [] (nth (int-array [3 4]) 2))
+(s/fdef require-missing :args (s/cat :value #{:missing}) :ret keyword?)
+(defn require-missing [_] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/second-char \"😀\")
+(a/second-number)
+(a/require-missing (a/absent))
+(a/require-missing (a/nil-case))
+(a/require-missing (nth (int-array [3 4]) 2 :missing))")
+        diagnostics (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 11 "TSP330-02"] ["api.clj" 12 "TSP330-02"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest vector-writes-preserve-finite-index-alternatives
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef edit :args (s/cat :index #{0 1}))

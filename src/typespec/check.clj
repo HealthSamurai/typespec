@@ -4109,7 +4109,7 @@
           (method-call ctx node receiver member (munge member-name) arg-nodes field-fallback))))))
 
 (def ^:private opaque-declarations
-  (into '#{ns comment declare require import in-ns defmacro defprotocol defrecord deftype defmulti
+  (into '#{ns comment declare require import in-ns defmacro defprotocol deftype defmulti
            definterface clojure.spec.alpha/def clojure.spec.alpha/fdef}
         (concat env/potemkin-record-macros env/potemkin-protocol-macros
                 env/potemkin-interface-macros env/potemkin-type-macros env/potemkin-map-type-macros)))
@@ -11093,7 +11093,7 @@
       (t/prim :number)
       (t/union (t/class-type class-name) t/nil-t))))
 
-(defn- java-reify-overload [file method fixed overloads]
+(defn- java-implementation-overload [file method fixed overloads]
   (let [args (rest fixed)
         candidates (filter #(= (count args) (count (:params %))) overloads)
         tags (mapv env/tag-node (cons method args))]
@@ -11102,22 +11102,22 @@
         (some #(when (and (= result (:ret %)) (= parameters (:params %))) %) candidates))
       (when (= 1 (count candidates)) (first candidates)))))
 
-(defn- java-reify-class [ctx interface]
+(defn- java-implementation-class [ctx interface]
   (when-let [class-name (class-symbol-name ctx interface)]
     (when (or (= "java.lang.Object" class-name)
               (some-> ^Class (t/load-class class-name) .isInterface))
       class-name)))
 
 (defn- reify-result-type [ctx node]
-  (let [classes (mapv #(java-reify-class ctx %) (filter (comp #{:sym} :op) (args-of node)))
+  (let [classes (mapv #(java-implementation-class ctx %) (filter (comp #{:sym} :op) (args-of node)))
         interfaces (distinct (remove #{"java.lang.Object" "clojure.lang.IObj"} classes))]
     (when (and (seq classes) (every? some? classes) (<= (count interfaces) 1))
       (if-let [primary (first interfaces)]
         (assoc (t/class-type primary) :interfaces ["clojure.lang.IObj"])
         (t/class-type "clojure.lang.IObj")))))
 
-(defn- check-java-reify-group [ctx interface methods receiver]
-  (when-let [class-name (java-reify-class ctx interface)]
+(defn- check-java-method-group [ctx interface methods receiver]
+  (when-let [class-name (java-implementation-class ctx interface)]
     (doseq [form methods
             :let [{method :name arities :arities} (implementation-parts form)]
             :when (= :sym (:op method))
@@ -11125,7 +11125,7 @@
             {:keys [params body]} arities
             :let [{:keys [fixed rest]} (env/split-params params)]
             :when (and (seq fixed) (nil? rest))
-            :let [candidate (java-reify-overload (:file ctx) method fixed overloads)]
+            :let [candidate (java-implementation-overload (:file ctx) method fixed overloads)]
             :when candidate]
       (let [{:keys [ret] parameter-classes :params} candidate
             expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
@@ -11140,8 +11140,25 @@
     (doseq [[protocol methods] (method-groups (args-of node) #{:sym})]
       (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
         (check-protocol-group ctx protocol methods nil :reify)
-        (check-java-reify-group ctx protocol methods receiver)))
+        (check-java-method-group ctx protocol methods receiver)))
     (or receiver t/unknown)))
+
+(defn- bind-record-fields [ctx fields]
+  (reduce (fn [c field]
+            (let [class-name (env/hint-class (:file c) (env/tag-node field))
+                  stored-primitive (when (#{"long" "double"} class-name) class-name)]
+              (bind c (:val field)
+                    (if stored-primitive (java-implementation-input stored-primitive) t/unknown)
+                    :compiler-class stored-primitive)))
+          ctx (:children fields)))
+
+(defmethod special 'defrecord [ctx node _]
+  (let [[target fields & declarations] (args-of node)]
+    (when (env/factory-shape? target fields)
+      (let [record-ctx (bind-record-fields ctx fields)]
+        (doseq [[interface methods] (method-groups declarations #{:sym})]
+          (check-java-method-group record-ctx interface methods nil)))))
+  t/unknown)
 
 (defn- extension-receiver [ctx target]
   (case (:op target)

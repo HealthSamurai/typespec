@@ -161,7 +161,7 @@
               (distinct))
         declarations))
 
-(defn- factory-shape? [target fields]
+(defn factory-shape? [target fields]
   (and (= :sym (:op target)) (simple-symbol? (:val target)) (= :vector (:op fields))
        (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) (:children fields))))
 

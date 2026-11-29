@@ -80,6 +80,32 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest record-java-methods-check-fields-parameters-and-results
+  (let [helpers (parse/parse-string "helpers.clj" "(ns helpers (:require [clojure.spec.alpha :as s]))
+(s/fdef label :args (s/cat :value string?) :ret string?)
+(defn label [value] (str value))")
+        records (parse/parse-string "records.clj" "(ns records (:require [helpers :as h])
+  (:import [java.util.function IntUnaryOperator BooleanSupplier]))
+(defrecord Add [^long delta]
+  IntUnaryOperator
+  (applyAsInt [_ x] (int (+ delta x))))
+(defrecord BadField [^long delta]
+  IntUnaryOperator
+  (applyAsInt [_ x] (h/label delta) (int x)))
+(defrecord BadParam [^long delta]
+  IntUnaryOperator
+  (applyAsInt [_ x] (h/label x) (int delta)))
+(defrecord BadReturn []
+  BooleanSupplier
+  (getAsBoolean [_] :truthy))
+(defrecord MethodShadow [^long x]
+  java.util.function.Function
+  (apply [_ x] (if (string? x) (h/label x) \"\")))")
+        issues (:diagnostics (check/check-files [records helpers] {}))]
+    (is (= [["records.clj" 8 "TSP2345"] ["records.clj" 11 "TSP2345"] ["records.clj" 14 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest potemkin-record-factories-preserve-fields-and-arity
   (let [result (checked
                 "(ns records.provider (:require [potemkin.types :as p] [potemkin :refer [defrecord+]]))

@@ -117,7 +117,7 @@
 (defrecord Good [^long score]
   a/Renderable
   (render [_ prefix] (str prefix score))
-  (scale [_ n] n))
+  (scale [_ n] (+ score n)))
 (defrecord Bad [^long score]
   a/Renderable
   (render [_ prefix] (inc score))

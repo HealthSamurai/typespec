@@ -17,13 +17,13 @@
  clojure.core/double     [number? :-> double?]
  clojure.core/float      [number? :-> number?]
  clojure.core/char       [(t/or number? java.lang.Character) :-> java.lang.Character]
- clojure.core/inc        ([int? :-> int?] [number? :-> number?])
- clojure.core/dec        ([int? :-> int?] [number? :-> number?])
+ clojure.core/inc        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
+ clojure.core/dec        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
  ;; Clojure 1.11+: Numbers/abs preserves integer inputs; ratios stay numeric.
  clojure.core/abs        ([int? :-> int?] [number? :-> number?])
- clojure.core/+          ([& int? :-> int?] [& number? :-> number?])
- clojure.core/-          ([int? & int? :-> int?] [number? & number? :-> number?])
- clojure.core/*          ([& int? :-> int?] [& number? :-> number?])
+ clojure.core/+          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
+ clojure.core/-          ([int? & int? :-> int?] [integer? & integer? :-> integer?] [number? & number? :-> number?])
+ clojure.core/*          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
  clojure.core//          [number? & number? :-> number?]
  clojure.core/<          [number? & number? :-> boolean?]
  clojure.core/>          [number? & number? :-> boolean?]

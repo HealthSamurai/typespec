@@ -92,7 +92,7 @@
   (are [sym form] (= 'form (core/externs 'sym))
     clojure.core//           [number? & number? :-> number?]
     clojure.core/str         [& any? :-> string?]
-    clojure.core/inc         ([int? :-> int?] [number? :-> number?])
+    clojure.core/inc         ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
     clojure.core/random-uuid [:-> uuid?]
     clojure.core/namespace   [clojure.lang.Named :-> (s/nilable string?)]
     clojure.string/blank?    [(s/nilable (t/or false? java.lang.CharSequence)) :-> boolean?]

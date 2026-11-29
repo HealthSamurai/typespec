@@ -680,6 +680,32 @@
   (is (instance? Float (float 2/3)))
   (is (thrown? ClassCastException (float \a))))
 
+(deftest arithmetic-preserves-integer-results-across-jvm-representations
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef sum :args (s/cat :x integer? :y integer?) :ret integer?)
+(defn sum [x y] (+ x y))
+(s/fdef expect-integer :args (s/cat :x integer?) :ret integer?)
+(defn expect-integer [x] x)
+(s/fdef expect-fixed :args (s/cat :x int?) :ret int?)
+(defn expect-fixed [x] x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/expect-integer (a/sum 2 4N))
+(a/expect-integer (+ 2 4N))
+(a/expect-integer (- 6N))
+(a/expect-integer (* 2 (java.math.BigInteger. \"3\")))
+(a/expect-integer (inc 5N))
+(a/expect-integer (dec 5N))
+(a/expect-integer (apply + [2 4N]))
+(a/expect-fixed (+ 2 4))
+(a/expect-fixed (+ 2 4N))
+(a/expect-integer (+ 4N 0.25))
+(a/expect-integer (/ 2N 3))
+(a/expect-integer (* 2 3M))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= (mapv #(vector "client.clj" % "TSP2345") [10 11 12 13])
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest arithmetic-preserves-guaranteed-floating-point-results
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn radians ^double [^double degrees] (* degrees (/ Math/PI 180.0)))

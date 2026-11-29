@@ -38,7 +38,8 @@
 
 (deftest incomplete-is-not-proof
   (is (= :inconclusive (:status (s/solve {} (s/instantiate identity-t)))))
-  (doseq [x [t/unknown t/any]] (is (= :inconclusive (:status (invoke identity-t x)))))
+  (doseq [x [t/unknown t/any (t/class-type "unavailable.UnknownClass")]]
+    (is (= :inconclusive (:status (invoke identity-t x)))))
   (let [state (s/instantiate identity-t) a (first (:vars state))
         sol (s/solve {} (-> state (assoc :budget 0)
                            (s/constrain {:t :coll :of (t/prim :int)} {:t :coll :of a} :deep)))]

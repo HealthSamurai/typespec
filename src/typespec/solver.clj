@@ -185,7 +185,8 @@
       :else [c])))
 
 (defn- supported? [ty]
-  (and (contains? #{:prim :lit :nil :never :rigid :coll :union :fn :map} (:t ty))
+  (and (contains? #{:prim :class :lit :nil :never :rigid :coll :union :fn :map} (:t ty))
+       (or (not= :class (:t ty)) (some? (t/load-class (:name ty))))
        (or (not= :fn (:t ty)) (fixed? ty))
        (every? supported? (children ty))))
 

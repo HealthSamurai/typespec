@@ -308,14 +308,16 @@
 ((comp first (partial g/with-prefix \"prefix\") value))
 (str/trim ((comp first g/wrap value)))
 (comp inc g/bounded str)
-(comp g/with-prefix value)")
+(comp g/with-prefix value)
+(g/bounded java.math.BigInteger/ONE)
+(g/bounded \"wrong\")")
         r (check/check-files [api client] {})]
-    (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2554"]]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2554"] [9 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
     (is (= ["(s/coll-of (s/tuple int?) :kind vector? :min-count 2 :max-count 2)"
-            "int?"]
-           (mapv #(main/type-at r "client.clj" % 1) [3 4])))))
+            "int?" "java.math.BigInteger"]
+           (mapv #(main/type-at r "client.clj" % 1) [3 4 8])))))
 
 (deftest composition-uses-the-values-and-misses-of-a-literal-set
   (let [r (checked "(s/fdef format-json :args (s/cat) :ret #{:json})

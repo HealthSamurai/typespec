@@ -13,6 +13,29 @@
 (definterface CloseWithArgument
   (close [argument]))
 
+(deftest membership-in-a-closed-map-refines-a-computed-key
+  (let [options (parse/parse-string "options.clj" "(ns options)
+(def labels {:active \"Active\" :pending \"Pending\"})
+(def nullable {:empty nil :known \"Known\"})")
+        api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [options :as o]))
+(s/fdef label :args (s/cat :action keyword?) :ret string?)
+(defn label [action]
+  (if (contains? o/labels action) (subs (o/labels action) 1) \"unknown\"))
+(s/fdef invalid :args (s/cat :action keyword?) :ret string?)
+(defn invalid [action]
+  (if (contains? o/nullable action) (subs (o/nullable action) 1) \"missing\"))
+(s/fdef narrowed :args (s/cat :action #{:active :else}) :ret keyword?)
+(defn narrowed [action]
+  (if (contains? o/labels action) :found (if (= action :active) 42 :else)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label :active)
+(a/label \"active\")
+(a/narrowed :else)")
+        issues (:diagnostics (check/check-files [client options api] {}))]
+    (is (= [["api.clj" 7 "TSP2531"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest sequential-guards-preserve-tuple-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::column (s/or :keyword keyword? :symbol symbol? :aliased (s/tuple any? keyword?)))

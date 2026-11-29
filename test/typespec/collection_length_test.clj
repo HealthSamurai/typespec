@@ -529,6 +529,32 @@
     (is (= ["0" "0" "2" "0"]
            (mapv #(second (re-find #"is called with (\d+) argument" (:message %))) ds)))))
 
+(deftest sorted-set-by-checks-comparators-only-on-reachable-comparisons
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::ordered (s/coll-of int? :kind seq? :min-count 1 :max-count 3))
+(s/fdef descending :args (s/cat :x int? :y int?) :ret ::ordered)
+(defn descending [x y] (rseq (sorted-set-by > x y 0)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (reduce (fn [x y] (+ x y)) (a/descending 3 9)))
+(a/descending 2 \"wrong\")
+(inc (first (rseq (sorted-set-by nil 1))))
+(sorted-set-by (fn [x y] (compare (str x) (str y))) 1 \"b\")
+(sorted-set-by (java.util.Comparator/naturalOrder) 1 2)
+(sorted-set-by (fn [_ _] \"wrong\") 1)
+(sorted-set-by (fn [_ _] \"wrong\") 1 2)
+(sorted-set-by (fn [_] 0) 1 2)
+(sorted-set-by nil 1 2)
+(sorted-set-by :bad)
+(sorted-set-by)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2554"]
+            ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP2345"] ["client.clj" 12 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= '(1 2 3) (rseq (sorted-set-by > 1 3 2))))
+  (is (= #{1} (sorted-set-by (fn [_ _] "wrong") 1)))
+  (is (thrown? ClassCastException (sorted-set-by (fn [_ _] "wrong") 1 2))))
+
 (deftest sorted-set-preserves-reversibility-and-comparator-equality
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::reversible reversible?)

@@ -6868,6 +6868,10 @@
     (try (apply sorted-set (map :val types))
          (catch RuntimeException _ nil))))
 
+(defn- tree-set-type [element lower upper]
+  (length/with-bounds {:t :coll :kind :set :of element :jvm-class "clojure.lang.PersistentTreeSet"}
+                      lower upper))
+
 (defmethod special 'sorted-set [ctx node _]
   (let [args (args-of node)
         inputs (mapv #(eff ctx (infer ctx %)) args)]
@@ -6880,10 +6884,39 @@
               size (when values (count values))
               elements (if values (map literal-type values) inputs)]
           (t/with-assumption
-           (length/with-bounds {:t :coll :kind :set :of (apply t/union elements)
-                                :jvm-class "clojure.lang.PersistentTreeSet"}
-                               (or size (min 1 (count inputs))) (or size (count inputs)))
+           (tree-set-type (apply t/union elements) (or size (min 1 (count inputs))) (or size (count inputs)))
            (some t/assumption inputs)))))))
+
+(defmethod special 'sorted-set-by [ctx node _]
+  (if-let [[comparator & values] (seq (args-of node))]
+    (let [env (:env ctx)
+          inputs (mapv #(infer ctx %) values)
+          element (apply t/union inputs)
+          comparing? (< 1 (count inputs))
+          params [element element]
+          expected-fn {:t :fn :arities [{:params params :ret t/unknown}]}
+          comparison (if (and comparing? (callback-node? ctx comparator))
+                       (infer ctx comparator expected-fn)
+                       (infer ctx comparator))
+          members (t/members env (eff ctx comparison))
+          comparator-type (t/with-assumption
+                           (apply t/union
+                                  (map #(if (#{:fn :all} (:t %)) (t/class-type "clojure.lang.AFunction") %) members))
+                           (t/assumption comparison))
+          contract (t/class-type "java.util.Comparator")
+          contract (if comparing? contract (t/union contract t/nil-t))]
+      (if (some #{t/never} (cons comparison inputs))
+        t/never
+        (do
+          (assignable! ctx comparator comparator-type contract)
+          (when comparing?
+            (doseq [member members :when (#{:fn :all} (:t member))]
+              (let [ret (apply-type ctx member params comparator "sorted-set-by comparator")]
+                (when (or (= :all (:t member)) (seq (matching-arities member 2)))
+                  (assignable! ctx comparator ret (t/union (t/prim :number) (t/prim :boolean)))))))
+          (t/with-assumption (tree-set-type element (min 1 (count inputs)) (count inputs))
+                             (some t/assumption inputs)))))
+    (apply-arity! ctx node "sorted-set-by" ["1+"] 0)))
 
 (defmethod special 'hash-set [ctx node _]
   (constructed-set (mapv #(infer ctx %) (args-of node))))

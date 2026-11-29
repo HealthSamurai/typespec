@@ -39,6 +39,28 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest body-function-macros-project-call-site-binding-forms
+  (let [provider (parse/parse-string "jobs.clj" "(ns jobs (:require [clojure.spec.alpha :as s]))
+(s/def ::entry (s/tuple string? int?))
+(s/fdef run-item :args (s/cat :index int? :f (s/fspec :args (s/cat :entry ::entry) :ret string?)) :ret string?)
+(defn run-item [n f] (f [\"row\" n]))
+(defmacro with-item [[binding n] & body] `(run-item ~n (fn [~binding] ~@body)))
+(defmacro with-binding [n binding & body] `(run-item ~n (^:once fn* [~binding] ~@body)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [jobs :as j]))
+(subs (j/with-item [[label n] 7] (str label (inc n))) 0)
+(subs (j/with-item ([label n] 7) (str label (inc n))) 0)
+(j/with-item [[label n] 7] (subs n 0))
+(j/with-item [[label n] \"wrong\"] label)
+(j/with-item [] \"no binding\")
+(j/with-item [[label n]] label)
+(subs (j/with-binding 4 [label n] (str label (inc n))) 0)
+(j/with-binding 4 :not-binding \"body\")")
+        issues (:diagnostics (check/check-files [client provider] {}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP7032"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 9 "TSP7032"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest body-function-macros-check-forwarded-arguments-and-callbacks
   (let [framework (parse/parse-string "framework.clj" "(ns framework (:require [clojure.spec.alpha :as s]))
 (s/fdef run-label :args (s/cat :label string? :body (s/fspec :args (s/cat) :ret string?)) :ret string?)

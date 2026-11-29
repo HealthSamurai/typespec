@@ -12203,15 +12203,31 @@
                         arity " argument(s), got " (count args)))
           t/unknown))))
 
-(defn- check-body-function-macro [ctx node {:keys [target arity]} args]
+(defn- macro-argument-node [args [index position]]
+  (let [source (nth args index)]
+    (if (some? position)
+      (when (#{:vector :list} (:op source))
+        (or (get (:children source) position)
+            {:op :nil :pos (:pos source) :synthetic true}))
+      source)))
+
+(defn- macro-callback-binding? [node]
+  (or (#{:vector :map} (:op node))
+      (and (= :sym (:op node)) (simple-symbol? (:val node)) (not= '& (:val node)))))
+
+(defn- check-body-function-macro [ctx node {:keys [target arity argument-paths binding-paths]} args]
   (if (<= arity (count args))
-    (let [[fixed body] (split-at arity args)
+    (let [argument-nodes (mapv (partial macro-argument-node args) argument-paths)
+          bindings (mapv (partial macro-argument-node args) binding-paths)
           synthetic {:op :list :synthetic true :pos (:pos node)}
           callback (assoc synthetic :children (into [{:op :sym :val 'clojure.core/fn}
-                                                      {:op :vector :children []}]
-                                                     body))
+                                                      {:op :vector :children bindings}]
+                                                     (drop arity args)))
           callee {:op :sym :val target :pos (:pos (first (:children node))) :synthetic true}]
-      (infer ctx (assoc synthetic :children (conj (into [callee] fixed) callback))))
+      (if (and (every? some? argument-nodes) (every? macro-callback-binding? bindings))
+        (infer ctx (assoc synthetic :children (conj (into [callee] argument-nodes) callback)))
+        (do (report! ctx node "TSP7032" "macro arguments do not supply the expected callback bindings")
+            t/unknown)))
     (do (report! ctx node "TSP2554"
                  (str (parse/unparse (first (:children node))) " expects at least " arity " argument(s)"))
         t/unknown)))

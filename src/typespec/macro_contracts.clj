@@ -875,14 +875,29 @@
           {:arity (count fixed-names) :variadic? (some? rest-name) :arguments arguments
            :class (t/resolve-class (:imports file) (symbol (subs (name ctor) 0 (dec (count (name ctor))))))})))))
 
+(defn- body-function-parameter-paths [fixed]
+  (let [paths (map-indexed (fn [index node]
+                             (if-let [name (binding-name node)]
+                               [[name [index]]]
+                               (when (and (= :vector (:op node)) (empty? (:meta node)))
+                                 (map-indexed (fn [position child] [(binding-name child) [index position]])
+                                              (:children node)))))
+                           fixed)]
+    (when (every? some? paths)
+      (vec (mapcat identity paths)))))
+
 (defn- body-function-forwarder [env file form]
   (let [{[{params :params [quoted & body] :body} & more] :arities} (env/defn-parts form)
         [fixed [ampersand rest-param & rest-extra]] (split-with #(not= '& (:val %)) (:children params))
-        names (mapv binding-name fixed)
+        paths (body-function-parameter-paths fixed)
+        names (mapv first paths)
         rest-name (binding-name rest-param)
         [head & args] (:children (:syntax-template quoted))
         callback (last args)
         [callback-head params-vector splice] (:children callback)
+        forwarded (mapv (comp binding-name unquoted-node) (butlast args))
+        bindings (mapv (comp binding-name unquoted-node) (:children params-vector))
+        by-name (into {} paths)
         target (when (= :sym (:op head))
                  (let [sym (env/resolve-sym file (:val head))]
                    (if (qualified-symbol? sym) sym (symbol (str (:ns file)) (name sym)))))
@@ -890,15 +905,16 @@
         ctx (assoc (env/type-ctx file nil) :defined-symbols (get-in env [:ns-defs (:ns file)]))]
     (when (and (empty? more) (empty? body) (empty? (:meta params))
                (= '& (:val ampersand)) rest-name (empty? rest-extra)
-               (every? some? names) (apply distinct? (conj names rest-name))
+               paths (every? some? names) (apply distinct? (conj names rest-name))
                (get-in env [:vars origin :parts]) (= 1 (get-in env [:root-definitions origin]))
-               (= names (mapv (comp binding-name unquoted-node) (butlast args)))
+               (= (frequencies names) (frequencies (concat forwarded bindings)))
                (or (core-call? ctx 'fn 2 callback) (= 'fn* (call-head callback 2)))
                (every? #(= :once (:val %)) (:meta callback-head))
-               (= :vector (:op params-vector)) (empty? (:children params-vector)) (empty? (:meta params-vector))
+               (= :vector (:op params-vector)) (empty? (:meta params-vector))
                (= :unquote-splicing (:op splice)) (= 1 (count (:children splice)))
                (= rest-name (binding-name (first (:children splice)))))
-      {:target target :arity (count names)})))
+      {:target target :arity (count fixed) :argument-paths (mapv by-name forwarded)
+       :binding-paths (mapv by-name bindings)})))
 
 (defn- expression-argument-forwarder [file form]
   (let [{[{params :params [quoted & body] :body} & more] :arities} (env/defn-parts form)

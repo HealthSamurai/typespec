@@ -940,14 +940,41 @@
             (when (seq path)
               [[param field-type test path]])))))))
 
+(defn- precondition-count-term [file node]
+  (when (plain-precondition-node? node)
+    (let [[_ subject & extra] (:children node)]
+      (cond
+        (and (= :num (:op node)) (integer? (:val node))) (:val node)
+        (and (= 'count (precondition-head file node)) (= :sym (:op subject))
+             (empty? extra) (plain-precondition-node? subject))
+        (list 'count (:val subject))))))
+
+(defn- vector-size-facts [file vectors test]
+  (let [head (precondition-head file test)
+        args (rest (:children test))]
+    (cond
+      (= 'and head) (mapcat #(vector-size-facts file vectors %) args)
+      (#{'= '< '<= '> '>= 'zero? 'pos? 'neg?} head)
+      (let [terms (mapv #(precondition-count-term file %) args)
+            subject (some #(when (seq? %) (second %)) terms)]
+        (when (and (contains? vectors subject) (every? some? terms))
+          (when-let [type (t/refine-count-predicate {} (t/prim :vector)
+                                                   (list 'fn [subject] (cons head terms)))]
+            [[subject type test]]))))))
+
 (defn pre-facts
   "Facts about parameter bindings with their source conditions from supported :pre forms."
   [env file params body]
   (when-let [tests (seq (pre-conditions body))]
     (let [bindings (frequencies (parameter-bindings params))
-          file (update file :locals #(into (set %) (keys bindings)))]
+          file (update file :locals #(into (set %) (keys bindings)))
+          facts (mapcat #(concat (condition-facts env file %) (precondition-key-facts env file %)) tests)
+          vectors (into #{} (keep (fn [[param type _ path]]
+                                    (when (and (nil? path) (= (t/prim :vector) type)) param)))
+                        facts)
+          sizes (when (seq vectors) (mapcat #(vector-size-facts file vectors %) tests))]
       (filter #(= 1 (get bindings (first %)))
-              (mapcat #(concat (condition-facts env file %) (precondition-key-facts env file %)) tests)))))
+              (concat facts sizes)))))
 
 (defn- precondition-domain [ty]
   (case (:t ty)

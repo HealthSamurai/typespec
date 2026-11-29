@@ -1662,6 +1662,14 @@
          keys (mapv select-key (take (inc map-path-budget) members))]
      (when (and (<= 1 (count keys) map-path-budget) (every? some? keys)) keys))))
 
+(defn- finite-lookup-keys [env type]
+  (when-let [keys (finite-map-keys env type
+                                  (fn [member]
+                                    (let [value (map-lookup-key member)]
+                                      (when (or (some? value) (= :nil (:t member)))
+                                        [value]))))]
+    (mapv first keys)))
+
 (defn- select-map-entries [ctx source selector selector-type keys]
   (let [entries (mapv #(destructuring-key-info ctx source % selector) (distinct keys))
         declared? (every? :declared? entries)]
@@ -6553,9 +6561,7 @@
     (let [env (:env ctx)
           source (eff ctx type)
           keys (when (some #(or (= :map (:t %)) (source-record-member? env %)) (t/members env source))
-                 (if (= t/nil-t (t/resolve-t env key-type))
-                   [nil]
-                   (finite-map-keys env key-type map-lookup-key)))]
+                 (finite-lookup-keys env key-type))]
       (if keys
         (t/with-assumption
          (apply t/union (map #(read-literal-map-key ctx source % not-found) keys))
@@ -7048,7 +7054,7 @@
                   members (t/members env ty)
                   maps? (every? #(or (map-assoc-source? %) (source-record-member? env %)) members)
                   keys (when (and (nil? literal-key) maps?)
-                         (finite-map-keys env (eff ctx kt) map-lookup-key))
+                         (finite-lookup-keys env (eff ctx kt)))
                   add (fn [base shape]
                         (cond
                           (and (nil? literal-key) (record-member? env shape))
@@ -7126,7 +7132,7 @@
       :else
       (let [key-types (mapv #(eff ctx %) (or typed-keys (map #(infer ctx %) ks)))
             choices (when map-shapes?
-                      (mapv (fn [key ty] (if (some? key) [key] (finite-map-keys env ty map-lookup-key)))
+                      (mapv (fn [key ty] (if (some? key) [key] (finite-lookup-keys env ty)))
                             keys key-types))
             variants (when (and choices (every? seq choices))
                        (bounded-combinations [(into [members] choices)]))]

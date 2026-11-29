@@ -1085,6 +1085,29 @@
         (pr-str issues))
     (is (every? #(re-find #":domain/id" (:message %)) issues))))
 
+(deftest map-edits-with-nil-keys-preserve-neighboring-fields-across-files
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn stamped [] (assoc {:kept 1} nil \"ready\"))
+(defn cleared [] (dissoc {nil \"old\" :kept 1} nil))
+(defn via-apply [] (apply assoc {} [nil \"ready\"]))
+(s/fdef with-choice :args (s/cat :k (s/nilable #{:label})))
+(defn with-choice [k] (assoc {:kept 1} k \"ready\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(subs (get (a/stamped) nil) 0)
+(inc (:kept (a/stamped)))
+(inc (:kept (a/cleared)))
+(subs (get (a/via-apply) nil) 0)
+(s/fdef cleared :args (s/cat) :ret #{:absent})
+(defn cleared [] (get (a/cleared) nil :absent))
+(inc (get (a/stamped) nil))
+(subs (get (a/cleared) nil :absent) 0)
+(s/fdef label :args (s/cat :k (s/nilable #{:label})) :ret (s/nilable string?))
+(defn label [k] (get (a/with-choice k) nil))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest map-literals-preserve-required-nil-keys-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn rows [label] {nil (str label) :count 42})

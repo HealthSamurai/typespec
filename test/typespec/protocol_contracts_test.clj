@@ -45,6 +45,30 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest satisfies-proves-direct-native-class-implementations-across-namespaces
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display (render [this]))
+(defprotocol Other (other [this]))
+(s/fdef render :args (s/cat :this any?) :ret string?)
+(s/fdef other :args (s/cat :this any?) :ret keyword?)")
+        implementation (parse/parse-string "impl.clj" "(ns impl (:require [api :as a] [clojure.spec.alpha :as s]))
+(defrecord Row [label] a/Display (render [_] (str label)))
+(deftype Fixed [] a/Other (other [_] :fixed))
+(defn plain [] (dissoc (->Row \"label\") :label))
+(s/fdef maybe :args (s/cat :value (s/nilable Row)) :ret (s/nilable Row))
+(defn maybe [value] value)
+(defn hinted [^Row value] (if (satisfies? a/Display value) \"ok\" 42))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [impl :as p]))
+(subs (if (satisfies? a/Display (p/->Row \"x\")) \"ok\" 42) 0)
+(subs (if (satisfies? a/Other (p/->Fixed)) \"ok\" 42) 0)
+(subs (if (satisfies? a/Display (p/plain)) \"ok\" 42) 0)
+(subs (if (satisfies? a/Display (p/maybe nil)) \"ok\" 42) 0)
+(subs (p/hinted nil) 0)")
+        diagnostics (:diagnostics (check/check-files [client implementation api] {}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest satisfies-proves-direct-reify-implementations-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defprotocol Display :extend-via-metadata true (render [this]))

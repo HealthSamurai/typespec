@@ -179,6 +179,12 @@
   (into (if (= 'defrecord operator) record-base-interfaces ["clojure.lang.IType"])
         (declared-java-interfaces file declarations)))
 
+(defn- source-class-protocol-references [file declarations]
+  (into #{} (for [{:keys [op val]} declarations
+                  :when (= :sym op)
+                  :let [resolved (resolve-sym file val)]]
+              (if (qualified-symbol? resolved) resolved (symbol (str (:ns file)) (name resolved))))))
+
 (defn- source-zero-arg-methods [declarations]
   (into #{}
         (keep (fn [{:keys [op children]}]
@@ -303,6 +309,7 @@
               (cond-> (-> imports
                           (assoc-in [:qualified (symbol class-name)] class-name)
                           (assoc-in [:interfaces class-name] interfaces)
+                          (assoc-in [:protocol-references class-name] (source-class-protocol-references file declarations))
                           (assoc-in [:constructors class-name] (source-constructors file operator fields class-name interfaces))
                           (assoc-in [:instance-fields class-name] (source-instance-fields file operator fields))
                           (assoc-in [:zero-arg-methods class-name] (source-zero-arg-methods declarations))

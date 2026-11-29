@@ -12688,6 +12688,11 @@
     (check-instance-methods ctx (args-of node) receiver :reify)
     (or receiver t/unknown)))
 
+(defn- directly-implements-protocol? [env protocol member]
+  (or (contains? (:protocols member) protocol)
+      (when-let [class (source-member-class env member)]
+        (contains? (get-in env [:source-class-imports :protocol-references class]) protocol))))
+
 (defmethod special 'satisfies? [ctx node _]
   (let [[protocol _ :as args] (args-of node)
         [_ receiver :as types] (mapv #(infer ctx %) args)
@@ -12700,7 +12705,7 @@
       (some #{t/never} types) t/never
       (and (contains? (:protocols env) name)
            (not (get-in env [:var-declarations name :root-may-change?]))
-           (every? #(contains? (:protocols %) name) (t/members env receiver)))
+           (every? #(directly-implements-protocol? env name %) (t/members (assoc env :strict-nil true) receiver)))
       (t/with-assumption (t/lit true) (t/assumption receiver))
       :else (t/prim :boolean))))
 

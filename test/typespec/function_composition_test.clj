@@ -11,6 +11,26 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest inferred-case-results-preserve-keyword-alternatives-across-files
+  (let [provider (parse/parse-string "dialect.clj" "(ns dialect)
+(defn style [db] (case db :postgres :ansi :h2 :h2 :mysql :mysql))
+(defn other-style [db] (case db :postgres :postgres :h2 :h2 :mysql :mysql))
+(defn optional-style [db] (case db :postgres :ansi :mysql :mysql nil))
+(defn display
+  ([^String label] (display (style :postgres) label))
+  ([style ^String label] {:pre [(#{:ansi :h2 :mysql} style)]} label))")
+        client (parse/parse-string "client.clj" "(ns client (:require [dialect :as d]))
+(d/display (d/style :postgres) \"column\")
+(d/display (d/other-style :postgres) \"column\")
+(d/display (d/optional-style :unknown) \"column\")
+(defn display-column [db]
+  (let [quote-fn (partial d/display (d/style db))]
+    (quote-fn \"column\")))")
+        issues (:diagnostics (check/check-files [client provider] {:strict-nil true}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest callback-return-context-reaches-conditional-branches
   (let [provider (parse/parse-string "renderer.clj" "(ns renderer (:require [clojure.spec.alpha :as s]))
 (s/def ::formatter (s/fspec :args (s/cat :text string?) :ret string?))

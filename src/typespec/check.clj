@@ -2391,6 +2391,15 @@
              ty)
      (:platform ty) (assoc :platform true))))
 
+(defn- inferred-return-type [ctx form result]
+  (let [result (dissoc result :fresh)
+        alternatives (if (= :union (:t result)) (:types result) [result])]
+    (if (and (= 'case (builtin-head ctx form))
+             (<= (count alternatives) 16)
+             (every? #(or (= :nil (:t %)) (and (= :lit (:t %)) (keyword? (:val %)))) alternatives))
+      result
+      (widen result true))))
+
 (defn- direct-callback-context
   ([types] (direct-callback-context types true))
   ([types widen?]
@@ -2684,9 +2693,10 @@
                                           (let [facts (when (seq (env/pre-conditions body))
                                                         (let [file (assoc (:pfile v) :locals (set (keys (:locals fctx))))]
                                                           (seq (env/pre-facts file params body))))
+                                                forms (if facts (next body) body)
                                                 ret (binding [*types* nil *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
-                                                      (infer-body (apply-preconditions c facts) (if facts (next body) body)))]
-                                            (assoc a :ret (widen (dissoc ret :fresh) true) :inferred true))
+                                                      (infer-body (apply-preconditions c facts) forms))]
+                                            (assoc a :ret (inferred-return-type c (last forms) ret) :inferred true))
                                           a)
                                       param (first fixed)
                                       expr (first body)

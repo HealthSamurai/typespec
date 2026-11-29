@@ -497,7 +497,7 @@
         defmethod (mapcat :body (:arities (defmethod-parts form)))
         (fn fn*) (function-bodies (rest (:children form)))
         (def defonce) (when-let [init (definition-initializer form)] [init])
-        (let let* loop loop* binding with-open if-let if-some when-let when-some when-first)
+        (let let* loop loop* binding with-redefs with-open if-let if-some when-let when-some when-first)
         (concat (binding-values a) more)
         time (when (and a (empty? more)) [a])
         case (concat [a] (map second (partition 2 more))
@@ -538,6 +538,18 @@
         :char {:type (t/class-type "java.lang.Character") :class "java.lang.Character"}
         :nil {:type t/nil-t}
         nil))))
+
+(defn- set-root-overrides [file operator target]
+  (case operator
+    with-redefs (when (= :vector (:op target))
+                  (keep (fn [[name-node _]]
+                          (when (= :sym (:op name-node))
+                            (let [sym (resolve-sym file (:val name-node))]
+                              (if (qualified-symbol? sym) sym (var-name file name-node)))))
+                        (partition 2 (:children target))))
+    with-redefs-fn (when (= :map (:op target))
+                     (mapcat #(literal-var-names file (first %)) (partition 2 (:children target))))
+    nil))
 
 (defn- scalar-conversion-initializer [file initializer]
   (when (and (= :list (:op initializer)) (= 2 (count (:children initializer)))
@@ -595,6 +607,7 @@
                   constant (when data-initializer (constant-initializer file target value conversion))
                   literal-root (when (and scalar-root? (not constant))
                                  (:type (scalar-literal-initializer value)))
+                  set-root (when scalar-root? (finite-set-members value))
                   regex-initializer? (and data-initializer
                                           (or (= :regex (:op value)) (= 're-pattern (head file value)))
                                           (not (dynamic-var? target)) (empty? (:directives value))
@@ -604,9 +617,12 @@
                                 hint (assoc :hint {:type hint :class (hint-class file (tag-node target))})
                                 constant (assoc :constant constant)
                                 literal-root (assoc :literal-root literal-root)
+                                set-root (assoc :set-root set-root)
                                 (and conversion (not constant)) (assoc :conversion-initializer conversion)
                                 regex-initializer? (assoc :regex-initializer {:node value :file file}))
                   by-name (reduce #(assoc-in %1 [%2 :root-may-change?] true) by-name later-writes)
+                  by-name (reduce #(assoc-in %1 [%2 :set-root-rebound?] true) by-name
+                                  (set-root-overrides file operator target))
                   by-name (reduce (fn [acc sym]
                                     (cond-> acc
                                       data? (assoc-in [sym :tracks-root?] true)
@@ -631,6 +647,16 @@
 (defn unique-var-initializer [env sym]
   (let [[initializer & others] (get-in env [:var-declarations sym :initializers])]
     (when-not (seq others) initializer)))
+
+(defn- stable-set-root [env file node]
+  (let [sym (:val node)]
+    (when (and (= :sym (:op node)) (not (contains? (:locals file) sym))
+               (empty? (:directives node)) (not (tag-node node)))
+      (let [resolved (resolve-sym file sym)
+            sym (if (qualified-symbol? resolved) resolved (var-name file node))
+            {:keys [dynamic? root-may-change? set-root-rebound?]} (get-in env [:var-declarations sym])]
+        (when-not (or dynamic? root-may-change? set-root-rebound?)
+          (:set-root (unique-var-initializer env sym)))))))
 
 (defn namespace-vars
   "Known names and Var initialization sites. Defs inside opaque macro bodies are excluded."
@@ -723,8 +749,8 @@
 
 (declare condition-facts)
 
-(defn- disjunction-fact [file test args]
-  (let [branches (mapv #(condition-facts file %) args)]
+(defn- disjunction-fact [env file test args]
+  (let [branches (mapv #(condition-facts env file %) args)]
     (when (and (seq branches) (every? #(= 1 (bounded-count 2 %)) branches))
       (let [facts (mapv first branches)
             param (ffirst facts)]
@@ -757,7 +783,7 @@
                  (into [{:op :sym :val logical :pos (:pos combination)}]
                        (map #(assoc test :children [% subject]) predicates))))))))
 
-(defn- set-precondition-fact [head test]
+(defn- set-precondition-fact [env file head test]
   (when (and (= :list (:op test)) (empty? (:directives test)) (not (tag-node test)))
     (let [[operator a b & more] (:children test)
           membership? (= 'contains? head)
@@ -765,30 +791,30 @@
           set-node (if membership? a operator)]
       (when (and (= :sym (:op subject)) (empty? (:directives subject)) (not (tag-node subject))
                  (if membership? (empty? more) (nil? b)))
-        (when-let [members (finite-set-members set-node)]
+        (when-let [members (or (finite-set-members set-node) (stable-set-root env file set-node))]
           (let [accepted (if membership? members
                              (remove #(or (= t/nil-t %) (= (t/lit false) %)) members))]
             [[(:val subject) (apply t/union accepted) test]]))))))
 
-(defn- condition-facts [file test]
+(defn- condition-facts [env file test]
   (let [head (precondition-head file test)
         args (rest (:children test))
         [a b form & more] args
         type (when (nil? b) (precondition-predicate-type head))
         class (when (and (= 'instance? head) b (nil? form)) (precondition-class file a))]
     (cond
-      (= 'and head) (mapcat #(condition-facts file %) args)
-      (= 'or head) (disjunction-fact file test args)
+      (= 'and head) (mapcat #(condition-facts env file %) args)
+      (= 'or head) (disjunction-fact env file test args)
       (and (= 'not head) a (nil? b)) (negated-nil-fact file test a)
       (and type (= :sym (:op a))) [[(:val a) type test]]
       (and class (= :sym (:op b))) [[(:val b) class test]]
       (and (= 'clojure.spec.alpha/valid? head) (= :kw (:op a)) (= :sym (:op b)) (empty? more))
       [[(:val b) (t/ref-t (:val a)) test]]
       :else
-      (or (set-precondition-fact head test)
+      (or (set-precondition-fact env file head test)
           (when (and (= :sym (:op a)) (nil? b))
             (when-let [expanded (predicate-combination-test (partial precondition-head file) test)]
-              (condition-facts file expanded)))))))
+              (condition-facts env file expanded)))))))
 
 (defn- precondition-key-facts [file test]
   (let [[argument key & more :as args] (rest (:children test))]
@@ -802,12 +828,12 @@
 
 (defn pre-facts
   "Facts about parameter bindings with their source conditions from supported :pre forms."
-  [file params body]
+  [env file params body]
   (when-let [tests (seq (pre-conditions body))]
     (let [bindings (frequencies (parameter-bindings params))
           file (update file :locals #(into (set %) (keys bindings)))]
       (filter #(= 1 (get bindings (first %)))
-              (mapcat #(concat (condition-facts file %) (precondition-key-facts file %)) tests)))))
+              (mapcat #(concat (condition-facts env file %) (precondition-key-facts file %)) tests)))))
 
 (defn- precondition-domain [ty]
   (case (:t ty)
@@ -1047,7 +1073,7 @@
     {:t :fn
      :arities (vec (for [{:keys [params body]} (:arities parts)
                          :let [{:keys [fixed rest]} (split-params params)
-                               facts (pre-facts file params body)
+                               facts (pre-facts env file params body)
                                pre (pre-types env params facts conflict!)
                                presence (group-by first (filter #(nth % 3 nil) facts))
                                forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]

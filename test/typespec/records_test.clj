@@ -165,6 +165,35 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest record-interfaces-and-calls-follow-the-generated-jvm-class
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef runnable :args (s/cat :x #(instance? Runnable %)) :ret any?)
+(defn runnable [x] x)
+(s/fdef consume-string :args (s/cat :x string?) :ret string?)
+(defn consume-string [x] x)")
+        records (parse/parse-string "records.clj" "(ns records)
+(defrecord Field [id])
+(defrecord Work [id] Runnable (run [_] nil))
+(defrecord Lookup [id] clojure.lang.IFn (invoke [_ k] (str k)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [records :as r] [api :as a])
+  (:import [records Field]))
+(a/runnable {:id 1})
+(a/runnable (r/->Work 1))
+(a/runnable (r/->Field 1))
+(defn wrong-hint [^Field x] (a/runnable x))
+(inc (:id (r/->Field 1)))
+(inc ((r/->Field 1) :id))
+(apply (r/->Field 1) [:id])
+(a/consume-string ((r/->Lookup 1) :id))
+(a/consume-string ({:id \"ok\"} :id))
+(mapv (r/->Field 1) [:id])")
+        issues (:diagnostics (check/check-files [client records api] {}))]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"] [10 "TSP210-01"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (every? #(re-find #"record records.Field cannot be called" (:message %))
+                (map #(nth issues %) [2 3 5])))))
+
 (deftest potemkin-record-factories-preserve-fields-and-arity
   (let [result (checked
                 "(ns records.provider (:require [potemkin.types :as p] [potemkin :refer [defrecord+]]))

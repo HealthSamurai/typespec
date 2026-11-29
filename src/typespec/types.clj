@@ -200,8 +200,14 @@
 (defn- prim-is-class? [p cname]
   (boolean (some #(class-sub? % cname) (or (prim-supers p) [(prim->class p)]))))
 
-(defn- class-is-prim? [cname p]
-  (class-sub? cname (or (prim-interface p) (prim->class p))))
+(defn- modeled-class-sub? [env cname target]
+  (if-let [interfaces (get-in env [:record-imports :interfaces cname])]
+    (and target (or (= target cname) (= target "java.lang.Object")
+                    (some #(class-sub? % target) interfaces)))
+    (class-sub? cname target)))
+
+(defn- class-is-prim? [env cname p]
+  (modeled-class-sub? env cname (or (prim-interface p) (prim->class p))))
 
 ;; ---- resolving named types ----
 
@@ -656,38 +662,38 @@
                                         :else true))
                      false)
       (= :class st) (case tt
-                      :class (or (class-sub? (:name s) (:name t))
+                      :class (or (modeled-class-sub? env (:name s) (:name t))
                                  (some #(class-sub? % (:name t)) (:interfaces s))
                                  (and (:future-result s)
                                       (#{"clojure.lang.IPending" "clojure.lang.IDeref"
                                          "clojure.lang.IBlockingDeref"} (:name t)))
                                  (when (= "clojure.lang.ISeq" (:name s))
                                    (inconclusive-sequence-kind! :seq (:name t))))
-                      :atom (and (class-sub? (:name s) "clojure.lang.Atom")
+                      :atom (and (modeled-class-sub? env (:name s) "clojure.lang.Atom")
                                  (inconclusive! :atom-content))
-                      :prim (and (class-is-prim? (:name s) (:name t)) (string-length-sub? s t))
-                      :map (and (class-is-prim? (:name s) :map) (unconstrained-inferred-map? t))
-                      :map-of (and (length/constrained? t) (class-is-prim? (:name s) :map)
+                      :prim (and (class-is-prim? env (:name s) (:name t)) (string-length-sub? s t))
+                      :map (and (class-is-prim? env (:name s) :map) (unconstrained-inferred-map? t))
+                      :map-of (and (length/constrained? t) (class-is-prim? env (:name s) :map)
                                    (inconclusive! :collection-length))
                       :coll (cond
                               (:list-kind? t)
                               (cond
-                                (class-sub? (:name s) persistent-list-class)
+                                (modeled-class-sub? env (:name s) persistent-list-class)
                                 (cond
                                   (length/constrained? t) (inconclusive! :collection-length)
                                   (= any (:of t)) true
                                   :else (inconclusive! :collection-elements))
                                 (= "clojure.lang.ISeq" (:name s)) (inconclusive! :sequence-kind))
-                              (and (= :sequential (:kind t)) (class-sub? (:name s) sequential-class))
+                              (and (= :sequential (:kind t)) (modeled-class-sub? env (:name s) sequential-class))
                               (unknown-sequential-contents? t)
-                              (and (= :sequential (:kind t)) (class-is-prim? (:name s) :seq))
+                              (and (= :sequential (:kind t)) (class-is-prim? env (:name s) :seq))
                               (inconclusive! :sequence-kind)
-                              (and (:items t) (class-is-prim? (:name s) :vector))
+                              (and (:items t) (class-is-prim? env (:name s) :vector))
                               (inconclusive! :tuple-length)
-                              (class-is-prim? (:name s) :map)
+                              (class-is-prim? env (:name s) :map)
                               (map-as-collection? env {:t :map} t)
                               (and (length/constrained? t)
-                                   (class-is-prim? (:name s) (or (:kind t) :coll)))
+                                   (class-is-prim? env (:name s) (or (:kind t) :coll)))
                               (inconclusive! :collection-length))
                       false)
       (= :map st) (case tt
@@ -700,8 +706,9 @@
                                    (sub? env index (dissoc t :min-count :max-count))
                                    (or (not *strict-shapes*) (:complete-keys? s)
                                        (inconclusive! :unsupported))))
-                    :class (or (prim-is-class? :map (:name t))
-                               (some #(class-sub? % (:name t)) (get-in s [:record :interfaces])))
+                    :class (if-let [record (:record s)]
+                             (some #(class-sub? % (:name t)) (:interfaces record))
+                             (prim-is-class? :map (:name t)))
                     false)
       (= :map-of st) (case tt
                        :map-of (and (map-length-fits? s t)

@@ -161,6 +161,13 @@
               (distinct))
         declarations))
 
+(def ^:private record-base-interfaces
+  ["clojure.lang.IRecord" "clojure.lang.IHashEq" "clojure.lang.IKeywordLookup" "clojure.lang.ILookup"
+   "clojure.lang.IObj" "clojure.lang.IPersistentMap" "java.io.Serializable" "java.util.Map"])
+
+(defn- record-interfaces [file declarations]
+  (into record-base-interfaces (declared-java-interfaces file declarations)))
+
 (defn factory-shape? [target fields]
   (and (= :sym (:op target)) (simple-symbol? (:val target)) (= :vector (:op fields))
        (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) (:children fields))))
@@ -171,15 +178,14 @@
 (defn- positional-factories [file form kind]
   (let [[_ target fields & declarations] (:children form)
         record? (= 'defrecord (head file form))
-        record-interfaces (when record?
-                            (declared-java-interfaces file declarations))]
+        interfaces (when record? (record-interfaces file declarations))]
     (when (factory-shape? target fields)
       (for [[prefix arity] (cond-> [["->" (count (:children fields))]] (= :record kind) (conj ["map->" 1]))]
         [(symbol (str (:ns file)) (str prefix (:val target)))
          (cond-> {:file file :pos (:pos target) :factory-arity arity
                   :factory-kind kind :field-nodes (vec (:children fields)) :record-map? (= "map->" prefix)}
            record? (assoc :record-class (record-class-name file target)
-                          :record-interfaces record-interfaces))]))))
+                          :record-interfaces interfaces))]))))
 
 (defn definition-initializer [form]
   (last (drop 2 (:children form))))
@@ -214,16 +220,17 @@
        (:forms file)))
 
 (defn- collect-record-imports [files]
-  (reduce (fn [imports [source-ns local class-name]]
+  (reduce (fn [imports [source-ns local class-name interfaces]]
             (-> imports
                 (assoc-in [:qualified (symbol class-name)] class-name)
+                (assoc-in [:interfaces class-name] interfaces)
                 (assoc-in [:local source-ns local] class-name)))
           {} (for [file files
                    form (declaration-forms file)
                    :when (= 'defrecord (head file form))
-                   :let [[_ target fields] (:children form)]
+                   :let [[_ target fields & declarations] (:children form)]
                    :when (factory-shape? target fields)]
-               [(:ns file) (:val target) (record-class-name file target)])))
+               [(:ns file) (:val target) (record-class-name file target) (record-interfaces file declarations)])))
 
 (defn with-record-imports
   "Resolve source record names in type positions without loading generated classes."

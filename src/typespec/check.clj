@@ -3108,13 +3108,29 @@
            :severity (if (:strict (:opts ctx)) :error :warning)
            :reasons #{reason}))
 
+(defn- record-member? [env member]
+  (or (:record member)
+      (and (= :class (:t member)) (contains? (:record-classes env) (:name member)))))
+
+(defn- noncallable-record [env members]
+  (some #(when (and (record-member? env %) (not (t/sub? env % (t/class-type "clojure.lang.IFn")))) %)
+        members))
+
+(defn- report-record-call! [ctx node record]
+  (report! ctx node "TSP2345"
+           (str "record " (or (get-in record [:record :class]) (:name record))
+                " cannot be called as a function")))
+
 (defn- check-composable! [ctx node ty label]
-  (let [ty (t/resolve-t (:env ctx) ty)]
-    (if (or (= :nil (:t ty))
-            (#{:string :int :double :number :boolean} (:name (if (= :lit (:t ty)) (t/lit-prim (:val ty)) ty))))
-      (report! ctx node "TSP2345" (str label " expects a function, got " (t/show ty)))
-      (unchecked-hof! ctx node (str label ": function signature not checked")
-                      (if (= :unknown (:t ty)) :unknown :unsupported-function)))))
+  (let [env (:env ctx)
+        ty (t/resolve-t env ty)]
+    (if-let [record (noncallable-record env (t/members env ty))]
+      (report-record-call! ctx node record)
+      (if (or (= :nil (:t ty))
+              (#{:string :int :double :number :boolean} (:name (if (= :lit (:t ty)) (t/lit-prim (:val ty)) ty))))
+        (report! ctx node "TSP2345" (str label " expects a function, got " (t/show ty)))
+        (unchecked-hof! ctx node (str label ": function signature not checked")
+                        (if (= :unknown (:t ty)) :unknown :unsupported-function))))))
 
 (defn- disjoint-scalars? [env a b]
   (let [scalar (fn [ty]
@@ -6450,7 +6466,8 @@
        (some t/assumption args)))))
 
 (defn- spread-map-target? [members]
-  (every? #(or (#{:map :map-of} (:t %)) (= (t/prim :map) (t/strip %)))
+  (every? #(and (not (:record %))
+                (or (#{:map :map-of} (:t %)) (= (t/prim :map) (t/strip %))))
           members))
 
 (defn- apply-map-lookup [ctx node label source args]
@@ -6512,10 +6529,17 @@
           (t/with-assumption (apply t/union parts) (t/assumption index)))))))
 
 (defn- callable-data-result [ctx node target label type arg-nodes arg-types]
-  (let [members (t/members (:env ctx) type)]
+  (let [env (:env ctx)
+        members (t/members env type)]
     (cond
       (and (= :lit (:t type)) (ident? (:val type)))
       (apply-key-lookup ctx node label (:val type) arg-types)
+
+      (some #(record-member? env %) members)
+      (if-let [record (noncallable-record env members)]
+        (do (report-record-call! ctx (or target node) record)
+            (if (= 1 (count members)) t/never t/unknown))
+        t/unknown)
 
       (spread-map-target? members)
       (apply-map-lookup ctx node label type arg-types)

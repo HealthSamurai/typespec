@@ -344,6 +344,25 @@
       (t/builtin-predicate-type predicate)
       (t/qualification-target predicate))))
 
+(defn malli-type-context
+  "Namespace context for reading a Malli schema without evaluating source."
+  [file]
+  (assoc (env/type-ctx file nil)
+         :locals (:locals file)
+         ::instance-schema-builders (::instance-schema-builders file)))
+
+(defn- instance-schema-call [context node]
+  (when (seq (::instance-schema-builders context))
+    (let [[head class-node & more] (:children node)
+          sym (:val head)]
+      (when (and (= :sym (:op head) (:op class-node)) (empty? more)
+                 (not (contains? (:locals context) sym))
+                 (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head class-node]))
+        (let [target (env/resolve-sym context sym)
+              target (if (simple-symbol? target) (symbol (str (:ns context)) (name target)) target)]
+          (when ((::instance-schema-builders context) target)
+            (t/instance-predicate-type context (:val class-node))))))))
+
 (defn- malli-schema-type [registry context root]
   (let [budget (volatile! 512)
         conjunct-budget (volatile! 64)
@@ -390,6 +409,7 @@
                       :kw (let [key (:val node)]
                             (or (malli-builtin-types key) (read-named key seen depth)))
                       :sym (malli-predicate-type context (:val node))
+                      :list (instance-schema-call context node)
                       :vector (let [read-child #(read-schema context % seen (inc depth))]
                                 (malli-vector-type context read-child (partial read-conjuncts read-child) node))
                       nil)))))]
@@ -441,7 +461,7 @@
 
 (defn- malli-declaration [file form {:keys [private? read-schemas?]} registry]
   (let [[head name & tail] (:children form)
-        read-schema (when read-schemas? (partial malli-schema-type registry (env/type-ctx file nil)))
+        read-schema (when read-schemas? (partial malli-schema-type registry (malli-type-context file)))
         return-type (when (and read-schema (= :- (:val (first tail))))
                       (read-schema (second tail)))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
@@ -456,7 +476,7 @@
 
 (defn- malli-method-declaration [file form {:keys [read-schemas?]} registry]
   (let [[head target dispatch & tail] (:children form)
-        read-schema (when read-schemas? (partial malli-schema-type registry (env/type-ctx file nil)))
+        read-schema (when read-schemas? (partial malli-schema-type registry (malli-type-context file)))
         return-type (when (and read-schema (= :- (:val (first tail))))
                       (read-schema (second tail)))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
@@ -632,6 +652,57 @@
                (empty? (:directives form)) (empty? (:directives key)))
       [(:val key) schema])))
 
+(defn- core-form-head [file node]
+  (let [head (first (:children node))]
+    (when (and (= :list (:op node)) (= :sym (:op head))
+               (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head]))
+      (t/core-name file (:val head)))))
+
+(defn- instance-builder-arity [file form]
+  (case (core-form-head file form)
+    (defn defn-) (let [[arity & more] (:arities (env/defn-parts form))]
+                   (when (empty? more) arity))
+    (def defonce) (let [value (env/definition-initializer form)
+                        [_ wrapped & extra] (:children value)
+                        fn-form (if (and (= 'memoize (core-form-head file value)) (empty? extra))
+                                  wrapped value)]
+                    (when (= 'fn (core-form-head file fn-form))
+                      (let [[_ params & body] (:children fn-form)]
+                        {:params params :body body})))
+    nil))
+
+(defn- instance-schema-builder? [file form]
+  (when-let [{:keys [params body]} (instance-builder-arity file form)]
+    (let [[arg & more] (:children params)
+          [schema & other-body] body
+          [kind & children] (:children schema)
+          [predicate & other-predicates] (malli-schema-children (malli-arguments children))
+          [_ op class-node & extra] (:children predicate)
+          hint (env/tag-node arg)
+          scoped (update file :locals (fnil conj #{}) (:val arg))]
+      (and (= :vector (:op params) (:op schema)) (= :sym (:op arg) (:op op) (:op class-node))
+           (simple-symbol? (:val arg)) (= (:val arg) (:val class-node))
+           (or (nil? hint) (= "java.lang.Class" (env/hint-class file hint)))
+           (= :kw (:op kind)) (= :fn (:val kind))
+           (= 'partial (core-form-head scoped predicate)) (= 'instance? (t/core-name scoped (:val op)))
+           (every? (comp empty? :directives) [params arg schema kind op class-node])
+           (not-any? env/tag-node [op class-node])
+           (every? empty? [more other-body other-predicates extra])))))
+
+(defn- instance-schema-builders [files]
+  (let [candidates (for [file files, form (:forms file)
+                         :let [target (second (:children form))]
+                         :when (and (= :sym (:op target)) (simple-symbol? (:val target))
+                                    (instance-schema-builder? file form))]
+                     [(symbol (str (:ns file)) (name (:val target))) (:file file) (:pos form)])]
+    (when-let [candidates (seq candidates)]
+      (let [namespace-env (env/namespace-vars files #{})]
+        (into #{}
+              (keep (fn [[sym file position]]
+                      (let [initializer (env/stable-var-initializer namespace-env sym)]
+                        (when (and (= file (:file initializer)) (= position (:pos initializer))) sym))))
+              candidates)))))
+
 (defn- malli-registries [files definitions]
   (let [operators (into #{} (comp (filter :read-schemas?) (keep :registry-def)) (vals definitions))]
     (when (seq operators)
@@ -639,7 +710,7 @@
                 (update registries operator
                         (fn [entries] (assoc entries key (when-not (contains? entries key) entry)))))
               {} (for [file files
-                       :let [context (env/type-ctx file nil)]
+                       :let [context (malli-type-context file)]
                        form (:forms file)
                        :let [operator (declaration-symbol file form)]
                        :when (operators operator)
@@ -665,6 +736,8 @@
             files (if defined-names
                     (mapv #(update % :defined-symbols (fnil into #{}) (get defined-names (:ns %))) files)
                     files)
+            builders (when defined-names (instance-schema-builders files))
+            files (if (seq builders) (mapv #(assoc % ::instance-schema-builders builders) files) files)
             registries (malli-registries files definitions)]
         {:files
          (mapv (fn [file]

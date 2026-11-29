@@ -12181,7 +12181,8 @@
 
 (defn- check-endpoint-body [ctx head args contract]
   (let [file (:file ctx)
-        context (env/type-ctx (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])) nil)
+        context (macros/malli-type-context (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])
+                                                      :locals (set (keys (:locals ctx)))))
         registry (get-in ctx [:env :malli-registries (:registry-def contract)])]
     (if-let [{:keys [params body return-type]} (macros/endpoint-body context contract registry args)]
       (let [body-ctx (reduce (fn [c {:keys [binding type]}]

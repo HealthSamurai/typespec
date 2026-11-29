@@ -984,6 +984,40 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-instance-schema-builders-are-read-from-their-source
+  (let [factories (parse/parse-string "factories.clj" "(ns factories)
+(defn instance-schema [^Class c] [:fn (partial instance? c)])
+(def memoized (memoize (fn [^Class c] [:fn {:title \"instance\"} (partial instance? c)])))
+(defn rebound [c] [:fn (partial instance? c)])
+(defn ^:dynamic *dynamic* [c] [:fn (partial instance? c)])
+(defn computed [c] (if (= c Throwable) :any [:fn (partial instance? c)]))")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]
+                                              [demo.registry :as reg]
+                                              [factories :as schema :refer [instance-schema]]))
+(reg/def ::raise [:=> [:cat (schema/memoized Throwable)] :string])
+(m/defn run [f :- ::raise] (f (ex-info \"message\" {})))
+(m/defn wrong [f :- ::raise] (f \"not an exception\"))
+(m/defn show-file [file :- (instance-schema java.io.File)] (str file))
+(m/defn dynamic [value :- (schema/*dynamic* Throwable)] value)
+(m/defn rebound [value :- (schema/rebound Throwable)] value)
+(m/defn computed [value :- (schema/computed Throwable)] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [factories :as schema]))
+(a/run (fn [cause] (str (ex-message cause))))
+(a/run (fn [_] :wrong))
+(a/show-file (java.io.File. \"file\"))
+(a/show-file \"file\")
+(a/dynamic :allowed)
+(with-redefs [schema/rebound (constantly :any)] (a/rebound :allowed))
+(a/computed :allowed)")
+        issues (:diagnostics
+                (check/check-files [client api factories]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                               :registry-def demo.registry/def}}}))]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-fn-schemas-use-supported-unary-predicates
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (m/defn message [cause :- [:fn {:error/message \"Throwable required\"} (partial instance? Throwable)]]

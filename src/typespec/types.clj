@@ -1169,7 +1169,9 @@
       (:spec? ctx) (literal-set-type (filter identity values))
       (and (seq values) (not-any? nil? values)) (literal-set-type values))))
 
-(defn- instance-predicate-type [ctx class-form]
+(defn instance-predicate-type
+  "A type constraint from a literal class in instance?."
+  [ctx class-form]
   (when (and (symbol? class-form) (not (primitives (str class-form)))
              (not (contains? (:locals ctx) class-form))
              (not (contains? (:refers ctx) class-form))

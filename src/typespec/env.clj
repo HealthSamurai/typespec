@@ -539,7 +539,7 @@
         :nil {:type t/nil-t}
         nil))))
 
-(defn- set-root-overrides [file operator target]
+(defn- literal-root-overrides [file operator target]
   (case operator
     with-redefs (when (= :vector (:op target))
                   (keep (fn [[name-node _]]
@@ -621,12 +621,12 @@
                                 (and conversion (not constant)) (assoc :conversion-initializer conversion)
                                 regex-initializer? (assoc :regex-initializer {:node value :file file}))
                   by-name (reduce #(assoc-in %1 [%2 :root-may-change?] true) by-name later-writes)
-                  by-name (reduce #(assoc-in %1 [%2 :set-root-rebound?] true) by-name
-                                  (set-root-overrides file operator target))
+                  by-name (reduce #(assoc-in %1 [%2 :root-rebound?] true) by-name
+                                  (literal-root-overrides file operator target))
                   by-name (reduce (fn [acc sym]
                                     (cond-> acc
                                       data? (assoc-in [sym :tracks-root?] true)
-                                      (and data? (= sym name) (dynamic-var? target)) (assoc-in [sym :dynamic?] true)
+                                      (and (= sym name) (dynamic-var? target)) (assoc-in [sym :dynamic?] true)
                                       conditional-function? (update sym merge {:tracks-root? true :conditional-function? true})
                                       init? (update-in [sym :initializers] (fnil conj [])
                                                        initializer)))
@@ -648,15 +648,20 @@
   (let [[initializer & others] (get-in env [:var-declarations sym :initializers])]
     (when-not (seq others) initializer)))
 
+(defn stable-var-initializer
+  "The sole source initializer if no root overrides are visible."
+  [env sym]
+  (let [{:keys [dynamic? root-may-change? root-rebound?]} (get-in env [:var-declarations sym])]
+    (when-not (or dynamic? root-may-change? root-rebound?)
+      (unique-var-initializer env sym))))
+
 (defn- stable-set-root [env file node]
   (let [sym (:val node)]
     (when (and (= :sym (:op node)) (not (contains? (:locals file) sym))
                (empty? (:directives node)) (not (tag-node node)))
       (let [resolved (resolve-sym file sym)
-            sym (if (qualified-symbol? resolved) resolved (var-name file node))
-            {:keys [dynamic? root-may-change? set-root-rebound?]} (get-in env [:var-declarations sym])]
-        (when-not (or dynamic? root-may-change? set-root-rebound?)
-          (:set-root (unique-var-initializer env sym)))))))
+            sym (if (qualified-symbol? resolved) resolved (var-name file node))]
+        (:set-root (stable-var-initializer env sym))))))
 
 (defn namespace-vars
   "Known names and Var initialization sites. Defs inside opaque macro bodies are excluded."

@@ -613,6 +613,8 @@
       (= :nil tt) false
       (and (= :class tt) (seq (:interfaces t)))
       (every? #(sub1? env s {:t :class :name %}) (cons (:name t) (:interfaces t)))
+      (and (= :class tt) (contains? (:record-classes env) (:name t)))
+      (= (:name t) (if (= :class st) (:name s) (get-in s [:record :class])))
       (= :lit st) (if (= :lit tt)
                     (= (:val s) (:val t))
                     (and (numeric-literal-fits? s (:numeric-predicates t))

@@ -163,7 +163,8 @@
 
 (defn- positional-factories [file form kind]
   (let [[_ target fields & declarations] (:children form)
-        record-interfaces (when (= 'defrecord (head file form))
+        record? (= 'defrecord (head file form))
+        record-interfaces (when record?
                             (declared-java-interfaces file declarations))]
     (when (and (var-name file target) (= :vector (:op fields))
                (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) (:children fields)))
@@ -171,7 +172,8 @@
         [(symbol (str (:ns file)) (str prefix (:val target)))
          (cond-> {:file file :pos (:pos target) :factory-arity arity
                   :factory-kind kind :field-nodes (vec (:children fields)) :record-map? (= "map->" prefix)}
-           (seq record-interfaces) (assoc :record-interfaces record-interfaces))]))))
+           record? (assoc :record-class (str (namespace-munge (:ns file)) "." (:val target))
+                          :record-interfaces record-interfaces))]))))
 
 (defn definition-initializer [form]
   (last (drop 2 (:children form))))
@@ -989,9 +991,10 @@
          (reduce (fn [acc [sym factory]]
                    (let [prior (get-in acc [:defns sym])
                          prior-defn (if (:parts prior) prior (:prior-defn prior))]
-                     (-> acc
-                         (update-in [:root-definitions sym] (fnil inc 0))
-                         (assoc-in [:defns sym] (cond-> factory prior-defn (assoc :prior-defn prior-defn))))))
+                     (cond-> (-> acc
+                                 (update-in [:root-definitions sym] (fnil inc 0))
+                                 (assoc-in [:defns sym] (cond-> factory prior-defn (assoc :prior-defn prior-defn))))
+                       (:record-class factory) (update :record-classes (fnil conj #{}) (:record-class factory)))))
                  acc (positional-factories file form constructor))
 
          (= 'defmulti (t/core-name file (:val (first (:children form)))))
@@ -1062,7 +1065,8 @@
                                                          (default-arity n)))}}
                    (= :protocol kind) (assoc :protocol protocol))]))))
 
-(defn- factory-var [sym {:keys [file pos factory-arity factory-kind field-nodes record-map? record-interfaces]} fdef diags]
+(defn- factory-var [sym {:keys [file pos factory-arity factory-kind field-nodes record-map?
+                                record-class record-interfaces]} fdef diags]
   (let [contracts (get-in fdef [:type :arities])
         return-only (get-in fdef [:type :ret])
         matches? (fn [arity] (and (= factory-arity (count (:params arity)))
@@ -1078,8 +1082,8 @@
                  [t/unknown]
                  (mapv (fn [[_ coerced]] (if coerced (t/prim :number) t/unknown)) fields))
         check-boxes? (and record-map? (some second fields))
-        record (when (seq record-interfaces)
-                 {:fields (into #{} (map first) fields) :interfaces record-interfaces})
+        record (when record-class
+                 {:class record-class :fields (into #{} (map first) fields) :interfaces record-interfaces})
         default-result (if (= :map-type factory-kind) (t/prim :map) t/unknown)
         arities (if (seq valid)
                   valid
@@ -1176,6 +1180,7 @@
                    :macros macros :macro-definitions macro-definitions :import-vars-forwarders forwarders
                    :root-definitions (:root-definitions acc)
                    :protocols (:protocols acc)
+                   :record-classes (:record-classes acc)
                    :atom-initializers (into {} (filter (fn [[sym]] (= 1 (get-in acc [:root-definitions sym]))))
                                             (:atom-initializers acc))
                    :multimethod-dispatches (into {}

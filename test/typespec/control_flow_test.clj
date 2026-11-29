@@ -380,6 +380,24 @@
     (is (nil? (vreset! state nil))))
   (is (thrown? ClassCastException (vreset! (atom nil) :wrong))))
 
+(deftest proxy-checks-whether-the-superclass-allows-inheritance
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn number-proxy []
+  (proxy [Number] []
+    (intValue [] 1)
+    (longValue [] 1)
+    (floatValue [] 1.0)
+    (doubleValue [] 1.0)))
+(defn impossible [] (proxy [String] []))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (.intValue ^Number (a/number-proxy)))
+(subs (.intValue ^Number (a/number-proxy)) 0)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 8 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "proxy cannot extend final class java.lang.String" (:message (first issues))))))
+
 (deftest proxy-checks-superclass-constructors-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn stream [] (proxy [java.io.ByteArrayOutputStream] [8]))

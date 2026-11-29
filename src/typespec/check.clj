@@ -12799,11 +12799,17 @@
   (let [[_ arguments] (args-of node)
         parent (proxy-parent-class ctx node)
         ^Class class (some-> parent t/load-class)
-        constructors (when class (java/constructors (if (.isInterface class) Object class) true))
+        final-parent? (and class (Modifier/isFinal (.getModifiers class)))
+        constructors (when (and class (not final-parent?))
+                       (java/constructors (if (.isInterface class) Object class) true))
         arg-nodes (when (= :vector (:op arguments)) (:children arguments))
         inputs (infer-java-arguments ctx arg-nodes constructors)]
-    (if (some #{t/never} inputs)
-      t/never
+    (cond
+      final-parent?
+      (do (report! ctx node "TSP2345" (str "proxy cannot extend final class " parent))
+          t/never)
+      (some #{t/never} inputs) t/never
+      :else
       (do
         (when (some? constructors)
           (let [label (str "the " (java/short-name parent) " proxy constructor")]

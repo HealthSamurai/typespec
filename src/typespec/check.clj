@@ -4109,7 +4109,7 @@
           (method-call ctx node receiver member (munge member-name) arg-nodes field-fallback))))))
 
 (def ^:private opaque-declarations
-  (into '#{ns comment declare require import in-ns defmacro defprotocol deftype defmulti
+  (into '#{ns comment declare require import in-ns defmacro defprotocol defmulti
            definterface clojure.spec.alpha/def clojure.spec.alpha/fdef}
         (concat env/potemkin-record-macros env/potemkin-protocol-macros
                 env/potemkin-interface-macros env/potemkin-type-macros env/potemkin-map-type-macros)))
@@ -11038,7 +11038,7 @@
                 :let [{method :name arities :arities} (implementation-parts form)
                       method-name (when (= :sym (:op method))
                                     ;; extend-type and extend-protocol key the method by its name.
-                                    (if (#{:reify :record} form-kind) (:val method) (symbol (name (:val method)))))
+                                    (if (#{:reify :record :deftype} form-kind) (:val method) (symbol (name (:val method)))))
                       {:keys [var] allowed :arities} (get declared method-name)]]
           (if-not (and var (seq arities))
             (report! ctx (or method form) "TSP430-01"
@@ -11146,20 +11146,22 @@
     (check-instance-methods ctx (args-of node) receiver :reify)
     (or receiver t/unknown)))
 
-(defn- bind-record-fields [ctx fields]
+(defn- bind-type-fields [ctx fields]
   (reduce (fn [c field]
             (let [class-name (env/hint-class (:file c) (env/tag-node field))
-                  stored-primitive (when (#{"long" "double"} class-name) class-name)]
+                  primitive? (t/primitives class-name)]
               (bind c (:val field)
-                    (if stored-primitive (java-implementation-input stored-primitive) t/unknown)
-                    :compiler-class stored-primitive)))
+                    (if primitive? (java-implementation-input class-name) t/unknown)
+                    :compiler-class class-name
+                    :hinted (and class-name (not primitive?)))))
           ctx (:children fields)))
 
-(defmethod special 'defrecord [ctx node _]
-  (let [[target fields & declarations] (args-of node)]
-    (when (env/factory-shape? target fields)
-      (check-instance-methods (bind-record-fields ctx fields) declarations nil :record)))
-  t/unknown)
+(doseq [[head kind] {'defrecord :record 'deftype :deftype}]
+  (defmethod special head [ctx node _]
+    (let [[target fields & declarations] (args-of node)]
+      (when (env/factory-shape? target fields)
+        (check-instance-methods (bind-type-fields ctx fields) declarations nil kind)))
+    t/unknown))
 
 (defn- extension-receiver [ctx target]
   (case (:op target)

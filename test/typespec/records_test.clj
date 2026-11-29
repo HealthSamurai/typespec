@@ -134,6 +134,37 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest deftype-methods-use-java-classes-and-source-protocols
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Reading (label [this prefix]))
+(s/fdef label :args (s/cat :this any? :prefix string?) :ret string?)
+(s/fdef show :args (s/cat :value string?) :ret string?)
+(defn show [value] (subs value 0))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a])
+  (:import [java.util.function LongSupplier IntSupplier BooleanSupplier]))
+(deftype Counter [^long n]
+  LongSupplier
+  (getAsLong [_] (inc n))
+  a/Reading
+  (label [_ prefix] (str prefix n)))
+(deftype WrongJava [^long n]
+  LongSupplier
+  (getAsLong [_] (str n)))
+(deftype WrongProtocol [^long n]
+  a/Reading
+  (label [_ prefix] (a/show n) (str prefix n)))
+(a/label (->Counter 1) \"count\")
+(a/label (->Counter 1) 22)
+(deftype PrimitiveFields [^int attempts ^boolean ready ^String label]
+  BooleanSupplier
+  (getAsBoolean [_] ready)
+  IntSupplier
+  (getAsInt [_] (+ attempts (.length label))))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 10 "TSP2322"] ["client.clj" 13 "TSP2345"] ["client.clj" 15 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest potemkin-record-factories-preserve-fields-and-arity
   (let [result (checked
                 "(ns records.provider (:require [potemkin.types :as p] [potemkin :refer [defrecord+]]))

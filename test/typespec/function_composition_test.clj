@@ -11,6 +11,25 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest callback-result-context-reaches-the-tail-of-letfn
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::labeler (s/fspec :args (s/cat :text string?) :ret string?))
+(s/fdef factory :args (s/cat) :ret ::labeler)
+(defn factory []
+  (letfn [(prefix [] \"L:\")]
+    (fn [label] (str (prefix) (subs label 0)))))
+(s/fdef broken :args (s/cat) :ret ::labeler)
+(defn broken []
+  (letfn [(initial [] 1)]
+    (fn [label] (+ (initial) (inc label)))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+((a/factory) \"text\")
+((a/factory) :invalid)")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["api.clj" 9 "TSP2322"] ["api.clj" 10 "TSP2345"] ["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest local-calls-keep-literal-identifiers-in-context
   (let [api (parse/parse-string "options.clj" "(ns options (:require [clojure.spec.alpha :as s]))
 (s/fdef mode-label :args (s/cat :mode #{::current ::previous}) :ret string?)

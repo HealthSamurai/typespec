@@ -2066,7 +2066,7 @@
   (let [head (when expected (builtin-head ctx node))
         ty (when (= 'atom head)
              (t/resolve-t (:env ctx) expected))
-        tail-form? (#{'let 'do 'if 'if-not 'when 'when-not 'if-let 'if-some 'when-let
+        tail-form? (#{'let 'letfn 'do 'if 'if-not 'when 'when-not 'if-let 'if-some 'when-let
                       'when-some 'when-first 'cond 'case} head)
         callback? (and expected (empty? (:directives node)) (inline-callback? ctx node))
         signature (when (or tail-form? callback?) (callback-signature ctx expected))]
@@ -4944,7 +4944,9 @@
     result))
 
 (defmethod special 'letfn [ctx node _]
-  (let [[bindings & body] (args-of node)
+  (let [expected (::callback-result ctx)
+        ctx (dissoc ctx ::callback-result)
+        [bindings & body] (args-of node)
         scope (volatile! nil)
         callbacks (into []
                         (keep (fn [definition]
@@ -4960,7 +4962,7 @@
                            (bind c (:val name) (callback-local-type callback)))
                          ctx callbacks)]
     (vreset! scope (dissoc analysis :pending-callbacks))
-    (let [result (infer-body analysis body)]
+    (let [result (infer-body analysis body expected)]
       (doseq [[_ callback] (rseq callbacks)]
         (finish-callback! ctx callback))
       result)))

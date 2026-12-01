@@ -2,7 +2,8 @@
   "Compile guard bodies to bounded recipes over the type of a stable argument."
   (:require [clojure.string :as str]
             [typespec.length :as length]
-            [typespec.types :as t]))
+            [typespec.types :as t])
+  (:import [java.lang.reflect Modifier]))
 
 (def ^:private predicates
   {'clojure.core/string? [:string string?] 'clojure.core/keyword? [:keyword keyword?]
@@ -31,7 +32,7 @@
 (defn- compile-body-in-scope
   "The resolver returns the actual var symbol for a head, without loading it.
   Scope entries either identify the original parameter or hold a saved condition recipe."
-  [{:keys [resolve-head class-name macro? callable? membership-values]} initial-scope body]
+  [{:keys [resolve-head class-name macro? callable? membership-values java-list-empty-call?]} initial-scope body]
   (let [nodes (vec (take 257 (mapcat #(tree-seq (comp seq :children) :children %) body)))
         unsupported? (fn [node]
                        (let [head (resolve-head node)]
@@ -47,6 +48,11 @@
                        (not (contains? scope (:val head)))
                        (= 'clojure.core/count (resolve-head node))
                        (argument? scope argument))))
+              (list-empty-on-argument? [scope node]
+                (let [[head argument & more] (:children node)]
+                  (and java-list-empty-call? (= :list (:op node)) (empty? more)
+                       (not (contains? scope (:val head)))
+                       (argument? scope argument) (java-list-empty-call? node))))
               (argument-key [scope node]
                 (when (= :list (:op node))
                   (let [[head a b & more] (:children node)]
@@ -81,8 +87,13 @@
                       clojure.core/not (if (= 1 (count args)) [:not (recipe scope a)] [:opaque])
                       (clojure.core/if clojure.core/if-not)
                       (if (and b (empty? tail))
-                        [:if (cond->> (recipe scope a) (= head 'clojure.core/if-not) (vector :not))
-                         (recipe scope b) (if c (recipe scope c) [:constant false])]
+                        (let [test (recipe scope a)
+                              otherwise (if c (recipe scope c) [:constant false])]
+                          (if (and (= head 'clojure.core/if) (= [:class "java.util.List"] test)
+                                   (= [:count-equal 0] otherwise) (list-empty-on-argument? scope b))
+                            otherwise
+                            [:if (cond->> test (= head 'clojure.core/if-not) (vector :not))
+                             (recipe scope b) otherwise]))
                         [:opaque])
                       (clojure.core/when clojure.core/when-not)
                       [:if (cond->> (recipe scope a) (= head 'clojure.core/when-not) (vector :not))
@@ -361,15 +372,35 @@
     [leaf (cond-> leaf
             (= :unknown (:t leaf)) (assoc :non-nil? true :upper-bound char-sequence-type))]))
 
-(defn- class-split [env leaf class]
-  (let [target (t/class-type class)]
+(defn- guard-input-class ^Class [leaf]
+  (let [value (:val leaf)
+        class (case (:t leaf)
+                :lit (if (number? value) (t/literal-number-class leaf) (some-> value clojure.core/class))
+                :class (t/load-class (:name leaf))
+                :prim (some-> (or (:java-boxed-class leaf)
+                                  (when (#{:string :keyword :symbol :boolean :uuid} (:name leaf))
+                                    (t/prim->class (:name leaf)))) t/load-class)
+                (some-> (:jvm-class leaf) t/load-class))]
+    (when (and class (not (.isPrimitive ^Class class))) class)))
+
+(defn- disjoint-guard-classes? [^Class actual ^Class expected]
+  (and (not (.isAssignableFrom actual expected))
+       (or (and (not (.isArray actual)) (Modifier/isFinal (.getModifiers actual)))
+           (and (not (.isArray expected)) (Modifier/isFinal (.getModifiers expected)))
+           (not (or (.isArray actual) (.isArray expected) (.isInterface actual) (.isInterface expected))))))
+
+(defn- class-split [env leaf class-name]
+  (let [target (t/class-type class-name)
+        ^Class expected (t/load-class class-name)
+        ^Class actual (when (and expected (not (:platform leaf))) (guard-input-class leaf))]
     (cond
       (= :nil (:t leaf)) [t/never leaf]
-      (= "java.lang.Object" class) [leaf (if (vague-tags (:t leaf)) t/nil-t t/never)]
+      (= "java.lang.Object" class-name) [leaf (if (vague-tags (:t leaf)) t/nil-t t/never)]
+      (and actual (.isAssignableFrom expected actual)) [leaf t/never]
+      (and actual (or (= :lit (:t leaf)) (disjoint-guard-classes? actual expected))) [t/never leaf]
       (and (or (= :class (:t leaf)) (#{:string :keyword :boolean :symbol} (:name target)))
            (proves? env leaf target)) [leaf t/never]
-      (and (#{:coll :map :map-of} (:t leaf)) (t/sub? env leaf target))
-      [leaf leaf]
+      (#{:coll :map :map-of} (:t leaf)) [leaf leaf]
       :else [target leaf])))
 
 (defn- literal-split [env leaf value]
@@ -426,6 +457,9 @@
 
       (or (scalar-without-keys? leaf) (and (:complete-keys? leaf) (not (:map-index leaf))))
       [t/never leaf]
+
+      (and (= :map (:t leaf)) (nil? (:map-index leaf)))
+      [(t/assoc-map-field leaf key t/some-t) leaf]
 
       :else [leaf leaf])))
 

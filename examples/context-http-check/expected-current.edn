@@ -109,9 +109,9 @@
    {:row 172, :col 37, :end-row 172, :end-col 45}
    :warning
    "TSP210-01"
-   "compatibility not checked: t/unknown to ::endpoint (unknown)"
+   "compatibility not checked: (s/keys :req [:fn :method]) to ::endpoint (unknown)"
    #{:unknown}
-   "16a90827e1f765a6054d9b416a882d54"]
+   "fd7d0288ddbcdae9a4ce158d2abd7cce"]
   ["src/http.clj"
    {:row 286, :col 16, :end-row 287, :end-col 43}
    :warning

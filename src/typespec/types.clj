@@ -2,6 +2,7 @@
   "Type representation, the spec-style type language (read and print), and subtyping."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
+            [typespec.java-generics :as generics]
             [typespec.length :as length]
             [typespec.recursive-types :as recursive])
   (:import [java.lang.reflect ParameterizedType TypeVariable]))
@@ -55,14 +56,70 @@
     (class (:val ty))))
 
 ;; These facts do not change the nominal type.
-(defn strip [t]
-  (dissoc t :platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box?
-          :regex-groups :java-element-class :java-element-nullness :java-map-classes :java-map-nullness
-          :java-entry-fields :java-element-entry-fields :java-known-args :java-generic-receiver
-          :var-symbols :fixed-int?))
+(def ^:private strip-keys
+  #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class :iterate-seed
+    :regex-groups :regex-required-groups :java-element-class :java-element-nullness :java-element-value :java-map-classes :java-map-nullness
+    :java-entry-fields :java-entry-items :java-element-entry-fields :java-known-args :java-generic-receiver :java-argument-bounds :java-map-content
+    :java-element-upper-bound :java-map-covariant-slots :java-x509-factory?
+    :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list?
+    :java-write-non-null-args :java-write-argument-types :java-class-target :java-optional :java-exception
+    :var-symbols :fixed-int?})
+
+(defn strip [type]
+  (reduce-kv (fn [shape key _] (if (strip-keys key) (dissoc shape key) shape))
+             type type))
 
 (defn- join-java-nullness [left right]
   (if (= left right) left (some #{:nullable} [left right])))
+
+(defn- join-java-map-reads [merged left right]
+  (let [classes (mapv (fn [i]
+                        (let [before (get (:java-map-classes left) i)
+                              after (get (:java-map-classes right) i)]
+                          (when (= before after) before)))
+                      [0 1])
+        nullness (mapv (fn [i class-name]
+                         (when class-name
+                           (join-java-nullness (get (:java-map-nullness left) i) (get (:java-map-nullness right) i))))
+                       [0 1] classes)]
+    (cond-> (dissoc merged :java-map-classes :java-map-nullness)
+      (some some? classes) (assoc :java-map-classes classes)
+      (some some? nullness) (assoc :java-map-nullness nullness))))
+
+(defn java-non-null-write-args [type]
+  (let [nullness (or (:java-map-nullness type)
+                     (some-> (:java-element-nullness type) vector)
+                     (when-let [fields (:java-entry-fields type)]
+                       (mapv #(if (get % 5) :non-null (get % 1)) fields)))
+        carried (get type :java-write-non-null-args #{})]
+    (if (seq nullness)
+      (into carried (keep-indexed #(when (= :non-null %2) %1)) nullness)
+      carried)))
+
+(defn- join-java-write-args [merged left right]
+  (let [required (into (java-non-null-write-args left) (java-non-null-write-args right))]
+    (cond-> merged (seq required) (assoc :java-write-non-null-args required))))
+
+(defn java-write-argument-types [type]
+  (let [fields (:java-entry-fields type)
+        inherited (into {} (keep-indexed #(when-let [args (get %2 6)] [%1 args])) fields)
+        declared (if fields
+                   (mapv #(or (get % 3) (first %)) fields)
+                   (or (:java-type-args type) (:java-known-args type) (:java-map-classes type)
+                       (some-> (:java-element-class type) vector)))]
+    (reduce-kv (fn [result i argument]
+                 (cond-> result argument (update i (fnil conj #{}) argument)))
+               (merge-with into (or (:java-write-argument-types type) {}) inherited)
+               (vec declared))))
+
+(defn- join-java-write-types [merged left right]
+  (let [before (java-write-argument-types left)
+        after (java-write-argument-types right)]
+    (cond-> merged
+      (or (:java-write-argument-types left) (:java-write-argument-types right) (not= before after))
+      (assoc :java-write-argument-types (merge-with into before after)))))
+
+(declare ^:private join-java-map-content)
 
 (defn union [& ts]
   (let [[flat nullable?]
@@ -83,26 +140,81 @@
                                     (not (:generic-failure x)) (dissoc :generic-failure)
                                     (not (:exact-array? x)) (dissoc :exact-array?)
                                     (not (:fixed-int? x)) (dissoc :fixed-int?)
+                                    (not= (:java-boxed-class %) (:java-boxed-class x)) (dissoc :java-boxed-class)
+                                    (and (:iterate-seed %) (:iterate-seed x)) (update :iterate-seed union (:iterate-seed x))
+                                    (not (:iterate-seed x)) (dissoc :iterate-seed)
                                     (not= (:array-length %) (:array-length x)) (dissoc :array-length)
-                                    (not= (:regex-groups %) (:regex-groups x)) (dissoc :regex-groups)
+                                    (not= (:regex-groups %) (:regex-groups x)) (dissoc :regex-groups :regex-required-groups)
+                                    (and (= (:regex-groups %) (:regex-groups x))
+                                         (not= (:regex-required-groups %) (:regex-required-groups x)))
+                                    (update :regex-required-groups
+                                            (fn [groups]
+                                              (into #{} (filter (fn [i] (contains? (:regex-required-groups x) i)) groups))))
                                     (not= (:java-element-nullness %) (:java-element-nullness x))
                                     (assoc :java-element-nullness
                                            (join-java-nullness (:java-element-nullness %) (:java-element-nullness x)))
                                     (not= (:java-element-class %) (:java-element-class x))
                                     (dissoc :java-element-class :java-element-nullness :java-element-entry-fields)
+                                    (and (:java-element-value %) (:java-element-value x))
+                                    (update :java-element-value union (:java-element-value x))
+                                    (not (:java-element-value x)) (dissoc :java-element-value)
                                     (not= (:java-element-entry-fields %) (:java-element-entry-fields x))
                                     (dissoc :java-element-entry-fields)
-                                    (not= (:java-map-classes %) (:java-map-classes x))
-                                    (dissoc :java-map-classes :java-map-nullness)
-                                    (and (= (:java-map-classes %) (:java-map-classes x))
-                                         (not= (:java-map-nullness %) (:java-map-nullness x)))
-                                    (assoc :java-map-nullness
-                                           (mapv join-java-nullness
-                                                 (:java-map-nullness % [nil nil]) (:java-map-nullness x [nil nil])))
+                                    (not= (:java-element-upper-bound %) (:java-element-upper-bound x))
+                                    (assoc :java-element-upper-bound "java.lang.Object")
+                                    (not= (:java-x509-factory? %) (:java-x509-factory? x))
+                                    (dissoc :java-x509-factory?)
+                                    (not= (:java-class-target %) (:java-class-target x))
+                                    (dissoc :java-class-target)
+                                    (and (:java-optional %) (:java-optional x))
+                                    (update :java-optional (fn [{:keys [presence value]}]
+                                                             (let [other (:java-optional x)]
+                                                               {:presence (if (= presence (:presence other)) presence :maybe)
+                                                                :value (union value (:value other))})))
+                                    (not (:java-optional x)) (dissoc :java-optional)
+                                    (and (:java-exception %) (:java-exception x))
+                                    (update :java-exception
+                                            (fn [fields]
+                                              (reduce-kv (fn [shared key value]
+                                                           (if-let [other (get-in x [:java-exception key])]
+                                                             (assoc shared key (union value other))
+                                                             shared))
+                                                         {} fields)))
+                                    (not (:java-exception x)) (dissoc :java-exception)
+                                    (and (:java-list-elements %) (:java-list-elements x))
+                                    (update :java-list-elements union (:java-list-elements x))
+                                    (not (:java-list-elements x)) (dissoc :java-list-elements)
+                                    (and (:java-list-items %) (:java-list-items x)
+                                         (= (count (:java-list-items %)) (count (:java-list-items x))))
+                                    (update :java-list-items (fn [items] (mapv union items (:java-list-items x))))
+                                    (not= (some-> % :java-list-items count) (some-> x :java-list-items count))
+                                    (dissoc :java-list-items)
+                                    (not (:java-empty-collection? x)) (dissoc :java-empty-collection?)
+                                    (not (:java-random-access-list? x)) (dissoc :java-random-access-list?)
+                                    (not (:java-factory-list? x)) (dissoc :java-factory-list?)
+                                    (and (:java-map-content %) (:java-map-content x))
+                                    (update :java-map-content join-java-map-content (:java-map-content x))
+                                    (not (:java-map-content x)) (dissoc :java-map-content)
+                                    (seq (:java-map-covariant-slots x))
+                                    (update :java-map-covariant-slots (fnil into #{}) (:java-map-covariant-slots x))
+                                    (or (not= (:java-map-classes %) (:java-map-classes x))
+                                        (not= (:java-map-nullness %) (:java-map-nullness x)))
+                                    (join-java-map-reads % x)
                                     (not= (:java-known-args %) (:java-known-args x)) (dissoc :java-known-args)
                                     (not= (:java-generic-receiver %) (:java-generic-receiver x))
                                     (dissoc :java-generic-receiver)
+                                    (not= (:java-argument-bounds %) (:java-argument-bounds x))
+                                    (dissoc :java-argument-bounds)
                                     (not= (:java-entry-fields %) (:java-entry-fields x)) (dissoc :java-entry-fields)
+                                    (and (:java-entry-items %) (:java-entry-items x))
+                                    (update :java-entry-items (fn [items] (mapv union items (:java-entry-items x))))
+                                    (not (:java-entry-items x)) (dissoc :java-entry-items)
+                                    (= :class (:t x)) (join-java-write-args % x)
+                                    (and (= :class (:t x))
+                                         (some (fn [fact] (not= (get % fact) (get x fact)))
+                                               [:java-write-argument-types :java-element-class :java-map-classes
+                                                :java-known-args :java-entry-fields]))
+                                    (join-java-write-types % x)
                                     (::sampled-spec (meta x)) (vary-meta assoc ::sampled-spec true)
                                     (and (:var-symbols %) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
                                     (not (:var-symbols x)) (dissoc :var-symbols)
@@ -127,6 +239,15 @@
       (assoc :platform true)
       (some #(-> % meta ::unchecked-contract) ts)
       (vary-meta assoc ::unchecked-contract true))))
+
+(defn- join-java-map-content [left right]
+  (let [before (:entries left)
+        after (:entries right)]
+    {:values (union (:values left) (:values right))
+     :keys (union (:keys left) (:keys right))
+     :unmodifiable? (and (:unmodifiable? left) (:unmodifiable? right))
+     :entries (when (and before after (= (set (keys before)) (set (keys after))))
+                (merge-with union before after))}))
 
 (defn allow-platform-nil [ty]
   (if (:platform ty)
@@ -179,6 +300,7 @@
    "java.util.Iterator" 1
    "java.util.ListIterator" 1
    "java.util.Enumeration" 1
+   "java.util.Optional" 1
    "java.util.Collection" 1
    "java.util.List" 1
    "java.util.Set" 1
@@ -186,6 +308,9 @@
    "java.util.NavigableSet" 1
    "java.util.Queue" 1
    "java.util.Deque" 1
+   "java.util.concurrent.BlockingQueue" 1
+   "java.util.concurrent.BlockingDeque" 1
+   "java.util.concurrent.TransferQueue" 1
    "java.util.stream.Stream" 1
    "java.util.Map" 2
    "java.util.SortedMap" 2
@@ -273,7 +398,23 @@
         :else (if-let [p (class->prim n)] (prim p) {:t :class :name n})))
 
 (defn java-argument-class [argument]
-  (if (map? argument) (:class argument) argument))
+  (generics/argument-class argument))
+
+(defn java-receiver-arguments [type]
+  (let [owner (:name type)]
+    (or (when-let [args (:java-type-args type)] {:owner owner :args args})
+        (:java-generic-receiver type)
+        (when-let [args (:java-known-args type)]
+          {:owner owner
+           :args args
+           :nullness (or (:java-map-nullness type) (some-> (:java-element-nullness type) vector))}))))
+
+(defn- java-contract-arguments [source expected-class]
+  (when (= :class (:t source))
+    (let [receiver (java-receiver-arguments source)]
+      (or (when (= expected-class (:owner receiver)) (:args receiver))
+          (let [args (mapv :argument (generics/projected-arguments load-class (:name source) receiver expected-class))]
+            (when (and (seq args) (every? some? args)) args))))))
 
 (defn- java-argument-shape [argument]
   (if (map? argument)
@@ -328,7 +469,8 @@
     (class-sub? cname target)))
 
 (defn- class-is-prim? [env cname p]
-  (modeled-class-sub? env cname (or (prim-interface p) (prim->class p))))
+  (or (and (= :int p) (= :int (class->prim cname)))
+      (modeled-class-sub? env cname (or (prim-interface p) (prim->class p)))))
 
 ;; ---- resolving named types ----
 
@@ -1046,14 +1188,7 @@
       (= :nil tt) false
       (and (= :class tt) (:java-type-args t))
       (and (sub1? env s (dissoc t :java-type-args))
-           (if-let [actual (or (when (= (:name s) (:name t))
-                                 (or (:java-type-args s)
-                                     (when (= (:name t) (get-in s [:java-generic-receiver :owner]))
-                                       (get-in s [:java-generic-receiver :args]))))
-                               (when (java-generic-parameter-count (:name t))
-                                 (or (:java-known-args s)
-                                     (when (java-generic-parameter-count (:name s))
-                                       (:java-type-args s)))))]
+           (if-let [actual (java-contract-arguments s (:name t))]
              (= (mapv java-argument-shape actual) (mapv java-argument-shape (:java-type-args t)))
              (inconclusive! :java-type-arguments)))
       (and (= :class tt) (seq (:interfaces t)))
@@ -1079,7 +1214,8 @@
                                 (string-length-sub? s t)
                                 (or (not (contains? t :qualified?))
                                     (= (:qualified? s) (:qualified? t))))
-                     :class (or (prim-is-class? (:name s) (:name t))
+                     :class (or (when-let [boxed (:java-boxed-class s)] (class-sub? boxed (:name t)))
+                                (and (nil? (:java-boxed-class s)) (prim-is-class? (:name s) (:name t)))
                                 (inconclusive-sequence-kind! (:name s) (:name t)))
                      ;; A known kind never fits a different :kind (set? is not a vector).
                      :coll (if (= :sequential (:kind t))
@@ -1108,6 +1244,7 @@
       (= :class st) (case tt
                       :class (or (modeled-class-sub? env (:name s) (:name t))
                                  (some #(class-sub? % (:name t)) (:interfaces s))
+                                 (and (:java-random-access-list? s) (= "java.util.RandomAccess" (:name t)))
                                  (and (:future-result s)
                                       (#{"clojure.lang.IPending" "clojure.lang.IDeref"
                                          "clojure.lang.IBlockingDeref"} (:name t)))
@@ -1381,7 +1518,9 @@
                             (cond
                               (= :proved (:status (contract-sub-result l r))) l
                               (= :proved (:status (contract-sub-result r l))) r
-                              (disjoint-scalar-types? l r) never))]
+                              :else (or (when (:ambiguous-number-box? l) (fixed-integer-match (:val l) r))
+                                        (when (:ambiguous-number-box? r) (fixed-integer-match (:val r) l))
+                                        (when (disjoint-scalar-types? l r) never))))]
         (when (every? some? intersections)
           (apply union intersections))))))
 
@@ -1678,7 +1817,12 @@
   (or (nil? value) (string? value) (keyword? value) (number? value) (boolean? value)))
 
 (defn- literal-set-type [values]
-  (apply union (map #(if (nil? %) nil-t (lit %)) (sort-by pr-str values))))
+  (apply union (map (fn [value]
+                      (cond
+                        (nil? value) nil-t
+                        (number? value) (assoc (lit value) :ambiguous-number-box? true)
+                        :else (lit value)))
+                    (sort-by pr-str values))))
 
 (defn- quoted-set-symbol [value]
   (when (and (seq? value) (= 'quote (first value)) (= 2 (count value)) (symbol? (second value)))

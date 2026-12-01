@@ -146,8 +146,11 @@
         (pr-str issues))
     (is (re-find #"may return nil" (:message (second issues))))
     (let [raw (t/class-type "java.util.Map")
-          typed (assoc raw :java-map-classes ["java.lang.String" "java.lang.String"])]
-      (is (= raw (t/union typed raw))))))
+          typed (assoc raw :java-map-classes ["java.lang.String" "java.lang.String"])
+          joined (t/union typed raw)]
+      (is (= raw (dissoc joined :java-write-argument-types)))
+      (is (= {0 #{"java.lang.String"} 1 #{"java.lang.String"}} (:java-write-argument-types joined)))
+      (is (= joined (t/union typed joined) (t/union joined typed))))))
 
 (deftest java-map-get-or-default-combines-value-and-fallback-types
   (let [api (parse/parse-string "api.clj" "(ns api)
@@ -487,7 +490,7 @@
         diagnostics (:diagnostics (check/check-files [client api] {}))]
     (is (= [["api.clj" 5 "TSP2345"] ["api.clj" 7 "TSP2322"]
             ["client.clj" 3 "TSP210-01"] ["client.clj" 4 "TSP2345"]
-            ["client.clj" 7 "TSP210-01"] ["client.clj" 9 "TSP210-01"]]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 9 "TSP210-01"]]
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))
     (is (every? #(= #{:java-type-arguments} (:reasons %))
@@ -516,7 +519,7 @@
   (if-some [text (.get ^List xs 0)] (.length ^String text) 0) 0)")
         result (check/check-files [client api] {})
         issues (:diagnostics result)]
-    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 4 "TSP210-01"]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 4 "TSP2345"]
             ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2531"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))
@@ -577,6 +580,765 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str (:diagnostics result)))
     (is (= "any?" (main/type-at result "interop.clj" 10 1)))))
+
+(deftest java-class-objects-retain-checked-cast-targets
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn target ^Class [] String)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(defn direct [value] (when-some [text (cast String value)] (subs text 0)))
+(defn java-cast [value] (when-some [text (.cast (a/target) value)] (subs text 0)))
+(inc (.cast (a/target) \"label\"))
+(inc (cast String nil))
+(cast String 42)
+(let [target (Class/forName \"java.lang.String\")] (inc (.cast target \"label\")))
+(defn raw [^Class target] (subs (cast target \"label\") 0))")
+        result (check/check-files [client api] {})
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[4 "TSP2345"] [5 "TSP2531"] [6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (nil? (cast String nil)))
+  (is (= "label" (cast CharSequence "label")))
+  (is (thrown? ClassCastException (cast String 42))))
+
+(deftest generic-java-arrays-use-the-resolved-component
+  (let [result (checked "(let [buffer (typespec.fixture.GenericReturns$TextBuffer.)]
+  (when-some [label (aget (.read buffer) 0)] (subs label 0))
+  (when-some [label (aget (.read buffer) 0)] (inc label))
+  (aset (.-values buffer) 0 42)
+  (set! (.-values buffer) (object-array 1))
+  (.replace buffer (object-array 1))
+  (.replace buffer (into-array String [\"text\"])))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
+(deftest broad-java-hints-preserve-stable-clojure-collections
+  (let [result (checked "(def ^java.util.List labels [\"ready\"])
+(GenericReturns/requireLabels labels)
+(let [^java.util.List labels [\"local\"]] (GenericReturns/requireLabels labels))
+(defn labels-fn ^java.util.List [] [\"result\"])
+(GenericReturns/requireLabels (labels-fn))
+(def ^java.util.List changed [\"initial\"])
+(alter-var-root #'changed (fn [_] [42]))
+(GenericReturns/requireLabels changed)")]
+    (is (= [[9 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest fixed-arity-java-list-of-tracks-the-immutable-contents
+  (let [result (checked "(defn labels ^java.util.List [] (java.util.List/of \"label\"))
+(GenericReturns/requireLabels (labels))
+(GenericReturns/requireLabels (java.util.List/of))
+(GenericReturns/requireLabels (java.util.List/of 42))
+(inc (.get (java.util.List/of \"label\") 0))
+(mapv inc (java.util.List/of \"label\"))
+(java.util.List/of nil)
+(count (java.util.List/of \"one\" \"two\"))
+(let [cell (atom (java.util.List/of \"label\"))]
+  (reset! cell (java.util.List/of 42))
+  (GenericReturns/requireLabels @cell))
+(defn size-with-unknown-element [element] (count (java.util.List/of element)))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2531"] [12 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "2" (main/type-at result "interop.clj" 9 1)))))
+
+(deftest joined-java-containers-check-typed-writes-across-alternatives
+  (let [result (checked "(defn alternatives [flag]
+  (let [labels (if flag (GenericReturns/mutableLabels) (GenericReturns/integerValues))]
+    (.add labels \"text\")
+    (.add labels (Integer/valueOf (int 1)))
+    (.add (.listIterator labels) \"third\")))
+(defn shared [flag]
+  (let [labels (if flag (GenericReturns/mutableLabels) (GenericReturns/characterSequences))]
+    (.add labels \"valid\")
+    (.add labels (StringBuilder. \"invalid\"))))
+(defn map-alternatives [flag]
+  (let [entries (if flag (GenericReturns/mutableEntries) (GenericReturns/integerEntries))]
+    (.put entries \"key\" \"bad\")
+    (mapv #(subs % 0) (keys entries))
+    (mapv inc (keys entries))
+    (doseq [entry (.entrySet entries)] (.setValue ^java.util.Map$Entry entry \"bad\"))))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= (mapv #(vector % "TSP2345") [4 5 6 10 13 15 16])
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest joined-java-containers-check-null-writes-across-alternatives
+  (let [result (checked "(defn list-flow [flag]
+  (let [values (if flag (GenericReturns/mutableLabels) (GenericReturns/nullableLabels))]
+    (.set values 0 nil)
+    (subs (.get values 0) 0)
+    (let [iterator (.listIterator values)]
+      (.next iterator)
+      (.set iterator nil))))
+(defn map-flow [flag]
+  (let [entries (if flag (GenericReturns/mutableEntries) (GenericReturns/nullableEntries))]
+    (.put entries \"key\" nil)
+    (.put entries nil \"value\")
+    (doseq [entry (.entrySet entries)]
+      (.setValue ^java.util.Map$Entry entry nil))))
+(.set (GenericReturns/nullableLabels) 0 nil)")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[4 "TSP2531"] [5 "TSP2531"] [8 "TSP2531"] [11 "TSP2531"] [12 "TSP2531"] [14 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-parameterized-inputs-check-declared-nested-nullness
+  (let [result (checked "(GenericReturns/requireNonNullLabels (GenericReturns/labels))
+(GenericReturns/requireNonNullLabels (GenericReturns/nullableLabels))
+(GenericReturns/requireNullableLabels (GenericReturns/mutableLabels))
+(GenericReturns/requireNullableLabels (GenericReturns/nullableLabels))
+(GenericReturns/requireNonNullEntries (GenericReturns/nestedNullableEntries))
+(GenericReturns/requireNonNullLabels [nil])
+(GenericReturns/requireNullableLabels [nil])")
+        issues (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [6 "TSP2345"] [7 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (some #(re-find #"type argument 2\.1" (:message %)) issues))))
+
+(deftest nested-persistent-collections-prove-java-parameterized-arguments
+  (let [result (checked "(GenericReturns/requireNestedLabels [[\"valid\"] []])
+(GenericReturns/requireNestedLabels [[42]])
+(GenericReturns/requireNonNullEntries {\"words\" [\"valid\"]})
+(GenericReturns/requireNonNullEntries {\"words\" [nil]})
+(GenericReturns/requireNonNullEntries {\"words\" nil})
+(GenericReturns/requireNonNullEntries {:words [\"valid\"]})
+(GenericReturns/requireNonNullEntries {\"words\" (GenericReturns/nullableLabels)})
+(GenericReturns/requireNonNullEntries {\"words\" (GenericReturns/mutableLabels)})")
+        issues (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [5 "TSP2531"] [6 "TSP2531"] [7 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest parameterized-java-callbacks-check-their-inputs-and-results
+  (let [result (checked "(GenericReturns/testLabel (fn [label] (pos? (count label))))
+(GenericReturns/testLabel (fn [label] (do (inc label) true)))
+(GenericReturns/fromSupplier (fn [] 42))
+(GenericReturns/fromSupplier (fn [] \"label\"))
+(defn numeric? {:t/sig '[number? :-> boolean?]} [n] (pos? n))
+(GenericReturns/testLabel numeric?)
+(GenericReturns/testLabel (reify java.util.function.Predicate (test [_ label] (pos? (count label)))))
+(GenericReturns/testLabel (reify java.util.function.Predicate (test [_ label] (do (inc label) true))))
+(GenericReturns/fromSupplier (reify java.util.function.Supplier (get [_] 42)))
+(GenericReturns/testLabel (reify java.util.function.Predicate))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [7 "TSP2345"] [9 "TSP2345"] [10 "TSP2322"] [11 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest wildcard-java-callbacks-use-bounds-for-context
+  (let [result (checked "(GenericReturns/testBoundedLabel (fn [label] (= \"valid\" (subs label 0))))
+(GenericReturns/testBoundedLabel (fn [label] (do (inc label) true)))
+(GenericReturns/testNullableBoundedLabel (fn [label] (some? (subs label 0))))
+(GenericReturns/fromBoundedSupplier (fn [] \"valid\"))
+(GenericReturns/fromBoundedSupplier (fn [] 42))
+(GenericReturns/fromBoundedSupplier (fn [] nil))
+(GenericReturns/fromBoundedSupplier (reify java.util.function.Supplier (get [_] \"valid\")))
+(GenericReturns/fromBoundedSupplier (reify java.util.function.Supplier (get [_] 42)))
+(defn numeric? {:t/sig '[number? :-> boolean?]} [n] (pos? n))
+(GenericReturns/testBoundedLabel numeric?)")
+        issues (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [4 "TSP2531"] [6 "TSP2345"] [7 "TSP2531"] [9 "TSP2322"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-callback-inputs-survive-an-unresolved-method-return-parameter
+  (let [result (checked "(GenericReturns/mapLabel (fn [label] (subs label 0)))
+(GenericReturns/mapLabel (fn [label] (inc label)))
+(GenericReturns/mapLabelExact (fn [label] (subs label 0)))
+(GenericReturns/mapLabelExact (fn [label] (inc label)))
+(GenericReturns/mapLabel (reify java.util.function.Function (apply [_ label] (subs label 0))))
+(GenericReturns/mapLabel (reify java.util.function.Function (apply [_ label] (inc label))))
+(GenericReturns/mapLabel (fn [_] 42))
+(.map (.stream (GenericReturns/mutableLabels)) (fn [label] (subs label 0)))
+(.map (.stream (GenericReturns/mutableLabels)) (fn [label] (inc label)))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [7 "TSP2345"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-method-type-variables-follow-the-proven-callback-result
+  (let [result (checked "(subs (GenericReturns/mapLabel (fn [label] (subs label 0))) 0)
+(inc (GenericReturns/mapLabelExact (fn [label] (subs label 0))))
+(inc (GenericReturns/readNumber (fn [] 42)))
+(GenericReturns/readNumber (fn [] \"wrong\"))
+(GenericReturns/labelOr 42 (fn [_] \"can be a string\"))
+(let [labels (.stream (GenericReturns/mutableLabels))]
+  (when-some [value (first (.toList (.map labels (fn [label] (subs label 0)))))]
+    (subs value 0)))
+(let [labels (.stream (GenericReturns/mutableLabels))]
+  (when-some [value (first (.toList (.map labels (fn [label] (subs label 0)))))]
+    (inc value)))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "any?" (main/type-at result "interop.clj" 6 1)))))
+
+(deftest java-methods-check-declared-parameterized-inputs
+  (let [result (checked "(GenericReturns/requireLabels (GenericReturns/labels))
+(GenericReturns/requireLabels (GenericReturns/integerValues))
+(GenericReturns/requireNestedLabels (GenericReturns/nestedIntegers))
+(GenericReturns/requireTextClass String)
+(GenericReturns/requireTextClass Integer)
+(.writeValues (typespec.fixture.GenericReturns$FixedTextPort.) (GenericReturns/integerValues))
+(GenericReturns/fromSupplier (fn [] \"text\"))
+(GenericReturns/requireLabels [\"text\"])
+(GenericReturns/requireLabels [42])
+(GenericReturns/requireSettings {\"limit\" 42})
+(GenericReturns/requireSettings {:limit 42})")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [10 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-constructors-check-declared-parameterized-inputs-and-callbacks
+  (let [result (checked "(typespec.fixture.GenericReturns$LabelRequest. [\"valid\"] (fn [label] (pos? (count label))))
+(new typespec.fixture.GenericReturns$LabelRequest [\"valid\"] (fn [label] (pos? (count label))))
+(typespec.fixture.GenericReturns$LabelRequest. (GenericReturns/integerValues) (fn [_] true))
+(typespec.fixture.GenericReturns$LabelRequest. [nil] (fn [_] true))
+(typespec.fixture.GenericReturns$LabelRequest. [\"valid\"] (fn [label] (do (inc label) true)))")
+        issues (:diagnostics result)]
+    (is (= [[4 "TSP2345"] [5 "TSP2531"] [6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "A collection element may be nil" (:message (second issues))))))
+
+(deftest java-collection-parameters-check-wildcard-variance
+  (let [result (checked "(GenericReturns/requireSequences (GenericReturns/mutableLabels))
+(GenericReturns/requireSequences (GenericReturns/integerValues))
+(GenericReturns/requireSequences (GenericReturns/nullableLabels))
+(GenericReturns/requireSequences [\"valid\"])
+(GenericReturns/requireSequences [42])
+(GenericReturns/requireSequences [nil])
+(GenericReturns/requireNullableSequences (GenericReturns/nullableLabels))
+(GenericReturns/requireTextSink (GenericReturns/nullableLabels))
+(GenericReturns/requireTextSink (GenericReturns/nullableObjects))
+(GenericReturns/requireTextSink (GenericReturns/mutableLabels))
+(GenericReturns/requireTextSink (GenericReturns/integerValues))
+(GenericReturns/requireSequenceValues {42 \"valid\"})
+(GenericReturns/requireSequenceValues {:key 42})
+(GenericReturns/requireNestedSequences [[\"valid\"]])
+(GenericReturns/requireNestedSequences (GenericReturns/nestedNullableLabels))")
+        issues (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [6 "TSP2345"] [7 "TSP2531"] [11 "TSP2345"]
+            [12 "TSP2345"] [14 "TSP2345"] [16 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (some #(re-find #"type argument 1\.1" (:message %)) issues))))
+
+(deftest java-wildcard-results-keep-their-bounds-at-following-calls
+  (let [result (checked "(GenericReturns/requireSequences (GenericReturns/nonNullWildcardLabels))
+(GenericReturns/requireNullableSequences (GenericReturns/nullableWildcardLabels))
+(GenericReturns/requireSequences (GenericReturns/nullableWildcardLabels))
+(GenericReturns/requireTextSink (GenericReturns/nullableSequenceSink))
+(GenericReturns/requireTextSink (GenericReturns/textSink))
+(GenericReturns/requireTextSink GenericReturns/TEXT_SINK)
+(GenericReturns/requireSequenceCollection (GenericReturns/capturedArrayList))
+(let [^java.util.Collection xs (GenericReturns/capturedArrayList)] (GenericReturns/requireSequenceCollection xs))
+(GenericReturns/requireSequenceValues (GenericReturns/nonNullWildcardEntries))
+(GenericReturns/requireSequences (GenericReturns/textSink))
+(GenericReturns/requireLabels (GenericReturns/nonNullWildcardLabels))
+(GenericReturns/requireSequences (.subList (GenericReturns/nonNullWildcardLabels) 0 1))
+(defn incomplete [flag]
+  (GenericReturns/requireSequences (if flag (GenericReturns/nonNullWildcardLabels) (java.util.ArrayList. 1))))")
+        issues (:diagnostics result)]
+    (is (= [[4 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"] [15 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= #{:java-type-argument-nullness} (:reasons (first issues))))))
+
+(deftest typed-java-receivers-check-bulk-writes-through-their-declarations
+  (let [result (checked "(.addAll (GenericReturns/mutableLabels) [\"valid\"])
+(.addAll (GenericReturns/mutableLabels) [42])
+(.addAll (GenericReturns/mutableLabels) [nil])
+(.addAll (GenericReturns/mutableLabels) 0 (GenericReturns/integerValues))
+(.addAll (GenericReturns/mutableLabels) (GenericReturns/nullableLabels))
+(.putAll (GenericReturns/mutableEntries) {\"key\" \"valid\"})
+(.putAll (GenericReturns/mutableEntries) {:key \"valid\"})
+(.putAll (GenericReturns/mutableEntries) {\"key\" 42})
+(.putAll (GenericReturns/mutableEntries) (GenericReturns/nullableEntries))
+(.offer (GenericReturns/textQueue) 42)
+(.offer (GenericReturns/textQueue) \"valid\")
+(if-some [text (.poll (GenericReturns/textQueue))] (subs text 0) \"\")")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [4 "TSP2531"] [5 "TSP2345"] [6 "TSP2345"] [8 "TSP2345"]
+            [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-bulk-writes-keep-constraints-from-joined-and-captured-receivers
+  (let [result (checked "(defn joined [flag]
+  (.addAll (if flag (GenericReturns/mutableLabels) (GenericReturns/integerValues)) [\"valid\"]))
+(defn joined-nil [flag]
+  (.addAll (if flag (GenericReturns/mutableLabels) (GenericReturns/nullableLabels)) [nil]))
+(.addAll (GenericReturns/textSink) [42])
+(.addAll (GenericReturns/nullableTextSink) [nil])
+(.addAll (GenericReturns/wildcardLabels) [\"unsafe\"])
+(.addAll (GenericReturns/wildcardLabels) [nil])
+(.addAll (GenericReturns/nonNullWildcardLabels) [nil])
+(.addAll (GenericReturns/nonNullWildcardLabels) java.util.Collections/EMPTY_LIST)
+(defn joined-map [flag]
+  (.putAll (if flag (GenericReturns/mutableEntries) (GenericReturns/integerEntries)) {\"key\" \"value\"}))
+(.putAll (GenericReturns/entrySink) {22 \"value\"})")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [5 "TSP2531"] [6 "TSP2345"] [8 "TSP2345"] [10 "TSP2531"]
+            [13 "TSP2345"] [14 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-queues-preserve-joined-write-constraints-and-empty-reads
+  (let [result (checked "(defn offer [flag]
+  (.offer (if flag (GenericReturns/textQueue) (GenericReturns/integerQueue)) \"value\"))
+(defn push [flag]
+  (.push (if flag (GenericReturns/textDeque) (GenericReturns/nullableDeque)) nil))
+(subs (.peekFirst (GenericReturns/textDeque)) 0)
+(when-some [last (.pollLast (GenericReturns/textDeque))] (subs last 0))
+(defn put [flag]
+  (.putLast (if flag (GenericReturns/textBlockingDeque) (GenericReturns/integerBlockingDeque)) \"value\"))
+(defn timed-offer [flag]
+  (.offerLast (if flag (GenericReturns/textBlockingDeque) (GenericReturns/integerBlockingDeque)) \"value\" 0 java.util.concurrent.TimeUnit/SECONDS))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [5 "TSP2531"] [6 "TSP2531"] [9 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-immutable-empty-collections-prove-length-and-generic-arguments
+  (let [result (checked "(count java.util.Collections/EMPTY_MAP)
+(count java.util.Collections/EMPTY_LIST)
+(count (java.util.Collections/emptySet))
+(GenericReturns/requireSequenceValues java.util.Collections/EMPTY_MAP)
+(GenericReturns/requireSequenceValues (java.util.Collections/emptyNavigableMap))
+(GenericReturns/requireLabels java.util.Collections/EMPTY_LIST)
+(GenericReturns/requireNonNullLabels (java.util.Collections/emptyList))
+(java.nio.file.FileSystems/newFileSystem (java.net.URI. \"jar:file:/no-example.jar\") java.util.Collections/EMPTY_MAP)
+(defn uncertain [flag]
+  (let [^java.util.Map options (if flag java.util.Collections/EMPTY_MAP (java.util.HashMap. {\"key\" 1}))]
+    (count options)))"
+                        {:strict-nil true})]
+    (is (= ["0" "0" "0"] (mapv #(main/type-at result "interop.clj" % 1) [2 3 4])))
+    (is (= "int?" (main/type-at result "interop.clj" 12 5)))
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))))
+
+(deftest immutable-java-lists-preserve-positions-through-views
+  (let [result (checked "(.get (java.util.List/of \"head\" :tail) 0)
+(.getLast (java.util.List/of :head \"last\"))
+(.get (.subList (java.util.List/of \"head\" :middle 42) 1 2) 0)
+(.get (.reversed (java.util.List/of \"head\" :tail)) 0)
+(count (.subList (java.util.List/of \"head\" :middle 42) 0 2))
+(.get (java.util.List/of \"head\" :tail) 2)
+(.subList (java.util.List/of \"head\" :tail) 1 3)
+(.getFirst (java.util.Collections/emptyList))
+(defn labeled ^java.util.List [] (java.util.List/of \"label\" 42))
+(subs (.get (labeled) 0) 0)
+(count (labeled))
+(defn chosen [flag]
+  (subs (.get (if flag (java.util.List/of \"first\" :last) (java.util.List/of \"second\" 42)) 0) 0))
+(.getFirst (java.util.Collections/singletonList nil))
+(first (.reversed (java.util.List/of \"head\" :tail)))
+(first (rest (java.util.List/of \"head\" :tail)))
+(last (java.util.List/of :head \"tail\"))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["\"head\"" "\"last\"" ":middle" ":tail" "2" "2" "nil?" ":tail" ":tail" "\"tail\""]
+           (mapv #(main/type-at result "interop.clj" % 1) [2 3 4 5 6 12 15 16 17 18])))
+    (is (= [[7 "TSP330-02"] [8 "TSP330-02"] [9 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-boxed-parameters-reject-incompatible-known-number-classes
+  (let [result (checked "(GenericReturns/boxedInteger 1)
+(GenericReturns/boxedInteger (int 1))
+(GenericReturns/boxedInteger (byte 1))
+(let [x (int 1)] (GenericReturns/boxedInteger x))
+(GenericReturns/boxedInteger (java.lang.reflect.Array/getInt (int-array 1) 0))
+(GenericReturns/boxedInteger (Long/parseLong \"1\"))
+(GenericReturns/boxedDouble (float 1))
+(GenericReturns/boxedDouble (double 1))
+(GenericReturns/boxedInteger nil)")]
+    (is (= [[2 "TSP2345"] [4 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest java-map-factories-preserve-keys-values-and-lookup-defaults
+  (let [result (checked "(.get (java.util.Map/of \"a\" 1 \"b\" :value) \"a\")
+(get (java.util.Map/of :a \"value\") :a :fallback)
+(:a (java.util.Map/of :a \"value\"))
+(get (java.util.Map/of :a \"value\") :missing :fallback)
+(.containsKey (java.util.Map/of \"a\" 1) \"missing\")
+(.getOrDefault (java.util.Map/of \"a\" 1) \"a\" :fallback)
+(get (java.util.Collections/singletonMap nil nil) nil :fallback)
+(count (java.util.Map/of :a 1 :b 2))
+(.get (java.util.Map/of 1 :long (count [:item]) :integer) (count [:item]))
+(java.util.Map/of \"duplicate\" 1 \"duplicate\" 2)
+(java.util.Map/of :a nil)
+(get-in (java.util.Map/of :nested {:a \"value\"}) [:nested :a] :fallback)
+(let [^java.util.Map m (java.util.Map/of :a \"value\")] (.get m :a))
+(get (java.util.Map/of) (rand) :fallback)
+(get (if (rand-nth [true false]) (java.util.Map/of :a \"one\") (java.util.Map/of :a \"two\")) :a :fallback)
+(.getOrDefault (java.util.Collections/singletonMap nil nil) nil :fallback)")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["1" "\"value\"" "\"value\"" ":fallback" "false" "1" "nil?" "2" ":integer" "\"value\""]
+           (mapv #(main/type-at result "interop.clj" % 1) [2 3 4 5 6 7 8 9 10 13])))
+    (is (= ["\"value\"" ":fallback" "#{\"one\" \"two\"}" "nil?"]
+           (mapv #(main/type-at result "interop.clj" % 1) [14 15 16 17])))
+    (is (= [[11 "TSP2345"] [12 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= :integer (.get (java.util.Map/of 1 :long (count [:item]) :integer) (count [:item]))))
+  (is (nil? (get (java.util.Collections/singletonMap nil nil) nil :fallback))))
+
+(deftest java-map-copy-and-read-operations-preserve-factory-content
+  (let [result (checked "(.get (java.util.Map/copyOf {:a \"copied\"}) :a)
+(get (java.util.Map/copyOf (java.util.Map/of :a \"copied\")) :a :fallback)
+(.size (java.util.Map/copyOf {:a 1 :b 2}))
+(.isEmpty (java.util.Map/of))
+(contains? (java.util.Map/of :a \"value\") :a)
+(contains? (java.util.Map/of :a \"value\") :missing)
+(val (find (java.util.Map/of :a \"value\") :a))
+(find (java.util.Map/of :a \"value\") :missing)
+(.put (java.util.Map/of :a \"value\") :a \"replacement\")
+(.clear (java.util.Map/copyOf {:a 1}))
+(java.util.Map/copyOf {:a nil})
+(java.util.Map/copyOf (java.util.Collections/singletonMap nil \"value\"))
+(GenericReturns/requireLongEntries (java.util.Map/of \"number\" 1))
+(GenericReturns/requireLongEntries (java.util.Map/of \"number\" (count [:item])))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["\"copied\"" "\"copied\"" "2" "true" "true" "false" "\"value\"" "nil?"]
+           (mapv #(main/type-at result "interop.clj" % 1) (range 2 10))))
+    (is (= [[10 "TSP2345"] [11 "TSP2345"] [12 "TSP2531"] [13 "TSP2531"] [15 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= [:a "value"] (vec (find (java.util.Map/of :a "value") :a))))
+  (is (thrown? UnsupportedOperationException (.clear (java.util.Map/copyOf {:a 1})))))
+
+(deftest java-entry-factories-preserve-immutable-fields-and-array-inputs
+  (let [result (checked "(.getKey (java.util.Map/entry :a \"value\"))
+(.getValue (java.util.Map/entry :a \"value\"))
+(val (java.util.Map/entry :a \"value\"))
+(nth (java.util.Map/entry :a \"value\") 1)
+(let [[_ v] (java.util.Map/entry :a \"value\")] v)
+(get (java.util.Map/ofEntries (into-array java.util.Map$Entry [(java.util.Map/entry :a \"value\")])) :a :fallback)
+(count (java.util.Map/ofEntries (into-array java.util.Map$Entry [])))
+(.setValue (java.util.Map/entry :a \"value\") \"replacement\")
+(java.util.Map/entry :a nil)
+(java.util.Map/ofEntries (into-array java.util.Map$Entry [nil]))
+(java.util.Map/ofEntries (into-array java.util.Map$Entry [(java.util.Map/entry :a 1) (java.util.Map/entry :a 2)]))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [":a" "\"value\"" "\"value\"" "\"value\"" "\"value\"" "\"value\"" "0"]
+           (mapv #(main/type-at result "interop.clj" % 1) (range 2 9))))
+    (is (= [[9 "TSP2345"] [10 "TSP2531"] [11 "TSP2531"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= "value" (nth (java.util.Map/entry :a "value") 1)))
+  (is (thrown? UnsupportedOperationException (.setValue (java.util.Map/entry :a "value") "replacement"))))
+
+(deftest java-map-factory-content-reaches-views-and-reducers
+  (let [result (checked "(key (first (java.util.Map/of :a \"value\")))
+(first (vals (java.util.Map/of :a \"value\")))
+(first (.values (java.util.Map/of :a \"value\")))
+(.next (.iterator (.keySet (java.util.Map/of :a \"value\"))))
+(first (for [[_ value] (java.util.Map/of :a \"value\")] value))
+(reduce-kv (fn [_ _ value] value) nil (java.util.Map/of :a \"value\"))
+(.getValue (.next (.iterator (.entrySet (java.util.Map/of :a \"value\")))))
+(.forEach (java.util.Map/of :a \"value\") (fn [_ value] (subs value 0)))
+(doseq [e (.entrySet (java.util.Map/of :a \"value\"))] (.setValue ^java.util.Map$Entry e \"other\"))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [":a" "\"value\"" "\"value\"" ":a" "string?" "\"value\"" "\"value\""]
+           (mapv #(main/type-at result "interop.clj" % 1) (range 2 9))))
+    (is (= [[10 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= [:a "value"] (reduce-kv (fn [_ k v] [k v]) nil (java.util.Map/of :a "value")))))
+
+(deftest java-random-access-factories-support-clojure-nth
+  (let [result (checked "(nth (java.util.List/of \"head\" :tail) 1)
+(nth (.subList (java.util.List/of \"head\" :middle 42) 1 2) 0)
+(nth (java.util.List/of \"head\") 1 :missing)
+(nth (java.util.List/of \"head\") 1)
+(nth (java.util.List/copyOf [\"source\" :tail]) 0)
+(count (java.util.List/copyOf [\"source\" :tail]))
+(java.util.List/copyOf [\"source\" nil])
+(nth (java.util.Arrays/asList (into-array String [\"head\"])) 1)
+(defn ready ^java.util.List [] (java.util.List/copyOf [\"head\" :tail]))
+(nth (ready) 0)")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [":tail" ":middle" ":missing" "\"source\"" "2" "\"head\""]
+           (mapv #(main/type-at result "interop.clj" % 1) [2 3 4 6 7 11])))
+    (is (= [[5 "TSP330-02"] [8 "TSP2531"] [9 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= :tail (nth (java.util.List/of "head" :tail) 1)))
+  (is (= :middle (nth (.subList (java.util.List/of "head" :middle 42) 1 2) 0)))
+  (is (thrown? NullPointerException (java.util.List/copyOf ["source" nil]))))
+
+(deftest java-list-contracts-check-known-sizes-and-unmodifiable-writes
+  (let [result (checked "(.size (java.util.List/of \"head\" :tail))
+(.isEmpty (.subList (java.util.List/copyOf [\"head\" :tail]) 1 1))
+(.isEmpty (java.util.Arrays/asList (into-array String [\"head\"])))
+(.get (java.util.Arrays/asList (into-array String [\"head\"])) 1)
+(.getFirst (java.util.Arrays/asList (into-array String [])))
+(.subList (java.util.Arrays/asList (into-array String [\"head\"])) 0 2)
+(.add (java.util.List/of \"head\") \"next\")
+(.set (.subList (java.util.List/copyOf [\"head\"]) 0 1) 0 \"next\")
+(.set (java.util.Arrays/asList (into-array String [\"head\"])) 0 \"next\")
+(.size (.reversed (java.util.Arrays/asList (into-array String [\"head\"]))))
+(.get [\"head\" :tail] 1)
+(.size (if (rand-nth [true false]) (java.util.List/of) (java.util.List/of \"one\")))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["2" "true" "false" "1" ":tail" "#{0 1}"]
+           (mapv #(main/type-at result "interop.clj" % 1) [2 3 4 11 12 13])))
+    (is (= [[5 "TSP330-02"] [6 "TSP330-02"] [7 "TSP330-02"] [8 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (thrown? UnsupportedOperationException (.add (java.util.List/of "head") "next")))
+  (is (= "head" (.set (java.util.Arrays/asList (into-array String ["head"])) 0 "next"))))
+
+(deftest java-optional-factories-preserve-present-values-and-fallbacks
+  (let [result (checked "(.get (java.util.Optional/of \"ready\"))
+(.orElse (java.util.Optional/ofNullable nil) :fallback)
+(.orElse (java.util.Optional/of :value) :fallback)
+(.isEmpty (java.util.Optional/empty))
+(.isPresent (java.util.Optional/ofNullable nil))
+(.orElseThrow (java.util.Optional/of {:value 1}))
+(.get (java.util.Optional/empty))
+(java.util.Optional/of nil)
+(defn candidate ^java.util.Optional [] (java.util.Optional/of \"value\"))
+(.get (candidate))
+(let [o (if (rand-nth [true false]) (java.util.Optional/of :value) (java.util.Optional/empty))]
+  (.orElse o :fallback))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["\"ready\"" ":fallback" ":value" "true" "false" "(s/keys :req [:value])" "\"value\"" "#{:value :fallback}"]
+           (mapv #(main/type-at result "interop.clj" % 1) [2 3 4 5 6 7 11 12])))
+    (is (= [[8 "TSP2345"] [9 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= :fallback (.orElse (java.util.Optional/ofNullable nil) :fallback)))
+  (is (thrown? java.util.NoSuchElementException (.get (java.util.Optional/empty)))))
+
+(deftest java-optional-presence-refines-direct-and-captured-branches
+  (let [result (checked "(defn direct [flag]
+  (let [o (java.util.Optional/ofNullable (when flag \"ready\"))]
+    (if (.isPresent o) (subs (.orElse o 0) 0) (inc (.orElse o 0)))))
+(defn captured [flag]
+  (let [o (java.util.Optional/ofNullable (when flag \"ready\"))
+        empty (. o (isEmpty))]
+    (if empty (inc (.orElse o 0)) (subs (.orElse o 0) 0))))
+(defn bad [flag]
+  (let [o (java.util.Optional/ofNullable (when flag \"ready\"))]
+    (when (java.util.Optional/.isEmpty o) (.get o))))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[11 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-optional-callbacks-use-present-values-and-supplier-paths
+  (let [result (checked "(.get (.map (java.util.Optional/of \"ready\") (fn [value] (count value))))
+(.isEmpty (.map (java.util.Optional/of \"ready\") (fn [_] nil)))
+(let [o (.map (java.util.Optional/of \"ready\") (fn [s] {:label s}))]
+  (subs (:label (.get o)) 0))
+(.orElseGet (java.util.Optional/empty) (fn [] :fallback))
+(.orElseGet (java.util.Optional/of :present) nil)
+(.orElseGet (java.util.Optional/empty) nil)
+(.isEmpty (.filter (java.util.Optional/of \"ready\") (fn [_] false)))
+(.isPresent (.filter (java.util.Optional/of \"ready\") (fn [_] true)))
+(.filter (java.util.Optional/of \"ready\") (fn [_] nil))
+(.map (java.util.Optional/empty) nil)")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["5" "true" "[:string {:min 5, :max 5}]" ":fallback" ":present" "true" "true"]
+           (mapv #(main/type-at result "interop.clj" % 1) [2 3 4 6 7 9 10])))
+    (is (= [[8 "TSP2531"] [11 "TSP2345"] [12 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= :present (.orElseGet (java.util.Optional/of :present) nil)))
+  (is (thrown? NullPointerException (.filter (java.util.Optional/of "ready") (fn [_] nil)))))
+
+(deftest java-optional-flat-map-and-or-use-the-callback-on-the-right-path
+  (let [result (checked "(.get (.flatMap (java.util.Optional/of \"ready\") (fn [s] (java.util.Optional/of (count s)))))
+(.isEmpty (.flatMap (java.util.Optional/empty) (fn [_] nil)))
+(.isEmpty (.flatMap (java.util.Optional/of :x) (fn [_] (java.util.Optional/empty))))
+(.get (.or (java.util.Optional/empty) (fn [] (java.util.Optional/of :fallback))))
+(.get (.or (java.util.Optional/of :ready) (fn [] nil)))
+(.flatMap (java.util.Optional/of :x) (fn [_] nil))
+(.or (java.util.Optional/empty) (fn [] \"not an Optional\"))
+(.flatMap (java.util.Optional/empty) nil)
+(.or (java.util.Optional/of :ready) nil)
+(defn choose [flag]
+  (.get (.or (java.util.Optional/ofNullable (when flag :ready))
+             (fn [] (java.util.Optional/of :fallback)))))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["5" "true" "true" ":fallback" ":ready"]
+           (mapv #(main/type-at result "interop.clj" % 1) (range 2 7))))
+    (is (= "#{:ready :fallback}" (main/type-at result "interop.clj" 12 3)))
+    (is (= [[7 "TSP2531"] [8 "TSP2345"] [9 "TSP2531"] [10 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (.isEmpty (.flatMap (java.util.Optional/empty) (fn [_] nil))))
+  (is (thrown? NullPointerException (.flatMap (java.util.Optional/of :x) (fn [_] nil))))
+  (is (= :ready (.get (.or (java.util.Optional/of :ready) (fn [] nil))))))
+
+(deftest java-stream-factories-and-terminal-operations-preserve-content
+  (let [result (checked "(.count (java.util.stream.Stream/empty))
+(.count (java.util.stream.Stream/of \"ready\"))
+(.count (java.util.stream.Stream/ofNullable nil))
+(.get (.findFirst (.stream (java.util.Optional/of :ready))))
+(.isEmpty (.findAny (.stream (java.util.Optional/empty))))
+(.getFirst (.toList (java.util.stream.Stream/ofNullable \"ready\")))
+(.count (.stream (.values (java.util.Map/of :a 1 :b 2))))
+(first (.toList (.stream (java.util.List/of :ready))))
+(.isEmpty (.toList (java.util.stream.Stream/empty)))
+(.add (.toList (java.util.stream.Stream/of :ready)) :invalid)
+(.findFirst (.stream (.values (java.util.Collections/singletonMap :a nil))))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["0" "1" "0" ":ready" "true" "\"ready\"" "2" ":ready" "true"]
+           (mapv #(main/type-at result "interop.clj" % 1) (range 2 11))))
+    (is (= [[11 "TSP2345"] [12 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= :ready (.get (.findFirst (.stream (java.util.Optional/of :ready))))))
+  (is (thrown? NullPointerException
+               (.findFirst (.stream (.values (java.util.Collections/singletonMap :a nil)))))))
+
+(deftest java-stream-intermediate-operations-preserve-types-and-bounds
+  (let [result (checked "(.get (.findFirst (.map (java.util.stream.Stream/of \"ready\") (fn [s] (count s)))))
+(.count (.filter (java.util.stream.Stream/of :ready) (fn [_] false)))
+(.count (.filter (java.util.stream.Stream/of \"ready\") (fn [s] (some? s))))
+(.isEmpty (.findFirst (.filter (.stream (.values (java.util.Collections/singletonMap :a nil))) some?)))
+(.get (.findAny (.limit (java.util.stream.Stream/ofNullable :ready) 1)))
+(.count (.skip (java.util.stream.Stream/ofNullable :ready) 1))
+(.getFirst (.toList (.map (java.util.stream.Stream/of :ready) (fn [_] nil))))
+(.limit (java.util.stream.Stream/empty) -1)
+(.filter (java.util.stream.Stream/empty) nil)
+(.map (java.util.stream.Stream/empty) nil)
+(mapv inc (iterator-seq (.iterator (java.util.stream.Stream/of \"text\"))))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["5" "0" "1" "true" ":ready" "0" "nil?"]
+           (mapv #(main/type-at result "interop.clj" % 1) (range 2 9))))
+    (is (= [[9 "TSP2345"] [10 "TSP2531"] [11 "TSP2531"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= [nil] (.toList (.map (java.util.stream.Stream/of :ready) (fn [_] nil)))))
+  (is (thrown? IllegalArgumentException (.limit (java.util.stream.Stream/empty) -1))))
+
+(deftest java-objects-null-tests-and-lazy-fallback-preserve-flow
+  (let [result (checked "(java.util.Objects/isNull nil)
+(java.util.Objects/nonNull false)
+(java.util.Objects/requireNonNullElseGet :present nil)
+(java.util.Objects/requireNonNullElseGet nil (fn [] :fallback))
+(java.util.Objects/requireNonNullElseGet nil (fn [] nil))
+(defn check-direct [flag]
+  (let [text (when flag \"ready\")]
+    (if (java.util.Objects/nonNull text) (subs text 1) \"\")))
+(defn check-captured [flag]
+  (let [text (when flag \"ready\") missing? (. java.util.Objects isNull text)]
+    (if missing? \"\" (subs text 1))))
+(defn check-during-body [flag]
+  (let [text (when flag \"ready\")]
+    (java.util.Objects/requireNonNull text)
+    (subs text 1)))
+(defn check-during-binding [flag]
+  (let [text (when flag \"ready\") _ (java.util.Objects/requireNonNull text)]
+    (subs text 1)))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["true" "true" ":present" ":fallback"]
+           (mapv #(main/type-at result "interop.clj" % 1) (range 2 6))))
+    (is (= [[6 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= :present (java.util.Objects/requireNonNullElseGet :present nil)))
+  (is (thrown? NullPointerException (java.util.Objects/requireNonNullElseGet nil (fn [] nil)))))
+
+(deftest java-objects-index-checks-preserve-valid-results-and-reject-bad-ranges
+  (let [result (checked "(java.util.Objects/checkIndex 1 3)
+(java.util.Objects/checkFromToIndex 3 3 3)
+(java.util.Objects/checkFromIndexSize 2 1 3)
+(defn check-one [i] (java.util.Objects/checkIndex i 3))
+(check-one 1)
+(java.util.Objects/checkIndex -1 3)
+(java.util.Objects/checkIndex 3 3)
+(defn no-index [i] (java.util.Objects/checkIndex i 0))
+(java.util.Objects/checkFromToIndex 2 1 3)
+(java.util.Objects/checkFromToIndex 0 4 3)
+(java.util.Objects/checkFromIndexSize 0 -1 3)
+(java.util.Objects/checkFromIndexSize 9223372036854775807 1 9223372036854775807)")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["1" "3" "2" "(s/int-in 0 3)"]
+           (mapv #(main/type-at result "interop.clj" % 1) [2 3 4 6])))
+    (is (= (mapv #(vector % "TSP330-02") (range 7 14))
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= 3 (java.util.Objects/checkFromToIndex 3 3 3)))
+  (is (thrown? IndexOutOfBoundsException
+               (java.util.Objects/checkFromIndexSize Long/MAX_VALUE 1 Long/MAX_VALUE))))
+
+(deftest java-sized-streams-and-collection-views-retain-count-intervals
+  (let [result (checked "(defn count-optional [flag]
+  (.count (java.util.stream.Stream/ofNullable (when flag :item))))
+(count-optional true)
+(defn list-size [flag]
+  (.size (.toList (java.util.stream.Stream/ofNullable (when flag :item)))))
+(list-size true)
+(.size (.entrySet (java.util.Map/of :a 1 :b 2)))
+(.isEmpty (.values (java.util.Map/of)))
+(instance? Integer (.size (.entrySet (java.util.Map/of :a 1))))
+(instance? Long (.count (java.util.stream.Stream/empty)))
+(let [i (rand-int 4)] (java.util.Objects/checkIndex i 1))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["(s/int-in 0 2)" "(s/int-in 0 2)" "2" "true" "true" "true" "0"]
+           (mapv #(main/type-at result "interop.clj" % 1) [4 7 8 9 10 11 12])))
+    (is (empty? issues) (pr-str issues)))
+  (is (= 2 (.size (.entrySet (java.util.Map/of :a 1 :b 2))))))
+
+(deftest java-sequenced-views-carry-joined-write-constraints
+  (let [result (checked "(defn sub-list [flag]
+  (.add (.subList (if flag (GenericReturns/mutableLabels) (GenericReturns/integerValues)) 0 1) \"invalid\"))
+(.add (.subList (GenericReturns/nonNullWildcardLabels) 0 1) nil)
+(.add (.reversed (GenericReturns/textSink)) 42)
+(defn reversed-queue [flag]
+  (.offerFirst (.reversed (if flag (GenericReturns/textDeque) (GenericReturns/nullableDeque))) nil))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [4 "TSP2531"] [5 "TSP2345"] [7 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest persistent-java-arguments-keep-number-boxes-in-known-positions
+  (let [result (checked "(GenericReturns/requireIntegers [(int 1)])
+(GenericReturns/requireIntegers [1])
+(GenericReturns/requireIntegers [nil])
+(GenericReturns/requireIntegers [])
+(GenericReturns/requireIntegers java.util.Collections/EMPTY_LIST)
+(GenericReturns/requireLongEntries {\"count\" 1})
+(GenericReturns/requireLongEntries {\"count\" 1.5})
+(defn unknown-box {:t/sig '[int? :-> any?]} [value]
+  (GenericReturns/requireIntegers [value]))")
+        issues (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [4 "TSP2531"] [8 "TSP2345"] [10 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-arguments-check-the-initial-contents-of-fresh-collections
+  (let [result (checked "(GenericReturns/requireLabels (java.util.ArrayList.))
+(GenericReturns/requireLabels (doto (java.util.ArrayList.) (.addAll [\"ready\"])))
+(GenericReturns/requireLabels (doto (java.util.ArrayList.) (.addAll [42])))
+(let [queue (java.util.concurrent.ArrayBlockingQueue. 4)]
+  (java.util.concurrent.ThreadPoolExecutor. 1 1 0 java.util.concurrent.TimeUnit/SECONDS queue))
+(let [queue (java.util.concurrent.ArrayBlockingQueue. 4)]
+  (.add queue \"not a task\")
+  (java.util.concurrent.ThreadPoolExecutor. 1 1 0 java.util.concurrent.TimeUnit/SECONDS queue))
+(let [values (java.util.ArrayList.)]
+  (typespec.fixture.GenericReturns$LabelRequest.
+   values (do (.add values 42) (fn [_] true))))
+(GenericReturns/requireLabels (doto (java.util.ArrayList.) (.ensureCapacity 5)))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[4 "TSP2345"] [9 "TSP210-01"] [12 "TSP210-01"] [13 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest concrete-java-receivers-check-inherited-generic-parameters
+  (let [result (checked "(let [port (typespec.fixture.GenericReturns$FixedTextPort.)]
+  (.write port \"valid\")
+  (.write port 42)
+  (.write port nil)
+  (subs (.read port) 0))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[4 "TSP2345"] [5 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
 
 (deftest generic-java-writes-preserve-the-box-of-numeric-literals
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
@@ -963,6 +1725,228 @@
     (is (= [[2 "TSP2531"] [3 "TSP2531"] [4 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest substituted-map-lookup-keeps-the-fallback
+  (let [result (checked "(.length ^String (.getOrDefault (GenericReturns/platformGenericMap) \"missing\" nil))
+(.length ^String (java.util.Map/.getOrDefault (GenericReturns/platformGenericMap) \"missing\" nil))
+(if-some [text (.getOrDefault (GenericReturns/platformGenericMap) \"missing\" nil)] (subs text 0) \"\")
+(subs (.getOrDefault (GenericReturns/platformGenericMap) \"missing\" \"fallback\") 0)")]
+    (is (= [[2 "TSP2531"] [3 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest clojure-map-operations-use-inherited-java-arguments
+  (let [result (checked "(subs (get (GenericReturns/genericMap) \"missing\" \"fallback\") 0)
+(inc (get (GenericReturns/genericMap) \"missing\" \"fallback\"))
+(.length ^String (get (GenericReturns/genericMap) \"missing\"))
+(mapv inc (vals (GenericReturns/genericMap)))
+(reduce-kv (fn [acc key value] (+ acc key)) 0 (GenericReturns/genericMap))
+(subs (get-in (GenericReturns/genericMap) [\"missing\"] \"fallback\") 0)
+(mapv #(subs % 0) (keys (GenericReturns/genericMap)))")]
+    (is (= [[3 "TSP2345"] [4 "TSP2531"] [5 "TSP2345"] [6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest clojure-sequence-operations-use-inherited-java-elements
+  (let [result (checked "(defn labels {:t/sig '[(t/class java.util.ArrayList String) :-> (s/coll-of string? :kind vector?)]}
+  [items] (mapv #(subs % 0) items))
+(mapv #(subs % 0) (GenericReturns/nullableTaggedList))
+(mapv #(if-some [text %] (subs text 0) \"\") (GenericReturns/nullableTaggedList))
+(.forEach (GenericReturns/nullableTaggedList) (fn [text] (.length ^String text)))
+(mapv #(subs % 0) (iterator-seq (java.util.Scanner. \"value\")))
+(mapv inc (iterator-seq (java.util.Scanner. \"value\")))")]
+    (is (= [[4 "TSP2531"] [6 "TSP2531"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest generic-receiver-arguments-survive-compatible-return-hints
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:import [typespec.fixture GenericReturns GenericReturns$Port]))
+(defn port ^GenericReturns$Port [] (GenericReturns/textPort))
+(defn entries ^java.util.Map [] (GenericReturns/genericMap))
+(defn items ^Iterable [] (GenericReturns/nullableTaggedList))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]))
+(inc (.read (a/port)))
+(inc (get (a/entries) \"missing\" \"default\"))
+(.length ^String (get (a/entries) \"missing\"))
+(mapv #(subs % 0) (a/items))
+(mapv #(if-some [text %] (subs text 0) \"\") (a/items))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2531"] [5 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest java-contracts-check-the-parameterized-supertype
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:import [typespec.fixture GenericReturns]))
+(defn strings {:t/sig '[(t/class java.util.Map String String) :-> int?]} [values] (count values))
+(defn numbers {:t/sig '[(t/class java.util.Map String Integer) :-> int?]} [values] (count values))
+(defn text-items {:t/sig '[(t/class Iterable String) :-> int?]} [items] (if (seq items) 1 0))
+(defn numeric-items {:t/sig '[(t/class Iterable Integer) :-> int?]} [items] (if (seq items) 1 0))
+(defn widened ^java.util.Map [] (GenericReturns/genericMap))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]) (:import [typespec.fixture GenericReturns]))
+(a/strings (GenericReturns/genericMap))
+(a/numbers (GenericReturns/genericMap))
+(a/strings (java.util.HashMap.))
+(a/strings (GenericReturns/products))
+(a/strings (a/widened))
+(a/text-items (GenericReturns/nullableTaggedList))
+(a/numeric-items (GenericReturns/nullableTaggedList))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP210-01"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= #{:java-type-arguments} (:reasons (second issues))))))
+
+(deftest x509-factories-narrow-certificate-results
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:import java.io.InputStream java.security.cert.CertificateFactory
+                               java.security.cert.X509Certificate))
+(defn factory ^CertificateFactory [] (CertificateFactory/getInstance \"X.509\"))
+(defn certificates [^InputStream input] (.generateCertificates (factory) input))
+(defn unknown-certificates [^String algorithm ^InputStream input]
+  (.generateCertificates (CertificateFactory/getInstance algorithm) input))
+(defn subject [^X509Certificate cert] (.getSubjectX500Principal cert))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]) (:import java.io.InputStream))
+(defn first-subject [^InputStream input]
+  (when-some [cert (first (a/certificates input))] (a/subject cert)))
+(defn subjects [^InputStream input] (mapv a/subject (a/certificates input)))
+(defn one [^InputStream input] (a/subject (.generateCertificate (a/factory) input)))
+(defn unknown [^String algorithm ^InputStream input]
+  (doseq [cert (a/unknown-certificates algorithm input)] (a/subject cert)))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (= [["client.clj" 7 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest covariant-java-elements-allow-only-nil-writes
+  (let [result (checked "(mapv #(.length ^CharSequence %) (GenericReturns/wildcardLabels))
+(.add (GenericReturns/wildcardLabels) \"not a captured element\")
+(.add (GenericReturns/wildcardLabels) nil)
+(.add (.listIterator (GenericReturns/wildcardLabels)) \"not a captured element\")")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
+(deftest java-wildcard-upper-bounds-preserve-nullability
+  (let [result (checked "(subs (.get (GenericReturns/nullableWildcardLabels) 0) 0)
+(subs (.get (GenericReturns/nonNullWildcardLabels) 0) 0)
+(when-some [label (.get (GenericReturns/nullableWildcardLabels) 0)] (subs label 0))
+(.add (GenericReturns/nonNullWildcardLabels) nil)
+(.add (.listIterator (GenericReturns/nonNullWildcardLabels)) nil)
+(.put (GenericReturns/nonNullWildcardEntries) \"key\" nil)
+(doseq [entry (.entrySet (GenericReturns/nonNullWildcardEntries))]
+  (.setValue ^java.util.Map$Entry entry nil))
+(mapv #(subs % 0) (.values (GenericReturns/nonNullWildcardEntries)))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[2 "TSP2531"] [5 "TSP2531"] [6 "TSP2531"] [7 "TSP2531"] [9 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
+(deftest java-wildcard-lower-bounds-constrain-writes-and-preserve-raw-reads
+  (let [result (checked "(defn sink ^java.util.List [] (GenericReturns/textSink))
+(.add (sink) \"valid\")
+(.add (sink) 42)
+(.set (sink) 0 nil)
+(.add (.listIterator (sink)) 42)
+(.add (GenericReturns/nullableTextSink) nil)
+(.get (sink) 0)
+(.put (GenericReturns/entrySink) \"key\" (StringBuilder. \"value\"))
+(.put (GenericReturns/entrySink) 42 \"value\")
+(.put (GenericReturns/entrySink) \"key\" 42)
+(when-some [entry (first (.entrySet (GenericReturns/entrySink)))]
+  (.setValue ^java.util.Map$Entry entry 42))
+(.add (GenericReturns/nestedSink) [\"valid\"])
+(.add (GenericReturns/nestedSink) [42])
+(.add GenericReturns/TEXT_SINK 42)
+(.add GenericReturns/TEXT_SINK nil)")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= "any?" (main/type-at result "interop.clj" 8 1)))
+    (is (= [[4 "TSP2345"] [5 "TSP2531"] [6 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"]
+            [13 "TSP2345"] [15 "TSP2345"] [16 "TSP2345"] [17 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest covariant-java-map-arguments-restrict-mutations-and-views
+  (let [result (checked "(.put (GenericReturns/wildcardEntries) \"key\" \"bad\")
+(.put (GenericReturns/wildcardEntries) \"key\" nil)
+(.put (GenericReturns/wildcardEntries) 42 nil)
+(when-some [v (.get (GenericReturns/wildcardEntries) \"key\")] (.length ^CharSequence v))
+(when-some [entry (first (.entrySet (GenericReturns/wildcardEntries)))]
+  (.setValue ^java.util.Map$Entry entry \"bad\"))
+(.add (.values (GenericReturns/wildcardEntries)) \"bad\")")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[2 "TSP2345"] [4 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
+(deftest arrays-as-list-retains-the-array-component-and-size
+  (let [result (checked "(defn words [] (java.util.Arrays/asList (into-array String [\"one\"])))
+(defn size {:t/sig '[:-> #{1}]} [] (count (words)))
+(mapv #(if-some [text %] (subs text 0) \"\") (words))
+(mapv inc (words))
+(.set (words) 0 42)
+(defn unsafe-store [^CharSequence/1 input] (.set (java.util.Arrays/asList input) 0 \"text\"))
+(defn safe-store [^String/1 input] (.set (java.util.Arrays/asList input) 0 \"text\"))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))))
+
+(deftest generic-public-fields-use-the-receivers-type-arguments
+  (let [result (checked "(subs (.-value (GenericReturns/textBox)) 0)
+(inc (.value (GenericReturns/textBox)))
+(.length ^String (. (GenericReturns/nullableBox) -value))
+(when-some [text (.-value (GenericReturns/nullableBox))] (subs text 0))
+(set! (.-value (GenericReturns/textBox)) \"new\")
+(set! (.-value (GenericReturns/textBox)) 42)
+(set! (.value (GenericReturns/textBox)) nil)
+(set! (. (GenericReturns/nullableBox) -value) nil)
+(mapv inc GenericReturns/LABELS)
+(set! (.-history (GenericReturns/textBox)) (GenericReturns/integerValues))")]
+    (is (= [[3 "TSP2345"] [4 "TSP2531"] [7 "TSP2345"] [8 "TSP2531"] [10 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest reflected-class-names-and-assignability-use-known-class-objects
+  (let [result (checked "(Class/.getCanonicalName java.util.Map$Entry)
+(.getSimpleName (Class/.arrayType java.util.Map$Entry))
+(.getTypeName (.arrayType Integer/TYPE))
+(.getCanonicalName (Class/forName \"typespec.fixture.GenericReturns$1\"))
+(.getSimpleName (Class/forName \"typespec.fixture.GenericReturns$1\"))
+(Class/.isAssignableFrom CharSequence String)
+(Class/.isAssignableFrom String CharSequence)
+(.isAssignableFrom Integer/TYPE Long/TYPE)
+(Class/.isAssignableFrom Object (Class/forName \"[I\"))
+(defn canonical [^Class token] (when token (subs (.getCanonicalName token) 0)))
+(Class/.isAssignableFrom String nil)")
+        issues (:diagnostics result)]
+    (is (= ["\"java.util.Map.Entry\"" "\"Entry[]\"" "\"int[]\"" "nil?" "\"\""
+            "true" "false" "false" "true"]
+           (mapv #(main/type-at result "interop.clj" % 1) (range 2 11))))
+    (is (= [[11 "TSP2531"] [12 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest wildcard-public-fields-check-replacement-and-element-writes
+  (let [result (checked "(.length ^CharSequence (.get GenericReturns/boundedLabels 0))
+(inc (.get GenericReturns/boundedLabels 0))
+(.add GenericReturns/boundedLabels \"unsafe\")
+(.add GenericReturns/boundedLabels nil)
+(set! GenericReturns/boundedLabels (GenericReturns/nonNullWildcardLabels))
+(set! GenericReturns/boundedLabels (GenericReturns/integerValues))
+(set! GenericReturns/boundedLabels (GenericReturns/nullableWildcardLabels))
+(set! GenericReturns/boundedLabels \"wrong receiver\")
+(set! GenericReturns/boundedLabels nil)")
+        issues (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2531"] [7 "TSP2345"] [8 "TSP2345"]
+            [9 "TSP2345"] [10 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
 
 (deftest java-sequence-adapters-read-generic-element-classes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])

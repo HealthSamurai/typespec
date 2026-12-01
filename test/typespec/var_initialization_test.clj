@@ -444,7 +444,7 @@
 (defn inspect [name]
   (let [klass (resolve name)]
     (when-not (clojure.core/class? klass) (throw (IllegalArgumentException.)))
-    (.getCanonicalName ^Class klass)))"
+    (.getName ^Class klass)))"
                         "(subs (p/inspect 'String) 0)
 (inc (p/inspect 'String))
 (p/inspect nil)")]
@@ -454,7 +454,7 @@
   (let [class-name (fn [sym]
                      (let [klass (resolve sym)]
                        (when-not (class? klass) (throw (IllegalArgumentException.)))
-                       (.getCanonicalName ^Class klass)))]
+                       (.getName ^Class klass)))]
     (is (= "java.lang.String" (class-name 'String)))
     (is (thrown? IllegalArgumentException (class-name 'clojure.core/map)))))
 

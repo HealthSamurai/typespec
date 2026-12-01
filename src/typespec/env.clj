@@ -571,6 +571,9 @@
 (def ^:private literal-collection-constructors
   '#{clojure.core/vector clojure.core/list clojure.core/array-map clojure.core/hash-map clojure.core/hash-set})
 
+(def ^:private core-roots-used-by-inference
+  '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?})
+
 (defn- literal-collection-constructor [file node]
   (when (and (= :list (:op node)) (empty? (:directives node)) (not (tag-node node)))
     (let [[operator & arguments] (:children node)
@@ -695,8 +698,12 @@
                              (or (finite-set-members value)
                                  (when (= 'clojure.core/hash-set (:constructor collection-initializer))
                                    (finite-set-items false (rest (:children value))))))
+                  initializer-head (when nondynamic-root? (head file value))
                   regex-initializer? (and data-initializer
-                                          (or (= :regex (:op value)) (= 're-pattern (head file value)))
+                                          (or (= :regex (:op value)) (= 're-pattern initializer-head)
+                                              (and (= "compile" (some-> initializer-head clojure.core/name))
+                                                   (when-let [owner (some-> initializer-head namespace symbol)]
+                                                     (= "java.util.regex.Pattern" (t/resolve-class (:imports file) owner)))))
                                           (not (dynamic-var? target)) (empty? (:directives value))
                                           (not (tag-node value)))
                   initializer (cond-> {:file (:file file) :pos (:pos form)}
@@ -730,7 +737,7 @@
           (filter (fn [[sym entry]]
                     (or (:tracks-root? entry) (seq (:initializers entry))
                         (and (:root-may-change? entry) (contains? core/table sym))
-                        (and (literal-collection-constructors sym)
+                        (and (or (literal-collection-constructors sym) (core-roots-used-by-inference sym))
                              (or (:root-may-change? entry) (:root-rebound? entry))))))
           (reduce (fn [acc file] (reduce #(collect %1 file %2 true) acc (:forms file))) {} files))))
 
@@ -1207,6 +1214,83 @@
                                     (nil-safe-map-read? (precondition-head file node) arity (first more))))))))
                    nodes)))))
 
+(def ^:private map-callback-wrappers '#{fn fn* delay lazy-seq -> ->> some-> some->>})
+
+(defn- map-callback-requirements [file params fixed pattern body]
+  (let [binding (attr-get pattern :as)
+        alias (:val binding)]
+    (when (and (= :sym (:op binding)) (not (tag-node binding)) (empty? (:directives binding)))
+      (let [alias? #(and (= :sym (:op %)) (= alias (:val %)))
+            descend (fn [node] (when-not (= :quote (:op node)) (:children node)))
+            nodes (vec (take 257 (mapcat #(tree-seq descend descend %) body)))
+            shadowed (into #{} (mapcat parameter-bindings) (filter #(#{:vector :map} (:op %)) nodes))
+            names (parameter-bindings params)
+            shadowed (if (some #(= :fn-lit (:op %)) nodes)
+                       (into shadowed (filter #(re-matches #"%([0-9]+|&)?" (name %))) names)
+                       shadowed)
+            destructuring (concat (remove #(identical? pattern %) fixed)
+                                  (mapcat identity (remove #(= :as (:val (first %)))
+                                                           (partition 2 (:children pattern)))))
+            file (update file :locals #(into (into (set %) names) shadowed))
+            callbacks (into {} (keep-indexed (fn [i node]
+                                                (when (and (= :sym (:op node)) (not (shadowed (:val node))))
+                                                  [(:val node) i]))) fixed)
+            thread-steps (into {} (for [node nodes
+                                        :let [head (precondition-head file node)]
+                                        :when (#{'-> '->> 'some-> 'some->>} head)
+                                        step (drop 2 (:children node))]
+                                    [step (if (#{'-> 'some->} head) :first :last)]))]
+        ;; A callback proof only applies while both parameters retain their entry bindings.
+        (when (and (seq callbacks) (<= (count nodes) 256) (not-any? alias? body)
+                   (= (count names) (count (distinct names)))
+                   (not (shadowed alias))
+                   (not (uses-map-alias? pattern destructuring))
+                   (not-any? (fn [node]
+                               (let [head (precondition-head file node)]
+                                 (or (#{'with-redefs 'with-redefs-fn 'alter-var-root 'eval 'load-string
+                                        'letfn 'letfn* 'catch 'recur} head)
+                                     (and (#{'fn 'fn*} head)
+                                          (= :sym (:op (second (:children node))))))))
+                             nodes)
+                   (not-any? (fn [node]
+                               (and (#{:list :fn-lit} (:op node)) (uses-map-alias? pattern [node])
+                                    (let [call (assoc node :op :list)
+                                          head (precondition-head file call)
+                                          thread? (contains? thread-steps node)
+                                          keyword? (= :kw (:op (first (:children call))))]
+                                      (not (or (contains? callbacks (:val (first (:children node))))
+                                               (and thread? (or keyword? (nil-safe-map-reads head)))
+                                               (and (not thread?)
+                                                    (or (map-callback-wrappers head)
+                                                        (known-alias-context? file call))))))))
+                             nodes))
+          (not-empty
+           (reduce (fn [requirements node]
+                     (let [children (descend node)
+                           uses (keep-indexed #(when (alias? %2) %1) children)]
+                       (if (seq uses)
+                         (let [[operator & arguments] children
+                               thread-mode (get thread-steps node)
+                               arity (+ (count arguments) (if thread-mode 1 0))
+                               positions (map #(if (= :first thread-mode) % (dec %)) uses)]
+                           (cond
+                             (or (not (#{:list :fn-lit} (:op node))) (some zero? uses) (seq (:directives node))
+                                 (some #(or (tag-node (nth children %)) (seq (:directives (nth children %)))) uses))
+                             (reduced nil)
+
+                             (and (= :sym (:op operator)) (contains? callbacks (:val operator)))
+                             (into requirements (map #(vector (get callbacks (:val operator)) arity %) positions))
+
+                             (and (= [0] (vec positions))
+                                  (if (= :kw (:op operator))
+                                    (<= 1 arity 2)
+                                    (nil-safe-map-read? (precondition-head file (assoc node :op :list)) arity (second arguments))))
+                             requirements
+
+                             :else (reduced nil)))
+                         requirements)))
+                   #{} nodes)))))))
+
 (defn- guard-skips-map-alias-on-nil? [file params pattern body]
   (when-let [alias (attr-get pattern :as)]
     (let [pairs (partition 2 (:children pattern))
@@ -1340,7 +1424,11 @@
         params))
 
 (defn- hints-sig [env file parts conflict!]
-  (let [delegated-nil (delegated-nil-positions env file parts)]
+  (let [delegated-nil (delegated-nil-positions env file parts)
+        target (var-name file (:name parts))
+        stable? (and (= 1 (get-in env [:root-definitions target]))
+                     (not (dynamic-var? (:name parts)))
+                     (not (get-in env [:var-declarations target :root-may-change?])))]
     {:t :fn
      :arities (vec (for [{:keys [params body]} (:arities parts)
                          :let [{:keys [fixed rest]} (split-params params)
@@ -1359,11 +1447,21 @@
                                                                  env node (positional-pattern-type env file params node body (forwarded? index)) pre))]
                                                    (apply-precondition-fields env type (get field-facts name) 0 conflict!))))
                                            (range) fixed)
+                               conditions (when stable? (function-conditions params body))
+                               conditional-nil (when (and stable? (not rest) (not (:pre conditions)) (not (:post conditions)))
+                                                 (into {}
+                                                       (keep (fn [[i pattern type]]
+                                                               (when (and (= :map (:t type)) (:inferred type)
+                                                                          (empty? (:req type)) (attr-get pattern :as))
+                                                                 (when-let [requirements (map-callback-requirements file params fixed pattern body)]
+                                                                   [i requirements]))))
+                                                       (map vector (range) fixed types)))
                                origins (when (seq facts) (precondition-origins env file facts fixed types))]]
                      (cond-> {:params types :ret (or (:declared-return-type (:name parts))
                                                      (:type (return-hint file (:name parts) params))
                                                      t/unknown)}
                        (seq origins) (vary-meta assoc ::precondition-origins origins)
+                       (seq conditional-nil) (assoc ::map-callback-requirements conditional-nil)
                        (= :map (:op rest))
                        (assoc :kwargs
                               (apply-precondition-fields

@@ -316,6 +316,38 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest nullable-map-forwarding-depends-on-the-actual-callback-contract
+  (let [provider (parse/parse-string "options.clj" "(ns options)
+(defn nullable {:t/sig '[any? (s/nilable map?) :-> any?]} [value options] value)
+(defn strict {:t/sig '[any? map? :-> any?]} [value options] value)
+(defn nullable-first {:t/sig '[(s/nilable map?) any? :-> any?]} [options value] value)
+(defn strict-first {:t/sig '[map? any? :-> any?]} [options value] value)
+(defn mixed {:t/sig '([string? (s/nilable map?) :-> any?]
+                       [(s/nilable string?) map? :-> any?])} [value options] value)
+(defn direct [process {:keys [label] :as options}] (process label options))
+(defn threaded [process {:keys [label] :as options}] (-> label (process options)))
+(defn threaded-last [process {:keys [label] :as options}] (->> label (process options)))
+(defn deferred [process {:keys [label] :as options}] (delay (process label options)))
+(defn closure [process {:keys [label] :as options}] #(process % options))
+(defn shadowed [process {:keys [label] :as options}]
+  (let [process strict] (process label options)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [options :as o]))
+(o/direct o/nullable nil)
+(o/threaded o/nullable nil)
+(o/threaded-last o/nullable-first nil)
+(o/deferred o/nullable nil)
+(o/closure o/nullable nil)
+(o/direct o/strict nil)
+(o/threaded-last o/strict-first nil)
+(o/shadowed o/nullable nil)
+(defn unchecked [process] (o/direct process nil))
+(o/direct o/mixed nil)")
+        issues (:diagnostics (check/check-files [client provider] {}))]
+    (is (= [["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]
+            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest set-var-preconditions-use-one-stable-literal-initializer
   (let [options (parse/parse-string "options.clj" "(ns options)
 (def styles #{:url :comma nil})
@@ -543,7 +575,7 @@
 (deftest preconditions-infer-resolved-instance-contracts
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.io File]))
 (defn file-name [x] {:pre [(instance? File x)]} (.getName x))
-(defn shadowed [File x] {:pre [(instance? File x)]} x)
+(defn shadowed [^Class File x] {:pre [(instance? File x)]} x)
 (defn present [x] {:pre [(instance? Object x)]} x)")
         client (parse/parse-string "client.clj" "(ns client (:require [api :as api]))
 (api/file-name (java.io.File. \"text\"))

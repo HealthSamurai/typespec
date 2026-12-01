@@ -228,6 +228,20 @@
     (is (= ["string?" "string?" "int?" "int?" "int?" "int?" "string?" "string?" "int?" ":local"]
            (mapv #(type-at r %) (range 2 12))))))
 
+(deftest applies-java-list-positions-and-bounded-stream-results
+  (let [result (checked "(apply subs (java.util.List/of \"abc\" 1))
+(apply (fn [entry] (val entry)) (java.util.Map/of :key \"value\"))
+(defn optional-count {:t/sig '[(s/nilable string?) :-> int?]} [value]
+  (apply (fn ([] 0) ([text] (count text)))
+         (.toList (java.util.stream.Stream/ofNullable value))))
+(apply subs (java.util.List/of 1 \"abc\"))"
+                        {:strict-nil true})
+        diagnostics (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["string?" "\"value\""] (mapv #(type-at result %) [2 3])))
+    (is (= [[7 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics)) (pr-str diagnostics)))
+  (is (= "bc" (apply subs (java.util.List/of "abc" 1)))))
+
 (deftest spreads-persistent-maps-as-typed-entries
   (let [api (parse/parse-string "entries.clj" "(ns entries (:require [clojure.spec.alpha :as s]))
 (s/fdef describe :args (s/cat :a clojure.lang.IMapEntry :b clojure.lang.IMapEntry) :ret string?)

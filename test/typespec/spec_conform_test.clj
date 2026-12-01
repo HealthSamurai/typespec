@@ -435,7 +435,7 @@
 (defn collapsed-size [x]
   (let [items (s/conform ::collapse x)] (if (s/invalid? items) 2 (count items))))")
         client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
-(s/fdef accept :args (s/cat :n #{2}) :ret int?)
+(s/fdef accept :args (s/cat :n #{2}) :ret #{2})
 (defn accept [n] n)
 (accept (a/size-of [1 2]))
 (accept (a/collapsed-size [[1] [1 1]]))
@@ -460,7 +460,7 @@
 (defn same-size [x]
   (let [m (s/conform ::same-keys x)] (if (s/invalid? m) 2 (count m))))")
         client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
-(s/fdef accept :args (s/cat :n #{2}) :ret int?)
+(s/fdef accept :args (s/cat :n #{2}) :ret #{2})
 (defn accept [n] n)
 (accept (a/size-of {:a 1 :b \"two\"}))
 (accept (a/collapsed-size {[1] 1 [1 1] 2}))

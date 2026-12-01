@@ -68,8 +68,11 @@
  clojure.core/iterator-seq    [java.util.Iterator :-> (s/nilable (s/coll-of t/unknown :kind seq? :min-count 1))]
  clojure.core/enumeration-seq [java.util.Enumeration :-> (s/nilable (s/coll-of t/unknown :kind seq? :min-count 1))]
  clojure.core/subs       ([string? int? :-> string?] [string? int? int? :-> string?])
+ clojure.core/cast       [java.lang.Class t/unknown :-> t/unknown]
  clojure.core/re-pattern [(t/or string? java.util.regex.Pattern) :-> java.util.regex.Pattern]
  clojure.core/re-matcher [java.util.regex.Pattern java.lang.CharSequence :-> java.util.regex.Matcher]
+ clojure.core/re-groups [java.util.regex.Matcher
+                         :-> (t/or string? (s/coll-of (s/nilable string?) :kind vector? :min-count 2))]
  clojure.core/re-find   ([java.util.regex.Matcher
                           :-> (s/nilable (t/or string? (s/coll-of (s/nilable string?) :kind vector? :min-count 2)))]
                          [java.util.regex.Pattern java.lang.CharSequence
@@ -109,7 +112,7 @@
  clojure.core/qualified-ident? [any? :-> boolean?]
  clojure.core/simple-ident? [any? :-> boolean?]
  clojure.core/ident?     [any? :-> boolean?]
- clojure.core/instance?  [any? any? :-> boolean?]
+ clojure.core/instance?  [java.lang.Class any? :-> boolean?]
  clojure.core/empty?     [any? :-> boolean?]
  clojure.core/contains?  [any? any? :-> boolean?]
  clojure.core/make-hierarchy [:-> map?]
@@ -146,6 +149,7 @@
  clojure.core/delay?     [any? :-> boolean?]
  clojure.core/var?       [any? :-> boolean?]
  clojure.core/class?     [any? :-> boolean?]
+ clojure.core/class      [any? :-> (s/nilable java.lang.Class)]
  clojure.core/bound?     [& clojure.lang.Var :-> boolean?]
  clojure.core/thread-bound? [& clojure.lang.Var :-> boolean?]
  clojure.core/var-get     [clojure.lang.Var :-> t/unknown]

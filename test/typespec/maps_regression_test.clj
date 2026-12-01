@@ -16,6 +16,19 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest fixed-write-paths-keep-map-shapes-with-unknown-keys
+  (let [source "(ns paths (:require [clojure.spec.alpha :as s]))
+(defn label {:t/sig '[(s/coll-of t/unknown) :-> string?]} [names]
+  (let [config (reduce (fn [acc name] (assoc-in acc [:extras :names name] :enabled))
+                       {:label \"original\"} names)]
+    (:label config)))
+(defn bad [key] (update-in {:counts {}} [:counts key] inc))
+(defn undecided-index [index] (assoc-in [1 2] [index] 4))"
+        result (check/check-files [(parse/parse-string "paths.clj" source)] {:strict-nil true})]
+    (is (= [[6 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest named-keyword-fields-override-the-typed-map-tail
   (let [file (parse/parse-string "maps.clj" "(ns maps (:require [clojure.spec.alpha :as s]))
 (s/def ::id string?)
@@ -140,6 +153,68 @@
     (is (= [["api.clj" 10 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 6 "TSP210-01"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest merge-with-types-indexed-maps-and-known-fields
+  (let [source "(ns scores (:require [clojure.spec.alpha :as s]))
+(s/def ::scores (s/map-of keyword? int?))
+(s/def ::names (s/map-of keyword? string?))
+(s/fdef totals :args (s/cat :left ::scores :right ::scores) :ret ::scores)
+(defn totals [left right] (merge-with + left right))
+(s/fdef spread :args (s/cat :left ::scores :right ::scores) :ret ::scores)
+(defn spread [left right] (apply merge-with + [left right]))
+(s/fdef known :args (s/cat :extra ::scores) :ret int?)
+(defn known [extra] (:count (merge-with + {:count 1} extra)))
+(s/fdef wrong :args (s/cat :left ::scores :right ::names) :ret map?)
+(defn wrong [left right] (merge-with + left right))
+(s/fdef unchanged :args (s/cat :left ::scores) :ret ::scores)
+(defn unchanged [left] (merge-with + left nil {}))
+(s/fdef widened :args (s/cat :left ::scores :right (s/map-of string? int?)) :ret ::scores)
+(defn widened [left right] (merge-with + left right))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "scores.clj" source)] {}))]
+    (is (= [[11 "TSP2345"] [15 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #"returns \(s/map-of .*string\?" (:message (second issues)))))
+  (is (= {:count 3 :other 4} (merge-with + {:count 1} {:count 2 :other 4}))))
+
+(deftest apply-merge-with-checks-its-callback-in-context
+  (let [source "(ns totals (:require [clojure.spec.alpha :as s]))
+(s/def ::values (s/map-of keyword? int?))
+(s/fdef prefix :args (s/cat :left ::values :right ::values) :ret ::values)
+(defn prefix [left right] (apply merge-with (fn [a b] (+ a b)) [left right]))
+(s/fdef tail :args (s/cat :left ::values :right ::values) :ret ::values)
+(defn tail [left right] (apply merge-with [(fn [a b] (+ a b)) left right]))
+(s/fdef named :args (s/cat :left ::values :right ::values) :ret ::values)
+(defn named [left right]
+  (letfn [(combine [a b] (+ a b))]
+    (apply merge-with combine [left right])))
+(s/fdef wrong :args (s/cat :left ::values :right ::values))
+(defn wrong [left right] (apply merge-with (fn [a _] (subs a 0)) [left right]))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "totals.clj" source)] {}))]
+    (is (= [[12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest merge-with-preserves-facts-across-nilable-inputs
+  (let [source "(ns totals (:require [clojure.spec.alpha :as s]))
+(s/def ::values (s/map-of keyword? int?))
+(s/def ::maybe-values (s/nilable ::values))
+(s/fdef total :args (s/cat :left ::maybe-values :right ::maybe-values) :ret ::maybe-values)
+(defn total [left right] (merge-with + left right))
+(s/fdef spread :args (s/cat :left ::maybe-values :right ::maybe-values) :ret ::maybe-values)
+(defn spread [left right] (apply merge-with (fn [a b] (+ a b)) [left right]))
+(s/fdef forced :args (s/cat :left ::maybe-values :right ::maybe-values) :ret ::values)
+(defn forced [left right] (merge-with + left right))
+(s/fdef count-with-default :args (s/cat :left ::maybe-values) :ret int?)
+(defn count-with-default [left] (:count (merge-with + left {:count 0})))
+(s/fdef bad :args (s/cat :left ::maybe-values :right ::maybe-values))
+(defn bad [left right] (merge-with (fn [a _] (subs a 0)) left right))
+(defn false-base [] (inc (:count (merge-with + false {:count 1}))))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "totals.clj" source)] {}))]
+    (is (= [[9 "TSP2322"] [13 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (nil? (merge-with + nil nil)))
+  (is (= {:count 1} (merge-with + false {:count 1}))))
 
 (deftest finite-map-discriminators-are-checked-against-whole-alternatives
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
@@ -757,6 +832,47 @@
         (pr-str issues)))
   (is (= {:kind :override :joins [:initial]}
          (merge {:kind :default} (dissoc {:kind :override :joins [:initial] :source-query {}} :source-query)))))
+
+(deftest merge-keeps-required-fields-before-an-untyped-overlay
+  (let [locals {'overlay t/unknown}
+        open (infer-type "(merge {:id 1} overlay)" locals)
+        overwritten (infer-type "(merge {:id 1} overlay {:id 2})" locals)
+        spread (infer-type "(apply merge {:id 1} [overlay {:id 2}])" locals)
+        projected (infer-type "(merge (select-keys overlay [:id]) overlay)" locals)
+        required #(t/sub-result {} %1 (map-type {%2 t/any} {}))
+        untyped-receiver (infer-type "(merge overlay {:id 2})" locals)]
+    (is (= {:id t/unknown} (:req open)))
+    (is (false? (:complete-keys? open)))
+    (is (= {:id (t/lit 2)} (:req overwritten) (:req spread)))
+    (is (= :proved (:status (required open :id))))
+    (is (= {:status :inconclusive :reasons #{:key-presence}}
+           (required overwritten :other) (required projected :id)))
+    (is (= t/unknown untyped-receiver)))
+  (is (= {:id "updated" :other :retained}
+         (merge {:id 1 :other :retained} [:id "updated"])))
+  (is (= [:left {:id 2}] (merge [:left] {:id 2}))))
+
+(deftest successful-keyword-tag-test-proves-an-open-map-key
+  (let [file (parse/parse-string "tags.clj" "(ns tags (:require [clojure.spec.alpha :as s]))
+(s/def ::kind some?)
+(s/fdef accept :args (s/cat :m (s/keys :req-un [::kind])))
+(defn accept [m] (:kind m))
+(defn ready? [m] (= (:kind m) :ready))
+(defn via-keyword [overlay]
+  (let [m (merge {:name \"entry\"} overlay)]
+    (when (= (:kind m) :ready) (accept m))))
+(defn via-get [overlay]
+  (let [m (merge {:name \"entry\"} overlay)]
+    (when (= (get m :kind) :ready) (accept m))))
+(defn via-guard [overlay]
+  (let [m (merge {:name \"entry\"} overlay)]
+    (when (ready? m) (accept m))))
+(defn unsafe [overlay]
+  (let [m (merge {:name \"entry\"} overlay)]
+    (when (not= (:kind m) :ready) (accept m))))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[17 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
 
 (deftest get-in-propagates-java-map-values-through-paths
   (let [api (parse/parse-string "api.clj" "(ns api)
@@ -2548,7 +2664,7 @@
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::row (s/map-of boolean? int?))
 (s/def ::table (s/map-of int? ::row))
-(s/def ::path (s/tuple #{1} false?))
+(s/def ::path (s/tuple (s/and int? #{1}) false?))
 (s/fdef add :args (s/cat :m ::table :path ::path) :ret ::table)
 (defn add [m path] (update-in m path (fnil inc 0)))
 (s/fdef bad :args (s/cat :m ::table :path ::path) :ret ::table)

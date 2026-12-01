@@ -674,7 +674,7 @@
     (is (= ["TSP2345"] (mapv :code ds)) (pr-str ds)))
   (let [ds (diagnostics "(s/def ::event t/unknown)
                         (defn render [event]
-                          (if (instance? Object event) (str/upper-case event) \"nil\"))")]
+                          (if (instance? Object event) (str/trim event) \"nil\"))")]
     (is (= ["TSP210-01"] (mapv :code ds)) (pr-str ds)))
   (let [ds (diagnostics "(defn render [event]
                           (if (= (:kind event) :count)

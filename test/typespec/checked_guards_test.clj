@@ -410,6 +410,28 @@
     (is (guards/proves? {} strings any-items))
     (is (not (guards/proves? {} any-items strings)))))
 
+(deftest checked-list-emptiness-fast-path-preserves-shape-and-length
+  (let [helper (parse/parse-string "helper.clj"
+                 "(ns helper (:import [java.util List]))
+(defn empty-items? [items]
+  (if (instance? List items) (.isEmpty ^List items) (= 0 (count items))))
+(defn keep-items [items] (when-not (empty-items? items) items))")
+        api (parse/parse-string "api.clj"
+              "(ns api (:require [helper :as h] [clojure.spec.alpha :as s]))
+(s/def ::labels (s/coll-of string? :kind vector?))
+(s/fdef label :args (s/cat :items ::labels) :ret string?)
+(defn label [items] (if (h/empty-items? items) \"empty\" (subs (first items) 0)))
+(s/fdef keep-label :args (s/cat :items ::labels) :ret string?)
+(defn keep-label [items] (if (h/keep-items items) (subs (first items) 0) \"empty\"))
+(s/fdef bad :args (s/cat :items ::labels) :ret any?)
+(defn bad [items] (when (h/empty-items? items) (nth items 0)))
+(s/fdef without-empty :args (s/cat :items (s/map-of keyword? string?)) :ret (s/nilable (s/map-of keyword? string?)))
+(defn without-empty [items] (when-not (h/empty-items? items) items))")
+        issues (:diagnostics (check/check-files [api helper] {:strict-nil true}))]
+    (is (= [["api.clj" 8 "TSP330-02"] ["helper.clj" 3 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) (remove #(= "TSP7023" (:code %)) issues)))
+        (pr-str issues))))
+
 (deftest class-guards-preserve-known-collection-elements-and-length
   (let [helper (parse/parse-string "helper.clj"
                  "(ns helper (:import [java.util List]))
@@ -430,6 +452,23 @@
     (is (= [["api.clj" 5 "TSP2345"] ["api.clj" 7 "TSP330-02"] ["client.clj" 3 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest checked-class-guards-respect-boxes-and-existing-input-shapes
+  (let [helper (parse/parse-string "helper.clj"
+                                  "(ns helper (:import [java.util List]))
+(defn java-list? [value] (instance? List value))
+(defn integer-box? [value] (instance? Integer value))")
+        api (parse/parse-string "api.clj"
+                               "(ns api (:require [helper :as h] [clojure.spec.alpha :as s]))
+(s/fdef retain :args (s/cat :m (s/map-of keyword? string?)) :ret (s/map-of keyword? string?))
+(defn retain [m] (if (h/java-list? m) m m))
+(s/fdef keep-label :args (s/cat :v string?) :ret string?)
+(defn keep-label [v] (if (h/java-list? v) 42 (subs v 0)))
+(let [n 1] (if (h/integer-box? n) :integer :long))
+(let [n (count [:item])] (if (h/integer-box? n) :integer :long))")
+        result (check/check-files [api helper] {:strict-nil true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= [":long" ":integer"] (mapv #(main/type-at result "api.clj" % 1) [6 7])))))
 
 (deftest keyword-tag-guards-narrow-spec-maps-in-transducers
   (let [helper (parse/parse-string "helper.clj"

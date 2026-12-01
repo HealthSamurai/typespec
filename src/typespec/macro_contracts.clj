@@ -34,6 +34,15 @@
        (every? #{:shape :read-types?} (keys contract))
        (boolean? (get contract :read-types? false))))
 
+(defn- arglists-definition? [contract]
+  (and (map? contract) (= :arglists-defn (:shape contract))
+       (every? #{:shape :read-schemas? :registry-def :return-schema-ns} (keys contract))
+       (malli-schema-options? contract)
+       (let [schema-ns (:return-schema-ns contract)]
+         (if (:read-schemas? contract)
+           (and (string? schema-ns) (not (str/blank? schema-ns)) (not (str/includes? schema-ns "/")))
+           (nil? schema-ns)))))
+
 (defn- malli-method-definition? [contract]
   (and (map? contract)
        (= :malli-defmethod (:shape contract))
@@ -181,7 +190,9 @@
     (case (:op node)
       :nil t/nil-t
       (:str :kw :bool) (t/lit (:val node))
-      :num (let [value (:val node)] (when-not (Double/isNaN (double value)) (t/lit value)))
+      :num (let [value (:val node)]
+             (when-not (Double/isNaN (double value))
+               (assoc (t/lit value) :ambiguous-number-box? true)))
       (:quote :list) (some-> (parse/quoted-symbol node) t/lit)
       nil)))
 
@@ -440,12 +451,14 @@
 
 (defn- instance-schema-call [context node]
   (when (seq (::instance-schema-builders context))
-    (let [[head class-node & more] (:children node)
-          sym (:val head)]
-      (when (and (= :sym (:op head) (:op class-node)) (empty? more)
-                 (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head class-node]))
-        (when ((::instance-schema-builders context) (source-schema-symbol context sym))
-          (t/instance-predicate-type context (:val class-node)))))))
+    (let [[head & classes] (:children node)
+          mode (when (= :sym (:op head))
+                 (get (::instance-schema-builders context) (source-schema-symbol context (:val head))))]
+      (when (and mode (seq classes) (or (= :variadic mode) (= 1 (count classes)))
+                 (every? #(= :sym (:op %)) classes)
+                 (every? #(and (empty? (:directives %)) (not (env/tag-node %))) (list* node head classes)))
+        (let [types (mapv #(t/instance-predicate-type context (:val %)) classes)]
+          (when (every? some? types) (apply t/union types)))))))
 
 (defn- malli-schema-type [registry context root]
   (let [budget (volatile! 512)
@@ -576,6 +589,31 @@
       (when-let [arities (malli-arities read-schema tail)]
         (cond-> (assoc form :children (into [(assoc head :val 'clojure.core/defmethod) target dispatch] arities))
           return-type (assoc ::malli-method-return-type return-type))))))
+
+(defn- arglists-declaration [file form {:keys [return-schema-ns]} registry]
+  (let [[head target & arglists] (:children form)]
+    (when (and (= :sym (:op target)) (simple-symbol? (:val target)) (seq arglists)
+               (every? (fn [params]
+                         (and (= :vector (:op params))
+                              (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) (:children params))
+                              (s/valid? :clojure.core.specs.alpha/param-list (parse/node->data params))))
+                       arglists))
+      (let [{fixed false variadic true} (group-by (comp boolean :rest) (map env/split-params arglists))
+            fixed-arities (map (comp count :fixed) fixed)
+            variadic-arity (some-> variadic first :fixed count)]
+        (when (and (= (count fixed-arities) (count (distinct fixed-arities)))
+                   (<= (count variadic) 1)
+                   (every? #(<= % (or variadic-arity 20)) fixed-arities)
+                   (<= (or variadic-arity 0) 20))
+          (let [result (when return-schema-ns
+                         (malli-schema-type registry (malli-type-context file)
+                                            {:op :kw :val (keyword return-schema-ns (name (:val target))) :pos (:pos target)}))
+                head (assoc head :val 'clojure.core/defn)
+                target (cond-> target result (assoc :declared-return-type result))
+                parameters (if (next arglists)
+                             (map (fn [params] {:op :list :pos (:pos params) :children [params] :synthetic true}) arglists)
+                             arglists)]
+            (assoc form :generated-declaration? true :synthetic true :children (into [head target] parameters))))))))
 
 (defn- setting-options [nodes]
   (if (and (odd? (count nodes)) (= :map (:op (last nodes))))
@@ -755,23 +793,77 @@
                         {:params params :body body})))
     nil))
 
-(defn- instance-schema-builder? [file form]
+(defn- instance-builder-predicate [file form]
   (when-let [{:keys [params body]} (instance-builder-arity file form)]
-    (let [[arg & more] (:children params)
-          [schema & other-body] body
+    (let [[schema & other-body] body
           [kind & children] (:children schema)
-          [predicate & other-predicates] (malli-schema-children (malli-arguments children))
-          [_ op class-node & extra] (:children predicate)
-          hint (env/tag-node arg)
-          scoped (update file :locals (fnil conj #{}) (:val arg))]
-      (and (= :vector (:op params) (:op schema)) (= :sym (:op arg) (:op op) (:op class-node))
-           (simple-symbol? (:val arg)) (= (:val arg) (:val class-node))
-           (or (nil? hint) (= "java.lang.Class" (env/hint-class file hint)))
-           (= :kw (:op kind)) (= :fn (:val kind))
-           (= 'partial (core-form-head scoped predicate)) (= 'instance? (t/core-name scoped (:val op)))
-           (every? (comp empty? :directives) [params arg schema kind op class-node])
-           (not-any? env/tag-node [op class-node])
-           (every? empty? [more other-body other-predicates extra])))))
+          [predicate & other-predicates] (malli-schema-children (malli-arguments children))]
+      (when (and (= :vector (:op params) (:op schema)) (= :kw (:op kind)) (= :fn (:val kind))
+                 predicate (empty? other-body) (empty? other-predicates)
+                 (every? (comp empty? :directives) [params schema kind]))
+        [(:children params) predicate]))))
+
+(defn- instance-unary-lambda [file node]
+  (when (= 'fn (core-form-head file node))
+    (let [[_ bindings body & extra] (:children node)
+          [parameter & more] (:children bindings)]
+      (when (and body (empty? extra) (= :vector (:op bindings)) (= :sym (:op parameter))
+                 (simple-symbol? (:val parameter)) (empty? more)
+                 (every? (comp empty? :directives) [bindings parameter]))
+        [parameter body]))))
+
+(defn- instance-selector? [file node selectors]
+  (or (= 'some (core-form-head file node))
+      (let [head (first (:children node))]
+        (and (= :list (:op node)) (= :sym (:op head))
+             (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head])
+             (contains? selectors (source-schema-symbol file (:val head)))))))
+
+(defn- variadic-instance-predicate? [file values predicate selectors]
+  (let [file (update file :locals (fnil conj #{}) values)]
+    (when-let [[value some-call] (instance-unary-lambda file predicate)]
+      (let [scope (update file :locals conj (:val value))
+            [_ select source & extra] (:children some-call)]
+        (when (and (not (env/tag-node value)) (not= values (:val value))
+                   (instance-selector? scope some-call selectors) (empty? extra)
+                   (= :sym (:op source)) (= values (:val source)) (empty? (:directives source))
+                   (not (env/tag-node source)))
+          (when-let [[class-param check] (instance-unary-lambda scope select)]
+            (let [[_ class-use value-use & extra] (:children check)
+                  hint (env/tag-node class-param)]
+              (and (distinct? values (:val value) (:val class-param))
+                   (or (nil? hint) (= "java.lang.Class" (env/hint-class file hint)))
+                   (= 'instance? (core-form-head (update scope :locals conj (:val class-param)) check))
+                   (= :sym (:op class-use) (:op value-use)) (empty? extra)
+                   (= (:val class-param) (:val class-use)) (= (:val value) (:val value-use))
+                   (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [class-use value-use])))))))))
+
+(defn- instance-schema-builder [file form selectors]
+  (when-let [[[arg rest-arg & more :as parameters] predicate] (instance-builder-predicate file form)]
+    (when (and (empty? more) (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))
+                                           (empty? (:directives %))) parameters))
+      (if (= '& (:val arg))
+        (when (and rest-arg (not= '& (:val rest-arg)) (not (env/tag-node rest-arg))
+                   (variadic-instance-predicate? file (:val rest-arg) predicate selectors))
+          :variadic)
+        (let [[_ op class-node & extra] (:children predicate)
+              hint (env/tag-node arg)
+              scoped (update file :locals (fnil conj #{}) (:val arg))]
+          (when (and arg (nil? rest-arg) (= :sym (:op op) (:op class-node))
+                     (= (:val arg) (:val class-node))
+                     (or (nil? hint) (= "java.lang.Class" (env/hint-class file hint)))
+                     (= 'partial (core-form-head scoped predicate)) (= 'instance? (t/core-name scoped (:val op)))
+                     (empty? extra)
+                     (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [op class-node]))
+            :single))))))
+
+(defn- memoized-instance-source [file form]
+  (when (#{'def 'defonce} (core-form-head file form))
+    (let [initializer (env/definition-initializer form)
+          [_ source & more] (:children initializer)]
+      (when (and (= 'memoize (core-form-head file initializer)) (= :sym (:op source))
+                 (empty? more) (empty? (:directives source)) (not (env/tag-node source)))
+        (source-schema-symbol file (:val source))))))
 
 (defn- literal-schema-initializer [file form]
   (when (#{'def 'defonce} (core-form-head file form))
@@ -791,20 +883,31 @@
                      (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))))
         {:schema node :locals locals}))))
 
-(defn- source-schema-declarations [files]
-  (let [candidates (for [file files, form (:forms file)
+(defn- source-schema-declarations [files selectors]
+  (let [namespace-env (env/namespace-vars files #{})
+        mutable? (fn [sym]
+                   (let [{:keys [dynamic? root-may-change? root-rebound? initializers]}
+                         (get-in namespace-env [:var-declarations sym])]
+                     (or dynamic? root-may-change? root-rebound? (next initializers))))
+        selectors (into #{} (remove mutable?) selectors)
+        candidates (for [file files, form (:forms file)
                          :let [target (second (:children form))]
                          :when (and (= :sym (:op target)) (simple-symbol? (:val target)))
-                         :let [literal (literal-schema-initializer file form)]
-                         :when (or literal (instance-schema-builder? file form))]
-                     [(symbol (str (:ns file)) (name (:val target))) file (:pos form) literal])]
+                         :let [literal (literal-schema-initializer file form)
+                               builder (when-not literal (or (instance-schema-builder file form selectors)
+                                                             (memoized-instance-source file form)))]
+                         :when (or literal builder)]
+                     [(symbol (str (:ns file)) (name (:val target))) file (:pos form) literal builder])]
     (when-let [candidates (seq candidates)]
-      (let [namespace-env (env/namespace-vars files #{})
-            stable (filter (fn [[sym file position]]
+      (let [stable (filter (fn [[sym file position]]
                              (let [initializer (env/stable-var-initializer namespace-env sym)]
                                (and (= (:file file) (:file initializer)) (= position (:pos initializer)))))
                            candidates)
-            builders (into #{} (keep (fn [[sym _ _ literal]] (when-not literal sym))) stable)
+            core-builders '#{clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?}
+            changed-core? (some mutable? core-builders)
+            direct (when-not changed-core?
+                     (into {} (keep (fn [[sym _ _ _ builder]] (when (keyword? builder) [sym builder]))) stable))
+            builders (into direct (keep (fn [[sym _ _ _ source]] (when-let [mode (get direct source)] [sym mode]))) stable)
             literals (into {} (keep (fn [[sym file _ {:keys [schema locals]}]]
                                       (when schema
                                         [sym {:schema schema
@@ -832,13 +935,14 @@
 
 (defn prepare-files
   "Normalize top-level declarations and index source Malli schemas before building the Var index."
-  [files config]
+  [files config selectors]
   (let [definitions (when (map? config)
                       (into {} (filter (fn [[sym contract]]
                                          (and (qualified-symbol? sym)
                                               (not= "clojure.core" (namespace sym))
                                               (or (malli-definition? contract) (malli-method-definition? contract)
-                                                  (setting-definition? contract) (endpoint-definition? contract)))))
+                                                  (setting-definition? contract) (endpoint-definition? contract)
+                                                  (arglists-definition? contract)))))
                             config))]
     (if (seq definitions)
       (let [defined-names (when (some :read-schemas? (vals definitions))
@@ -848,7 +952,7 @@
             files (if defined-names
                     (mapv #(update % :defined-symbols (fnil into #{}) (get defined-names (:ns %))) files)
                     files)
-            {:keys [builders literals]} (when defined-names (source-schema-declarations files))
+            {:keys [builders literals]} (when defined-names (source-schema-declarations files selectors))
             files (if (or (seq builders) (seq literals))
                     (mapv #(assoc % ::instance-schema-builders builders ::literal-schema-vars literals) files)
                     files)
@@ -864,6 +968,7 @@
                                      (case (:shape contract)
                                        :malli-defn (or (malli-declaration file form contract registry) form)
                                        :malli-defmethod (or (malli-method-declaration file form contract registry) form)
+                                       :arglists-defn (or (arglists-declaration file form contract registry) form)
                                        :setting-accessors (or (setting-declaration file form contract) form)
                                        (if (and (contains? registries sym) (malli-registry-entry form))
                                          (assoc form ::malli-schema-declaration true)
@@ -913,8 +1018,10 @@
             (when (built-in? sym)
               (throw (ex-info "this form already has a built-in rule" {})))
             (cond
-              (or (malli-definition? contract) (malli-method-definition? contract)
-                  (setting-definition? contract) (endpoint-definition? contract))
+              (or (= {:shape :vector-comprehension} contract)
+                  (malli-definition? contract) (malli-method-definition? contract)
+                  (setting-definition? contract) (endpoint-definition? contract)
+                  (arglists-definition? contract))
               (assoc acc sym contract)
               (expression-args-definition? contract)
               (assoc acc sym
@@ -934,6 +1041,8 @@
                               :ret (parse (:ret contract))})
               :else
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
+                                   ", {:shape :vector-comprehension}"
+                                   ", {:shape :arglists-defn :read-schemas? boolean :return-schema-ns string :registry-def qualified/symbol}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :setting-accessors :read-types? boolean},"
@@ -944,6 +1053,20 @@
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))
      :diagnostics @diags})))
+
+(defn vector-comprehension-bindings? [bindings]
+  (let [forms (:children bindings)]
+    (and (= :vector (:op bindings)) (empty? (:directives bindings))
+         (seq forms) (even? (count forms)) (not= :kw (:op (first forms)))
+         (every? (fn [[pattern expression]]
+                   (case (:op pattern)
+                     (:sym :map :vector) true
+                     :kw (case (:val pattern)
+                           (:when :while) true
+                           :let (and (= :vector (:op expression)) (even? (count (:children expression))))
+                           false)
+                     false))
+                 (partition 2 forms)))))
 
 (defn valid-bindings?
   "Whether a parsed invocation matches the fixed, simple-symbol binder vector."

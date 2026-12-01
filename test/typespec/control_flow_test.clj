@@ -1119,7 +1119,7 @@
     (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= "(s/nilable map?)" (main/type-at result "client.clj" 6 1))))
+    (is (= "nil?" (main/type-at result "client.clj" 6 1))))
   (let [cause (Exception. "cause")
         e (ex-info "message" {:key 1} cause)]
     (is (= [{:key 1} "message" cause] ((juxt ex-data ex-message ex-cause) e))))
@@ -1144,6 +1144,74 @@
   (is (= {} (ex-data (ex-info "failed" nil))))
   (is (nil? (ex-message (ex-info nil nil nil))))
   (is (thrown? ClassCastException (ex-info "wrong cause" {} :cause))))
+
+(deftest exception-info-keeps-data-message-and-cause-through-accessors
+  (let [result (checked "(ns flow)
+(ex-message (ex-info \"failed\" {:code :invalid}))
+(:code (ex-data (ex-info \"failed\" {:code :invalid})))
+(ex-cause (ex-info \"failed\" {:code :invalid}))
+(count (ex-data (ex-info nil nil)))
+(ex-message (ex-cause (ex-info \"wrapper\" {} (ex-info \"cause\" {}))))
+(.getMessage (clojure.lang.ExceptionInfo. \"native\" {:code :native}))
+(:code (.getData (ex-info \"failed\" {:code :invalid})))
+(let [^Throwable ex (ex-info \"hinted\" {})] (.getLocalizedMessage ex))
+(defn exception ^Throwable [] (ex-info \"returned\" {}))
+(.getMessage (exception))"
+                        {:strict-nil true})
+        diagnostics (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (empty? diagnostics) (pr-str diagnostics))
+    (is (= ["\"failed\"" ":invalid" "nil?" "0" "\"cause\"" "\"native\"" ":invalid" "\"hinted\"" "\"returned\""]
+           (mapv #(main/type-at result "flow.clj" % 1) [2 3 4 5 6 7 8 9 11]))))
+  (let [e (ex-info "failed" nil)]
+    (is (= ["failed" {} nil] ((juxt ex-message ex-data ex-cause) e)))
+    (is (thrown? IllegalStateException (.initCause e (Exception. "late"))))))
+
+(deftest java-throwable-constructors-and-init-cause-preserve-stable-fields
+  (let [result (checked "(ns flow)
+(.getMessage (RuntimeException. \"detail\"))
+(ex-message (IllegalArgumentException.))
+(ex-cause (IllegalStateException. \"detail\" nil))
+(ex-message (.getCause (Exception. \"outer\" (RuntimeException. \"inner\"))))
+(ex-message (ex-cause (.initCause (RuntimeException. \"outer\") (Exception. \"inner\"))))
+(let [ex (RuntimeException. \"outer\")]
+  (.initCause ex (Exception. \"inner\"))
+  (ex-cause ex))
+(.initCause (RuntimeException. \"outer\" nil) (Exception. \"inner\"))
+(.initCause (ex-info \"fixed\" {}) nil)
+(let [ex (if (rand-nth [true false]) (RuntimeException. \"explicit\" nil) (RuntimeException. \"mutable\"))]
+  (ex-cause ex))"
+                        {:strict-nil true})
+        diagnostics (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= ["\"detail\"" "nil?" "nil?" "\"inner\"" "\"inner\""
+            "(s/nilable java.lang.Throwable)" "(s/nilable java.lang.Throwable)"]
+           (mapv #(main/type-at result "flow.clj" % 1) [2 3 4 5 6 7 12])))
+    (is (= [[10 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics)) (pr-str diagnostics)))
+  (let [cause (Exception. "inner"), ex (RuntimeException. "outer")]
+    (is (identical? ex (.initCause ex cause)))
+    (is (identical? cause (ex-cause ex)))
+    (is (thrown? IllegalStateException (.initCause ex nil)))))
+
+(deftest catch-binding-preserves-data-on-a-direct-local-throw
+  (let [result (checked "(ns flow)
+(let [failure (ex-info \"failed\" {:code :invalid})]
+  (try (throw failure)
+       (catch IllegalArgumentException _ :other)
+       (catch Exception caught (:code (ex-data caught)))))
+(let [failure (when (rand-nth [true false]) (ex-info \"failed\" {:code :invalid}))]
+  (try (throw failure)
+       (catch NullPointerException _ :missing)
+       (catch clojure.lang.ExceptionInfo caught (:code (ex-data caught)))))
+(let [^Throwable failure (ex-info \"failed\" {:code :invalid})]
+  (try (throw failure)
+       (catch Throwable caught (ex-message caught))))"
+                        {:strict-nil true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= [":invalid" "#{:missing :invalid}" "\"failed\""]
+           (mapv #(main/type-at result "flow.clj" % 1) [2 6 10]))))
+  (is (= :invalid
+         (let [failure (ex-info "failed" {:code :invalid})]
+           (try (throw failure) (catch Exception caught (:code (ex-data caught))))))))
 
 (deftest catch-binding-uses-the-remaining-exception-class
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

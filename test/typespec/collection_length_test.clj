@@ -119,12 +119,58 @@
 (iterate 42 :value)
 (iterate inc)
 (iterate parse-long \"1\")")]
-    (is (= ["int?" "string?" "(s/coll-of (t/or int? string?) :kind seq? :min-count 1)"]
+    (is (= ["0" "\"word\"" "(s/coll-of (t/or int? string?) :kind seq? :min-count 1)"]
            (mapv #(at r %) (range 2 5))))
     (is (= [[5 "TSP2345"] [6 "TSP2554"] [7 "TSP2345"] [8 "TSP2554"] [9 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= [0 "0" "0"] (vec (take 3 (iterate #(if (string? %) % (str %)) 0)))))
   (is (thrown? ClassCastException (second (iterate inc "wrong")))))
+
+(deftest iterate-seed-supports-positional-access-and-nonempty-take-while
+  (let [r (checked "(let [values (iterate (constantly 1) :start)] (nth values 0))
+(first (if (rand-nth [true false]) (iterate identity :left) (iterate identity :right)))
+(count (take-while some? (iterate (constantly :after) nil)))
+(first (rest (iterate (constantly 1) :start)))
+(s/fdef forms :args (s/cat :error Throwable) :ret (s/coll-of Throwable :min-count 1))
+(defn forms [error] (reverse (take-while some? (iterate ex-cause error))))
+(s/fdef cause :args (s/cat :error Throwable) :ret Throwable)
+(defn cause [error] (first (take-while some? (iterate ex-cause error))))
+(let [cell (atom (iterate identity 1))] (reset! cell (iterate identity 2)) (first @cell))")]
+    (is (= [":start" "#{:left :right}" "0" "(t/or keyword? int?)" "int?"]
+           (mapv #(at r %) [2 3 4 5 10])))
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r))))
+  (is (= ["seed" 1] (vec (take 2 (iterate (constantly 1) "seed")))))
+  (is (empty? (take-while some? (iterate (constantly :after) nil)))))
+
+(deftest class-guarded-sequence-returns-flow-through-source-calls
+  (let [api (parse/parse-string "chain.clj" "(ns chain)
+(defn chain [error]
+  (when (instance? Throwable error)
+    (take-while some? (iterate ex-cause error))))
+(defn reversed [error] (reverse (chain error)))
+(defn forwarded [error] (reversed error))")
+        client (parse/parse-string "client.clj" "(ns client (:require [chain :as chain] [clojure.spec.alpha :as s]))
+(s/fdef nonempty :args (s/cat :xs (s/coll-of Throwable :min-count 1)) :ret Throwable)
+(defn nonempty [xs] (first xs))
+(s/fdef response :args (s/cat :error Throwable) :ret Throwable)
+(defn response [error] (nonempty (chain/forwarded error)))
+(s/fdef via-comp :args (s/cat :error Throwable) :ret Throwable)
+(defn via-comp [error] ((comp first chain/forwarded) error))
+(s/fdef via-partial :args (s/cat :error Throwable) :ret Throwable)
+(defn via-partial [error] (let [f (partial chain/forwarded error)] (first (f))))
+(count (chain/forwarded :not-an-error))
+(s/fdef changed :args (s/cat :error Throwable) :ret Throwable)
+(defn changed [error]
+  (with-redefs [chain/chain (constantly nil)]
+    (first (chain/forwarded error))))")
+        mutation (parse/parse-string "override.clj" "(ns override (:require [chain :as chain]))
+(alter-var-root #'chain/chain (constantly (constantly nil)))")
+        r (check/check-files [client api] {:strict-nil true})
+        mutated (check/check-files [client api mutation] {:strict-nil true})]
+    (is (= "0" (main/type-at r "client.clj" 10 1)))
+    (is (= [[13 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= "int?" (main/type-at mutated "client.clj" 10 1)))))
 
 (deftest reductions-checks-the-selected-reducer-arities-and-early-stops
   (let [r (checked "(reductions + 0 [1 2])
@@ -169,10 +215,13 @@
 (defn possible-one [flag] (a/require-two (count (if flag [1] [1 2]))))
 (defn always-two [flag] (a/require-two (count (if flag [1 2] {:x 1 :y 2}))))")
         issues (:diagnostics (check/check-files [client api] {}))]
-    (is (= [["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"]]
+    (is (= [["api.clj" 4 "TSP210-01"] ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2345"]
+            ["client.clj" 10 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))
-    (is (= "0 is not assignable to :api/two (2)" (:message (first issues)))))
+    (is (= "0 is not assignable to :api/two (2)" (:message (second issues)))))
+  (is (s/valid? #{2} (bigint 2)))
+  (is (not (int? (bigint 2))))
   (is (= 2 (count "🐈")))
   (is (= Integer (class (count [1 2])))))
 
@@ -707,6 +756,35 @@
             ["client.clj" 3 "TSP330-01"] ["client.clj" 5 "TSP330-01"] ["client.clj" 6 "TSP330-01"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest core-concat-and-dissoc-are-checked-as-reducers
+  (let [result (checked "(defn combine {:t/sig '[(s/coll-of (s/coll-of string? :kind vector?)) :-> (s/coll-of string? :kind seq?)]} [chunks]
+  (reduce concat (concat) chunks))
+(defn discard {:t/sig '[(s/coll-of #{:drop}) :-> string?]} [keys]
+  (:keep (reduce dissoc {:drop 42 :keep \"kept\"} keys)))
+(count (reduce concat [\"seed\"] [[\"step\"]]))
+(reduce concat [] [42])
+(reduce dissoc 42 [:key])")
+        issues (:diagnostics result)]
+    (is (= "2" (at result 6)))
+    (is (= [[7 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= ["seed" "step"] (vec (reduce concat ["seed"] [["step"]]))))
+  (is (= {:keep "kept"} (reduce dissoc {:drop 42 :keep "kept"} [:drop]))))
+
+(deftest reducer-invariants-preserve-fixed-vector-positions
+  (let [result (checked "(defn cursor {:t/sig '[(s/coll-of t/unknown) :-> int?]} [keys]
+  (let [[index cursor] (reduce (fn [[m i] key] [(assoc-in m [key :rank] i) (inc i)])
+                               [{} 0] keys)]
+    (count index)
+    (inc cursor)))
+(defn collect {:t/sig '[(s/coll-of string?) :-> (s/coll-of string? :kind vector?)]} [labels]
+  (let [[result position] (reduce (fn [[result n] label] [(conj result label) (inc n)])
+                                  [[] 0] labels)]
+    (inc position)
+    (mapv str/upper-case result)))")]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))))
 
 (deftest reducer-invariants-join-growing-nested-maps
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
@@ -2350,6 +2428,204 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest reflective-array-access-keeps-shape-and-boxed-components
+  (let [r (checked "(java.lang.reflect.Array/getLength (int-array 3))
+(java.lang.reflect.Array/get (int-array 3) 0)
+(subs (java.lang.reflect.Array/get (make-array String 1) 0) 0)
+(java.lang.reflect.Array/get (int-array 1) 1)
+(java.lang.reflect.Array/getLength [1 2])
+(java.lang.reflect.Array/get nil 0)
+(defn unknown [value] (java.lang.reflect.Array/getLength value))
+(java.lang.reflect.Array/get (boolean-array 1) 0)
+(inc (java.lang.reflect.Array/get (short-array 1) 0))" {})]
+    (is (= ["3" "java.lang.Integer" "boolean?"] (mapv #(at r %) [2 3 9])))
+    (is (= [[4 "TSP2531"] [5 "TSP330-02"] [6 "TSP2345"] [7 "TSP2531"] [8 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= Integer (class (java.lang.reflect.Array/get (int-array 1) 0))))
+  (is (thrown? IllegalArgumentException (java.lang.reflect.Array/getLength [1 2]))))
+
+(deftest reflective-primitive-access-checks-widening-and-bounds
+  (let [r (checked "(java.lang.reflect.Array/getDouble (byte-array 1) 0)
+(java.lang.reflect.Array/getChar (char-array 1) 0)
+(java.lang.reflect.Array/getBoolean (boolean-array 1) 0)
+(java.lang.reflect.Array/setInt (long-array 1) 0 (int 7))
+(java.lang.reflect.Array/getByte (int-array 1) 0)
+(java.lang.reflect.Array/setLong (int-array 1) 0 (long 7))
+(java.lang.reflect.Array/getInt (into-array Integer [(int 2)]) 0)
+(java.lang.reflect.Array/getInt (int-array 1) 1)
+(java.lang.reflect.Array/setBoolean nil 0 true)
+(defn get-byte [flag] (java.lang.reflect.Array/getByte (if flag (byte-array 1) (int-array 1)) 0))
+(. java.lang.reflect.Array setInt (short-array 1) 0 (int 7))" {})]
+    (is (= ["double?" "java.lang.Character" "boolean?" "nil?"] (mapv #(at r %) (range 2 6))))
+    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"] [9 "TSP330-02"]
+            [10 "TSP2531"] [11 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= 7.0 (java.lang.reflect.Array/getDouble (byte-array [7]) 0)))
+  (is (thrown? IllegalArgumentException (java.lang.reflect.Array/getByte (int-array 1) 0)))
+  (is (thrown? IllegalArgumentException (java.lang.reflect.Array/setLong (int-array 1) 0 (long 7)))))
+
+(deftest reflective-array-set-checks-boxed-widening-and-runtime-components
+  (let [r (checked "(java.lang.reflect.Array/set (int-array 1) 0 (int 7))
+(java.lang.reflect.Array/set (int-array 1) 0 7)
+(java.lang.reflect.Array/set (double-array 1) 0 \\a)
+(java.lang.reflect.Array/set (int-array 1) 0 nil)
+(java.lang.reflect.Array/set (make-array String 1) 0 nil)
+(java.lang.reflect.Array/set (make-array String 1) 0 7)
+(java.lang.reflect.Array/set (make-array Object 1) 0 7)
+(java.lang.reflect.Array/set (int-array 1) 1 (int 7))
+(java.lang.reflect.Array/set [] 0 \"value\")
+(defn numeric-value [^Number value] (java.lang.reflect.Array/set (int-array 1) 0 value))
+(defn covariant-array [^objects array] (java.lang.reflect.Array/set array 0 \"value\"))
+(java.lang.reflect.Array/set (int-array 1) 0 (java.lang.reflect.Array/get (short-array 1) 0))" {})]
+    (is (= (repeat 5 "nil?") (mapv #(at r %) [2 4 6 8 13])))
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [7 "TSP2345"] [9 "TSP330-02"]
+            [10 "TSP2345"] [11 "TSP210-01"] [12 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (nil? (java.lang.reflect.Array/set (int-array 1) 0 (int 7))))
+  (is (thrown? IllegalArgumentException (java.lang.reflect.Array/set (int-array 1) 0 7))))
+
+(deftest java-numeric-results-retain-concrete-boxes-for-class-and-array-stores
+  (let [r (checked "(.getName (class (java.util.Objects/requireNonNull (Integer/valueOf \"11\"))))
+(.getName (class (java.lang.reflect.Array/getInt (int-array 1) 0)))
+(.getName (class (.length \"word\")))
+(java.lang.reflect.Array/set (int-array 1) 0 (java.lang.reflect.Array/getInt (int-array 1) 0))
+(java.lang.reflect.Array/set (int-array 1) 0 (Long/parseLong \"2\"))
+(let [boxed (java.lang.reflect.Array/get (into-array Integer [(int 1)]) 0)]
+  (when boxed (.getName (class boxed))))
+(instance? Integer (java.lang.reflect.Array/getInt (int-array 1) 0))
+(instance? Long (java.lang.reflect.Array/getInt (int-array 1) 0))" {})]
+    (is (= ["\"java.lang.Integer\"" "\"java.lang.Integer\"" "\"java.lang.Integer\"" "nil?"
+            "(s/nilable \"java.lang.Integer\")" "true" "false"]
+           (mapv #(at r %) [2 3 4 5 7 9 10])))
+    (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= Integer (class (.length "word"))))
+  (is (= Integer (class (java.lang.reflect.Array/getInt (int-array 1) 0)))))
+
+(deftest array-constructors-use-proven-class-objects-from-local-values
+  (let [r (checked "(let [component Integer/TYPE] (make-array component 2))
+(let [component String] (into-array component [\"ready\"]))
+(let [component String] (into-array component [1]))
+(let [component (Class/forName \"[B\")] (make-array component 2))
+(let [component Void/TYPE] (make-array component 1))
+(cast Integer/TYPE (int 1))
+(cast Integer/TYPE nil)
+(defn component ^Class [] Integer/TYPE)
+(make-array (component) 2)
+(let [type Integer/TYPE] (.cast type (int 1)))" {})]
+    (is (= ["[I" "[Ljava.lang.String;" "[[B" "nil?" "[I"] (mapv #(at r %) [2 3 5 8 10])))
+    (is (= [[4 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest class-reflection-keeps-exact-targets-and-nullable-lookups
+  (let [r (checked "(make-array (.arrayType String) 2)
+(make-array (.getComponentType (Class/forName \"[I\")) 3)
+(make-array (.componentType (.arrayType Integer/TYPE)) 4)
+(.getComponentType String)
+(.getSuperclass java.sql.SQLException)
+(.getSuperclass java.util.List)
+(.isArray (.arrayType String))
+(.isPrimitive Integer/TYPE)
+(.getName (.getSuperclass java.sql.SQLException))
+(defn get-component [^Class token] (when token (.getComponentType token)))
+(defn super-name [^Class token] (when token (.getName (.getSuperclass token))))
+(.arrayType Void/TYPE)" {:strict-nil true})]
+    (is (= ["[[Ljava.lang.String;" "[I" "[I" "nil?" "java.lang.Class" "nil?"
+            "true" "true" "\"java.lang.Exception\""]
+           (mapv #(at r %) (range 2 11))))
+    (is (= [[12 "TSP2531"] [13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) (:diagnostics r))))
+        (pr-str (:diagnostics r)))))
+
+(deftest class-is-instance-folds-known-values-and-refines-stable-locals
+  (let [r (checked "(.isInstance String \"ready\")
+(.isInstance String :ready)
+(.isInstance Object nil)
+(.isInstance Integer/TYPE (int 7))
+(.isInstance Integer (int 7))
+(.isInstance Integer 7)
+(defn by-string [value]
+  (let [token String]
+    (when (. token (isInstance value)) (subs value 0))))
+(defn by-integer [value] (when (.isInstance Integer value) (Integer/.intValue value)))
+(s/fdef split :args (s/cat :value (s/or :text string? :key keyword?)) :ret string?)
+(defn split [value] (if (Class/.isInstance String value) value (name value)))
+(if (.isInstance Integer/TYPE (int 7)) (subs :wrong 0) :unreachable)" {:strict-nil true})]
+    (is (= ["true" "false" "false" "false" "true" "false" ":unreachable"]
+           (mapv #(at r %) [2 3 4 5 6 7 14])))
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r))))
+  (is (.isInstance Integer (int 7)))
+  (is (false? (.isInstance Integer/TYPE (int 7)))))
+
+(deftest instance-checks-use-lexical-class-values-and-retain-guard-locals
+  (let [r (checked "(instance? Integer (int 7))
+(instance? Integer 7)
+(instance? Integer/TYPE (int 7))
+(let [String Integer] (instance? String \"text\"))
+(defn lexical-class [value]
+  (let [String Integer]
+    (when (instance? String value) (Integer/.intValue value))))
+(defn captured-check [value]
+  (let [token String valid (.isInstance token value)]
+    (when valid (subs value 0))))
+(instance? :bad \"text\")
+(instance? nil \"text\")")]
+    (is (= ["true" "false" "false" "false"] (mapv #(at r %) (range 2 6))))
+    (is (= [[12 "TSP2345"] [13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (false? (let [String Integer] (instance? String "text")))))
+
+(deftest reflective-array-construction-preserves-class-and-rank
+  (let [r (checked "(java.lang.reflect.Array/newInstance String 3)
+(alength (java.lang.reflect.Array/newInstance Integer/TYPE 4))
+(java.lang.reflect.Array/newInstance String/1 (int-array [2 3]))
+(aget (java.lang.reflect.Array/newInstance String 2) 0)
+(java.lang.reflect.Array/newInstance Void/TYPE 2)
+(java.lang.reflect.Array/newInstance String (int-array 0))
+(java.lang.reflect.Array/newInstance String -1)
+(java.lang.reflect.Array/newInstance nil 1)" {})]
+    (is (= ["[Ljava.lang.String;" "4" "[[[Ljava.lang.String;" "(s/nilable string?)"]
+           (mapv #(at r %) (range 2 6))))
+    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"] [9 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest core-class-keeps-proven-runtime-classes-and-nilability
+  (let [r (checked "(.getName (class \"word\"))
+(.getName (class (int 4)))
+(.isArray (class (int-array 1)))
+(class nil)
+(make-array (class \"component\") 1)
+(defn name-of [x] (.getName (class x)))
+(defn present-name [x] (when (some? x) (.getName (class x))))
+(let [class (fn [_] :shadowed)] (class nil))
+(defn truthy-name [x] (when x (.getName (class x))))" {:strict-nil true})]
+    (is (= ["\"java.lang.String\"" "\"java.lang.Integer\"" "true" "nil?" "[Ljava.lang.String;" ":shadowed"]
+           (mapv #(at r %) [2 3 4 5 6 9])))
+    (is (= [[7 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) (:diagnostics r))))
+        (pr-str (:diagnostics r)))))
+
+(deftest class-array-tests-refine-the-original-value-on-the-positive-branch
+  (let [r (checked "(defn dotted [value] (if (and (some? value) (.isArray (class value))) (alength value) 0))
+(defn threaded [value] (if (some-> value class .isArray) (alength value) 0))
+(defn long-dot [value] (if (and (some? value) (. (class value) isArray)) (alength value) 0))
+(defn partly [flag]
+  (let [value (if flag (int-array 3) \"text\")]
+    (if (.isArray (class value)) (alength value) 0)))
+(defn not-proven [value] (if (some-> value class .isArray) 0 (alength value)))
+(defn shadowed [value class] (if (.isArray ^Class (class value)) (alength value) 0))" {})
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics r))]
+    (is (= "#{3 0}" (main/type-at r "length.clj" 7 5)))
+    (is (= [[8 "TSP210-01"] [9 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest make-array-infers-the-component-and-checks-dimensions
   (let [r (checked "(make-array String 2)
 (make-array Integer/TYPE 2 3)
@@ -2406,7 +2682,7 @@
 (into-array String [42])
 (into-array String true)
 (let [String (class 42)] (into-array String [42]))")]
-    (is (= ["[Ljava.lang.String;" "0" "t/unknown"] (mapv #(at r %) [2 3 6])))
+    (is (= ["[Ljava.lang.String;" "0" "[Ljava.lang.Long;"] (mapv #(at r %) [2 3 6])))
     (is (= [[4 "TSP2345"] [5 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
@@ -2436,7 +2712,7 @@
     (is (= "(t/or [Ljava.lang.Character; [Ljava.lang.Object;)" (at r 10)))
     (is (= (repeat 6 "[Ljava.lang.Object;") (mapv #(at r %) [11 12 13 14 15 17])))
     (is (= "[Ljava.lang.Object;" (main/type-at r "length.clj" 18 29)))
-    (is (= "t/unknown" (at r 6)))))
+    (is (= "[Ljava.lang.String;" (at r 6)))))
 
 (deftest into-array-checks-inputs-across-namespace-contracts
   (let [files [(parse/parse-string "provider.clj"
@@ -3192,6 +3468,33 @@
     (is (= ["1" "int?" "int?" "int?"]
            (mapv #(main/type-at r "length.clj" % 3) [9 11 13 15])))
     (is (= ["TSP210-01"] (codes r)) (pr-str (:diagnostics r)))))
+
+(deftest arrays-copy-preserves-component-and-computes-requested-length
+  (let [r (checked "(alength (java.util.Arrays/copyOf (int-array [1]) 4))
+(alength (java.util.Arrays/copyOfRange (byte-array [1 2]) 1 4))
+(alength (java.util.Arrays/copyOfRange (object-array 2) 2 2))
+(aget (java.util.Arrays/copyOf (into-array String [\"one\"]) 2) 1)
+(aget (java.util.Arrays/copyOfRange (int-array [1 2]) 1 3) 2)
+(aset (java.util.Arrays/copyOf (into-array String [\"one\"]) 2) 1 5)
+(defn copied [^CharSequence/1 a] (java.util.Arrays/copyOf a 1))
+(aset (copied (into-array String [\"one\"])) 0 \"text\")")]
+    (is (= ["4" "3" "0"] (mapv #(at r %) [2 3 4])))
+    (is (= "(s/nilable string?)" (at r 5)))
+    (is (= [[6 "TSP330-02"] [7 "TSP2345"] [9 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest arrays-copy-checks-and-preserves-the-explicit-destination-class
+  (let [r (checked "(alength (java.util.Arrays/copyOf (object-array [nil]) 3 String/1))
+(aget (java.util.Arrays/copyOfRange (object-array [nil]) 0 2 String/1) 1)
+(java.util.Arrays/copyOf (object-array 1) 1 String)
+(java.util.Arrays/copyOfRange (object-array 1) 0 1 int/1)
+(let [target (Class/forName \"[Ljava.lang.String;\")]
+  (aset (java.util.Arrays/copyOf (object-array 1) 1 target) 0 42))")]
+    (is (= ["3" "(s/nilable string?)"] (mapv #(at r %) [2 3])))
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
 
 (deftest areduce-checks-only-reachable-steps-for-zero-and-one-elements
   (let [r (checked "(areduce (make-array String 0) i acc :empty (inc acc))

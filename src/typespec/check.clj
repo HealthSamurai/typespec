@@ -7,6 +7,7 @@
             [typespec.parse :as parse]
             [typespec.types :as t]
             [typespec.length :as length]
+            [typespec.regex :as regex]
             [typespec.literals :as literals]
             [typespec.type-operators :as operators]
             [typespec.refinements :as refinements]
@@ -26,7 +27,7 @@
             [typespec.macro-contracts :as macros])
   (:import [clojure.lang Reflector]
            [java.lang.reflect Modifier]
-           [java.util.regex Pattern PatternSyntaxException]))
+           [java.util.regex Pattern]))
 
 (def ^:dynamic *diags* nil)
 (def ^:dynamic *types* nil)
@@ -43,10 +44,10 @@
 
 (declare infer infer-body bind-pattern apply-fn-node why-of var-type infer-fn narrow record! force-callback fn-bodies
          specialize-map-return dynamic-definition? read-map-of literal-element-type
-         finite-map-keys array-component array-read-type append-to-vectors checked-vector-into
+         finite-map-keys array-component array-read-type fixed-array-component? append-to-vectors checked-vector-into
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-body-preconditions check-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
-         boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
+         boxed-class-problems boxed-java-value-type report-store-problem! bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          assoc-call dissoc-call apply-arity! assoc-vector-value record-write-value
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
@@ -169,27 +170,54 @@
   (let [argument (get (or (:java-type-args member) (:java-known-args member)) i)]
     (when (map? argument) argument)))
 
+(defn- java-super-argument-info [member owner i]
+  (when (= :class (:t member))
+    (when-let [{:keys [argument nullness]}
+               (java/super-type-argument (:name member) (t/java-receiver-arguments member) owner i)]
+      (let [class-name (t/java-argument-class argument)]
+        (when-not (= "java.lang.Object" class-name)
+          (cond-> [class-name nullness]
+            (map? argument) (conj nil argument)))))))
+
 (defn- java-map-entry-info [member i]
-  (when-let [class-name (get (:java-map-classes member) i)]
+  (if-let [class-name (get (:java-map-classes member) i)]
     (if-let [argument (nested-java-argument member i)]
       [class-name (get (:java-map-nullness member) i) nil argument]
-      [class-name (get (:java-map-nullness member) i)])))
+      [class-name (get (:java-map-nullness member) i)])
+    (java-super-argument-info member "java.util.Map" i)))
 
 (defn- java-map-entry-type [member i]
-  (when-let [info (java-map-entry-info member i)]
-    (java-element-type info (java/short-name (first info)))))
+  (or (get (:java-map-content member) (if (zero? i) :keys :values))
+      (when-let [info (java-map-entry-info member i)]
+        (java-element-type info (java/short-name (first info))))))
 
 (defn- java-map-value-type [member]
   (java-map-entry-type member 1))
 
+(defn- java-map-upper-bound [member i]
+  (when (contains? (:java-map-covariant-slots member) i)
+    (or (first (java-map-entry-info member i)) "java.lang.Object")))
+
 (defn- java-map-entry-fields [member]
-  (when (:java-map-classes member)
-    (mapv #(java-map-entry-info member %) [0 1])))
+  (when (or (:java-map-classes member) (= :class (:t member)))
+    (let [write-facts? (and (or (:java-write-non-null-args member) (:java-write-argument-types member))
+                            (t/sub? {} member (t/class-type "java.util.Map")))
+          fields (mapv (fn [i]
+                         (let [[class-name nullness entry-fields argument :as info] (java-map-entry-info member i)
+                               upper-bound (java-map-upper-bound member i)
+                               non-null-write? (and write-facts? (contains? (:java-write-non-null-args member) i))
+                               write-types (when write-facts? (get (:java-write-argument-types member) i))]
+                           (if (or upper-bound non-null-write? write-types)
+                             [class-name nullness entry-fields argument upper-bound non-null-write? write-types]
+                             info)))
+                       [0 1])]
+      (when (some some? fields) fields))))
 
 (defn- java-entry-field-type [member i]
-  (when-let [fields (:java-entry-fields member)]
-    (let [[class-name :as info] (get fields i)]
-      (java-element-type info (some-> class-name java/short-name)))))
+  (or (get (:java-entry-items member) i)
+      (when-let [fields (:java-entry-fields member)]
+        (let [[class-name :as info] (get fields i)]
+          (java-element-type info (some-> class-name java/short-name))))))
 
 (defn- source-record-member? [env member]
   (and (= :class (:t member)) (contains? (:record-classes env) (:name member))))
@@ -221,6 +249,8 @@
           boxed (source-record-field-type field)]
       (when-not (= t/unknown boxed) boxed))))
 
+(declare ^:private java-map-content-lookup)
+
 (defn- lookup-key [ctx ty k & [path?]]
   (let [env (:env ctx)
         ms (remove #(= :nil (:t %)) (t/read-members env ty))
@@ -240,7 +270,12 @@
                 :coll (if (and path? (nil? (:kind m))) loose [:not-map nil])
                 :class (if-let [field (source-record-field env m k)]
                          [:req (source-record-field-type field)]
-                         (if-let [value (java-map-value-type m)] [:opt value] loose))
+                         (if-let [{:keys [type optional?]}
+                                  (java-map-content-lookup ctx m (if (nil? k) t/nil-t (t/lit k)))]
+                           (cond (= t/never type) [:absent nil]
+                                 optional? [:opt type]
+                                 :else [:req type])
+                           (if-let [value (java-map-value-type m)] [:opt value] loose)))
                 :unknown (if spec loose [:unknown (t/unknown-result m)])
                 (:any :var :rigid :ivar) loose
                 :prim (cond
@@ -446,7 +481,8 @@
   (let [env (dissoc (:env ctx) :strict-nil)
         actual (t/resolve-t env actual)
         expected (t/resolve-t env expected)]
-    (and (:platform actual) (= :class (:t actual) (:t expected))
+    (and (or (:platform actual) (::java-non-null (meta actual)))
+         (= :class (:t actual) (:t expected))
          (not= (:name actual) (:name expected))
          (t/sub? env expected actual)
          (not (t/sub? env actual expected)))))
@@ -647,6 +683,9 @@
                   (when-let [class (t/load-class name)]
                     (when-not (.isPrimitive ^Class class) name)))
    :membership-values #(membership-values ctx %)
+   :java-list-empty-call? #(and (= '.isEmpty (builtin-head ctx %))
+                               (not-any? (fn [operator] (get-in ctx [:env :var-declarations operator :root-may-change?]))
+                                         ['clojure.core/count 'clojure.core/instance?]))
    :macro? #(and % (or (contains? (get-in ctx [:env :macros]) %)
                        (contains? (get-in ctx [:env :macro-contracts]) %)
                        (core/stdlib-macro? %)))
@@ -968,6 +1007,7 @@
                                (= truthy? (not falsy?))))]
                (cond
                  (boolean? m) (t/lit truthy?)
+                 (and truthy? (opaque? m)) (t/non-nil-leaf m)
                  (and (= :some (:t m)) (not truthy?)) (t/lit false)
                  :else m))))))
 
@@ -1085,11 +1125,18 @@
       [key receiver])))
 
 (defn- keyword-tag-contexts [ctx expr value]
-  (when-not (:guards-disabled? ctx)
-    (when-let [[key receiver] (keyword-tag-lookup expr value)]
-      (let [plan [:key-equal {:key (:val key) :value value}]]
-        (refine-path ctx receiver #(mapv (fn [part] (when-not (= t/never part) part))
-                                        (guards/split (:env ctx) plan %)))))))
+  (when (and (not (:guards-disabled? ctx)) (keyword? value))
+    (let [[_ source selector & extra] (:children expr)
+          [key receiver] (or (keyword-tag-lookup expr value)
+                             (when (and (= 'get (builtin-head ctx expr)) (empty? extra)
+                                        (= :kw (:op selector)) (literal-node? selector)
+                                        (empty? (:directives expr)) (not (env/tag-node expr))
+                                        (not (get-in ctx [:env :var-declarations 'clojure.core/get :root-may-change?])))
+                               [selector source]))]
+      (when key
+        (let [plan [:key-equal {:key (:val key) :value value}]]
+          (refine-path ctx receiver #(mapv (fn [part] (when-not (= t/never part) part))
+                                          (guards/split (:env ctx) plan %))))))))
 
 (defn- count-source [ctx expr size]
   (let [[source & extra] (rest (:children expr))]
@@ -1187,8 +1234,9 @@
 (defn- final-value-class [leaf]
   (let [^Class candidate (case (:t leaf)
                            :class (t/load-class (:name leaf))
-                           :prim (when-not (#{:int :double :number} (:name leaf))
-                                   (some-> (t/prim->class (:name leaf)) t/load-class))
+                           :prim (or (some-> (:java-boxed-class leaf) t/load-class)
+                                     (when-not (#{:int :double :number} (:name leaf))
+                                       (some-> (t/prim->class (:name leaf)) t/load-class)))
                            :lit (let [value (:val leaf)]
                                   (if (number? value) (t/literal-number-class leaf) (class value)))
                            nil)]
@@ -1244,6 +1292,46 @@
                          (fn [leaf]
                            (let [[matching other] (instance-parts ctx class-name leaf)]
                              [matching (if final? other (when-not (= t/never leaf) leaf))])))))))))
+
+(def ^:private jvm-array-classes
+  ["[Ljava.lang.Object;" "[Z" "[B" "[C" "[S" "[I" "[J" "[F" "[D"])
+
+(defn- array-class-branch-type [leaf]
+  (cond
+    (array-component leaf) (dissoc leaf :platform)
+
+    (:upper-bound leaf) (array-class-branch-type (:upper-bound leaf))
+
+    (= :union (:t leaf)) (apply t/union (map array-class-branch-type (:types leaf)))
+
+    (#{:unknown :any :some} (:t leaf))
+    (apply t/union (map t/class-type jvm-array-classes))
+
+    (= :class (:t leaf))
+    (if-let [^Class declared (t/load-class (:name leaf))]
+      (apply t/union
+             (for [name jvm-array-classes
+                   :when (.isAssignableFrom declared (t/load-class name))]
+               (t/class-type name)))
+      leaf)
+
+    (#{:nil :lit :prim :coll :map :map-of} (:t leaf)) t/never
+    :else leaf))
+
+(defn- array-class-contexts [ctx test head]
+  (when (and (#{'.isArray '. 'some->} head) (not (:guards-disabled? ctx)))
+    (let [[first-arg second-arg third-arg & extra :as args] (rest (:children test))
+          class-call (case head
+                       .isArray (when (= 1 (count args)) first-arg)
+                       . (when (and (= 2 (count args)) (= 'isArray (:val second-arg))) first-arg)
+                       some-> (when (and third-arg (empty? extra) (= '.isArray (:val third-arg)))
+                                {:op :list :children [second-arg first-arg]})
+                       nil)
+          [source & more] (rest (:children class-call))]
+      (when (and source (empty? more) (= 'class (builtin-head ctx class-call)))
+        (refine-path ctx source (fn [leaf]
+                                  (let [array (array-class-branch-type leaf)]
+                                    [(when-not (= t/never array) array) leaf])))))))
 
 (defn- join-contexts [base paths]
   (let [paths (vec (remove nil? paths))]
@@ -1443,6 +1531,15 @@
                               (or (equality-contexts active subject value) [active active]))
                             false)))
 
+(def ^:private regex-test-heads '#{re-find re-matches re-seq})
+
+(defn- regex-guard-source [ctx node head]
+  (when (and (regex-test-heads head) (= 3 (count (:children node)))
+             (not (:guards-disabled? ctx)))
+    (nth (:children node) 2)))
+
+(declare ^:private class-instance-operands ^:private optional-test-operand ^:private objects-null-test)
+
 (defn- condition-capture [ctx node]
   (or (when-let [local (when-not (env/tag-node node) (plain-local ctx node))]
         (get-in ctx [:conditions local]))
@@ -1453,6 +1550,10 @@
                   (t/qualification-target head)
                   (blank-guard? ctx head)
                   (guard-call ctx node)
+                  (class-instance-operands ctx head (rest (:children node)))
+                  (optional-test-operand ctx head (rest (:children node)))
+                  (objects-null-test ctx node)
+                  (regex-guard-source ctx node head)
                   (literal-set-guard node)
                   (env/predicate-combination-test (partial builtin-head ctx) node)
                   (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
@@ -1476,18 +1577,36 @@
       (when (and key (empty? extra))
         (presence-contexts ctx source key)))))
 
+(defn- captured-nilable-contexts [ctx node head? call-contexts]
+  (when-let [local (when-not (env/tag-node node) (plain-local ctx node))]
+    (let [{:keys [head test]} (active-condition ctx local)]
+      (when (head? head)
+        (when-let [branches (call-contexts ctx test)]
+          (let [env (:env ctx)
+                ty (eff ctx (get-in ctx [:locals local]))]
+            (mapv (fn [branch type]
+                    (when (and branch (not= t/never type))
+                      (assoc-in branch [:locals local] type)))
+                  branches [(t/remove-nil env ty) (nil-part env ty)])))))))
+
 (defn- find-contexts [ctx node]
   (or (find-call-contexts ctx node)
-      (when-let [local (when-not (env/tag-node node) (plain-local ctx node))]
-        (let [{:keys [head test]} (active-condition ctx local)]
-          (when (= 'find head)
-            (when-let [branches (find-call-contexts ctx test)]
-              (let [env (:env ctx)
-                    ty (eff ctx (get-in ctx [:locals local]))]
-                (mapv (fn [branch type]
-                        (when (and branch (not= t/never type))
-                          (assoc-in branch [:locals local] type)))
-                      branches [(t/remove-nil env ty) (nil-part env ty)]))))))))
+      (captured-nilable-contexts ctx node #{'find} find-call-contexts)))
+
+(defn- regex-call-contexts [ctx node]
+  (when-let [source (regex-guard-source ctx node (builtin-head ctx node))]
+    (let [class-name "java.lang.CharSequence"
+          bound (t/class-type class-name)]
+      (refine-path ctx source
+                   (fn [leaf]
+                     [(if (= :unknown (:t leaf))
+                        (assoc (t/non-nil-leaf leaf) :upper-bound (or (:upper-bound leaf) bound))
+                        (some-> (first (instance-parts ctx class-name leaf)) t/non-nil-leaf))
+                      leaf])))))
+
+(defn- regex-contexts [ctx node]
+  (or (regex-call-contexts ctx node)
+      (captured-nilable-contexts ctx node regex-test-heads regex-call-contexts)))
 
 (defn- namespace-contexts [ctx node]
   (when (and (= 'namespace (builtin-head ctx node)) (not (:guards-disabled? ctx)))
@@ -1499,6 +1618,7 @@
 
 (defn- truth-contexts [ctx node]
   (or (find-contexts ctx node)
+      (regex-contexts ctx node)
       (namespace-contexts ctx node)
       (refine-path ctx node (fn [leaf]
                              (for [truthy? [true false]
@@ -1516,6 +1636,7 @@
 (defn- some-contexts [ctx node]
   (when-let [branches
              (or (find-contexts ctx node)
+                 (regex-contexts ctx node)
                  (namespace-contexts ctx node)
                  (refine-path ctx node (fn [leaf]
                                          (let [present (t/non-nil-leaf leaf)]
@@ -1549,14 +1670,128 @@
         [(if exact? absent ctx) present]))))
 
 (declare ^:private stable-protocol-name ^:private directly-implements-protocol?)
+(declare ^:private exact-class-object ^:private known-object-class ^:private java-static? ^:private dot-static-class
+         ^:private java-optional-facts)
+
+(defn- class-instance-parts [ctx ^Class target node leaf]
+  (cond
+    (= :never (:t leaf)) [nil nil]
+    (or (= :nil (:t leaf)) (.isPrimitive target)) [nil leaf]
+    (= Object target) [(t/non-nil-leaf leaf) (when (t/may-be-nil-leaf? leaf) t/nil-t)]
+    :else
+    (if-let [^Class actual (known-object-class ctx node leaf)]
+      (if (.isAssignableFrom target actual) [leaf nil] [nil leaf])
+      (let [class-name (.getName target)
+            [positive negative] (instance-parts ctx class-name leaf)]
+        (if (and positive (#{:int :double} (:name (t/class-type class-name))))
+          [{:t :class :name class-name} negative]
+          [positive negative])))))
+
+(defn- class-instance-result [ctx target node input]
+  (let [members (t/read-members (:env ctx) (eff ctx input))
+        parts (when target (map #(class-instance-parts ctx target node %) members))]
+    (t/with-assumption
+     (cond
+       (= t/never input) t/never
+       (or (every? #(= :nil (:t %)) members) (and target (not-any? first parts))) (t/lit false)
+       (and target (not-any? second parts)) (t/lit true)
+       :else (t/prim :boolean))
+     (t/assumption input))))
+
+(defn- class-instance-operands [ctx head args]
+  (when (and head (not (:guards-disabled? ctx)))
+    (cond
+      (and (or (= '.isInstance head)
+               (and (= ".isInstance" (name head)) (= "java.lang.Class" (java-static? ctx head))))
+           (= 2 (count args)))
+      args
+
+      (= '. head)
+      (let [[receiver member & trailing] args
+            [method & operands] (if (= :list (:op member)) (:children member) (cons member trailing))]
+        (when (and (= 'isInstance (:val method)) (= 1 (count operands))
+                   (not (dot-static-class ctx receiver)))
+          [receiver (first operands)])))))
+
+(defn- class-instance-contexts [ctx receiver subject]
+  (when-not (:guards-disabled? ctx)
+    (let [env (:env ctx)
+          receiver-type (quietly ctx receiver)
+          class-name (:java-class-target (t/remove-nil env receiver-type))]
+      (if-let [target (some-> class-name t/load-class)]
+        (refine-path ctx subject #(class-instance-parts ctx target subject %))
+        (when (contains? (:source-class-names env) class-name)
+          (refine-path ctx subject #(instance-parts ctx class-name %)))))))
+
+(defn- optional-test-operand [ctx head args]
+  (when (and head (not (:guards-disabled? ctx)))
+    (let [[receiver member & extra] args
+          operation (case (name head)
+                      ".isPresent" :present
+                      ".isEmpty" :empty
+                      nil)]
+      (cond
+        (and operation receiver (nil? member)
+             (or (simple-symbol? head) (= "java.util.Optional" (java-static? ctx head))))
+        [receiver operation]
+
+        (and (= '. head) member (empty? extra) (not (dot-static-class ctx receiver)))
+        (let [[method & operands] (if (= :list (:op member)) (:children member) [member])]
+          (when (empty? operands)
+            (case (:val method)
+              isPresent [receiver :present]
+              isEmpty [receiver :empty]
+              nil)))))))
+
+(defn- optional-test-contexts [ctx [receiver operation]]
+  (when-let [branches
+             (refine-path ctx receiver
+                          (fn [leaf]
+                            (if-let [{:keys [presence value]} (java-optional-facts ctx leaf)]
+                              (let [present (assoc (dissoc leaf :platform) :java-optional {:presence :present :value value})
+                                    empty (assoc (dissoc leaf :platform) :java-optional {:presence :empty :value t/never})]
+                                [(when-not (= :empty presence) present) (when-not (= :present presence) empty)])
+                              (if (= :nil (:t leaf)) [nil nil] [leaf leaf]))))]
+    (if (= :empty operation) (vec (rseq branches)) branches)))
+
+(defn- objects-static-call [ctx node]
+  (when (= :list (:op node))
+    (let [head (:val (first (:children node)))
+          head-name (when (symbol? head) (name head))]
+      (when (and (#{"." "isNull" "nonNull" "requireNonNull" ".isNull" ".nonNull" ".requireNonNull"} head-name)
+                 (= head (builtin-head ctx node)))
+        (let [operands (rest (:children node))
+              [receiver member & trailing] operands
+              [method target args] (cond
+                                     (qualified-symbol? head) [head-name nil operands]
+                                     (= '. head) (if (= :list (:op member))
+                                                  (when (empty? trailing)
+                                                    [(some-> member :children first :val str) receiver (rest (:children member))])
+                                                  [(str (:val member)) receiver trailing])
+                                     (str/starts-with? head-name ".") [(subs head-name 1) receiver (rest operands)])]
+          (when (and (#{"isNull" "nonNull" "requireNonNull"} method)
+                     (= "java.util.Objects" (if target (dot-static-class ctx target) (java-static? ctx head))))
+            [method args]))))))
+
+(defn- objects-null-test [ctx node]
+  (let [[method [value & extra]] (objects-static-call ctx node)]
+    (when (and (#{"isNull" "nonNull"} method) value (empty? extra))
+      [method value])))
+
+(defn- objects-success-context [ctx node]
+  (let [[method args] (objects-static-call ctx node)]
+    (if (and (= "requireNonNull" method) (#{1 2} (count args)))
+      (or (first (some-contexts ctx (first args))) ctx)
+      ctx)))
 
 (defn- narrow-test [ctx test h]
   (let [env (:env ctx)
         [a b :as args] (vec (rest (:children test)))
         local (plain-local ctx test)
-        {captured-test :test captured-head :head} (active-condition ctx local)]
+        {captured-test :test captured-head :head} (active-condition ctx local)
+        nilable-test? (or (= 'find captured-head) (regex-test-heads captured-head))]
     (cond
-      (and captured-test (not= 'find captured-head))
+      (and captured-test (not nilable-test?))
       (narrow ctx captured-test)
 
       (literal-node? test)
@@ -1571,7 +1806,7 @@
                           (when-not (= :never (:t ty))
                             (remember-refinement ctx (assoc-in ctx [:locals local] ty) subject polarity)))
             fc (update-type negative :falsey)]
-        (or (when (or (= 'find captured-head) (get-in ctx [:projections local]))
+        (or (when (or nilable-test? (get-in ctx [:projections local]))
               (truth-contexts ctx test))
             [(update-type positive :truthy)
              (if (= t/nil-t negative) (clear-absent-bindings fc local) fc)]))
@@ -1633,10 +1868,8 @@
       (and (#{'every? 'not-every?} h) (= 2 (count args)))
       (or (every-collection-contexts ctx h a b) [ctx ctx])
 
-      (and (= 'instance? h) (= 2 (count args)) (= :sym (:op a)))
-      (or (when-let [c (t/resolve-class (:imports (:file ctx)) (:val a))]
-            (refine-path ctx b #(instance-parts ctx c %)))
-          [ctx ctx])
+      (and (= 'instance? h) (= 2 (count args)))
+      (or (class-instance-contexts ctx a b) [ctx ctx])
 
       (and (= 'satisfies? h) (= 2 (count args)))
       (or (when-let [protocol (stable-protocol-name ctx a)]
@@ -1718,7 +1951,15 @@
                                     (guards/qualification-parts env target %)))
             [ctx ctx]))
 
-      :else (or (literal-set-contexts ctx test)
+      :else (or (array-class-contexts ctx test h)
+                (when-let [[receiver subject] (class-instance-operands ctx h args)]
+                  (class-instance-contexts ctx receiver subject))
+                (when-let [operand (optional-test-operand ctx h args)]
+                  (optional-test-contexts ctx operand))
+                (when-let [[method value] (objects-null-test ctx test)]
+                  (when-let [parts (some-contexts ctx value)]
+                    (if (= "isNull" method) (vec (rseq parts)) parts)))
+                (literal-set-contexts ctx test)
                 (when-let [expanded (env/predicate-combination-test (partial builtin-head ctx) test)]
                   (narrow ctx expanded))
                 (when-let [summary (guard-call ctx test)]
@@ -2258,21 +2499,78 @@
       (assoc (t/remove-nil {} element) :platform true)
       element)))
 
+(def ^:private primitive-boxes
+  {'boolean Boolean 'byte Byte 'char Character 'short Short
+   'int Integer 'long Long 'float Float 'double Double})
+
+(defn- jvm-value-type [class-name]
+  (let [type (t/class-type class-name)]
+    (if (#{:int :double} (:name type))
+      (assoc type :java-boxed-class (or (some-> ^Class (primitive-boxes (symbol class-name)) .getName) class-name))
+      type)))
+
+(defn- known-number-box ^Class [type]
+  (or (t/literal-number-class type)
+      (some-> (:java-boxed-class type) t/load-class)
+      (when (and (= :class (:t type)) (#{:int :double} (t/class->prim (:name type))))
+        (or (primitive-boxes (symbol (:name type))) (t/load-class (:name type))))))
+
 (defn- annotated-java-type [class-name nullness nil-explanation]
   (let [base (if (= "java.lang.Object" class-name)
                {:t :class :name class-name}
-               (t/class-type class-name))]
+               (jvm-value-type class-name))]
     (case nullness
       :nullable (with-meta (t/union base t/nil-t) {:null-return nil-explanation})
       :non-null (vary-meta base assoc ::java-non-null true))))
 
-(defn- java-element-info [member]
-  (when-let [class-name (:java-element-class member)]
+(defn- with-java-list-items [type items]
+  (let [size (count items)]
+    (length/with-bounds (assoc type :java-list-items items :java-list-elements (apply t/union items)) size size)))
+
+(defn- ordered-list-items [member]
+  (or (:java-list-items member)
+      (when (#{:vector :seq :sequential} (:kind member)) (:items member))))
+
+(defn- immutable-empty-java-collection [declaring name class-name]
+  (when (and (= "java.util.Collections" declaring)
+             (#{"EMPTY_LIST" "EMPTY_MAP" "EMPTY_SET" "emptyList" "emptyMap" "emptySet"
+                "emptySortedMap" "emptySortedSet" "emptyNavigableMap" "emptyNavigableSet"} name))
+    (cond-> (length/with-bounds (assoc (annotated-java-type class-name :non-null nil) :java-empty-collection? true) 0 0)
+      (= "java.util.List" class-name) (with-java-list-items []))))
+
+(defn- with-java-lower-bounds [facts bounds]
+  (reduce-kv (fn [facts i {:keys [argument nullness]}]
+               (cond-> (update-in facts [:java-write-argument-types i] (fnil conj #{}) argument)
+                 (= :non-null nullness) (update :java-write-non-null-args (fnil conj #{}) i)))
+             facts bounds))
+
+(defn- captured-collection-facts [{:keys [class args nullness variance]}]
+  (let [arity (t/java-generic-parameter-count class)]
+    (when arity
+      (let [arguments (mapv #(when (#{nil :extends} %2) %1) args variance)
+            nullness (mapv #(when %1 %2) arguments nullness)
+            upper-slots (into #{} (keep-indexed #(when (#{:extends :unbounded} %2) %1)) variance)
+            facts (t/java-parameter-facts arguments nullness)]
+        (cond-> facts
+          (and (= 1 arity) (contains? upper-slots 0))
+          (assoc :java-element-upper-bound (or (t/java-argument-class (first arguments)) "java.lang.Object"))
+
+          (and (= 2 arity) (seq upper-slots))
+          (assoc :java-map-covariant-slots upper-slots))))))
+
+(defn- java-element-class [member]
+  (let [bound (:java-element-upper-bound member)]
+    (or (when (not= "java.lang.Object" bound) bound)
+        (:java-element-class member))))
+
+(defn- java-element-info [member owner]
+  (if-let [class-name (java-element-class member)]
     (let [entry-fields (:java-element-entry-fields member)]
       (if-let [argument (nested-java-argument member 0)]
         [class-name (:java-element-nullness member) entry-fields argument]
         (cond-> [class-name (:java-element-nullness member)]
-          entry-fields (conj entry-fields))))))
+          entry-fields (conj entry-fields))))
+    (java-super-argument-info member owner 0)))
 
 (defn- with-java-class-facts [type facts]
   (case (:t type)
@@ -2291,7 +2589,7 @@
 (defn- java-element-type [[class-name nullness entry-fields argument] shown]
   (cond-> (cond
             nullness (annotated-java-type class-name nullness "the Java collection can contain null")
-            class-name (t/platform (t/class-type class-name) shown)
+            class-name (t/platform (jvm-value-type class-name) shown)
             :else t/unknown)
     entry-fields (with-java-class-facts {:java-entry-fields entry-fields})
     argument (with-java-class-facts (nested-java-argument-facts argument))))
@@ -2309,12 +2607,19 @@
     :map-of (t/prim :vector)
     :map (if (:map-index member) (t/prim :vector) t/unknown)
     :class (cond
+             (and (:java-element-value member) (t/sub? {} member (t/class-type "java.lang.Iterable")))
+             (:java-element-value member)
+             (:java-list-elements member) (:java-list-elements member)
              (str/starts-with? (:name member) "[") (array-sequence-element member)
              (character-sequence-class? member) (t/class-type "java.lang.Character")
-             (and (:java-element-class member) (t/sub? {} member (t/class-type "java.lang.Iterable")))
-             (let [info (java-element-info member)]
-               (java-element-type info (java/short-name (first info))))
-             :else t/unknown)
+             :else
+             (if-let [[class-name :as info]
+                      (if (java-element-class member)
+                        (when (t/sub? {} member (t/class-type "java.lang.Iterable"))
+                          (java-element-info member "java.lang.Iterable"))
+                        (java-super-argument-info member "java.lang.Iterable" 0))]
+               (java-element-type info (java/short-name class-name))
+               t/unknown))
     (:prim :lit) (if (or (= :string (:name member)) (string? (:val member)))
                    (t/class-type "java.lang.Character") t/unknown)
     t/unknown))
@@ -2365,6 +2670,9 @@
   [el]
   (if (#{:unknown :any :never :nil} (:t el)) el (assoc el :platform true)))
 
+(defn- iterate-seed [member]
+  (when (= "clojure.lang.Iterate" (:jvm-class member)) (:iterate-seed member)))
+
 (defn- positional-type
   ([ctx ty i] (positional-type ctx ty i (t/read-members (:env ctx) ty)))
   ([ctx ty i members]
@@ -2373,6 +2681,7 @@
       (apply t/union (for [m members]
                        (cond
                          (:items m) (get (:items m) i t/nil-t)
+                         (and (zero? i) (iterate-seed m)) (iterate-seed m)
                          (= :nil (:t m)) t/nil-t
                          (positional-bounds? m)
                          (let [[lo hi] (sequence-member-bounds m)]
@@ -2385,10 +2694,15 @@
     (t/assumption ty))))
 
 (defn- sequence-position-type [ctx ty i]
-  (positional-type ctx ty i (map #(or (map-entry-sequence %) %) (t/read-members (:env ctx) ty))))
+  (positional-type ctx ty i
+                   (map (fn [member]
+                          (if-some [items (:java-list-items member)]
+                            (t/tuple items)
+                            (or (map-entry-sequence member) member)))
+                        (t/read-members (:env ctx) ty))))
 
 (defn- entry-positions [member]
-  (if (:java-entry-fields member)
+  (if (or (:java-entry-fields member) (:java-entry-items member))
     (t/tuple (mapv #(java-entry-field-type member %) [0 1]))
     member))
 
@@ -2398,7 +2712,7 @@
           (for [member (t/members (:env ctx) (eff ctx ty))]
             (if (= :never (:t member))
               t/never
-              (let [items (:items member)
+              (let [items (or (:items member) (:java-list-items member))
                     map-source? (= :map (:t member))
                     entry-map (if (or map-source? (= :map-of (:t member)))
                                 (dissoc member :fresh)
@@ -2503,14 +2817,24 @@
 (defn- hinted-value-type [env original hint]
   (let [members (t/members env original)
         present (remove #(= :nil (:t %)) members)
-        [facts & others] (distinct (map #(select-keys % [:java-element-class :java-element-nullness
-                                                       :java-map-classes :java-map-nullness :java-known-args :java-generic-receiver
-                                                       :java-entry-fields :java-element-entry-fields :future-result])
+        [facts & others] (distinct (map #(select-keys % (cond-> [:java-element-class :java-element-nullness
+                                                                :java-element-upper-bound :java-element-value :java-x509-factory? :java-list-elements :java-class-target
+                                                                :java-empty-collection? :java-list-items :java-random-access-list? :java-factory-list?
+                                                                :regex-groups :regex-required-groups
+                                                                :java-map-classes :java-map-nullness :java-known-args :java-generic-receiver :java-map-content
+                                                                :java-argument-bounds
+                                                                :java-map-covariant-slots :java-write-non-null-args :java-write-argument-types
+                                                                :java-entry-fields :java-entry-items :java-element-entry-fields :future-result :java-optional
+                                                                :java-exception]
+                                                         (or (:java-random-access-list? %) (:java-map-content %) (:java-element-value %))
+                                                         (conj :min-count :max-count)))
                                         present))
         hint (cond-> hint
                (and (= :class (:t hint)) (seq facts) (empty? others)
                     (every? #(t/sub? env % hint) present))
-               (merge facts))
+               (merge (cond-> facts
+                        (:java-empty-collection? facts) (length/with-bounds 0 0)
+                        (:java-list-items facts) (length/with-bounds (count (:java-list-items facts)) (count (:java-list-items facts))))))
         nil-member (or (first (filter #(= :nil (:t %)) members))
                        ;; An opaque Java return type can absorb nil in a union.
                        (when (:null-return (meta original)) t/nil-t))]
@@ -2520,7 +2844,8 @@
            (every? #(t/sub? env % hint) present)) original
       (and nil-member (= :any (:t hint))) original
       (and (nil? nil-member) (not (:platform original)) (::java-non-null (meta original)))
-      (with-meta (dissoc hint :platform) (meta original))
+      (with-meta (dissoc hint :platform)
+        (cond-> (meta original) (not= (:name original) (:name hint)) (dissoc ::exact-jvm-class)))
       (nil? nil-member) hint
       (every? #(= :nil (:t %)) members) nil-member
       :else (with-meta (t/union (dissoc hint :platform) nil-member)
@@ -2599,7 +2924,7 @@
                    operation (vector-pattern-operation pattern)
                    _ (check-vector-pattern-input! ctx pattern members operation)
                    position-members (case operation
-                                      :seq (mapv #(or (when (or (#{:map :map-of} (:t %)) (:java-map-classes %))
+                                      :seq (mapv #(or (when (or (#{:map :map-of :class} (:t %)) (:java-map-classes %))
                                                         (map-entry-sequence %))
                                                       %)
                                                  members)
@@ -2639,21 +2964,57 @@
         (or (seq fits) implemented))
       fits)))
 
+(defn- callback-accepts-nil? [ctx callback arity position]
+  (let [env (:env ctx)
+        members (when callback (t/read-members env (eff ctx callback)))]
+    (and (seq members)
+         (every? (fn [member]
+                   (when (= :fn (:t member))
+                     (when-let [signatures (seq (matching-arities member arity))]
+                       (every? (fn [{:keys [params rest kwargs]}]
+                                 (let [expected (get params position (when-not kwargs rest))]
+                                   (and expected
+                                        (not (#{:unknown :var :ivar} (:t (t/resolve-t env expected))))
+                                        (t/sub? env t/nil-t expected))))
+                               signatures))))
+                 members))))
+
+(defn- call-with-nullable-map-parameters [ctx target arg-types]
+  (if (and (not (:guards-disabled? ctx))
+           (some ::env/map-callback-requirements (:arities target))
+           (some #(t/nilable? (:env ctx) (eff ctx %)) arg-types))
+    (update target :arities
+            (fn [arities]
+              (mapv (fn [arity]
+                      (reduce-kv
+                       (fn [arity position requirements]
+                         (if (and (get arg-types position)
+                                  (t/nilable? (:env ctx) (eff ctx (get arg-types position)))
+                                  (every? (fn [[callback arity argument]]
+                                            (callback-accepts-nil? ctx (get arg-types callback) arity argument))
+                                          requirements))
+                           (update-in arity [:params position] t/union t/nil-t)
+                           arity))
+                       arity (::env/map-callback-requirements arity)))
+                    arities)))
+    target))
+
 (defn- contextual-call-target [ctx ftype arg-types]
-  (or (when-let [target (::contextual-self-call (meta ftype))]
-        (target ctx arg-types))
-      (when-let [shape (when (::actual-call (meta ftype))
-                        (::recursive-callback-shape (meta ftype)))]
-        (let [covers? (fn [{:keys [params rest kwargs]}]
-                        (or kwargs
-                            (every? true?
-                                    (map #(t/sub? (:env ctx) (eff ctx %1) %2)
-                                         arg-types (concat params (repeat rest))))))]
-          ;; Entry arguments describe one caller, not an invariant of recursion.
-          ;; A different call still has to satisfy the implementation's hints.
-          (when-not (some covers? (matching-arities ftype (count arg-types)))
-            shape)))
-      ftype))
+  (let [target (or (when-let [target (::contextual-self-call (meta ftype))]
+                     (target ctx arg-types))
+                   (when-let [shape (when (::actual-call (meta ftype))
+                                     (::recursive-callback-shape (meta ftype)))]
+                     (let [covers? (fn [{:keys [params rest kwargs]}]
+                                     (or kwargs
+                                         (every? true?
+                                                 (map #(t/sub? (:env ctx) (eff ctx %1) %2)
+                                                      arg-types (concat params (repeat rest))))))]
+                       ;; Entry arguments describe one caller, not an invariant of recursion.
+                       ;; A different call still has to satisfy the implementation's hints.
+                       (when-not (some covers? (matching-arities ftype (count arg-types)))
+                         shape)))
+                   ftype)]
+    (call-with-nullable-map-parameters ctx target arg-types)))
 
 (defn- keyword-parameter [m k]
   (some (fn [[declared ty]] (when (= (name declared) (name k)) ty))
@@ -3324,12 +3685,36 @@
                       (env/referred-core-var file resolved))]
       (or (:class constant) (:class hint) (get core/root-classes core-root)))))
 
-(defn- java-field-type [{^Class field-type :type :keys [nullness declaring name]}]
-  (let [class-name (.getName field-type)
-        value-class (if (= "char" class-name) "java.lang.Character" class-name)]
-    (if nullness
-      (annotated-java-type value-class nullness (str (java/short-name declaring) "." name " may contain null"))
-      (t/platform (t/class-type value-class) (java/short-name class-name)))))
+(def ^:private primitive-type-fields
+  (into {"java.lang.Void" Void/TYPE}
+        (map (fn [[primitive ^Class boxed]] [(.getName boxed) (t/load-class (name primitive))]))
+        primitive-boxes))
+
+(def ^:private regex-flag-fields
+  {"UNIX_LINES" Pattern/UNIX_LINES "CASE_INSENSITIVE" Pattern/CASE_INSENSITIVE
+   "COMMENTS" Pattern/COMMENTS "MULTILINE" Pattern/MULTILINE "LITERAL" Pattern/LITERAL
+   "DOTALL" Pattern/DOTALL "UNICODE_CASE" Pattern/UNICODE_CASE "CANON_EQ" Pattern/CANON_EQ
+   "UNICODE_CHARACTER_CLASS" Pattern/UNICODE_CHARACTER_CLASS})
+
+(defn- java-field-type [{^Class field-type :type :keys [nullness declaring name generic lower-bounds argument-bounds]}]
+  (let [argument (:argument generic)
+        class-name (or (t/java-argument-class argument) (.getName field-type))
+        value-class (if (= "char" class-name) "java.lang.Character" class-name)
+        primitive-class (when (= "TYPE" name) (get primitive-type-fields declaring))
+        regex-flag (when (= "java.util.regex.Pattern" declaring) (get regex-flag-fields name))
+        nullness (or (when primitive-class :non-null) nullness (:nullness generic))
+        result (or (some-> regex-flag t/lit)
+                   (immutable-empty-java-collection declaring name value-class)
+                   (if nullness
+                     (annotated-java-type value-class nullness (str (java/short-name declaring) "." name " may contain null"))
+                     (t/platform (jvm-value-type value-class) (java/short-name class-name))))]
+    (cond-> result
+      (map? argument) (with-java-class-facts (nested-java-argument-facts argument))
+      lower-bounds (with-java-class-facts (with-java-lower-bounds {} lower-bounds))
+      argument-bounds (with-java-class-facts (assoc (captured-collection-facts argument-bounds)
+                                                   :java-argument-bounds argument-bounds))
+      primitive-class (assoc :java-class-target (.getName ^Class primitive-class)
+                             :as (java/short-name class-name)))))
 
 (defn- class-symbol-name [ctx node]
   (let [{:keys [file env]} ctx
@@ -3643,8 +4028,12 @@
 
 (defn- regex-initializer-type [ctx sym {:keys [file node]}]
   (let [literal? (= :regex (:op node))
-        init-ctx {:env (:env ctx) :file file :opts (:opts ctx) :locals {} :load-time? true}]
-    (when (or literal? (= 're-pattern (builtin-head init-ctx node)))
+        init-ctx {:env (:env ctx) :file file :opts (:opts ctx) :locals {} :load-time? true}
+        head (builtin-head init-ctx node)
+        source-head (:val (first (:children node)))]
+    (when (or literal? (= 're-pattern head)
+              (and (symbol? source-head) (= "compile" (name source-head))
+                   (= "java.util.regex.Pattern" (java-static? init-ctx source-head))))
       (or (some-> *rets* deref (get sym))
           (do (when *rets* (swap! *rets* assoc sym t/unknown))
               (let [type (if literal? (regex-literal-type node) (quietly init-ctx node))]
@@ -3670,13 +4059,75 @@
             (dissoc :load-time? :pending-callbacks ::binding-stop)))
       fctx)))
 
+(declare ^:private sequence-with-kind)
+
+(defn- guard-instance-return [ctx param expr]
+  (let [[test & body] (args-of expr)
+        [clazz subject & extra] (args-of test)]
+    (when (and (seq body) (empty? extra) (= 'instance? (builtin-head ctx test))
+               (= param (plain-local ctx subject))
+               (not (get-in ctx [:env :var-declarations 'clojure.core/instance? :root-may-change?]))
+               (not-any? #(or (:directives %) (= 'recur (:val %)))
+                         (tree-seq (comp seq :children) :children expr)))
+      (when-let [^Class clazz (some-> (class-symbol-name ctx clazz) t/load-class)]
+        (when-let [matched (first (refine-path ctx subject #(class-instance-parts ctx clazz subject %)))]
+          (let [actual (probe matched #(infer-body % body))]
+            (when-not (or (#{:any :unknown} (:t actual)) (t/assumption actual))
+              {:op :instance-return :class-name (.getName clazz)
+               :positive (inferred-return-type matched (last body) actual) :negative t/nil-t})))))))
+
+(defn- forwarded-instance-return [ctx param expr]
+  (let [head (first (:children expr))
+        sym (:val head)
+        [argument & extra] (args-of expr)]
+    (when (and (= :list (:op expr)) (= :sym (:op head)) (= param (plain-local ctx argument))
+               (empty? extra) (empty? (:directives head)) (empty? (:directives expr))
+               (not (or (env/tag-node head) (env/tag-node expr) (contains? (:locals ctx) sym))))
+      (let [{:keys [type sym]} (read-var ctx sym head :call)
+            [arity & others] (:arities type)
+            summary (:deferred-call arity)]
+        (when (and (empty? others) (= :instance-return (:op summary))
+                   (not (or (:captured-args arity) (:composition arity)
+                            (get-in ctx [:env :var-declarations sym :root-may-change?]))))
+          summary)))))
+
+(defn- inferred-instance-return [ctx param expr]
+  (case (builtin-head ctx expr)
+    when (guard-instance-return ctx param expr)
+    reverse
+    (let [[source & extra] (args-of expr)]
+      (when (and (empty? extra) (not (get-in ctx [:env :var-declarations 'clojure.core/reverse :root-may-change?])))
+        (when-let [summary (forwarded-instance-return ctx param source)]
+          (when (every? #(#{:coll :nil :never} (:t %))
+                        (mapcat #(t/members (:env ctx) %) ((juxt :positive :negative) summary)))
+            (let [reverse-type #(if (= t/never %) t/never (sequence-with-kind ctx % :seq (comp vec rseq)))]
+              (-> summary (update :positive reverse-type) (update :negative reverse-type)))))))
+    (forwarded-instance-return ctx param expr)))
+
+(defn- java-collection-hint? [hint]
+  (and (= :class (:t hint))
+       (#{"java.lang.Iterable" "java.util.Collection" "java.util.List" "java.util.Set" "java.util.Map"}
+        (:name hint))))
+
 (defn- with-java-return-facts [env observed hint]
   (let [present (t/remove-nil env observed)]
-    (if (and (or (:java-element-class present) (:java-map-classes present) (:java-known-args present)
-                 (= (:name hint) (get-in present [:java-generic-receiver :owner])))
-             (t/sub? env present hint))
+    (cond
+      (and (java-collection-hint? hint)
+           (every? #(#{:coll :map :map-of} (:t %)) (t/members env present))
+           (t/sub? env present hint)) observed
+
+      (and (or (:java-element-class present) (:java-map-classes present) (:java-known-args present)
+               (:java-generic-receiver present) (:java-element-upper-bound present) (:java-x509-factory? present)
+               (:java-argument-bounds present)
+               (:java-list-elements present) (:java-map-covariant-slots present) (:java-class-target present)
+               (:java-empty-collection? present) (:java-random-access-list? present) (:java-optional present)
+               (:java-map-content present) (:java-entry-items present) (:java-element-value present) (:java-exception present)
+               (some? (:regex-groups present))
+               (:java-write-non-null-args present) (:java-write-argument-types present))
+           (t/sub? env present hint))
       (hinted-value-type env observed hint)
-      hint)))
+
+      :else hint)))
 
 (defn var-type
   "Type of a var. A function with no declared return type gets it inferred from its body, once."
@@ -3702,11 +4153,14 @@
                         (spec-inference-bodies v arities))
           infer-return? (and missing-return? (not (:generated-declaration? (:definition v)))
                              (or (= :hints (:source v)) (some some? spec-bodies)))
-          generic-hint? (fn [{:keys [ret]}]
-                          (and stable? (= :hints (:source v))
-                               (not (:generated-declaration? (:definition v)))
-                               (= :class (:t ret)) (:platform ret)
-                               (java/generic-class? (:name ret))))
+          java-result-hint? (fn [{:keys [ret]}]
+                              (and stable? (= :hints (:source v))
+                                   (not (:generated-declaration? (:definition v)))
+                                   (= :class (:t ret)) (:platform ret)
+                                   (or (#{"java.security.cert.CertificateFactory" "java.util.regex.Pattern"} (:name ret))
+                                       (java/generic-class? (:name ret))
+                                       (when-let [^Class cls (t/load-class (:name ret))]
+                                         (.isAssignableFrom Throwable cls)))))
           shape-candidate? (and (#{:hints :sig :fdef} (:source v))
                                 stable?
                                 (= 1 (count arities) (count bodies))
@@ -3716,13 +4170,13 @@
       (cond
         (and (not stable?) (#{:hints :sig} (:source v)) (get-in ctx [:env :var-declarations sym :conditional-function?]))
         t/unknown
-        (not (or infer-return? verify-never? shape-candidate? (some generic-hint? arities))) fallback
+        (not (or infer-return? verify-never? shape-candidate? (some java-result-hint? arities))) fallback
         (contains? @*rets* sym) (get @*rets* sym)
         :else
         (do (swap! *rets* assoc sym fallback)
             (let [fctx (function-context ctx v)
                   ars (mapv (fn [a fallback-arity {:keys [params body]}]
-                              (let [hinted? (generic-hint? a)
+                              (let [hinted? (java-result-hint? a)
                                     inferred? (and infer-return? (= :unknown (:t (:ret a))))
                                     verify? (and verify-never? (never-return? a))]
                                 (if (or (nil? params) (not (or verify? shape-candidate? inferred? hinted?)))
@@ -3750,8 +4204,15 @@
                                         expr (first body)
                                         edits (when (and shape-candidate? (not rest) (= :sym (:op param)) (= 1 (count body))
                                                          (not-any? :directives (tree-seq (comp seq :children) :children expr)))
-                                                (seq (infer-map-edits c (:val param) expr)))]
-                                    (cond-> a edits (assoc :map-edits (vec edits)))))))
+                                                (seq (infer-map-edits c (:val param) expr)))
+                                        guarded-result (when (and shape-candidate? inferred? (= :hints (:source v))
+                                                                  (= :sym (:op param)) (= 1 (count body))
+                                                                  (= :unknown (:t (first (:params a))))
+                                                                  (not (get-in env [:var-declarations sym :root-may-change?])))
+                                                         (inferred-instance-return c (:val param) expr))]
+                                    (cond-> a
+                                      edits (assoc :map-edits (vec edits))
+                                      guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
                             arities (:arities fallback) (or spec-bodies bodies))
                   ty (assoc (:type v) :arities ars)]
               (swap! *rets* assoc sym ty)
@@ -3770,13 +4231,18 @@
             (when (and (:node constant) (or (:literal? constant) (not rewritten?)))
               (initializer-type ctx sym constant))
             hinted-function
+            (when (and collection-initializer (java-collection-hint? (:type hint))
+                       (not (:guards-disabled? ctx)) (env/stable-var-initializer (:env ctx) sym))
+              (with-java-return-facts (:env ctx) (initializer-type ctx sym collection-initializer) (:type hint)))
+            (when (and regex-initializer (not rewritten?) (not (:guards-disabled? ctx)))
+              (when-let [type (regex-initializer-type ctx sym regex-initializer)]
+                (if-let [expected (:type hint)] (with-java-return-facts (:env ctx) type expected) type)))
             (:type hint)
             (when (and (not rewritten?) (not (:guards-disabled? ctx)))
               (or literal-root
                   (when (and collection-initializer (env/stable-var-initializer (:env ctx) sym))
                     (initializer-type ctx sym collection-initializer))
-                  (when conversion-initializer (initializer-type ctx sym conversion-initializer))
-                  (when regex-initializer (regex-initializer-type ctx sym regex-initializer)))))))))
+                  (when conversion-initializer (initializer-type ctx sym conversion-initializer)))))))))
 
 (defn- why-of [ctx init ty]
   (cond
@@ -3819,6 +4285,7 @@
        (#{:str :num :bool} (:op node))
        (and (= :sym (:op node))
             (or (contains? (:hinted ctx) (:val node))
+                (class-symbol-name ctx node)
                 (compiler-static-field-class ctx (:val node))
                 (compiler-var-class ctx (:val node))))
        (when (= :list (:op node))
@@ -3877,6 +4344,7 @@
     (env/hint-class (:file ctx) tag)
     (if (= :sym (:op node))
       (or (get-in ctx [:compiler-local-classes (:val node)])
+          (when (class-symbol-name ctx node) "java.lang.Class")
           (compiler-static-field-class ctx (:val node))
           (compiler-var-class ctx (:val node)))
       (let [head (builtin-head ctx node)
@@ -3946,7 +4414,8 @@
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
                   compiler-class (when (and sym (not (env/tag-node p))) (compiler-value-class ctx init))
-                  ctx' (bind-pattern (note-binding-stop ctx ty) p ty why (stable-path ctx init))]
+                  next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (objects-success-context init))
+                  ctx' (bind-pattern next-ctx p ty why (stable-path ctx init))]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
               (cond-> ctx'
                 (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
@@ -3963,15 +4432,29 @@
              (and (Modifier/isFinal (.getModifiers cls)) (not (t/sub? {} member t/seqable-type))))
     false))
 
-(defn- bind-seq-pairs [ctx head bindings]
+(defn- comprehension-stop [lower]
+  (reduced {:lower 0 :upper 0 :no-normal-exit? (pos? lower)}))
+
+(defn- comprehension-element [ctx member]
+  (let [items (:items member)]
+    (if (and (seq items) (<= (count items) 16)
+             (every? #(and (= :lit (:t %)) (ident? (:val %))) items))
+      (apply t/union items)
+      (elem-type ctx member))))
+
+(defn- bind-seq-pairs [ctx head bindings & [eager?]]
   (reduce (fn [{:keys [ctx lower upper assumption] :as state} [p init]]
             (if (= :kw (:op p))
               (case (:val p)
-                :let (assoc state :ctx (bind-pairs ctx init))
+                :let (let [bound (bind-pairs ctx init)]
+                       (if (and eager? (::binding-stop bound))
+                         (comprehension-stop lower)
+                         (assoc state :ctx bound)))
                 (:when :while) (let [[yes no] (condition-contexts ctx init)]
-                                 (if yes
-                                   (cond-> (assoc state :ctx yes) no (assoc :lower 0))
-                                   (reduced nil)))
+                                 (cond
+                                   yes (cond-> (assoc state :ctx yes) no (assoc :lower 0))
+                                   (and eager? (nil? no)) (comprehension-stop lower)
+                                   :else (reduced nil)))
                 state)
               (let [source (eff ctx (infer ctx init))
                     {compatible false incompatible true} (group-by #(boolean (non-seqable-input? %))
@@ -3979,13 +4462,15 @@
                     _ (when-let [bad (first incompatible)]
                         (report! ctx init "TSP2345" (str head " cannot sequence " (t/show bad))))
                     entries (apply t/union (map #(or (map-entry-sequence %) %) compatible))
-                    {lo :lower hi :upper element :element} (sequence-summary ctx entries)]
-                {:ctx (bind-pattern ctx p (t/with-assumption element (t/assumption source)))
-                 :lower (*' lower lo)
-                 :upper (cond
-                          (or (= 0 upper) (= 0 hi)) 0
-                          (and upper hi) (*' upper hi))
-                 :assumption (or assumption (t/assumption source))})))
+                    {lo :lower hi :upper element :element} (sequence-summary ctx entries comprehension-element)]
+                (if (and eager? (= t/never source))
+                  (comprehension-stop lower)
+                  {:ctx (bind-pattern ctx p (t/with-assumption element (t/assumption source)))
+                   :lower (*' lower lo)
+                   :upper (cond
+                            (or (= 0 upper) (= 0 hi)) 0
+                            (and upper hi) (*' upper hi))
+                   :assumption (or assumption (t/assumption source))}))))
           {:ctx ctx :lower 1 :upper 1}
           (partition 2 (:children bindings))))
 
@@ -4030,6 +4515,9 @@
                    (cond-> (dissoc surviving ::form-continuation)
                      (::form-continuation ctx) (assoc ::form-continuation (::form-continuation ctx)))
                    ctx)
+             ctx (cond-> ctx
+                   (and reachable? (or after (seq more)) (not= t/never inferred))
+                   (objects-success-context form))
              initialized (when (not= :never (:t result))
                            (seq (body-initializers ctx form)))]
          (recur more (cond-> ctx initialized (update :initialized-vars (fnil into #{}) initialized)) result))
@@ -4336,7 +4824,7 @@
       bad (do (report! ctx node "TSP2345" (str label " expects a Map.Entry, got " (t/show bad))) t/unknown)
       (t/nilable? env input)
       (do (report! ctx node "TSP2531" (str label " may receive a nil Map.Entry")) t/unknown)
-      (every? #(or (:map-entry? %) (:java-entry-fields %)) members)
+      (every? #(or (:map-entry? %) (:java-entry-fields %) (:java-entry-items %)) members)
       (positional-type ctx input index (map entry-positions members))
       :else t/unknown)))
 
@@ -4806,16 +5294,19 @@
 
 (defn- class-of [ctx ty]
   (let [env (:env ctx)
-        [member & alternatives] (remove #(= :nil (:t %)) (t/read-members env ty))]
+        [member & alternatives] (remove #(= :nil (:t %)) (t/read-members env ty))
+        nominal (fn [member]
+                  (or (source-member-class env member)
+                      (when (= :class (:t member)) (:name member))))]
     (if (seq alternatives)
-      (when-let [cname (source-member-class env member)]
-        (when (every? #(= cname (source-member-class env %)) alternatives) cname))
+      (when-let [cname (nominal member)]
+        (when (every? #(= cname (nominal %)) alternatives) cname))
       (case (:t member)
         :brand (class-of ctx (t/brand-base env member))
         :class (:name member)
         :map (get-in member [:record :class])
         :coll (:jvm-class member)
-        :prim (t/prim->class (:name member))
+        :prim (or (:java-boxed-class member) (t/prim->class (:name member)))
         :lit (t/prim->class (:name (t/lit-prim (:val member))))
         nil))))
 
@@ -4863,6 +5354,11 @@
         env (:env ctx)
         actual (t/resolve-t env a)
         known-fn? (or (= :fn (:t actual)) (some #(= :fn (:t %)) (:types actual)))
+        wrong-box? (and (not (t/primitives pclass)) (#{:int :double} (t/class->prim pclass))
+                        (every? (fn [member]
+                                  (when-let [boxed (known-number-box member)]
+                                    (not= pclass (.getName boxed))))
+                                (t/read-members env (t/remove-nil env actual))))
         num? (fn [x] (t/sub? env x (t/prim :number)))]
     (if-let [method (when known-fn? (java/functional-method pclass))]
       (every? (fn [member]
@@ -4870,15 +5366,421 @@
                   (nil? (functional-argument-problem ctx member method))
                   (t/sub? env member p)))
               (t/members env (t/remove-nil env actual)))
-      (or (#{:unknown :any} (:t actual))
-          (t/sub? env (if (t/primitives pclass) a (t/remove-nil env a)) p)
-          (and (num? (t/remove-nil env a)) (num? p))))))
+      (and (not wrong-box?)
+           (or (#{:unknown :any} (:t actual))
+               (t/sub? env (if (t/primitives pclass) a (t/remove-nil env a)) p)
+               (and (num? (t/remove-nil env a)) (num? p)))))))
 
 (defn- java-required-value [ctx value]
   (let [env (assoc (:env ctx) :strict-nil true)
         members (t/members env value)
         present (map #(if (= :any (:t %)) t/some-t (t/non-nil-leaf %)) members)]
     (t/with-assumption (t/non-nil-leaf (apply t/union present)) (t/assumption value))))
+
+(defn- class-object-type [class-name]
+  (let [^Class boxed (get primitive-boxes (symbol class-name))
+        argument (cond boxed (.getName boxed)
+                       (= "void" class-name) "java.lang.Void"
+                       :else class-name)]
+    (assoc (t/class-type "java.lang.Class")
+           :java-class-target class-name
+           :java-generic-receiver (java-generic-receiver "java.lang.Class" [argument] nil))))
+
+(defn- exact-class-object ^Class [ctx type]
+  (some-> (:java-class-target (t/remove-nil (:env ctx) type)) t/load-class))
+
+(defn- array-rank [^Class cls]
+  (if cls (count (take-while #{\[} (.getName cls))) 0))
+
+(defn- exact-array-type [^Class component rank size]
+  (let [^Class cls (nth (iterate #(.arrayType ^Class %) component) rank)]
+    (cond-> (assoc (t/class-type (.getName cls)) :exact-array? true)
+      (some? size) (assoc :array-length size))))
+
+(defn- literal-array-size [member]
+  (let [value (:val member)]
+    ;; The constructors have different numeric casts. An in-range
+    ;; nonnegative size truncates to the same int in both paths.
+    (when (and (= :lit (:t member)) (number? value) (<= 0 value Integer/MAX_VALUE))
+      (int value))))
+
+(defn- shared-length [lengths]
+  (when (and (some? (first lengths)) (apply = lengths))
+    (first lengths)))
+
+(declare ^:private numeric-literals ^:private dimension-error)
+(declare ^:private reflected-array-access ^:private reflected-array-store)
+
+(defn- reflective-array-constructor? [method]
+  (and (= "java.lang.reflect.Array" (:declaring method)) (= "newInstance" (:name method))))
+
+(defn- reflective-array-access? [method]
+  (and (= "java.lang.reflect.Array" (:declaring method))
+       (or (str/starts-with? (:name method) "get")
+           (str/starts-with? (:name method) "set"))))
+
+(defn- reflected-array-result [ctx {:keys [params]} [target-node size-node] [target size-type]]
+  (let [component (exact-class-object ctx target)
+        scalar? (= "int" (peek params))
+        sizes (t/members (:env ctx) size-type)
+        rank (if scalar? 1 (shared-length (map :array-length sizes)))
+        size (when scalar? (shared-length (map literal-array-size sizes)))
+        problem (cond
+                  (= Void/TYPE component) [target-node "cannot use void as its component"]
+                  (= 0 rank) [size-node "requires at least one dimension"]
+                  (and rank (> (+ (array-rank component) rank) 255))
+                  [size-node "exceeds the JVM limit of 255 array dimensions"]
+                  scalar? (when-let [message (some dimension-error (numeric-literals (:env ctx) size-node size-type))]
+                            [size-node (str "cannot use this dimension (" message ")")]))]
+    (cond
+      problem (do (report! ctx (first problem) "TSP2345" (str "Array.newInstance " (second problem)))
+                  t/never)
+      (and component rank)
+      (t/with-assumption (exact-array-type component rank size)
+                         (or (t/assumption target) (t/assumption size-type)))
+      :else (t/non-nil-leaf t/unknown))))
+
+(defn- reflected-class-result [ctx node {:keys [name params class-target declaring]} arg-nodes arg-types]
+  (when (= "java.lang.Class" declaring)
+    (let [^Class target (when class-target (t/load-class class-target))
+          class-value (fn [^Class cls] (if cls (class-object-type (.getName cls)) t/nil-t))
+          unknown-class (fn [nullness]
+                          (annotated-java-type "java.lang.Class" nullness (str "Class." name " may return null")))]
+      (cond
+        (and (= "isInstance" name) (= ["java.lang.Object"] params))
+        (class-instance-result ctx target (first arg-nodes) (first arg-types))
+
+        (and target (= "isAssignableFrom" name) (= ["java.lang.Class"] params))
+        (when-let [^Class source (exact-class-object ctx (first arg-types))]
+          (t/with-assumption (t/lit (.isAssignableFrom target source)) (t/assumption (first arg-types))))
+
+        (empty? params)
+        (case name
+          ("getComponentType" "componentType")
+          (if target (class-value (.getComponentType target)) (unknown-class :nullable))
+
+          "getSuperclass"
+          (if target (class-value (.getSuperclass target)) (unknown-class :nullable))
+
+          "arrayType"
+          (cond
+            (or (= Void/TYPE target) (= 255 (array-rank target)))
+            (do (report! ctx node "TSP2345"
+                         (str "Class.arrayType cannot create an array class with component " class-target))
+                t/never)
+            target (class-value (.arrayType target))
+            :else (unknown-class :non-null))
+
+          ("getName" "getTypeName" "getCanonicalName" "getSimpleName")
+          (let [fallback (if (= "getCanonicalName" name)
+                           (annotated-java-type "java.lang.String" :nullable "Class.getCanonicalName may return null")
+                           (annotated-java-type "java.lang.String" :non-null nil))]
+            (if target
+              (try
+                (t/lit (case name
+                         "getName" (.getName target)
+                         "getTypeName" (.getTypeName target)
+                         "getCanonicalName" (.getCanonicalName target)
+                         "getSimpleName" (.getSimpleName target)))
+                (catch LinkageError _ fallback)
+                (catch SecurityException _ fallback))
+              fallback))
+
+          "isArray" (if target (t/lit (.isArray target)) (t/prim :boolean))
+          "isPrimitive" (if target (t/lit (.isPrimitive target)) (t/prim :boolean))
+          nil)))))
+
+(defn- class-object-target [ctx type]
+  (let [targets (into #{}
+                      (comp (remove #(= :nil (:t %)))
+                            (map (fn [member]
+                                   (or (:java-class-target member)
+                                       (let [{:keys [owner args]} (t/java-receiver-arguments member)]
+                                         (when (= "java.lang.Class" owner)
+                                           (t/java-argument-class (first args))))))))
+                      (t/read-members (:env ctx) type))]
+    (when (= 1 (count targets)) (first targets))))
+
+(defn- runtime-cast-result [ctx node class-name value]
+  (if (or (nil? class-name) (= "java.lang.Object" class-name))
+    value
+    (let [members (t/read-members (assoc (:env ctx) :strict-nil true) value)
+          accepted (when-not (or (t/primitives class-name) (= "void" class-name))
+                     (keep #(some-> (first (instance-parts ctx class-name %)) (dissoc :platform)) members))
+          result (apply t/union (if (some t/may-be-nil-leaf? members) t/nil-t t/never) accepted)]
+      (when (and (= t/never result) (not= t/never value))
+        (report! ctx node "TSP2345" (str "cannot cast " (t/show value) " to " (java/short-name class-name))))
+      (t/with-assumption result (t/assumption value)))))
+
+(defn- java-class-cast? [method]
+  (and (= "java.lang.Class" (:declaring method)) (= "cast" (:name method))))
+
+(defn- java-list-of? [method]
+  (and (= "java.util.List" (:declaring method)) (= "of" (:name method))))
+
+(defn- java-list-copy? [method]
+  (and (= "java.util.List" (:declaring method)) (= "copyOf" (:name method))
+       (= ["java.util.Collection"] (:params method))))
+
+(defn- java-map-of? [method]
+  (and (= "java.util.Map" (:declaring method)) (= "of" (:name method))))
+
+(defn- java-map-copy? [method]
+  (and (= "java.util.Map" (:declaring method)) (= "copyOf" (:name method))
+       (= ["java.util.Map"] (:params method))))
+
+(defn- java-map-entry? [method]
+  (and (= "java.util.Map" (:declaring method)) (= "entry" (:name method))
+       (= ["java.lang.Object" "java.lang.Object"] (:params method))))
+
+(defn- java-map-of-entries? [method]
+  (and (= "java.util.Map" (:declaring method)) (= "ofEntries" (:name method))
+       (= ["[Ljava.util.Map$Entry;"] (:params method))))
+
+(defn- known-java-map-key [type]
+  (case (:t type)
+    :nil [:nil]
+    :lit (let [value (:val type)]
+           (cond
+             (string? value) [:string value]
+             (keyword? value) [:keyword value]
+             (boolean? value) [:boolean value]
+             (number? value)
+             (when-let [boxed (known-number-box type)]
+               (cond
+                 (#{Byte Short Integer Long} boxed) [(.getName boxed) value]
+                 ;; Clojure's type joins collapse the two signed zeros.
+                 (and (= Double boxed) (not (zero? value))) [:double (Double/doubleToLongBits value)]
+                 (and (= Float boxed) (not (zero? value))) [:float (Float/floatToIntBits value)]))))
+    nil))
+
+(defn- java-map-content-lookup [ctx member key-type]
+  (when-let [{:keys [values entries]} (:java-map-content member)]
+    (if (= t/never values)
+      {:type t/never :optional? true}
+      (let [keys (mapv known-java-map-key (mapcat expand-boolean (t/read-members (:env ctx) key-type)))
+            complete? (and entries (every? some? keys))]
+        {:type (if complete? (apply t/union (keep entries keys)) values)
+         :optional? (or (not complete?) (not-every? #(contains? entries %) keys))}))))
+
+(defn- java-map-pair-content [pairs]
+  (let [keys (mapv first pairs)
+        encoded (mapv known-java-map-key keys)
+        values (mapv #(dissoc (second %) :fresh) pairs)]
+    {:keys (apply t/union keys)
+     :values (apply t/union values)
+     :entries (when (every? some? encoded) (zipmap encoded values))}))
+
+(defn- java-map-content-type [content lower upper]
+  (length/with-bounds (assoc (annotated-java-type "java.util.Map" :non-null nil) :java-map-content content)
+                      lower upper))
+
+(defn- java-map-content-entry [member]
+  (when-let [{:keys [keys values]} (:java-map-content member)]
+    (if (= t/never values)
+      t/never
+      (assoc (annotated-java-type "java.util.Map$Entry" :non-null nil) :java-entry-items [keys values]))))
+
+(defn- java-map-factory-result [ctx name nodes inputs nullable?]
+  (let [args (if nullable? inputs (mapv (partial java-required-value ctx) inputs))
+        pairs (partition 2 args)
+        entries (mapv (comp known-java-map-key first) pairs)
+        duplicate (when-not nullable?
+                    (first (keep-indexed (fn [i key]
+                                           (when (and key (some #{key} (subvec entries 0 i))) i))
+                                         entries)))]
+    (cond
+      (some #{t/never} args) t/never
+      (some? duplicate)
+      (do (report! ctx (nth nodes (* 2 duplicate)) "TSP2345" (str "Map." name " cannot use a duplicate key")) t/never)
+      :else
+      (t/with-assumption
+       (java-map-content-type (assoc (java-map-pair-content pairs) :unmodifiable? (not nullable?))
+                              (count entries) (count entries))
+       (some t/assumption inputs)))))
+
+(defn- java-map-entry-result [ctx args]
+  (let [items (mapv #(dissoc (java-required-value ctx %) :fresh) args)]
+    (if (some #{t/never} items)
+      t/never
+      (t/with-assumption
+       (assoc (annotated-java-type "java.util.Map$Entry" :non-null nil) :java-entry-items items)
+       (some t/assumption args)))))
+
+(defn- java-map-of-entries-result [ctx node source]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        source (java-required-value ctx source)
+        vector-node (when (= 'into-array (builtin-head ctx node)) (last (args-of node)))
+        forms (when (and (= :vector (:op vector-node)) (<= (count (:children vector-node)) 64))
+                (:children vector-node))
+        items (when forms (:items (quietly ctx vector-node)))
+        present (mapv (partial java-required-value ctx) items)
+        [size & other-sizes] (distinct (map :array-length (t/read-members env source)))
+        size (when (empty? other-sizes) size)]
+    (when-let [i (first (keep-indexed #(when (t/nilable? env %2) %1) items))]
+      (report! ctx (nth forms i) "TSP2531" "Map.ofEntries requires non-nil entries"))
+    (t/with-assumption
+     (cond
+       (or (= t/never source) (some #{t/never} present)) t/never
+       (and (some? items) (every? :java-entry-items present))
+       (java-map-factory-result ctx "ofEntries" (mapcat #(repeat 2 %) forms) (mapcat :java-entry-items present) false)
+       (= 0 size) (java-map-factory-result ctx "ofEntries" [] [] false)
+       :else
+       (let [opaque (t/non-nil-leaf t/unknown)]
+         (java-map-content-type {:keys opaque :values opaque :unmodifiable? true} (or size 0) size)))
+     (t/assumption source))))
+
+(defn- java-map-copy-source [member]
+  (cond
+    (:java-map-content member) [(:java-map-content member) (length/bounds member)]
+    (:java-empty-collection? member) [(java-map-pair-content []) [0 0]]
+    (and (= :map (:t member)) (:complete-keys? member) (not (:map-index member)))
+    (let [optional (remove (comp #{t/never} val) (:opt member))
+          pairs (map (fn [[k v]]
+                       [(cond-> (literal-type k) (number? k) (assoc :ambiguous-number-box? true)) v])
+                     (concat (:req member) optional))
+          lower (count (:req member))]
+      [(cond-> (java-map-pair-content pairs) (seq optional) (dissoc :entries))
+       [lower (+ lower (count optional))]])
+    (= :map-of (:t member)) [{:keys (:k member) :values (:v member)} (length/bounds member)]
+    :else [{:keys (or (java-map-entry-type member 0) t/unknown)
+            :values (or (java-map-value-type member) t/unknown)} (length/bounds member)]))
+
+(defn- java-map-copy-result [ctx node source]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        parts (map java-map-copy-source (remove #(= :nil (:t %)) (t/read-members env source)))
+        nullable-content? (fn [[{:keys [keys values]} [_ upper]]]
+                            (and (not= 0 upper) (or (t/nilable? env keys) (t/nilable? env values))))]
+    (when (some nullable-content? parts)
+      (report! ctx node "TSP2531" "Map.copyOf source may contain nil keys or values"))
+    (t/with-assumption
+     (apply t/union
+            (for [[{:keys [keys values entries]} [lower upper]] parts
+                  :let [key-type (java-required-value ctx keys)
+                        value-type (java-required-value ctx values)
+                        entries (some-> entries (update-vals #(java-required-value ctx %)))
+                        possible? (and (not= t/never key-type) (not= t/never value-type))]]
+              (cond
+                (= 0 upper) (java-map-content-type (assoc (java-map-pair-content []) :unmodifiable? true) 0 0)
+                (or (contains? entries [:nil]) (some #{t/never} (vals entries))) t/never
+                possible? (java-map-content-type {:keys key-type :values value-type :entries entries :unmodifiable? true}
+                                                 lower upper)
+                (pos? lower) t/never
+                :else (java-map-content-type (assoc (java-map-pair-content []) :unmodifiable? true) 0 0))))
+     (t/assumption source))))
+
+(defn- java-array-as-list? [method]
+  (and (= "java.util.Arrays" (:declaring method)) (= "asList" (:name method))
+       (= ["[Ljava.lang.Object;"] (:params method))))
+
+(defn- java-optional-factory? [method]
+  (and (= "java.util.Optional" (:declaring method))
+       (#{["empty" []] ["of" ["java.lang.Object"]] ["ofNullable" ["java.lang.Object"]]}
+        [(:name method) (:params method)])))
+
+(defn- java-optional-result [ctx presence value]
+  (assoc (annotated-java-type "java.util.Optional" :non-null nil)
+         :java-optional {:presence presence :value (dissoc (java-required-value ctx value) :fresh)}))
+
+(defn- java-optional-factory-result [ctx name input]
+  (let [value (java-required-value ctx input)
+        presence (cond
+                   (or (= "empty" name) (= t/never value)) :empty
+                   (= "of" name) :present
+                   (some t/may-be-nil-leaf? (t/read-members (assoc (:env ctx) :strict-nil true) input)) :maybe
+                   :else :present)]
+    (if (and (= "of" name) (= :empty presence))
+      t/never
+      (t/with-assumption (java-optional-result ctx presence (if (= :empty presence) t/never value))
+                         (t/assumption input)))))
+
+(defn- java-optional-facts [ctx member]
+  (when (and (= :class (:t member)) (= "java.util.Optional" (:name member)))
+    (or (:java-optional member)
+        (let [argument (java-super-argument-info member "java.util.Optional" 0)]
+          {:presence :maybe
+           :value (java-required-value ctx (java-element-type argument (some-> (first argument) java/short-name)))}))))
+
+(defn- java-stream-result [element lower upper]
+  (length/with-bounds
+   (assoc (annotated-java-type "java.util.stream.Stream" :non-null nil)
+          :java-element-value (if (= 0 upper) t/never (dissoc element :fresh)))
+   lower upper))
+
+(defn- java-optional-stream [{:keys [presence value]}]
+  (java-stream-result value (if (= :present presence) 1 0) (if (= :empty presence) 0 1)))
+
+(defn- java-stream-factory? [method]
+  (and (= "java.util.stream.Stream" (:declaring method))
+       (#{["empty" []] ["ofNullable" ["java.lang.Object"]]
+          ["of" ["java.lang.Object"]] ["of" ["[Ljava.lang.Object;"]]} [(:name method) (:params method)])))
+
+(defn- java-stream-factory-result [ctx {:keys [name params]} value]
+  (t/with-assumption
+   (case [name params]
+     ["empty" []] (java-stream-result t/never 0 0)
+     ["of" ["java.lang.Object"]] (java-stream-result value 1 1)
+     ["ofNullable" ["java.lang.Object"]]
+     (java-optional-stream (java-optional-facts ctx (java-optional-factory-result ctx "ofNullable" value)))
+     (apply t/union
+            (for [member (t/read-members (:env ctx) (java-required-value ctx value))]
+              (if (= :never (:t member))
+                t/never
+                (let [size (:array-length member)]
+                  (java-stream-result (array-read-type member) (or size 0) size))))))
+   (t/assumption value)))
+
+(defn- java-pattern-compile? [method]
+  (and (= "java.util.regex.Pattern" (:declaring method)) (= "compile" (:name method))))
+
+(defn- java-pattern-matcher? [method]
+  (and (= "java.util.regex.Pattern" (:declaring method)) (= "matcher" (:name method))
+       (= ["java.lang.CharSequence"] (:params method))))
+
+(defn- java-compiled-pattern [ctx [source flags]]
+  (let [text (:val (t/resolve-t (:env ctx) source))
+        mask (if flags (:val (t/resolve-t (:env ctx) flags)) 0)
+        facts (when (and (string? text) (integer? mask) (<= Integer/MIN_VALUE mask Integer/MAX_VALUE))
+                (regex/capture-facts text mask))]
+    (if (= t/nil-t source)
+      t/never
+      (merge (annotated-java-type "java.util.regex.Pattern" :non-null nil) facts))))
+
+(def ^:private java-factory-list-type
+  (assoc (annotated-java-type "java.util.List" :non-null nil)
+         :java-random-access-list? true :java-factory-list? true))
+
+(defn- immutable-java-list [ctx inputs]
+  (let [items (mapv (partial java-required-value ctx) inputs)]
+    (if (some #{t/never} items)
+      t/never
+      (t/with-assumption
+       (with-java-list-items java-factory-list-type items)
+       (some t/assumption inputs)))))
+
+(defn- copied-java-list [ctx node source]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        members (remove #(= :nil (:t %)) (t/read-members env source))
+        elements (keep (fn [member]
+                         (when-not (= 0 (second (sequence-member-bounds member)))
+                           (member-element member))) members)
+        nullable-elements? (some (fn [element] (some #(= :nil (:t %)) (t/read-members env element))) elements)]
+    (if nullable-elements?
+      (report! ctx node "TSP2531" "List.copyOf source may contain nil elements")
+      (when (seq elements) (assignable! ctx node (apply t/union elements) t/some-t)))
+    (t/with-assumption
+     (apply t/union
+            (for [member members
+                  :let [[lower upper] (sequence-member-bounds member)
+                        items (ordered-list-items member)
+                        element (java-required-value ctx (member-element member))]]
+              (cond
+                (= 0 upper) (with-java-list-items java-factory-list-type [])
+                items (immutable-java-list ctx items)
+                (and (= t/never element) (pos? lower)) t/never
+                (= t/never element) (with-java-list-items java-factory-list-type [])
+                :else (length/with-bounds (assoc java-factory-list-type :java-list-elements element) lower upper))))
+     (t/assumption source))))
 
 (defn- owned-array-vector [ctx source]
   (let [members (t/members (:env ctx) source)]
@@ -4896,33 +5798,222 @@
                                   (or size 0) size)))
      (t/assumption source))))
 
-(defn- java-ret [ctx cname m arg-types]
+(defn- array-backed-list [ctx source]
+  (let [members (remove #(= :nil (:t %)) (t/members (:env ctx) source))
+        components (mapv array-component members)]
+    (when (and (seq members) (every? #(and % (not (.isPrimitive ^Class %))) components))
+      (t/with-assumption
+       (apply t/union
+              (map (fn [member ^Class component]
+                     (let [class-name (.getName component)
+                           exact? (or (:exact-array? member) (fixed-array-component? component))
+                           size (:array-length member)]
+                       (cond-> (assoc (annotated-java-type "java.util.List" :non-null nil) :java-random-access-list? true)
+                         (not= "java.lang.Object" class-name)
+                         (assoc :java-element-class class-name :java-element-nullness :nullable)
+                         exact? (assoc :java-known-args [class-name])
+                         (not exact?) (assoc :java-element-upper-bound class-name)
+                         (some? size) (length/with-bounds size size))))
+                   members components))
+       (t/assumption source)))))
+
+(defn- copied-array [ctx {:keys [name params ret]} arg-nodes [source start end :as arg-types]]
+  (when-let [^Class parameter (t/load-class (first params))]
+    (let [destination? (= "java.lang.Class" (peek params))
+          destination (when destination? (exact-class-object ctx (peek arg-types)))
+          members (remove #(= :nil (:t %)) (t/members (:env ctx) source))
+          known? (and (not destination?) (seq members)
+                      (every? (fn [member]
+                                (and (= :class (:t member))
+                                     (when-let [^Class actual (t/load-class (:name member))]
+                                       (.isAssignableFrom parameter actual))))
+                              members))
+          int-literal (fn [type]
+                        (let [value (:val (t/strip type))]
+                          (when (and (integer? value) (<= 0 value Integer/MAX_VALUE)) (int value))))
+          from (int-literal start)
+          to (int-literal end)
+          size (if (= "copyOf" name) from (when (and from to (<= from to)) (- to from)))
+          results (cond
+                    destination [(assoc (t/class-type (.getName destination)) :exact-array? true)]
+                    known? members
+                    :else [(t/class-type ret)])]
+      (if (and destination (not (.isAssignableFrom parameter destination)))
+        (do (report! ctx (peek arg-nodes) "TSP2345"
+                     (str "Arrays." name " requires a reference array class for the destination"))
+            t/never)
+        (t/with-assumption
+         (apply t/union
+                (for [member results]
+                  (cond-> (annotated-java-type (:name member) :non-null nil)
+                    (:exact-array? member) (assoc :exact-array? true)
+                    (some? size) (assoc :array-length size))))
+         (some t/assumption arg-types))))))
+
+(declare ^:private java-callback-return)
+
+(defn- java-objects-null-result [ctx method value]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        null? (= "isNull" method)]
+    (t/with-assumption
+     (apply t/union
+            (map (fn [member]
+                   (case (:t member)
+                     :never t/never
+                     :nil (t/lit null?)
+                     (if (t/may-be-nil-leaf? member) (t/prim :boolean) (t/lit (not null?)))))
+                 (t/read-members env value)))
+     (t/assumption value))))
+
+(defn- java-objects-fallback-result [ctx method args [source alternative]]
+  (let [present (java-required-value ctx source)
+        env (assoc (:env ctx) :strict-nil true)]
+    (if (some t/may-be-nil-leaf? (t/read-members env source))
+      (let [supplier? (= "requireNonNullElseGet" method)
+            result (if supplier?
+                     (if (= t/nil-t alternative) t/never (or (java-callback-return ctx alternative 0) t/unknown))
+                     alternative)]
+        (when (and supplier? (or (t/nilable? env alternative) (t/nilable? env result)))
+          (report! ctx (second args) "TSP2531" "Objects.requireNonNullElseGet needs a supplier and a non-nil result when the input is nil"))
+        (t/union present (java-required-value ctx result)))
+      present)))
+
+(defn- java-objects-index-check? [{:keys [declaring name params]}]
+  (and (= "java.util.Objects" declaring)
+       (= (count params) ({"checkIndex" 2 "checkFromToIndex" 3 "checkFromIndexSize" 3} name))
+       (#{"int" "long"} (first params))
+       (apply = params)))
+
+(defn- java-objects-index-result [ctx method inputs]
+  (let [env (:env ctx)
+        int? (= "int" (:ret method))
+        low (if int? Integer/MIN_VALUE Long/MIN_VALUE)
+        high (if int? Integer/MAX_VALUE Long/MAX_VALUE)
+        literal (fn [input]
+                  (let [value (:val (t/resolve-t env input))]
+                    (when (and (integer? value) (<= low value high)) value)))
+        [index parameter length :as known] (mapv literal inputs)
+        name (:name method)
+        upper (case name
+                "checkIndex" (dec' (or parameter high))
+                "checkFromToIndex" (min (or parameter high) (or length high))
+                "checkFromIndexSize" (-' (or length high) (or parameter 0)))
+        exceeds-length? (and (= "checkFromToIndex" name) parameter length (> parameter length))
+        invalid? (or (some neg? (keep identity known)) (neg? upper)
+                     (and index (> index upper)) exceeds-length?)]
+    (if invalid?
+      t/never
+      (t/with-assumption
+       (assoc (if-some [position (or index (when (zero? upper) 0))]
+                (if int? (t/lit (int position)) (t/lit (long position)))
+                (t/fixed-int-range 0 (inc' upper)))
+              :java-boxed-class (if int? "java.lang.Integer" "java.lang.Long"))
+       (some t/assumption inputs)))))
+
+(defn- java-ret [ctx node cname m arg-nodes arg-types]
   (let [nullness (:return-nullness m)
-        base (t/class-type (:ret m))
+        base (jvm-value-type (:ret m))
         shown (java/short-name (:ret m))
         nil-explanation (str (java/short-name (:declaring m)) "." (:name m) " may return null")
         property-default? (and (#{"java.lang.System" "java.util.Properties"} (:declaring m))
                                (= "getProperty" (:name m))
                                (= ["java.lang.String" "java.lang.String"] (:params m)))
         fallback (when property-default? (eff ctx (second arg-types)))
+        reflected-class (reflected-class-result ctx node m arg-nodes arg-types)
+        empty-collection (when (empty? (:params m))
+                           (immutable-empty-java-collection (:declaring m) (:name m) (:ret m)))
         nullable? (if property-default?
                     (some t/may-be-nil-leaf? (t/members (:env ctx) fallback))
                     (java/nullable-return? cname (:name m) (:params m)))]
     (cond
+      (java-class-cast? m)
+      (runtime-cast-result ctx (first arg-nodes) (or (:class-target m) (:ret m)) (first arg-types))
+
+      reflected-class reflected-class
+
+      empty-collection empty-collection
+
+      (reflective-array-constructor? m)
+      (reflected-array-result ctx m arg-nodes arg-types)
+
+      (reflective-array-access? m)
+      (reflected-array-access ctx m arg-nodes arg-types)
+
+      (java-pattern-compile? m)
+      (java-compiled-pattern ctx arg-types)
+
+      (java-pattern-matcher? m)
+      (annotated-java-type "java.util.regex.Matcher" :non-null nil)
+
+      (java-list-of? m)
+      (if (:varargs m)
+        java-factory-list-type
+        (immutable-java-list ctx arg-types))
+
+      (java-list-copy? m)
+      (copied-java-list ctx (first arg-nodes) (first arg-types))
+
+      (java-map-of? m)
+      (java-map-factory-result ctx (:name m) arg-nodes arg-types false)
+
+      (java-map-entry? m)
+      (java-map-entry-result ctx arg-types)
+
+      (java-map-of-entries? m)
+      (java-map-of-entries-result ctx (first arg-nodes) (first arg-types))
+
+      (java-map-copy? m)
+      (java-map-copy-result ctx (first arg-nodes) (first arg-types))
+
+      (and (= "java.util.Collections" (:declaring m)) (= "singletonMap" (:name m)))
+      (java-map-factory-result ctx (:name m) arg-nodes arg-types true)
+
+      (java-optional-factory? m)
+      (java-optional-factory-result ctx (:name m) (or (first arg-types) t/never))
+
+      (java-stream-factory? m)
+      (java-stream-factory-result ctx m (first arg-types))
+
+      (and (= "java.util.Collections" (:declaring m)) (= "singletonList" (:name m)))
+      (t/with-assumption (with-java-list-items (annotated-java-type (:ret m) :non-null nil) arg-types)
+                         (some t/assumption arg-types))
+
+      (and (= "java.lang.Class" (:declaring m)) (= "forName" (:name m))
+           (= ["java.lang.String"] (:params m)))
+      (let [^Class cls (t/load-class (:val (first arg-types)))]
+        (if (and cls (not (.isPrimitive cls)))
+          (class-object-type (.getName cls))
+          (annotated-java-type "java.lang.Class" :non-null nil)))
+
       (and (= "clojure.lang.LazilyPersistentVector" (:declaring m))
            (= "createOwning" (:name m))
            (= ["[Ljava.lang.Object;"] (:params m)))
       (owned-array-vector ctx (first arg-types))
 
+      (java-array-as-list? m)
+      (or (array-backed-list ctx (first arg-types))
+          (assoc (annotated-java-type (:ret m) :non-null nil) :java-random-access-list? true))
+
+      (and (= "java.util.Arrays" (:declaring m))
+           (#{["copyOf" 2] ["copyOf" 3] ["copyOfRange" 3] ["copyOfRange" 4]} [(:name m) (count (:params m))]))
+      (or (copied-array ctx m arg-nodes arg-types) (t/platform base shown))
+
+      (and (= "java.security.cert.CertificateFactory" (:declaring m))
+           (= "getInstance" (:name m))
+           (= (t/lit "X.509") (t/strip (first arg-types))))
+      (assoc (annotated-java-type (:ret m) :non-null nil-explanation) :java-x509-factory? true)
+
       (and (= "java.util.Objects" (:declaring m)) (= "requireNonNull" (:name m)))
       (java-required-value ctx (first arg-types))
 
-      (and (= "java.util.Objects" (:declaring m)) (= "requireNonNullElse" (:name m)))
-      (let [[value fallback] arg-types
-            present (java-required-value ctx value)]
-        (if (some t/may-be-nil-leaf? (t/members (assoc (:env ctx) :strict-nil true) value))
-          (t/union present (java-required-value ctx fallback))
-          present))
+      (and (= "java.util.Objects" (:declaring m)) (#{"requireNonNullElse" "requireNonNullElseGet"} (:name m)))
+      (java-objects-fallback-result ctx (:name m) arg-nodes arg-types)
+
+      (and (= "java.util.Objects" (:declaring m)) (#{"isNull" "nonNull"} (:name m)))
+      (java-objects-null-result ctx (:name m) (first arg-types))
+
+      (java-objects-index-check? m)
+      (java-objects-index-result ctx m arg-types)
 
       nullness (annotated-java-type (:ret m) nullness nil-explanation)
       nullable? (with-meta (t/union base t/nil-t) {:null-return nil-explanation})
@@ -5001,11 +6092,198 @@
   (doseq [[i arg type] (map vector (range) arg-nodes arg-types)
           :when (and (every? #(or (t/primitives (get (:params %) i))
                                  (= :non-null (or (get (:parameter-nullness %) i)
-                                                  (get-in % [:generic-inputs i 1]))))
+                                                  (get-in % [:generic-inputs i :nullness]))))
                              candidates)
                      (t/nilable? (:env ctx) (eff ctx type)))]
     (report! ctx arg "TSP2531"
              (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))
+
+(defn- boxed-numeric-argument? [class-name]
+  (#{:int :double} (t/class->prim class-name)))
+
+(defn- persistent-java-contents [ctx node class-name args member]
+  (let [env (:env ctx)]
+    (if (and (:java-empty-collection? member) (t/sub? env member (t/class-type class-name)))
+      (vec (repeat (count args) t/never))
+      (case class-name
+        ("java.lang.Iterable" "java.util.Collection" "java.util.List" "java.util.Set")
+        (when (and (or (= :coll (:t member)) (:java-list-elements member))
+                   (t/sub? env member (t/class-type class-name)))
+          [(cond
+             (= 0 (second (length/bounds member))) t/never
+             (and (seq (:items member)) (boxed-numeric-argument? (first args)))
+             (let [forms (when (= :vector (:op node)) (:children node))]
+               (apply t/union (map-indexed #(boxed-java-value-type ctx (get forms %1) %2) (:items member))))
+             :else (member-element member))])
+
+        "java.util.Map"
+        (case (:t member)
+          :map-of (if (= 0 (:max-count member)) [t/never t/never] [(:k member) (:v member)])
+          :map (when (and (:complete-keys? member) (not (:map-index member)))
+                 (let [entries (remove (comp #{t/never} val) (concat (:req member) (:opt member)))]
+                   [(apply t/union (map (comp literal-type key) entries))
+                    (apply t/union (map val entries))]))
+          :class (when-let [{:keys [keys values]} (:java-map-content member)]
+                   [keys values])
+          nil)
+        nil))))
+
+(defn- direct-java-construction [ctx node]
+  (when (= :list (:op node))
+    (let [head (builtin-head ctx node)
+          args (args-of node)
+          [target arguments] (if (= 'new head)
+                               [(:val (first args)) (rest args)]
+                               [(dotted-constructor-symbol head) args])]
+      (when (symbol? target)
+        (when-let [class-name (t/resolve-class (get-in ctx [:file :imports]) target)]
+          {:class class-name :args arguments})))))
+
+(def ^:private empty-java-collection-arities
+  {"java.util.ArrayList" #{0}
+   "java.util.concurrent.ArrayBlockingQueue" #{1 2}})
+
+(defn- empty-java-collection? [ctx node type]
+  (when-let [arities (get empty-java-collection-arities (:name type))]
+    (when (::exact-jvm-class (meta type))
+      (let [{:keys [class args]} (direct-java-construction ctx node)]
+        (and (= class (:name type)) (contains? arities (count args)))))))
+
+(defn- fresh-java-collection-element [ctx node type]
+  (cond
+    (or (identical? node (::fresh-java-argument ctx)) (empty-java-collection? ctx node type)) t/never
+
+    (and (contains? empty-java-collection-arities (:name type)) (= 'doto (builtin-head ctx node)))
+    (let [[receiver & steps] (args-of node)]
+      (when (empty-java-collection? ctx receiver type)
+        (let [elements (mapv (fn [step]
+                               (let [[argument & more] (args-of step)]
+                                 (when (and argument (empty? more))
+                                   (case (builtin-head ctx step)
+                                     .add (quietly ctx argument)
+                                     .addAll (elem-type ctx (quietly ctx argument))
+                                     nil))))
+                             steps)]
+          (when (every? some? elements) (apply t/union elements)))))
+
+    :else nil))
+
+(declare ^:private check-java-generic-argument!)
+
+(defn- check-persistent-java-contents! [ctx node class-name argument actual]
+  (let [args (:args argument)]
+    (when (seq args)
+      (let [env (:env ctx)
+            fresh-element (when (and (= :class (:t actual)) (= 1 (count args))
+                                     (contains? empty-java-collection-arities (:name actual))
+                                     (t/sub? env actual (t/class-type class-name)))
+                            (fresh-java-collection-element ctx node actual))
+            contents (if fresh-element [[fresh-element]]
+                         (mapv #(persistent-java-contents ctx node class-name args %) (t/members env actual)))]
+        (when (and (seq contents) (every? #(= (count %) (count args)) contents))
+          (doseq [[i values slot] (map vector (range) (apply map vector contents) args)
+                  :when (not (#{:super :unbounded} (get (:variance argument) i)))]
+            (let [class-name (t/java-argument-class slot)
+                  values (apply t/union values)
+                  required? (= :non-null (get (:nullness argument) i))
+                  variance (get (:variance argument) i)
+                  subject (if (= "java.util.Map" (:class argument))
+                            (if (zero? i) "A map key" "A map value")
+                            "A collection element")
+                  node {:pos (:pos node) :display subject}]
+              (cond
+                (= :null-only variance)
+                (assignable! ctx node values (if required? t/never t/nil-t))
+
+                (map? slot)
+                (do (when (and required? (t/nilable? env values))
+                      (report! ctx node "TSP2531" (str subject " may be nil")))
+                    (check-java-generic-argument! ctx node values class-name slot))
+
+                (boxed-numeric-argument? class-name)
+                (report-store-problem! ctx node (boxed-class-problems ctx subject node values
+                                                                      {:t :class :name class-name} (not required?)))
+
+                :else
+                (let [base (t/class-type class-name)]
+                  (assignable! ctx node values (if required? base (t/union base t/nil-t)))))))
+          true)))))
+
+(defn- java-argument-type [argument]
+  (cond-> {:t :class :name (t/java-argument-class argument)}
+    (map? argument) (assoc :java-type-args (:args argument))))
+
+(defn- java-bound-problem [env expected i observed]
+  (let [variance (get (:variance expected) i)
+        bound (get (:args expected) i)
+        bound-nullness (get (:nullness expected) i)
+        actual-variance (:variance observed)
+        actual (:argument observed)
+        actual-nullness (:nullness observed)]
+    (cond
+      (= :unbounded variance) nil
+      (nil? actual) {:unchecked? true}
+      (= :null-only variance)
+      {:message (if (= :non-null bound-nullness) "must be empty" "must contain only nil")}
+
+      (and (= :extends variance) (= "java.lang.Object" bound) (not= :non-null bound-nullness))
+      nil
+
+      (and actual-variance (not= actual-variance variance)
+           (not (and (= :extends variance) (= :unbounded actual-variance))))
+      {:message "has incompatible wildcard variance"}
+
+      :else
+      (let [bound-type (java-argument-type bound)
+            actual-type (java-argument-type actual)
+            [source target] (if (= :super variance) [bound-type actual-type] [actual-type bound-type])
+            [source-argument target-argument] (if (= :super variance) [bound actual] [actual bound])
+            result (:status (t/sub-result env source target))
+            invariant-result (when (nil? variance) (:status (t/sub-result env target source)))
+            requires-non-null? (and (not= :super variance) (= :non-null bound-nullness) (= :nullable actual-nullness))
+            requires-nullable? (and (not= :extends variance) (= :nullable bound-nullness) (= :non-null actual-nullness))]
+        (cond
+          (or (= :mismatch result) (= :mismatch invariant-result))
+          {:message (str "must " (case variance :extends "extend " :super "be a supertype of " "equal ")
+                         (t/show bound-type) ", got " (t/show actual-type))}
+
+          requires-non-null? {:message "must be non-null" :nullness? true}
+          requires-nullable? {:message "must accept nil" :nullness? true}
+          (or (= :inconclusive result) (= :inconclusive invariant-result)) {:unchecked? true}
+          (and (map? source-argument) (map? target-argument))
+          (when-let [{:keys [path]}
+                     (java/argument-nullness-conflict
+                      (:class source-argument)
+                      (java-generic-receiver (:class source-argument) (:args source-argument) (:nullness source-argument))
+                      target-argument)]
+            {:message "has incompatible nullability" :path path :nullness? true}))))))
+
+(defn- java-bound-receiver [member]
+  (if-let [bounds (:java-argument-bounds member)]
+    (assoc bounds :owner (:class bounds))
+    (t/java-receiver-arguments member)))
+
+(defn- check-java-bounds! [ctx node actual expected]
+  (let [env (:env ctx)
+        owner (:class expected)
+        problems (for [member (t/members env actual)
+                       :when (not (#{:never :any} (:t member)))
+                       :let [observed (when (= :class (:t member))
+                                        (java/super-type-arguments (:name member) (java-bound-receiver member) owner))]
+                       i (range (count (:args expected)))
+                       :let [problem (java-bound-problem env expected i (get observed i))]
+                       :when problem]
+                   [i problem])
+        [i {:keys [message path nullness?]}] (first (remove (comp :unchecked? second) problems))]
+    (when-let [assumption (and coverage/*state* (t/assumption actual))]
+      (coverage/trusted! ctx assumption))
+    (cond
+      message (apply report! ctx node "TSP2345"
+                     (str (java/short-name owner) " type argument " (str/join "." (into [(inc i)] path)) " " message)
+                     (when nullness? [:reasons #{:java-type-argument-nullness}]))
+      (seq problems) (report! ctx node "TSP210-01" (str "compatibility not checked: " (java/short-name owner) " type arguments")
+                              :severity (if (:strict (:opts ctx)) :error :warning) :reasons #{:java-type-arguments})
+      :else (when coverage/*state* (coverage/checked! ctx nil :assignment)))))
 
 (defn- check-java-generic-argument! [ctx node type class-name argument]
   (let [env (:env ctx)
@@ -5017,21 +6295,96 @@
                               (when-not (t/sub? env member {:t :class :name class-name})
                                 (.getName box))))
                           (t/members env actual)))]
-    (if wrong-box
+    (cond
+      wrong-box
       (report! ctx node "TSP2345"
                (str (java/short-name wrong-box) " cannot be stored as " (java/short-name class-name)))
-      (assignable! ctx node actual expected))))
+
+      (check-persistent-java-contents! ctx node class-name argument actual) nil
+
+      (or (seq (:variance argument))
+          (and (seq (:args argument)) (some :java-argument-bounds (t/members env actual))))
+      (when-not (:generic-failure actual) (check-java-bounds! ctx node actual argument))
+
+      :else
+      (if-let [{:keys [path required]}
+               (when argument
+                 (some (fn [member]
+                         (when (= :class (:t member))
+                           (java/argument-nullness-conflict (:name member) (t/java-receiver-arguments member) argument)))
+                       (t/members env actual)))]
+        (report! ctx node "TSP2345"
+                 (str (java/short-name class-name) " type argument " (str/join "." path)
+                      (if (= :non-null required) " must be non-null" " must accept nil"))
+                 :reasons #{:java-type-argument-nullness})
+        (assignable! ctx node actual expected)))))
+
+(defn- parameterized-java-callback [class-name argument]
+  (when-let [{:keys [name params ret] :as erased} (when (seq (:args argument))
+                                                   (java/functional-method class-name))]
+    (when-let [receiver (java/functional-receiver class-name argument)]
+      (when-let [method (some #(when (= params (:params %)) %)
+                              (java/methods-named class-name name false receiver))]
+        (let [inputs (mapv (fn [i]
+                             (when-let [{input-class :class :keys [nullness argument]} (get-in method [:generic-inputs i])]
+                               (let [nullness (or (get-in method [:parameter-nullness i]) nullness)]
+                                 (if (= "java.lang.Object" input-class)
+                                   (if (= :non-null nullness) t/some-t t/unknown)
+                                   (java-element-type [input-class nullness nil argument] (java/short-name input-class))))))
+                           (range (count params)))
+              output (:ret method)
+              nullness (or (:return-nullness method) (:type-variable-nullness method))
+              arguments (:type-arguments method)]
+          (cond-> (assoc erased :generic-input-types inputs :receiver receiver)
+            (or (not= ret output) nullness (seq arguments))
+            (assoc :generic-output {:class output
+                                    :nullness nullness
+                                    :argument (when (seq arguments)
+                                                {:class output :args arguments
+                                                 :nullness (:type-argument-nullness method)})})))))))
+
+(defn- check-parameterized-java-callback! [ctx node type class-name argument]
+  (when-let [{:keys [params generic-input-types generic-output]} (parameterized-java-callback class-name argument)]
+    (doseq [member (t/read-members (:env ctx) type)
+            :when (= :fn (:t member))
+            :let [arity (t/dispatch-arity (:arities member) (count params))]
+            :when arity]
+      (doseq [[provided expected] (map vector generic-input-types (concat (:params arity) (repeat (:rest arity))))
+              :when (and provided expected)]
+        (assignable! ctx node provided expected))
+      (when-let [{:keys [class nullness argument]} generic-output]
+        (let [result (:ret arity)]
+          (when (and (= :non-null nullness) (t/nilable? (:env ctx) (eff ctx result)))
+            (report! ctx node "TSP2531" "Java callback result may be nil"))
+          (check-java-generic-argument! ctx node result class argument))))))
 
 (defn- check-java-generic-arguments! [ctx arg-nodes arg-types candidates]
   (when (some :generic-inputs candidates)
     (doseq [[i node type] (map vector (range) arg-nodes arg-types)
-            :let [[[class-name argument] & others]
+            :let [[constraint & others]
                   (distinct (map (fn [candidate]
-                                   (let [[name _ _ argument] (get-in candidate [:generic-inputs i])]
-                                     [name argument]))
+                                   (select-keys (get-in candidate [:generic-inputs i])
+                                                [:class :argument :callback-argument :null-only? :alternatives]))
                                  candidates))]
-            :when (and class-name (empty? others))]
-      (check-java-generic-argument! ctx node type class-name argument))))
+            :when (empty? others)]
+      (cond
+        (:null-only? constraint)
+        (assignable! ctx node type t/nil-t)
+
+        (seq (:alternatives constraint))
+        (doseq [argument (sort-by pr-str (:alternatives constraint))]
+          (check-java-generic-argument! ctx node type (t/java-argument-class argument) (when (map? argument) argument)))
+
+        :else
+        (let [{class-name :class :keys [argument callback-argument]} constraint
+              callback-type (or callback-argument argument)
+              callback-class (or (:class callback-argument) class-name)]
+          (cond
+            (and callback-type (some #(= :fn (:t %)) (t/read-members (:env ctx) type))
+                 (java/functional-method callback-class))
+            (check-parameterized-java-callback! ctx node type callback-class callback-type)
+
+            class-name (check-java-generic-argument! ctx node type class-name argument)))))))
 
 (defn- compiler-java-argument [ctx {:keys [op val] :as node}]
   (or (some-> (compiler-value-class ctx node) t/load-class)
@@ -5143,27 +6496,53 @@
       (some #(or (= :fn (:t %)) (java-arg-ok? ctx % pclass))
             (t/members (:env ctx) ty))))
 
+(defn- java-callback-argument [method position]
+  (let [{:keys [callback-argument argument]} (get-in method [:generic-inputs position])]
+    (or callback-argument argument)))
+
 (defn- java-callback-context [fits i]
   (let [methods (mapv (fn [candidate]
-                        (when-let [method (java/functional-method (nth (:params candidate) i))]
-                          (assoc method :input-types (get-in candidate [:callback-input-types i]))))
+                        (let [class-name (nth (:params candidate) i)]
+                          (when-let [{:keys [params] :as method} (java/functional-method class-name)]
+                            (let [generic (parameterized-java-callback class-name (java-callback-argument candidate i))
+                                  known (get-in candidate [:callback-input-types i])]
+                              (assoc method :input-types
+                                     (mapv (fn [j physical]
+                                             (or (when (= "java.util.Optional" (:declaring candidate)) (get known j))
+                                                 (get (:generic-input-types generic) j)
+                                                 (get known j) (functional-input-type physical)))
+                                           (range) params))))))
                       fits)]
     (when (and (seq methods) (every? some? methods) (apply = (map (juxt :params :input-types) methods)))
-      {:t :fn :arities [{:params (or (:input-types (first methods))
-                                     (mapv functional-input-type (:params (first methods))))
-                         :ret t/unknown}]})))
+      {:t :fn :arities [{:params (:input-types (first methods)) :ret t/unknown}]})))
+
+(defn- java-reify-context [fits i]
+  (let [[argument & others] (distinct (map #(java-callback-argument % i) fits))]
+    (when (and argument (empty? others))
+      (when-let [callback (parameterized-java-callback (:class argument) argument)]
+        {:argument argument :callback callback}))))
 
 (defn- infer-java-arguments [ctx args candidates]
   (let [fits (filterv #(= (count args) (count (:params %))) candidates)
         infer-argument (fn [arg] (java-expression-type arg (infer ctx arg)))
         pending (mapv (fn [i arg]
-                        (and (seq fits) (callback-node? ctx arg)
-                             (some #(java/functional-method (nth (:params %) i)) fits)))
+                        (cond
+                          (and (seq fits) (callback-node? ctx arg)
+                               (some #(java/functional-method (nth (:params %) i)) fits)) :fn
+                          (and (= 'reify (builtin-head ctx arg))
+                               (some #(java-callback-argument % i) fits)) :reify))
                       (range) args)]
     (if (some identity pending)
       (let [types (mapv #(when-not %2 (infer-argument %1)) args pending)
             possible (filterv #(every? identity (map (partial possible-java-argument? ctx) types (:params %))) fits)]
-        (mapv (fn [i arg ty] (or ty (infer ctx arg (java-callback-context possible i)))) (range) args types))
+        (mapv (fn [i arg ty kind]
+                (case kind
+                  :fn (infer ctx arg (java-callback-context possible i))
+                  :reify (if-let [target (java-reify-context possible i)]
+                           (java-expression-type arg (infer (assoc ctx ::java-reify-context [arg target]) arg))
+                           (infer-argument arg))
+                  ty))
+              (range) args types pending))
       (mapv infer-argument args))))
 
 (defn- java-receiver-fact [ctx receiver cname owner fact]
@@ -5172,40 +6551,282 @@
       (fact (t/remove-nil env receiver)))))
 
 (defn- java-receiver-element [ctx receiver cname owner]
-  (java-receiver-fact ctx receiver cname owner java-element-info))
+  (java-receiver-fact ctx receiver cname owner #(java-element-info % owner)))
+
+(defn- java-callback-return [ctx callback arity]
+  (let [members (t/read-members (:env ctx) (eff ctx callback))
+        signatures (map #(when (= :fn (:t %)) (seq (matching-arities % arity))) members)]
+    (when (and (seq members) (every? some? signatures))
+      (apply t/union (map #(eff ctx (:ret %)) (mapcat identity signatures))))))
+
+(defn- optional-mapped-result [ctx presence returned]
+  (let [empty (java-optional-result ctx :empty t/never)
+        mapped (if (= t/never returned) t/never (java-optional-factory-result ctx "ofNullable" returned))]
+    (case presence
+      :empty empty
+      :present mapped
+      (t/union mapped empty))))
+
+(defn- optional-filtered-result [ctx presence value returned]
+  (cond
+    (or (= :empty presence) (= (t/lit false) returned)) (java-optional-result ctx :empty t/never)
+    (= t/never returned) (if (= :present presence) t/never (java-optional-result ctx :empty t/never))
+    :else (java-optional-result ctx (if (= (t/lit true) returned) presence :maybe) value)))
+
+(defn- optional-callback-result [ctx node name returned]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        expected (t/class-type "java.util.Optional")
+        unknown-result (java-optional-result ctx :maybe t/unknown)]
+    (if returned
+      (let [present (java-required-value ctx returned)]
+        (when (t/nilable? env returned)
+          (report! ctx node "TSP2531" (str "Optional." name " callback may return nil")))
+        (when-not (= t/never present) (assignable! ctx node present expected))
+        (t/with-assumption
+         (apply t/union
+                (for [member (t/read-members env present)]
+                  (cond
+                    (java-optional-facts ctx member) member
+                    (= :never (:t member)) t/never
+                    (or (not= :mismatch (:status (t/sub-result env member expected)))
+                        (t/sub? env expected member)) unknown-result
+                    :else t/never)))
+         (t/assumption returned)))
+      unknown-result)))
+
+(defn- java-count-result [ret lower upper]
+  (let [int? (= "int" ret)]
+    (when (and upper (<= upper (if int? Integer/MAX_VALUE Long/MAX_VALUE)))
+      (if (= lower upper)
+        (if int? (t/lit (int lower)) (t/lit (long lower)))
+        (assoc (t/fixed-int-range lower (inc' upper))
+               :java-boxed-class (if int? "java.lang.Integer" "java.lang.Long"))))))
+
+(defn- java-optional-method-result [ctx node receiver method arg-nodes arg-types]
+  (when (and receiver (= "java.util.Optional" (:declaring method)))
+    (when-let [operation (case [(:name method) (:params method)]
+                           (["get" []] ["orElseThrow" []]) :value
+                           ["orElse" ["java.lang.Object"]] :fallback
+                           ["orElseGet" ["java.util.function.Supplier"]] :supplier
+                           ["map" ["java.util.function.Function"]] :map
+                           ["flatMap" ["java.util.function.Function"]] :flat-map
+                           ["or" ["java.util.function.Supplier"]] :or
+                           ["filter" ["java.util.function.Predicate"]] :filter
+                           ["isEmpty" []] :empty
+                           ["isPresent" []] :present
+                           nil)]
+      (let [facts (keep #(java-optional-facts ctx %) (t/read-members (:env ctx) receiver))
+            arg (first arg-types)
+            callback? (#{:supplier :map :filter :flat-map :or} operation)
+            return-type (when callback? (java-callback-return ctx arg (if (#{:supplier :or} operation) 0 1)))
+            called? (case operation
+                      :flat-map (some #(not= :empty (:presence %)) facts)
+                      :or (some #(not= :present (:presence %)) facts)
+                      false)
+            optional-return (when called? (optional-callback-result ctx (first arg-nodes) (:name method) return-type))
+            nullable-supplier? (and (= :supplier operation) (some #(not= :present (:presence %)) facts)
+                                    (some #(= :nil (:t %)) (t/read-members (assoc (:env ctx) :strict-nil true) arg)))
+            fallback (if (= :supplier operation)
+                       (if (= t/nil-t arg) t/never (or return-type t/unknown))
+                       arg)]
+        (when (seq facts)
+          (when (and (= :value operation) (every? #(= :empty (:presence %)) facts))
+            (report! ctx node "TSP2345" (str "Optional." (:name method) " requires a present value")))
+          (when nullable-supplier?
+            (report! ctx (first arg-nodes) "TSP2531" "Optional.orElseGet requires a supplier when empty"))
+          (t/with-assumption
+           (if (and (#{:map :filter :flat-map :or} operation) (= t/nil-t arg))
+             t/never
+             (apply t/union
+                    (for [{:keys [presence value]} facts]
+                      (case operation
+                        :value value
+                        (:fallback :supplier) (case presence
+                                                :present value
+                                                :empty fallback
+                                                (t/union value fallback))
+                        :map (optional-mapped-result ctx presence (or return-type t/unknown))
+                        :filter (optional-filtered-result ctx presence value return-type)
+                        :flat-map (case presence
+                                    :present optional-return
+                                    :empty (java-optional-result ctx :empty t/never)
+                                    (t/union optional-return (java-optional-result ctx :empty t/never)))
+                        :or (case presence
+                              :empty optional-return
+                              :present (java-optional-result ctx :present value)
+                              (t/union (java-optional-result ctx :present value) optional-return))
+                        (if (= :maybe presence) (t/prim :boolean) (t/lit (= operation presence)))))))
+           (or (t/assumption receiver) (some t/assumption arg-types))))))))
+
+(defn- java-list-method-result [ctx node receiver cname {:keys [name params ret]} arg-nodes arg-types]
+  (when-let [operation (case [name params]
+                         ["size" []] :size
+                         ["isEmpty" []] :empty
+                         ["get" ["int"]] :index
+                         ["getFirst" []] :first
+                         ["getLast" []] :last
+                         ["subList" ["int" "int"]] :slice
+                         ["reversed" []] :reverse
+                         (["add" ["java.lang.Object"]] ["add" ["int" "java.lang.Object"]]
+                          ["addFirst" ["java.lang.Object"]] ["addLast" ["java.lang.Object"]]
+                          ["set" ["int" "java.lang.Object"]] ["remove" ["int"]]
+                          ["removeFirst" []] ["removeLast" []]) :mutate
+                         nil)]
+    (java-receiver-fact
+     ctx receiver cname "java.util.List"
+     (fn [type]
+       (let [env (:env ctx)
+             members (t/read-members env type)
+             items (ordered-list-items type)
+             [lower upper] (length/bounds type)
+             size (when (= lower upper) upper)
+             [from to] (map (fn [argument]
+                              (let [value (:val (t/resolve-t (:env ctx) argument))]
+                                (when (and (integer? value) (<= Integer/MIN_VALUE value Integer/MAX_VALUE)) (int value))))
+                            arg-types)
+             index (case operation :first 0 :last (some-> size dec) :index from nil)
+             view-type (cond-> (annotated-java-type ret :non-null nil)
+                         (:java-factory-list? type) (assoc :java-factory-list? true)
+                         (and (= :slice operation) (:java-random-access-list? type))
+                         (assoc :java-random-access-list? true))
+             view (fn [items] (with-java-list-items view-type items))
+             fallback (cond-> view-type
+                        (:java-list-elements type) (assoc :java-list-elements (:java-list-elements type)))
+             failed (fn [site message] (report! ctx site "TSP330-02" message) t/never)
+             result (case operation
+                      (:size :empty)
+                      (let [results (for [member members
+                                          :let [[lo hi] (length/bounds member)]]
+                                      (case operation
+                                        :size (java-count-result "int" lo hi)
+                                        :empty (cond (= 0 hi) (t/lit true) (pos? lo) (t/lit false))))]
+                        (when (every? some? results) (apply t/union results)))
+
+                      :mutate
+                      (when (and (seq members) (every? :java-factory-list? members))
+                        (report! ctx node "TSP2345" (str "List." name " cannot modify an unmodifiable list"))
+                        t/never)
+
+                      :slice
+                      (cond
+                        (not (and (some? from) (some? to))) fallback
+                        (or (not (<= 0 from to)) (and upper (> to upper)))
+                        (failed node (str "List.subList range [" from ", " to ") is invalid"
+                                          (when upper (str " for size " (length/describe type)))))
+                        items (view (subvec items from to))
+                        (= from to) (view [])
+                        :else (length/with-bounds fallback (- to from) (- to from)))
+
+                      :reverse (if items (view (vec (rseq items))) (length/with-bounds fallback lower upper))
+
+                      (cond
+                        (and (some? index) (or (neg? index) (and upper (>= index upper))))
+                        (failed (or (first arg-nodes) node)
+                                (str "List." name " index " index " is out of bounds"
+                                     (when upper (str " for size " (length/describe type)))))
+                        (and items (some? index)) (nth items index)
+                        :else (:java-list-elements type)))]
+         (when result
+           (t/with-assumption result (or (t/assumption type) (some t/assumption arg-types)))))))))
 
 (defn- java-receiver-map-entry [ctx receiver cname i]
   (java-receiver-fact ctx receiver cname "java.util.Map" #(java-map-entry-info % i)))
+
+(defn- covariant-write-input [members upper-bound]
+  (when (some upper-bound members)
+    {:null-only? true}))
+
+(defn- java-input-from-element [[class-name nullness _ argument upper-bound :as info]]
+  (when info
+    (cond-> {:class class-name :nullness nullness :argument argument}
+      upper-bound (assoc :null-only? true))))
+
+(defn- java-write-input [members slot input]
+  (let [types (into #{} (mapcat #(get (t/java-write-argument-types %) slot)) members)]
+    (cond-> input
+      (some #(contains? (t/java-non-null-write-args %) slot) members) (assoc :nullness :non-null)
+      (and (seq types) (or (not (:class input)) (next types))) (assoc :alternatives types))))
 
 (defn- java-collection-write-inputs [ctx receiver cname mname params]
   (let [[owner i] (case [mname params]
                     ["add" ["java.lang.Object"]]
                     [(if (t/sub? {} (t/class-type cname) (t/class-type "java.util.ListIterator"))
                        "java.util.ListIterator" "java.util.Collection") 0]
+                    ["offer" ["java.lang.Object"]] ["java.util.Queue" 0]
+                    (["addFirst" ["java.lang.Object"]] ["addLast" ["java.lang.Object"]])
+                    ["java.util.SequencedCollection" 0]
+                    (["offerFirst" ["java.lang.Object"]] ["offerLast" ["java.lang.Object"]]
+                     ["push" ["java.lang.Object"]]) ["java.util.Deque" 0]
+                    (["put" ["java.lang.Object"]] ["offer" ["java.lang.Object" "long" "java.util.concurrent.TimeUnit"]])
+                    ["java.util.concurrent.BlockingQueue" 0]
+                    (["putFirst" ["java.lang.Object"]] ["putLast" ["java.lang.Object"]]
+                     ["offerFirst" ["java.lang.Object" "long" "java.util.concurrent.TimeUnit"]]
+                     ["offerLast" ["java.lang.Object" "long" "java.util.concurrent.TimeUnit"]])
+                    ["java.util.concurrent.BlockingDeque" 0]
+                    (["transfer" ["java.lang.Object"]] ["tryTransfer" ["java.lang.Object"]]
+                     ["tryTransfer" ["java.lang.Object" "long" "java.util.concurrent.TimeUnit"]])
+                    ["java.util.concurrent.TransferQueue" 0]
                     ["set" ["java.lang.Object"]] ["java.util.ListIterator" 0]
                     (["add" ["int" "java.lang.Object"]]
                      ["set" ["int" "java.lang.Object"]]) ["java.util.List" 1]
                     nil)]
     (when owner
-      (when-let [element (java-receiver-element ctx receiver cname owner)]
-        {i element}))))
+      (let [members (java-receiver-fact ctx receiver cname owner #(t/read-members (:env ctx) %))]
+        (when-let [element (java-write-input members 0
+                                            (or (covariant-write-input members :java-element-upper-bound)
+                                                (java-input-from-element (java-receiver-element ctx receiver cname owner))))]
+          {i element})))))
 
 (defn- java-map-write-inputs [ctx receiver cname mname params]
   (if (= [mname params] ["setValue" ["java.lang.Object"]])
-    (when-let [entry (java-receiver-fact ctx receiver cname "java.util.Map$Entry" #(second (:java-entry-fields %)))]
-      {0 entry})
+    (java-receiver-fact ctx receiver cname "java.util.Map$Entry"
+                        (fn [type]
+                          (when-let [input (java-write-input (t/read-members (:env ctx) type) 1
+                                                            (java-input-from-element (second (:java-entry-fields type))))]
+                            {0 input})))
     (let [positions (case [mname params]
                       (["put" ["java.lang.Object" "java.lang.Object"]]
                        ["putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
                        ["replace" ["java.lang.Object" "java.lang.Object"]]) [0 1]
                       ["replace" ["java.lang.Object" "java.lang.Object" "java.lang.Object"]] [0 1 1]
-                      nil)]
+                      nil)
+          members (when positions
+                    (java-receiver-fact ctx receiver cname "java.util.Map" #(t/read-members (:env ctx) %)))]
       (not-empty
        (into {}
              (keep-indexed (fn [i position]
-                             (when-let [entry (java-receiver-map-entry ctx receiver cname position)]
-                               [i entry])))
+                             (let [entry (or (covariant-write-input members #(java-map-upper-bound % position))
+                                             (java-input-from-element (java-receiver-map-entry ctx receiver cname position)))]
+                               (when-let [entry (java-write-input members position entry)]
+                                 [i entry]))))
              positions)))))
+
+(defn- java-bulk-write-inputs [ctx receiver cname mname params]
+  (when-let [[owner source-class argument-position arity]
+             (case [mname params]
+               ["addAll" ["java.util.Collection"]] ["java.util.Collection" "java.util.Collection" 0 1]
+               ["addAll" ["int" "java.util.Collection"]] ["java.util.List" "java.util.Collection" 1 1]
+               ["putAll" ["java.util.Map"]] ["java.util.Map" "java.util.Map" 0 2]
+               nil)]
+    (let [members (java-receiver-fact ctx receiver cname owner #(t/read-members (:env ctx) %))]
+      (when (some #(or (:java-write-argument-types %) (:java-write-non-null-args %)
+                       (:java-element-upper-bound %) (:java-map-covariant-slots %)) members)
+        (let [requirements
+              (for [slot (range arity)
+                    :let [{:keys [alternatives nullness]} (java-write-input members slot nil)
+                          upper-bound? (some (if (= 1 arity) :java-element-upper-bound
+                                                 #(contains? (:java-map-covariant-slots %) slot)) members)
+                          variance (if upper-bound? :null-only :extends)]
+                    argument (cond
+                               upper-bound? ["java.lang.Object"]
+                               (seq alternatives) alternatives
+                               nullness ["java.lang.Object"])]
+                {:class source-class
+                 :args (assoc (vec (repeat arity "java.lang.Object")) slot argument)
+                 :nullness (assoc (vec (repeat arity nil)) slot nullness)
+                 :variance (assoc (vec (repeat arity :unbounded)) slot variance)})]
+          (when (seq requirements)
+            {argument-position {:class source-class :alternatives (set requirements)}}))))))
 
 (defn- java-read-element [ctx receiver cname mname params]
   (case [mname params]
@@ -5214,6 +6835,11 @@
     ["previous" []] (java-receiver-element ctx receiver cname "java.util.ListIterator")
     (["get" ["int"]] ["set" ["int" "java.lang.Object"]])
     (java-receiver-element ctx receiver cname "java.util.List")
+    (["peek" []] ["poll" []] ["poll" ["long" "java.util.concurrent.TimeUnit"]])
+    (some-> (java-receiver-element ctx receiver cname "java.util.Queue") (assoc 1 nil))
+    (["peekFirst" []] ["peekLast" []] ["pollFirst" []] ["pollLast" []]
+     ["pollFirst" ["long" "java.util.concurrent.TimeUnit"]] ["pollLast" ["long" "java.util.concurrent.TimeUnit"]])
+    (some-> (java-receiver-element ctx receiver cname "java.util.Deque") (assoc 1 nil))
     (["get" ["java.lang.Object"]]
      ["remove" ["java.lang.Object"]]
      ["put" ["java.lang.Object" "java.lang.Object"]]
@@ -5230,6 +6856,8 @@
                         (java-receiver-element ctx receiver cname "java.util.stream.Stream"))
     (["listIterator" []] ["listIterator" ["int"]])
     (java-receiver-element ctx receiver cname "java.util.List")
+    ["subList" ["int" "int"]] (java-receiver-element ctx receiver cname "java.util.List")
+    ["reversed" []] (java-receiver-element ctx receiver cname "java.util.SequencedCollection")
     (["stream" []] ["parallelStream" []])
     (java-receiver-element ctx receiver cname "java.util.Collection")
     ["filter" ["java.util.function.Predicate"]]
@@ -5253,18 +6881,91 @@
             (cond-> [declared nullness] (and same-class? fields) (conj fields)))))
       inherited)))
 
+(defn- java-view-upper-bound [ctx receiver cname {:keys [name params] :as method}]
+  (or (:element-upper-bound method)
+      (when-let [slot (case [name params]
+                        ["keySet" []] 0
+                        ["values" []] 1
+                        nil)]
+        (java-receiver-fact ctx receiver cname "java.util.Map" #(java-map-upper-bound % slot)))
+      (let [owners (case [name params]
+                     ["iterator" []] ["java.lang.Iterable" "java.util.stream.Stream"]
+                     (["listIterator" []] ["listIterator" ["int"]] ["subList" ["int" "int"]]) ["java.util.List"]
+                     ["reversed" []] ["java.util.SequencedCollection"]
+                     (["stream" []] ["parallelStream" []]) ["java.util.Collection"]
+                     ["filter" ["java.util.function.Predicate"]] ["java.util.stream.Stream"]
+                     nil)]
+        (some #(java-receiver-fact ctx receiver cname % :java-element-upper-bound) owners))))
+
+(defn- java-view-write-facts [ctx receiver cname {:keys [name params]}]
+  (let [collection-owner (case [name params]
+                           (["listIterator" []] ["listIterator" ["int"]] ["subList" ["int" "int"]]) "java.util.List"
+                           ["reversed" []] "java.util.SequencedCollection"
+                           nil)]
+    (cond
+      collection-owner
+      (java-receiver-fact ctx receiver cname collection-owner
+                          #(select-keys % [:java-write-non-null-args :java-write-argument-types]))
+
+      (#{["keySet" []] ["values" []]} [name params])
+      (let [slot (if (= "keySet" name) 0 1)]
+        (java-receiver-fact ctx receiver cname "java.util.Map"
+                            #(let [types (get (:java-write-argument-types %) slot)]
+                               (cond-> {}
+                                 (contains? (t/java-non-null-write-args %) slot) (assoc :java-write-non-null-args #{0})
+                                 (seq types) (assoc :java-write-argument-types {0 types}))))))))
+
+(defn- java-view-argument-bounds [ctx receiver cname {:keys [name params ret argument-bounds]}]
+  (or argument-bounds
+      (when (and (= "java.util.List" ret) (#{["subList" ["int" "int"]] ["reversed" []]} [name params]))
+        (java-receiver-fact
+         ctx receiver cname ret
+         (fn [member]
+           (when (:java-argument-bounds member)
+             (let [[slot] (java/super-type-arguments (:name member) (java-bound-receiver member) ret)]
+               (when (:variance slot)
+                 {:class ret :args [(:argument slot)] :variance [(:variance slot)] :nullness [(:nullness slot)]}))))))))
+
+(defn- java-map-content-members [ctx receiver]
+  (let [members (remove #(= :nil (:t %)) (t/read-members (:env ctx) receiver))]
+    (when (and (seq members) (every? :java-map-content members)) members)))
+
+(defn- java-map-callback-values [ctx receiver name params]
+  (when (and receiver (= ["forEach" ["java.util.function.BiConsumer"]] [name params]))
+    (when-let [members (java-map-content-members ctx receiver)]
+      (let [contents (map :java-map-content members)]
+        [(apply t/union (map :keys contents)) (apply t/union (map :values contents))]))))
+
+(defn- java-stream-callback? [name params]
+  (#{["map" ["java.util.function.Function"]] ["filter" ["java.util.function.Predicate"]]} [name params]))
+
+(defn- java-stream-callback-values [ctx receiver cname name params]
+  (when (and receiver (java-stream-callback? name params)
+             (t/sub? (:env ctx) (t/class-type cname) (t/class-type "java.util.stream.Stream")))
+    (let [members (remove #(= :nil (:t %)) (t/read-members (:env ctx) receiver))]
+      (when (and (seq members) (every? :java-element-value members))
+        (let [element (apply t/union (map :java-element-value members))]
+          (when-not (= t/never element) [element]))))))
+
 (defn- java-callback-inputs [ctx receiver cname mname params]
-  (let [elements (case [mname params]
-                  ["forEach" ["java.util.function.Consumer"]]
-                  [(java-receiver-element ctx receiver cname "java.lang.Iterable")]
-                  ["filter" ["java.util.function.Predicate"]]
-                  [(java-receiver-element ctx receiver cname "java.util.stream.Stream")]
-                  ["forEach" ["java.util.function.BiConsumer"]]
-                  [(java-receiver-map-entry ctx receiver cname 0)
-                   (java-receiver-map-entry ctx receiver cname 1)]
-                  nil)]
-    (when (some some? elements)
-      (mapv #(java-element-type % (some-> (first %) java/short-name)) elements))))
+  (or (java-map-callback-values ctx receiver mname params)
+      (java-stream-callback-values ctx receiver cname mname params)
+      (if (and (= "java.util.Optional" cname)
+               (#{["map" ["java.util.function.Function"]] ["flatMap" ["java.util.function.Function"]]
+                  ["filter" ["java.util.function.Predicate"]]} [mname params]))
+        (let [value (apply t/union (keep #(:value (java-optional-facts ctx %)) (t/read-members (:env ctx) receiver)))]
+          (when-not (= t/never value) [value]))
+        (let [elements (case [mname params]
+                         ["forEach" ["java.util.function.Consumer"]]
+                         [(java-receiver-element ctx receiver cname "java.lang.Iterable")]
+                         ["filter" ["java.util.function.Predicate"]]
+                         [(java-receiver-element ctx receiver cname "java.util.stream.Stream")]
+                         ["forEach" ["java.util.function.BiConsumer"]]
+                         [(java-receiver-map-entry ctx receiver cname 0)
+                          (java-receiver-map-entry ctx receiver cname 1)]
+                         nil)]
+          (when (some some? elements)
+            (mapv #(java-element-type % (some-> (first %) java/short-name)) elements))))))
 
 (defn- unavailable-java-contract! [ctx node cname reason]
   (let [code (if (#{:class-not-found :class-dependency-not-found} reason) "TSP510-01" "TSP510-02")]
@@ -5273,22 +6974,305 @@
       (report! ctx node code (str "cannot read JVM contract for " cname " (" (name reason) ")")
                :severity :warning :reasons #{reason}))))
 
+(defn- java-map-default-method? [ctx cname method]
+  (and (= "getOrDefault" (:name method))
+       (= "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;" (:descriptor method))
+       (not= :non-null (:return-nullness method))
+       (t/sub? (:env ctx) (t/class-type (:lookup-class method cname)) (t/class-type "java.util.Map"))))
+
+(defn- java-map-key-presence [{:keys [type optional?]}]
+  (cond (= t/never type) false
+        (not optional?) true))
+
+(defn- java-map-method-result [ctx node receiver {:keys [name params ret]} args]
+  (when-let [operation (case [name params]
+                         (["get" ["java.lang.Object"]] ["getOrDefault" ["java.lang.Object" "java.lang.Object"]]) :lookup
+                         ["containsKey" ["java.lang.Object"]] :contains
+                         ["size" []] :size
+                         ["isEmpty" []] :empty
+                         (["keySet" []] ["values" []] ["entrySet" []]) :view
+                         (["put" ["java.lang.Object" "java.lang.Object"]]
+                          ["putAll" ["java.util.Map"]] ["clear" []]
+                          ["putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
+                          ["remove" ["java.lang.Object"]] ["remove" ["java.lang.Object" "java.lang.Object"]]
+                          ["replace" ["java.lang.Object" "java.lang.Object"]]
+                          ["replace" ["java.lang.Object" "java.lang.Object" "java.lang.Object"]]
+                          ["compute" ["java.lang.Object" "java.util.function.BiFunction"]]
+                          ["computeIfAbsent" ["java.lang.Object" "java.util.function.Function"]]
+                          ["computeIfPresent" ["java.lang.Object" "java.util.function.BiFunction"]]
+                          ["merge" ["java.lang.Object" "java.lang.Object" "java.util.function.BiFunction"]]
+                          ["replaceAll" ["java.util.function.BiFunction"]]) :mutate
+                         nil)]
+    (when-let [members (java-map-content-members ctx receiver)]
+      (if (= :mutate operation)
+        (when (every? #(get-in % [:java-map-content :unmodifiable?]) members)
+          (report! ctx node "TSP2345" (str "Map." name " cannot modify an unmodifiable map"))
+          t/never)
+        (let [results (for [member members]
+                        (case operation
+                          :size (apply java-count-result "int" (length/bounds member))
+                          :empty (let [[lo hi] (length/bounds member)]
+                                   (cond (= 0 hi) (t/lit true) (pos? lo) (t/lit false)))
+                          :view (let [element (case name
+                                                "keySet" (java-map-entry-type member 0)
+                                                "values" (java-map-entry-type member 1)
+                                                (java-map-content-entry member))]
+                                  (apply length/with-bounds
+                                         (assoc (annotated-java-type ret :non-null nil) :java-element-value element)
+                                         (length/bounds member)))
+                          :contains (let [present? (java-map-key-presence (java-map-content-lookup ctx member (first args)))]
+                                      (if (some? present?) (t/lit present?) (t/prim :boolean)))
+                          :lookup (let [{:keys [type optional?]} (java-map-content-lookup ctx member (first args))]
+                                    (if optional? (t/union type (get args 1 t/nil-t)) type))))]
+          (when (every? some? results)
+            (t/with-assumption (apply t/union results) (or (t/assumption receiver) (some t/assumption args)))))))))
+
+(defn- java-element-method-result [ctx receiver cname {:keys [name params ret]}]
+  (case [name params]
+    ["iterator" []]
+    (when-let [element (or (java-receiver-fact ctx receiver cname "java.lang.Iterable" :java-element-value)
+                          (java-receiver-fact ctx receiver cname "java.util.stream.BaseStream" :java-element-value))]
+      (assoc (annotated-java-type ret :non-null nil) :java-element-value element))
+
+    ["next" []]
+    (java-receiver-fact ctx receiver cname "java.util.Iterator" :java-element-value)
+
+    (["size" []] ["isEmpty" []])
+    (java-receiver-fact ctx receiver cname "java.util.Collection"
+                        (fn [type]
+                          (when (:java-element-value type)
+                            (let [[lower upper] (length/bounds type)]
+                              (if (= "size" name)
+                                (java-count-result "int" lower upper)
+                                (cond (= 0 upper) (t/lit true) (pos? lower) (t/lit false)))))))
+
+    nil))
+
+(def ^:private throwable-cause-type (t/union t/nil-t (t/class-type "java.lang.Throwable")))
+(def ^:private throwable-message-type (t/union t/nil-t (t/prim :string)))
+
+(defn- stored-exception-value [ctx value expected]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        value (t/resolve-t env value)]
+    (if (guards/proves? env value expected) value expected)))
+
+(defn- java-exception-value [cname fields arguments]
+  (t/with-assumption
+   (vary-meta (assoc (annotated-java-type cname :non-null nil) :java-exception fields)
+              assoc ::exact-jvm-class true)
+   (some t/assumption arguments)))
+
+(defn- exception-info-value [ctx [message data cause :as arguments]]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        map-type (t/prim :map)
+        data (apply t/union
+                    (for [member (t/read-members env data)]
+                      (cond
+                        (= t/nil-t member) empty-map-shape
+                        (guards/proves? env member map-type) (dissoc member :fresh)
+                        :else map-type)))
+        fields {:data data
+                :message (stored-exception-value ctx message throwable-message-type)
+                :cause (stored-exception-value ctx (or cause t/nil-t) throwable-cause-type)}]
+    (java-exception-value "clojure.lang.ExceptionInfo" fields arguments)))
+
+(defn- standard-exception-constructor-result [ctx cname candidates [message cause :as arguments]]
+  (when (and (#{"java.lang.Throwable" "java.lang.Exception" "java.lang.RuntimeException"
+                "java.lang.IllegalArgumentException" "java.lang.IllegalStateException"
+                "java.lang.UnsupportedOperationException" "java.lang.NumberFormatException"} cname)
+             (= 1 (count candidates)))
+    (let [fields (case (:params (first candidates))
+                   [] {:message t/nil-t}
+                   ["java.lang.String"] {:message (stored-exception-value ctx message throwable-message-type)}
+                   ["java.lang.String" "java.lang.Throwable"]
+                   {:message (stored-exception-value ctx message throwable-message-type)
+                    :cause (stored-exception-value ctx cause throwable-cause-type)}
+                   ["java.lang.Throwable"]
+                   {:message (if (= t/nil-t message) t/nil-t throwable-message-type)
+                    :cause (stored-exception-value ctx message throwable-cause-type)}
+                   nil)]
+      (when fields (java-exception-value cname fields arguments)))))
+
+(defn- java-exception-method-result [ctx node receiver cname {:keys [name params]} arguments]
+  (if (= ["initCause" ["java.lang.Throwable"]] [name params])
+    (java-receiver-fact
+     ctx receiver cname "java.lang.Throwable"
+     (fn [type]
+       (when-let [fields (:java-exception type)]
+         (if (contains? fields :cause)
+           (do (report! ctx node "TSP2345" "Throwable.initCause requires an uninitialized cause") t/never)
+           (let [cause (first arguments)]
+             (t/with-assumption
+              (assoc-in type [:java-exception :cause] (stored-exception-value ctx cause throwable-cause-type))
+              (or (t/assumption receiver) (t/assumption cause))))))))
+    (when (empty? params)
+      (when-let [[owner key] (case name
+                               ("getMessage" "getLocalizedMessage") ["java.lang.Throwable" :message]
+                               "getCause" ["java.lang.Throwable" :cause]
+                               "getData" ["clojure.lang.IExceptionInfo" :data]
+                               nil)]
+        (java-receiver-fact ctx receiver cname owner #(get-in % [:java-exception key]))))))
+
+(defn- java-stream-method-result [ctx node receiver cname {:keys [name params]}]
+  (when-let [operation (case [name params]
+                         (["stream" []] ["parallelStream" []]) :source
+                         ["count" []] :count
+                         ["toList" []] :list
+                         (["findFirst" []] ["findAny" []]) :find
+                         nil)]
+    (let [env (:env ctx)
+          members (remove #(= :nil (:t %)) (t/read-members env receiver))
+          owner (t/class-type cname)
+          optional? (= "java.util.Optional" cname)
+          collection? (and (= :source operation) (t/sub? env owner (t/class-type "java.util.Collection")))
+          stream? (and (not= :source operation) (t/sub? env owner (t/class-type "java.util.stream.Stream")))]
+      (when (and (seq members) (or (and (= :source operation) optional?) collection? stream?))
+        (let [results (for [member members
+                            :let [[lower upper] (length/bounds member)
+                                  element (or (:java-element-value member) (:java-list-elements member))]]
+                        (case operation
+                          :source (if optional?
+                                    (some-> (java-optional-facts ctx member) java-optional-stream)
+                                    (when element (java-stream-result element lower upper)))
+                          :count (when element (java-count-result "long" lower upper))
+                          :list (when element
+                                  (if (and (= t/never element) (pos? lower))
+                                    t/never
+                                    (length/with-bounds
+                                     (assoc (annotated-java-type "java.util.List" :non-null nil)
+                                            :java-list-elements element :java-factory-list? true)
+                                     lower (if (= t/never element) 0 upper))))
+                          :find (when element
+                                  (if (= 0 upper)
+                                    (java-optional-result ctx :empty t/never)
+                                    (let [present (java-required-value ctx element)]
+                                      (when (t/nilable? (assoc env :strict-nil true) element)
+                                        (report! ctx node "TSP2531" (str "Stream." name " may select nil")))
+                                      (cond
+                                        (not= t/never present) (java-optional-result ctx (if (pos? lower) :present :maybe) present)
+                                        (zero? lower) (java-optional-result ctx :empty t/never)
+                                        :else t/never))))))]
+          (when (every? some? results)
+            (t/with-assumption (apply t/union results) (t/assumption receiver))))))))
+
+(defn- java-stream-filtered [element lower upper returned split]
+  (cond
+    (= (t/lit true) returned) (java-stream-result element lower upper)
+    (= (t/lit false) returned) (java-stream-result t/never 0 0)
+    :else
+    (let [[kept rejected] (if split (split element) [element element])]
+      (if (= t/never kept)
+        (java-stream-result t/never 0 0)
+        (java-stream-result kept (if (= t/never rejected) lower 0) upper)))))
+
+(defn- java-stream-intermediate-result [ctx node receiver cname {:keys [name params]} arg-nodes arg-types]
+  (when-let [operation (case [name params]
+                         ["map" ["java.util.function.Function"]] :map
+                         ["filter" ["java.util.function.Predicate"]] :filter
+                         ["limit" ["long"]] :limit
+                         ["skip" ["long"]] :skip
+                         nil)]
+    (let [env (:env ctx)]
+      (when (t/sub? env (t/class-type cname) (t/class-type "java.util.stream.Stream"))
+        (let [members (remove #(= :nil (:t %)) (t/read-members env receiver))
+              input (first arg-types)
+              slicing? (#{:limit :skip} operation)
+              literal (when slicing? (:val (t/resolve-t env input)))
+              index (when (and (integer? literal) (<= Long/MIN_VALUE literal Long/MAX_VALUE)) (long literal))]
+          (cond
+            (and index (neg? index))
+            (do (report! ctx (or (first arg-nodes) node) "TSP2345" (str "Stream." name " requires a non-negative size"))
+                t/never)
+            (and (not slicing?) (= t/nil-t input)) t/never
+            (and (= :limit operation) (= 0 index)) (java-stream-result t/never 0 0)
+            (and (seq members) (every? :java-element-value members))
+            (let [returned (when-not slicing? (java-callback-return ctx input 1))
+                  split (when (and (= :filter operation) (not (:guards-disabled? ctx)))
+                          (filter-splitter ctx (first arg-nodes)))]
+              (t/with-assumption
+               (apply t/union
+                      (for [member members
+                            :let [[lower upper] (length/bounds member)
+                                  element (:java-element-value member)]]
+                        (case operation
+                          :map (java-stream-result (or returned t/unknown) lower upper)
+                          :filter (java-stream-filtered element lower upper returned split)
+                          :limit (if index (java-stream-result element (min lower index) (min (or upper index) index))
+                                     (java-stream-result element 0 upper))
+                          :skip (if index (java-stream-result element (max 0 (- lower index))
+                                                              (when upper (max 0 (- upper index))))
+                                    (java-stream-result element 0 upper)))))
+               (or (t/assumption receiver) (t/assumption input))))))))))
+
+(defn- callback-result-class [member]
+  (case (:t member)
+    :class (:name member)
+    :lit (if (number? (:val member))
+           (or (some-> ^Class (t/literal-number-class member) .getName) "java.lang.Number")
+           (.getName ^Class (class (:val member))))
+    :prim (or (:java-boxed-class member)
+              (if (#{:int :double :number} (:name member))
+                "java.lang.Number"
+                (t/prim->class (:name member))))
+    nil))
+
+(defn- apply-java-callback-result [ctx candidates arg-nodes arg-types]
+  (let [{:keys [index arity bound direct?] :as template} (:callback-result-template (first candidates))]
+    (if (and template (every? #(= template (:callback-result-template %)) (rest candidates)))
+      (if-let [returns (java-callback-return ctx (get arg-types index) arity)]
+        (let [env (:env ctx)
+              classes (distinct (map callback-result-class (remove #(= :nil (:t %)) (t/read-members env returns))))
+              [class-name & other-classes] classes
+              expected (t/union t/nil-t (t/class-type bound))]
+          (when (not= "java.lang.Object" bound)
+            (assignable! ctx (get arg-nodes index) returns expected))
+          (if (and class-name (empty? other-classes) (t/sub? env returns expected))
+            (mapv (fn [method]
+                    (if direct?
+                      (assoc method :ret class-name)
+                      (assoc method :type-arguments [class-name])))
+                  candidates)
+            candidates))
+        candidates)
+      candidates)))
+
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class]}]]
   (let [member (when receiver (t/remove-nil (:env ctx) receiver))
-        receiver-class (:name member)
-        receiver-type (when (and (not static?) (= :class (:t member)) (not (t/java-generic-parameter-count receiver-class)))
-                        (let [inferred (:java-generic-receiver member)]
-                          (if-let [args (:java-type-args member)]
-                            (java-generic-receiver receiver-class args nil)
-                            (when (= receiver-class (:owner inferred)) inferred))))
+        receiver-type (when (and (not static?) (= :class (:t member)))
+                        (t/java-receiver-arguments member))
         ms (map (fn [method]
-                  (let [owner (:lookup-class method cname)
+                  (let [method (assoc method :name mname)
+                        owner (:lookup-class method cname)
                         inputs (java-callback-inputs ctx receiver owner mname (:params method))
                         generic-inputs (when receiver
                                          (or (java-collection-write-inputs ctx receiver owner mname (:params method))
-                                             (java-map-write-inputs ctx receiver owner mname (:params method))))]
-                    (cond-> (assoc method :name mname)
+                                             (java-map-write-inputs ctx receiver owner mname (:params method))
+                                             (java-bulk-write-inputs ctx receiver owner mname (:params method))))]
+                    (cond-> method
+                      (and (= "java.lang.Class" (:declaring method)) (:java-class-target member))
+                      (assoc :class-target (:java-class-target member))
+                      (and (= "java.lang.Class" (:declaring method)) (= "isAssignableFrom" mname)
+                           (= ["java.lang.Class"] (:params method)))
+                      (assoc :parameter-nullness [:non-null])
+                      (reflective-array-constructor? method)
+                      (assoc :parameter-nullness [:non-null :non-null])
+                      (or (java-pattern-compile? method) (java-pattern-matcher? method))
+                      (assoc :parameter-nullness [:non-null])
+                      (or (java-list-of? method) (java-map-of? method) (java-map-entry? method))
+                      (assoc :parameter-nullness (vec (repeat (count (:params method)) :non-null)))
+                      (or (java-list-copy? method) (java-array-as-list? method)
+                          (java-map-copy? method) (java-map-of-entries? method)
+                          (and (java-stream-factory? method) (= ["[Ljava.lang.Object;"] (:params method))))
+                      (assoc :parameter-nullness [:non-null])
+                      (and (java-optional-factory? method) (= "of" mname))
+                      (assoc :parameter-nullness [:non-null])
+                      (and (= "java.util.Optional" (:declaring method)) (#{"map" "flatMap" "filter" "or"} mname))
+                      (assoc :parameter-nullness [:non-null])
+                      (and (= "java.util.stream.Stream" (:declaring method)) (java-stream-callback? mname (:params method)))
+                      (assoc :parameter-nullness [:non-null])
+                      (java-map-default-method? ctx cname method)
+                      (update :generic-inputs dissoc 1)
                       inputs (assoc :callback-input-types {0 inputs})
                       generic-inputs (assoc :generic-inputs generic-inputs))))
                 (or overloads (java/methods-named cname mname static? receiver-type)))
@@ -5297,7 +7281,7 @@
                                  :no-methods (empty? ms)
                                  :no-zero-arg-method (not-any? #(empty? (:params %)) ms)
                                  false))
-                (java/field-info cname mname static?))
+                (java/field-info cname mname static? receiver-type))
         shown (java/short-name (or source-class cname))
         label (str shown "." mname)
         methods (when (and (not field) (seq ms)) (if tags (tagged-java-overload ctx tags label ms) ms))
@@ -5317,9 +7301,15 @@
           (let [candidates (when (seq methods)
                              (checked-java-overloads (cond-> ctx static? (assoc :java-direct? true))
                                                      node label arg-nodes arg-types methods))
+                candidates (apply-java-callback-result ctx candidates arg-nodes arg-types)
+                index-check? (and (seq candidates) (every? java-objects-index-check? candidates))
                 rets (distinct
                       (for [method candidates
                             :let [owner (:lookup-class method cname)
+                                  x509? (and (= "java.security.cert.CertificateFactory" (:declaring method))
+                                             (= ["java.io.InputStream"] (:params method))
+                                             (#{"generateCertificate" "generateCertificates"} mname)
+                                             (:java-x509-factory? (t/remove-nil (:env ctx) receiver)))
                                   [element element-nullness fields argument]
                                   (when (= "java.lang.Object" (:ret method))
                                     (java-read-element ctx receiver owner mname (:params method)))
@@ -5331,29 +7321,55 @@
                                                          (nil? (:return-nullness method))
                                                          (#{["getKey" []] ["getValue" []] ["setValue" ["java.lang.Object"]]}
                                                           [mname (:params method)]))
-                                                (let [index (if (= "getKey" mname) 0 1)]
-                                                  (java-receiver-fact ctx receiver owner "java.util.Map$Entry"
-                                                                      #(java-entry-field-type % index))))
-                                  result (or future-value entry-value
-                                             (java-ret ctx owner
+                                                (if (and (= "setValue" mname)
+                                                         (java-receiver-fact ctx receiver owner "java.util.Map$Entry" :java-entry-items))
+                                                  (do (report! ctx member-node "TSP2345" "Map.Entry.setValue cannot modify an unmodifiable entry")
+                                                      t/never)
+                                                  (let [index (if (= "getKey" mname) 0 1)]
+                                                    (java-receiver-fact ctx receiver owner "java.util.Map$Entry"
+                                                                        #(java-entry-field-type % index)))))
+                                  list-value (java-list-method-result ctx member-node receiver owner method arg-nodes arg-types)
+                                  optional-value (java-optional-method-result ctx member-node receiver method arg-nodes arg-types)
+                                  map-value (when receiver (java-map-method-result ctx member-node receiver method arg-types))
+                                  element-value (when receiver (java-element-method-result ctx receiver owner method))
+                                  exception-value (when receiver
+                                                    (java-exception-method-result ctx member-node receiver owner method arg-types))
+                                  stream-value (when receiver
+                                                 (or (java-stream-method-result ctx member-node receiver owner method)
+                                                     (java-stream-intermediate-result ctx member-node receiver owner method arg-nodes arg-types)))
+                                  result (or future-value entry-value list-value optional-value map-value element-value exception-value stream-value
+                                             (java-ret ctx member-node owner
                                                        (cond-> method
                                                          element (assoc :ret element)
+                                                         (and x509? (= "generateCertificate" mname))
+                                                         (assoc :ret "java.security.cert.X509Certificate")
                                                          (and element-nullness (nil? (:return-nullness method)))
                                                          (assoc :return-nullness element-nullness))
-                                                       arg-types))
+                                                       arg-nodes arg-types))
                                   result (cond-> result
                                            fields (with-java-class-facts {:java-entry-fields fields})
-                                           argument (with-java-class-facts (nested-java-argument-facts argument)))]]
-                        (if (and element (= "getOrDefault" mname))
-                          (t/union result (second arg-types))
-                          result)))]
+                                           argument (with-java-class-facts (nested-java-argument-facts argument))
+                                           (and x509? (= "generateCertificates" mname))
+                                           (with-java-class-facts {:java-element-upper-bound "java.security.cert.X509Certificate"}))]]
+                        result))]
+            (when (and index-check? (every? #{t/never} rets) (not-any? #{t/never} arg-types))
+              (report! ctx (first arg-nodes) "TSP330-02"
+                       (str "Objects." mname " cannot use [" (str/join " " (map t/show arg-types)) "] as an index or range")))
             (if (= 1 (count rets))
               (let [result (first rets)
                     [returned-element & others] (distinct (map #(java-method-element ctx receiver (:lookup-class % cname) mname %)
                                                                 candidates))
-                    [generic-facts & other-facts] (distinct (map #(select-keys % [:ret :map-classes :map-nullness
-                                                                                :type-arguments :type-argument-nullness])
-                                                                candidates))
+                    [generic-facts & other-facts]
+                    (distinct
+                     (map (fn [method]
+                            (assoc (select-keys method [:ret :map-classes :map-nullness :type-arguments :type-argument-nullness
+                                                       :map-covariant-slots])
+                                   :element-upper-bound (java-view-upper-bound ctx receiver (:lookup-class method cname) method)
+                                   :argument-bounds (java-view-argument-bounds ctx receiver (:lookup-class method cname) method)
+                                   :write-facts (with-java-lower-bounds
+                                                  (java-view-write-facts ctx receiver (:lookup-class method cname) method)
+                                                  (:lower-bounds method))))
+                          candidates))
                     [element-class element-nullness fields argument] returned-element
                     {returned-class :ret args :type-arguments nullness :type-argument-nullness} generic-facts
                     standard? (t/java-generic-parameter-count returned-class)
@@ -5361,17 +7377,37 @@
                     facts (cond-> {}
                             (and element-class (empty? others)) (assoc :java-element-class element-class)
                             (and element-nullness (empty? others)) (assoc :java-element-nullness element-nullness)
+                            (and (:element-upper-bound generic-facts) (empty? other-facts)
+                                 (not (:java-element-upper-bound (t/remove-nil (:env ctx) result))))
+                            (assoc :java-element-upper-bound (:element-upper-bound generic-facts))
                             (and fields (empty? others)) (assoc :java-element-entry-fields fields)
                             (and (:map-classes generic-facts) (empty? other-facts))
                             (assoc :java-map-classes (:map-classes generic-facts))
                             (and (:map-nullness generic-facts) (empty? other-facts))
                             (assoc :java-map-nullness (:map-nullness generic-facts))
+                            (and (:map-covariant-slots generic-facts) (empty? other-facts))
+                            (assoc :java-map-covariant-slots (:map-covariant-slots generic-facts))
+                            (and (:argument-bounds generic-facts) (empty? other-facts))
+                            (assoc :java-argument-bounds (:argument-bounds generic-facts))
+                            (and (seq (:write-facts generic-facts)) (empty? other-facts))
+                            (merge (:write-facts generic-facts))
                             (and known-args (empty? other-facts) (empty? others))
                             (assoc :java-known-args known-args)
                             (and (seq args) (not standard?) (empty? other-facts))
                             (assoc :java-generic-receiver (java-generic-receiver returned-class args nullness)))]
-                (if (seq facts) (with-java-class-facts result facts) result))
-              t/unknown)))]
+                ;; Annotate the stored value before combining it with the caller's fallback.
+                (cond-> result
+                  (and (seq facts) (not (java-class-cast? (first candidates)))) (with-java-class-facts facts)
+                  (and (not static?)
+                       (some #(java-map-default-method? ctx cname %) candidates)
+                       (not (java-map-content-members ctx receiver)))
+                  (t/union (second arg-types))))
+              ;; The overloads still share these return contracts.
+              (cond
+                (and (seq candidates) (every? java-list-of? candidates)) (annotated-java-type "java.util.List" :non-null nil)
+                (and (seq candidates) (every? java-stream-factory? candidates)) (annotated-java-type "java.util.stream.Stream" :non-null nil)
+                index-check? (apply t/union rets)
+                :else t/unknown))))]
     (if (some #(= :never (:t %)) (cons receiver arg-types)) t/never result)))
 
 (defn- constructor-call [ctx node cname arg-nodes]
@@ -5382,20 +7418,20 @@
         failure (or (:reason jvm-contract) reason)
         constructors (or source (:constructors jvm-contract))
         abstract? (and cls (Modifier/isAbstract (.getModifiers cls)))
-        arg-types (infer-java-arguments ctx arg-nodes (when-not abstract? constructors))]
+        arg-types (infer-java-arguments ctx arg-nodes (when-not abstract? constructors))
+        candidates (when (some? constructors)
+                     (let [shown (java/short-name cname)]
+                       (cond
+                         (empty? constructors)
+                         (report! ctx node "TSP2339" (str shown " has no public constructor"))
+
+                         abstract?
+                         (report! ctx node "TSP2345" (str shown " is abstract and cannot be constructed"))
+
+                         :else
+                         (checked-java-overloads (assoc ctx :java-direct? true)
+                                                 node (str "the " shown " constructor") arg-nodes arg-types constructors))))]
     (when failure (unavailable-java-contract! ctx node cname failure))
-    (when (some? constructors)
-      (let [shown (java/short-name cname)]
-        (cond
-          (empty? constructors)
-          (report! ctx node "TSP2339" (str shown " has no public constructor"))
-
-          abstract?
-          (report! ctx node "TSP2345" (str shown " is abstract and cannot be constructed"))
-
-          :else
-          (checked-java-overloads (assoc ctx :java-direct? true)
-                                  node (str "the " shown " constructor") arg-nodes arg-types constructors))))
     (cond
       (some #(= :never (:t %)) arg-types) t/never
       failure (t/unknown-from :unresolved-java)
@@ -5404,10 +7440,13 @@
         (if-let [extension-index (:record-extension-index source-match)]
           (record-with-extension ctx record (nth arg-types extension-index))
           record))
+      (and (= "clojure.lang.ExceptionInfo" cname) (#{2 3} (count arg-types)))
+      (exception-info-value ctx arg-types)
       ;; Direct instantiation of Object produces a concrete value.
       (= cname "java.lang.Object") (with-meta {:t :class :name cname} {::exact-jvm-class true})
       (= cname "java.lang.Boolean") (assoc (t/class-type cname) ::guards/new-boolean true)
-      cname (vary-meta (t/class-type cname) assoc ::exact-jvm-class true)
+      cname (or (standard-exception-constructor-result ctx cname candidates arg-types)
+                (vary-meta (jvm-value-type cname) assoc ::exact-jvm-class true))
       :else t/unknown)))
 
 (defn- java-receiver-type [ctx target]
@@ -5449,10 +7488,11 @@
   (check-nil-receiver! ctx target ty)
   (if (class-symbol-name ctx target) "java.lang.Class" (class-of ctx ty)))
 
-(defn- lookup-java-field [ctx node cname fname static?]
+(defn- lookup-java-field [ctx node cname fname static? & [receiver]]
   (when cname
     (let [source-fields (when-not static? (get-in ctx [:env :source-class-imports :instance-fields cname]))
-          jvm-contract (when-not source-fields (java/field-contract cname fname static?))
+          receiver-type (when receiver (t/java-receiver-arguments (t/remove-nil (:env ctx) receiver)))
+          jvm-contract (when-not source-fields (java/field-contract cname fname static? receiver-type))
           field (if source-fields
                   (when-let [{:keys [class-name public?] :as entry} (get source-fields (munge fname))]
                     (when (or public? (= cname (:enclosing-source-class ctx)))
@@ -5467,7 +7507,7 @@
                             (if static? "static" "instance") " field " fname))))))))
 
 (defn- java-field-read [ctx member-node cname fname static? & [receiver]]
-  (if-let [{:keys [class-name record-key] :as field} (lookup-java-field ctx member-node cname fname static?)]
+  (if-let [{:keys [class-name record-key] :as field} (lookup-java-field ctx member-node cname fname static? receiver)]
     (let [env (:env ctx)
           values (when (and receiver record-key)
                    (map #(get-in % [:req record-key]) (t/members env (t/remove-nil env receiver))))]
@@ -5513,13 +7553,14 @@
     (lookup-java-field ctx target cname (name (:val target)) true)
     (when-let [{:keys [receiver long-dot? forced? field-name]} (dot-field-place target)]
       (let [static-class (when long-dot? (dot-static-class ctx receiver))
-            cname (or static-class (instance-field-owner ctx receiver (java-receiver-type ctx receiver)))
+            receiver-type (when-not static-class (java-receiver-type ctx receiver))
+            cname (or static-class (instance-field-owner ctx receiver receiver-type))
             static? (some? static-class)]
         (when static? (infer ctx receiver))
         (if (and cname (not forced?)
                  (some #(empty? (:params %)) (java/methods-named cname field-name static?)))
           (report! ctx target "TSP2345" "Cannot assign to the result of a Java method")
-          (lookup-java-field ctx target cname field-name static?))))))
+          (lookup-java-field ctx target cname field-name static? receiver-type))))))
 
 (defn- interface-overloads [interfaces mname]
   (->> (for [owner interfaces
@@ -5652,45 +7693,69 @@
         :else t/unknown))))
 (defmethod special ::none [_ _ _] ::none)
 
-(defn- compile-regex-groups [pattern]
-  (try
-    (.groupCount (.matcher (Pattern/compile pattern) ""))
-    (catch PatternSyntaxException _ nil)
-    (catch StackOverflowError _ nil)))
-
-(defn- regex-match-type [groups]
+(defn- regex-match-type [{groups :regex-groups required :regex-required-groups}]
   (let [text (t/prim :string)]
     (if (zero? groups)
       text
-      (t/tuple (into [text] (repeat groups (t/union text t/nil-t)))))))
+      (t/tuple (into [text]
+                     (map #(if (contains? required %) text (t/union text t/nil-t)))
+                     (range 1 (inc groups)))))))
 
 (defn- regex-literal-type [node]
-  (let [groups (when (and (empty? (:directives node)) (not (env/tag-node node)))
-                 (some-> (:pattern node) compile-regex-groups))]
-    (cond-> (t/class-type "java.util.regex.Pattern")
-      (some? groups) (assoc :regex-groups groups))))
+  (let [facts (when (and (empty? (:directives node)) (not (env/tag-node node)))
+                (some-> (:pattern node) regex/capture-facts))]
+    (merge (t/class-type "java.util.regex.Pattern") facts)))
 
-(defn- checked-regex-match [ctx node result-type]
+(defn- fresh-matcher-pattern [ctx node matcher-type]
+  (when (and (= :list (:op node)) (= "java.util.regex.Matcher" (:name matcher-type))
+             (not (:guards-disabled? ctx)) (empty? (:directives node)) (not (env/tag-node node)))
+    (let [[operator receiver match-input & extra] (:children node)
+          head (builtin-head ctx node)
+          sym (:val operator)
+          pattern (cond
+                    (= 're-matcher head)
+                    (when (and match-input (empty? extra)
+                               (not (get-in ctx [:env :var-declarations 'clojure.core/re-matcher :root-may-change?])))
+                      receiver)
+
+                    (or (= '.matcher head)
+                        (and (symbol? sym) (= ".matcher" (name sym))
+                             (= "java.util.regex.Pattern" (java-static? ctx sym))))
+                    (when (and match-input (empty? extra)) receiver)
+
+                    (= '. head)
+                    (when (and (= 'matcher (:val match-input)) (= 1 (count extra))) receiver))]
+      (when pattern
+        (let [type (t/resolve-t (:env ctx) (quietly ctx pattern))]
+          (when (= "java.util.regex.Pattern" (:name type)) type))))))
+
+(defn- checked-regex-match [ctx node operation result-type]
   (let [head (first (:children node))
         args (args-of node)
         {:keys [type]} (read-var ctx (:val head) head :call)
         arg-types (mapv #(infer ctx %) args)
-        groups (when (= 2 (count args)) (:regex-groups (t/resolve-t (:env ctx) (first arg-types))))
+        arity (count args)
+        pattern (case arity
+                  2 (t/resolve-t (:env ctx) (first arg-types))
+                  1 (when (= 're-find operation)
+                      (fresh-matcher-pattern ctx (first args) (t/resolve-t (:env ctx) (first arg-types))))
+                  nil)
+        groups (:regex-groups pattern)
         type (if (and (some? groups) (< groups map-path-budget))
                (update type :arities
                        (fn [arities]
-                         (mapv #(if (= 2 (t/arity-minimum %))
-                                  (assoc % :ret (t/union t/nil-t (result-type (regex-match-type groups)))) %)
+                         (mapv #(if (= arity (t/arity-minimum %))
+                                  (assoc % :ret (t/union t/nil-t (result-type (regex-match-type pattern)))) %)
                                arities)))
                type)]
     (call-fn ctx node (str (:val head)) type args arg-types)))
 
 (doseq [head '[re-find re-matches]]
-  (defmethod special head [ctx node _]
-    (checked-regex-match ctx node identity)))
+  (defmethod special head [ctx node operation]
+    (checked-regex-match ctx node operation identity)))
 
-(defmethod special 're-seq [ctx node _]
-  (checked-regex-match ctx node #(length/with-bounds {:t :coll :kind :seq :of %} 1 nil)))
+(defmethod special 're-seq [ctx node operation]
+  (checked-regex-match ctx node operation #(length/with-bounds {:t :coll :kind :seq :of %} 1 nil)))
 
 (defmethod special 're-pattern [ctx node _]
   (let [head (first (:children node))
@@ -5699,12 +7764,11 @@
         arg-types (mapv #(infer ctx %) args)
         ret (call-fn ctx node (str (:val head)) type args arg-types)
         source (when (= 1 (count args)) (t/resolve-t (:env ctx) (first arg-types)))
-        groups (if (and (= :lit (:t source)) (string? (:val source)))
-                 (compile-regex-groups (:val source))
-                 (:regex-groups source))]
+        facts (if (and (= :lit (:t source)) (string? (:val source)))
+                (regex/capture-facts (:val source))
+                (select-keys source [:regex-groups :regex-required-groups]))]
     (cond-> ret
-      (and (some? groups) (= "java.util.regex.Pattern" (:name ret)))
-      (assoc :regex-groups groups))))
+      (and (seq facts) (= "java.util.regex.Pattern" (:name ret))) (merge facts))))
 
 (defn- literal-regex-alternatives [pattern]
   (when (and pattern (<= (count pattern) 256))
@@ -5739,9 +7803,10 @@
         (call-fn ctx node (str (:val head)) type args)
         (let [text-type (infer ctx text)
               pattern-type (infer ctx pattern)
-              groups (:regex-groups (t/resolve-t (:env ctx) pattern-type))
+              shape (t/resolve-t (:env ctx) pattern-type)
+              groups (:regex-groups shape)
               input (when (and (some? groups) (< groups map-path-budget))
-                      (cond-> (regex-match-type groups)
+                      (cond-> (regex-match-type shape)
                         (pos? groups) (vary-meta assoc ::t/tuple-contract true)))
               type (cond-> type
                      input (update :arities
@@ -5928,6 +7993,47 @@
         inputs (infer-call-arguments ctx node args (matching-arities type (count args)))]
     [inputs (call-fn ctx node (str sym) type args inputs)]))
 
+(defn- stable-exception-core-var? [ctx head]
+  (let [operator (symbol "clojure.core" (name head))]
+    (and (not (:guards-disabled? ctx))
+         (not (get-in ctx [:env :var-declarations operator :root-may-change?])))))
+
+(defmethod special 'ex-info [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)]
+    (if (and (= "clojure.lang.ExceptionInfo" (:name result)) (#{2 3} (count inputs))
+             (stable-exception-core-var? ctx 'ex-info))
+      (exception-info-value ctx inputs)
+      result)))
+
+(doseq [[head [^Class owner key]] {'ex-data [clojure.lang.IExceptionInfo :data]
+                                  'ex-message [Throwable :message]
+                                  'ex-cause [Throwable :cause]}]
+  (defmethod special head [ctx node _]
+    (let [[inputs result] (core-call-result ctx node)]
+      (if (and (= 1 (count inputs)) (not= t/never result) (stable-exception-core-var? ctx head))
+        (refine-unary-result ctx (first inputs) result
+                             (fn [member]
+                               (or (get-in member [:java-exception key])
+                                   (when (or (= :nil (:t member))
+                                             (when-let [^Class actual (known-object-class ctx nil member)]
+                                               (not (.isAssignableFrom owner actual))))
+                                     t/nil-t))))
+        result))))
+
+(defmethod special 'instance? [ctx node _]
+  (let [[[clazz value :as inputs] result] (core-call-result ctx node)]
+    (if (and (= 2 (count inputs)) (not= t/never result) (not (:guards-disabled? ctx)))
+      (t/with-assumption (class-instance-result ctx (exact-class-object ctx clazz) (second (args-of node)) value)
+                         (t/assumption clazz))
+      result)))
+
+(doseq [head '[byte short int long float double]]
+  (defmethod special head [ctx node _]
+    (let [[inputs result] (core-call-result ctx node)]
+      (if (and (= 1 (count inputs)) (= :prim (:t result)))
+        (assoc result :java-boxed-class (.getName ^Class (primitive-boxes head)))
+        result))))
+
 (doseq [head '[= not=]]
   (defmethod special head [ctx node _]
     (let [[a b & extra] (args-of node)
@@ -5947,19 +8053,18 @@
         (t/with-assumption (t/prim :double) (or (t/assumption result) (some t/assumption inputs)))
         result))))
 
-(doseq [[head class-name] '{file-seq "clojure.lang.LazySeq"
-                            iterator-seq "clojure.lang.LazySeq"
-                            enumeration-seq "clojure.lang.EnumerationSeq"}]
+(doseq [[head [class-name owner]] '{file-seq ["clojure.lang.LazySeq"]
+                                   iterator-seq ["clojure.lang.LazySeq" "java.util.Iterator"]
+                                   enumeration-seq ["clojure.lang.EnumerationSeq" "java.util.Enumeration"]}]
   (defmethod special head [ctx node _]
     (let [[inputs result] (core-call-result ctx node)
           env (:env ctx)
-          [element & others] (when (and (not= 'file-seq head) (= 1 (count inputs)))
-                               (->> (t/members env (first inputs))
-                                    (remove #(= :nil (:t %)))
-                                    (map java-element-info)
-                                    distinct))
-          element-type (when (and element (empty? others))
-                         (java-element-type element (first element)))]
+          sources (when (and owner (= 1 (count inputs)))
+                    (remove #(= :nil (:t %)) (t/members env (first inputs))))
+          [element & others] (distinct (map #(java-element-info % owner) sources))
+          element-type (if (and (seq sources) (every? :java-element-value sources))
+                         (apply t/union (map :java-element-value sources))
+                         (when (and element (empty? others)) (java-element-type element (first element))))]
       (t/with-assumption
        (apply t/union
               (for [member (t/members env result)]
@@ -5997,6 +8102,14 @@
 
 (defmethod special 'identity [ctx node _]
   (core-unary-result ctx node identity))
+
+(defmethod special 'cast [ctx node _]
+  (let [[inputs fallback] (core-call-result ctx node)
+        [target value] inputs]
+    (cond
+      (or (not= 2 (count inputs)) (= t/never fallback)) fallback
+      (= t/nil-t target) t/never
+      :else (runtime-cast-result ctx (second (args-of node)) (class-object-target ctx target) value))))
 
 (defmethod special 'var-get [ctx node _]
   (core-unary-result ctx node #(referenced-var-value ctx node %)))
@@ -6320,6 +8433,20 @@
           (check-hint! ctx target actual "type of the initializer" :var))))
     t/unknown))
 
+(defn- fresh-let-java-argument [ctx bindings body]
+  (let [[binding init] (take-last 2 (:children bindings))
+        sym (:val binding)
+        type (get-in ctx [:locals sym])]
+    (when (and (= 1 (count body)) (= :sym (:op binding))
+               (empty-java-collection? ctx init type))
+      (when-let [{:keys [args]} (direct-java-construction ctx (first body))]
+        (let [local? #(and (= :sym (:op %)) (= sym (:val %)))
+              argument (first (filter local? args))]
+          ;; The collection reaches the constructor without a previous use or escaping through another argument.
+          (when (and argument
+                     (= 1 (count (take 2 (filter local? (mapcat #(tree-seq :children :children %) args))))))
+            argument))))))
+
 (defmethod special 'let [ctx node _]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -6328,7 +8455,10 @@
         transducers (volatile! [])
         c (bind-pairs (assoc (dissoc ctx ::binding-stop) :pending-callbacks pending
                             :pending-transducers transducers) bindings)
-        result (infer-bound-body (dissoc c :pending-callbacks :pending-transducers) body expected)]
+        fresh-argument (fresh-let-java-argument c bindings body)
+        analysis (cond-> (dissoc c :pending-callbacks :pending-transducers)
+                   fresh-argument (assoc ::fresh-java-argument fresh-argument))
+        result (infer-bound-body analysis body expected)]
     (doseq [{:keys [ctx node used?]} (rseq @transducers) :when (not @used?)]
       (transducer-construction ctx node))
     ;; Later bindings may provide context for earlier callbacks.
@@ -7003,7 +9133,7 @@
 (defmethod special 'fn* [ctx node _] (infer-fn ctx node nil))
 (defmethod special 'bound-fn [ctx node _] (infer-fn ctx node nil))
 
-(defn- direct-throw-classes [ctx body]
+(defn- direct-thrown-values [ctx body]
   (let [[form & more] body
         [operand & extra] (args-of form)]
     (when (and (empty? more) (= 'throw (builtin-head ctx form)) operand (empty? extra))
@@ -7013,16 +9143,18 @@
                    (and local (not (env/tag-node operand))) (get-in ctx [:locals local]))
             env (assoc (:env ctx) :strict-nil true)]
         (when type
-          (let [classes (mapv (fn [member]
-                                (case (:t member)
-                                  :nil NullPointerException
-                                  :class (when-let [class (t/load-class (:name member))]
-                                           (when (.isAssignableFrom Throwable class) class))
-                                  nil))
-                              (t/members env type))]
-            (when (and (seq classes) (every? some? classes))
-              (cond-> classes
-                (contains? (:hinted ctx) local) (conj NullPointerException)))))))))
+          (let [null-exception [NullPointerException (t/class-type "java.lang.NullPointerException")]
+                values (mapv (fn [member]
+                               (case (:t member)
+                                 :nil null-exception
+                                 :class (when-let [class (t/load-class (:name member))]
+                                          (when (.isAssignableFrom Throwable class) [class member]))
+                                 nil))
+                             (t/members env type))]
+            (when (and (seq values) (every? some? values))
+              (cond-> values
+                (and (contains? (:hinted ctx) local) (not (::java-non-null (meta type))))
+                (conj null-exception)))))))))
 
 (defn- catch-result-types [ctx clauses thrown]
   (let [imports (:imports (:file ctx))]
@@ -7049,18 +9181,17 @@
                            :related [{:file (:file (:file ctx)) :pos (:pos shadow) :message "earlier catch class"}]))
               candidates (when class
                            (distinct
-                            (keep (fn [^Class exception]
+                            (keep (fn [[^Class exception value]]
                                     (cond
-                                      (.isAssignableFrom ^Class class exception) exception
-                                      (.isAssignableFrom exception class) class))
+                                      (.isAssignableFrom ^Class class exception) value
+                                      (.isAssignableFrom exception class) (t/class-type name)))
                                   remaining)))
               reachable? (and binding? (= :sym (:op class-name)) throwable? (nil? shadow)
                               (or (nil? remaining) (seq candidates) (and (nil? class) (seq remaining))))
               known-catch? (and class reachable? (.isAssignableFrom Throwable class))
-              actual (when (and reachable? (seq candidates) (nil? (next candidates)))
-                       (.getName ^Class (first candidates)))
-              narrowed? (and actual (not= actual name))
-              type (if name (t/class-type (or actual name)) t/unknown)
+              actual (when (and reachable? (seq candidates) (nil? (next candidates))) (first candidates))
+              narrowed? (and actual (not= (:name actual) name))
+              type (or actual (when name (t/class-type name)) t/unknown)
               body-ctx (if binding?
                          (bind ctx (:val local) (cond-> type narrowed? (vary-meta assoc ::catch-class name))
                                :hinted true :compiler-class (when narrowed? name))
@@ -7069,7 +9200,7 @@
           (recur more
                  (cond-> caught (and class binding? throwable? (nil? shadow)) (conj [class class-name]))
                  (if (and known-catch? (some? remaining))
-                   (filterv #(not (.isAssignableFrom ^Class class %)) remaining)
+                   (filterv (fn [[^Class exception]] (not (.isAssignableFrom ^Class class exception))) remaining)
                    remaining)
                  (cond-> types reachable? (conj value))))
         types))))
@@ -7084,7 +9215,7 @@
               (report! ctx cleanup "TSP420-02" "finally must be the last clause of try")
               (report! ctx cleanup "TSP420-02" "only catch or finally may follow catch")))
         normal (apply t/union (infer-body ctx body)
-                      (catch-result-types ctx catches (direct-throw-classes ctx body)))
+                      (catch-result-types ctx catches (direct-thrown-values ctx body)))
         cleanup-type (when finally? (infer-body ctx (args-of cleanup)))]
     (doseq [form (cond-> after (and cleanup (not finally?)) (conj cleanup))]
       (case (parse/try-clause form)
@@ -7326,6 +9457,9 @@
                  field (when (= :lit (:t key-type)) (source-record-field env source (:val key-type)))]
              (cond
                field (found-map-entry key-type (source-record-field-type field) false)
+               (:java-map-content source)
+               (let [{:keys [type optional?]} (java-map-content-lookup ctx source key-type)]
+                 (found-map-entry key-type type optional?))
                (t/sub? env source (t/class-type "java.util.Map"))
                (found-map-entry key-type (or (java-map-value-type source) t/unknown) true)
                :else t/unknown))
@@ -7450,9 +9584,10 @@
                      (= lower (count (distinct values))))
             values))))))
 
-(defn- contains-known-value [env source key-type]
+(defn- contains-known-value [ctx source key-type]
   (cond
     (= :nil (:t source)) false
+    (:java-map-content source) (java-map-key-presence (java-map-content-lookup ctx source key-type))
     (not (finite-value? key-type)) nil
     (indexed-get-source? source)
     (case (indexed-get-position (sequence-member-bounds source)
@@ -7461,7 +9596,7 @@
       :present true
       :possible nil)
     (set-type? source)
-    (when-let [values (fixed-set-values env source)]
+    (when-let [values (fixed-set-values (:env ctx) source)]
       (contains? (set values) (:val key-type)))
     (= :map (:t source))
     (let [key (:val key-type)]
@@ -7470,7 +9605,7 @@
         (= t/never (get (:opt source) key)) false
         (and (:complete-keys? source) (not (contains? (:opt source) key))) false))
     (and (= :map-of (:t source)) (= 0 (:max-count source))) false
-    (source-record-field env source (:val key-type)) true))
+    (source-record-field (:env ctx) source (:val key-type)) true))
 
 (defmethod special 'contains? [ctx node _]
   (let [[target key-node :as args] (args-of node)
@@ -7496,7 +9631,7 @@
          (apply t/union
                 (for [member supported
                       key (mapcat expand-boolean (t/members env key-type))]
-                  (if-some [present? (contains-known-value env member key)]
+                  (if-some [present? (contains-known-value ctx member key)]
                     (t/lit present?)
                     (t/prim :boolean))))
          (or (t/assumption source) (t/assumption key-type)))))))
@@ -7524,8 +9659,16 @@
          (or (t/assumption source) (t/assumption key-type)))
         (read-map-of ctx source key-type not-found)))))
 
-(defn- read-java-map-get [members not-found]
-  (apply t/union not-found (keep java-map-value-type members)))
+(defn- java-map-get-step [ctx member key-type]
+  (or (java-map-content-lookup ctx member key-type)
+      {:type (or (java-map-value-type member) t/never)
+       :optional? (not= :never (:t member))}))
+
+(defn- read-java-map-get [ctx members key-type not-found]
+  (apply t/union
+         (for [member members
+               :let [{:keys [type optional?]} (java-map-get-step ctx member key-type)]]
+           (if optional? (t/union type not-found) type))))
 
 (defn- get-source-kind [env member]
   (cond
@@ -7535,7 +9678,7 @@
     (or (#{:map :map-of} (:t member))
         (= (t/prim :map) (t/strip member))
         (source-record-member? env member)) :map
-    (second (:java-map-classes member)) :java-map
+    (or (:java-map-content member) (java-map-entry-info member 1)) :java-map
     (or (= {:t :class :name "java.lang.Object"} (t/strip member))
         (unsupported-lookup-member? member get-lookup-classes)) :fallback
     :else :other))
@@ -7566,7 +9709,7 @@
           (t/with-assumption (read-set-get ctx members key-type not-found) assumption)
 
           (= #{:java-map} kinds)
-          (t/with-assumption (read-java-map-get (:java-map groups) not-found) assumption)
+          (t/with-assumption (read-java-map-get ctx members key-type not-found) assumption)
 
           (= #{:fallback} kinds)
           (t/with-assumption not-found assumption)
@@ -7577,7 +9720,7 @@
                   (for [[kind group] groups]
                     (case kind
                       :map (read-map-get ctx (apply t/union group) k key-type not-found)
-                      :java-map (read-java-map-get group not-found)
+                      :java-map (read-java-map-get ctx group key-type not-found)
                       :set (read-set-get ctx group key-type not-found)
                       :indexed (read-indexed-get ctx group key-type not-found)
                       (:nil :fallback) not-found
@@ -7643,6 +9786,8 @@
     (if (and (empty? sets) (empty? java-maps) (empty? absent))
       (non-set-path-step ctx source node value)
       (let [key-type (literal-type value)
+            ;; This path only carries Clojure equality for numeric keys.
+            java-key (cond-> key-type (number? value) (assoc :ambiguous-number-box? true))
             steps (cond->
                    (mapv (fn [member]
                            (if-let [values (fixed-set-values env member)]
@@ -7650,7 +9795,7 @@
                                {:type type :optional? (= t/never type)})
                              {:type (typed-set-call-result ctx member key-type t/never) :optional? true}))
                          sets)
-                    (seq java-maps) (conj {:type (read-java-map-get java-maps t/never) :optional? true})
+                    (seq java-maps) (into (map #(java-map-get-step ctx % java-key) java-maps))
                     (seq others) (conj (non-set-path-step ctx (apply t/union others) node value)))]
         {:type (apply t/union (map :type steps))
          :optional? (boolean (or (seq absent) (some :optional? steps)))}))))
@@ -7660,9 +9805,12 @@
         keys (mapcat expand-boolean (t/members env key-type))
         members (t/members env source)]
     (cond
-      (every? #(or (#{:map-of :nil :never} (:t %)) (second (:java-map-classes %))) members)
-      {:type (apply t/union (map #(or (java-map-value-type %) (read-map-of ctx % key-type t/never)) members))
-       :optional? true}
+      (every? #(or (#{:map-of :nil :never} (:t %)) (= :java-map (get-source-kind env %))) members)
+      (let [steps (map #(if (= :java-map (get-source-kind env %))
+                          (java-map-get-step ctx % key-type)
+                          {:type (read-map-of ctx % key-type t/never) :optional? true}) members)]
+        {:type (apply t/union (map :type steps))
+         :optional? (boolean (some :optional? steps))})
 
       (every? #(and (finite-value? %) (literal-path-key? (:val %))) keys)
       (let [steps (mapv #(literal-path-step ctx source node (:val %)) keys)]
@@ -7766,7 +9914,7 @@
       (and (= :prim (:t ty)) (#{:keyword :string :symbol} (:name ty)))))
 
 (defn- path-write-key-type? [ty]
-  (or (= :nil (:t ty)) (some? (map-lookup-key ty)) (map-path-key-type? ty)))
+  (or (#{:nil :unknown :any} (:t ty)) (some? (map-lookup-key ty)) (map-path-key-type? ty)))
 
 (defn- fixed-map-key-sequences [ctx path path-type supported-key?]
   (let [env (:env ctx)
@@ -7830,6 +9978,14 @@
           (when (and (:complete-keys? m) (empty? (:req m)) (empty? (:opt m)))
             [t/nil-t (fn [value _] {:t :map-of :k key-type :v value})]))))))
 
+(defn- unresolved-map-path-write [member more]
+  (let [sized (if (= :map (:t member)) (t/map-length member) member)
+        previous (cond
+                   (or (= :nil (:t member)) (= 0 (second (length/bounds sized)))) t/nil-t
+                   (and (empty? more) (= :map-of (:t member))) (t/union (:v member) t/nil-t)
+                   :else t/unknown)]
+    [previous (fn [_ _] (t/prim :map))]))
+
 (defn- path-writes
   "Find the previous leaf and rebuild each possible root after a map-path write."
   [ctx root keys budget]
@@ -7837,6 +9993,7 @@
         unchecked [t/unknown (constantly t/unknown)]]
     (letfn [(walk [ty [[key key-type] & more]]
               (let [k (:val key-type)
+                    unresolved-key? (#{:unknown :any} (:t key-type))
                     members (mapv (partial source-record-shape env)
                                   (take (inc @budget) (t/members env (eff ctx ty))))]
                 (if (neg? (vswap! budget - (count members)))
@@ -7845,6 +10002,9 @@
                         (mapcat
                          (fn [member]
                            (cond
+                             (and unresolved-key? (map-assoc-source? member) (not (:record member)))
+                             [(unresolved-map-path-write member more)]
+
                              (or (#{:map :nil :map-of} (:t member))
                                  (and (integer? k) (vector-member? member)))
                              (if-let [[previous store] (map-path-entry ctx member key key-type)]
@@ -7858,6 +10018,7 @@
                                [unchecked])
                              (= :never (:t member)) []
                              (or (#{:any :unknown :class :var :rigid :ivar} (:t member))
+                                 (and unresolved-key? (vector-member? member))
                                  (= (t/prim :map) (t/strip member))) [unchecked]
                              :else
                              (do (report! ctx key "TSP2339" (str "cannot write " (or k (t/show key-type)) " into " (t/show member)))
@@ -8173,6 +10334,8 @@
         index (merged-map-index left right)
         complete? (and (:complete-keys? left) (:complete-keys? right))
         shape (cond-> (assoc empty-map-shape :complete-keys? (boolean complete?))
+                (and (not complete?) (or (:unchecked-extra-keys? left) (:unchecked-extra-keys? right)))
+                (assoc :unchecked-extra-keys? true)
                 index (assoc :map-index index)
                 (and (or complete? (= (t/prim :string) (:k index)))
                      (or (:string-keys? left) (:string-keys? right))
@@ -8183,7 +10346,10 @@
                     value (or right-required
                               (let [a (field left key) b (field right key)]
                                 (if (or (= t/unknown a) (= t/unknown b)) t/unknown (t/union a b))))]
-                (assoc-in result [(if required? :req :opt) key] value)))
+                (cond-> (assoc-in result [(if required? :req :opt) key] value)
+                  (and (not required?) (or (recursive/presence-unchecked? left key)
+                                           (recursive/presence-unchecked? right key)))
+                  (update :unchecked-keys (fnil conj #{}) key))))
             shape keys)))
 
 (defn- finish-map-merge [env record shape]
@@ -8233,8 +10399,16 @@
     (if (some #{t/never} inputs)
       t/never
       (let [domains (mapv #(mapv (partial source-record-shape env) (t/members env %)) inputs)
-            supported? #(or (#{:nil :map :map-of} (:t %)) (= (t/prim :map) (t/strip %)))
-            branches (when (every? supported? (mapcat identity domains)) (bounded-combinations [domains]))]
+            [base & overlays] domains
+            untyped? #(#{:unknown :any} (:t %))
+            ;; Conjoining an overlay into a persistent map can overwrite values but cannot remove keys.
+            domains (if (and (some untyped? (mapcat identity overlays))
+                             (every? #(and (map-assoc-source? %) (not= :nil (:t %))) base))
+                      (into [base]
+                            (map (fn [choices] (mapv #(if (untyped? %) unchecked-map-shape %) choices)))
+                            overlays)
+                      domains)
+            branches (when (every? map-assoc-source? (mapcat identity domains)) (bounded-combinations [domains]))]
         (if branches
           (t/with-assumption
            (apply t/union
@@ -8262,16 +10436,26 @@
          (apply t/union (map #(merge-input-types ctx (cond-> inputs (seq (:req %)) (conj %))) members))
          (t/assumption tail))))))
 
-(defn- combine-map-fields [combine left right]
+(defn- combine-map-fields [env combine left right]
   (let [old-fields (merge (:opt left) (:req left))
         new-fields (merge (:opt right) (:req right))
         closed-left? (:complete-keys? left)
-        closed-right? (:complete-keys? right)]
+        closed-right? (:complete-keys? right)
+        left-index (:map-index left)
+        right-index (:map-index right)
+        index (cond-> (merged-map-index left right)
+                (and left-index right-index (not-any? #{t/never} (mapcat (juxt :k :v) [left-index right-index])))
+                (update :v t/union (combine (:v left-index) (:v right-index))))
+        shape (cond-> (assoc empty-map-shape :complete-keys? (boolean (and closed-left? closed-right?)))
+                index (assoc :map-index index)
+                (or (:unchecked-extra-keys? left) (:unchecked-extra-keys? right))
+                (assoc :unchecked-extra-keys? true))]
     (reduce (fn [result key]
               (let [old-required? (contains? (:req left) key)
                     new-required? (contains? (:req right) key)
-                    old (get old-fields key)
-                    new (get new-fields key)
+                    required? (or old-required? new-required?)
+                    old (or (get old-fields key) (optional-map-value env left key))
+                    new (or (get new-fields key) (optional-map-value env right key))
                     value (cond
                             (or (= t/never old) (and (nil? old) closed-left?))
                             (or new (if closed-right? t/never t/unknown))
@@ -8281,45 +10465,66 @@
                             :else (cond-> (combine old new)
                                     (not new-required?) (t/union old)
                                     (not old-required?) (t/union new)))]
-                (assoc-in result [(if (or old-required? new-required?) :req :opt) key] (dissoc value :fresh))))
-            (assoc empty-map-shape :complete-keys? (boolean (and closed-left? closed-right?)))
+                (cond-> (assoc-in result [(if required? :req :opt) key] (dissoc value :fresh))
+                  (and (not required?) (or (recursive/presence-unchecked? left key)
+                                           (recursive/presence-unchecked? right key)))
+                  (update :unchecked-keys (fnil conj #{}) key))))
+            shape
             (distinct (concat (keys old-fields) (keys new-fields))))))
 
-(defn- merge-with-input-types [ctx types combine at]
+(defn- merge-with-map-branch [ctx types combine at]
   (let [env (:env ctx)
-        types (mapv #(t/resolve-t env (eff ctx %)) types)]
+        false-value? #(and (= :lit (:t %)) (false? (:val %)))]
     (cond
       (some #{t/never} types) t/never
-      (every? #(or (= t/nil-t %) (= (t/lit false) %)) types) t/nil-t
+      (every? #(or (= :nil (:t %)) (false-value? %)) types) t/nil-t
       (= 1 (count types)) (first types)
       :else
-      (let [members (mapv #(source-record-shape env %) types)
+      (let [members (cond-> (mapv #(source-record-shape env %) types)
+                      (false-value? (first types)) (assoc 0 t/nil-t))
             record (:record (first members))
-            maps (remove #{t/nil-t} members)
+            maps (map #(if (= :map-of (:t %)) (indexed-map-shape %) %) (remove #(= :nil (:t %)) members))
             shape (cond
-                    (every? #(and (= :map (:t %)) (nil? (:map-index %))) maps)
+                    (every? #(= :map (:t %)) maps)
                     (reduce (fn [left right]
-                              (let [result (combine-map-fields combine left right)]
+                              (let [result (combine-map-fields env combine left right)]
                                 (check-record-field-writes! ctx left at (:req result))
                                 (finish-map-merge env record result)))
                             (finish-map-merge env record (first maps)) (rest maps))
                     (and (some :record maps) (every? map-assoc-source? maps))
                     (if record
                       (finish-map-merge env record (open-merged-record (first members)))
-                      (t/prim :map)))]
-        (if shape (t/with-assumption shape (some t/assumption types)) t/unknown)))))
+                      (t/prim :map)))
+            shape (if (and (:map-index shape) (empty? (:req shape)) (empty? (:opt shape)) (not (:record shape)))
+                    (:map-index shape)
+                    shape)]
+        (or shape t/unknown)))))
+
+(defn- merge-with-input-types [ctx types combine at]
+  (let [env (:env ctx)
+        types (mapv #(t/resolve-t env (eff ctx %)) types)
+        branches (if (some #(= :union (:t %)) types)
+                   (bounded-combinations [(mapv #(t/members env %) types)])
+                   [types])
+        combine (if (next branches) (memoize combine) combine)]
+    (if branches
+      (t/with-assumption (apply t/union (map #(merge-with-map-branch ctx % combine at) branches))
+                         (some t/assumption types))
+      t/unknown)))
+
+(defn- merge-with-source-callback [ctx f maps]
+  (let [called? (volatile! false)
+        result (merge-with-input-types ctx maps
+                                       (fn [old value]
+                                         (vreset! called? true)
+                                         (apply-fn-node ctx f [old value]))
+                                       f)]
+    (when-not @called? (infer ctx f))
+    result))
 
 (defmethod special 'merge-with [ctx node _]
   (if-let [[f & args] (seq (args-of node))]
-    (let [called? (volatile! false)
-          result (merge-with-input-types
-                  ctx (mapv #(infer ctx %) args)
-                  (fn [old value]
-                    (vreset! called? true)
-                    (apply-fn-node ctx f [old value]))
-                  f)]
-      (when-not @called? (infer ctx f))
-      result)
+    (merge-with-source-callback ctx f (mapv #(infer ctx %) args))
     (do (report! ctx node "TSP2554" "merge-with expects a function") t/unknown)))
 
 (defn- known-renames [env ty]
@@ -8455,20 +10660,26 @@
               (cond
                 (= :nil (:t member)) []
                 (:items member) (:items member)
+                (:java-list-items member) (:java-list-items member)
                 :else (let [[lo hi] (sequence-member-bounds member)]
                         (when (and (= lo hi) (<= lo 64))
                           (vec (repeat lo (spread-element-type ctx member)))))))
             members))))
 
-(defn- finite-spreads [spreads members]
+(declare ^:private spread-seqable?)
+
+(defn- finite-spreads [ctx spreads members]
   (if (every? some? spreads)
     spreads
     (let [choices (map (fn [items member]
                          (if items [items]
-                             (when (= :coll (:t member))
-                               (let [[lo hi] (length/bounds member)]
+                             (when (or (= :coll (:t member))
+                                       (and (or (:java-list-elements member) (:java-element-value member))
+                                            (spread-seqable? member)))
+                               (let [[lo hi] (length/bounds member)
+                                     element (spread-element-type ctx member)]
                                  (when (and hi (<= hi 64))
-                                   (map #(vec (repeat % (:of member))) (range lo (inc hi))))))))
+                                   (map #(vec (repeat % element)) (range lo (inc hi))))))))
                        spreads members)]
       (when (every? some? choices)
         (let [spreads (vec (take 65 (mapcat identity choices)))]
@@ -8743,9 +10954,11 @@
                                    (or (assoc-callback-result ctx f inputs)
                                        (call-inferred-target ctx f {:type type :label (parse/unparse f)} inputs))))))
 
-(defn- apply-merge-with [ctx node label nodes [callback & maps]]
+(defn- apply-merge-with [ctx node label [f] [callback & maps] contextual?]
   (if callback
-    (merge-with-input-types ctx maps #(invoke-spread-callback ctx (first nodes) callback [%1 %2]) (first nodes))
+    (if contextual?
+      (merge-with-source-callback ctx f maps)
+      (merge-with-input-types ctx maps #(invoke-spread-callback ctx f callback [%1 %2]) f))
     (apply-arity! ctx node label ["1+"] 0)))
 
 (defn- apply-get-in [ctx node label [_ path] [source path-type not-found :as inputs]]
@@ -8802,12 +11015,21 @@
               :else (recur more found)))
           (t/union result t/nil-t))))))
 
-(defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator]} args]
+(defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
     :unary-identity (if (or (:guards-disabled? ctx)
                             (get-in ctx [:env :var-declarations operator :root-may-change?]))
                       t/unknown
                       (first args))
+    :instance-return (let [{:keys [class-name positive negative fallback]} descriptor]
+                       (if-let [target (when-not (:guards-disabled? ctx) (t/load-class class-name))]
+                         (let [input (first args)
+                               members (t/read-members (assoc (:env ctx) :strict-nil true) input)
+                               parts (map #(class-instance-parts ctx target nil %) members)]
+                           (t/with-assumption (t/union (if (some first parts) positive t/never)
+                                                       (if (some second parts) negative t/never))
+                                              (t/assumption input)))
+                         fallback))
     :completion-stage (let [{:keys [type label collection-reducer]} target]
                         (cond
                           (noncallable-scalar? type)
@@ -9007,15 +11229,15 @@
     (let [[_ & values :as args] (args-of node)]
       (checked-key-selection ctx node head args (cons nil (mapv #(infer ctx %) values))))))
 
-(defn- apply-inline-callback [ctx constructor prefix tail]
-  (when-let [index (case constructor map 0 (update update-in) 2 nil)]
+(defn- apply-contextual-callback [ctx constructor prefix tail]
+  (when-let [index (case constructor (map merge-with) 0 (update update-in) 2 nil)]
     (let [in-tail? (>= index (count prefix))
           callback (if in-tail?
-                     (when (and (#{'update 'update-in} constructor)
+                     (when (and (#{'merge-with 'update 'update-in} constructor)
                                 (= :vector (:op tail)) (empty? (:directives tail)) (not (env/tag-node tail)))
                        (get (:children tail) (- index (count prefix))))
                      (get prefix index))]
-      (when (and (inline-callback? ctx callback) (empty? (:directives callback)) (not (env/tag-node callback)))
+      (when (and (callback-node? ctx callback) (empty? (:directives callback)) (not (env/tag-node callback)))
         {:callback-node callback :index index :in-tail? in-tail?}))))
 
 (defmethod special 'apply [ctx node _]
@@ -9029,7 +11251,7 @@
             constructor (core-callback-head ctx f #{'vector 'list 'str 'hash-map 'array-map 'hash-set
                                                     'merge 'merge-with 'dissoc 'assoc 'assoc-in 'get-in 'conj 'update 'update-in 'concat
                                                     'map 'juxt 'sorted-map 'sorted-map-by})
-            {:keys [callback-node index in-tail?]} (apply-inline-callback ctx constructor prefix tail)
+            {:keys [callback-node index in-tail?]} (apply-contextual-callback ctx constructor prefix tail)
             infer-arg #(if (identical? callback-node %) (t/prim :fn) (infer ctx %))
             prefix-types (mapv infer-arg prefix)
             tail-type (if in-tail?
@@ -9037,14 +11259,17 @@
                         (infer ctx tail))
             tail-members (mapv #(or (map-entry-sequence %) %) (t/members (:env ctx) (eff ctx tail-type)))
             spreads (spread-tail-types ctx tail tail-members)
-            known-spreads (finite-spreads spreads tail-members)
+            known-spreads (finite-spreads ctx spreads tail-members)
             exact? (some? known-spreads)
             selector (core-callback-head ctx f #{'min-key 'max-key})
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
             unary-refiner (when exact? (core-callback-refiner ctx f))
             callback? (and exact? (callback-node? ctx f))
-            spread-context (fn [items] (direct-callback-context (into prefix-types items) false))
+            individual-context (fn [items] (direct-callback-context (into prefix-types items) false))
+            shared-context (when (and callback? (next known-spreads) (apply distinct? (map count known-spreads)))
+                             {:t :fn :arities (into [] (mapcat (comp :arities individual-context)) known-spreads)})
+            spread-context (fn [items] (or shared-context (individual-context items)))
             ftype (when-not callback?
                     (let [type (t/resolve-t (:env ctx) (infer ctx f))]
                       (or (referenced-var-value ctx f type) type)))
@@ -9095,7 +11320,7 @@
                           (if (seq types)
                             (juxt-type (mapv #(checked-call-target ctx 'juxt %1 %2) nodes types))
                             (apply-arity! ctx node label ["1+"] 0))
-                          (= 'merge-with constructor) (apply-merge-with ctx node label nodes types)
+                          (= 'merge-with constructor) (apply-merge-with ctx node label nodes types contextual-callback?)
                           (#{'update 'update-in} constructor)
                           (apply-update ctx node label nodes types (= 'update-in constructor) contextual-callback?)
                           (= 'assoc constructor) (assoc-call ctx node label nodes types)
@@ -9272,7 +11497,7 @@
   (let [candidates (mapv (fn [value] [value (checked-int-index value)]) values)
         positions (vec (distinct (keep second candidates)))
         accesses (for [i positions, member members
-                       :let [bounds (when (or (= :coll (:t member)) (= :string (:name member))
+                       :let [bounds (when (or (= :coll (:t member)) (= :string (:name member)) (:java-random-access-list? member)
                                               (literal-string-size member) (array-component member))
                                       (sequence-member-bounds member))]]
                    [i member bounds (when bounds (indexed-get-position bounds i))])]
@@ -9292,6 +11517,8 @@
                  (and default-type (neg? i) (invalid-position-input? false member)) default-type
                  (= :absent presence) (or default-type t/never)
                  (:items member) (nth (:items member) i)
+                 (and (:java-random-access-list? member) (:java-list-items member)) (nth (:java-list-items member) i)
+                 (and (zero? i) (iterate-seed member)) (iterate-seed member)
                  (= :present presence) (member-element member)
                  :else (t/union (elem-type ctx member) (or default-type t/never)))))
       t/unknown)))
@@ -9385,6 +11612,13 @@
   (when (and (seq members) (every? :array-length members))
     (into #{} (map :array-length) members)))
 
+(defn- array-length-result [ctx node head source]
+  (let [members (checked-array-members ctx node head source)]
+    (if-let [lengths (known-array-lengths members)]
+      (t/with-assumption (apply t/union (map #(t/lit (int %)) (sort lengths)))
+                         (t/assumption source))
+      (jvm-value-type "int"))))
+
 (defmethod special 'alength [ctx node _]
   (let [[arg :as args] (args-of node)
         [source :as types] (mapv #(eff ctx (infer ctx %)) args)]
@@ -9395,11 +11629,7 @@
       (= t/never source) t/never
 
       :else
-      (let [members (checked-array-members ctx arg 'alength source)]
-        (if-let [lengths (known-array-lengths members)]
-          (t/with-assumption (apply t/union (map #(t/lit (int %)) (sort lengths)))
-                             (t/assumption source))
-          (t/prim :int))))))
+      (array-length-result ctx arg 'alength source))))
 
 (defn- array-component ^Class [member]
   (when (= :class (:t member))
@@ -9411,7 +11641,7 @@
     :any t/any
     :class (if-let [component (array-component member)]
              (let [name (.getName component)
-                   elem (t/class-type (if (= "char" name) "java.lang.Character" name))]
+                   elem (jvm-value-type (if (= "char" name) "java.lang.Character" name))]
                (if (.isPrimitive component) elem (t/union elem t/nil-t)))
              t/unknown)
     t/unknown))
@@ -9466,6 +11696,61 @@
                       (when-let [n (:array-length member)] (str " for length " n))))))
     (if always-fails? [] members)))
 
+(def ^:private primitive-array-stores
+  {'boolean [boolean #{"boolean"}]
+   'byte    [byte    #{"byte" "short" "int" "long" "float" "double"}]
+   'char    [char    #{"char" "int" "long" "float" "double"}]
+   'short   [short   #{"short" "int" "long" "float" "double"}]
+   'int     [int     #{"int" "long" "float" "double"}]
+   'long    [long    #{"long" "float" "double"}]
+   'float   [float   #{"float" "double"}]
+   'double  [double  #{"double"}]})
+
+(defn- reflected-primitive-component? [from to]
+  (contains? (second (primitive-array-stores (symbol from))) to))
+
+(defn- checked-reflected-primitive-components [ctx array head setter? primitive members]
+  (let [compatible? (fn [member]
+                      (if-let [component (some-> (array-component member) .getName)]
+                        (if setter?
+                          (reflected-primitive-component? primitive component)
+                          (reflected-primitive-component? component primitive))
+                        true))
+        {compatible true incompatible false} (group-by compatible? members)]
+    (when-let [member (first incompatible)]
+      (report! ctx array "TSP2345" (str head " cannot use array component " (.getTypeName (array-component member)))))
+    compatible))
+
+(defn- reflected-array-access [ctx {:keys [name ret params]} [array index value] [source index-type value-type]]
+  (let [source (eff ctx source)
+        head (str "Array." name)]
+    (if (= "getLength" name)
+      (array-length-result ctx array head source)
+      (let [members (remove #(#{:nil :mismatch} (array-argument-status %))
+                            (checked-array-members ctx array head source))
+            [bounds] (checked-array-indices ctx [index] [(eff ctx index-type)] true)
+            members (checked-array-bounds ctx members bounds)
+            result (case name
+                     "get"
+                     (apply t/union
+                            (for [member members :let [^Class component (array-component member)]]
+                              (cond
+                                (and component (.isPrimitive component))
+                                (let [^Class boxed (get primitive-boxes (symbol (.getName component)))]
+                                  (if (= Boolean boxed) (t/prim :boolean) {:t :class :name (.getName boxed)}))
+
+                                (= Object component) (t/union t/some-t t/nil-t)
+                                :else (array-read-type member))))
+
+                     "set" (reflected-array-store ctx value value-type members)
+
+                     (let [setter? (= "void" ret)
+                           primitive (if setter? (peek params) ret)]
+                       (if (seq (checked-reflected-primitive-components ctx array head setter? primitive members))
+                         (jvm-value-type (if (= ret "char") "java.lang.Character" ret))
+                         t/never)))]
+        (t/with-assumption result (or (t/assumption source) (t/assumption index-type) (t/assumption value-type)))))))
+
 (defmethod special 'aget [ctx node _]
   (let [[array & indices :as args] (args-of node)
         [source & index-types :as types] (mapv #(eff ctx (infer ctx %)) args)]
@@ -9502,7 +11787,7 @@
         unchecked [(unchecked-array-store ctx (str head " cannot verify the boxed value class for " name))]]
     (mapcat (fn [actual]
               (let [literal (:val actual)
-                    boxed (t/literal-number-class actual)]
+                    boxed (known-number-box actual)]
                 (cond
                   boxed
                   (problems ctx value
@@ -9518,20 +11803,6 @@
 
                   :else (problems ctx value actual expected))))
             (t/members env ty))))
-
-(def ^:private primitive-array-stores
-  {'boolean [boolean #{"boolean"}]
-   'byte    [byte    #{"byte" "short" "int" "long" "float" "double"}]
-   'char    [char    #{"char" "int" "long" "float" "double"}]
-   'short   [short   #{"short" "int" "long" "float" "double"}]
-   'int     [int     #{"int" "long" "float" "double"}]
-   'long    [long    #{"long" "float" "double"}]
-   'float   [float   #{"float" "double"}]
-   'double  [double  #{"double"}]})
-
-(def ^:private primitive-boxes
-  {'boolean Boolean 'byte Byte 'char Character 'short Short
-   'int Integer 'long Long 'float Float 'double Double})
 
 (def ^:private unboxed
   (into {} (map (fn [[name boxed]] [boxed name])) primitive-boxes))
@@ -9590,6 +11861,7 @@
     (mapcat (fn [member]
               (let [literal (:val member)
                     boxed (or primitive-box
+                              (some-> (:java-boxed-class member) t/load-class)
                               (when (= :lit (:t member))
                                 (if (number? literal) (t/literal-number-class member) (class literal)))
                               (when (= :class (:t member)) (t/load-class (:name member)))
@@ -9623,15 +11895,18 @@
       (boxed-class-problems ctx head value ty {:t :class :name name} true)
       (problems ctx value ty (t/union component-type t/nil-t)))))
 
+(defn- covariant-array-store-problems [ctx head value ty member ^Class component]
+  (or (seq (reference-store-problems ctx head value ty component))
+      (when (and (not (:exact-array? member))
+                 (not (fixed-array-component? component))
+                 (not (#{:nil :any} (:t (t/resolve-t (:env ctx) ty)))))
+        [(unchecked-array-store ctx (str head " runtime array component may be narrower than " (.getName component)))])))
+
 (defn- array-store-problems [ctx value ty member inline? compiler-array]
   (when-let [component (array-component member)]
     (if (.isPrimitive component)
       (primitive-aset-problems ctx value ty component inline? (= compiler-array (:name member)))
-      (or (seq (reference-store-problems ctx 'aset value ty component))
-          (when (and (not (:exact-array? member))
-                     (not (fixed-array-component? component))
-                     (not (#{:nil :any} (:t (t/resolve-t (:env ctx) ty)))))
-            [(unchecked-array-store ctx (str "aset runtime array component may be narrower than " (.getName component)))])))))
+      (covariant-array-store-problems ctx 'aset value ty member component))))
 
 (defn- array-store-target [ctx head array source indices]
   (loop [current source, receiver array, [idx & more] indices]
@@ -9769,13 +12044,6 @@
                 (t/with-assumption value-type (or (t/assumption value-type) (t/assumption source))))
             t/never))))))
 
-(defn- literal-array-size [member]
-  (let [value (:val member)]
-    ;; The constructors have different numeric casts. An in-range
-    ;; nonnegative size truncates to the same int in both paths.
-    (when (and (= :lit (:t member)) (number? value) (<= 0 value Integer/MAX_VALUE))
-      (int value))))
-
 (defn- exact-sequence-length [member]
   (let [n (case (:t member)
             :nil 0
@@ -9791,6 +12059,7 @@
     (let [[lower upper] (if-let [map-shape (t/map-length member)]
                           (length/bounds map-shape)
                           (when (or (#{:coll :nil} (:t member))
+                                    (and (= :class (:t member)) (length/constrained? member))
                                     (= :string (:name member))
                                     (some? (literal-string-size member))
                                     (some? (:array-length member)))
@@ -9812,10 +12081,6 @@
             (when (every? some? counts)
               (t/with-assumption (apply t/union counts) (t/assumption source)))))
         result)))
-
-(defn- shared-length [lengths]
-  (when (and (some? (first lengths)) (apply = lengths))
-    (first lengths)))
 
 (doseq [[head class-name] array-constructors]
   (defmethod special head [ctx node _]
@@ -9847,18 +12112,6 @@
             (some? n) (assoc :array-length n)
             (some? n) (t/with-assumption (t/assumption source))))))))
 
-(def ^:private primitive-type-fields
-  (into {"java.lang.Void" Void/TYPE}
-        (map (fn [[primitive ^Class boxed]] [(.getName boxed) (t/load-class (name primitive))]))
-        primitive-boxes))
-
-(defn- array-component-class [ctx node]
-  (or (some-> (class-symbol-name ctx node) t/load-class)
-      (when (and (= :sym (:op node)) (empty? (:directives node)) (not (env/tag-node node))
-                 (= "TYPE" (name (:val node))))
-        (get primitive-type-fields (java-static? ctx (:val node))))
-      (literal-for-name-class ctx node)))
-
 (defn- dimension-error [value]
   (or (numeric-coercion-error int value)
       (when (neg? (int value))
@@ -9875,10 +12128,9 @@
       (some #{t/never} types) t/never
 
       :else
-      (let [^Class cls (array-component-class ctx component)
-            component-rank (if cls (count (take-while #{\[} (.getName cls))) 0)
-            remaining-rank (- 255 component-rank)]
-        (when-not cls
+      (let [cls (exact-class-object ctx source)
+            remaining-rank (- 255 (array-rank cls))]
+        (when (or (nil? cls) (t/nilable? (:env ctx) source))
           (assignable! ctx component source (t/class-type "java.lang.Class")))
         (doseq [[dim size] (map vector dimensions sizes)]
           (assignable! ctx dim size array-index-cast-type)
@@ -9895,10 +12147,8 @@
               t/unknown)
 
           cls
-          (let [^Class array-class (nth (iterate #(.arrayType ^Class %) cls) (count dimensions))
-                n (shared-length (map literal-array-size (t/members (:env ctx) (first sizes))))]
-            (cond-> (assoc (t/class-type (.getName array-class)) :exact-array? true)
-              (some? n) (assoc :array-length n)
+          (let [n (shared-length (map literal-array-size (t/members (:env ctx) (first sizes))))]
+            (cond-> (exact-array-type cls (count dimensions) n)
               (some? n) (t/with-assumption (t/assumption (first sizes)))))
 
           :else t/unknown)))))
@@ -9913,10 +12163,26 @@
                (cond
                  (.isPrimitive cls) (primitive-boxes (symbol (.getName cls)))
                  (or (:exact-array? member) (fixed-array-component? cls)) cls))
-      :prim (when-not (#{:int :double :number} (:name member))
-              (when-let [^Class cls (some-> (t/prim->class (:name member)) t/load-class)]
-                (when (Modifier/isFinal (.getModifiers cls)) cls)))
+      :prim (or (some-> (:java-boxed-class member) t/load-class)
+                (when-not (#{:int :double :number} (:name member))
+                  (when-let [^Class cls (some-> (t/prim->class (:name member)) t/load-class)]
+                    (when (Modifier/isFinal (.getModifiers cls)) cls))))
       nil)))
+
+(defmethod special 'class [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)]
+    (if (= 1 (count inputs))
+      (let [form (first (args-of node))
+            input (first inputs)
+            members (t/read-members (:env ctx) input)
+            class-types (for [member members
+                              :when (not= :nil (:t member))]
+                          (if-let [^Class cls (known-object-class ctx form member)]
+                            (class-object-type (.getName cls))
+                            (annotated-java-type "java.lang.Class" :non-null nil)))]
+        (t/with-assumption (apply t/union (if (some t/may-be-nil-leaf? members) t/nil-t t/never) class-types)
+                           (t/assumption input)))
+      result)))
 
 (defn- boxed-java-value-type [ctx form ty]
   (apply t/union
@@ -9926,13 +12192,42 @@
                (= :lit (:t member)) (assoc :as (t/show member)))
              member))))
 
+(defn- reflective-primitive-store-problems [ctx type component]
+  (let [env (:env ctx)
+        accepted (for [[primitive ^Class boxed] primitive-boxes
+                       :when (reflected-primitive-component? (name primitive) component)]
+                   {:t :class :name (.getName boxed)})]
+    (for [member (t/members env type)
+          :let [boxed (when (= :class (:t member)) (t/load-class (:name member)))]
+          :when (not (#{:any :never} (:t member)))
+          :when (not (some-> boxed unboxed name (reflected-primitive-component? component)))]
+      (if (and (not (some-> ^Class boxed .getModifiers Modifier/isFinal))
+               (some #(not= :mismatch (:status (t/sub-result env % member))) accepted))
+        (unchecked-array-store ctx (str "Array.set cannot verify the JVM value type for " component "[]"))
+        ["TSP2345" (str "Array.set cannot store " (show-ref ctx member) " in " component "[]")]))))
+
+(defn- reflected-array-store [ctx value value-type members]
+  (if (seq members)
+    (let [value-type (boxed-java-value-type ctx value (eff ctx value-type))]
+      (report-store-problem!
+       ctx value
+       (mapcat (fn [member]
+                 (when-let [component (array-component member)]
+                   (if (.isPrimitive component)
+                     (reflective-primitive-store-problems ctx value-type (.getName component))
+                     (covariant-array-store-problems ctx "Array.set" value value-type member component))))
+               members))
+      t/nil-t)
+    t/never))
+
 (defmethod special 'set! [ctx node _]
   (let [[target value :as args] (args-of node)]
     (if (not= 2 (count args))
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "set! expects a target and a value")
           t/unknown)
-      (let [{^Class field-type :type :keys [final? nullness] :as field} (field-assignment-target ctx target)
+      (let [{^Class field-type :type :keys [final? nullness generic argument-bounds] :as field} (field-assignment-target ctx target)
+            nullness (or nullness (:nullness generic))
             value-type (infer ctx value)]
         (when field-type
           (record! ctx target (java-field-type field))
@@ -9949,6 +12244,18 @@
             (and (= :non-null nullness) (t/nilable? (:env ctx) (eff ctx value-type)))
             (report! ctx value "TSP2531"
                      (str "Cannot assign a value that may be nil to non-null JVM field " (:name field)))
+
+            generic
+            (let [argument (:argument generic)]
+              (check-java-generic-argument! ctx value value-type (t/java-argument-class argument)
+                                            (when (map? argument) argument)))
+
+            argument-bounds
+            (let [problems (reference-store-problems ctx 'set! value (boxed-java-value-type ctx value (eff ctx value-type))
+                                                       field-type)]
+              (if (seq problems)
+                (report-store-problem! ctx value problems)
+                (check-java-generic-argument! ctx value value-type (:class argument-bounds) argument-bounds)))
 
             :else
             (report-store-problem!
@@ -10078,13 +12385,13 @@
             arg (peek args)
             members (t/members env source)
             explicit? (= 2 (count args))
-            ^Class cls (when explicit? (array-component-class ctx component))
+            cls (when explicit? (exact-class-object ctx (first types)))
             expected-class (t/class-type "java.lang.Class")
             bad (some #(when (and (not (array-component %))
                                   (= :mismatch (:status (t/sub-result env % into-array-input))))
                          %)
                       members)]
-        (when (and explicit? (not cls)
+        (when (and explicit?
                    (= :mismatch (:status (t/sub-result env (first types) expected-class))))
           (assignable! ctx component (first types) expected-class))
         (cond
@@ -10823,10 +13130,11 @@
 
 (defn- last-position-type [ctx member unbounded-result]
   (let [[lo hi] (sequence-member-bounds member)
-        element (elem-type ctx member)]
+        element (elem-type ctx member)
+        items (or (:items member) (:java-list-items member))]
     (cond
       (or (= 0 hi) (= t/never element)) t/nil-t
-      (:items member) (peek (:items member))
+      items (peek items)
       (pos? lo) element
       (nil? hi) (unbounded-result element)
       :else (t/union element t/nil-t))))
@@ -11783,6 +14091,12 @@
       (let [splits (map split (:items member))]
         [(count (take-while #(= t/never (second %)) splits))
          (count (take-while #(not= t/never (first %)) splits))])
+      (and split (iterate-seed member))
+      (let [[accepted rejected] (split (t/allow-platform-nil (iterate-seed member)))]
+        (cond
+          (= t/never accepted) [0 0]
+          (= t/never rejected) [1 hi]
+          :else [0 hi]))
       :else [0 hi])))
 
 (defn- check-while-sequence [ctx node head transducer? transform]
@@ -12025,7 +14339,8 @@
              :else (infer ctx f))
         reducer (when (= :unknown (:t ty))
                   (get '{clojure.core/conj conj clojure.core/into into
-                         clojure.core/assoc assoc clojure.core/assoc-in assoc-in}
+                         clojure.core/assoc assoc clojure.core/assoc-in assoc-in
+                         clojure.core/concat concat clojure.core/dissoc dissoc}
                        (reducer-var ctx f)))]
     (cond
       (= :ref (:t ty)) (t/resolve-t (:env ctx) ty)
@@ -12170,6 +14485,10 @@
     into (into-reducer-step ctx f args)
     assoc (assoc-reducer-step ctx f args)
     assoc-in (assoc-in-reducer-step ctx f args)
+    concat (let [type (checked-concat ctx (repeat f) args)]
+             ;; The lazy sequence exists even if realizing one of its inputs fails.
+             (if (= :unknown (:t type)) (lazy-seq-shape (coll-of :seq t/unknown)) type))
+    dissoc (dissoc-call ctx f "dissoc" (vec (repeat (count args) f)) args)
     (if (or (= :all (:t ty)) (seq (:arities ty)))
       (eff ctx (apply-type ctx ty args f (parse/unparse f)))
       t/unknown)))
@@ -12209,14 +14528,29 @@
                (apply t/union (assoc first-map :v entry-shape) (remove (set indexed) members))
                (t/assumption type)))))))))
 
-(defn- join-accumulator [ctx acc step]
-  (if (and (= :coll (:t acc) (:t step)) (= (:kind acc) (:kind step))
-           (= (:list-kind? acc) (:list-kind? step)))
-    (update (dissoc acc :items :min-count :max-count :entry-map) :of t/union (:of step))
-    (let [joined (t/union acc step)]
-      (or (widen-vector-growth (:env ctx) joined)
-          (join-indexed-map-growth (:env ctx) joined)
-          joined))))
+(defn- join-accumulator
+  ([ctx acc step] (join-accumulator ctx acc step true))
+  ([ctx acc step align-positions?]
+   (cond
+     (and align-positions? (= :coll (:t acc) (:t step)) (= :vector (:kind acc) (:kind step))
+          (:items acc) (:items step) (= (count (:items acc)) (count (:items step)))
+          (<= (count (:items acc)) map-path-budget))
+     (t/with-assumption
+      (t/tuple (mapv (fn [before after]
+                       (if (= before after) before
+                           (join-accumulator ctx (widen before) (widen after) false)))
+                     (:items acc) (:items step)))
+      (or (t/assumption acc) (t/assumption step)))
+
+     (and (= :coll (:t acc) (:t step)) (= (:kind acc) (:kind step))
+          (= (:list-kind? acc) (:list-kind? step)))
+     (update (dissoc acc :items :min-count :max-count :entry-map :iterate-seed) :of t/union (:of step))
+
+     :else
+     (let [joined (t/union acc step)]
+       (or (widen-vector-growth (:env ctx) joined)
+           (join-indexed-map-growth (:env ctx) joined)
+           joined)))))
 
 (defn- array-reduction-invariant [ctx seed infer-step]
   (loop [acc seed, iterations 0]
@@ -12319,6 +14653,7 @@
                 step (apply-fn-node ctx f [element])]
             (t/with-assumption
              (assoc (length/with-bounds (coll-of :seq (if stable? element t/unknown)) 1 nil)
+                    :iterate-seed (dissoc initial :fresh)
                     :jvm-class "clojure.lang.Iterate")
              (or (t/assumption initial) (t/assumption step)))))))))
 
@@ -12378,10 +14713,14 @@
 
 (defn- map-entry-sequence [member]
   (let [source (or (:entry-map member) member)
+        content-entry (java-map-content-entry source)
         java-fields (java-map-entry-fields source)
         row? (= :map (:t source))
         index (:map-index source)]
     (cond
+      content-entry
+      (apply length/with-bounds {:t :coll :kind :seq :of content-entry} (length/bounds source))
+
       java-fields
       {:t :coll :kind :seq
        :of (assoc (t/class-type "java.util.Map$Entry") :java-entry-fields java-fields)}
@@ -12518,6 +14857,7 @@
       :class (let [key (java-map-entry-type member 0)
                    value (java-map-value-type member)]
                (cond-> opaque
+                 (:java-map-content member) (assoc :bounds (length/bounds member))
                  key (assoc :key key)
                  value (assoc :value value)))
       :prim (cond-> opaque (= :vector (:name member)) (assoc :key (t/prim :int)))
@@ -12673,7 +15013,9 @@
                                          (t/sub? (:env ctx) member (t/class-type "java.util.Map")))
                           {[lo hi] :bounds :as entries} (when (or (#{:map :map-of} (:t member)) java-map?)
                                                          (kv-reduction-input member))
-                          element (if (or map-shape? (and java-map? (:java-map-classes member)))
+                          element (if (or map-shape?
+                                          (and java-map? (or (:java-map-classes member)
+                                                             (some #(not= t/unknown (% entries)) [:key :value]))))
                                     (part entries) t/any)
                           minimum (or lo 0)]
                       (if (= 0 hi)
@@ -12841,7 +15183,7 @@
         (if (some #{t/never} items)
           t/never
           (append-to-vectors ctx target members (t/tuple items))))
-      (= :coll (:t member)) (assoc (dissoc (forget-list-kind member) :items :min-count :max-count :entry-map)
+      (= :coll (:t member)) (assoc (dissoc (forget-list-kind member) :items :min-count :max-count :entry-map :iterate-seed)
                                    :of (apply t/union (:of member) (map widen types)))
       :else target)))
 
@@ -13239,7 +15581,7 @@
              (for [member (t/members (:env ctx) target)
                    :let [m (source-record-shape (:env ctx) member)]]
                (case (:t m)
-                 :coll (let [result (update (dissoc (forget-list-kind m) :fresh :items :min-count :max-count :entry-map)
+                 :coll (let [result (update (dissoc (forget-list-kind m) :fresh :items :min-count :max-count :entry-map :iterate-seed)
                                             :of t/union out)]
                          (if output
                            (let [[target-min target-max] (length/bounds m)
@@ -13328,11 +15670,15 @@
       :map-of (dissoc ty :min-count :max-count :fresh)
       :coll (if (and (= :never (:t (:of ty))) (:kind ty))
               (t/prim (:kind ty))
-              (dissoc ty :items :min-count :max-count :fresh :entry-map))
+              (dissoc ty :items :min-count :max-count :fresh :entry-map :iterate-seed))
       :union (apply t/union (map initial-cell-content (:types ty)))
-      (widen (dissoc ty :fresh :java-element-class :java-element-nullness
-                     :java-map-classes :java-map-nullness :java-entry-fields :java-element-entry-fields
-                     :java-known-args :java-generic-receiver)))))
+      (widen (dissoc ty :fresh :min-count :max-count :array-length :exact-array? :java-boxed-class
+                     :java-element-class :java-element-nullness :java-element-upper-bound :java-element-value :java-x509-factory?
+                     :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list? :java-optional
+                     :java-write-non-null-args :java-write-argument-types :java-class-target :java-exception
+                     :java-map-classes :java-map-nullness :java-map-covariant-slots :java-map-content
+                     :java-entry-fields :java-entry-items :java-element-entry-fields
+                     :java-known-args :java-generic-receiver :java-argument-bounds)))))
 
 (defn- cell-contents [ctx node ty kind]
   (let [members (t/members (:env ctx) (eff ctx ty))
@@ -14175,7 +16521,7 @@
         (cond-> type (seq protocol-methods)
           (assoc :protocols (set (keys protocol-methods)) :protocol-methods protocol-methods))))))
 
-(defn- check-java-method-group [ctx interface methods receiver]
+(defn- check-java-method-group [ctx interface methods receiver callback]
   (when-let [class-name (java-implementation-class ctx interface)]
     (doseq [form methods
             :let [{method :name arities :arities} (implementation-parts form)]
@@ -14187,31 +16533,51 @@
             :let [candidate (java-implementation-overload (:file ctx) method fixed overloads)]
             :when candidate]
       (let [{:keys [ret] parameter-classes :params} candidate
+            callback (when (and (= class-name (:name receiver)) (= (:name callback) (name (:val method)))
+                                (= (:params callback) parameter-classes))
+                       callback)
+            output (:generic-output callback)
+            expected-return (if output
+                              (let [base (cond-> (t/class-type (:class output))
+                                           (:argument output) (assoc :java-type-args (get-in output [:argument :args])))]
+                                (if (= :non-null (:nullness output)) base (t/union base t/nil-t)))
+                              (java-implementation-return ret))
             ;; The compiler knows the generated receiver class even without a source-level name.
             receiver-class (if (anonymous-java-parents? (:env ctx) receiver)
                              ::generated-class
                              (:name receiver))
-            expected {:params (into [t/unknown] (map java-implementation-input) parameter-classes)
+            expected {:params (into [t/unknown] (map (fn [i class-name]
+                                                      (or (get (:generic-input-types callback) i)
+                                                          (java-implementation-input class-name)))
+                                                    (range) parameter-classes))
                       :compiler-params (into [receiver-class] parameter-classes)
-                      :ret (java-implementation-return ret)
+                      :ret expected-return
                       :java-return ret
                       :implementation (str (java/short-name class-name) "." (:val method))}]
-        (check-protocol-body ctx method fixed body params expected receiver)))))
+        (check-protocol-body ctx method fixed body params expected receiver)
+        (when callback (vreset! (:checked? callback) true))))))
 
-(defn- check-instance-methods [ctx declarations receiver form-kind]
+(defn- check-instance-methods [ctx declarations receiver form-kind & [callback]]
   (doseq [[interface methods] (method-groups declarations #{:sym})]
     (cond
       (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val interface))])
       (check-protocol-group ctx interface methods receiver form-kind)
       (java-implementation-class ctx interface)
-      (check-java-method-group ctx interface methods receiver)
+      (check-java-method-group ctx interface methods receiver callback)
       :else (unchecked-protocol! ctx interface :unresolved-protocol-target
                                  (str "implementation target " (:val interface) " could not be resolved")))))
 
 (defmethod special 'reify [ctx node _]
-  (let [receiver (reify-result-type ctx node)]
-    (check-instance-methods ctx (args-of node) receiver :reify)
-    (or receiver t/unknown)))
+  (let [[target {:keys [argument callback]}] (::java-reify-context ctx)
+        ctx (dissoc ctx ::java-reify-context)
+        receiver (reify-result-type ctx node)
+        class-name (:name receiver)
+        contextual? (and receiver (identical? node target) (= class-name (:class argument)))
+        checked? (when contextual? (volatile! false))]
+    (check-instance-methods ctx (args-of node) receiver :reify (when checked? (assoc callback :checked? checked?)))
+    (if (and checked? @checked? (every? some? (get-in callback [:receiver :args])))
+      (assoc receiver :java-generic-receiver (:receiver callback))
+      (or receiver t/unknown))))
 
 (defn- directly-implements-protocol? [env protocol member]
   (or (and (= :direct-protocol (:t member)) (= protocol (:name member)))
@@ -14677,6 +17043,25 @@
       (t/union active t/nil-t)
       active)))
 
+(defn- check-vector-comprehension [ctx node sym [bindings & body]]
+  (if (macros/vector-comprehension-bindings? bindings)
+    (do
+      (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+      (let [{body-ctx :ctx :keys [lower upper assumption no-normal-exit?] :or {lower 0 upper 0}}
+            (bind-seq-pairs (dissoc ctx :load-time? :recur-target) sym bindings true)
+            item (if body-ctx (widen (dissoc (infer-body body-ctx body) :fresh)) t/never)]
+        (if (or no-normal-exit? (and (= t/never item) (pos? lower)))
+          t/never
+          (let [empty? (or (= t/never item) (= 0 upper))]
+            (t/with-assumption
+             (length/with-bounds {:t :coll :kind :vector :of (if empty? t/never item)
+                                  :jvm-class "clojure.lang.IPersistentVector"}
+                                 (if empty? 0 lower) (if empty? 0 upper))
+             assumption)))))
+    (do (report! ctx (or bindings node) "TSP7032"
+                 "macro contract requires a vector of comprehension bindings with :let, :when, or :while modifiers")
+        t/unknown)))
+
 (defn- check-endpoint-body [ctx head args contract]
   (let [file (:file ctx)
         context (macros/malli-type-context (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])
@@ -15033,7 +17418,12 @@
                                  (str "macro " sym " does not match the supported top-level setting declaration")
                                  :severity :warning)
                         t/unknown)
+                    (= :arglists-defn (:shape contract))
+                    (do (report! ctx h "TSP610-02"
+                                 (str "macro " sym " expects a top-level function name and compatible parameter vectors"))
+                        t/unknown)
                     (= :expression-args (:shape contract)) (check-macro-expressions ctx node sym args contract)
+                    (= :vector-comprehension (:shape contract)) (check-vector-comprehension ctx node sym args)
                     (= :lint-as (:shape contract))
                     (if (macros/lint-as-shape? (:target contract) args)
                       (do (when coverage/*state* (coverage/trusted! ctx :lint-as))
@@ -15131,9 +17521,10 @@
     :var (var-reference ctx (:children node))
     :regex (regex-literal-type node)
     :sym (let [s (:val node)
-               cname (java-static? ctx s)]
+               cname (java-static? ctx s)
+               class-name (class-symbol-name ctx node)]
            (cond (contains? (:locals ctx) s) (get-in ctx [:locals s])
-                 (class-symbol-name ctx node) (t/class-type "java.lang.Class")
+                 class-name (class-object-type class-name)
                  cname (let [{:keys [field reason]} (java/field-contract cname (name s) true)]
                          (when reason (unavailable-java-contract! ctx node cname reason))
                          (cond field (java-field-type field)
@@ -15378,14 +17769,20 @@
         files (cond->> files
                 (true? (:brands opts)) (mapv #(assoc % :brands true))
                 (seq validations) (mapv #(assoc % :validated-specs validations)))
-        {:keys [files malli-registries]} (macros/prepare-files files (:macro-contracts opts))
+        instance-selectors (get opts :malli-instance-selectors #{})
+        valid-selectors? (and (set? instance-selectors) (every? qualified-symbol? instance-selectors))
+        {:keys [files malli-registries]} (macros/prepare-files files (:macro-contracts opts)
+                                                             (when valid-selectors? instance-selectors))
         [env0 env-diags] (env/build files (:extern-contracts opts) opts)
         built-in? #(or (contains? (:import-vars-forwarders env0) %)
                        (not= (get-method special %) (get-method special ::none)))
         compiled (macros/compile-contracts (get opts :macro-contracts {}) env0 built-in?)
         lint-as (macros/compile-lint-as (:lint-as opts) (::imported-lint-as opts)
                                         env0 (:contracts compiled) built-in?)
-        env-diags (concat env-diags (:diagnostics compiled) (::lint-as-diagnostics opts) (:diagnostics lint-as))
+        env-diags (concat env-diags (:diagnostics compiled) (::lint-as-diagnostics opts) (:diagnostics lint-as)
+                          (when-not valid-selectors?
+                            [{:code "TSP9004" :file "typespec.edn" :pos externs/position
+                              :message ":malli-instance-selectors must be a set of qualified symbols"}]))
         guard-env (assoc (merge env0 (macros/infer-source-contracts env0))
                          :macro-contracts (merge (:contracts compiled) (:contracts lint-as))
                          :malli-registries malli-registries

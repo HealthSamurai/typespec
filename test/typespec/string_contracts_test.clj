@@ -386,6 +386,31 @@
   (is (nil? (re-find #"x" "empty")))
   (is (thrown? ClassCastException (re-find #"x" 42))))
 
+(deftest regex-find-keeps-captures-from-a-fresh-matcher
+  (let [file (parse/parse-string "matcher.clj" "(ns matcher (:require [clojure.spec.alpha :as s]))
+(s/fdef non-null :args (s/cat :value some?))
+(defn non-null [value] value)
+(when-let [[whole capture] (re-find (re-matcher #\"(x)\" \"x\"))] (subs capture 0))
+(when-let [[whole capture] (re-find (java.util.regex.Pattern/.matcher #\"(x)\" \"x\"))] (subs capture 0))
+(when-let [whole (re-find (re-matcher #\"x\" \"x\"))] (subs whole 0))
+(when-let [[whole capture] (re-find (re-matcher #\"(x)?y\" \"y\"))] (subs capture 0))
+(let [matcher (re-matcher #\"(x)\" \"x\")]
+  (.matches matcher)
+  (non-null (re-groups matcher)))
+(let [matcher (re-matcher #\"(x)\" \"x\")]
+  (.usePattern matcher #\"x\")
+  (when-let [[whole capture] (re-find matcher)] (subs capture 0)))
+(java.util.regex.Pattern/.matcher #\"x\" nil)")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[7 "TSP2531"] [13 "TSP2345"] [14 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= ["x" "x"] (re-find (re-matcher #"(x)" "x"))))
+  (let [matcher (re-matcher #"(x)?y" "y")]
+    (is (.matches matcher))
+    (is (= ["y" nil] (re-groups matcher))))
+  (is (thrown? NullPointerException (.matcher #"x" nil))))
+
 (deftest regex-matches-types-the-full-match-and-its-captures
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef whole :args (s/cat :source java.lang.CharSequence) :ret (s/nilable string?))
@@ -411,6 +436,34 @@
   (is (nil? (re-matches #"[a-z]+" "wrong 7")))
   (is (thrown? ClassCastException (re-matches #"x" 42))))
 
+(deftest a-successful-regex-test-refines-the-original-input
+  (let [file (parse/parse-string "cron.clj" "(ns cron (:require [clojure.string :as str]))
+(defn minutes {:t/sig '[string? :-> any?]} [source]
+  (let [[_ minutes] (str/split source #\"\\s+\")]
+    (when (re-matches #\"\\d+\" minutes) (str/trim minutes))))
+(defn seconds {:t/sig '[string? :-> any?]} [source]
+  (let [[_ seconds] (str/split source #\"\\s+\")
+        matched (re-find #\"\\d+\" seconds)]
+    (when matched (do (str/trim matched) (str/trim seconds)))))
+(defn hours {:t/sig '[string? :-> any?]} [source]
+  (let [[_ hours] (str/split source #\"\\s+\")]
+    (when-some [_ (re-seq #\"\\d+\" hours)] (str/trim hours))))
+(defn not-a-match {:t/sig '[string? :-> any?]} [source]
+  (let [[_ minutes] (str/split source #\"\\s+\")]
+    (when-not (re-matches #\"\\d+\" minutes) (str/trim minutes))))
+(defn shadowed {:t/sig '[string? :-> any?]} [source]
+  (let [re-matches (fn [_ _] true)
+        [_ minutes] (str/split source #\"\\s+\")]
+    (when (re-matches #\"\\d+\" minutes) (str/trim minutes))))
+(defn unknown [text]
+  (when (re-find #\"x\" text) (subs text 1)))")
+        diagnostics (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[4 30 "TSP2531"] [7 33 "TSP2531"] [11 34 "TSP2531"]
+            [14 34 "TSP2531"] [14 53 "TSP2531"] [18 49 "TSP2531"]
+            [20 23 "TSP210-01"] [20 35 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest regex-group-count-survives-local-and-cross-namespace-bindings
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (def captured #\"(a)?b\")
@@ -432,6 +485,69 @@
     (is (= [["client.clj" 4 "TSP2531"] ["client.clj" 9 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
+
+(deftest regex-captures-are-present-on-every-successful-branch
+  (let [source (parse/parse-string "captures.clj" "(ns captures (:require [clojure.string :as str]))
+(defn lower [^String text] (when-let [[_ lang country] (re-matches #\"^(\\w{2})(?:[-_](\\w{2}))?$\" text)] (str/lower-case lang)))
+(when-let [[_ lang country] (re-matches #\"^(\\w{2})(?:[-_](\\w{2}))?$\" \"en\")] (str/lower-case country))
+(when-let [[_ a b] (re-find #\"(a)|(b)\" \"b\")] (str/trim a))
+(when-let [[_ a b] (re-find #\"(a+)(?:|(b))\" \"a\")] (str/trim a))
+(when-let [[_ a b] (re-find (re-pattern \"(a){0,2}(b){2,}\") \"bb\")] (str/trim b))
+(when-let [[_ a b] (re-find #\"(a){0,2}(b){2,}\" \"bb\")] (str/trim a))
+(str/replace \"abc\" #\"(b)\" (fn [[_ hit]] (str/upper-case hit)))
+(defn same [flag] (when-let [[_ hit] (re-find (if flag #\"(a)\" #\"(b)\") \"a\")] (str/trim hit)))
+(defn mixed [flag] (when-let [[_ hit] (re-find (if flag #\"(a)\" #\"(b)?\") \"a\")] (str/trim hit)))
+(when-let [[_ hit] (re-find #\"(?x)(a)\" \"a\")] (str/trim hit))
+(when-let [[_ hit] (re-find #\"(?i)^(timestamp|date)\" \"DATE\")] (str/trim hit))
+(when-let [[_ hit] (re-find #\"(?i:(?<hit>a))\" \"A\")] (str/trim hit))
+(when-let [[_ hit] (re-find #\"(?>(a|b))\" \"b\")] (str/trim hit))")
+        issues (:diagnostics (check/check-files [source] {}))]
+    (is (= [[3 "TSP2531"] [4 "TSP2531"] [7 "TSP2531"] [10 "TSP2531"] [11 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= ["en" "en" nil] (re-matches #"^(\w{2})(?:[-_](\w{2}))?$" "en")))
+  (is (= ["b" nil "b"] (re-find #"(a)|(b)" "b"))))
+
+(deftest positive-regex-assertions-retain-required-captures
+  (let [source (parse/parse-string "assertions.clj" "(ns assertions (:require [clojure.string :as str]))
+(when-let [[_ captured] (re-find #\"(?=(a))a\" \"a\")] (str/trim captured))
+(when-let [[_ captured] (re-find #\"(?<=(a))b\" \"ab\")] (str/trim captured))
+(when-let [[_ captured] (re-find #\"(?!b)(a)\" \"a\")] (str/trim captured))
+(when-let [[_ hidden captured] (re-find #\"(?!(b))(a)\" \"a\")] (str/trim captured))
+(when-let [[_ hidden] (re-find #\"(?<!(b))a\" \"a\")] (str/trim hidden))
+(when-let [[_ optional] (re-find #\"(?=(a)|b).\" \"b\")] (str/trim optional))
+(str/replace \"ab\" #\"(?<=(a))b\" (fn [[_ captured]] (str/upper-case captured)))")
+        issues (:diagnostics (check/check-files [source] {}))]
+    (is (= [[6 "TSP2531"] [7 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= ["b" "a"] (re-find #"(?<=(a))b" "ab")))
+  (is (= ["a" nil "a"] (re-find #"(?!(b))(a)" "a"))))
+
+(deftest java-pattern-compile-preserves-groups-with-known-flags
+  (let [source (parse/parse-string "pattern.clj" "(ns pattern (:require [clojure.string :as str]) (:import java.util.regex.Pattern))
+(when-let [[_ captured] (re-find (Pattern/compile \"(a)\") \"a\")] (str/trim captured))
+(when-let [[_ captured] (re-matches (Pattern/compile \"(a)\" Pattern/CASE_INSENSITIVE) \"A\")] (str/trim captured))
+(when-let [whole (re-matches (Pattern/compile \"(a)\" Pattern/LITERAL) \"(a)\")] (str/trim whole))
+(when-let [[_ maybe] (re-find (Pattern/compile \"(a) # a comment\" Pattern/COMMENTS) \"a\")] (str/trim maybe))
+(Pattern/compile nil)")
+        issues (:diagnostics (check/check-files [source] {}))]
+    (is (= [[5 "TSP2531"] [6 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= "(a)" (re-matches (java.util.regex.Pattern/compile "(a)" java.util.regex.Pattern/LITERAL) "(a)"))))
+
+(deftest compiled-pattern-facts-survive-public-var-and-return-hints
+  (let [api (parse/parse-string "api.clj" "(ns api (:import java.util.regex.Pattern))
+(def saved (Pattern/compile \"(a)\"))
+(def ^Pattern hinted (Pattern/compile \"(a)\"))
+(defn wrapped ^Pattern [] (Pattern/compile \"(a)\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.string :as str]))
+(when-let [[_ captured] (re-find a/saved \"a\")] (str/trim captured))
+(when-let [[_ captured] (re-find a/hinted \"a\")] (str/trim captured))
+(when-let [[_ captured] (re-find (a/wrapped) \"a\")] (str/trim captured))")
+        issues (:diagnostics (check/check-files [client api] {}))]
+    (is (empty? issues) (pr-str issues))))
 
 (deftest regex-seq-carries-the-match-type-and-nonempty-branch
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

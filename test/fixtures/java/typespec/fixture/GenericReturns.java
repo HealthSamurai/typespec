@@ -1,6 +1,7 @@
 package typespec.fixture;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -15,6 +16,12 @@ public final class GenericReturns {
     public static @Nullable String nullableText;
     public static @NonNull String presentText = "ready";
     public @Nullable String nullableLabel;
+
+    public static Runnable anonymousRunnable() {
+        return new Runnable() {
+            public void run() {}
+        };
+    }
 
     static {
         if (Boolean.parseBoolean("true")) {
@@ -123,6 +130,46 @@ public final class GenericReturns {
         return new ArrayList<>();
     }
 
+    public static String boxedInteger(Integer value) {
+        return String.valueOf(value);
+    }
+
+    public static String boxedDouble(Double value) {
+        return String.valueOf(value);
+    }
+
+    @NullMarked
+    public static java.util.Queue<String> textQueue() {
+        return new java.util.ArrayDeque<>();
+    }
+
+    public static java.util.Queue<Integer> integerQueue() {
+        return new java.util.ArrayDeque<>();
+    }
+
+    @NullMarked
+    public static java.util.Deque<String> textDeque() {
+        return new java.util.ArrayDeque<>();
+    }
+
+    @NullMarked
+    public static java.util.Deque<@Nullable String> nullableDeque() {
+        return new java.util.LinkedList<>();
+    }
+
+    @NullMarked
+    public static java.util.concurrent.BlockingDeque<String> textBlockingDeque() {
+        return new java.util.concurrent.LinkedBlockingDeque<>();
+    }
+
+    public static java.util.concurrent.BlockingDeque<Integer> integerBlockingDeque() {
+        return new java.util.concurrent.LinkedBlockingDeque<>();
+    }
+
+    public static List<CharSequence> characterSequences() {
+        return new ArrayList<>();
+    }
+
     public static List<Float> floatValues() {
         return new ArrayList<>();
     }
@@ -151,6 +198,10 @@ public final class GenericReturns {
     @NullMarked
     public static Map<String, String> mutableEntries() {
         return new HashMap<>(Map.of("done", "ready"));
+    }
+
+    public static Map<String, Integer> integerEntries() {
+        return new HashMap<>();
     }
 
     public static Map<String, List<String>> nestedEntries() {
@@ -219,6 +270,8 @@ public final class GenericReturns {
 
         default void write(T value) {}
 
+        default void writeValues(List<T> values) {}
+
         default @NonNull List<@NonNull Map<@NonNull String, T>> entries() {
             return Collections.emptyList();
         }
@@ -228,6 +281,8 @@ public final class GenericReturns {
     public static class PortBase<T extends @Nullable Object> implements Port<T> {}
 
     public static final class TextPort<T extends @Nullable Object> extends PortBase<T> {}
+
+    public static final class FixedTextPort extends PortBase<@NonNull String> {}
 
     public static final class NullablePort<T> implements Port<@Nullable T> {}
 
@@ -256,6 +311,213 @@ public final class GenericReturns {
 
     public static @NonNull GenericMap<@NonNull String> genericMap() {
         return new GenericMap<>();
+    }
+
+    public static @NonNull GenericMap<String> platformGenericMap() {
+        return new GenericMap<>();
+    }
+
+    public static final class TaggedList<Tag, V> extends ArrayList<V> {}
+
+    public static @NonNull TaggedList<Integer, @Nullable String> nullableTaggedList() {
+        return new TaggedList<>();
+    }
+
+    public static @NonNull Map<String, ? extends CharSequence> wildcardEntries() {
+        return new HashMap<String, StringBuilder>(Map.of("key", new StringBuilder("value")));
+    }
+
+    @NullMarked
+    public static List<? extends @Nullable String> nullableWildcardLabels() {
+        return new ArrayList<>(Collections.singletonList(null));
+    }
+
+    @NullMarked
+    public static List<? extends String> nonNullWildcardLabels() {
+        return new ArrayList<>(List.of("label"));
+    }
+
+    @NullMarked
+    public static Map<String, ? extends String> nonNullWildcardEntries() {
+        return new HashMap<>(Map.of("key", "value"));
+    }
+
+    public static final @NonNull List<? super @NonNull String> TEXT_SINK = new ArrayList<String>();
+
+    public static @NonNull List<? extends @NonNull CharSequence> boundedLabels = new ArrayList<String>();
+
+    @NullMarked
+    public static List<? super String> textSink() {
+        return new ArrayList<String>();
+    }
+
+    @NullMarked
+    public static List<? super @Nullable String> nullableTextSink() {
+        return new ArrayList<@Nullable String>();
+    }
+
+    @NullMarked
+    public static List<? super @Nullable CharSequence> nullableSequenceSink() {
+        return new ArrayList<@Nullable CharSequence>();
+    }
+
+    @NullMarked
+    public static ArrayList<? extends String> capturedArrayList() {
+        return new ArrayList<String>();
+    }
+
+    @NullMarked
+    public static Map<? super String, ? super CharSequence> entrySink() {
+        return new HashMap<String, CharSequence>();
+    }
+
+    @NullMarked
+    public static List<? super List<String>> nestedSink() {
+        return new ArrayList<List<String>>();
+    }
+
+    public static class Box<V extends @Nullable Object> {
+        public V value;
+        public List<V> history = new ArrayList<>();
+
+        public Box(V value) {
+            this.value = value;
+        }
+    }
+
+    public static final class ChildBox<V extends @Nullable Object> extends Box<V> {
+        public ChildBox(V value) {
+            super(value);
+        }
+    }
+
+    public static @NonNull ChildBox<@NonNull String> textBox() {
+        return new ChildBox<>("value");
+    }
+
+    public static @NonNull Box<@Nullable String> nullableBox() {
+        return new Box<>(null);
+    }
+
+    public static final @NonNull List<@NonNull String> LABELS = List.of("label");
+
+    public static void requireLabels(List<String> values) {}
+
+    @NullMarked
+    public static void requireIntegers(List<Integer> values) {}
+
+    @NullMarked
+    public static void requireLongEntries(Map<String, Long> values) {}
+
+    public static void requireNestedLabels(List<List<String>> values) {}
+
+    @NullMarked
+    public static void requireSequences(List<? extends CharSequence> values) {}
+
+    @NullMarked
+    public static void requireSequenceCollection(Collection<? extends CharSequence> values) {}
+
+    @NullMarked
+    public static void requireNullableSequences(List<? extends @Nullable CharSequence> values) {}
+
+    @NullMarked
+    public static void requireTextSink(List<? super @Nullable String> values) {}
+
+    @NullMarked
+    public static void requireSequenceValues(Map<?, ? extends CharSequence> values) {}
+
+    @NullMarked
+    public static void requireNestedSequences(List<? extends List<String>> values) {}
+
+    public static List<List<@Nullable String>> nestedNullableLabels() {
+        return List.of(Collections.singletonList(null));
+    }
+
+    @NullMarked
+    public static List<@Nullable Object> nullableObjects() {
+        return new ArrayList<>();
+    }
+
+    @NullMarked
+    public static void requireNonNullLabels(List<String> values) {}
+
+    @NullMarked
+    public static void requireNullableLabels(List<@Nullable String> values) {}
+
+    @NullMarked
+    public static void requireNonNullEntries(Map<String, List<String>> values) {}
+
+    public static void requireSettings(Map<String, Object> settings) {}
+
+    public static void requireTextClass(Class<String> type) {}
+
+    public static String fromSupplier(java.util.function.Supplier<String> supplier) {
+        return supplier.get();
+    }
+
+    public static boolean testLabel(java.util.function.Predicate<String> predicate) {
+        return predicate.test("label");
+    }
+
+    @NullMarked
+    public static boolean testBoundedLabel(java.util.function.Predicate<? super String> predicate) {
+        return predicate.test("label");
+    }
+
+    @NullMarked
+    public static boolean testNullableBoundedLabel(java.util.function.Predicate<? super @Nullable String> predicate) {
+        return predicate.test(null);
+    }
+
+    @NullMarked
+    public static CharSequence fromBoundedSupplier(java.util.function.Supplier<? extends CharSequence> supplier) {
+        return supplier.get();
+    }
+
+    @NullMarked
+    public static <R extends @Nullable Object> R mapLabel(java.util.function.Function<? super String, ? extends R> callback) {
+        return callback.apply("label");
+    }
+
+    @NullMarked
+    public static <R extends @Nullable Object> R mapLabelExact(java.util.function.Function<String, R> callback) {
+        return callback.apply("label");
+    }
+
+    public static <R extends Number> R readNumber(java.util.function.Supplier<R> callback) {
+        return callback.get();
+    }
+
+    public static <R> R labelOr(R fallback, java.util.function.Function<String, R> callback) {
+        return fallback == null ? callback.apply("label") : fallback;
+    }
+
+    public static final class LabelRequest {
+        @NullMarked
+        public LabelRequest(List<String> labels, java.util.function.Predicate<String> filter) {}
+    }
+
+    @NullMarked
+    public static class Buffer<T extends @Nullable Object> {
+        public T[] values;
+
+        public Buffer(T[] values) {
+            this.values = values;
+        }
+
+        public T[] read() {
+            return values;
+        }
+
+        public void replace(T[] replacement) {
+            values = replacement;
+        }
+    }
+
+    public static final class TextBuffer extends Buffer<@NonNull String> {
+        public TextBuffer() {
+            super(new String[]{"label"});
+        }
     }
 
     public static int required(@NonNull String value) {

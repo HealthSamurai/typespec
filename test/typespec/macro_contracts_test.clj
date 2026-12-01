@@ -59,6 +59,36 @@
            (frequencies (map (comp first :reasons) config))))
     (is (= #{"TSP610-01" "TSP2345"} (codes result)))))
 
+(deftest vector-comprehension-contracts-check-bindings-results-and-eager-exits
+  (let [source "(ns app (:require [dsl :as d] [clojure.spec.alpha :as s]))
+(defn items {:t/sig '[:-> (s/coll-of int? :kind vector? :count 2)]} []
+  (d/collect [n [1 2] :let [incremented (inc n)]] incremented))
+(d/collect [x [\"bad\"]] (inc x))
+(d/collect [x] x)
+(defn never-body {:t/sig '[:-> int?]} []
+  (d/collect [x [1]] (throw (Exception.))) \"unreachable\")
+(defn never-source {:t/sig '[:-> int?]} []
+  (d/collect [x (throw (Exception.))] x) \"unreachable\")
+(defn empty-result {:t/sig '[:-> (s/coll-of int? :kind vector? :count 0)]} []
+  (d/collect [x []] (throw (Exception.))))
+(d/collect [x [1] :when false] (inc \"never run\"))"
+        macros '{dsl/collect {:shape :vector-comprehension}}
+        result (check/check-files [(parse/parse-string "app.clj" source)] {:macro-contracts macros})]
+    (is (= [[4 "TSP2345"] [5 "TSP7032"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest comprehensions-preserve-small-identifier-domains
+  (let [file (parse/parse-string "app.clj" "(ns app (:require [dsl :as d]))
+(defn simple {:t/sig '[simple-keyword? :-> simple-keyword?]} [value] value)
+(doseq [tag [:case :if]] (simple tag))
+(d/collect [tag [:case :if]] (simple tag))
+(doseq [tag [:case :other/if]] (simple tag))")
+        result (check/check-files [file] {:macro-contracts '{dsl/collect {:shape :vector-comprehension}}})]
+    (is (= [[5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest imports-lint-as-data-only-when-enabled
   (let [root (.toFile (Files/createTempDirectory "typespec-lint-as-" (make-array FileAttribute 0)))
         source (io/file root "src" "app.clj")
@@ -1463,9 +1493,58 @@
                                    {:macro-contracts
                                     '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
                                                                :registry-def demo.registry/def}}}))]
-    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]
+            ["factories.clj" 4 "TSP210-01"] ["factories.clj" 5 "TSP210-01"] ["factories.clj" 6 "TSP210-01"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest malli-instance-schema-builders-support-memoized-class-unions
+  (let [factories (parse/parse-string "factories.clj" "(ns factories)
+(defn- classes [& allowed]
+  [:fn {:title \"allowed classes\"}
+   (fn [value] (some (fn [^Class klass] (instance? klass value)) allowed))])
+(def memoized (memoize classes))
+(def changed (memoize classes))
+(defn shadowed [& allowed]
+  [:fn (fn [some] (some (fn [^Class klass] (instance? klass some)) allowed))])")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [factories :as schema]))
+(m/defn label :- :string [value :- (schema/memoized Throwable String)] (str value))
+(m/defn message :- (schema/memoized String) [error :- (schema/memoized Throwable)] (str (ex-message error)))
+(m/defn changed [value :- (schema/changed Throwable)] value)
+(m/defn shadowed [value :- (schema/shadowed Throwable)] value)
+(m/defn unknown [value :- (schema/memoized Throwable (identity String))] value)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [factories :as schema]))
+(a/label \"ok\")
+(a/label (ex-info \"ok\" {}))
+(a/label :bad)
+(a/message \"wrong\")
+(with-redefs [schema/changed (constantly :any)] (a/changed :allowed))
+(a/shadowed :allowed)
+(a/unknown :allowed)")
+        issues (:diagnostics (check/check-files [client api factories]
+                                               {:macro-contracts
+                                                '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["factories.clj" 4 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest malli-instance-selectors-are-explicit-and-require-stable-vars
+  (let [helpers (parse/parse-string "helpers.clj" "(ns helpers)
+(defn any-match [f coll] (some f coll))")
+        source (parse/parse-string "client.clj" "(ns client (:require [helpers :as h] [malli.experimental :as m]))
+(defn instances [& classes]
+  [:fn (fn [x] (h/any-match (fn [^Class c] (instance? c x)) classes))])
+(m/defn message [error :- (instances Throwable)] (str error))
+(message :wrong)")
+        override (parse/parse-string "override.clj" "(ns override (:require [helpers :as h]))
+(alter-var-root #'h/any-match (constantly (constantly true)))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        configured (assoc opts :malli-instance-selectors '#{helpers/any-match})
+        diagnostics (fn [files opts] (mapv :code (:diagnostics (check/check-files files opts))))]
+    (is (empty? (diagnostics [source helpers] opts)))
+    (is (= ["TSP2345"] (diagnostics [source helpers] configured)))
+    (is (empty? (diagnostics [source helpers override] configured)))
+    (is (= ["TSP9004"] (diagnostics [source helpers] (assoc opts :malli-instance-selectors #{'some}))))))
 
 (deftest malli-fn-schemas-use-supported-unary-predicates
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
@@ -2216,6 +2295,28 @@ api/delayed")
   (is (contains? (codes (checked "(sys/defstart [ctx config] (query ctx 42))")) "TSP2345"))
   (is (contains? (codes (checked "(sys/defstart [ctx config] 42)")) "TSP2322"))
   (is (contains? (codes (checked "(sys/defstart [ctx config] (:typo ctx) nil)")) "TSP2339")))
+
+(deftest arglists-defn-registers-generated-function-signatures
+  (let [dsl (parse/parse-string "dsl.clj" "(ns dsl)
+(defmacro define [fname & arities]
+  `(defn ~fname ~@(for [params arities] `(~params 1))))
+(defmacro schema [& _])")
+        api (parse/parse-string "api.clj" "(ns api (:require [dsl :as d]))
+(d/schema :outputs/score :int)
+(d/define score [value] [value options & more])
+(d/define invalid [left] [right])")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/score :item))
+(inc (a/score :item {} :extra))
+(subs (a/score :item) 0)
+(a/score)")
+        options {:macro-contracts
+                 {'dsl/define {:shape :arglists-defn :read-schemas? true
+                               :registry-def 'dsl/schema :return-schema-ns "outputs"}}}
+        issues (:diagnostics (check/check-files [client api dsl] options))]
+    (is (= [["api.clj" 4 "TSP610-02"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
 
 (deftest malformed-shape-fails-closed
   (doseq [body ["(sys/defstart ctx nil)" "(sys/defstart [ctx] nil)"

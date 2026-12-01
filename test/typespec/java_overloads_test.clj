@@ -665,7 +665,7 @@
             [11 "TSP2554"] [12 "TSP2339"] [13 "TSP2339"] [14 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["int" "int" "int" "String" "int" "Class"]
+    (is (= ["int" "int" "int" "\"java.lang.String\"" "int" "Class"]
            (mapv #(main/type-at result "qualified.clj" % 1) [3 4 5 6 15 16])))))
 
 (deftest java-primitive-arguments-reject-nil

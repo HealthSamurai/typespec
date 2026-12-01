@@ -550,6 +550,83 @@
   (is (thrown? UnsupportedOperationException (nth 42 -1)))
   (is (thrown? UnsupportedOperationException (nth {:a 1} 0 nil))))
 
+(deftest vector-lookups-use-bounded-indices-and-matching-count-guards
+  (let [result (checked "(s/def ::names (s/coll-of string? :kind vector?))
+(defn selected {:t/sig '[(s/nilable ::names) nat-int? :-> string?]} [names index]
+  (if (< index (count names)) (nth names index :missing) \"\"))
+(defn selected-after-exit {:t/sig '[(s/nilable ::names) int? :-> string?]} [names index]
+  (when (or (>= index (count names)) (neg? index)) (throw (IndexOutOfBoundsException.)))
+  (nth names index :missing))
+(defn tuple-prefix {:t/sig '[(s/tuple string? string? keyword?) (s/int-in 0 2) :-> string?]} [row index]
+  (nth row index :missing))
+(defn negative-still-misses {:t/sig '[::names (s/int-in -1 4) :-> string?]} [names index]
+  (if (< index (count names)) (nth names index :missing) \"\"))
+(defn rebound {:t/sig '[::names nat-int? :-> string?]} [names index]
+  (if (< index (count names)) (let [names []] (nth names index :missing)) \"\"))
+(defn condition-may-bypass {:t/sig '[::names nat-int? boolean? :-> string?]} [names index skip?]
+  (if (or skip? (< index (count names))) (nth names index :missing) \"\"))
+(defn nil-element {:t/sig '[(s/tuple (s/nilable string?) string?) (s/int-in 0 2) :-> string?]} [row index]
+  (nth row index :missing))
+(defn eager-default {:t/sig '[::names nat-int? :-> string?]} [names index]
+  (if (< index (count names)) (nth names index (do (inc :wrong) :missing)) \"\"))
+(defn may-equal-count {:t/sig '[::names nat-int? :-> string?]} [names index]
+  (if (<= index (count names)) (nth names index :missing) \"\"))
+(defn selected-lookup {:t/sig '[(s/nilable ::names) nat-int? :-> string?]} [names index]
+  (if (< index (count names)) (get names index) \"\"))
+(defn prefix-lookup {:t/sig '[(s/tuple string? string? keyword?) (s/int-in 0 2) :-> string?]} [row index]
+  (get row index :missing))")]
+    (is (= [[11 "TSP2322"] [13 "TSP2322"] [15 "TSP2322"] [17 "TSP2322"] [19 "TSP2345"] [21 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= :missing (nth ["present"] 1 :missing)))
+  (is (nil? (nth [nil] 0 :missing))))
+
+(deftest partial-vector-index-ranges-retain-reachable-positions-and-default
+  (let [result (checked "(s/def ::row (s/tuple #{:head} #{:middle} #{:tail}))
+(defn upper-miss {:t/sig '[::row (s/int-in 2 5) :-> #{:tail :missing}]} [row index]
+  (nth row index :missing))
+(defn lower-miss {:t/sig '[::row (s/int-in -2 1) :-> #{:head :missing}]} [row index]
+  (get row index :missing))
+(defn all-miss {:t/sig '[::row (s/int-in 3 6) :-> #{:missing}]} [row index]
+  (nth row index :missing))
+(defn nullable-row {:t/sig '[(s/nilable ::row) (s/int-in 1 2) :-> #{:middle :missing}]} [row index]
+  (get row index :missing))
+(defn disjoint-ranges {:t/sig '[::row (s/or :head (s/int-in 0 1) :tail (s/int-in 2 4)) :-> #{:head :tail :missing}]} [row index]
+  (nth row index :missing))
+(defn default-still-reachable {:t/sig '[::row (s/int-in 2 5) :-> #{:tail}]} [row index]
+  (get row index :missing))
+(defn large-key {:t/sig '[::row (s/int-in 4294967296 4294967297) :-> #{:missing}]} [row index]
+  (get row index :missing))")]
+    (is (= [[14 "TSP2322"] [16 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= :head (get [:head :middle :tail] 4294967296 :missing))))
+
+(deftest nth-without-default-distinguishes-possible-and-certain-range-failure
+  (let [result (checked "(s/def ::row (s/tuple #{:head} #{:middle} #{:tail}))
+(defn partial-hit {:t/sig '[::row (s/int-in 2 5) :-> #{:tail}]} [row index]
+  (nth row index))
+(defn no-hit {:t/sig '[::row (s/int-in 3 5) :-> string?]} [row index]
+  (nth row index))
+(defn nullable-row {:t/sig '[(s/nilable ::row) (s/int-in 3 5) :-> nil?]} [row index]
+  (nth row index))
+(defn negative-index {:t/sig '[::row (s/int-in -2 1) :-> #{:head}]} [row index]
+  (nth row index))
+(defn unknown-size {:t/sig '[(s/coll-of string? :kind vector?) (s/int-in 0 10) :-> string?]} [row index]
+  (nth row index))
+(defn guarded {:t/sig '[::row (s/int-in 2 5) :-> #{:tail :outside}]} [row index]
+  (if (< index (count row)) (nth row index) :outside))")
+        issues (:diagnostics result)]
+    (is (= [[4 "TSP330-02"] [6 "TSP330-02"] [8 "TSP330-02"] [10 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= ["may be" "is" "may be" "may be"]
+           (mapv #(second (re-find #"(may be|is) out of bounds" (:message %))) issues)))
+    (is (= [":tail" "t/never" "nil?"]
+           (mapv #(main/type-at result "length.clj" % 3) [4 6 8]))))
+  (is (nil? (nth nil 4)))
+  (is (thrown? IndexOutOfBoundsException (nth [:head :middle :tail] 3))))
+
 (deftest nth-guards-with-nil-default-refine-vectors-across-namespaces
   (let [issues (vector-guard-diagnostics
                  "(s/fdef from-nth :args (s/cat :v ::api/nums :i #{2}) :ret int?)

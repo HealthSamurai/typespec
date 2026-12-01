@@ -29,6 +29,12 @@
 (defn- literal? [node]
   (#{:kw :str :num :bool :nil} (:op node)))
 
+(defn unary-type-test [head]
+  (cond
+    (= 'clojure.core/some? head) [:nil false]
+    (= 'clojure.core/nil? head) [:nil true]
+    (predicates head) [:predicate head]))
+
 (defn- compile-body-in-scope
   "The resolver returns the actual var symbol for a head, without loading it.
   Scope entries either identify the original parameter or hold a saved condition recipe."
@@ -119,7 +125,7 @@
                       clojure.core/zero?
                       (if (= 1 (count args))
                         (cond (count-argument? scope a) [:count-equal 0]
-                              (argument? scope a) [:numeric-zero]
+                              (argument? scope a) [:numeric-sign 'zero?]
                               :else [:opaque])
                         [:opaque])
                       clojure.core/contains?
@@ -136,23 +142,22 @@
                                           (not (contains? scope (:val a))) (class-name (:val a)))]
                         [:class class] [:opaque])
                       (if (and (= 1 (count args)) (argument? scope a))
-                        (cond
-                          (#{'clojure.core/some? 'clojure.core/nil?} head) [:nil (= head 'clojure.core/nil?)]
-                          (#{'clojure.core/true? 'clojure.core/false?} head)
-                          [:boolean-identity (= head 'clojure.core/true?)]
-                          (= 'clojure.core/empty? head) [:count-equal 0]
-                          (#{'clojure.core/seq 'clojure.core/not-empty} head) [:not [:count-equal 0]]
-                          (= 'clojure.core/namespace head) [:namespace]
-                          (= 'clojure.string/blank? head) [:blank]
-                          (and (= "clojure.core" (some-> head namespace))
-                               (t/qualification-target (symbol (name head))))
-                          [:qualification (t/qualification-target (symbol (name head)))]
-                          (and (= "clojure.core" (some-> head namespace))
-                               (exact-number-predicates (symbol (name head))))
-                          [:exact-number (symbol (name head))]
-                          (predicates head) [:predicate head]
-                          (callable? head) [:call head]
-                          :else [:opaque])
+                        (or (unary-type-test head)
+                            (cond
+                              (#{'clojure.core/true? 'clojure.core/false?} head)
+                              [:boolean-identity (= head 'clojure.core/true?)]
+                              (= 'clojure.core/empty? head) [:count-equal 0]
+                              (#{'clojure.core/seq 'clojure.core/not-empty} head) [:not [:count-equal 0]]
+                              (= 'clojure.core/namespace head) [:namespace]
+                              (= 'clojure.string/blank? head) [:blank]
+                              (and (= "clojure.core" (some-> head namespace))
+                                   (t/qualification-target (symbol (name head))))
+                              [:qualification (t/qualification-target (symbol (name head)))]
+                              (and (= "clojure.core" (some-> head namespace))
+                                   (exact-number-predicates (symbol (name head))))
+                              [:exact-number (symbol (name head))]
+                              (callable? head) [:call head]
+                              :else [:opaque]))
                         [:opaque])))))
               (result [scope forms]
                 (if-let [form (last forms)] (recipe scope form) [:constant false]))]
@@ -172,7 +177,7 @@
 
 (defn useful? [plan]
   (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :blank :equal :count-equal
-                                     :numeric-zero :exact-number :key-equal :class :spec :call :boolean-identity}
+                                     :numeric-sign :exact-number :key-equal :class :spec :call :boolean-identity}
                                    (first %)))
                  (tree-seq vector? seq plan))))
 
@@ -297,21 +302,30 @@
                             [fixed nonfixed] [t/never leaf])
       (not= t/never nonfixed) [target leaf]
       :else
-      (let [[lower upper] (or (:int-range fixed) [Long/MIN_VALUE (inc' Long/MAX_VALUE)])]
+      (let [[lower upper] (or (:int-range fixed) [Long/MIN_VALUE (inc' Long/MAX_VALUE)])
+            boxed (:java-boxed-class leaf)
+            refine (fn [a b]
+                     (let [part (t/fixed-int-range a b)]
+                       (cond-> (t/with-assumption part (t/assumption leaf))
+                         (and boxed (:int-range part)) (assoc :java-boxed-class boxed))))]
         (cond
           (or (<= upper start) (<= end lower)) [t/never leaf]
           (and (<= start lower) (<= upper end)) [leaf t/never]
-          :else [(t/fixed-int-range (max lower start) (min upper end))
-                 (t/union (t/fixed-int-range lower (min upper start))
-                          (t/fixed-int-range (max lower end) upper))])))))
+          :else [(refine (max lower start) (min upper end))
+                 (t/union (refine lower (min upper start))
+                          (refine (max lower end) upper))])))))
 
-(defn numeric-zero-parts [leaf]
-  (cond
-    (and (= :lit (:t leaf)) (number? (:val leaf)))
-    (if (zero? (:val leaf)) [leaf t/never] [t/never leaf])
-    (or (:fixed-int? leaf) (:int-range leaf))
-    (fixed-integer-range-parts leaf (t/fixed-int-range 0 1))
-    :else [leaf leaf]))
+(defn numeric-sign-parts [sign leaf]
+  (let [[predicate range] (case sign
+                            zero? [zero? (t/fixed-int-range 0 1)]
+                            pos? [pos? (t/fixed-integer-predicate-range 'pos-int?)]
+                            neg? [neg? (t/fixed-integer-predicate-range 'neg-int?)])]
+    (cond
+      (and (= :lit (:t leaf)) (number? (:val leaf)))
+      (if (predicate (:val leaf)) [leaf t/never] [t/never leaf])
+      (or (:fixed-int? leaf) (:int-range leaf))
+      (fixed-integer-range-parts leaf range)
+      :else [leaf leaf])))
 
 (defn exact-number-parts [env predicate leaf]
   (let [target (t/builtin-predicate-type predicate)]
@@ -547,7 +561,7 @@
     :equal (literal-split env leaf value)
     :key-equal (keyword-field-split env leaf (:key value) (:value value))
     :count-equal (mapv #(or % t/never) (count-parts value leaf))
-    :numeric-zero (numeric-zero-parts leaf)
+    :numeric-sign (numeric-sign-parts value leaf)
     :exact-number (exact-number-parts env value leaf)
     :spec (let [expected (t/runtime-spec-type env value)]
             (if (evidence-type? env expected)

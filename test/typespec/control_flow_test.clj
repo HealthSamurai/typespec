@@ -1776,6 +1776,168 @@
     (is (= "bcbc" (suffix {:path "abc"})))
     (is (thrown? IllegalArgumentException (suffix {})))))
 
+(deftest checked-calls-refine-their-arguments-after-normal-return
+  (let [rules (parse/parse-string "rules.clj" "(ns rules)
+(defn checked-index [query]
+  (when-not (vector? (:stages query)) (throw (IllegalArgumentException.)))
+  0)
+(defn checked-name [label query]
+  (when (nil? (get query :name)) (throw (IllegalArgumentException.)))
+  label)
+(defn merely-tests [query]
+  (when-not (vector? (:stages query)) :missing)
+  0)
+(defn recovers [query]
+  (when-not (vector? (:stages query))
+    (try (throw (IllegalArgumentException.)) (catch IllegalArgumentException _ 0)))
+  0)
+(defn shadowed-check [vector? query]
+  (when-not (vector? (:stages query)) (throw (IllegalArgumentException.)))
+  0)
+(defn check-text [text]
+  (if (string? text) nil (throw (IllegalArgumentException.))))
+(defn replaced [query]
+  (when-not (vector? (:stages query)) (throw (IllegalArgumentException.)))
+  0)
+(defn install-other-check! []
+  (alter-var-root #'replaced (constantly (constantly 0))))")
+        use-site (parse/parse-string "client.clj" "(ns client (:require [clojure.spec.alpha :as s] [rules :as r]))
+(s/def ::stages vector?)
+(s/def ::name string?)
+(s/def ::query (s/keys :opt-un [::stages ::name]))
+(defn read-stages {:t/sig '[::query :-> vector?]} [query]
+  (r/checked-index query)
+  (:stages query))
+(defn read-name {:t/sig '[::query :-> string?]} [query]
+  (do (r/checked-name :ready query))
+  (:name query))
+(defn unchecked {:t/sig '[::query :-> vector?]} [query]
+  (r/merely-tests query)
+  (:stages query))
+(defn recovered {:t/sig '[::query :-> vector?]} [query]
+  (r/recovers query)
+  (:stages query))
+(defn shadowed {:t/sig '[::query :-> vector?]} [query]
+  (r/shadowed-check (constantly true) query)
+  (:stages query))
+(defn caught-by-caller {:t/sig '[::query :-> vector?]} [query]
+  (try (r/checked-index query) (catch IllegalArgumentException _ 0))
+  (:stages query))
+(defn read-in-let {:t/sig '[::query :-> vector?]} [query]
+  (let [_ (r/checked-index query)
+        stages (:stages query)]
+    stages))
+(defn replaced-check {:t/sig '[::query :-> vector?]} [query]
+  (r/replaced query)
+  (:stages query))
+(defn checked-text {:t/sig '[(s/nilable string?) :-> string?]} [text]
+  (r/check-text text)
+  text)")
+        result (check/check-files [use-site rules] {:strict-nil true})
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [["client.clj" 13 "TSP2322"] ["client.clj" 16 "TSP2322"]
+            ["client.clj" 19 "TSP2322"] ["client.clj" 22 "TSP2322"]
+            ["client.clj" 29 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) errors))
+        (pr-str errors))))
+
+(deftest numeric-sign-tests-refine-only-proved-fixed-integers
+  (let [result (checked "(ns flow)
+(defn canonical-index {:t/sig '[(s/nilable vector?) int? :-> nat-int?]} [stages stage-number]
+  (let [index (if (neg? stage-number) (+ (count stages) stage-number) stage-number)]
+    (when (or (>= index (count stages)) (neg? index))
+      (throw (IllegalArgumentException.)))
+    index))
+(defn positive-index {:t/sig '[int? :-> pos-int?]} [index]
+  (if (pos? index) index 1))
+(defn negative-index {:t/sig '[int? :-> neg-int?]} [index]
+  (if (neg? index) index -1))
+(defn broad-number {:t/sig '[number? :-> int?]} [value]
+  (if (neg? value) value 0))
+(defn preserve-box {:t/sig '[int? :-> string?]} [value]
+  (let [index (int value)]
+    (if (pos? index)
+      (if (instance? Integer index) \"integer\" (inc \"unreachable\"))
+      \"non-positive\")))")]
+    (is (= [[12 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest bounded-integer-steps-preserve-range-through-normal-calls
+  (let [result (checked "(ns flow)
+(defn previous {:t/sig '[int? :-> (s/nilable nat-int?)]} [index]
+  (when (pos? index) (dec index)))
+(defn through-apply {:t/sig '[(s/int-in 0 3) :-> (s/int-in 1 4)]} [index]
+  (apply inc [index]))
+(defn through-alias {:t/sig '[(s/int-in 2 5) :-> (s/int-in 1 4)]} [index]
+  (let [previous dec] (previous index)))
+(defn misses-zero {:t/sig '[(s/int-in 1 4) :-> (s/int-in 1 3)]} [index]
+  (dec index))
+(defn can-overflow
+  {:t/sig '[(s/int-in 9223372036854775806 9223372036854775808N)
+            :-> (s/int-in 9223372036854775807 9223372036854775808N)]}
+  [index]
+  (inc index))
+(defn rendered {:t/sig '[(s/int-in 0 3) :-> string?]} [index]
+  ((comp str inc) index))
+(defn through-partial {:t/sig '[(s/int-in 2 5) :-> (s/int-in 1 4)]} [index]
+  ((partial dec index)))")]
+    (is (= [[9 "TSP2322"] [14 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= Long/MAX_VALUE (inc (dec Long/MAX_VALUE))))
+  (is (thrown? ArithmeticException (binding [*unchecked-math* false]
+                                     (eval '(inc 9223372036854775807)))))
+  (is (= Long/MIN_VALUE (binding [*unchecked-math* true]
+                          (eval '(inc 9223372036854775807))))))
+
+(deftest count-comparisons-with-bounded-locals-refine-collection-length
+  (let [result (checked "(ns flow)
+(defn nonempty-before-end {:t/sig '[(s/coll-of string? :kind vector?) nat-int? :-> (s/nilable (s/coll-of string? :kind vector? :min-count 1))]} [values index]
+  (when (< index (count values)) values))
+(defn enough-values {:t/sig '[(s/coll-of string? :kind vector?) (s/int-in 1 4) :-> (s/nilable (s/coll-of string? :kind vector? :min-count 1))]} [values minimum]
+  (when-not (< (count values) minimum) values))
+(defn short-enough {:t/sig '[(s/coll-of string? :kind vector?) (s/int-in 1 4) :-> (s/nilable (s/coll-of string? :kind vector? :max-count 3))]} [values maximum]
+  (when (<= (count values) maximum) values))
+(defn may-be-empty {:t/sig '[(s/coll-of string? :kind vector?) (s/int-in -1 2) :-> (s/nilable (s/coll-of string? :kind vector? :min-count 1))]} [values index]
+  (when (< index (count values)) values))")]
+    (is (= [[9 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest checked-calls-refine-destructured-arguments
+  (let [result (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(s/def ::stages vector?)
+(s/def ::options (s/keys :opt-un [::stages]))
+(s/def ::query (s/keys :opt-un [::options] :opt [::stages]))
+(defn check-stages [{:keys [flow/stages] :as query}]
+  (when-not (vector? stages) (throw (IllegalArgumentException.))))
+(defn check-options [{:keys [options]}]
+  (let [stages (:stages options)]
+    (when-not (vector? stages) (throw (IllegalArgumentException.)))))
+(defn check-default [{:keys [options] :or {options {:stages []}}}]
+  (let [stages (:stages options)]
+    (when-not (vector? stages) (throw (IllegalArgumentException.)))))
+(defn shadowed [{:keys [options]}]
+  (let [options {:stages []}]
+    (when-not (vector? (:stages options)) (throw (IllegalArgumentException.)))))
+(defn stages {:t/sig '[::query :-> vector?]} [query]
+  (check-stages query)
+  (::stages query))
+(defn option-stages {:t/sig '[::query :-> vector?]} [query]
+  (check-options query)
+  (get-in query [:options :stages]))
+(defn default-stages {:t/sig '[::query :-> vector?]} [query]
+  (check-default query)
+  (get-in query [:options :stages]))
+(defn shadowed-stages {:t/sig '[::query :-> vector?]} [query]
+  (shadowed query)
+  (get-in query [:options :stages]))")
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [[24 "TSP2322"] [27 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str errors))))
+
 (deftest do-exports-narrowing-from-its-normally-completing-body
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::path (s/nilable string?))

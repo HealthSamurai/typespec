@@ -52,7 +52,7 @@
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
-         project-map-keys dissoc-map-keys merge-map-shapes)
+         project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -606,6 +606,13 @@
              (contains? (:locals ctx) (:val node)))
     (:val node)))
 
+(defn- local-index-pair [ctx source index]
+  (when-not (or (env/tag-node source) (env/tag-node index))
+    (let [bindings (:binding-ids ctx)
+          source-id (get bindings (plain-local ctx source))
+          index-id (get bindings (plain-local ctx index))]
+      (when (and source-id index-id) [source-id index-id]))))
+
 (defn- binding-snapshot [ctx sym]
   (when-let [id (get-in ctx [:binding-ids sym])]
     (let [{:keys [origin path type binding-id]} (get-in ctx [:projections sym])]
@@ -661,6 +668,10 @@
                  (not (and (or (= "clojure.core" (namespace sym)) (= 'clojure.spec.alpha/valid? sym))
                            (= :extern (get-in ctx [:env :vars sym :source])))))
         sym))))
+
+(defn- stable-proof-var? [env sym]
+  (let [{:keys [dynamic? root-may-change? root-rebound?]} (get-in env [:var-declarations sym])]
+    (not (or dynamic? root-may-change? root-rebound?))))
 
 (defn- guard-call [ctx node]
   (when (and (not (:guards-disabled? ctx))
@@ -1138,26 +1149,45 @@
           (refine-path ctx receiver #(mapv (fn [part] (when-not (= t/never part) part))
                                           (guards/split (:env ctx) plan %))))))))
 
-(defn- count-source [ctx expr size]
+(defn- count-source [ctx expr]
   (let [[source & extra] (rest (:children expr))]
-    (when (and (not (:guards-disabled? ctx)) (integer? size)
-               (= 'count (builtin-head ctx expr)) source (empty? extra))
+    (when (and source (empty? extra) (not (:guards-disabled? ctx))
+               (stable-proof-var? (:env ctx) 'clojure.core/count)
+               (= 'count (builtin-head ctx expr)))
       source)))
 
 (defn- count-equality-contexts [ctx expr size]
-  (when-let [source (count-source ctx expr size)]
+  (when-let [source (and (integer? size) (count-source ctx expr))]
     (refine-path ctx source #(guards/count-parts size %))))
 
 (defn- count-order-contexts [ctx op a b]
-  (let [[op measured bound] (if (literal-node? a)
+  (let [[op measured bound] (if (= :list (:op b))
                               [({'< '> '> '< '<= '>= '>= '<=} op) b a]
                               [op a b])]
-    (when (literal-node? bound)
-      (let [size (:val bound)]
-        (when-let [source (count-source ctx measured size)]
-          (let [cutoff (if (#{'<= '>} op) (inc' size) size)
-                branches (refine-path ctx source #(guards/count-order-parts cutoff %))]
-            (if (#{'< '<=} op) branches (some-> branches rseq vec))))))))
+    (when-let [source (count-source ctx measured)]
+      (let [bounds (cond
+                     (and (literal-node? bound) (integer? (:val bound)))
+                     [(:val bound) (:val bound)]
+
+                     (not (env/tag-node bound))
+                     (when-let [local (plain-local ctx bound)]
+                       (fixed-integer-bounds ctx (get-in ctx [:locals local]))))
+            branches (when-let [[lo hi] bounds]
+                       (let [offset (if (#{'<= '>} op) 1 0)
+                             lower (+' lo offset)
+                             upper (+' hi offset)
+                             branches (refine-path ctx source
+                                                   (if (= lower upper)
+                                                     #(guards/count-order-parts lower %)
+                                                     (fn [member]
+                                                       [(first (guards/count-order-parts upper member))
+                                                        (second (guards/count-order-parts lower member))])))]
+                         (if (#{'< '<=} op) branches (some-> branches rseq vec))))
+            guard-branch ({'> 0 '<= 1} op)]
+        (if-let [pair (when guard-branch (local-index-pair ctx source bound))]
+          (update (or branches [ctx ctx]) guard-branch
+                  (fn [branch] (when branch (update branch ::index-below-count (fnil conj #{}) pair))))
+          branches)))))
 
 (defn- invalid-parts [ctx leaf]
   (if (#{:coll :map :map-of :fn} (:t leaf))
@@ -1827,16 +1857,17 @@
 
       (and (= 'not h) (= 1 (count args))) (vec (reverse (narrow ctx a)))
       (#{'empty? 'seq 'not-empty} h) (or (emptiness-contexts ctx test false) [ctx ctx])
-      (and (#{'zero? 'pos?} h) (= 1 (count args)))
-      (if-let [branches (count-equality-contexts ctx a 0)]
+      (and (#{'zero? 'pos? 'neg?} h) (= 1 (count args))
+           (not (:guards-disabled? ctx))
+           (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
+      (if-let [branches (when (#{'zero? 'pos?} h) (count-equality-contexts ctx a 0))]
         (if (= 'zero? h) branches (vec (rseq branches)))
-        (if (= 'zero? h)
-          (if (and (literal-node? a) (number? (:val a)))
-            (if (zero? (:val a)) [ctx nil] [nil ctx])
-            (or (refine-path ctx a #(mapv (fn [part] (when-not (= t/never part) part))
-                                         (guards/numeric-zero-parts %)))
-                [ctx ctx]))
-          [ctx ctx]))
+        (let [split #(mapv (fn [part] (when-not (= t/never part) part))
+                           (guards/numeric-sign-parts h %))]
+          (or (when (and (literal-node? a) (number? (:val a)))
+                (mapv #(when % ctx) (split (t/lit (:val a)))))
+              (refine-path ctx a split)
+              [ctx ctx])))
       (= 'and h) (logical-contexts ctx args true)
       (= 'or h) (logical-contexts ctx args false)
 
@@ -1859,7 +1890,8 @@
                          [ctx ctx])]
         (if (= '= h) branches (vec (reverse branches))))
 
-      (and (#{'< '<= '> '>=} h) (= 2 (count args)))
+      (and (#{'< '<= '> '>=} h) (= 2 (count args))
+           (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
       (or (count-order-contexts ctx h a b) [ctx ctx])
 
       (and (= 'contains? h) (= 2 (count args)))
@@ -3574,10 +3606,13 @@
   {'clojure.core/+' +' 'clojure.core/-' -' 'clojure.core/*' *'
    'clojure.core/inc' inc' 'clojure.core/dec' dec'})
 
-(def ^:private promoting-operator-types
-  (into {} (for [sym (keys promoting-operators)]
+(def ^:private fixed-step-operators
+  {'clojure.core/inc 1 'clojure.core/dec -1})
+
+(def ^:private arithmetic-operator-types
+  (into {} (for [sym (concat (keys promoting-operators) (keys fixed-step-operators))]
              [sym (update (get core/table sym) :arities
-                          #(mapv (fn [arity] (assoc arity ::promoting-operator sym)) %))])))
+                          #(mapv (fn [arity] (assoc arity ::arithmetic-operator sym)) %))])))
 
 (def ^:private numeric-extremum-types
   (into {} (for [sym '[clojure.core/min clojure.core/max]]
@@ -3585,7 +3620,7 @@
                             {:op :unary-identity :operator sym})])))
 
 (defn- builtin-var-type [sym]
-  (or (get promoting-operator-types sym) (get numeric-extremum-types sym) (get core/table sym)))
+  (or (get arithmetic-operator-types sym) (get numeric-extremum-types sym) (get core/table sym)))
 
 (defn- lookup-var-type [ctx sym]
   (or (var-type ctx sym)
@@ -3933,15 +3968,20 @@
 (defn- fixed-long-bounds? [[lo hi]]
   (<= Long/MIN_VALUE lo hi Long/MAX_VALUE))
 
-(defn- fixed-integer-bounds [ctx type]
-  (let [bounds (mapv (fn [member]
-                       (if-let [[lo end] (:int-range member)]
-                         [lo (dec' end)]
-                         (when (fixed-literal? member)
-                           [(:val member) (:val member)])))
-                     (t/members (:env ctx) (eff ctx type)))]
-    (when (and (seq bounds) (every? #(and % (fixed-long-bounds? %)) bounds))
-      [(apply min (map first bounds)) (apply max (map second bounds))])))
+(defn- fixed-integer-interval [member]
+  (if-let [[lo end] (:int-range member)]
+    [lo (dec' end)]
+    (when (fixed-literal? member)
+      [(:val member) (:val member)])))
+
+(defn- fixed-integer-bounds
+  ([ctx type] (fixed-integer-bounds ctx type false))
+  ([ctx type require-range?]
+   (let [members (t/members (:env ctx) (eff ctx type))]
+     (when (or (not require-range?) (some :int-range members))
+       (let [bounds (mapv fixed-integer-interval members)]
+         (when (and (seq bounds) (every? #(and % (fixed-long-bounds? %)) bounds))
+           [(apply min (map first bounds)) (apply max (map second bounds))]))))))
 
 (defn- promoting-unary-bounds [operator [lo hi :as bounds]]
   (case operator
@@ -3980,6 +4020,19 @@
                         (promoting-range-result ctx operator inputs))]
       (t/with-assumption result (some t/assumption inputs)))))
 
+(defn- fixed-step-result [ctx operator [input :as inputs]]
+  (when (and (= 1 (count inputs)) (not (:guards-disabled? ctx))
+             (stable-proof-var? (:env ctx) operator))
+    (when-let [[lower upper] (fixed-integer-bounds ctx input true)]
+      (let [step (fixed-step-operators operator)
+            lo (+' lower step)
+            hi (+' upper step)]
+        ;; Direct calls may inline unchecked arithmetic. Both compilation
+        ;; modes agree when the entire result fits in a long.
+        (when (fixed-long-bounds? [lo hi])
+          (t/with-assumption (assoc (t/fixed-int-range lo (inc' hi)) :java-boxed-class "java.lang.Long")
+                             (t/assumption input)))))))
+
 (defn- specialize-call-return [ctx node arity arg-types]
   (let [inputs (if-let [captured (:captured-args arity)]
                  (into captured arg-types)
@@ -3994,8 +4047,12 @@
         (if steps (run-composition ctx node steps result) result))
       steps (let [[input default] inputs]
               (run-composition ctx node steps input default))
-      (::promoting-operator arity)
-      (or (promoting-result ctx (::promoting-operator arity) inputs) (:ret arity))
+      (::arithmetic-operator arity)
+      (let [operator (::arithmetic-operator arity)]
+        (or (if (fixed-step-operators operator)
+              (fixed-step-result ctx operator inputs)
+              (promoting-result ctx operator inputs))
+            (:ret arity)))
       :else (specialize-map-return ctx node arity (first arg-types)))))
 
 (defn- spec-inference-bodies [entry arities]
@@ -4389,6 +4446,35 @@
           (vswap! pending conj transducer)
           transducer))))
 
+(defn- checked-call-success-context [ctx node]
+  (let [env (:env ctx)
+        summaries (:normal-guards env)]
+    (if-let [{:keys [arity checks]}
+             (when (and (seq summaries) (= :list (:op node))
+                        (not (:guards-disabled? ctx))
+                        (empty? (:directives node)) (not (env/tag-node node)))
+               (let [operator (first (:children node))
+                     sym (guard-symbol ctx operator)]
+                 (when-let [summary (get summaries sym)]
+                   (when (root-initialized? ctx sym (get-in env [:var-declarations sym :initializers]) operator)
+                     summary))))]
+      (let [args (args-of node)]
+        (if (= arity (count args))
+          (reduce (fn [ctx {:keys [index path plan branch]}]
+                    (let [subject (reduce (fn [form key]
+                                            {:op :list :children [{:op :kw :val key} form]})
+                                          (nth args index) path)
+                          parts (refine-path ctx subject
+                                             #(mapv (fn [ty] (when-not (= t/never ty) ty))
+                                                    (guards/split (:env ctx) plan %)))]
+                      (or (get parts branch) ctx)))
+                  ctx checks)
+          ctx))
+      ctx)))
+
+(defn- call-success-context [ctx node]
+  (-> ctx (objects-success-context node) (checked-call-success-context node)))
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -4414,7 +4500,7 @@
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
                   compiler-class (when (and sym (not (env/tag-node p))) (compiler-value-class ctx init))
-                  next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (objects-success-context init))
+                  next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (call-success-context init))
                   ctx' (bind-pattern next-ctx p ty why (stable-path ctx init))]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
               (cond-> ctx'
@@ -4515,9 +4601,9 @@
                    (cond-> (dissoc surviving ::form-continuation)
                      (::form-continuation ctx) (assoc ::form-continuation (::form-continuation ctx)))
                    ctx)
-             ctx (cond-> ctx
-                   (and reachable? (or after (seq more)) (not= t/never inferred))
-                   (objects-success-context form))
+             ctx (if (and reachable? (or after (seq more)) (not= t/never inferred))
+                   (call-success-context ctx form)
+                   ctx)
              initialized (when (not= :never (:t result))
                            (seq (body-initializers ctx form)))]
          (recur more (cond-> ctx initialized (update :initialized-vars (fnil into #{}) initialized)) result))
@@ -5131,7 +5217,7 @@
                                 (if (or (:composition arity) (:deferred-call arity))
                                   (update arity :composition (fnil conj []) step)
                                   (when-let [ret (composition-step ctx stage step (:ret arity) nil)]
-                                    (assoc (dissoc arity :map-edits ::promoting-operator) :ret ret))))
+                                    (assoc (dissoc arity :map-edits ::arithmetic-operator) :ret ret))))
                               arities)]
             (when (every? some? arities) (assoc inner :arities arities))))))))
 
@@ -5234,7 +5320,7 @@
                            (assoc (select-keys residual [:params :rest :rest-min :kwargs :keyword-regex?])
                                   :ret t/unknown)
                            (cond-> residual
-                             (or deferred? (::promoting-operator arity))
+                             (or deferred? (::arithmetic-operator arity))
                              (assoc :captured-args (into (or (:captured-args arity) []) inputs))
                              (and deferred? (:composition arity)) (assoc :composition (:composition arity))
                              (and (not deferred?) (or (:map-edits arity) (:composition arity)))
@@ -8791,7 +8877,7 @@
         literal-labels? (every? case-label? labels)
         subject (stable-path ctx test)
         int-mode? (every? #(case-int? (:val %)) labels)
-        count-test? (and literal-labels? int-mode? (some? (count-source ctx test 0)))
+        count-test? (and literal-labels? int-mode? (some? (count-source ctx test)))
         paths (when (and subject literal-labels?)
                 (for [[member rebuild] (path-alternatives ctx (:type subject) (:path subject))
                       leaf (expand-boolean member)]
@@ -9487,6 +9573,59 @@
     (< index lower) :present
     :else :possible))
 
+(defn- vector-interval-read [ctx member [lo hi] guarded? not-found]
+  (if (= :nil (:t member))
+    (or not-found t/nil-t)
+    (let [[minimum maximum] (length/bounds member)
+          start (max 0 lo)
+          value (when (and (<= start hi) (or (nil? maximum) (< start maximum)))
+                  (if-let [items (:items member)]
+                    (apply t/union (subvec items start (min (inc' hi) maximum)))
+                    (elem-type ctx member)))
+          missed (when (and (not guarded?) (or (neg? lo) (>= hi minimum))) not-found)]
+      (t/union (or value t/never) (or missed t/never)))))
+
+(defn- vector-interval-miss [member [lo hi]]
+  (when (vector-member? member)
+    (let [[_ maximum] (length/bounds member)]
+      (cond
+        (or (neg? hi) (and maximum (>= (max 0 lo) maximum))) :absent
+        (or (neg? lo) (and maximum (>= hi maximum))) :possible))))
+
+(defn- report-nth-range-miss! [ctx index accesses]
+  (let [misses (keep (fn [[member interval]]
+                       (when-let [status (vector-interval-miss member interval)]
+                         [member interval status]))
+                     accesses)]
+    (when-let [[member [lo hi]] (first misses)]
+      (let [certain? (and (= (count misses) (count accesses))
+                          (every? #(= :absent (nth % 2)) misses))]
+        (report! ctx index "TSP330-02"
+                 (str "index range " lo " to " hi
+                      (if certain? " is" " may be")
+                      " out of bounds for length " (length/describe member)))))))
+
+(defn- read-vector-position-ranges [ctx operator source index index-type members not-found]
+  (when (and (not (:guards-disabled? ctx)) (stable-proof-var? (:env ctx) operator))
+    (when (every? #(or (vector-member? %) (= :nil (:t %))) members)
+      (let [indices (vec (take (inc map-path-budget) (t/members (:env ctx) index-type)))
+            intervals (when (some :int-range indices) (mapv fixed-integer-interval indices))
+            guards (::index-below-count ctx)]
+        (when (and (seq intervals) (<= (* (count intervals) (count members)) map-path-budget)
+                   (every? #(and % (fixed-long-bounds? %)) intervals))
+          (let [guarded? (and (seq guards) (contains? guards (local-index-pair ctx source index))
+                              (every? #(<= 0 (first %)) intervals))
+                vectors (if guarded? (remove #(= :nil (:t %)) members) members)]
+            (when (or guarded?
+                      (and (every? (fn [[lo hi]] (<= Integer/MIN_VALUE lo hi Integer/MAX_VALUE)) intervals)
+                           (every? #(not (:platform %)) vectors)))
+              (let [accesses (for [member vectors, interval intervals] [member interval])]
+                (when (and (nil? not-found) (not guarded?))
+                  (report-nth-range-miss! ctx index accesses))
+                (apply t/union (map (fn [[member interval]]
+                                      (vector-interval-read ctx member interval guarded? not-found))
+                                    accesses))))))))))
+
 (defn- read-indexed-get [ctx sources key-type not-found]
   (let [env (:env ctx)
         keys (t/members env key-type)]
@@ -9703,7 +9842,10 @@
           t/never
 
           (= #{:indexed} kinds)
-          (t/with-assumption (read-indexed-get ctx members key-type not-found) assumption)
+          (t/with-assumption
+           (or (read-vector-position-ranges ctx 'clojure.core/get m k key-type members not-found)
+               (read-indexed-get ctx members key-type not-found))
+           assumption)
 
           (= #{:set} kinds)
           (t/with-assumption (read-set-get ctx members key-type not-found) assumption)
@@ -11529,7 +11671,8 @@
         it (eff ctx (infer ctx index))
         default-type (when default (infer ctx default))
         env (:env ctx)
-        members (mapv entry-positions (t/members env ty))
+        source-members (t/members env ty)
+        members (mapv entry-positions source-members)
         indices (t/members env it)
         literal-indices (when (every? #(and (= :lit (:t %)) (number? (:val %))) indices)
                           (vec (distinct (map :val indices))))
@@ -11557,12 +11700,14 @@
           (t/with-assumption
            (infer-nth-positions ctx index members literal-indices default-type)
            (or (t/assumption ty) (t/assumption it)))
-          (apply t/union (or default-type t/never)
-                 (map (fn [m]
-                        (cond (= :nil (:t m)) (or default-type t/nil-t)
-                              (and (= :coll (:t m)) (= 0 (second (length/bounds m)))) t/never
-                              :else (elem-type ctx m)))
-                      members)))))))
+          (or (when-let [proved (read-vector-position-ranges ctx 'clojure.core/nth c index it source-members default-type)]
+                (t/with-assumption proved (or (t/assumption ty) (t/assumption it))))
+              (apply t/union (or default-type t/never)
+                     (map (fn [m]
+                            (cond (= :nil (:t m)) (or default-type t/nil-t)
+                                  (and (= :coll (:t m)) (= 0 (second (length/bounds m)))) t/never
+                                  :else (elem-type ctx m)))
+                          members))))))))
 
 (defn- array-argument-status [ty]
   (case (:t ty)
@@ -16822,6 +16967,104 @@
                 (or (= :dynamic form) (and (map? form) (:dynamic form)))))
             (get-in entry [:parts :name :meta]))))
 
+(defn- stable-proof-head [ctx node]
+  (let [operator (first (:children node))]
+    (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node))
+               (empty? (:directives operator)) (not (env/tag-node operator)))
+      (when-let [head (guard-symbol ctx operator)]
+        (when (stable-proof-var? (:env ctx) head)
+          head)))))
+
+(defn- explicit-exit-test [ctx form]
+  (let [head (stable-proof-head ctx form)
+        conditional? (#{'clojure.core/if 'clojure.core/if-not} head)
+        inverted? (#{'clojure.core/if-not 'clojure.core/when-not} head)]
+    (when (or conditional? (#{'clojure.core/when 'clojure.core/when-not} head))
+      (let [[_ test then else & extra] (:children form)
+            throws? #(and (= 'clojure.core/throw (stable-proof-head ctx %))
+                          (= 2 (count (:children %))))]
+        (when (and test then (empty? extra) (or conditional? (nil? else)))
+          (cond
+            (throws? then) [test (if inverted? 0 1)]
+            (and conditional? (throws? else)) [test (if inverted? 1 0)]))))))
+
+(defn- normal-argument-projection [ctx argument-paths node]
+  (when-let [{:keys [local path]} (stable-path ctx node)]
+    (when (and (every? keyword? path)
+               (every? #(stable-proof-var? (:env ctx) %) ['clojure.core/get 'clojure.core/get-in]))
+      (when-let [source (get argument-paths local)]
+        (update source :path into path)))))
+
+(defn- normal-guard-check [ctx argument-paths form]
+  (when-let [[test branch] (explicit-exit-test ctx form)]
+    (let [[_ subject & extra] (:children test)
+          plan (guards/unary-type-test (stable-proof-head ctx test))]
+      (when (and plan subject (empty? extra))
+        (when-let [source (normal-argument-projection ctx argument-paths subject)]
+          (assoc source :plan plan :branch branch))))))
+
+(defn- normal-parameter-paths [pattern]
+  (case (:op pattern)
+    :sym [[(:val pattern) []]]
+    :map (let [pairs (partition 2 (:children pattern))]
+           (when (and (even? (count (:children pattern)))
+                      (every? (fn [[k v]]
+                                (and (= :kw (:op k))
+                                     (if (= :as (:val k))
+                                       (= :sym (:op v))
+                                       (and (= "keys" (name (:val k))) (= :vector (:op v))
+                                            (every? #(= :sym (:op %)) (:children v))))))
+                              pairs)
+                      (= (count (env/parameter-bindings pattern))
+                         (count (set (env/parameter-bindings pattern)))))
+             (cond-> (mapv (fn [[binding _ key]] [(symbol (name (:val binding))) [key]])
+                           (map-binding-order pairs))
+               (env/attr-get pattern :as) (conj [(:val (env/attr-get pattern :as)) []]))))
+    nil))
+
+(defn- normal-guard-let-scope [ctx argument-paths bindings]
+  (when (and (= :vector (:op bindings)) (even? (count (:children bindings))))
+    (reduce (fn [[scope paths] [pattern init]]
+              (if-let [source (when (= :sym (:op pattern))
+                                (normal-argument-projection scope paths init))]
+                [(assoc-in scope [:locals (:val pattern)] t/unknown)
+                 (assoc paths (:val pattern) source)]
+                (reduced nil)))
+            [ctx argument-paths] (partition 2 (:children bindings)))))
+
+(defn- normal-guard-checks [ctx argument-paths body]
+  (loop [ctx ctx paths argument-paths forms body remaining 8]
+    (when (pos? remaining)
+      (let [leading (first forms)]
+        (if (= 'clojure.core/let (stable-proof-head ctx leading))
+          (let [[_ bindings & inner] (:children leading)]
+            (when-let [[scope aliases] (normal-guard-let-scope ctx paths bindings)]
+              (recur scope aliases inner (dec remaining))))
+          (into [] (comp (take remaining) (map #(normal-guard-check ctx paths %)) (take-while some?))
+                forms))))))
+
+(defn- compile-normal-guards [env]
+  (into {}
+        (keep (fn [[sym {:keys [pfile parts definition] :as entry}]]
+                (when (and definition (not (:synthetic definition)) (empty? (:locals pfile))
+                           (= 1 (count (:arities parts)) (get-in env [:root-definitions sym]))
+                           (not (dynamic-definition? entry)) (stable-proof-var? env sym))
+                  (let [{:keys [params body]} (first (:arities parts))
+                        {:keys [fixed rest]} (env/split-params params)
+                        projections (mapv normal-parameter-paths fixed)
+                        names (into [] (mapcat #(map first %)) projections)]
+                    (when (and (nil? rest) (seq names) (every? some? projections) (apply distinct? names)
+                               (not (:pre (env/function-conditions params body))))
+                      (let [ctx {:env env :file pfile :locals (zipmap names (repeat t/unknown))}
+                            paths (into {}
+                                        (mapcat (fn [index entries]
+                                                  (map (fn [[name path]] [name {:index index :path path}]) entries))
+                                                (range) projections))
+                            checks (normal-guard-checks ctx paths body)]
+                        (when (seq checks)
+                          [sym {:arity (count fixed) :checks checks}])))))))
+        (:vars env)))
+
 (defn- guard-domain [env type]
   (let [domain (guards/input-type type)]
     (if (#{:any :unknown} (:t (t/resolve-t env domain))) t/unknown domain)))
@@ -17789,6 +18032,7 @@
                          :assert-mode (:assert-mode opts)
                          :strict-nil (boolean (:strict-nil opts))
                          :nss (set (map :ns files)))
+        guard-env (assoc guard-env :normal-guards (compile-normal-guards guard-env))
         guard-result (compile-guards guard-env opts)
         env (assoc guard-env :guards (:guards guard-result))
         scope (strict-namespaces/scopes files env)

@@ -955,6 +955,15 @@
                         {:strict-nil true})]
     (is (= ["TSP2531"] (mapv :code (:diagnostics result))) (pr-str (:diagnostics result)))))
 
+(deftest substituted-map-values-can-be-absent
+  (let [result (checked "(.length ^String (.get (GenericReturns/genericMap) \"missing\"))
+(.length ^String (.put (GenericReturns/genericMap) \"fresh\" \"value\"))
+(.length ^String (.remove (GenericReturns/genericMap) \"missing\"))
+(if-some [old (.put (GenericReturns/genericMap) \"fresh\" \"value\")] (subs old 0) \"\")")]
+    (is (= [[2 "TSP2531"] [3 "TSP2531"] [4 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest java-sequence-adapters-read-generic-element-classes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s])
   (:import [java.util.jar JarFile JarEntry] [java.util.zip ZipFile ZipEntry]

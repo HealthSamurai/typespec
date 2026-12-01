@@ -252,6 +252,12 @@ public final class GenericReturns {
         return new RawPort<>();
     }
 
+    public static final class GenericMap<V> extends HashMap<String, V> {}
+
+    public static @NonNull GenericMap<@NonNull String> genericMap() {
+        return new GenericMap<>();
+    }
+
     public static int required(@NonNull String value) {
         return value.length();
     }

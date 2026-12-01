@@ -216,7 +216,7 @@
                          (.getGenericParameterTypes method)))]
       (cond-> {:return (.getName ^Class return)}
         (seq inputs) (assoc :generic-inputs inputs)
-        (and (= return nominal) (:use-nullness model)) (assoc :return-nullness (:use-nullness model))
+        (and (= return nominal) (:use-nullness model)) (assoc :type-variable-nullness (:use-nullness model))
         (and (= return nominal) (seq (:args model)))
         (merge
          (let [models (:args model)
@@ -303,7 +303,7 @@
 (defn- method-description [^Class receiver ^Method method params receiver-type]
   (let [erased (.getReturnType method)
         owner (.getDeclaringClass method)
-        {:keys [return classes exact argument-nullness return-nullness generic-inputs]}
+        {:keys [return classes exact argument-nullness type-variable-nullness generic-inputs]}
         (when (or (t/java-type-parameter-count erased)
                   (and (t/java-type-parameter-count owner)
                        (or receiver-type (and (not (.isPrimitive erased)) (not= receiver owner)))))
@@ -326,7 +326,7 @@
         (assoc :map-classes classes)
         (seq exact) (assoc :type-arguments exact)
         (seq argument-nullness) (assoc :argument-nullness argument-nullness)
-        return-nullness (assoc :return-nullness return-nullness)
+        type-variable-nullness (assoc :type-variable-nullness type-variable-nullness)
         generic-inputs (assoc :generic-inputs generic-inputs))
       method)))
 

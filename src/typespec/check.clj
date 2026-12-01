@@ -4926,6 +4926,7 @@
 
       nullness (annotated-java-type (:ret m) nullness nil-explanation)
       nullable? (with-meta (t/union base t/nil-t) {:null-return nil-explanation})
+      (:type-variable-nullness m) (annotated-java-type (:ret m) (:type-variable-nullness m) nil-explanation)
       property-default? (t/with-assumption base (t/assumption fallback))
       (#{:nil :any} (:t base)) base
       :else (t/platform base shown))))

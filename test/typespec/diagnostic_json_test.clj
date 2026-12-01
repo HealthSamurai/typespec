@@ -2,9 +2,158 @@
   (:require [clojure.test :refer [deftest is]]
             [clojure.data.json :as json]
             [clojure.java.io :as io]
+            [clojure.string :as str]
             [typespec.check :as check]
+            [typespec.edits :as edits]
             [typespec.main :as main]
             [typespec.parse :as parse]))
+
+(deftest editor-queries-pin-safe-edits-to-the-checked-source
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-editor-" (make-array java.nio.file.attribute.FileAttribute 0)))
+        file (io/file root "src/editor.clj")
+        body (str/join "\r\n"
+                       ["(ns editor)"
+                        "(defn label [f] (when (instance? java.io.File f) (do \"Имя 😀\" (.getName f))))"
+                        "(defn append [b] (when (instance? StringBuilder b) (.append b \"!\")))"
+                        ""])]
+    (try
+      (io/make-parents file)
+      (spit file body :encoding "UTF-8")
+      (let [result (main/run-check (str root) nil {::main/capture-sources true})
+            safe (first (filter #(some (fn [fix] (= "safe" (:risk fix))) (:fixes %)) (:diagnostics result)))
+            review (first (filter #(some (fn [fix] (= "review" (:risk fix))) (:fixes %)) (:diagnostics result)))
+            {:keys [id file_sha]} (main/diag->json safe)
+            preview (main/run-fix (str root) nil id {})
+            col (inc (str/index-of (second (str/split-lines body)) "(.getName"))
+            info (main/type-info-at result "src/editor.clj" 2 col)]
+        (is (= (edits/text-sha body) file_sha))
+        (is (= {:file "src/editor.clj" :type "String" :file_sha file_sha}
+               (select-keys info [:file :type :file_sha])))
+        (is (= [2 col] (get-in info [:range :start])))
+        (is (= 1 (get-in info [:range :base])))
+        (is (nil? (main/type-info-at result "src/editor.clj" 4 1)))
+        (is (= :preview (:status preview)))
+        (is (= file_sha (:file_sha preview)))
+        (is (= :rejected (:status (main/run-fix (str root) nil id {:apply? true}))))
+        (is (some? review))
+        (is (= :review (:status (main/run-fix (str root) nil (:id review) {:apply? true :sha256 file_sha}))))
+        (is (= body (slurp file :encoding "UTF-8")))
+        (spit file ";; concurrent edit\r\n" :append true)
+        (is (= :stale (:status (main/run-fix (str root) nil id {:apply? true :sha256 file_sha}))))
+        (let [fresh (main/run-fix (str root) nil id {})]
+          (is (= :applied (:status (main/run-fix (str root) nil id {:apply? true :sha256 (:file_sha fresh)}))))
+          (is (= (str (str/replace body "(.getName f)" "(.getName ^java.io.File f)") ";; concurrent edit\r\n")
+                 (slurp file :encoding "UTF-8")))
+          (is (= :not-found (:status (main/run-fix (str root) nil id {}))))))
+      (finally (doseq [item (reverse (file-seq root))] (.delete item))))))
+
+(deftest source-edits-reject-ambiguous-and-invalid-ranges
+  (let [text "a😀b\r\n"
+        replacement (fn [start end] {:range {:start start :end end} :text "x"})]
+    (is (= "axb\r\n" (edits/apply-edits text [(replacement [1 2] [1 4])])))
+    (is (thrown? clojure.lang.ExceptionInfo (edits/apply-edits text [(replacement [1 3] [1 4])])))
+    (is (thrown? clojure.lang.ExceptionInfo (edits/apply-edits text [(replacement [1 1] [1 4])
+                                                                  (replacement [1 2] [1 5])])))
+    (is (thrown? clojure.lang.ExceptionInfo (edits/apply-edits text [(replacement [3 1] [3 1])])))))
+
+(deftest an-edit-can-resolve-a-strict-error-and-reject-concurrent-config-changes
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-scoped-edit-" (make-array java.nio.file.attribute.FileAttribute 0)))
+        file (io/file root "src/scoped.clj")
+        config (io/file root "typespec.edn")
+        program "(ns scoped {:typespec/strict :local})
+(defn label {:t/sig '[java.io.File :-> String]} [f] (.getName f))
+"
+        policy "{:levels {TSP7023 :error}}"
+        apply-edits edits/apply-edits]
+    (try
+      (io/make-parents file)
+      (spit file program)
+      (spit config policy)
+      (let [before (main/run-check root nil {::main/capture-sources true})
+            issue (first (:diagnostics before))
+            args {:apply? true :sha256 (:file-sha issue)}]
+        (is (= [:checked] (mapv :status (:strict-namespaces before))))
+        (is (= ["TSP7023" :error] ((juxt :code :severity) issue)))
+        (with-redefs [edits/apply-edits (fn [text edits]
+                                         (spit config "{}")
+                                         (apply-edits text edits))]
+          (is (= :stale (:status (main/run-fix root nil (:id issue) args)))))
+        (is (= program (slurp file)))
+        (spit config policy)
+        (is (= :applied (:status (main/run-fix root nil (:id issue) args))))
+        (is (= [:checked] (mapv :status (:strict-namespaces (main/run-check root nil {}))))))
+      (finally (doseq [item (reverse (file-seq root))] (.delete item))))))
+
+(deftest editor-refinements-identify-snapshots-branch-scope-and-trust
+  (let [source "(ns evidence)
+(defn clear {:t/sig '[(t/atom (s/nilable string?)) :-> nil?]} [state] (reset! state nil) nil)
+(defn cached {:t/sig '[(t/atom (s/nilable string?)) :-> string?]} [state]
+  (let [value @state
+        alias value
+        present? (string? value)]
+    (if present?
+      (do (clear state)
+          (subs alias 0))
+      \"\")))
+(defn repeated {:t/sig '[(t/atom (s/nilable string?)) :-> string?]} [state]
+  (if (string? @state) (subs @state 0) \"\"))
+(defn shadow [x]
+  (let [saved (string? x) x 42] (if saved (subs x 0) \"\")))
+(defn merged {:t/sig '[(s/nilable string?) boolean? :-> string?]} [x flag]
+  (if (or (string? x) flag) (subs x 0) \"\"))
+(defn promise? {:t/guard '{:type string? :mode :trusted}} [x] (boolean x))
+(defn trusted [x] (if (promise? x) (subs x 0) \"\"))"
+        result (check/check-files [(parse/parse-string "evidence.clj" source)]
+                                  {:strict-nil true ::check/capture-refinements true})
+        lines (vec (str/split-lines source))
+        at (fn [row text]
+             (main/type-info-at result "evidence.clj" row (+ 6 (str/index-of (nth lines (dec row)) text))))
+        cached (at 9 "subs ")
+        shadow (at 14 "subs ")
+        merged (at 16 "subs ")
+        trusted (at 18 "subs ")]
+    (is (= "string?" (:type cached)))
+    (is (= [{:file "evidence.clj" :predicate "clojure.core/string?" :proof :checked :branch :truthy
+             :type "string?" :path [] :range {:start [6 18] :end [6 33] :base 1}}]
+           (:refinements cached)))
+    (is (= "42" (:type shadow)))
+    (is (empty? (:refinements shadow)))
+    (is (empty? (:refinements merged)))
+    (is (= {:predicate "evidence/promise?" :dependency "evidence/promise?" :proof :trusted}
+           (select-keys (first (:refinements trusted)) [:predicate :dependency :proof])))
+    (is (= [12 14 16] (mapv (comp :row :pos) (:diagnostics result))) (pr-str (:diagnostics result)))))
+
+(deftest saved-refinements-follow-boolean-and-subject-aliases
+  (let [source "(ns evidence)
+(defn checked {:t/sig '[(t/or string? int?) :-> string?]} [x]
+  (let [ok? (string? x)
+        saved? ok?]
+    (if saved? (subs x 0) \"\")))
+(defn shadowed {:t/sig '[(t/or string? int?) :-> string?]} [x]
+  (let [ok? (string? x)
+        original x
+        x 42]
+    (if ok? (subs original 0) \"\")))
+(defn new-binding {:t/sig '[(t/or string? int?) :-> string?]} [x]
+  (let [original x ok? (string? x) x 42]
+    (if ok? (do (subs original 0) (subs x 0)) \"\")))"
+        result (check/check-files [(parse/parse-string "evidence.clj" source)]
+                                  {::check/capture-refinements true})
+        lines (vec (str/split-lines source))
+        at (fn [row expression]
+             (main/type-info-at result "evidence.clj" row
+                                (+ 6 (str/index-of (nth lines (dec row)) expression))))
+        narrowing (at 10 "subs original")
+        shadow (at 13 "subs x")]
+    (is (= [[13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "string?" (:type narrowing)))
+    (is (= ["clojure.core/string?"] (mapv :predicate (:refinements narrowing))))
+    (is (= "42" (:type shadow)))
+    (is (empty? (:refinements shadow)))))
 
 (deftest incomplete-reasons-survive-json
   (let [d {:id "test" :code "TSP210-01" :severity :warning

@@ -12,6 +12,35 @@
 (defn- locations [result]
   (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
 
+(deftest typed-volatiles-check-writes-and-retain-invariant-content-through-aliases
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn counter {:t/sig '[:-> (t/volatile int?)]} [] (volatile! 0))
+(defn label {:t/sig '[:-> (t/volatile (s/nilable string?))]} [] (volatile! nil))
+(defn numbers {:t/sig '[(t/volatile number?) :-> any?]} [cell] @(identity cell))
+(defn bad-init {:t/sig '[:-> (t/volatile string?)]} [] (volatile! 42))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc @(a/counter))
+(vreset! (a/counter) 3)
+(vreset! (a/counter) \"wrong\")
+(vswap! (a/counter) (fn [n] (inc n)))
+(vswap! (a/counter) (fn [n] (str n)))
+(a/numbers (a/counter))
+(let [^clojure.lang.Volatile alias (a/counter)] (vreset! alias \"wrong\"))
+(let [cell (a/label) saved @cell]
+  (when (string? saved)
+    (vreset! cell nil)
+    (subs saved 0)
+    (subs @cell 0)))
+(deref (a/counter) 100 0)
+(reset! (a/counter) 1)")
+        result (check/check-files [client api] {})]
+    (is (= [["api.clj" 5 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"] ["client.clj" 13 "TSP2531"]
+            ["client.clj" 14 "TSP2554"] ["client.clj" 15 "TSP2345"]]
+           (locations result))
+        (pr-str (:diagnostics result)))
+    (is (= "(t/volatile int?)" (main/type-at result "client.clj" 2 7)))))
+
 (deftest protocol-reify-initializer-keeps-mutable-content-open
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defprotocol Display (render [this]))

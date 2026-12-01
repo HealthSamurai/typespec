@@ -8,6 +8,44 @@
                       (parse/parse-string "client.clj" client)]
                      {}))
 
+(deftest record-collection-writes-retain-class-and-check-primitive-fields
+  (let [provider "(ns provider)
+(defrecord Row [^long n label])
+(defn need-row {:t/sig '[Row :-> int?]} [row] (:n row))
+(defn changed {:t/sig '[Row :-> Row]} [row] (conj row [:n 2.5]))"
+        client "(ns client (:require [provider :as p]))
+(let [row (p/->Row 1 \"first\")]
+(p/need-row (p/changed row))
+(p/need-row (conj row {:n 3.5 :extra true}))
+(p/need-row (apply conj row [[:n 4.5]]))
+(p/need-row (into row [[:n 5.5] [:extra 7]]))
+(p/need-row (into row (map (fn [n] [:n n])) [6.5]))
+(conj row [:n \"bad\"])
+(into row [[:n \"bad\"]])
+(merge row {:n \"bad\"})
+(merge-with (fn [_ _] \"bad\") row {:n 2})
+(apply merge row [{:n \"bad\"}])
+(p/need-row (conj row [nil \"extra\"])))"
+        issues (:diagnostics (checked provider client))]
+    (is (= [[8 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest record-predicate-and-empty-follow-native-record-semantics
+  (let [file (parse/parse-string "records.clj" "(ns demo (:require [clojure.spec.alpha :as s]))
+(defrecord Row [x])
+(s/fdef read-record :args (s/cat :x record?) :ret string?)
+(defn read-record [_] \"record\")
+(defn safe [choose?]
+  (let [row (->Row \"x\")
+        value (if choose? row (dissoc row :x))]
+    (if (record? value) (read-record value) \"map\")))
+(read-record (dissoc (->Row 1) :x))
+(if (record? (->Row 1)) 1 (inc \"unreachable\"))
+(empty (->Row 1))")
+        issues (:diagnostics (check/check-files [file] {:levels {'TSP350-04 :warning}}))]
+    (is (= [[9 "TSP2345"] [11 "TSP350-04"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
 (deftest dot-member-fallback-checks-source-fields-and-method-precedence
   (let [provider (parse/parse-string "provider.clj" "(ns records.provider (:require [clojure.spec.alpha :as s]))
 (deftype Meter [^long ticks])

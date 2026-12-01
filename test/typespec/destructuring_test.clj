@@ -14,6 +14,81 @@
 (defn- locations [issues]
   (mapv (juxt (comp :row :pos) :code) issues))
 
+(deftest binding-syntax-is-checked-against-the-selected-clojure-dialect
+  (let [file (parse/parse-string "bindings.clj" "(ns bindings)
+(let [{:keys! [x]} {:x \"ok\"}] (subs x 0))
+(let [[x & more x] [1 2]] x)
+(let [{:as []} {}] :invalid)
+(let [{:keys [:x]} {:x \"ok\"}] (subs x 0))")
+        codes (fn [version]
+                (->> (check/check-files [file] {:clojure version}) :diagnostics
+                     (filter #(= "TSP113-01" (:code %))) (mapv (comp :row :pos))))]
+    (is (= [2 3 4] (codes "1.12.4")))
+    (is (= [3 4] (codes "1.13.0-alpha11")))))
+
+(deftest alpha-defaults-use-the-outer-lexical-scope
+  (let [file (parse/parse-string "bindings.clj" "(ns bindings)
+(let [x \"outer\"
+      {:keys [x y] :or {y (subs x 0)}} {:x 42}]
+  y)")]
+    (is (= [[3 "TSP2345"]] (locations (:diagnostics (check/check-files [file] {:clojure "1.12.4"})))))
+    (is (empty? (:diagnostics (check/check-files [file] {:clojure "1.13.0-alpha11"}))))))
+
+(deftest missing-required-key-facts-preserve-present-nil-and-binding-identity
+  (let [file (parse/parse-string "bindings.clj" "(ns bindings)
+(let [{:keys! [x] :missing missing} {:x nil}]
+  (if (nil? missing) (subs x 0) \"missing\"))
+(let [{:keys! [x] :missing missing} {:x \"ok\"}]
+  (let [x nil] (if missing \"missing\" (subs x 0))))")]
+    (doseq [opts [{} {:clojure "1.13.0-alpha11"}]]
+      (let [issues (:diagnostics (check/check-files [file] opts))]
+        (is (= [[3 "TSP2531"] [5 "TSP2531"]] (locations issues)) (pr-str issues))))))
+
+(deftest alpha-map-aliases-project-keys-and-preserve-absent-and-nil-values
+  (let [file (parse/parse-string "bindings.clj" "(ns bindings)
+(let [{:keys [x & :y] :or {x \"default\"} :select selected :all all :excess extra} {:y 7 :z \"other\"}]
+  [(subs (:x selected) 0) (inc (:y selected)) (subs (:z extra) 0) (subs (:x all) 0)])
+(let [{:keys [x] :or {:x \"default\"} :select selected} nil] (subs (:x selected) 0))
+(defn label {:t/sig '[(t/keys-str {} :opt {\"label\" string?} :closed true) :-> string?]} [row]
+  (let [{:req! {label \"label\"} :missing absent} row]
+    (if absent \"\" (subs label 0))))
+(let [{:strs! [x] :missing absent} {\"x\" nil}]
+  (when (nil? absent) (subs x 0)))
+(let [{:keys! [x] :or {x 7}} {:x 0}] x)
+(let [{{:keys [x]} :inner :select selected} {:inner {:x 1}}] selected)")
+        result (check/check-files [file] {:clojure "1.13.0-alpha11" ::check/coverage true
+                                         :levels {'TSP113-02 :warning}})
+        issues (:diagnostics result)]
+    (is (= [[9 "TSP2531"] [10 "TSP113-01"] [11 "TSP113-02"]]
+           (locations issues)) (pr-str issues))
+    (is (= "1.13.0-alpha11" (get-in result [:coverage :options :clojure])))
+    (is (some #(= :alpha-binding-summary (:reason %)) (get-in result [:coverage :gaps])))))
+
+(deftest homogeneous-even-iseq-destructuring-proves-the-result-is-a-map
+  (let [file (parse/parse-string "bindings.clj" "(ns bindings (:require [clojure.spec.alpha :as s]))
+(s/fdef pairs :args (s/cat) :ret (s/coll-of (s/or :pair map? :label string?) :kind seq? :min-count 2 :max-count 2))
+(let [{:as row} (pairs)] #_(t/satisfies map?) row)")
+        result (check/check-files [file] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (str/starts-with? (main/type-at result "bindings.clj" 3 47) "(s/map-of")))
+  (is (= {"key" {:x 1}} (let [{:as row} (list "key" {:x 1})] row))))
+
+(deftest diagnostics-keep-the-path-of-nested-destructured-values
+  (let [file (parse/parse-string "bindings.clj" "(ns bindings (:require [clojure.spec.alpha :as s]))
+(s/def :account/name (s/nilable string?))
+(s/def :account/profile (s/keys :req-un [:account/name]))
+(s/def ::row (s/keys :req-un [:account/profile]))
+(defn full-name {:t/sig '[::row :-> string?]} [{{:keys [name]} :profile}] (subs name 0))")
+        issue (first (:diagnostics (check/check-files [file] {})))]
+    (is (= "TSP2531" (:code issue)))
+    (is (= [":profile" ":name"] (:binding-path (main/diag->json issue))))))
+
+(deftest alpha-nested-required-bindings-use-the-parent-missing-handler
+  (let [file (parse/parse-string "bindings.clj" "(ns bindings)
+(let [{{:keys! [x]} :inner :missing absent} {}] [x absent])")
+        issues (:diagnostics (check/check-files [file] {:clojure "1.13.0-alpha11"}))]
+    (is (empty? issues) (pr-str issues))))
+
 (deftest constructed-map-diagnostics-name-the-incompatible-field
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)
@@ -1310,7 +1385,7 @@
 (let [{:keys [n] :or {n 0}} (list :n 2 (seq {:n nil}))] (inc n))
 (let [{:keys [n]} (list :n \"old\" (conj (seq {:other 2}) (find {:n 4} :n)))] (inc n))
 (let [{:keys [n]} (seq {:n \"bad\" :other 4})] (inc n))")]
-    (is (= [[7 "TSP2345"] [8 "TSP2531"] [9 "TSP210-01"] [10 "TSP210-01"]]
+    (is (= [[7 "TSP2345"] [8 "TSP2531"] [9 "TSP210-01"] [10 "TSP2531"]]
            (locations issues))
         (pr-str issues))))
 

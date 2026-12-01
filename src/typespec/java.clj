@@ -2,14 +2,58 @@
   "Java members, read by reflection from classes that are loaded but never initialized."
   (:require [typespec.types :as t])
   (:import [clojure.lang Reflector]
+           [clojure.asm Type]
+           [java.lang ClassValue]
            [java.lang.annotation Annotation AnnotationFormatError]
            [java.lang.reflect AnnotatedElement AnnotatedParameterizedType AnnotatedType Constructor Executable Field Member MalformedParameterizedTypeException Method Modifier
             ParameterizedType TypeVariable WildcardType]))
 
+(def ^:private ^ClassValue class-origins
+  (proxy [ClassValue] []
+    (computeValue [^Class cls]
+      (let [module (some-> cls .getModule .getName)
+            source (try (some-> cls .getProtectionDomain .getCodeSource .getLocation str)
+                        (catch SecurityException _ nil))]
+        (cond-> {:class (.getName cls)}
+          module (assoc :module module)
+          source (assoc :code-source source))))))
+
+(defn class-contract-info [cname]
+  (let [{:keys [^Class class] :as resolved} (t/load-class-info cname)]
+    (cond-> resolved class (assoc :origin (.get class-origins class)))))
+
+(def ^:private ^ClassValue public-method-tables
+  (proxy [ClassValue] []
+    (computeValue [^Class cls] (vec (.getMethods cls)))))
+
+(defn- public-methods [cname]
+  (let [{:keys [^Class class] :as available} (t/load-class-info cname)]
+    (if class
+      (try (assoc available :methods (.get public-method-tables class))
+           (catch LinkageError error {:reason (t/linkage-reason error)})
+           (catch SecurityException error {:reason (t/linkage-reason error)}))
+      available)))
+
+(defn method-resolution-failure [cname]
+  (:reason (public-methods cname)))
+
+(defn- model-class [model]
+  (if (map? model) (:raw model) model))
+
+(defn- generic-model [lookup ty depth]
+  (when (pos? depth)
+    (cond
+      (instance? Class ty) ty
+      (instance? TypeVariable ty) (lookup ty)
+      (instance? ParameterizedType ty)
+      {:raw (.getRawType ^ParameterizedType ty)
+       :args (mapv #(generic-model lookup % (dec depth))
+                   (.getActualTypeArguments ^ParameterizedType ty))})))
+
 (defn- nominal-class [bindings ty]
   (cond
     (instance? Class ty) ty
-    (instance? TypeVariable ty) (get bindings ty)
+    (instance? TypeVariable ty) (model-class (get bindings ty))
     (instance? ParameterizedType ty) (.getRawType ^ParameterizedType ty)))
 
 (defn- parent-binding [bindings ty]
@@ -17,7 +61,7 @@
     (let [^ParameterizedType ty ty
           ^Class raw (.getRawType ty)]
       [raw (zipmap (.getTypeParameters raw)
-                   (map #(nominal-class bindings %) (.getActualTypeArguments ty)))])
+                   (map #(generic-model bindings % 16) (.getActualTypeArguments ty)))])
     [ty {}]))
 
 (defn- inherited-return [^Class receiver ^Class owner variable]
@@ -41,42 +85,45 @@
                               (cons (.getGenericSuperclass c) (.getGenericInterfaces c)))]
             (recur (concat parents more) (conj seen entry) results (dec budget))))))))
 
-(defn- method-return [^Class receiver ^Method method]
-  (let [erased (.getReturnType method)
-        owner (.getDeclaringClass method)
-        resolved (when-not (or (= receiver owner) (Modifier/isStatic (.getModifiers method)))
-                   (try
-                     (when (seq (.getTypeParameters owner))
-                       (let [generic (.getGenericReturnType method)]
-                         (when (and (instance? TypeVariable generic)
-                                    (= owner (.getGenericDeclaration ^TypeVariable generic)))
-                           (inherited-return receiver owner generic))))
-                     (catch TypeNotPresentException _ nil)
-                     (catch MalformedParameterizedTypeException _ nil)
-                     (catch LinkageError _ nil)))]
-    (.getName ^Class (if (and resolved (.isAssignableFrom ^Class erased resolved)) resolved erased))))
+(defn- exact-type-argument [model]
+  (if (map? model)
+    (let [name (.getName ^Class (:raw model))
+          args (mapv exact-type-argument (:args model))]
+      (when (and (= (t/java-generic-parameter-count name) (count args)) (every? some? args))
+        {:class name :args args}))
+    (some-> ^Class model .getName)))
 
-(defn- return-argument-class [^Class receiver ^Class owner argument]
-  (let [argument (if (instance? WildcardType argument)
-                   (let [[upper & more] (.getUpperBounds ^WildcardType argument)]
-                     (when (empty? more) upper))
-                   argument)
-        ^Class resolved (if (and (instance? TypeVariable argument)
-                                 (= owner (.getGenericDeclaration ^TypeVariable argument)))
-                          (inherited-return receiver owner argument)
-                          (nominal-class {} argument))]
-    (when (and resolved (not= Object resolved))
-      (.getName resolved))))
-
-(defn- method-type-arguments [^Class receiver ^Method method]
+(defn- method-generic-signature [^Class receiver ^Method method]
   (try
-    (let [generic (.getGenericReturnType method)]
-      (when (instance? ParameterizedType generic)
-        (let [owner (.getDeclaringClass method)
-              arguments (.getActualTypeArguments ^ParameterizedType generic)]
-          {:classes (mapv #(return-argument-class receiver owner %) arguments)
-           :exact (when (every? #(instance? Class %) arguments)
-                    (mapv #(.getName ^Class %) arguments))})))
+    (let [erased (.getReturnType method)
+          owner (.getDeclaringClass method)
+          lookup (fn [^TypeVariable variable]
+                   (when (and (not= receiver owner) (= owner (.getGenericDeclaration variable)))
+                     (inherited-return receiver owner variable)))
+          generic (.getGenericReturnType method)
+          model (generic-model lookup generic 16)
+          ^Class nominal (model-class model)
+          return (if (and nominal (.isAssignableFrom erased nominal)) nominal erased)
+          class-name (.getName ^Class return)
+          arity (t/java-generic-parameter-count class-name)]
+      (cond-> {:return class-name}
+        (and (= return nominal) arity (= arity (count (:args model))))
+        (merge
+         (let [models (:args model)
+               ;; A wildcard's upper bound can describe reads without identifying an invariant argument.
+               observed (if (instance? ParameterizedType generic)
+                          (mapv (fn [argument value]
+                                  (if (instance? WildcardType argument)
+                                    (let [[upper & more] (.getUpperBounds ^WildcardType argument)]
+                                      (when (empty? more) (generic-model lookup upper 16)))
+                                    value))
+                                (.getActualTypeArguments ^ParameterizedType generic) models)
+                          models)
+               exact (mapv exact-type-argument models)]
+           {:classes (mapv #(let [^Class cls (model-class %)]
+                             (when (and cls (not= Object cls)) (.getName cls)))
+                           observed)
+            :exact (when (every? some? exact) exact)}))))
     (catch TypeNotPresentException _ nil)
     (catch MalformedParameterizedTypeException _ nil)
     (catch LinkageError _ nil)))
@@ -158,6 +205,17 @@
               (type-use-nullness argument marked?)))
           (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated))))
 
+(defn- annotated-type-arguments [arguments annotated marked?]
+  (if (and (some map? arguments) (instance? AnnotatedParameterizedType annotated))
+    (mapv (fn [argument usage]
+            (if (and (map? argument) (instance? AnnotatedParameterizedType usage))
+              (let [nullness (type-arguments-nullness usage marked?)]
+                (cond-> (update argument :args annotated-type-arguments usage marked?)
+                  (some some? nullness) (assoc :nullness nullness)))
+              argument))
+          arguments (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated))
+    arguments))
+
 (defn- with-signature-nullness [signature ^Executable executable]
   (try
     (let [^Method method (when (instance? Method executable) executable)
@@ -176,6 +234,8 @@
           parameter-nullness (when (= (count annotated-params) (count (:params signature)))
                                (mapv #(type-use-nullness % parameter-marked?) annotated-params))]
       (cond-> signature
+        (some map? (:type-arguments signature))
+        (update :type-arguments annotated-type-arguments annotated-return marked?)
         return-nullness (assoc :return-nullness return-nullness)
         element-nullness (assoc :element-nullness element-nullness)
         (some some? map-nullness) (assoc :map-nullness map-nullness)
@@ -188,10 +248,11 @@
 (defn methods-named
   "Public overloads with erased parameters and the most specific known nominal return."
   [cname mname static?]
-  (when-let [^Class c (t/load-class cname)]
-    (let [params (fn [^Method m] (mapv #(.getName ^Class %) (.getParameterTypes m)))
-          public-methods (cond-> (seq (.getMethods c))
-                           (and (.isInterface c) (not static?)) (concat (.getMethods Object)))
+  (let [{^Class c :class all :methods :as result} (public-methods cname)]
+    (when-not (:reason result)
+      (let [params (fn [^Method m] (mapv #(.getName ^Class %) (.getParameterTypes m)))
+          public-methods (cond-> all
+                           (and (.isInterface c) (not static?)) (concat (.get public-method-tables Object)))
           methods (->> public-methods
                        (filter (fn [^Method m] (and (= mname (.getName m))
                                                     (= (boolean static?) (Modifier/isStatic (.getModifiers m))))))
@@ -200,24 +261,35 @@
       (mapv (fn [ps]
               (let [^Method m (select-method (get by-params ps))
                     erased (.getReturnType m)
-                    generic-count (t/java-generic-parameter-count (.getName erased))
-                    {:keys [classes exact]} (when generic-count (method-type-arguments c m))
+                    erased-name (.getName erased)
+                    owner (.getDeclaringClass m)
+                    {:keys [return classes exact]}
+                    (when (or (t/java-generic-parameter-count erased-name)
+                              (and (not (.isPrimitive erased)) (not= c owner) (seq (.getTypeParameters owner))))
+                      (method-generic-signature c m))
+                    return (or return erased-name)
+                    generic-count (t/java-generic-parameter-count return)
                     element (when (= 1 generic-count) (first classes))]
                 (with-signature-nullness
                   (cond-> {:params ps
                            :varargs (.isVarArgs m)
-                           :ret (method-return c m)
-                           :declaring (.getName (.getDeclaringClass m))}
+                           :ret return
+                           :declaring (.getName (.getDeclaringClass m))
+                           :descriptor (Type/getMethodDescriptor m)
+                           :origin (.get class-origins (.getDeclaringClass m))
+                           :modifiers (.getModifiers m)
+                           :bridge? (.isBridge m)
+                           :synthetic? (.isSynthetic m)}
                     element (assoc :element-class element)
                     (and (= 2 generic-count (count classes)) (some some? classes))
                     (assoc :map-classes classes)
                     (= generic-count (count exact)) (assoc :type-arguments exact))
                   m)))
-            (distinct (map params methods))))))
+            (distinct (map params methods)))))))
 
 (defn method-names [cname]
-  (when-let [^Class c (t/load-class cname)]
-    (distinct (map #(.getName ^Method %) (.getMethods c)))))
+  (when-let [methods (:methods (public-methods cname))]
+    (distinct (map #(.getName ^Method %) methods))))
 
 (def ^:private native-function-methods
   {"java.lang.Runnable" {:name "run" :params [] :ret "void"}
@@ -225,26 +297,29 @@
    "java.util.Comparator" {:name "compare" :params ["java.lang.Object" "java.lang.Object"]
                            :ret "int" :clojure-comparator? true}})
 
-(def functional-method
+(def ^:private ^ClassValue functional-methods
+  (proxy [ClassValue] []
+    (computeValue [^Class cls]
+      (when (and (.isInterface cls)
+                 (not (.isAssignableFrom cls clojure.lang.IFn))
+                 (Reflector/paramArgTypeMatch cls clojure.lang.IFn))
+        (some (fn [^Method m]
+                (when (and (Modifier/isAbstract (.getModifiers m))
+                           (<= (.getParameterCount m) 10)
+                           (not (#{"equals" "hashCode" "toString"} (.getName m))))
+                  {:name (.getName m)
+                   :params (mapv #(.getName ^Class %) (.getParameterTypes m))
+                   :ret (.getName (.getReturnType m))}))
+              (.get public-method-tables cls))))))
+
+(defn functional-method
   "The erased Java callback contract implemented or adapted by a Clojure function."
-  (memoize
-   (fn [cname]
-     (or (get native-function-methods cname)
-         (when-let [^Class c (t/load-class cname)]
-           (try
-             (when (and (.isInterface c)
-                        (not (.isAssignableFrom c clojure.lang.IFn))
-                        (Reflector/paramArgTypeMatch c clojure.lang.IFn))
-               (some (fn [^Method m]
-                       (when (and (Modifier/isAbstract (.getModifiers m))
-                                  (<= (.getParameterCount m) 10)
-                                  (not (#{"equals" "hashCode" "toString"} (.getName m))))
-                         {:name (.getName m)
-                          :params (mapv #(.getName ^Class %) (.getParameterTypes m))
-                          :ret (.getName (.getReturnType m))}))
-                     (.getMethods c)))
+  [cname]
+  (or (get native-function-methods cname)
+      (when-let [^Class cls (t/load-class cname)]
+        (try (.get functional-methods cls)
              (catch LinkageError _ nil)
-             (catch SecurityException _ nil)))))))
+             (catch SecurityException _ nil)))))
 
 (defn ambiguous-functional-targets [parameter-classes]
   (let [targets (->> parameter-classes
@@ -260,45 +335,62 @@
         (when (next specific)
           (sort (map #(.getName ^Class %) specific)))))))
 
-(defn constructors
-  "Public constructor signatures, or generated signatures for a proxy superclass."
-  ([cls] (constructors cls false))
+(defn constructor-contracts
+  "Constructor signatures with their declaration metadata or a reason for missing contracts."
+  ([cls] (constructor-contracts cls false))
   ([^Class cls proxy?]
    (try
      (let [constructors (if proxy?
                           (remove (fn [^Constructor ctor] (Modifier/isPrivate (.getModifiers ctor)))
                                   (.getDeclaredConstructors cls))
                           (.getConstructors cls))]
-       (->> constructors
-            (map (fn [^Constructor ctor]
-                   (with-signature-nullness
-                     {:params (mapv #(.getName ^Class %) (.getParameterTypes ctor))
-                      :varargs (and (not proxy?) (.isVarArgs ctor))}
-                     ctor)))
-            (sort-by (juxt (comp count :params) :params))
-            vec))
-     (catch LinkageError _ nil)
-     (catch SecurityException _ nil))))
+       {:constructors
+        (->> constructors
+             (map (fn [^Constructor ctor]
+                    (with-signature-nullness
+                      {:params (mapv #(.getName ^Class %) (.getParameterTypes ctor))
+                       :varargs (and (not proxy?) (.isVarArgs ctor))
+                       :descriptor (Type/getConstructorDescriptor ctor)
+                       :modifiers (.getModifiers ctor)
+                       :origin (.get class-origins cls)}
+                      ctor)))
+             (sort-by (juxt (comp count :params) :params))
+             vec)})
+     (catch LinkageError error {:reason (t/linkage-reason error)})
+     (catch SecurityException error {:reason (t/linkage-reason error)}))))
 
-(defn field-info
-  "The declared JVM type and final modifier of a public field."
+(defn constructors
+  "Public constructor signatures, or generated signatures for a proxy superclass."
+  ([cls] (constructors cls false))
+  ([cls proxy?] (:constructors (constructor-contracts cls proxy?))))
+
+(defn field-contract
+  "The declared public field or the cause of unavailable class metadata."
   [cname fname static?]
-  (when-let [^Class cls (t/load-class cname)]
-    (try
-      (when-let [^Field field (Reflector/getField cls fname static?)]
-        (let [type (.getType field)
-              nullness (when-not (.isPrimitive type)
-                         (try
-                           (type-use-nullness (.getAnnotatedType field) (delay (null-marked? field)))
-                           (catch TypeNotPresentException _ nil)
-                           (catch MalformedParameterizedTypeException _ nil)
-                           (catch AnnotationFormatError _ nil)
-                           (catch LinkageError _ nil)))]
-          (cond-> {:type type :final? (Modifier/isFinal (.getModifiers field))}
-            nullness (assoc :nullness nullness :declaring (.getName (.getDeclaringClass field))
-                            :name (.getName field)))))
-      (catch LinkageError _ nil)
-      (catch SecurityException _ nil))))
+  (let [{^Class cls :class :as available} (t/load-class-info cname)]
+    (if cls
+      (try
+        (when-let [^Field field (Reflector/getField cls fname static?)]
+          (let [type (.getType field)
+                nullness (when-not (.isPrimitive type)
+                           (try
+                             (type-use-nullness (.getAnnotatedType field) (delay (null-marked? field)))
+                             (catch TypeNotPresentException _ nil)
+                             (catch MalformedParameterizedTypeException _ nil)
+                             (catch AnnotationFormatError _ nil)
+                             (catch LinkageError _ nil)))]
+            {:field (cond-> {:type type :final? (Modifier/isFinal (.getModifiers field))
+                             :descriptor (Type/getDescriptor type)
+                             :origin (.get class-origins (.getDeclaringClass field))
+                             :declaring (.getName (.getDeclaringClass field))
+                             :name (.getName field)}
+                      nullness (assoc :nullness nullness))}))
+        (catch LinkageError error {:reason (t/linkage-reason error)})
+        (catch SecurityException error {:reason (t/linkage-reason error)}))
+      available)))
+
+(defn field-info [cname fname static?]
+  (:field (field-contract cname fname static?)))
 
 (defn field-class [cname fname static?]
   (some-> ^Class (:type (field-info cname fname static?)) .getName))

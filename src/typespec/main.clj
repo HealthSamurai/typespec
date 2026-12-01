@@ -4,11 +4,19 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [typespec.baseline :as baseline]
+            [typespec.edits :as edits]
+            [typespec.effects :as effects]
             [typespec.parse :as parse]
             [typespec.types :as t]
             [typespec.check :as check]
+            [typespec.env :as env]
             [typespec.externs :as externs]
+            [typespec.incremental :as incremental]
+            [typespec.macro-contracts :as macro-contracts]
             [typespec.contract-diff :as contract-diff]
+            [typespec.contract-exports :as contract-exports]
+            [typespec.schema-provider :as schema]
             [typespec.project-contracts :as project-contracts])
   (:gen-class))
 
@@ -18,38 +26,412 @@
        (filter #(and (.isFile ^java.io.File %) (re-find #"\.cljc?$" (.getName ^java.io.File %))))
        (map str) sort))
 
-(defn load-config [root]
-  (let [f (io/file root "typespec.edn")]
-    (if (.exists f) (edn/read-string (slurp f)) {})))
+(defn- config-snapshot [root]
+  (let [file (io/file root "typespec.edn")]
+    (if (.exists file)
+      (let [{:keys [text sha256]} (edits/read-source file)]
+        {:data (edn/read-string text) :sha256 sha256})
+      {:data {}})))
+
+(defn load-config [root] (:data (config-snapshot root)))
+
+(defn- baseline-policy [root paths cfg externs]
+  (let [entries (fn [entries]
+                  (into (sorted-map)
+                        (map (fn [[k v]]
+                               [k (update (select-keys v [:type :extern/path :extern/resource :extern/bundle])
+                                          :type t/stable-binder-ids)]))
+                        entries))
+        deps (io/file root "deps.edn")]
+    {:paths (vec (sort (distinct paths)))
+     :config (dissoc cfg :paths :baseline :audit-ignores :track-uses :incremental
+                     ::check/diagnostics-only ::check/capture-refinements ::capture-sources ::source-overrides ::edit-context)
+     :deps (when (.isFile deps) (baseline/fingerprint (slurp deps)))
+     :externs (baseline/fingerprint (cond-> [(entries (:vars externs)) (entries (:specs externs))]
+                                     (seq (:schema-specs externs)) (conj (entries (:schema-specs externs)))))}))
+
+(defn- parse-coverage-file [file]
+  (try
+    (let [contents (slurp file)
+          hash (baseline/fingerprint contents)]
+      (try
+        {:file file :hash hash :source (parse/parse-string file contents)}
+        (catch Exception e
+          (let [{:keys [row col]} (ex-data e)]
+            {:file file :hash hash
+             :gap (cond-> {:file file :reason :parse-error :message (.getMessage e)}
+                    (and row col) (assoc :pos {:row row :col col :end-row row :end-col col}))}))))
+    (catch Exception e
+      {:file file :gap {:file file :reason :unreadable-file :message (.getMessage e)}})))
+
+(defn- relative-diagnostic [relative diagnostic]
+  (cond-> (update diagnostic :file relative)
+    (:related diagnostic) (update :related (partial mapv #(update % :file relative)))))
+
+(defn- relative-coverage [relative report]
+  (-> report
+      (update :gaps #(mapv (fn [gap] (update gap :file relative)) %))
+      (cond-> (:hints report) (update :hints #(mapv (fn [hint] (update hint :file relative)) %)))
+      (update :project-diagnostics (partial mapv (partial relative-diagnostic relative)))
+      (update :expressions
+              #(mapv (fn [site]
+                       (let [file (relative (:file site))
+                             {:keys [row col end-row end-col]} (:pos site)]
+                         (-> site
+                             (assoc :file file :id (str file ":" row ":" col "-" end-row ":" end-col))
+                             (update :diagnostics (partial mapv (partial relative-diagnostic relative)))))) %))))
+
+(defn- project-relative [root]
+  (let [prefix (str (.getPath (io/file root)) "/")]
+    #(if (str/starts-with? (str %) prefix) (subs (str %) (count prefix)) (str %))))
+
+(defn- load-project-contracts [root cfg files]
+  (let [contracts (externs/load-contracts root cfg files)]
+    (if (contains? cfg :schema-provider)
+      (try (assoc contracts :schema-specs (-> (schema/compile-project root (:schema-provider cfg))
+                                             schema/verify-artifact! schema/declaration-contracts))
+           (catch clojure.lang.ExceptionInfo e (update contracts :diagnostics conj (schema/error-diagnostic e))))
+      contracts)))
+
+(defn- local-file [root name]
+  (let [path (io/file name)] (if (.isAbsolute path) path (io/file root name))))
+
+(defn- file-digests [files]
+  (into (sorted-map)
+        (map (fn [file] [(str file) (when (.isFile (io/file file)) (:sha256 (edits/read-source file)))]))
+        files))
+
+(defn- edit-context [root paths cfg contracts]
+  (let [contract-files (for [entry (concat (vals (:specs contracts)) (vals (:vars contracts)))
+                             :let [file (:extern/path entry)]
+                             :when (and (string? file) (not (str/starts-with? file "classpath:")))]
+                         file)
+        policy-files (cond-> ["typespec.edn" "deps.edn"]
+                       (:clj-kondo-lint-as cfg) (conj ".clj-kondo/config.edn"))]
+    {:policy (baseline-policy root paths cfg contracts)
+     :files (file-digests (map #(local-file root %) (distinct (concat policy-files contract-files))))}))
+
+(defn run-schema
+  "Generate or verify the configured offline schema artifact."
+  [root paths action]
+  (try
+    (let [cfg (load-config root)
+          artifact (schema/compile-project root (:schema-provider cfg))
+          generated (schema/declaration-contracts artifact)
+          paths (or (seq paths) (:paths cfg) ["src"])
+          files (mapv parse/parse-file (source-files (map #(io/file root %) paths)))
+          contracts (assoc (externs/load-contracts root cfg files) :schema-specs generated)
+          [_ environment-issues] (env/build files contracts)
+          issues (into [] (comp (filter #(= "TSP150-03" (:code %)))
+                                 (map (partial relative-diagnostic (project-relative root)))) environment-issues)]
+      (when (empty? issues)
+        (case action
+          :generate (schema/publish-artifact! artifact)
+          :verify (schema/verify-artifact! artifact)))
+      {:artifact (:path artifact) :declarations (count generated)
+       :losses (vec (distinct (mapcat :schema-losses (vals generated)))) :diagnostics issues})
+    (catch clojure.lang.ExceptionInfo e {:diagnostics [(schema/error-diagnostic e)]})))
+
+(defn- read-kondo-lint-as [root]
+  (let [path ".clj-kondo/config.edn"]
+    (try
+      (let [config (edn/read-string (slurp (io/file root path)))]
+        (if (map? config)
+          {::check/imported-lint-as (:lint-as config)}
+          (throw (ex-info "expected a configuration map" {}))))
+      (catch Exception _
+        {::check/lint-as-diagnostics
+         [(macro-contracts/lint-as-diagnostic path :warning "cannot read clj-kondo lint-as configuration" :unreadable-lint-as)]}))))
+
+(defn- check-project [root paths cfg snapshot?]
+  (let [cfg (cond-> cfg (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
+        paths (or (seq paths) (:paths cfg) ["src"])
+        roots (mapv #(io/file root %) paths)
+        sources (source-files roots)
+        coverage-files (when (::check/coverage cfg) (mapv parse-coverage-file sources))
+        incremental? (and (true? (:incremental cfg)) (::check/diagnostics-only cfg)
+                          (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
+        snapshots (when (or incremental? (::capture-sources cfg))
+                    (mapv (fn [file]
+                            (let [{:keys [text sha256 lossless?]}
+                                  (or (get (::source-overrides cfg) file) (edits/read-source file))]
+                              {:file file :text text :sha256 sha256 :lossless? lossless?
+                               :hash (baseline/fingerprint text) :source (parse/parse-string file text)}))
+                          sources))
+        files (cond coverage-files (into [] (keep :source) coverage-files)
+                    snapshots (mapv :source snapshots)
+                    :else (mapv parse/parse-file sources))
+        rel (project-relative root)
+        source-inputs (when (::capture-sources cfg)
+                        (into {} (map (fn [input] [(rel (:file input)) (dissoc input :source :hash)])) snapshots))
+        contracts (load-project-contracts root cfg files)
+        context (when (::edit-context cfg) (edit-context root paths cfg contracts))
+        cache (when (and incremental? (not (effects/active? files cfg)))
+                (incremental/open-cache root ".typespec/check-cache.edn" snapshots
+                                        (dissoc cfg ::capture-sources) contracts))
+        checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
+                                           cache (assoc ::check/body-cache (select-keys cache [:keys :previous]))
+                                           snapshot? (assoc ::check/capture-trust-sites true)
+                                           coverage-files (assoc ::check/coverage-gaps
+                                                                 (concat (keep :gap coverage-files)
+                                                                         (for [path roots :when (not (.exists path))]
+                                                                           {:file (str path) :reason :missing-path})))))
+        {:keys [reused entries]} (::check/body-cache checked)
+        res (cond-> (dissoc checked ::check/body-cache)
+              cache (assoc :incremental {:checked (- (count files) reused) :reused reused}))]
+    (when cache (incremental/publish-cache! cache entries))
+    (cond-> (-> res
+                (update :diagnostics
+                        (partial mapv
+                                 (fn [diagnostic]
+                                   (let [d (relative-diagnostic rel diagnostic)
+                                         sha (get-in source-inputs [(:file d) :sha256])]
+                                     (cond-> d (and sha (seq (:fixes d))) (assoc :file-sha sha))))))
+                (update :types (fn [ts]
+                                 (mapv (fn [entry]
+                                         (cond-> (update entry :file rel)
+                                           (:refinements entry) (update :refinements #(mapv (fn [fact] (update fact :file rel)) %))))
+                                       ts)))
+                (update :uses (fn [uses] (mapv #(update % :file rel) uses)))
+                (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
+                (assoc :files (count files)))
+      source-inputs (assoc ::source-inputs source-inputs)
+      context (assoc ::edit-context context)
+      (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))
+      (:coverage res) (update :coverage #(assoc (relative-coverage rel %)
+                                                :files (mapv rel sources)
+                                                :source-hashes (into (sorted-map)
+                                                                     (keep (fn [{:keys [file hash]}]
+                                                                             (when hash [(rel file) hash])))
+                                                                     coverage-files)))
+      (:ignore-audit res)
+      (update-in [:ignore-audit :suppressed]
+                 (fn [entries]
+                   (mapv #(-> % (update :diagnostic (partial relative-diagnostic rel)) (update-in [:directive :file] rel))
+                         entries)))
+      (:track-uses cfg) (assoc :contracts (project-contracts/index res rel))
+      snapshot? (as-> checked
+                    (let [policy (assoc (baseline-policy root paths cfg contracts)
+                                        :strict-namespaces (mapv #(select-keys % [:namespace :mode]) (:strict-namespaces checked)))]
+                      (-> checked
+                          (assoc ::snapshot (baseline/snapshot files rel policy checked))
+                          (dissoc ::check/trust-sites)))))))
+
+(defn run-baseline [root paths opts]
+  (let [cfg (assoc (merge (load-config root) opts) ::check/diagnostics-only true)
+        checked (check-project root paths cfg true)]
+    (when (zero? (:files checked))
+      (throw (ex-info "cannot snapshot a project without source files" {})))
+    (::snapshot checked)))
+
+(defn run-coverage [root paths opts]
+  (:coverage (check-project root paths (assoc (merge (load-config root) opts)
+                                             ::check/coverage true ::check/diagnostics-only true) false)))
 
 (defn run-check
   "Checks every source file under `paths` (relative to `root`). Options override typespec.edn."
   [root paths opts]
   (let [cfg (merge (load-config root) opts)
-        paths (or (seq paths) (:paths cfg) ["src"])
-        files (mapv parse/parse-file (source-files (map #(str (io/file root %)) paths)))
-        prefix (str (.getPath (io/file root)) "/")
-        rel #(if (str/starts-with? (str %) prefix) (subs (str %) (count prefix)) (str %))
-        res (check/check-files files (assoc cfg :extern-contracts (externs/load-contracts root cfg files)))]
-    (cond-> (-> res
-                (update :diagnostics (fn [ds] (mapv #(update % :file rel) ds)))
-                (update :types (fn [ts] (mapv #(update % :file rel) ts)))
-                (update :uses (fn [uses] (mapv #(update % :file rel) uses)))
-                (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
-                (assoc :files (count files)))
-      (:track-uses cfg) (assoc :contracts (project-contracts/index res rel)))))
+        path (:baseline cfg)
+        checked (check-project root paths cfg (some? path))]
+    (cond-> (dissoc checked ::snapshot)
+      (some? path)
+      (assoc :baseline
+             (try
+               (baseline/compare-snapshots (baseline/read-snapshot (io/file root path)) (::snapshot checked))
+               (catch Exception e
+                 (baseline/incompatible (str "cannot use baseline " path ": " (.getMessage e)))))))))
+
+(defn- diagnostic-frequencies [result]
+  (frequencies (map #(select-keys % [:file :code :severity :message :reasons])
+                    (concat (:diagnostics result) (map :diagnostic (get-in result [:ignore-audit :suppressed]))))))
+
+(def ^:private scope-rank {:checked 0 :checked-with-trust 1 :incomplete 2 :failed 3})
+
+(defn- scope-preserved? [before after]
+  (let [shape (fn [scopes]
+                (mapv #(-> % (dissoc :status)
+                           (update :dependencies (fn [deps] (mapv (fn [dep] (dissoc dep :status)) deps))))
+                      scopes))
+        ranks (fn [scopes]
+                (mapcat (fn [scope] (map (comp scope-rank :status) (cons scope (:dependencies scope)))) scopes))]
+    (and (= (shape before) (shape after))
+         (every? true? (map <= (ranks after) (ranks before))))))
+
+(defn- verified-edit? [before after diagnostic]
+  (let [old-counts (diagnostic-frequencies before)
+        new-counts (diagnostic-frequencies after)
+        target (select-keys diagnostic [:file :code :severity :message :reasons])]
+    (and (= (:trust before) (:trust after))
+         (scope-preserved? (:strict-namespaces before) (:strict-namespaces after))
+         (< (get new-counts target 0) (get old-counts target 0))
+         (every? (fn [[diagnostic n]] (<= n (get old-counts diagnostic 0))) new-counts))))
+
+(defn- same-source-inputs? [root paths cfg result]
+  (let [paths (or (seq paths) (:paths cfg) ["src"])
+        inputs (vals (::source-inputs result))]
+    (and (= (set (source-files (map #(io/file root %) paths))) (set (map :file inputs)))
+         (every? (fn [{:keys [file sha256]}] (= sha256 (:sha256 (edits/read-source file)))) inputs))))
+
+(defn run-fix
+  "Preview one checker-generated edit, or recheck and apply it against an explicit source SHA-256."
+  [root paths id {:keys [apply? sha256] :as opts}]
+  (let [out (fn [status fields] (assoc fields :version 1 :status status :id id))]
+    (try
+      (let [{config :data config-sha :sha256} (config-snapshot root)
+            cfg (merge config (dissoc opts :apply? :sha256)
+                       {::capture-sources true ::edit-context true ::check/diagnostics-only true
+                        :incremental false :audit-ignores true})
+            before (check-project root paths cfg false)
+            diagnostic (first (filter #(= id (:id %)) (:diagnostics before)))
+            file (:file diagnostic)
+            target (get (::source-inputs before) file)
+            fixes (filterv #(= "safe" (:risk %)) (:fixes diagnostic))
+            fields {:file file :file_sha (:sha256 target)}]
+        (cond
+          (not= config-sha (get-in before [::edit-context :files (str (io/file root "typespec.edn"))]))
+          (out :stale fields)
+          (nil? diagnostic) (out :not-found {:message "diagnostic id is absent from the current check"})
+          (not= 1 (count fixes)) (out :review (assoc fields :message "diagnostic has no unique safe fix"))
+          (not (:lossless? target)) (out :rejected (assoc fields :message "fix requires lossless UTF-8 source"))
+          (and apply? (nil? sha256)) (out :rejected (assoc fields :message "applying a fix requires --sha256"))
+          (and sha256 (not= sha256 (:sha256 target))) (out :stale fields)
+          :else
+          (let [fix (first fixes)
+                fields (assoc fields :fix fix)]
+            (if-not apply?
+              (out :preview fields)
+              (let [replacement (edits/apply-edits (:text target) (:edits fix))
+                    overrides (into {} (map (juxt :file identity)) (vals (::source-inputs before)))
+                    after (check-project root paths
+                                         (assoc cfg ::source-overrides
+                                                (assoc overrides (:file target)
+                                                       (assoc target :text replacement :sha256 (edits/text-sha replacement))))
+                                         false)]
+                (cond
+                  (or (not= (::edit-context before) (::edit-context after))
+                      (not= (get-in before [::edit-context :files])
+                            (file-digests (keys (get-in before [::edit-context :files]))))
+                      (not (same-source-inputs? root paths cfg before)))
+                  (out :stale fields)
+                  (not (verified-edit? before after diagnostic))
+                  (out :rejected (assoc fields :message "edit did not remove the diagnostic without changing other checks"))
+                  :else
+                  (out (edits/publish! root (:file target) sha256 replacement) fields)))))))
+      (catch Exception e
+        (out :rejected {:message (or (ex-message e) (.getSimpleName (class e)))})))))
+
+(defn run-emit [root paths namespace opts]
+  (let [cfg (merge (load-config root) opts {:baseline nil :levels {} :suppress-warnings {} :audit-ignores true})
+        checked (check-project root paths (assoc cfg ::check/diagnostics-only true) false)
+        diagnostics (concat (:diagnostics checked) (map :diagnostic (get-in checked [:ignore-audit :suppressed])))
+        blocking (filterv #(or (= :error (:severity %))
+                               (#{"TSP210-01" "TSP7031" "TSP9002"} (:code %))) diagnostics)
+        relative (project-relative root)]
+    (if (seq blocking)
+      {:diagnostics blocking}
+      (try
+        {:bundle (contract-exports/build-bundle (:env checked) namespace cfg relative)
+         :diagnostics []}
+        (catch clojure.lang.ExceptionInfo error
+          (let [{:keys [file pos code]} (ex-data error)]
+            {:diagnostics [(externs/diagnostic (if file (relative file) "typespec.edn")
+                                               (or code "TSP710-04") (ex-message error) pos)]}))))))
 
 (defn format-diag [d]
   (format "%s:%d:%d  %s  %s%s" (:file d) (:row (:pos d)) (:col (:pos d)) (:code d) (:message d)
-          (if (= :warning (:severity d)) "  [warning]" "")))
+          (str (when (some? (:schema-pointer d)) (str " (JSON pointer #" (:schema-pointer d) ")"))
+               (when (= :warning (:severity d)) "  [warning]"))))
+
+(defn- position->range [pos]
+  {:start [(:row pos) (:col pos)] :end [(:end-row pos) (:end-col pos)]})
+
+(defn- type-path->json [path]
+  (mapv #(if (ident? %) (str %) %) path))
 
 (defn diag->json [d]
   (cond-> {:id (:id d) :code (:code d) :severity (name (:severity d)) :file (:file d)
-           :range {:start [(:row (:pos d)) (:col (:pos d))] :end [(:end-row (:pos d)) (:end-col (:pos d))]}
+           :range (position->range (:pos d))
            :message (:message d)}
     (:reasons d) (assoc :reasons (vec (sort (map name (:reasons d)))))
-    (:type-path d) (assoc :type-path (mapv #(if (keyword? %) (str %) %) (:type-path d)))
+    (:type-path d) (assoc :type-path (type-path->json (:type-path d)))
+    (:binding-path d) (assoc :binding-path (type-path->json (:binding-path d)))
+    (:jvm-candidates d) (assoc :jvm-candidates (:jvm-candidates d))
+    (some? (:schema-pointer d)) (assoc :schema-pointer (:schema-pointer d))
+    (:file-sha d) (assoc :file_sha (:file-sha d))
+    (:related d) (assoc :related (mapv (fn [{:keys [file pos message schema-pointer]}]
+                                      (cond-> {:file file :range (position->range pos) :message message}
+                                        (some? schema-pointer) (assoc :schema-pointer schema-pointer)))
+                                    (:related d)))
     (:fixes d) (assoc :fixes (:fixes d))))
+
+(defn- ignore-audit->json [audit]
+  (update audit :suppressed
+          (fn [entries]
+            (mapv (fn [{:keys [diagnostic directive]}]
+                    {:diagnostic (diag->json diagnostic)
+                     :directive (assoc (dissoc directive :pos) :range (position->range (:pos directive)))})
+                  entries))))
+
+(defn- baseline->json [report]
+  (if (= :incompatible (:status report))
+    report
+    (-> report
+        (update :new-errors #(mapv diag->json %))
+        (update :resolved-errors #(mapv diag->json %))
+        (update :new-trust-sites
+                #(mapv (fn [{:keys [pos] :as site}]
+                         (assoc (dissoc site :pos) :range (position->range pos))) %)))))
+
+(defn- coverage->json [report]
+  (let [position (fn [{:keys [pos] :as entry}]
+                   (cond-> (dissoc entry :pos) pos (assoc :range (position->range pos))))]
+    (-> report
+        (update :gaps #(mapv position %))
+        (cond-> (:hints report) (update :hints #(mapv position %)))
+        (update :project-diagnostics (partial mapv diag->json))
+        (update :expressions
+                (fn [sites]
+                  (mapv (fn [site]
+                          (-> (position site)
+                              (update :diagnostics (partial mapv diag->json))
+                              (update :type-issues
+                                      (partial mapv #(update % :path type-path->json)))))
+                        sites))))))
+
+(defn- print-coverage [{:keys [version complete percentage summary gaps trust expressions project-diagnostics]} include-trust?]
+  (let [{:keys [visited proved failed not-checked type-gaps trusted unclassified-regions]} summary]
+    (println (format "Coverage v%d. %d expression(s), %d visited, %d proved." version (:expressions summary) visited proved))
+    (println (format "%d failed, %d unchecked, %d with type gaps, %d with trust, %d unclassified region(s)."
+                     failed not-checked type-gaps trusted unclassified-regions))
+    (cond
+      percentage (println (format "%.1f%% proved." percentage))
+      (not complete) (println "Source coverage is incomplete."))
+    (doseq [{:keys [file pos reason message]} gaps]
+      (println (str file (when pos (str ":" (:row pos) ":" (:col pos))) " " (name reason)
+                    (when message (str " " message)))))
+    (doseq [[reason n] (sort-by key (frequencies (map :reason (mapcat :type-issues expressions))))]
+      (println (format "%d type issue(s): %s" n (name reason))))
+    (run! #(println (format-diag %)) project-diagnostics)
+    (when include-trust?
+      (println (str "Trust " (pr-str trust))))))
+
+(defn- print-baseline [{:keys [status code message known-errors new-errors resolved-errors
+                               new-trust-sites trust-growth contract-changes]}]
+  (if (= :incompatible status)
+    (println code message)
+    (do
+      (println (format "Baseline %s. %d known error(s), %d new, %d resolved."
+                       (name status) known-errors (count new-errors) (count resolved-errors)))
+      (doseq [diagnostic new-errors]
+        (println "TSP840-01 New error" (format-diag diagnostic)))
+      (doseq [{:keys [kind file pos subject]} new-trust-sites]
+        (println (format "%s:%s:%s  TSP840-02  new %s trust site%s"
+                         file (:row pos) (:col pos) (name kind) (if subject (str " " subject) ""))))
+      (doseq [[kind {:keys [before after]}] trust-growth]
+        (println (format "TSP840-02 %s trust increased from %d to %d" (name kind) before after)))
+      (doseq [{:keys [var message]} contract-changes]
+        (println "TSP840-03" var message)))))
 
 (defn sig-lines [res ns-sym]
   (binding [t/*cur-ns* ns-sym]
@@ -64,24 +446,38 @@
                          :sig "t/sig" :fdef "s/fdef"
                          :protocol "defprotocol"
                          :record "defrecord"
-                         :extern (str "extern " (:extern/path v))
+                         :extern (str "extern " (:extern/path v)
+                                      (when (get-in v [:extern/bundle :pinned]) " (pinned)"))
                          :hints (cond (some :inferred (:arities ty)) "the body"
                                       :else "hints")))))))))
 
-(defn type-at [res file row col]
+(defn type-info-at [res file row col]
   (let [hits (filter (fn [{f :file p :pos}]
                        (and (= f file)
                             (<= (compare [(:row p) (:col p)] [row col]) 0)
                             (pos? (compare [(:end-row p) (:end-col p)] [row col]))))
                      (:types res))
         size (fn [{p :pos}] [(- (:end-row p) (:row p)) (- (:end-col p) (:col p))])]
-    (when-let [h (first (sort-by size hits))]
-      (binding [t/*cur-ns* (:ns h)] (t/show (:type h))))))
+    (when-let [{:keys [type pos ns refinements]} (first (sort-by size hits))]
+      (binding [t/*cur-ns* ns]
+        (cond-> {:file file :type (t/show type) :range (assoc (position->range pos) :base 1)}
+          (seq refinements)
+          (assoc :refinements
+                 (mapv (fn [{:keys [pos type path] :as fact}]
+                         (-> fact (dissoc :pos)
+                             (assoc :type (t/show type) :range (assoc (position->range pos) :base 1)
+                                    :path (type-path->json path))))
+                       refinements))
+          (get-in res [::source-inputs file :sha256])
+          (assoc :file_sha (get-in res [::source-inputs file :sha256])))))))
+
+(defn type-at [res file row col]
+  (:type (type-info-at res file row col)))
 
 (defn run-contract-diff [base-root root paths opts]
   (let [snapshot (fn [path revision]
                    (let [root (.getCanonicalPath (io/file path))
-                         result (run-check root paths (assoc opts :track-uses true))]
+                         result (run-check root paths (assoc opts :track-uses true :baseline nil))]
                      (when (zero? (:files result))
                        (throw (ex-info (str "no source files for " (name revision) " at " root) {})))
                      (when (some #(= "TSP722-01" (:code %)) (:diagnostics result))
@@ -115,23 +511,36 @@
       (let [a (first args)]
         (case a
           "--json" (recur (rest args) (assoc opts :json true) rest-args)
+          "--apply" (recur (rest args) (assoc opts :apply? true) rest-args)
+          "--sha256" (recur (drop 2 args) (assoc opts :sha256 (second args)) rest-args)
           "--strict" (recur (rest args) (assoc opts :strict true) rest-args)
           "--strict-nil" (recur (rest args) (assoc opts :strict-nil true) rest-args)
+          "--incremental" (recur (rest args) (assoc opts :incremental true) rest-args)
+          "--effects" (recur (rest args) (assoc opts :effects true) rest-args)
+          "--trust" (recur (rest args) (assoc opts :coverage-trust true) rest-args)
           "--show-suppressed-warnings" (recur (rest args) (assoc opts :suppress-warnings {}) rest-args)
           "--root" (recur (drop 2 args) (assoc opts :root (second args)) rest-args)
           (recur (rest args) opts (conj rest-args a)))))))
 
 (defn -main [& args]
   (let [[opts [cmd & more]] (parse-args args)
-        root (:root opts ".")
-        copts (select-keys opts [:strict :strict-nil :suppress-warnings])]
+        root (.getCanonicalPath (io/file (:root opts ".")))
+        copts (select-keys opts [:strict :strict-nil :suppress-warnings :incremental :effects])]
     (case cmd
-      "check" (let [res (run-check root more (assoc copts ::check/diagnostics-only true))
+      "check" (let [res (run-check root more (cond-> (assoc copts ::check/diagnostics-only true)
+                                              (:json opts) (assoc ::capture-sources true)))
                     ds (:diagnostics res)
+                    audit (:ignore-audit res)
+                    gate (:baseline res)
+                    scopes (:strict-namespaces res)
+                    failed-scope? (some #(#{:failed :incomplete} (:status %)) scopes)
                     errors (count (filter #(= :error (:severity %)) ds))]
                 (if (:json opts)
-                  (println (json/write-str (merge {:version 1 :diagnostics (mapv diag->json ds) :trust (:trust res)}
-                                                  (select-keys res [:suppressed-warnings]))))
+                  (println (json/write-str
+                            (cond-> (merge {:version 1 :diagnostics (mapv diag->json ds) :trust (:trust res)}
+                                           (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
+                              audit (assoc :ignore-audit (ignore-audit->json audit))
+                              gate (assoc :baseline (baseline->json gate)))))
                   (do (run! #(println (format-diag %)) ds)
                       (println)
                       (let [{:keys [cast any ignore guard]} (:trust res)]
@@ -139,11 +548,72 @@
                                               errors (- (count ds) errors) (:files res) cast any ignore)
                                               (when guard (format " %d trusted guard(s)." guard))
                                               (when-let [suppressed (:suppressed-warnings res)]
-                                                (format " %d warning(s) suppressed." suppressed)))))))
+                                                       (format " %d warning(s) suppressed." suppressed))
+                                                     (when audit
+                                                       (format " %d diagnostic(s) suppressed by %d t/ignore directive(s)."
+                                                               (count (:suppressed audit)) (:used audit))))))
+                      (doseq [{:keys [namespace mode status]} scopes]
+                        (println (format "Strict namespace %s (%s): %s" namespace (name mode) (name status))))
+                      (when-let [{:keys [checked reused]} (:incremental res)]
+                        (println (format "Incremental check: checked %d file(s), reused %d." checked reused)))
+                      (when-let [effects (:effects res)]
+                        (println (format "Effect summaries for %d function(s)." (count (:functions effects)))))
+                      (when gate (print-baseline gate))))
                 (shutdown-agents)
-                (System/exit (if (pos? errors) 1 0)))
+                (System/exit (cond
+                               (= :incompatible (:status gate)) 2
+                               (or failed-scope? (= :failed (:status gate))) 1
+                               (= :passed (:status gate)) 0
+                               (pos? errors) 1
+                               :else 0)))
+      "baseline" (let [status (try
+                                (prn (run-baseline root more copts))
+                                0
+                                (catch Exception e
+                                  (binding [*out* *err*]
+                                    (println "TSP840-04" (.getMessage e)))
+                                  2))]
+                   (shutdown-agents)
+                   (System/exit status))
+      "coverage" (let [report (run-coverage root more copts)]
+                   (if (:json opts)
+                     (println (json/write-str (coverage->json report)))
+                     (print-coverage report (:coverage-trust opts)))
+                   (shutdown-agents))
+      "fix" (let [[id & paths] more
+                  {:keys [status message] :as report}
+                  (if id (run-fix root paths id (merge copts (select-keys opts [:apply? :sha256])))
+                      {:version 1 :status :rejected :message "fix requires a diagnostic id"})]
+              (if (:json opts)
+                (println (json/write-str report))
+                (println (name status) (or message (pr-str (dissoc report :version :status)))))
+              (shutdown-agents)
+              (System/exit (if (#{:preview :applied} status) 0 1)))
+      "schema" (let [[action & paths] more
+                     action ({"generate" :generate "verify" :verify} action)]
+                 (when-not action
+                   (println "usage: typespec schema generate|verify [paths] [--root dir] [--json]")
+                   (System/exit 2))
+                 (let [{:keys [artifact declarations losses diagnostics] :as report} (run-schema root paths action)]
+                   (if (:json opts)
+                     (println (json/write-str (update report :diagnostics #(mapv diag->json %))))
+                     (if (seq diagnostics)
+                       (run! #(println (format-diag %)) diagnostics)
+                       (println (str artifact ": " declarations " declaration(s), " (count losses) " recorded loss(es)"))))
+                   (shutdown-agents)
+                   (System/exit (if (seq diagnostics) 1 0))))
       "sig" (let [res (run-check root nil copts)]
               (run! println (sig-lines res (symbol (first more)))))
+      "emit" (let [[namespace & paths] more
+                   result (if (seq namespace)
+                            (run-emit root paths (symbol namespace) copts)
+                            {:diagnostics [(externs/diagnostic "typespec.edn" "TSP710-04" "emit requires a namespace")]})]
+               (if-let [bundle (:bundle result)]
+                 (binding [*print-length* nil *print-level* nil *print-meta* false] (prn bundle))
+                 (binding [*out* *err*]
+                   (run! #(println (format-diag %)) (:diagnostics result))))
+               (shutdown-agents)
+               (System/exit (if (:bundle result) 0 1)))
       "contracts" (let [res (run-check root more (assoc copts :track-uses true))
                         ds (:diagnostics res)
                         out (merge {:version 1 :contracts (:contracts res) :diagnostics ds}
@@ -157,11 +627,24 @@
                              status (contracts-diff-cli base-root root paths opts)]
                          (shutdown-agents)
                          (System/exit status))
-      "type-at" (let [[file row col] (str/split (first more) #":")
-                      res (run-check root nil copts)]
-                  (println (or (type-at res file (parse-long row) (parse-long col)) "no expression here")))
-      (do (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--root dir] [--show-suppressed-warnings]")
+      "type-at" (let [[_ file row col] (re-matches #"(.+):(\d+):(\d+)" (or (first more) ""))
+                      info (when (and file (pos-int? (parse-long row)) (pos-int? (parse-long col)))
+                             (let [res (run-check root (rest more) (cond-> copts
+                                                                   (:json opts) (assoc ::capture-sources true
+                                                                                       ::check/capture-refinements true)))]
+                               (or (type-info-at res file (parse-long row) (parse-long col))
+                                   (type-info-at res ((project-relative root) (.getCanonicalPath (local-file root file)))
+                                                 (parse-long row) (parse-long col)))))]
+                  (if (:json opts)
+                    (println (json/write-str (assoc (or info {:file file :type nil}) :version 1)))
+                    (println (or (:type info) "no expression here"))))
+      (do (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
+          (println "       typespec baseline [paths] [--root dir] > baseline.edn")
+          (println "       typespec coverage [paths] [--json] [--trust] [--root dir]")
+          (println "       typespec schema generate|verify [paths] [--root dir] [--json]")
           (println "       typespec contracts [paths] [--json] [--root dir]")
           (println "       typespec contracts-diff <baseline-root> [paths] [--json] [--root current-root]")
+          (println "       typespec emit <ns> [paths] [--root dir]")
+          (println "       typespec fix <id> [paths] [--sha256 HEX] [--apply] [--json] [--root dir]")
           (println "       typespec sig <ns> [--root dir]")
-          (println "       typespec type-at <file>:<line>:<col> [--root dir]")))))
+          (println "       typespec type-at <file>:<line>:<col> [paths] [--json] [--root dir]")))))

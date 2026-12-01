@@ -153,6 +153,24 @@ public final class GenericReturns {
         return new HashMap<>(Map.of("done", "ready"));
     }
 
+    public static Map<String, List<String>> nestedEntries() {
+        return Map.of("labels", List.of("ready"));
+    }
+
+    public static List<List<Integer>> nestedIntegers() {
+        return List.of(List.of(42));
+    }
+
+    public static Map<String, @NonNull List<@Nullable String>> nestedNullableEntries() {
+        return Map.of("labels", Collections.singletonList(null));
+    }
+
+    public abstract static class NestedProvider implements Provider<Map<String, List<String>>> {}
+
+    public static NestedProvider nestedProvider() {
+        return null;
+    }
+
     public static int required(@NonNull String value) {
         return value.length();
     }

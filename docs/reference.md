@@ -17,36 +17,56 @@ nil?     any?      t/unknown  t/never                ; any? = explicit opt-out, 
 (s/keys :req-un [:patient/id])                       ; unqualified key :id, type from :patient/id
 (s/coll-of T :kind vector?)  (s/map-of K V)  (s/tuple A B)
 (s/coll-of T :kind vector? :min-count 1 :max-count 4)
+[:string {:min 2 :max 4}]                          ; string length in UTF-16 code units
 (s/merge A B)                                        ; input must satisfy both = intersection of requirements
 (s/cat :a A :b B)  (s/alt :a A :b B)                 ; argument lists, as in s/fdef
 (s/* T)  (s/+ T)  (s/? T)                            ; repeated and optional arguments
 String  long  java.time.Instant                      ; Java classes and primitives
 (t/class java.util.List String)                      ; Java generics
-(t/array String)                                     ; Java arrays
-(t/platform String)                                  ; from a hint or Java: nil is not checked (section 4)
+String/1  int/2                                      ; JVM array class symbols, with rank
 (t/fn [A B :-> R])                                   ; function
 (t/all [a (r :< T)] [...])                           ; generics with bounds
+(t/all [(r :< (t/direct-protocol app/Named))] [r :-> string?])
+(t/associated app/Source r :item)                    ; slot of a nominal or bounded generic receiver
 (t/exact (s/keys ...))                               ; no extra keys
 (t/and A B)  (t/pick T :k ...)  (t/omit T :k ...)  (t/partial T)  (t/keys-of T)  (t/get T :k)
-(t/keys-str {"id" string?})                          ; string keys (JSON before keywordization)
+(t/map-fields T {:old [:new (s/nilable t/field)]} :presence :optional)
+(t/template "user/" #{"created" "deleted"})         ; finite string literal union
+(t/if-sub Input Bound Yes No)                        ; closed, whole-type assignability
+(t/element-of (s/coll-of T))  (t/return-of [A :-> R])
+(t/row-assoc r :version int?)  (t/row-dissoc r :temp)
+(t/keys-str {"id" string?} :opt {"label" string?})  ; string keys, with optional fields
 (t/keys {:req [...]} :rest (s/map-of keyword? any?)) ; known keys + a typed tail
-(t/atom T)  (t/chan T)                               ; mutable types are invariant
-(t/opaque javax.sql.DataSource)                      ; a value you may pass around but not look into
+(t/atom T)                                          ; invariant atom with typed contents
+(t/volatile T)                                     ; invariant volatile with typed contents
 (t/brand string? :patient/id)                        ; optional, see README "Optional extensions"
+(t/validated :article/slug)                         ; evidence from a configured Spec
 ```
 
-This is the **whole** grammar. Tool output (errors, `sig`, `type-at`, JSON) uses only these forms, so it can be pasted back. In prose below, `T | nil` is shorthand for `(s/nilable T)`.
+In prose below, `T | nil` is shorthand for `(s/nilable T)`.
 
 **Where each form may appear.** Plain spec forms can go in `s/def` and `s/fdef` (real spec, works without Typespec). `t/` forms are type-only, so they appear only where nothing is evaluated: in a quoted `{:t/sig '...}`, in `typespec/types.edn`, and in externs.
 
-**Map type operators.** `t/pick` and `t/omit` select or drop declared fields and preserve their types and requiredness. `t/partial` makes top-level fields optional and preserves the type of each present value. `t/keys-of` returns the union of declared required and optional keys, or `t/never` for an empty shape. `t/get` gives the type of reading a declared field, adding `nil` for an optional key. The input of each operator must resolve to a single declared `s/keys` shape. The resulting maps remain open. These operators are supported in `:t/sig` and external EDN declarations.
+**Map type operators.** `t/pick` and `t/omit` select or drop declared fields and preserve their types and requiredness. `t/partial` makes top-level fields optional and preserves the type of each present value. `t/keys-of` returns the union of declared required and optional keys, or `t/never` for an empty shape. `t/get` gives the type of reading a declared field, adding `nil` for an optional key. Each operand must resolve to one declared map shape. Operators that return maps preserve the operand's open or closed key policy. These operators are supported in `:t/sig` and external EDN declarations.
+
+`t/map-fields` builds an open map shape for each input branch. Each mapping names an output key and can use `t/field` for the source field type and `t/key` for the source key literal. Its presence modes are `:preserve`, `:optional`, and `:required`. `t/template` concatenates finite sets of string literals and produces a literal union. Both operators report unknown operands and expansion limits. [Mapped fields](../features/F271-mapped-types.md) · [String templates](../features/F273-template-literal-types.md)
+
+`t/if-sub` selects a branch from a proved containment or definite mismatch of closed types. A rank-1 generic result can defer the comparison of its bound parameter until each call. Its body must meet every possible result contract. An incomplete comparison raises a diagnostic. `t/element-of` projects a collection or tuple element type. `t/return-of` projects the union of declared return types across the arities of a function. [Conditional and component types](../features/F272-conditional-types.md)
+
+Generic upper bounds can be declared scalar, class, collection, or map types. The body reads properties guaranteed by a bound and keeps the parameter's rigid identity for assignment. Each call solves fresh arguments and checks the bound, including declared key presence and exact shapes. A `t/direct-protocol` bound requires every arity on a statically visible direct implementation. [Generic obligations](../features/F231-generic-obligations.md)
+
+The `:associated-types` setting binds a protocol slot to a type for each registered project class. `t/associated` projects the slot, and `t/associated-source` supplies the corresponding generic bound. Typespec checks registered implementations against the specialized protocol method contract. [Configuration and example](../features/F232-associated-types.md)
+
+`t/row-assoc` and `t/row-dissoc` describe a result derived from a bounded generic map parameter. Operations use literal keyword keys. Calls preserve the argument's other fields, union branches, and typed tail. [Row polymorphism](../features/F311-row-polymorphism.md)
 
 Rules the type checker makes explicit:
 
-- In a Spec declaration, `s/and` narrows comparable scalar types from its initial value-preserving predicates and can retain a following `s/keys` or `s/tuple` input shape. For example, `(s/and number? int?)` accepts integers. Refinements such as positivity and predicates after a conformer may remain unchecked.
+- In a Spec declaration, `s/and` narrows comparable scalar types from its initial value-preserving predicates and can retain a following `s/keys` or `s/tuple` input shape. For example, `(s/and number? int?)` accepts integers. Refinements such as positivity and predicates after a conformer may remain unchecked. Enable `TSP112-01` in `:levels` to show partially modeled conjunctions and `TSP112-03` to show opaque conformers or unchecked `:fn` relations. Coverage records these gaps even when the lints are disabled.
 - Unary Spec predicates can express literal membership with `#(contains? #{:get :post} %)` or alternatives such as `#(or (list? %) (vector? %))`. The checker extracts these types from source and uses them in enclosing map and function contracts. [F112](../features/F112-spec.md)
 - A form outside the grammar produces `TSP9001 not a type`, not a silent `any?`.
 - Named specs can describe recursive maps and collections. For example, `(s/def :fhir/extension (s/keys :opt-un [:fhir/extension]))` describes a recursive map with an optional child. Ordinary project checks retain the field and index path to a nested mismatch. [Recursive types](../features/F295-recursive-types.md)
+- `t/keys-str` accepts `:closed true` to prohibit extra keys. Otherwise extra string keys are permitted, with `:rest T` to constrain their values. [Schema providers](../features/F150-schema-providers.md)
+- `t/keys` accepts the four field groups from `s/keys` and an `s/map-of` tail. Declared fields use their own Spec types. The key and value types of the tail apply to every extra entry. [Map types](../features/F310-maps-and-destructuring.md)
 
 ---
 
@@ -63,6 +83,7 @@ Rules the type checker makes explicit:
 | private function signature | not required; inferred locally | — |
 | local values | inference | — |
 | third-party libraries | externs | `typespec/externs/` |
+| decoded JSON objects and values | pinned JSON Schema | `:schema-provider` in `typespec.edn` |
 
 ### 2.1 `t/sig` — signatures as data
 
@@ -80,11 +101,13 @@ This is a regular `defn` attr-map. The type is **quoted**, so the compiler simpl
           [:fhir/type :fhir/id :-> (s/nilable :fhir/resource)])}
 ```
 
-`s/fdef` is also supported for code that already uses it: the type checker reads the `s/fdef` form from source. If a function has both `t/sig` and `s/fdef`, they must match; otherwise, it produces `TSP2790`.
+The checker reads `s/fdef` from source. When a function has both `t/sig` and `s/fdef`, it compares their arities and types after resolving supported aliases. A proven difference produces `TSP2790`, with both declaration locations and the differing slot when available in JSON. The checker continues with the inline signature. Enable `TSP110-01` in `:levels` to report inconclusive comparisons and `TSP110-02` to report recognized preconditions that may reject some declared inputs.
 
 In `s/fdef` and `s/fspec`, finite `s/alt` branches describe alternative argument lists. A trailing `s/+` requires at least one argument of its element type. An `apply` with a statically known tail uses the same arity checks as a direct call. Unsupported argument regexes report `TSP9002`. [Supported forms and limits](../features/F412-spec-regex-arities.md)
 
 Keys from other namespaces are written with an alias; `(:require [app.patient :as-alias patient])` gives the alias without loading the namespace.
+
+Typespec uses recognized `:pre` conditions to infer unannotated inputs and refine values in the function body. An explicit parameter contract governs calls. A condition that cannot accept any value of the declared type produces `TSP114-02` with the declaration location in JSON. Enable `:levels {TSP114-03 :warning}` to report conditions whose full constraints are outside static analysis. The application compiler's `*assert*` setting controls execution of those assertions. [Preconditions](../features/F114-preconditions.md)
 
 Why not `^{:t ...}` on parameters? Metadata on a map-shaped parameter is lost during `fn` expansion, while unquoted metadata in an attr-map is evaluated. One quoted signature per function means one place, with no exceptions.
 
@@ -104,7 +127,7 @@ Keywords declare key types, symbols declare var signatures. A sidecar signature 
 
 A key may be declared in `s/def`, in `types.edn`, or both. If both exist, the EDN type must be a subtype of the spec (`TSP2791` otherwise). `annotate` writes new key types here by default: adding an `s/def` is not behavior-neutral, because spec validates every registered key it meets in a map.
 
-Automatic namespace sidecars support this refinement for scalar Specs. Calls and type annotations use the refined type. Clojure Spec validation and conformation retain the source definition.
+Automatic namespace sidecars check refinements of resolved scalar and supported structural Specs. Calls and type annotations use the refined type. Clojure Spec validation and conformation retain the source definition.
 
 ### 2.3 Destructuring — a check, not a source
 
@@ -134,22 +157,21 @@ With `s/map-of` or a map literal, `:strs`, `:syms` and explicit bindings such as
 
 ### 2.4 `:keys!` and other Clojure 1.13 directives
 
-`:keys!`, `:req!`, `:select`, `:excess`, `:missing`, and `:all` are **code**: they change behavior (`req!` throws an exception). The table describes the proposed checker rules for Clojure 1.13.
+Set `:clojure "1.12.4"` to validate binding syntax for Clojure 1.12. Set `:clojure "1.13.0-alpha11"` to enable the checked alpha11 forms and lexical scope for defaults. These directives also affect runtime behavior.
 
 | Directive | Type |
 |---|---|
-| `:keys! [a]` | the key is required in the input. Any nested `!` makes the **entire path** to it required and non-nil (`req!` on nil throws). The value has its spec type; nil remains if the spec allows it |
+| `:keys! [a]`, `:req! {a :key}` | presence is required unless a `:missing` handler applies. The value retains `nil` when the field type allows it |
 | `:keys [a]` | value is `T \| nil`; a parameter using only `:keys` has type `(s/nilable map?)` |
 | `:or {a d}` | `T \| typeof(d)`, but an explicit `{:a nil}` yields `nil`; `:or` on a `!` key is a Clojure compilation error, which Typespec also reports |
 | `[a & :b :c]` | `:b :c` participate in checks without creating bindings; they are also required in `:keys!` |
-| `:select s` | `(t/pick (merge defaults Arg) ks)`, recursively through nested forms; `\| nil` if Arg is nilable; record → plain map |
-| `:excess e` | recursive remainder: unmentioned keys plus nested `{:k nested-excess}`, `\| nil` |
-| `:missing m` | `!` keys become optional for the caller; bindings are `T \| nil`; narrowed after `(when-not m ...)` |
-| `:all a` | `(merge defaults Arg)`, with the argument taking precedence |
-| `(selector f)` | one directive → its type; multiple directives → `{:select .. :excess ..}` without nil values |
+| `:select s` | for a flat pattern, projects the selected keys after applying defaults |
+| `:excess e` | for a flat pattern, the remaining keys or `nil` if there are none |
+| `:missing m` | absent required keys or `nil`. A key's presence does not exclude a stored `nil` |
+| `:all a` | for a flat pattern, merges defaults into the argument, with present values taking precedence |
 | `[& {:keys! [a]}]` | required keyword arguments |
 
-Clojure 1.12.4 is pinned in `deps.edn` and used by the runtime tests. Validation of the proposed rules requires a separate Clojure 1.13 pin and comparison with that version's `destructure`.
+Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was compared with its runtime. Computed and nested summary forms can produce incomplete coverage. JSON diagnostics can include a `binding-path` to the field that supplied a nullable local. [Destructuring](../features/F113-destructuring.md)
 
 
 ---
@@ -158,7 +180,7 @@ Clojure 1.12.4 is pinned in `deps.edn` and used by the runtime tests. Validation
 
 - **Maps are structural.** `(s/keys :req [:a])` accepts a map with any additional keys. **Reading** a key absent from both the type and the declared key types is an error (`TSP2339`). Reading from `nil` yields `T | nil`.
 - A **fresh literal** `{...}` in a call is checked for extra keys **only against the declared type**. An extra qualified key without a declared type is an error; a key that looks like a typo produces an error with Did you mean.
-- **`t/exact`** forbids extra keys everywhere.
+- **`t/exact`** closes one declared map shape. Known extra keys are rejected in literals and local values. An open source shape without evidence about extra keys is reported as incomplete. [Map shapes](../features/F310-maps-and-destructuring.md)
 - **Map operations.** `select-keys` projects known keyword and string keys, including a list declared with `s/tuple`. `get-in` supports paths with known positions, including a path passed as `s/tuple`. It handles computed keys into `s/map-of` and finite sets of known keys or indices. It uses the default when the path may be absent and preserves `nil` stored at the final key. `assoc-in` and `update-in` track keyword and string paths, including computed keys into `s/map-of`. [Supported paths](../features/F312-literal-map-paths.md)
 - **Fixed vector positions.** `s/tuple` checks length and element order. Vector literals supply positional types for destructuring and constant indices. `nth` also uses finite sets of indices inferred from Spec or branches. [Supported operations](../features/F331-fixed-vector-positions.md)
 - **`apply` with a fixed tail.** Arguments before the final sequence and its known positions form one checked call. [Supported tails](../features/F411-apply-fixed-tail.md)
@@ -166,15 +188,17 @@ Clojure 1.12.4 is pinned in `deps.edn` and used by the runtime tests. Validation
   ```clojure
   {:t/sig '(t/all [a (r :< :fhir/resource)] [(s/coll-of r) (t/fn [r :-> a]) :-> (s/coll-of a)])}
   ```
-  Immutable collections are covariant; `atom`, `volatile`, arrays, and channels are invariant.
+  Immutable collections are covariant. `t/atom` and `t/volatile` are invariant in their content type.
 - **Function composition.** `comp` checks each unary link from right to left and preserves the rightmost input arities. `partial` checks the captured arguments and retains the remaining positional arities. [Supported signatures and examples](../features/F233-function-composition.md)
 - **Transducers in `into`.** An inline `comp` passes element types through its `map` and `filter` stages from left to right. [Supported forms](../features/F235-transducer-composition.md)
 - **Literals.** `let` preserves existing literal types. `#_(t/const)` preserves the literal element types of nested map, vector and set literals. `#_(t/satisfies T)` checks the inferred type against `T` and keeps the inferred type. [Supported contracts and examples](../features/F280-literal-preservation.md)
 - **Narrowing** after `if`/`when`/`cond`/`case`/`when-let`, `some?`/`nil?`/type predicates/`instance?`/`=` with a literal/`contains?` on a map. For a function with one positional parameter, the checker can infer independent truthy and falsy facts from its body. An explicit `{:t/guard '{:type ::patient :mode :checked}}` requires a truthy proof. Add `:two-sided true` to require a falsy proof. The trusted form `{:t/guard '::patient}` supplies a truthy fact and is counted once per declaration in the trust budget. `filter`, `filterv` and `take-while` narrow elements using the truthy fact. `remove` uses the falsy fact.
+- **Validation evidence.** Enable a scalar Spec in `:validated-specs` to require `(t/validated :ns/key)` in a type-only signature. A successful `s/valid?` on a local value establishes that evidence for the branch. The project opts into a stable runtime Spec registry. [F260](../features/F260-opaque-refinements.md)
 - **Tagged conformation.** `s/conform` of a known `s/or` yields tagged entries or `:clojure.spec.alpha/invalid`. After checking `s/invalid?`, destructure the entry and use `case` on its tag to narrow the payload. The `contracts` command adds a `conform` field to referenced tagged specs. [Supported specs and example](../features/F261-spec-conform.md)
 - **Exhaustiveness**: `case` over literal unions, `cond`/`condp` using `=` on a single variable, and `defmulti` with closed dispatch (`{:t/closed true}`). A `cond` without `:else` yields `T | nil`; this is not an error.
-- **nil-punning**: `(first nil)` → `nil`, `(seq x)` narrows to a non-empty collection, `(:k x)` on `t/unknown` produces a “narrow first” error.
+- **nil-punning**: `(first nil)` → `nil`, `(seq x)` narrows to a non-empty collection, lookup on an unknown receiver may yield an unknown result. Passing an unknown value to a concrete contract gives `TSP210-01`.
 - **Collection length.** Literal `:min-count` and `:max-count` bounds participate in assignability. `:count` is exact for Spec vector and set kinds. A successful `seq` or a false `empty?` guarantees a first position. Its element type can still include `nil`. Direct `partition-all` calls preserve nested group types. Direct `interpose` calls propagate length bounds and include the separator type when there can be at least two input elements. Direct `concat` calls combine element types and sum known length bounds. Comparing `count` with an integer literal using `=`, `not=`, `<`, `<=`, `>` or `>=` narrows length in both branches. [Length and positions](../features/F330-tuples-and-nonempty.md)
+- **Unknown, any, and never.** An explicit unknown callee needs a callable guard such as `ifn?`. Coverage reports origins of unknown values and compatibility steps that rely on `any?`. A cast cannot prove that an expression never returns. [F210](../features/F210-unknown-any-never.md)
 - **Exceptions and assertions.** `throw` checks a `Throwable | nil` operand and yields `t/never`. A `finally` without a normal exit makes the whole `try` yield `t/never`. `assert` checks its condition and reachable failure message. Subsequent types account for compilation with assertions disabled. [F420](../features/F420-control-flow.md)
 - **String keys** and **map tails**: `t/keys-str` and `t/keys ... :rest` from section 1.
 
@@ -221,7 +245,6 @@ Clojure 1.12.4 is pinned in `deps.edn` and used by the runtime tests. Validation
 | `filter`, `filterv`, `remove` | narrow the output element type using a checked predicate and preserve the input's upper length bound. The result can be empty. [F330](../features/F330-tuples-and-nonempty.md) |
 | `(map-indexed f coll)` | checks `f` with an `int?` index and the input element type. The inferred sequence carries the callback's result type and the input's length bounds. [F330](../features/F330-tuples-and-nonempty.md) |
 | `atom` | `(t/atom T)` is invariant in `T`. Both `@` and `deref` read `T`. `reset!`, `reset-vals!`, and `compare-and-set!` check the new value. `swap!` and `swap-vals!` check the callback. The `*-vals!` forms return a typed `[old new]` pair. Bind a local snapshot to narrow one read. [F340](../features/F340-mutation-and-variance.md) |
-| `core.async` | `(t/chan T)`; `<!` → `T \| nil`; `go`/`go-loop` have built-in rules |
 | `binding`, `eval`, `resolve` | `t/unknown` |
 
 ### Macros
@@ -230,18 +253,17 @@ Typespec checks macros through these sources of information:
 
 | Way | When |
 |---|---|
-| built-in rule | `clojure.core` and core.async macros (`let`, `fn`, `for`, `doseq`, `->`, `cond->`, `go`, `with-open`, …); errors are reported in terms of the original form |
+| built-in rule | Core forms such as `let`, `fn`, `for`, `doseq`, `->`, `cond->`, and `with-open`. Diagnostics refer to the original form. |
 | source Spec check | a fixed syntax-quoted `s/conform` guard rejects invalid input and forwards the original arguments to a known function. The original Spec checks the argument at macro call sites. [F610](../features/F610-macro-contracts.md) |
-| `:lint-as` | the macro has the shape of a known one: `{my.app/defhandler clojure.core/defn}` |
-| hook | a small function (run in SCI, not on the project classpath) that rewrites the form into plain Clojure |
-| `:t/macro` in externs | the macro behaves like a typed function |
+| `:lint-as` | use the rules of a supported built-in form, for example `{my.app/with-item clojure.core/let}` |
+| `:macro-contracts` | describe a binding body or a function-like macro with `{:shape :expression-args :sig [...]}` |
 
 `with-open` checks that each known resource exposes a public instance
 `close()` and reports problems at the initializer. Explicitly nilable
 resources report `TSP2531`. With `--strict`, opaque resource types report
 `TSP210-01`. [F420](../features/F420-control-flow.md)
 
-Existing `clj-kondo` configuration (`:lint-as`, hooks, `clj-kondo.exports/` in jars) is reused as is. An unknown macro gives `TSP7031`; its body is not checked and its value is `t/unknown`. With `:macros {:expand true}` unknown macros are expanded in a separate worker process without network access, and the expansion is checked; macro code is then trusted code.
+Set `:clj-kondo-lint-as true` to import `:lint-as` from `.clj-kondo/config.edn`. Typespec resolves alias chains, validates call shape, and reports errors on the original source. A source macro without a known rule gives `TSP7031` and returns `t/unknown`. [F610](../features/F610-macro-contracts.md)
 
 `cond->` and `cond->>` check each reachable step and combine the accumulator types from executed and skipped steps. [Examples](../features/F611-conditional-threading.md)
 
@@ -264,10 +286,10 @@ Clojure on the JVM already has a type system — Java's. Typespec uses it fully 
 (map ^[String] String/.trim lines)                     ; Clojure 1.12 param-tags: exact overload
 ```
 
-- A hinted parameter or return has that type. Hints count as a signature: a function with hints on all parameters and the return value needs no `t/sig`.
+- Hints on parameters and the result form a signature. The checker reads symbolic and string class names, `^{:tag ...}` metadata, and `:tag` in a `defn` attribute map. A return tag on the parameter vector applies to that arity, including on `fn`.
 - Class names are part of the type language: `{:t/sig '[String long :-> (s/nilable java.time.Instant)]}`, `(s/coll-of java.util.UUID)`, `(t/class java.util.List String)` for Java generics.
-- `t/class` accepts concrete reference class names as type arguments for supported Java collection interfaces, including `List` and `Map`. Explicit arguments are invariant. A raw or wildcard source yields an incomplete compatibility check.
-- `^String` allows nil (the compiler allows it) — the type is the **platform type** `(t/platform String)`, as in Kotlin's `String!`: method calls are allowed, nil flows are counted in coverage. With `:strict-nil` it becomes `String | nil`, and `(.length s)` requires narrowing. Primitives `^long`/`^double` are never nil.
+- `t/class` accepts concrete reference class names as type arguments for supported Java collection interfaces, including `List` and `Map`. Concrete nested `t/class` arguments are supported and invariant. A raw or wildcard source yields an incomplete compatibility check.
+- A `^String` hint produces a platform type, as in Kotlin's `String!`. Coverage tracks its nil flow. With `:strict-nil`, the checker treats it as `String | nil` and requires narrowing before `(.length s)`. Primitive hints such as `^long` and `^double` exclude nil.
 - Strict nil checks also apply to platform values stored in maps, tuples and collections. The same value can satisfy a non-nil contract after a local guard such as `when-let` or `some?`. [Nil and platform types](../features/F320-nil-and-platform.md)
 - `t/sig` and hints must agree: `^long` in the code and `string?` in the signature give `TSP2322`.
 
@@ -279,17 +301,19 @@ Clojure on the JVM already has a type system — Java's. Typespec uses it fully 
 | return hint on the name instead of the arg vector (breaks callers) | `(defn ^long f [x] ...)` | `TSP7021` |
 | reflection: the class is unknown | `(.getName x)` with `x : t/unknown` | `TSP7020` |
 | reflection: the class is known, but the compiler does not see it | `x` is proven `File`, no hint | `TSP7023` + fix |
-| ambiguous overload for the given types | `(.write w x)` with `x : Object` | `TSP7022` |
+| ambiguous direct JVM overload | `(java.io.File. nil)` matches both `String` and `URI` | `TSP7022` |
 | boxed math on a hot path | `(+ a b)` with `a : Long` boxed | `TSP7024` (opt-in) |
-| primitive hints on more than 4 arguments | `(fn [^long a ^long b ^long c ^long d ^long e])` | `TSP7025` |
+| primitive input or result with more than four arguments | `(fn ^long [a b c d e] 1)` | `TSP7025` |
+| unsupported primitive or variadic primitive arity | `(fn [^int x] x)`, `(fn ^long [x & more] x)` | `TSP111-03` |
+| unresolved hint or an unproved downcast | `^MissingClass`, `^String` on an unknown binding | `TSP111-01`, `TSP111-02` (opt-in) |
 | useless hint: the type is already known to the compiler | `^String (str x)` | `TSP7026` (hint) |
 
-**Hint fixes.** Because the type checker knows types the compiler does not see, `fix` can insert hints that remove reflection. Hints are inserted only by an explicit `fix`, never by `check` or `annotate`. A fix is `safe` when exactly one overload matches the proven type and it is the same one reflection would pick. Otherwise it is `review`. This is the main everyday win: `*warn-on-reflection*` warnings turn into automatic, proven fixes.
+**Hint fixes.** `TSP7023` can suggest a receiver hint. The edit is marked `safe` for a proven non-nil receiver and a single accessible zero-argument method. Other hint edits are marked `review`.
 
 ### 4.3 Java types from bytecode
 
 - **Classes, interfaces, inheritance**: subtyping follows Java (`ArrayList <: List <: Collection`), and Clojure collections are Java collections too (`IPersistentVector <: java.util.List`).
-- **Methods, constructors, static fields, varargs**: arity and argument types are checked; overload resolution follows the Clojure compiler's rules.
+- **Methods, constructors, static fields, varargs**: Typespec checks arity and arguments. Direct calls use exact JVM parameter matches and proven reference specificity where the compiler types are known.
 - **Java constructors.** `(Class. ...)` and `(new Class ...)` check arity and arguments against public signatures and preserve the constructed type. [F520](../features/F520-java-overloads.md)
 - **Public static fields.** `Class/FIELD` uses the declared JVM type. Reference fields have platform types, and primitive fields retain their JVM class for array checks. [F510](../features/F510-jvm-contracts.md)
 - **Public instance fields.** `(.-field receiver)` checks the receiver and uses the field's declared JVM type. `(.field receiver)` prefers a zero-argument method and reads the field if there is none. [F520](../features/F520-java-overloads.md)
@@ -297,8 +321,8 @@ Clojure on the JVM already has a type system — Java's. Typespec uses it fully 
 - **Java field assignment.** `set!` checks field writability and value compatibility and returns the original value type. [F340](../features/F340-mutation-and-variance.md)
 - **Java varargs in Clojure 1.12.4.** The trailing JVM array is one argument. For example, `(String/format "%s" (into-array String ["text"]))` type-checks, and a vector in that position gives `TSP2345`. [F520](../features/F520-java-overloads.md)
 - **Java overload applicability.** When every overload of the given arity rejects an argument, Typespec reports `TSP2345`. If the rejected positions differ, the diagnostic points to the call and lists the closest signatures. [F520](../features/F520-java-overloads.md)
-- **Inherited generic returns.** When a concrete receiver binds a superclass or interface type variable, Typespec uses its known nominal class as the method result. Raw receivers and unresolved variables retain the erased return. [F530 scope](../features/F530-java-generics-nullability.md)
-- **Nullability**: JSpecify, JetBrains, jakarta, Android `@Nullable`/`@NonNull`, and `@NullMarked` packages. Without annotations, results are platform types (section 4.1).
+- **Inherited generic returns.** When a concrete receiver binds a superclass or interface type variable, Typespec preserves its known JVM class and concrete nested arguments for supported collection types. Raw receivers and unresolved variables retain the erased return. [F530 scope](../features/F530-java-generics-nullability.md)
+- **Nullability**: Runtime-visible JSpecify `@Nullable`/`@NonNull` and `@NullMarked` scopes. Typespec retains separate nullability for supported concrete nested arguments on the method declaration. Unannotated reference results follow platform rules (section 4.1).
 - **`instance?`, `cond->` and `case` on classes** narrow types; `(instance? Long x)` narrows to `Long`.
 - **`reify`, `proxy`, `deftype`, `defrecord` implementing interfaces**: method signatures are checked against the interface.
 - **Functional interfaces** (Clojure 1.12): a Clojure fn passed where `java.util.function.Function` is expected is checked as `(t/fn [A :-> B])`.
@@ -311,20 +335,21 @@ Java declarations need no externs: the bytecode on the classpath is the `.d.ts`.
 
 ## 5. Third-party libraries — externs
 
+`typespec check --incremental` stores checked body results in `.typespec/check-cache.edn` and rechecks dependent groups after source or declaration changes. [F720](../features/F720-module-interfaces.md)
+
+`typespec emit <ns>` checks the project and writes a versioned EDN bundle with public signatures and their transitive named types. Files and JAR resources can load the bundle through the usual extern configuration. [F710](../features/F710-externs-and-exports.md)
+
+Use `:extern-pins` to require an expected SHA-256 and optionally a target Clojure version for a bundle. Argument diagnostics can link to the extern declaration, and the contract index identifies trusted externs. Enable `TSP711-02` to report missing third-party declarations. [F711](../features/F711-external-declarations.md)
+
 ```clojure
-;; typespec/externs/next.jdbc@1.3.939.edn — data only, not code
-{next.jdbc/get-datasource ([string? :-> :next.jdbc/datasource]
-                           [map? :-> :next.jdbc/datasource])
- next.jdbc/execute-one!   [:next.jdbc/datasource :next.jdbc/sql-params :-> (s/nilable :next.jdbc/row)]
- :types {:next.jdbc/datasource (t/opaque javax.sql.DataSource)
-         :next.jdbc/sql-params (s/cat :sql string? :params (s/* any?))
-         :next.jdbc/row        (s/map-of keyword? any?)}}
+;; typespec/externs/db.edn
+{vendor.db/open [string? :-> :vendor.db/datasource]
+ vendor.db/query-one [:vendor.db/datasource string? :-> (s/nilable :vendor.db/row)]
+ :vendor.db/datasource javax.sql.DataSource
+ :vendor.db/row (s/map-of keyword? any?)}
 ```
 
-- Externs are **EDN**, not Clojure. They are not loaded as code, executed, or included at runtime.
-- The version is part of the filename; a mismatch with `deps.edn` produces a warning.
-- Lookup order: local externs → `typespec.exports/` bundled in the library jar (written by `typespec emit`, the analog of `.d.ts`) → `s/fdef` from library source → shared `typespec-externs` repository → `t/unknown`.
-- `typespec extern next.jdbc` produces an agent-generated draft based on arglists, docstrings, source, and tests. `--verify` runs the library's tests with `instrument` and `:ret` checking. This is **sample-based** validation, not proof.
+Set `:externs ["typespec/externs/db.edn"]` in `typespec.edn` to load this file as EDN. `:extern-resources` loads a named classpath resource. [Externs and exports](../features/F710-externs-and-exports.md)
 
 ---
 
@@ -341,11 +366,21 @@ Every escape hatch is a `#_` directive placed before the expression. Clojure dis
 
 A reason string is required for `ignore` and `any`. An `ignore` with a code suppresses only that diagnostic within the following form. An unused `ignore` produces `TSP2578`. Use `:levels {TSP2345 :off}` to disable one diagnostic across the configured paths. File selection is controlled by `:paths` or the CLI paths. There is no source-level directive to skip an entire file.
 
+Set `:forbid-ignore #{TSP2345}` in `typespec.edn` to keep that code visible
+through local `t/ignore` directives. A directive targeting a protected code
+produces `TSP830-02`. With `:audit-ignores true`, the check summary counts
+local suppressions and the JSON output includes the original diagnostics,
+their directive ranges, and reasons in `ignore-audit`.
+
 `#_(t/const) [:active :pending]` preserves literal element types.
 `#_(t/satisfies ::patient) patient` checks compatibility and preserves the
 type of `patient`. These directives add no trust entries.
 
-**Trust budget.** CI fails if a PR increases the number of `any`, `cast`, `ignore`, trusted guards or platform types, or weakens a type. Weakening means adding `nilable`, removing a `:req`, changing `:keys!` → `:keys`, or replacing a signature with `any?`.
+**Trust budget.** Generate an EDN snapshot from the accepted revision with
+`typespec baseline`. Set `:baseline "baseline.edn"` in `typespec.edn` and
+run `typespec check` in CI. The check keeps known errors visible and fails
+on new errors, new `t/any`, `t/cast`, `t/ignore` or trusted guard sites,
+growth in any tracked category, or a public contract change requiring review.
 
 ---
 
@@ -360,6 +395,7 @@ type of `patient`. These directives add no trust entries.
  :externs      ["typespec/externs"]
  :strict       true                 ; public fns need signatures, a key without a type is an error, no implicit unknown
  :strict-nil   false                ; true: platform types (^String, Java results) become T | nil
+ :assert-mode  :enabled            ; optional, when every checked assert is compiled with *assert* true
  :macros       {:lint-as {my.app/defhandler clojure.core/defn}   ; clj-kondo style
                 :hooks   "typespec/hooks"                        ; SCI functions that rewrite a form
                 :expand  false}                                  ; true: expand unknown macros in a sandboxed worker
@@ -376,20 +412,38 @@ visible. The text summary and JSON field `suppressed-warnings` report how
 many warnings the filter hid. Run `typespec check --show-suppressed-warnings`
 to bypass this filter for one check.
 
+Declare `{:typespec/strict :local}` in an `ns` form to enable strict checks
+within that namespace. Use `:transitive` to include statically visible
+source dependencies. Alias-only `:as-alias` entries are outside the
+dependency closure. The JSON field `strict-namespaces` reports each
+declared scope and any dependency paths. `:strict-nil` is independent.
+
+Set `:levels {TSP820-01 :warning}` to flag direct, single-argument calls to
+`clojure.core/str` when the argument type explicitly admits `nil`.
+
+Set `:assert-mode :enabled` when the application compiles standard `assert` calls with `*assert* true`. Their successful paths then refine subsequent expressions. Set `:assert-mode :disabled` when the compiler elides assertions. The default checks the expressions inside `assert` and makes no assumption about whether assertion failure can terminate control flow. [Control flow](../features/F420-control-flow.md)
+
+With `:baseline` configured, `check --json` reports the CI result in
+`baseline`. Exit status 1 means the comparison found a regression.
+Exit status 2 means the snapshot could not be used. The snapshot is read
+from a path relative to the project root. The `baseline` command writes
+its EDN to stdout for explicit review and capture.
+
 ---
 
 ## 8. CLI and JSON for agents
 
 ```bash
 typespec check src --json            # errors
+typespec check src --effects --json  # immediate and latent effects
 typespec contracts src --json        # public signatures, specs, and source uses
 typespec contracts-diff ../base src --json # check public contracts against a baseline checkout
 typespec sig app.patients            # inferred and declared ns signatures
-typespec type-at src/app/p.clj:14:9  # expression type (hover)
-typespec annotate app.patients       # draft t/sig and types.edn — data only, no behavior changes
-typespec fix --risk safe             # safe autofixes only
+typespec type-at src/app/p.clj:14:9 --json # expression type, range, and source hash
+typespec fix DIAGNOSTIC_ID --json    # preview a safe fix
+typespec fix DIAGNOSTIC_ID --apply --sha256 SOURCE_SHA --json
 typespec coverage --trust            # proven types, gaps, budget
-typespec order                       # annotation order: bottom-up through the ns graph
+typespec coverage src --json         # per-expression observations and type paths
 ```
 
 `contracts-diff` checks public callable contracts and named `s/or` tags
@@ -398,23 +452,28 @@ Inconclusive comparisons are reported in `changes`. The report includes
 declarations, known uses, and paths through referenced specs.
 [Compatibility rules and exit statuses](../features/F723-public-contract-compatibility.md)
 
+The coverage report distinguishes visited expressions, observed types,
+checked obligations, and trust. It includes diagnostics captured before
+suppression and exposes skipped macros, unreadable files, and unsupported
+syntax as source gaps. The percentage is available when all classified
+expressions have observations and no source gaps remain.
+[Coverage metric](../features/F810-type-coverage.md)
+
 ```json
-{"version": 1, "id": "e3f1…", "code": "TSP2339", "severity": "error",
- "file": "src/app/patients.clj", "range": {"base": 1, "start": [14, 39], "end": [14, 48]},
- "file_sha": "9ac2…",
- "message": ":patient/birthDate is not a key of ::patient",
- "expected": "(s/keys :req [:patient/id] :opt [:patient/birth_date])",
- "actual": ":patient/birthDate",
- "cause_of": ["a91b…", "c02d…"],
- "related": [{"file": "src/app/specs.clj", "line": 7, "note": "::patient defined here"}],
- "fixes": [{"title": "Rename to :patient/birth_date", "risk": "safe",
-            "edits": [{"range": {"start": [14, 39], "end": [14, 48]}, "text": "birth_date"}]}]}
+{"version": 1, "diagnostics": [
+  {"id": "e3f1…", "code": "TSP7023", "severity": "warning",
+   "file": "src/app/files.clj", "range": {"start": [14, 3], "end": [14, 15]},
+   "file_sha": "9ac2…", "message": "reflective call, but f is known to be java.io.File",
+   "fixes": [{"title": "Add hint ^java.io.File", "risk": "safe",
+              "edits": [{"range": {"start": [14, 13], "end": [14, 13]}, "text": "^java.io.File "}]}]}],
+ "trust": {"cast": 0, "any": 0, "ignore": 0}}
 ```
 
-- `expected`/`actual` are printed **in the type language from section 1** and can be pasted into `t/sig`.
+- Ranges are 1-based with exclusive ends and UTF-16 columns. A diagnostic ID depends on its path, range, code, and message. The `file_sha` on a diagnostic with edits hashes the exact checked file bytes.
+- `type-at --json` can include `refinements` with the test location, branch, field path, narrowed type, and checked or trusted proof. A refinement follows a stable value and its aliases through reachable branches. [Refinement evidence](../features/F251-refinement-evidence.md)
 - `type-path` lists map keys and vector indexes leading to a mismatch in a recursive type or a nested platform-nil mismatch. With an inline literal, the range points to the mismatched value.
-- `cause_of` groups cascading errors by root cause. `id` is stable across runs (needed for the baseline).
-- `risk` is `safe`, `review`, or `unsafe`. A fix using `any?`, a cast, or type weakening is never `safe`.
+- `related` links to other source ranges. `reasons` lists incomplete checks such as unknown inputs.
+- Apply a fix using the hash from the preview. The command verifies the edit in memory and publishes one file atomically after matching the input source snapshots. It accepts a unique `safe` fix. `review`, `stale`, `not-found`, and `rejected` exit with status 1.
 
 **Sources for agents, in order of trust:**
 
@@ -423,7 +482,9 @@ declarations, known uses, and paths through referenced specs.
 3. test traces (recorded actual values → draft);
 4. code and docstrings.
 
-**Agent loop:** `order` → `annotate` → `check --json` → edit types or code → repeat. Bug fixes and `:keys` → `:keys!` changes go in a separate PR.
+Use `check --json` and `type-at --json` to inspect diagnostics, source ranges, and types. Preview a safe fix before applying it.
+
+`:t/pure true` on a named function checks immediate effects and effects carried by its result. The effect report separates execution from realization and records possible exceptions separately. Trusted declarations for external Vars show up in `trusted-externs` and in the summaries that use them. [Effects and purity](../features/F450-effects-and-purity.md)
 
 ---
 
@@ -433,20 +494,15 @@ The foundation is **TypeScript**, and we stick to its ideas as much as possible.
 
 | Idea | From | Closest in TS | Flag |
 |---|---|---|---|
-| Types from external schemas | F# type providers | `.d.ts` codegen (openapi-typescript) | `:providers` |
+| Types from external schemas | F# type providers | `.d.ts` codegen (openapi-typescript) | `:schema-provider` |
 | Value tags | F# units of measure, OCaml phantom types | branded types `string & {__brand: "PatientId"}` | `:brands` |
 | Open maps with a row tail | OCaml row polymorphism | generic `T extends {id: string}` → `T` | `:rows` |
 | Counterexample for a missing case | OCaml exhaustiveness | `never` check in `switch` | `:exhaustive-examples` |
 | Error-tolerant analysis for IDEs | OCaml Merlin | tsserver | — (part of LSP) |
 
-**Type providers.** Key types are generated at check time from FHIR Schema, a DB schema, OpenAPI or sample JSON. The output lives in the cache and is not committed:
+**Type providers.** `schema generate` compiles local JSON Schema snapshots pinned by SHA-256 into an EDN artifact. `schema verify` and `check` verify the pins and artifact before using generated types. JSON diagnostics link a Clojure error to the corresponding schema pointer. [Setup and supported vocabulary](../features/F150-schema-providers.md)
 
-```clojure
-{:providers [{:kind :fhir-schema :package "hl7.fhir.r4.core@4.0.1" :ns :fhir}
-             {:kind :openapi :file "api/openapi.yaml" :ns :api}]}
-```
-
-**Brands.** Set `{:brands true}` in `typespec.edn` to use nominal scalar types in `:t/sig`, extern function signatures and explicit cast directives.
+**Brands.** Set `{:brands true}` in `typespec.edn` to use nominal scalar types in `:t/sig`, externs, sidecars, and explicit cast directives. A qualified key in a sidecar can name a brand. Conflicting scalar bases for the same brand ID give `TSP290-01`.
 
 ```clojure
 (defn assume-patient-id
@@ -467,7 +523,7 @@ The tag exists during checking. `t/cast` records a trust escape. A type such as 
 **Row polymorphism.** A function can take a map with the keys it needs and return "the rest" without `any?`. This is what generics with a constraint and `T & {...}` give you in TS:
 
 ```clojure
-{:t/sig '(t/all [(m :< (s/keys :req [:db/id]))] [m :-> (t/and m (s/keys :req [:db/version]))])}
+{:t/sig '(t/all [(m :< (s/keys :req [:db/id]))] [m :-> (t/row-assoc m :db/version int?)])}
 ```
 
 **Counterexample in exhaustiveness errors.** The error shows a concrete missing case: `TSP8001: case is not exhaustive, e.g. "inactive"`, and for nested maps, `{:status "active" :kind nil}`.
@@ -484,6 +540,8 @@ Numbers match TypeScript only where the meaning matches.
 |---|---|
 | `TSP2304` | no type for a qualified key |
 | `TSP2305` | the namespace has no such var |
+| `TSP231-01` | invalid or unresolved generic upper bound |
+| `TSP232-01` | invalid associated type, receiver, slot, or method declaration |
 | `TSP2322` | value is not assignable to the declared type (also: hint contradicts the type) |
 | `TSP2339` | key does not exist on the type |
 | `TSP2345` | argument is not assignable to the parameter |
@@ -497,19 +555,34 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP250-01` | truthy result does not prove the declared guard type |
 | `TSP250-02` | falsy result does not exclude the declared guard type |
 | `TSP250-03` | invalid guard declaration or unsupported proof |
+| `TSP260-02` | runtime Spec evidence is unavailable or the registration can change |
 | `TSP270-01` | invalid map type operator arity or nonliteral key |
 | `TSP270-02` | key is absent from the declared map shape |
 | `TSP270-03` | unsupported map shape, conflicting fields, unresolved or cyclic map reference, or resolution limit |
+| `TSP271-01` to `TSP271-03` | invalid mapped fields, unsupported source or target collision, or expansion limit |
+| `TSP272-01` to `TSP272-03` | invalid conditional or projection, unresolved operand, or resolution limit |
+| `TSP273-01` to `TSP273-03` | invalid string template, nonfinite operand, or expansion limit |
 | `TSP280-01` | unsupported or unproven `t/satisfies` contract |
 | `TSP280-02` | malformed or conflicting literal directive |
 | `TSP295-01` | recursive spec cycle without a structural transition |
 | `TSP295-02` | recursive spec lacks a proven finite base |
+| `TSP311-01` | malformed row edit or generic parameter without a proven map bound |
 | `TSP330-01` | collection length does not satisfy the declared bounds or tuple length |
 | `TSP330-02` | constant `nth` index may be out of bounds without a default, or `pop` has a known empty vector alternative |
+| `TSP350-04` | `empty` on a known native record throws (opt-in) |
 | `TSP410-01` | the length or positions of an `apply` tail could not be verified |
+| `TSP410-02` | matching overloads have no proved common return, or the implementation exceeds the overload checking budget (opt-in) |
 | `TSP430-01` | method or arity conflicts with its protocol declaration |
 | `TSP430-02` | an implementation is missing a protocol method or arity |
-| `TSP430-03` | a protocol implementation has no `s/fdef` for this arity |
+| `TSP430-03` | missing method contract, unresolved extension, or unproved receiver dispatch |
+| `TSP440-01` | no exact multimethod registration or default covers a known value in the selected source snapshot (opt-in) |
+| `TSP440-02` | different files register the same literal multimethod dispatch value (opt-in) |
+| `TSP440-04` | multimethod dispatch, registration, or finite input domain is unresolved (opt-in) |
+| `TSP450-01` | invalid purity claim or trusted effect declaration |
+| `TSP450-02` | immediate or latent effect violates a purity claim |
+| `TSP450-03` | purity claim depends on unproved effects |
+| `TSP510-01` | JVM class or a dependency in the member contract is unavailable (opt-in) |
+| `TSP510-02` | JVM metadata cannot be read because of class format, version, access, or linkage (opt-in) |
 | `TSP2791` | `types.edn` entry is not a subtype of the `s/def` |
 | `TSP7010` | strict mode: a public function has no signature |
 | `TSP7020`–`TSP7026` | hints and interop (section 4.2) |

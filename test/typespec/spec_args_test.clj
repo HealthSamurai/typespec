@@ -4,7 +4,9 @@
             [clojure.test :refer [deftest is]]
             [typespec.check :as check]
             [typespec.main :as main]
-            [typespec.parse :as parse]))
+            [typespec.parse :as parse]
+            [typespec.project-contracts :as project-contracts]
+            [typespec.types :as t]))
 
 (defn- checked [source]
   (check/check-files [(parse/parse-string "spec_args.clj"
@@ -12,6 +14,139 @@
 
 (defn- diagnostic-codes [result]
   (mapv :code (:diagnostics result)))
+
+(deftest inline-fspec-resolves-named-keyword-arguments-and-checks-implementation
+  (let [api (parse/parse-string "src/api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::limit int?)
+(s/def ::args (s/cat :name string? :options (s/keys* :req-un [::limit])))
+(s/fdef render :args ::args :ret int?)
+(defn render {:t/sig '(s/fspec :args ::args :ret int?)} [name & {:keys [limit]}] limit)
+(s/fdef fixed :args (s/cat :name string?) :ret string?)
+(defn fixed {:t/sig '(s/fspec :args ::args :ret int?)} [name] name)")
+        client (parse/parse-string "src/client.clj" "(ns client (:require [api :as a]))
+(a/render \"ok\" :limit 3)
+(a/render \"bad\" :limit \"wrong\")
+(a/fixed \"ok\")
+(a/fixed \"bad\" :limit 3)")
+        checked (check/check-files [client api] {})
+        issues (:diagnostics checked)]
+    (is (= [["src/api.clj" 3 "TSP9002"] ["src/api.clj" 7 "TSP2790"] ["src/client.clj" 3 "TSP2322"]
+            ["src/client.clj" 5 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= :sig (get-in checked [:env :vars 'api/render :source])))
+    (is (= :fdef (get-in checked [:env :vars 'api/fixed :source])))))
+
+(deftest signature-conflict-links-both-sources-and-the-argument-slot
+  (let [fdef (parse/parse-string "src/declarations.clj" "(ns sample (:require [clojure.spec.alpha :as s]))
+(s/fdef render :args (s/cat :x string?) :ret string?)")
+        api (parse/parse-string "src/api.clj" "(ns sample)
+(defn render {:t/sig '[int? :-> string?]} [x] (str x))
+(render 1)
+(render \"wrong\")")
+        result (check/check-files [fdef api] {})
+        [conflict wrong-call] (:diagnostics result)
+        json (main/diag->json conflict)]
+    (is (= ["TSP2790" "TSP2345"] (mapv :code [conflict wrong-call])))
+    (is (= [:arities 0 :params 0] (:type-path conflict)))
+    (is (= [":arities" 0 ":params" 0] (:type-path json)))
+    (is (= [["src/api.clj" 2 "t/sig declaration"] ["src/declarations.clj" 2 "s/fdef declaration"]]
+           (mapv (juxt :file (comp first :start :range) :message) (:related json))))))
+
+(deftest resolved-aliases-can-prove-agreement-between-declarations
+  (let [specs (parse/parse-string "src/contracts.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::text string?)
+(s/def ::label ::text)
+(s/fdef label :args (s/cat :x ::label) :ret ::text)")
+        body (parse/parse-string "src/api.clj" "(ns api)
+(defn label {:t/sig '[string? :-> string?]} [x] x)
+(label 42)")
+        result (check/check-files [body specs] {})
+        api (first (filter #(= "api/label" (:var %)) (project-contracts/index result identity)))]
+    (is (= ["TSP2345"] (diagnostic-codes result)) (pr-str (:diagnostics result)))
+    (is (= {:status :equal} (:comparison api)))
+    (is (= [[:sig "src/api.clj"] [:fdef "src/contracts.clj"]]
+           (mapv (juxt :source :file) (:declarations api))))))
+
+(deftest opaque-contracts-are-unresolved-and-known-disagreements-still-report-a-slot
+  (let [file (parse/parse-string "opaque.clj" "(ns example (:require [clojure.spec.alpha :as s]))
+(s/def ::opaque (fn [x] (= (:k x) 5)))
+(s/fdef guarded :args (s/cat :x ::opaque) :ret string?)
+(defn guarded {:t/sig '[string? :-> string?]} [x] x)
+(s/fdef both :args (s/cat :x ::opaque :y number?) :ret string?)
+(defn both {:t/sig '[string? string? :-> string?]} [x y] y)")
+        opts {:levels {'TSP110-01 :warning}}
+        result (check/check-files [file] opts)
+        [_ unresolved conflict] (:diagnostics result)]
+    (is (= ["TSP9002" "TSP110-01" "TSP2790"] (diagnostic-codes result)) (pr-str (:diagnostics result)))
+    (is (= #{:opaque-spec} (:reasons unresolved)))
+    (is (= [:arities 0 :params 1] (:type-path conflict)))
+    (is (false? (get-in result [:env :vars 'example/guarded :complete?])))
+    (is (= ["TSP9002" "TSP2790"] (diagnostic-codes (check/check-files [file] {}))))))
+
+(deftest conflicting-fdefs-across-files-do-not-select-a-contract-by-load-order
+  (let [left (parse/parse-string "a.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef lookup :args (s/cat :x string?) :ret string?)")
+        right (parse/parse-string "z.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef lookup :args (s/cat :x int?) :ret int?)")
+        result (check/check-files [right left] {})
+        issues (:diagnostics result)]
+    (is (= ["TSP722-01"] (diagnostic-codes result)))
+    (is (= issues (:diagnostics (check/check-files [left right] {}))))
+    (is (= t/unknown (get-in result [:env :vars 'api/lookup :type])))
+    (is (= ["a.clj" "z.clj"] (mapv :file (get-in result [:env :vars 'api/lookup :contract-declarations]))))))
+
+(deftest hint-and-partial-precondition-diagnostics-cite-their-contracts
+  (let [file (parse/parse-string "roles.clj" "(ns roles (:require [clojure.spec.alpha :as s]))
+(s/fdef input :args (s/cat :x string?) :ret string?)
+(defn input [^long x] (str x))
+(s/fdef result :args (s/cat :x string?) :ret string?)
+(defn result ^long [x] x)
+(s/fdef narrow :args (s/cat :x number?) :ret number?)
+(defn narrow [x] {:pre [(int? x)]} x)
+(narrow 1.5)")
+        issues (:diagnostics (check/check-files [file] {:levels {'TSP110-02 :warning}}))]
+    (is (= [[3 "TSP2322"] [5 "TSP2322"] [7 "TSP110-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= [2 4 6] (mapv #(get-in % [:related 0 :pos :row]) issues)))))
+
+(deftest partial-spec-retains-independent-call-arguments-and-results
+  (let [file (parse/parse-string "partial.clj" "(ns example (:require [clojure.spec.alpha :as s]))
+(s/def ::label (s/and string? #(unmodeled %)))
+(s/def ::whole (s/and number? int?))
+(s/fdef label :args (s/cat :n ::whole)
+  :ret ::label
+  :fn (do (throw (Exception. \"checker must not run the relation\"))))
+(defn label [n] (str n))
+(label \"wrong\")
+(inc (label 1))")
+        opts {:levels {'TSP112-01 :warning 'TSP112-03 :warning} ::check/coverage true}
+        result (check/check-files [file] opts)
+        diagnostics (:diagnostics result)
+        index (first (project-contracts/index result identity))]
+    (is (= [[2 "TSP112-01"] [6 "TSP112-03"] [8 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics)) (pr-str diagnostics))
+    (is (false? (get-in result [:env :vars 'example/label :complete?])))
+    (is (= [:spec-function-relation] (mapv :reason (:gaps index))))
+    (is (= [[2 :unmodeled-conjunction] [6 :spec-function-relation]]
+           (->> (get-in result [:coverage :gaps])
+                (filter #(#{:unmodeled-conjunction :spec-function-relation} (:reason %)))
+                (mapv (juxt (comp :row :pos) :reason)))))
+    (is (= ["TSP2345" "TSP2345"] (diagnostic-codes (check/check-files [file] {}))))))
+
+(deftest malformed-specs-are-diagnosed-and-conformers-stay-opaque
+  (let [result (checked "(sp/def ::odd (sp/or :one int? :two))
+(sp/def ::too-many (sp/nilable int? string?))
+(sp/fdef nope :args)
+(sp/fdef :not-a-var :args (sp/cat :x int?) :ret int?)
+(sp/def ::custom (sp/conformer (fn [x] (if (int? x) (str x) ::sp/invalid))))
+(sp/fdef ok :args (sp/cat :x int?) :ret int?)
+(defn ok [x] x)
+(ok \"wrong\")")
+        issues (:diagnostics result)]
+    (is (= [[2 "TSP9002"] [3 "TSP9002"] [4 "TSP9002"] [5 "TSP9002"] [6 "TSP9002"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= t/unknown (get-in result [:env :specs :spec-args/custom :type])))
+    (is (= [:spec-conformer] (mapv :reason (get-in result [:env :spec-gaps]))))))
 
 (deftest opt-in-brands-distinguish-identifiers-across-files
   (let [domain (parse/parse-string "domain.clj" "(ns domain (:require [clojure.spec.alpha :as s]))
@@ -80,7 +215,9 @@
     (is (= [["api.clj" 5 "TSP2554"] ["api.clj" 6 "TSP2554"]
             ["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 9 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics r)))
-        (pr-str (:diagnostics r)))))
+        (pr-str (:diagnostics r)))
+    (is (= [["api.clj" 4 "parameter precondition"] ["api.clj" 2 "Spec used by precondition"]]
+           (mapv (juxt :file (comp :row :pos) :message) (:related (nth (:diagnostics r) 3)))))))
 
 (deftest numeric-preconditions-export-decimal-and-ratio-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
@@ -574,6 +711,65 @@
     (is (= "text" (f "text")))
     (is (thrown? AssertionError (f nil)))))
 
+(deftest conflicting-preconditions-link-the-unchanged-parameter-contract
+  (let [api (parse/parse-string "src/api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn from-inline {:t/sig '[number? :-> number?]} [x]
+  {:pre [(string? x)]} x)
+(defn from-spec [x] {:pre [(number? x)]} x)
+(defn partial-overlap {:t/sig '[(s/nilable string?) :-> string?]} [x]
+  {:pre [(string? x)]} x)
+(from-inline 1)
+(from-inline \"no\")
+(defn from-field {:t/sig '[(s/keys :req-un [::name]) :-> any?]} [row]
+  {:pre [(number? (get row :name))]} row)")
+        spec (parse/parse-string "src/contracts.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef from-spec :args (s/cat :x string?) :ret string?)
+(s/def ::name string?)")
+        issues (:diagnostics (check/check-files [spec api] {}))]
+    (is (= [[3 "TSP114-02"] [4 "TSP114-02"] [8 "TSP2345"] [10 "TSP114-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= [["src/api.clj" 2] ["src/contracts.clj" 2]]
+           (mapv (fn [d] ((juxt :file (comp :row :pos)) (first (:related d)))) (take 2 issues))))))
+
+(deftest function-preconditions-follow-clojure-source-precedence
+  (let [source "(ns example)
+(defn from-meta ^{:pre [(string? x)]} [x] (subs x 0))
+(defn from-list [x] {:pre ((string? x))} (subs x 0))
+(defn from-body ^{:pre [(number? x)]} [x] {:pre [(string? x)]} (subs x 0))
+(defn malformed [] {:pre true} :ok)
+(defn map-result [] {:pre [false]})
+(from-meta 1)
+(from-list 1)
+(from-body 1)
+(mapv (fn [x] {:pre [(string? x)]} (subs x 0)) [\"ok\"])
+(mapv (fn [x] {:pre [true]} x) [\"ok\"])
+(defn label {:t/sig '[(s/nilable string?) :-> string?]} [x]
+  {:pre [(some? x) (string? (subs x 0))]} x)"
+        result (check/check-files [(parse/parse-string "example.clj" source)] {})]
+    (is (= [[5 "TSP114-04"] [7 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result))) (pr-str (:diagnostics result)))
+    (is (str/includes? (main/type-at result "example.clj" 6 21) ":pre")))
+  (let [f (fn ^{:pre [(number? x)]} [x] {:pre [(string? x)]} (subs x 0))
+        empty-pre (fn [] {:pre [false]})
+        unchecked (binding [*assert* false] (eval '(fn [x] {:pre [(string? x)]} x)))]
+    (is (= "ok" (f "ok")))
+    (is (thrown? AssertionError (f 1)))
+    (is (= {:pre [false]} (empty-pre)))
+    (is (= 1 (unchecked 1)))))
+
+(deftest incomplete-preconditions-are-observable-when-requested
+  (let [file (parse/parse-string "sample.clj" "(ns sample)
+(defn acceptable [x]
+  {:pre [(or (nil? x) (and (number? x) (pos? x)))]} x)
+(acceptable nil)
+(acceptable -1)")
+        result (check/check-files [file] {::check/coverage true :levels {'TSP114-03 :warning}})]
+    (is (empty? (:diagnostics (check/check-files [file] {}))))
+    (is (= [[3 40 "TSP114-03" :warning]]
+           (mapv (fn [d] [(:row (:pos d)) (:col (:pos d)) (:code d) (:severity d)]) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= [:unchecked-precondition] (mapv :reason (get-in result [:coverage :gaps]))))))
+
 (deftest one-or-more-in-calls-and-partial
   (let [r (checked "(sp/fdef total :args (sp/cat :prefix string? :xs (sp/+ int?)) :ret string?)
 (defn total [prefix & xs] (if xs prefix nil))
@@ -837,6 +1033,41 @@
 (defn keep-first {:t/sig '[int? & int? :-> int?]} [x & xs] x)
 (keep-first 2)")]
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))))
+
+(deftest one-body-proves-each-declared-overload
+  (let [r (checked "(defn swapped {:t/sig '([int? :-> int?] [string? :-> string?])} [x]
+  (if (int? x) \"wrong\" 1))
+(defn correlated {:t/sig '([int? int? :-> int?] [string? string? :-> int?])} [x y]
+  (if (int? x) (inc y) (count y)))
+(correlated 1 2)
+(correlated \"good\" \"text\")")
+        issues (:diagnostics r)]
+    (is (= [[3 "TSP2322"] [3 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (every? #(str/includes? (:message %) "overload") issues))
+    (is (= "(t/or int? string?)" (main/type-at r "spec_args.clj" 2 66)))))
+
+(deftest overlap-results-agree-across-declaration-order-and-apply
+  (let [r (checked "(defn broad-first {:t/sig '([number? :-> number?] [int? :-> int?])} [x] x)
+(defn narrow-first {:t/sig '([int? :-> int?] [number? :-> number?])} [x] x)
+(defn integer-only {:t/sig '[int? :-> int?]} [x] x)
+(integer-only (broad-first 1))
+(integer-only (narrow-first 1))
+(integer-only (apply broad-first [1]))
+(integer-only (apply narrow-first [1]))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= "int?" (main/type-at r "spec_args.clj" 5 15)))
+    (is (= "int?" (main/type-at r "spec_args.clj" 7 15)))))
+
+(deftest apply-distinguishes-an-impossible-length-from-partial-coverage
+  (let [r (checked "(defn pair {:t/sig '[int? int? :-> int?]} [a b] (+ a b))
+(defn three {:t/sig '[(s/coll-of int? :kind vector? :min-count 3) :-> t/unknown]} [xs]
+  (apply pair xs))
+(defn uncertain {:t/sig '[(s/coll-of int? :kind vector? :min-count 1) :-> t/unknown]} [xs]
+  (apply pair xs))
+(apply pair 1 [2])")]
+    (is (= [[4 "TSP2554"] [6 "TSP410-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))))
 
 (deftest function-spec-options-accept-trailing-maps
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

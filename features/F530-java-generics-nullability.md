@@ -1,22 +1,50 @@
 ---
 id: F530
 title: Java generics и nullability
-status: designed
+status: implemented
 decision: accepted
-implementation: partial
+implementation: implemented
 area: java
 origin: Clojure
 ---
 
 # F530 · Java generics и nullability
 
-## Зачем
+Typespec сохраняет конкретные Java-параметры поддерживаемых коллекций,
+в том числе вложенные. Параметры можно объявить формой `t/class` в
+сигнатуре или получить из JVM-метода. Type hints и сужение по `nil`
+сохраняют сведения о параметрах, если класс совместим.
 
-Clojure-код постоянно пересекает границу JVM: читает Java-коллекции, вызывает библиотеки, реализует интерфейсы. Знать только erased-класс `Object` недостаточно: теряется тип элемента, а наличие `^String` не гарантирует, что значение не равно `nil`. Цель — сохранить параметры Java-типов и отделить доказанный non-null от доверия к внешнему контракту. Это позволяет обнаруживать неправильную запись в коллекцию и разыменование возможного `null` до исполнения.
+У `Map<String,List<String>>` проверка `.get` сохраняет тип списка строк
+и допускает отсутствие ключа. Чекер использует JVM-тип `Object` для
+аргумента поиска, поэтому числовой ключ здесь допустим. Запись через
+`.put` проверяет вложенный параметр инвариантно. Список чисел нельзя
+записать как список строк.
 
-Это карточка механизма generic signatures + nullability, а не повтор алгоритма выбора перегрузки F520. Она задаёт информацию, которую кандидаты перегрузок должны получать и возвращать; политика `strict-nil` согласуется с F320.
+```clojure example
+(ns feature.java-generics
+  (:import java.util.Map java.util.List))
 
-## Что действительно работает сейчас
+(defn label-length
+  {:t/sig '[(t/class Map String (t/class List String)) :-> int?]}
+  [^Map labels]
+  (if-some [xs (.get labels "title")]
+    (.length ^String (.get ^List xs 0))
+    0))
+
+(defn replace-label
+  {:t/sig '[(t/class Map String (t/class List String)) :-> boolean?]}
+  [^Map labels]
+  (if-some [xs (.get labels "title")]
+    (.add ^List xs 42)
+    false))
+```
+
+```text output
+15:20  TSP2345  42 is not assignable to string?
+```
+
+## Чтение и запись Java-коллекций
 
 Для наследуемого публичного Java-метода чекер может восстановить номинальный
 тип результата, если он объявлен как параметр класса или интерфейса.
@@ -93,143 +121,25 @@ Java `Stream<T>` тоже передаёт тип элемента через `.
 - `check/eff` при `:strict-nil` превращает platform type в объединение с `nil`; `method-call` выдаёт `TSP2531` при nullable receiver. Метаданные `:null-return` сохраняют причину для известных nullable-методов, в том числе через hint.
 - Перегрузка выбирается по JVM-параметрам. Среди совместимых перегрузок `TSP2531` возникает, если аргумент допускает `nil` и все оставшиеся варианты требуют ненулевое значение в этой позиции по JSpecify. Это правило применяется к методам и конструкторам. Явный `@Nullable` имеет приоритет перед `@NullMarked`, а `strict-nil` учитывает также platform-типы аргументов.
 
-Локальный Java-fixture проверяет наследование через классы и интерфейсы,
-raw fallback, bridge-метод, отсутствующие методы и сохранение nil-политики.
-На get-ig приёмка воспроизводит исправленную цепочку на закреплённом GCS
-classpath. [Тесты](../test/typespec/java_generic_return_test.clj) · [Прогон get-ig](../docs/fhir-registry-result.md#перепроверка-после-f530)
+[Тесты](../test/typespec/java_generic_return_test.clj) · [Прогон get-ig](../docs/fhir-registry-result.md#перепроверка-после-f530)
 
-## Примеры и ожидаемое поведение
+## Границы модели
 
-Обычные блоки ниже — спецификация и иллюстрации, не golden-тесты. `t/class` используется внутри quoted `:t/sig`, а не как исполняемый вызов.
+У объявленной JVM-сигнатуры nullability контейнера и конкретного
+вложенного аргумента учитывается независимо. Например, для
+`Map<String, @NonNull List<@Nullable String>>` отсутствующий ключ
+даёт `nil`, а найденный список может содержать `nil` отдельно.
+Аннотации JSpecify в отражаемой сигнатуре читаются через
+`AnnotatedType`. Для неизвестных ссылочных позиций действует
+platform-семантика и настройка `strict-nil`.
 
-### 1. Current: явная проверка результата известного nullable-метода
+Конкретные параметры наследуются через superclass и интерфейсы.
+Для аннотаций на самих generic-родителях остаётся platform fallback.
+Raw-типы и нерешённые параметры приводят к неполной проверке
+совместимости (`TSP210-01` при передаче к параметризованному контракту).
+Из верхней границы wildcard может следовать класс для чтения.
+Полный вывод переменных Java generic-методов, wildcard capture
+и runtime-invisible аннотации выходят за поддержанный диапазон.
 
-```clojure
-(defn home-size []
-  (let [home (System/getenv "HOME")]
-    (if (nil? home)
-      0
-      (.length ^String home))))
-```
-
-Сейчас `System.getenv` входит в nullable-таблицу; ветка после `nil?` исключает `nil`, поэтому разыменование не должно давать `TSP2531`. Ожидание касается именно nullability, не обещает отсутствия всех остальных предупреждений. Planned: тот же результат независимо от режима platform types — известная nullable-сигнатура не становится non-null в обычном режиме.
-
-### 2. Current: hint не отменяет известный null
-
-```clojure
-(defn label-size [^java.util.Map labels]
-  (.length ^String (.get labels "title")))
-```
-
-В обычном режиме сейчас ожидается `TSP2531` на результате `.get`, с причиной `java.util.Map.get may return null`. Такой же случай уже зафиксирован в `test/examples/src/ex/more.clj` и `test/examples/expected.txt`. Hint помогает определить вызываемый класс, но не доказывает наличие записи. При `strict-nil` появляется также вопрос nullable receiver `labels`: hint сам по себе не гарантирует его non-null.
-
-### 3. Planned: перенос V через Map.get, с учётом отсутствующего ключа
-
-```clojure
-(defn find-items
-  {:t/sig '[(t/class java.util.Map String
-                     (t/class java.util.List java.util.UUID))
-            :-> (s/nilable (t/class java.util.List java.util.UUID))]}
-  [m]
-  (.get m "missing"))
-```
-
-Целевой тип результата — nullable `List<UUID>`: подстановка сохраняет вложенный параметр, а модель `Map.get` добавляет возможность отсутствия ключа. Current: параметры `t/class` теряются, результат `.get` строится из erased-типа; такой вывод пока не поддержан. Reference §4.3 показывает platform-результат для `.get`; здесь уточняется приоритет известного nullable-контракта над общим fallback platform. Это проектное уточнение, не утверждение, что reference уже исправлен.
-
-Важно: параметр Java `Map.get` — `Object`, а не `K`. Нельзя автоматически запрещать ключ другого типа лишь потому, что receiver имеет `Map<String,V>`; runtime такой поиск допускает. Типизированный контракт ключа потребовал бы отдельно заявленной более строгой политики.
-
-### 4. Current: ошибка записи и инвариантность Java List
-
-```clojure
-(defn append-wrong
-  {:t/sig '[(t/class java.util.List String) :-> boolean?]}
-  [xs]
-  (.add xs 42))
-
-(defn as-objects
-  {:t/sig '[(t/class java.util.List String)
-            :-> (t/class java.util.List Object)]}
-  [xs]
-  xs)
-```
-
-Чекер отклоняет вставку числа в `List<String>` и возвращение этого списка как `List<Object>`. Расширение через alias позволило бы добавить число в список строк.
-
-### 5. Граница: platform receiver — допущение, не доказательство
-
-```clojure
-(defn unsafe-size [^String s]
-  (.length s))
-
-(defn guarded-size [^String s]
-  (if (nil? s) 0 (.length s)))
-```
-
-Current: в обычном режиме platform hint допускает первый вызов; с `strict-nil` ожидается `TSP2531`. Второй вариант исключает nil перед вызовом и подходит обоим режимам. Planned сохраняет это различие для **неаннотированного** ссылочного типа. Явный доверенный non-null контракт не должен становиться nullable лишь из-за включения strict-nil. Проверка не делает первый вариант безопасным при фактическом `nil` в runtime.
-
-## Целевой алгоритм: минимальное ядро и исследовательские расширения
-
-Ниже — план реализации и обязательств проверки, **не доказанный sound алгоритм всей Java type system**. Начальный проверяемый поднабор: конкретные аргументы класса, подстановка по наследованию и явная nullability. Wildcards, generic methods и recursive bounds требуют отдельной формализации и тестирования до заявления поддержки.
-
-1. **Собрать входы.** AST вызова и позиции receiver/аргументов; их выведенные типы; classpath и версии классов; generic и annotated signatures кандидатов; конфигурацию доверенных аннотаций, overrides и `strict-nil`. Не исполнять методы или инициализаторы проекта. Сохранить идентичность метода по declaring class + имени + erased descriptor, иначе мостовые методы и перегрузки смешиваются.
-2. **Прочитать декларацию без преждевременного стирания.** Кроме erased-сигнатуры получить параметры класса/метода, generic superclasses/interfaces, bounds, вложенные аргументы и позиции аннотаций. `java.lang.reflect.Type` описывает форму типа; `AnnotatedType` — аннотации конкретных вложенных позиций. Reflection не видит все аннотации с невидимым runtime retention: для обещанной поддержки нужен анализ classfile либо явно отмеченный пробел. Чтение defaults package/class также должно быть явным.
-3. **Построить IR.** Расширить нынешний `{:t :class :name ...}` аргументами; добавить переменные с идентичностью владельца, а не одним именем `T`. Для каждого узла хранить состояние nullability (`non-null`, `nullable`, `unspecified/platform`) и происхождение. Nullability контейнера и элемента независимы. Bounds, wildcards и captures требуют отдельных узлов, их нельзя представлять как `any?` с видимостью успешной проверки. Это проектная структура, не уже существующий формат.
-4. **Согласовать источники.** Для одной позиции сначала применить явно настроенный override с записанным происхождением; затем поддержанную явную аннотацию, затем применимый default, затем модель известного метода, наконец platform fallback. Explicit Nullable сильнее package default NonNull. Конфликт независимых явных аннотаций или override с контрактом должен быть виден, а не молча выбран в пользу non-null. Это предлагаемая политика: её нужно утвердить, особенно для JDK-моделей. Примитивы не получают nullable; противоречивая аннотация требует диагностики.
-5. **Подставить параметры receiver.** Найти declaring class кандидата через generic-граф наследования и построить substitution, например `Child<String> → Parent<List<String>>`. Подставить её в параметры и результат, включая вложенные позиции и nullability. Raw receiver не позволяет восстановить потерянный аргумент: результат пометить непроверенным. Не придумывать параметр по первому использованию. Рекурсивный обход требует обнаружения циклов и лимита сложности с явным результатом «не проверено».
-6. **Проверить конкретный кандидат.** F520 отвечает за применимость и выбор перегрузки; F530 поставляет instantiated-сигнатуру и ограничения. Java-параметризованные mutable-типы проверяются инвариантно; ссылочный nullable-аргумент не подходит доказанному non-null параметру. Platform в обычном режиме остаётся зарегистрированным допущением, в strict-nil требует исключить nil. Boxing, widening и varargs нельзя заменять общей проверкой «оба числа»: это отдельная ответственность interop. Не стирать generic-информацию перед выбором.
-7. **Ограничить сложный вывод.** Для generic method variables нужны ограничения от аргументов, bounds и, если используется, ожидаемого результата. Wildcard capture должен создавать свежую переменную для данного использования: `? extends Number` разрешает чтение с верхней границей, но не запись произвольного `Number`; `? super Integer` разрешает соответствующую запись, но не чтение как `Integer`. Nullability проверяется независимо. Capture conversion, intersection/F-bounds и выбор решений пока требуют исследования; до реализации возвращать непроверенный результат, а не принимать вызов по erasure как доказанный.
-8. **Сформировать результат и факты.** После успешной подстановки вернуть тип результата с отдельной nullability и provenance. Known nullable return остаётся nullable и без strict-nil. Ветвление по сохранённой локальной переменной может удалить nil; проверка одного `.get` не доказывает non-null следующего `.get` из изменяемой коллекции. Потерянный тип или неподдержанная конструкция должны снижать покрытие проверки.
-9. **Выдать диагностики.** Указать позицию, сигнатуру кандидата, путь вложенного аргумента (например, `Map.value/List.element`), ожидаемый/фактический тип и источник nullability. Для обычной несовместимости и nil receiver переиспользовать существующие `TSP2345` / `TSP2322` и `TSP2531`, когда их смысл подходит. Для неподдержанного generic-контракта предлагается **proposed TSP530-01**, для конфликта nullability-источников — **proposed TSP530-02**. Эти коды ещё не реализованы. Ошибка вывода не должна сопровождаться заявлением «вызов проверен».
-
-## Интеграция с прототипом
-
-- `src/typespec/java.clj`: расширить данные `methods-named`, не ломая erased-данные для выбора перегрузок; заменить/дополнить nullable-таблицу моделями с provenance. Сейчас таблица различает owner/name, не descriptor; это слишком грубо для общих overrides.
-- `src/typespec/types.clj`: сохранять `t/class` args при parsing, printing, subtyping и substitution. Одного изменения parser недостаточно: нынешнее class subtyping сравнивает классы, не параметры.
-- `src/typespec/check.clj`: заменить erasure-only путь `java-call` / `java-ret` на работу с instantiated-кандидатами; убрать безусловное удаление nil там, где параметр требует non-null. `method-call`, `eff` и существующее narrowing использовать как места подключения, проверив сохранение вложенных типов.
-- `src/typespec/env.clj`: hints остаются platform-источником, а не свидетельством non-null или generic-параметров. `^java.util.List` сам не задаёт `E`.
-- Существующий `test/typespec/demo_test.clj` сравнивает диагностики с fixtures, включая strict-nil; новые fixture-классы и точные утверждения о выводимом типе нужны отдельно. Эти примеры не подключены к автоматическому card-run.
-
-## Ограничения и нерешённые вопросы
-
-- Нужен утверждённый перечень поддерживаемых annotation dialects и версий. Нельзя объявить всю поддержку JSpecify/JetBrains/jakarta/Android только по совпадению простого имени `Nullable`. Внешние спецификации для этой правки не проверялись; соответствие им пока не заявляется.
-- Defaults, отмена defaults, аннотации type-use и аннотации на declaration не взаимозаменяемы. Nullability переменной типа требует отдельной семантики; простая операция «приписать nil ко всему T» недостаточна.
-- Raw types, unchecked casts, heap pollution и внешняя мутация нарушают generic-контракт во время исполнения. Статический вывод условен относительно доверия к Java-декларациям, он не заменяет проверку содержимого на границе недоверенных данных.
-- Наследование аннотаций, override-проверки методов, bridge methods, generic arrays, constructors и SAM требуют согласования с другими interop-фичами; здесь не обещается их готовность.
-- Reference иллюстрирует Java externs, но стабильный формат адресации перегрузок и precedence overrides в текущем checker не реализованы этой карточкой. Не следует копировать иллюстрацию extern как работающую конфигурацию.
-
-## Конкретная матрица тестов
-
-Все planned-строки — требования к будущим тестам, не перечень уже пройденных проверок. Для generic-случаев проверять не только отсутствие/наличие ошибок, но и сохранённые аргументы выведенного типа.
-
-| Случай | Ожидаемый результат | Состояние |
-|---|---|---|
-| `^String`, прямой `.length`, обычный режим / strict-nil | Допущение platform / `TSP2531` | Current, также strict-nil fixtures |
-| Локальный результат `getenv`, `nil?`, затем `.length` | Nullable до ветки, non-null внутри ветки | Current по пути checker; нужен отдельный regression |
-| `^String (.get labels "title")` | `TSP2531`, причина `Map.get` сохраняется | Current, examples fixture |
-| Parse/show `List<String>` против `List<Long>` | Разные IR и отображение, без стирания | Planned |
-| Вложенный `Map<String,List<UUID>>.get` | Nullable `List<UUID>`, UUID сохранён | Planned |
-| `Map<String,V>.get` с числовым ключом | Не запрещать по одному лишь K: параметр Object | Planned |
-| `List<String>.add` со строкой / числом | Принимается / несовместимость String | Planned |
-| `List<String>` присваивается `List<Object>` | Отказ по инвариантности | Planned |
-| `Child<String> extends Parent<List<T>>` | Метод Parent возвращает `List<String>` | Planned, fixture bytecode |
-| Nullable receiver / nullable element | Ошибка разыменования контейнера / независимый nullable элемент | Planned |
-| Неаннотированный / явно NonNull результат, оба режима | Platform зависит от режима; NonNull не становится nilable | Planned |
-| Nullable аргумент передан в NonNull параметр | Ошибка на аргументе, не только на receiver | Planned |
-| Package default + явный Nullable на вложенном аргументе | Явный Nullable сохраняется только в своей позиции | Planned, fixture annotations |
-| Override против annotation; две противоречивые annotations | Видимый конфликт с provenance, proposed TSP530-02 | Planned |
-| Runtime-invisible type-use annotation | Читается из classfile либо честный unsupported | Planned |
-| Raw List, отсутствующая generic signature | Непроверенный параметр, не фиктивный `String` | Planned |
-| `? extends Number` / `? super Integer` | Раздельные ограничения чтения и записи либо unsupported | Research / planned |
-| Generic method с recursive bound, конфликт constraints | Корректное решение/отказ либо proposed TSP530-01; без зависания | Research / planned |
-| Два `.get` с мутацией между ними | Narrowing первого результата не переносится на второй | Planned |
-
-Критерий готовности: положительные, отрицательные и пограничные fixtures для поддержанного поднабора; диагностики с позициями и provenance; явно непроверенные случаи вне него. Наличие только nullable-таблицы или parser-формы `t/class` критерию не соответствует.
-
-## Проверенные локальные источники
-
-- [Reference §1, §3, §4](../docs/reference.md): целевой язык типов, platform/strict-nil, bytecode и аннотации; это дизайн, не перечень реализованного.
-- [java.clj](../src/typespec/java.clj): erased reflection и nullable-таблица.
-- [types.clj](../src/typespec/types.clj): представление класса, platform, subtyping и parsing `t/class`.
-- [check.clj](../src/typespec/check.clj): `eff`, `java-arg-ok?`, `java-ret`, `java-call`, `method-call` и сохранение `:null-return`.
-- [env.clj](../src/typespec/env.clj): типы из hints.
-- [more.clj](../test/examples/src/ex/more.clj), [expected.txt](../test/examples/expected.txt), [demo_test.clj](../test/typespec/demo_test.clj): существующий nullable-случай и устройство fixture-тестов.
+- [Подстановка и nullability](../test/typespec/java_generic_return_test.clj)
+- [Java fixture с вложенными параметрами](../test/fixtures/java/typespec/fixture/GenericReturns.java)

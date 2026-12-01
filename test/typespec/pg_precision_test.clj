@@ -9,7 +9,8 @@
 
 (deftest loop-fixed-point
   (is (empty? (diagnostics "(loop [i 0] (if (pos? i) i (recur (inc i))))")))
-  (is (empty? (diagnostics "(loop [i 0] #(recur \"bad\") (inc i))")))
+  (is (empty? (diagnostics "(loop [i 0] #(recur (str % \"bad\")) (inc i))")))
+  (is (= ["TSP2554"] (mapv :code (diagnostics "(loop [i 0] #(recur \"bad\") (inc i))"))))
   (is (empty? (diagnostics "(loop [i 0 j (inc i)] (if (pos? j) (inc i) (recur (inc i) (inc j))))")))
   (testing "a changing back edge cannot prove the numeric operation"
     (is (some #(= "TSP2345" (:code %))

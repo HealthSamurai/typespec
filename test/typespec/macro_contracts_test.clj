@@ -1,10 +1,13 @@
 (ns typespec.macro-contracts-test
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer :all]
             [typespec.check :as check]
             [typespec.main :as main]
             [typespec.parse :as parse]
-            [typespec.types :as t]))
+            [typespec.types :as t])
+  (:import [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
 
 (def contract '{:shape :binding-body :bindings [:app/context map?] :ret (t/or map? nil?)})
 (def contracts {'system/defstart contract
@@ -20,6 +23,89 @@
    (check/check-files [(parse/parse-string "app.clj" (str prelude body))]
                       {:macro-contracts cs})))
 (defn codes [r] (set (map :code (:diagnostics r))))
+
+(deftest lint-as-checks-original-forms-with-lexical-bindings
+  (let [source "(ns app (:require [dsl :as d :refer [with-item]]))
+(d/with-item [n 1] (inc n))
+(d/layer [text \"bad\"] (inc text))
+(with-item [n] (inc n))
+(let [with-item (fn [n] n)] (with-item 42))
+(d/choose true (inc 1) (inc \"unreachable\"))"
+        result (check/check-files [(parse/parse-string "app.clj" source)]
+                                  {:lint-as '{dsl/with-item clojure.core/let
+                                              dsl/layer dsl/with-item
+                                              dsl/choose clojure.core/if}
+                                   ::check/coverage true})
+        diagnostics (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [4 "TSP610-02"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (= "typespec.edn" (get-in (last diagnostics) [:related 0 :file])))
+    (is (some #(contains? (set (:trust %)) :lint-as) (get-in result [:coverage :expressions])))
+    (is (= "int?" (main/type-at result "app.clj" 2 1)))))
+
+(deftest lint-as-rejects-cycles-and-keeps-configured-contract-precedence
+  (let [file (parse/parse-string "app.clj" "(ns app (:require [dsl :as d]))
+(defn same [x] x)
+(d/read-all (inc \"checked by explicit rule\"))")
+        result (check/check-files [file]
+                                  {:lint-as '{dsl/one dsl/two dsl/two dsl/one
+                                              dsl/read-all clojure.core/let
+                                              app/same clojure.core/do
+                                              dsl/other clojure.core/not-supported}
+                                   :macro-contracts '{dsl/read-all {:shape :expression-args}}})
+        config (filter #(= "TSP610-01" (:code %)) (:diagnostics result))]
+    (is (= {:lint-as-cycle 2 :conflicting-macro-contract 1 :function-lint-source 1 :unsupported-lint-target 1}
+           (frequencies (map (comp first :reasons) config))))
+    (is (= #{"TSP610-01" "TSP2345"} (codes result)))))
+
+(deftest imports-lint-as-data-only-when-enabled
+  (let [root (.toFile (Files/createTempDirectory "typespec-lint-as-" (make-array FileAttribute 0)))
+        source (io/file root "src" "app.clj")
+        config (io/file root ".clj-kondo" "config.edn")]
+    (try
+      (io/make-parents source)
+      (io/make-parents config)
+      (spit source "(ns app (:require [dsl :as d]))\n(d/with-item [n 1] (inc n))")
+      (spit config "{:lint-as {dsl/with-item clojure.core/let}
+                     :hooks {:analyze-call {dsl/with-item hooks/never-run}}}")
+      (let [result (main/run-check root nil {:clj-kondo-lint-as true})]
+        (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+        (is (= ".clj-kondo/config.edn" (get-in result [:env :macro-contracts 'dsl/with-item :origin])))
+        (is (nil? (get-in (main/run-check root nil {}) [:env :macro-contracts 'dsl/with-item]))))
+      (finally
+        (doseq [item (reverse (file-seq root))]
+          (io/delete-file item true))))))
+
+(deftest function-like-macro-contracts-check-eager-arguments-and-arity
+  (let [source "(ns app (:require [dsl :as d]))
+(subs (d/identity-value \"label\") 1)
+(inc (d/identity-value 42))
+(d/identity-value 1 2)
+(d/length 42)
+(d/length \"valid\")"
+        result (check/check-files [(parse/parse-string "app.clj" source)]
+                                  {:macro-contracts '{dsl/identity-value {:shape :expression-args :sig (t/all [a] [a :-> a])}
+                                                      dsl/length {:shape :expression-args :sig [string? :-> int?]}}})]
+    (is (= [[4 "TSP2554"] [5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest conditional-macro-contract-keeps-the-path-where-arguments-are-skipped
+  (let [source "(ns app (:require [dsl :as d]))
+(defn conditional {:t/sig '[:-> int?]} [] (d/maybe (throw (Exception.))) \"reached\")
+(defn eager {:t/sig '[:-> int?]} [] (d/eager (throw (Exception.))) \"unreachable\")
+(defn prove-result {:t/sig '[:-> (s/nilable int?)]} [] (d/maybe 1))
+(d/maybe :bad-argument)"
+        result (check/check-files [(parse/parse-string "app.clj" source)]
+                                  {:strict-nil true
+                                   :macro-contracts
+                                   '{dsl/maybe {:shape :expression-args :evaluation :conditional :sig [int? :-> int?]}
+                                     dsl/eager {:shape :expression-args :evaluation :eager :ret int?}}})]
+    (is (= [[2 "TSP2322"] [5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable int?)" (main/type-at result "app.clj" 4 56)))))
 
 (deftest literal-macro-wrappers-inherit-expression-argument-contracts
   (let [framework (parse/parse-string "framework.clj" "(ns framework)
@@ -1820,6 +1906,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-string-contracts-use-proved-substring-lengths
+  (let [limits (parse/parse-string "limits.clj" "(ns limits)\n(def prefix-length 3)")
+        source (parse/parse-string
+                "api.clj"
+                "(ns api (:require [limits :as limits] [malli.experimental :as m]))
+(m/defn prefix :- [:string {:min 3 :max 3}] [text :- :string]
+  (subs text 0 limits/prefix-length))
+(m/defn tail :- [:string {:min 1 :max 3}] [text :- [:string {:min 3 :max 5}]]
+  (subs text 2))
+(m/defn unicode :- [:string {:min 2 :max 2}] []
+  (subs \"😊!\" 0 2))
+(m/defn too-long :- [:string {:max 2}] [text :- :string]
+  (subs text 0 3))
+(m/defn dynamic :- [:string {:min 1}] [text :- :string start :- :int]
+  (subs text start))")
+        result (check/check-files [source limits]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}})
+        issues (:diagnostics result)]
+    (is (= [[9 "TSP2322"] [11 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= #{:string-length} (:reasons (last issues))))))
+
 (deftest malli-registry-annotations-resolve-across-namespaces
   (let [registry (parse/parse-string "registry.clj"
                    "(ns registry (:refer-clojure :exclude [def]))
@@ -2070,7 +2180,8 @@ api/delayed")
 (let [__threaded \"abc\" __threaded_0 \"def\"]
   (->> 1 (subs (str (subs __threaded 0) (subs __threaded_0 0)))))
 (->> \"bad\" (subs (__threaded)))")]
-    (is (= ["string?" "string?"] (mapv #(main/type-at r "app.clj" % 1) [6 7])))
+    (is (= ["string?" "[:string {:min 5, :max 5}]"]
+           (mapv #(main/type-at r "app.clj" % 1) [6 7])))
     (is (= [[9 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))

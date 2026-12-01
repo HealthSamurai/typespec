@@ -181,7 +181,7 @@
                       (:prim :lit :nil :never) true
                       :any allow-any?
                       :class (some? (t/load-class (:name ty)))
-                      :brand (known? (:base ty) seen)
+                      :brand (known? (t/brand-base env ty) seen)
                       :ref (let [k (:name ty) entry (get-in env [:specs k])]
                              (and entry (not= :extern (:source entry)) (not (seen k))
                                   (known? (:type entry) (conj seen k))))

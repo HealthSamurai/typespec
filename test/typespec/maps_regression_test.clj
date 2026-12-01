@@ -16,6 +16,65 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest named-keyword-fields-override-the-typed-map-tail
+  (let [file (parse/parse-string "maps.clj" "(ns maps (:require [clojure.spec.alpha :as s]))
+(s/def ::id string?)
+(s/def ::note string?)
+(defn field {:t/sig '[(t/keys {:req-un [::id] :opt-un [::note]} :rest (s/map-of keyword? number?)) :-> string?]}
+  [m] (:id m))
+(field {:id \"ok\" :note \"label\" :balance 2})
+(field {:id \"ok\" :balance \"wrong\"})
+(field {:id \"ok\" \"bad-key\" 2})
+(field {:balance 2})
+(defn value-at {:t/sig '(t/all [a] [(t/keys {:req-un [::id]} :rest (s/map-of keyword? a)) :-> (s/nilable a)])}
+  [m] (get m :value))
+(inc (or (value-at {:id \"ok\" :value 42}) 0))")
+        result (check/check-files [file] {:strict-nil true})
+        issues (:diagnostics result)
+        contract (get-in result [:env :vars 'maps/field :type :arities 0 :params 0])
+        restored (t/parse-type {:fail #(throw (ex-info "unreadable map type" {:form %}))}
+                               (read-string (t/show contract)))]
+    (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2741"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= contract restored))
+    (is (= {:t :map-of :k (t/prim :keyword) :v (t/prim :number)} (:map-index restored)))))
+
+(deftest exact-map-contracts-reject-known-extra-keys-and-require-closure-evidence
+  (let [file (parse/parse-string "maps.clj" "(ns maps (:require [clojure.spec.alpha :as s]))
+(s/def ::id int?)
+(s/def ::row (s/keys :req-un [::id]))
+(defn read-id {:t/sig '[(t/exact ::row) :-> int?]} [row] (:id row))
+(defn empty-ok {:t/sig '[(t/partial (t/exact ::row)) :-> any?]} [row] row)
+(read-id {:id 1})
+(read-id {:id 1 :extra true})
+(let [row {:id 1 :extra true}] (read-id row))
+(defn from-open {:t/sig '[::row :-> int?]} [row] (read-id row))
+(defn project {:t/sig '[::row :-> int?]} [row] (read-id (select-keys row [:id])))
+(empty-ok {})
+(empty-ok {:extra true})")
+        result (check/check-files [file] {})
+        issues (:diagnostics result)]
+    (is (= [[7 "TSP2353"] [8 "TSP2353"] [9 "TSP210-01"] [12 "TSP2353"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= [:extra] (:type-path (second issues))))
+    (is (= #{:key-presence} (:reasons (nth issues 2))))
+    (is (= "[(t/exact :maps/row) :-> int?]" (t/show (get-in result [:sigs 'maps/read-id]))))))
+
+(deftest map-merge-keeps-fields-across-typed-open-tails
+  (let [file (parse/parse-string "maps.clj" "(ns maps (:require [clojure.spec.alpha :as s]))
+(s/fdef tagged :args (s/cat) :ret (s/map-of keyword? int?))
+(s/fdef data :args (s/cat) :ret (s/map-of string? int?))
+(subs (get (merge {\"id\" \"ready\"} (tagged)) \"id\") 0)
+(inc (get (merge {\"id\" \"ready\"} (tagged)) :attempt 0))
+(inc (get (merge {\"id\" \"ready\"} (tagged)) \"id\"))
+(inc (get (merge {\"id\" \"ready\"} (data)) \"id\"))
+(inc (get (merge {\"id\" 7} (data)) \"id\"))")
+        result (check/check-files [file] {})
+        issues (:diagnostics result)]
+    (is (= [[6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
 (deftest direct-dissoc-checks-arity-and-target-when-removing-a-key
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

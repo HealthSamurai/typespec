@@ -10,12 +10,34 @@
 (def never {:t :never})
 (def nil-t {:t :nil})
 (def some-t {:t :some})
+(def cell-classes {:atom "clojure.lang.Atom" :volatile "clojure.lang.Volatile"})
 (defn prim [n] {:t :prim :name n})
 (defn lit [v] (if (nil? v) nil-t {:t :lit :val v}))
 (defn ref-t [k] {:t :ref :name k})
+(defn type-references [type]
+  (into #{} (mapcat (fn [node]
+                     (cond-> (or (::referenced-specs (meta node)) #{})
+                       (and (map? node) (= :ref (:t node))) (conj (:name node)))))
+        (tree-seq coll? seq type)))
+(defn validated-type [spec]
+  {:t :brand :id spec :base (ref-t spec) :validation? true})
+(defn brand-base [env {:keys [id base validation?]}]
+  (if (and validation? (= :ref (:t base)))
+    (get-in env [:validation-specs id :type] unknown)
+    base))
 (defn assumption [ty] (::assumption (meta ty)))
 (defn with-assumption [ty reason]
   (if reason (vary-meta ty assoc ::assumption reason) ty))
+
+(defn unknown-origins [ty] (::unknown-origins (meta ty)))
+
+(defn unknown-result [source]
+  (if-let [origins (unknown-origins source)]
+    (with-meta unknown {::unknown-origins origins})
+    unknown))
+
+(defn unknown-from [reason]
+  (with-meta unknown {::unknown-origins #{reason}}))
 
 (defn may-be-nil-leaf? [ty]
   (and (#{:nil :unknown :any :rigid :var :ivar :all} (:t ty))
@@ -95,6 +117,8 @@
                      (= 1 (count flat)) (first flat)
                      :else {:t :union :types flat})]
     (cond-> (with-assumption result (some assumption ts))
+      (and (#{:unknown :any} (:t result)) (some unknown-origins ts))
+      (vary-meta assoc ::unknown-origins (into #{} (mapcat unknown-origins) ts))
       (and nullable? (not (#{:any :unknown :nil :never} (:t result))))
       (assoc :platform true)
       (some #(-> % meta ::unchecked-contract) ts)
@@ -165,14 +189,43 @@
    "java.util.concurrent.ConcurrentMap" 2
    "java.util.concurrent.ConcurrentNavigableMap" 2})
 
-(def load-class
-  (memoize
-   (fn [^String n]
-     (case n
-       "long" Long/TYPE "int" Integer/TYPE "double" Double/TYPE "float" Float/TYPE
-       "boolean" Boolean/TYPE "short" Short/TYPE "byte" Byte/TYPE "char" Character/TYPE "void" Void/TYPE
-       (try (Class/forName n false (.getContextClassLoader (Thread/currentThread)))
-            (catch Throwable _ nil))))))
+(def ^:dynamic *class-resolutions* nil)
+
+(defn linkage-reason [error]
+  (cond
+    (instance? ClassNotFoundException error) :class-not-found
+    (instance? NoClassDefFoundError error) :class-dependency-not-found
+    (instance? UnsupportedClassVersionError error) :class-version
+    (instance? ClassFormatError error) :class-format
+    (instance? SecurityException error) :class-access
+    :else :class-linkage))
+
+(defn- resolve-jvm-class [^ClassLoader loader ^String name]
+  (try
+    {:class (case name
+              "long" Long/TYPE "int" Integer/TYPE "double" Double/TYPE "float" Float/TYPE
+              "boolean" Boolean/TYPE "short" Short/TYPE "byte" Byte/TYPE "char" Character/TYPE "void" Void/TYPE
+              (Class/forName name false loader))}
+    (catch ClassNotFoundException error {:reason (linkage-reason error)})
+    (catch LinkageError error {:reason (linkage-reason error)})
+    (catch SecurityException error {:reason (linkage-reason error)})))
+
+(defn load-class-info
+  "Resolve a JVM class without initializing it and preserve the cause of a missing contract."
+  [name]
+  (if (string? name)
+    (let [loader (.getContextClassLoader (Thread/currentThread))]
+      (if *class-resolutions*
+        (let [key [loader name]]
+          (or (get @*class-resolutions* key)
+              (let [resolved (resolve-jvm-class loader name)]
+                (swap! *class-resolutions* assoc key resolved)
+                resolved)))
+        (resolve-jvm-class loader name)))
+    {:reason :invalid-class-name}))
+
+(defn load-class [name]
+  (:class (load-class-info name)))
 
 (def class->prim
   {"java.lang.String" :string
@@ -207,6 +260,23 @@
   (cond (= n "void") nil-t
         (= n "java.lang.Object") any
         :else (if-let [p (class->prim n)] (prim p) {:t :class :name n})))
+
+(defn java-argument-class [argument]
+  (if (map? argument) (:class argument) argument))
+
+(defn- java-argument-shape [argument]
+  (if (map? argument)
+    {:class (:class argument) :args (mapv java-argument-shape (:args argument))}
+    argument))
+
+(defn java-parameter-facts [arguments nullness]
+  (let [classes (mapv java-argument-class arguments)]
+    (case (count arguments)
+      1 (cond-> {:java-element-class (first classes)}
+          (first nullness) (assoc :java-element-nullness (first nullness)))
+      2 (cond-> {:java-map-classes classes}
+          (some some? nullness) (assoc :java-map-nullness nullness))
+      {})))
 
 (def integer-type
   (assoc (union (prim :int) (class-type "clojure.lang.BigInt") (class-type "java.math.BigInteger"))
@@ -298,6 +368,74 @@
                 (reduced nil)))
           (first parts) (rest parts)))
 
+(defn assoc-map-field [shape key type]
+  (let [remaining (not-empty (disj (:unchecked-keys shape) key))]
+    (cond-> (-> shape (dissoc :fresh :unchecked-keys) (assoc-in [:req key] type) (update :opt dissoc key))
+      remaining (assoc :unchecked-keys remaining))))
+
+(defn dissoc-map-field [shape key track-absence?]
+  (let [remaining (not-empty (disj (:unchecked-keys shape) key))]
+    (cond-> (-> shape (update :req dissoc key) (update :opt dissoc key) (dissoc :unchecked-keys))
+      remaining (assoc :unchecked-keys remaining)
+      (contains? (get-in shape [:record :fields]) key) (-> (dissoc :record) (assoc :plain-map? true))
+      (and (or track-absence? (:unchecked-extra-keys? shape)) (not (:complete-keys? shape)))
+      (assoc-in [:opt key] never))))
+
+(defn row-edit [input edits]
+  (with-assumption (if (= :row-edit (:t input))
+                     (update input :edits into edits)
+                     {:t :row-edit :input input :edits (vec edits)})
+                   (or (assumption input) (some (comp assumption #(nth % 2 nil)) edits))))
+
+(defn symbolic-row? [type]
+  (or (#{:var :ivar :rigid} (:t type))
+      (and (= :row-edit (:t type)) (symbolic-row? (:input type)))))
+
+(defn associated-receiver-class [receiver]
+  (case (:t receiver)
+    :class (:name receiver)
+    :map (get-in receiver [:record :class])
+    nil))
+
+(defn associated-slot? [env protocol slot]
+  (boolean (seq (get-in env [:associated-types protocol slot]))))
+
+(defn- row-field-class [env shape key]
+  (let [class (get-in shape [:record :class])
+        field (when (and class (simple-keyword? key))
+                (get-in env [:source-class-imports :instance-fields class (munge (name key))]))]
+    (when (= key (:record-key field))
+      (case (:class-name field) "long" "java.lang.Long" "double" "java.lang.Double" nil))))
+
+(defn- row-shape [env member]
+  (let [open {:t :map :req {} :opt {} :inferred true :unchecked-extra-keys? true}]
+    (case (:t member)
+      :map (cond-> member (:fresh member) (assoc :plain-map? true))
+      :map-of (assoc open :map-index (dissoc member :min-count :max-count))
+      :prim (when (= :map (:name member)) open)
+      :class (when-let [{:keys [record-fields record]}
+                        (get-in env [:source-class-imports :constructors (:name member) 0])]
+               (when record
+                 (assoc open :record record :req (into {} (map (fn [[key boxed]] [key (or boxed unknown)])) record-fields))))
+      nil)))
+
+(defn- row-write-type [env shape key value]
+  (if-let [class (row-field-class env shape key)]
+    (class-type class)
+    (if (and (simple-keyword? key) (not (or (:record shape) (:plain-map? shape))))
+      ;; An abstract shape can describe a record with a primitive field.
+      (unknown-from :abstract-row-write)
+      value)))
+
+(defn- apply-row-edits [env member edits]
+  (if-let [shape (row-shape env member)]
+    (reduce (fn [shape [operation key value]]
+              (case operation
+                :assoc (assoc-map-field shape key (row-write-type env shape key value))
+                :dissoc (dissoc-map-field (dissoc shape :fresh) key true)))
+            shape edits)
+    (if (= :never (:t member)) never (unknown-from :unresolved-row))))
+
 (defn members
   "Flat list of alternatives of a type, with refs resolved."
   ([env t] (members env t #{}))
@@ -310,6 +448,22 @@
                 (recur env d (conj seen (:name t)))
                 [unknown]))
        :union (mapcat #(members env % seen) (:types t))
+       :row-edit (if (symbolic-row? t)
+                   [t]
+                   (map #(with-assumption (apply-row-edits env % (:edits t)) (assumption t))
+                        (members env (:input t) seen)))
+       :associated (if (#{:var :ivar :rigid} (:t (:receiver t)))
+                     [t]
+                     (mapcat (fn [receiver]
+                               (let [class (associated-receiver-class receiver)
+                                     key [(:protocol t) (:slot t) class]]
+                                 (cond
+                                   (= :never (:t receiver)) [never]
+                                   (seen key) [(unknown-from :cyclic-associated-type)]
+                                   :else (if-let [entry (get-in env (into [:associated-types] key))]
+                                           (members env (:type entry) (conj seen key))
+                                           [(unknown-from :missing-associated-type)]))))
+                             (members env (:receiver t) seen)))
        :merge (let [parts (mapv #(bounded-branches (members env % seen)) (:types t))]
                 (or (when (and (seq parts) (every? seq parts)
                                (every? #(= :map (:t %)) (mapcat identity parts)))
@@ -319,7 +473,28 @@
 
 (defn resolve-t [env t] (apply union (members env t)))
 
-(defn nilable? [env t] (boolean (some #(= :nil (:t %)) (members env t))))
+(defn resolve-dependent-types [env type]
+  (walk/postwalk (fn [node]
+                   (if (or (and (= :row-edit (:t node)) (not (symbolic-row? node)))
+                           (and (= :associated (:t node)) (not (#{:var :ivar :rigid} (:t (:receiver node))))))
+                     (resolve-t env node)
+                     node))
+                 type))
+
+(defn read-members
+  "Read the properties guaranteed by a rigid parameter's bound.
+  Keep the rigid type itself for assignment and substitution."
+  [env ty]
+  (mapcat (fn [member]
+            (let [input (if (= :row-edit (:t member)) (:input member) member)
+                  bound (:bound input)]
+              (if (and (= :rigid (:t input)) bound (not= :unknown (:t bound)))
+                (let [read-type (if (= :row-edit (:t member)) (assoc member :input bound) bound)]
+                  (cond->> (members env read-type) (:non-nil? input) (remove #(= :nil (:t %)))))
+                [member])))
+          (members env ty)))
+
+(defn nilable? [env t] (boolean (some #(= :nil (:t %)) (read-members env t))))
 
 (defn remove-nil [env t]
   (letfn [(without-nil [ty seen]
@@ -336,9 +511,10 @@
 
 ;; ---- subtyping ----
 
-(declare sub? sub-result)
+(declare sub? sub-result contract-sub-result)
 (def ^:dynamic *depth* 0)
 (def ^:dynamic *inconclusive* nil)
+(def ^:dynamic ^:private *bypasses* nil)
 (def ^:dynamic *strict-shapes*
   "When true, a bare collection predicate (vector?, map?) is not evidence about
   its elements: vector? to (s/coll-of string?) is inconclusive instead of proved.
@@ -531,12 +707,32 @@
        (not (length/constrained? target))
        (every? #{unknown any} (vals (:opt target)))))
 
+(defn- closed-keys? [target]
+  (or (:exact-keys? target) (and *preserve-map-keys* (:complete-keys? target))))
+
 (defn- map-keys-fit? [source target]
-  (or (not *preserve-map-keys*) (not (:complete-keys? target))
-      (and (:complete-keys? source) (not (:map-index source))
-           (every? (fn [[k v]]
+  (or (not (closed-keys? target))
+      (and (every? (fn [[k v]]
                      (or (= never v) (contains? (:req target) k) (contains? (:opt target) k)))
-                   (concat (:req source) (:opt source))))))
+                   (concat (:req source) (:opt source)))
+           (or (and (:complete-keys? source) (not (:map-index source)))
+               (and (:exact-keys? target) (inconclusive! :key-presence))))))
+
+(defn map-shape-result
+  "Checks map length and key closure independently of field types."
+  [source target]
+  (let [check (fn [fits? reason]
+                (binding [*inconclusive* (atom #{})]
+                  (cond
+                    (fits? source target) {:status :proved :reasons #{}}
+                    (seq @*inconclusive*) {:status :inconclusive :reasons @*inconclusive*}
+                    :else {:status :mismatch :reasons #{reason}})))
+        length (check map-length-fits? :collection-length)
+        keys (check map-keys-fit? :extra-keys)]
+    (or (some #(when (= :mismatch (:status %)) %) [keys length])
+        (if-let [reasons (not-empty (into (:reasons length) (:reasons keys)))]
+          {:status :inconclusive :reasons reasons}
+          {:status :proved :reasons #{}}))))
 
 (defn- map-sub? [env s t]
   (let [required (fn [[k tv]]
@@ -549,7 +745,7 @@
                                    (when-let [index (:map-index s)]
                                      (or (map-of-entry env index k) never)))]
                      (sub? env sv tv)
-                     (or (not *contract-subtyping*) (sub? env any tv))))]
+                     (or (:complete-keys? s) (not *contract-subtyping*) (sub? env any tv))))]
     (if (or *contract-subtyping* (:unchecked-extra-keys? s) (seq (:unchecked-keys s)))
       ;; Isolate the reasons from each field. An incompatible field is decisive
       ;; even if the shape also contains an opaque sibling.
@@ -617,6 +813,40 @@
                             [a (assoc target :params (params-at n) :rest nil)]))
                rest-arity (conj [rest-arity (assoc target :params (params-at (max rest-minimum minimum)))])))))))))
 
+(defn keyword-regex-plan [env runtime {:keys [params kwargs] :as contract} coverage]
+  (let [prefix (count params)
+        required (map #(count (:req %)) (filter #(= :map (:t %)) (members env kwargs)))
+        minimum (+ prefix (* 2 (apply min (or (seq required) [0]))))
+        accepts? #(and (<= minimum %) (even? (- % prefix)))
+        fixed (remove :rest runtime)
+        fixed-counts (into #{} (map arity-minimum) fixed)
+        variadic (first (filter :rest runtime))
+        variadic-prefix (some-> variadic arity-minimum)
+        params-at (fn [n]
+                    (mapv (fn [i]
+                            (if (< i prefix)
+                              (nth params i)
+                              (if (even? (- i prefix)) (prim :keyword) unknown)))
+                          (range n)))]
+    (when (or (= :partial coverage)
+              (and variadic (every? fixed-counts (range minimum variadic-prefix 2))))
+      (cond-> (vec (for [body fixed
+                         :let [n (arity-minimum body)]
+                         :when (accepts? n)]
+                     [body (assoc contract :params (params-at n) :kwargs nil)]))
+        variadic
+        (conj (let [start (max minimum variadic-prefix)
+                    start (if (accepts? start) start (inc start))
+                    first-count (first (drop-while fixed-counts (iterate #(+ % 2) start)))]
+                [variadic (assoc contract
+                                 :params (params-at variadic-prefix)
+                                 :kwargs (when (= prefix variadic-prefix)
+                                           (if (= first-count variadic-prefix)
+                                             (union kwargs nil-t)
+                                             kwargs))
+                                 :rest unknown
+                                 :rest-min (- first-count variadic-prefix))]))))))
+
 (defn- fn-sub?
   "Every target arity needs a source arity. Where overloads share a return type,
   any matching source arity can cover a target. Other overlaps need dispatch."
@@ -646,6 +876,7 @@
                 (neg? (vswap! budget dec)) (opaque)
                 (or (assumption node) (::unchecked-contract (meta node))) (opaque)
                 (= :unknown (:t node)) (opaque)
+                (= :rigid (:t node)) (select-keys node [:t :id])
                 (= :ref (:t node))
                 (let [name (:name node)]
                   (if-let [target (when-not (active name) (get-in env [:specs name :type]))]
@@ -657,10 +888,10 @@
       (let [result (shape content #{})]
         (when-not @opaque? result)))))
 
-(defn- atom-sub? [env actual expected]
+(defn- cell-sub? [env actual expected]
   (let [a (atom-content-shape env (:of actual))
         b (atom-content-shape env (:of expected))]
-    (if (and a b) (= a b) (inconclusive! :atom-content))))
+    (if (and a b) (= a b) (inconclusive! (if (= :volatile (:t actual)) :volatile-content :atom-content)))))
 
 (defn- sequence-kind-fits? [source target]
   (or (= (:kind source) (:kind target))
@@ -672,6 +903,15 @@
                     (inconclusive! :sequence-kind))
              nil (inconclusive! :sequence-kind)
              false))))
+
+(defn sequence-kind-status
+  "Evidence for the base collection kind, independent of length and elements."
+  [source target]
+  (binding [*inconclusive* (atom #{})]
+    (cond
+      (sequence-kind-fits? source target) :proved
+      (seq @*inconclusive*) :inconclusive
+      :else :mismatch)))
 
 (defn- unknown-sequential-contents? [target]
   (cond
@@ -690,6 +930,55 @@
     (and (:list-kind? source) (= :seq (:kind target))) :inconclusive
     :else :proved))
 
+(defn direct-protocol-obligations [env protocol]
+  (let [methods (get-in env [:protocols protocol])]
+    (when (and (seq methods)
+               (not (get-in env [:var-declarations protocol :root-may-change?]))
+               (every? #(and (seq (:arities %)) (not (:metadata-dispatch? %))) (vals methods)))
+      (into #{} (for [[method {:keys [arities]}] methods, arity arities] [method arity])))))
+
+(defn- direct-protocol-sub? [env member protocol]
+  (if-let [required (direct-protocol-obligations env protocol)]
+    (let [class (associated-receiver-class member)
+          declared-class? (contains? (:source-class-names env) class)
+          implementations (or (:protocol-methods member) (get-in env [:source-class-imports :protocol-methods class]))]
+      (cond
+        (= :associated-source (:t member)) (= protocol (:protocol member))
+        (= :nil (:t member)) false
+        (or declared-class? implementations) (every? (get implementations protocol #{}) required)
+        :else (inconclusive! :protocol-dispatch)))
+    (inconclusive! :unresolved-protocol)))
+
+(defn- associated-source-sub? [env member {:keys [protocol slot]}]
+  (let [class (associated-receiver-class member)]
+    (cond
+      (= :associated-source (:t member)) (and (= protocol (:protocol member)) (= slot (:slot member)))
+      (and class (get-in env [:associated-types protocol slot class])) (direct-protocol-sub? env member protocol)
+      (or (= :nil (:t member)) (contains? (:source-class-names env) class) (:protocol-methods member)) false
+      :else (inconclusive! :associated-receiver))))
+
+(defn- in-conditional-arm [type input test]
+  (walk/postwalk (fn [part]
+                   (if (and (= :rigid (:t part)) (= (:id input) (:id part)))
+                     (assoc part :bound test)
+                     part))
+                 type))
+
+(defn- always-true-test? [env {:keys [bound]} test]
+  (and bound (not (#{:unknown :any} (:t bound)))
+       (= :proved (:status (contract-sub-result env bound test)))))
+
+(defn- compare-conditional [env conditional other conditional-target?]
+  (let [[input test yes no] (:inputs conditional)
+        compare-arm (fn [subject arm]
+                      (if conditional-target? (sub? env subject arm) (sub? env arm subject)))]
+    (if (= :rigid (:t input))
+      (if (always-true-test? env input test)
+        (compare-arm other yes)
+        (and (compare-arm (in-conditional-arm other input test) (in-conditional-arm yes input test))
+             (compare-arm other no)))
+      (inconclusive! :deferred-conditional))))
+
 (defn- sub1? [env s t]
   (let [t (collection-target s t)
         st (:t s) tt (:t t)]
@@ -698,29 +987,47 @@
       ;; opaque components. Comparing revisions must account for those gaps.
       (and *contract-subtyping* (or (= :unknown st) (= :unknown tt)))
       (inconclusive! (or (:contract-reason s) (:contract-reason t) :unknown))
-      (= :atom st tt) (atom-sub? env s t)
+      (and (= st tt) (cell-classes st)) (cell-sub? env s t)
       (and (= (strip s) (strip t))
            (or (not *contract-subtyping*) (not (#{:map :coll} st)))) true
       (#{:any :unknown} tt) (or (not (:non-nil? t)) (sub? env s some-t))
       (= :never st) true
-      (= :any st) (and (not *contract-subtyping*)
-                       (or (not= :brand tt) (#{:any :cast} (assumption s))))
+      (= :any st) (when (and (not *contract-subtyping*) (not= :never tt)
+                             (or (not= :brand tt) (#{:any :cast} (assumption s))))
+                    (when *bypasses*
+                      (vswap! *bypasses* conj (or (assumption s) :any-contract)))
+                    true)
       (= :intersection tt) (every? #(sub? env s %) (:types t))
       (= :intersection st) (boolean (some #(sub? env % t) (:types s)))
-      (= :brand tt) (and (= :brand st) (= (:id s) (:id t)) (sub? env (:base s) (:base t)))
-      (= :brand st) (sub? env (:base s) t)
+      (= :brand tt) (and (= :brand st) (= (:id s) (:id t))
+                         (= (:validation? s) (:validation? t))
+                         (or (:validation? t) (sub? env (:base s) (:base t))))
+      (= :brand st) (sub? env (brand-base env s) t)
       (= :unknown st) (cond
                         (and (:non-nil? s) (= :some tt)) true
                         (and (:non-nil? s) (= :nil tt)) false
                         (when-let [bound (:upper-bound s)]
                           (= :proved (:status (sub-result env bound t)))) true
                         :else (inconclusive! :unknown))
+      (= :conditional tt) (compare-conditional env t s true)
+      (= :conditional st) (compare-conditional env s t false)
       (= :rigid tt) false
       ;; An arbitrary type parameter fits only itself and top (handled above):
       ;; without a bound this is a definite mismatch, not missing information.
       (= :rigid st) (if (#{:unknown :any} (:t (:bound s)))
                      false
                      (sub? env (:bound s) t))
+      (= :direct-protocol tt) (direct-protocol-sub? env s (:name t))
+      (= :associated-source tt) (associated-source-sub? env s t)
+      (or (= :associated st) (= :associated tt)) (inconclusive! :associated-type)
+      (= :row-edit tt)
+      (and (= :row-edit st) (= (:input s) (:input t)) (= (count (:edits s)) (count (:edits t)))
+           (every? true? (map (fn [[sop sk sv] [top tk tv]]
+                                (and (= sop top) (= sk tk)
+                                     (or (= :dissoc sop) (sub? env sv tv))))
+                              (:edits s) (:edits t))))
+      (= :row-edit st) (let [read-type (apply union (read-members env s))]
+                         (if (= s read-type) (inconclusive! :unresolved-row) (sub? env read-type t)))
       (or (#{:var :ivar :all} st) (#{:var :ivar :all} tt))
       (inconclusive! :unresolved-variable)
       (= :nil st) (boolean (:platform t))
@@ -729,7 +1036,7 @@
       (and (= :class tt) (:java-type-args t))
       (and (sub1? env s (dissoc t :java-type-args))
            (if-let [actual (or (:java-type-args s) (:java-known-args s))]
-             (= actual (:java-type-args t))
+             (= (mapv java-argument-shape actual) (mapv java-argument-shape (:java-type-args t)))
              (inconclusive! :java-type-arguments)))
       (and (= :class tt) (seq (:interfaces t)))
       (every? #(sub1? env s {:t :class :name %}) (cons (:name t) (:interfaces t)))
@@ -816,7 +1123,7 @@
                               (inconclusive! :collection-length))
                       false)
       (= :map st) (case tt
-                    :map (and (map-length-fits? s t) (map-keys-fit? s t) (map-sub? env s t))
+                    :map (and (map-length-fits? s t) (map-sub? env s t) (map-keys-fit? s t))
                     :prim (contains? #{:map :coll} (:name t))
                     :coll (map-as-collection? env s t)
                     :map-of (and (map-length-fits? s t)
@@ -840,13 +1147,13 @@
                                  (if (:map-index t)
                                    (map-sub? env {:map-index s} t)
                                    (and (empty? (:req t))
-                                        (or (not *preserve-map-keys*) (not (:complete-keys? t))
+                                        (or (not (closed-keys? t))
                                             (= 0 (:max-count s))))))
                        :class (if-let [cname (:jvm-class s)]
                                 (class-sub? cname (:name t))
                                 (prim-is-class? :map (:name t)))
                        false)
-      (= :atom st) (and (= :class tt) (class-sub? "clojure.lang.Atom" (:name t)))
+      (cell-classes st) (and (= :class tt) (class-sub? (cell-classes st) (:name t)))
       (= :coll st) (case tt
                      :coll (if-let [positions (:items t)]
                              (cond (:items s) (and (length/subset? s t)
@@ -892,8 +1199,10 @@
                      false)
       (= :fn st) (case tt
                     :fn (boolean (fn-sub? env s t))
-                    :class (let [c (load-class (:name t))]
-                             (boolean (and c (.isAssignableFrom ^Class c clojure.lang.IFn))))
+                    :class (let [^Class c (load-class (:name t))]
+                             (boolean (and c (or (.isAssignableFrom c clojure.lang.IFn)
+                                                 (and (::native-closure (meta s))
+                                                      (.isAssignableFrom c clojure.lang.AFunction))))))
                     :prim (= :fn (:name t))
                     false)
       :else false)))
@@ -997,15 +1306,18 @@
 (defn sub-result
   "Companion to sub?: {:status :proved|:mismatch|:inconclusive :reasons #{...}}.
   Unknown sources and exhausted recursion cannot prove a concrete mismatch.
-  Any remains an explicit bypass, not a runtime guarantee. Reasons are gathered
-  conservatively across alternatives; a successful proof takes precedence."
+  With ::track-bypasses? in env, :assumptions records trusted steps in a
+  successful check. Reasons are gathered conservatively across alternatives."
   [env s t]
   (or (some-> (recursive-result env s t) (update :reasons #(or % #{})))
-      (binding [*inconclusive* (atom #{})]
+      (binding [*inconclusive* (atom #{})
+                *bypasses* (or *bypasses* (when (::track-bypasses? env) (volatile! #{})))]
         (let [proved? (ordinary-sub? env s t)
-              reasons @*inconclusive*]
-          {:status (cond proved? :proved (seq reasons) :inconclusive :else :mismatch)
-           :reasons (if proved? #{} reasons)}))))
+              reasons @*inconclusive*
+              assumptions (when *bypasses* (seq @*bypasses*))]
+          (cond-> {:status (cond proved? :proved (seq reasons) :inconclusive :else :mismatch)
+                   :reasons (if proved? #{} reasons)}
+            (and proved? assumptions) (assoc :assumptions (set assumptions)))))))
 
 (defn contract-sub-result
   "Directional containment for public contract shapes. any? admits every input,
@@ -1151,6 +1463,25 @@
         (str "(s/and " base " " (str/join " " (cons predicate more)) ")"))
       base)))
 
+(defn- show-java-argument [argument]
+  (if (map? argument)
+    (str "(t/class " (:class argument) " " (str/join " " (map show-java-argument (:args argument))) ")")
+    argument))
+
+(defn- keyword-tail-options [{:keys [req opt map-index exact-keys?] :as type}]
+  (when (and (::keyword-tail (meta type)) map-index (not exact-keys?) (not (length/constrained? map-index)))
+    (reduce (fn [options [section key {:keys [t name]}]]
+              (cond
+                (not (and (= :ref t) (qualified-keyword? name))) (reduced nil)
+                (= key name) (update options section (fnil conj []) name)
+                (= key (keyword (clojure.core/name name)))
+                (update options (if (= :req section) :req-un :opt-un) (fnil conj []) name)
+                :else (reduced nil)))
+            (array-map)
+            (for [[section fields] [[:req req] [:opt opt]]
+                  [key type] (sort-by (comp pr-str key) fields)]
+              [section key type]))))
+
 (defn show
   "Prints a type in the type language, so it can be pasted back into code."
   [t]
@@ -1159,6 +1490,14 @@
     (case (:t t)
       :any "any?" :unknown (if (:non-nil? t) "some?" "t/unknown") :never "t/never" :nil "nil?" :some "some?"
       (:var :ivar :rigid) (str (:name t))
+      :direct-protocol (str "(t/direct-protocol " (:name t) ")")
+      :associated-source (str "(t/associated-source " (:protocol t) " " (:slot t) ")")
+      :associated (str "(t/associated " (:protocol t) " " (show (:receiver t)) " " (:slot t) ")")
+      :row-edit (reduce (fn [source [operation key value]]
+                          (str "(" (case operation :assoc "t/row-assoc" :dissoc "t/row-dissoc")
+                               " " source " " (pr-str key) (when value (str " " (show value))) ")"))
+                        (show (:input t)) (:edits t))
+      :conditional (str "(t/if-sub " (str/join " " (map show (:inputs t))) ")")
       :all (str "(t/all ["
                 (str/join " " (map (fn [{:keys [name bound]}]
                                       (if (= :unknown (:t bound)) (str name)
@@ -1168,10 +1507,16 @@
       :lit (pr-str (:val t))
       :ref (show-kw (:name t))
       :class (if-let [args (:java-type-args t)]
-               (str "(t/class " (:name t) " " (str/join " " args) ")")
+               (show-java-argument {:class (:name t) :args args})
                (:name t))
-      :brand (str "(t/brand " (show (:base t)) " " (pr-str (:id t)) ")")
+      :brand (if (:validation? t)
+               (str "(t/validated " (pr-str (:id t)) ")")
+               (let [base (:base t)
+                     rendered (show base)]
+                 (str "(t/brand " (if (= :lit (:t base)) (str "#{" rendered "}") rendered)
+                      " " (pr-str (:id t)) ")")))
       :atom (str "(t/atom " (show (:of t)) ")")
+      :volatile (str "(t/volatile " (show (:of t)) ")")
       :intersection (str "(t/and " (str/join " " (map show (:types t))) ")")
       :union (cond
                (= seqable-type t) "seqable?"
@@ -1183,16 +1528,27 @@
                                       :else (str "(t/or " (str/join " " (map show others)) ")"))]
                        (if (some #(= :nil (:t %)) ts) (str "(s/nilable " core ")") core)))
       :merge (str "(s/merge " (str/join " " (map show (:types t))) ")")
-      :map (cond
-             (:fresh t)
-             (str "{" (str/join ", " (map (fn [[k v]] (str (pr-str k) " " (show v))) (:req t))) "}")
-             (some (complement keyword?) (concat (keys (:req t)) (keys (:opt t))))
-             "map?"
-             :else
-             (str "(s/keys"
-                  (when (seq (:req t)) (str " :req [" (str/join " " (map show-kw (keys (:req t)))) "]"))
-                  (when (seq (:opt t)) (str " :opt [" (str/join " " (map show-kw (keys (:opt t)))) "]"))
-                  ")"))
+      :map (let [tail-options (when-not (:fresh t) (keyword-tail-options t))]
+             (cond
+               (:fresh t)
+               (str "{" (str/join ", " (map (fn [[k v]] (str (pr-str k) " " (show v))) (:req t))) "}")
+               tail-options
+               (str "(t/keys " (pr-str tail-options) " :rest " (show (:map-index t)) ")")
+               (and (:string-keys? t) (every? string? (concat (keys (:req t)) (keys (:opt t)))))
+               (let [fields (fn [entries]
+                              (str "{" (str/join ", " (map (fn [[k v]] (str (pr-str k) " " (show v))) (sort-by key entries))) "}"))
+                     rest-type (get-in t [:map-index :v])]
+                 (str "(t/keys-str " (fields (:req t))
+                      (when (seq (:opt t)) (str " :opt " (fields (:opt t))))
+                      (cond (:exact-keys? t) " :closed true"
+                            (and rest-type (not= unknown rest-type)) (str " :rest " (show rest-type))) ")"))
+               (some (complement keyword?) (concat (keys (:req t)) (keys (:opt t))))
+               "map?"
+               :else
+               (str "(s/keys"
+                    (when (seq (:req t)) (str " :req [" (str/join " " (map show-kw (keys (:req t)))) "]"))
+                    (when (seq (:opt t)) (str " :opt [" (str/join " " (map show-kw (keys (:opt t)))) "]"))
+                    ")")))
       :map-of (str "(s/map-of " (show (:k t)) " " (show (:v t)) (show-count-bounds t) ")")
       :coll (cond
               (and (= :sequential (:kind t)) (:items t))
@@ -1253,6 +1609,7 @@
       counted? (assoc (class-type counted-class) :as "counted?")
       associative? (class-type "clojure.lang.Associative")
       reversible? (class-type "clojure.lang.Reversible")
+      record? (class-type "clojure.lang.IRecord")
       indexed? (class-type "clojure.lang.Indexed")
       list? (class-type persistent-list-class)
       char? (class-type "java.lang.Character")
@@ -1489,10 +1846,15 @@
 (defn spec-option-map
   "Reads keyword argument pairs with an optional trailing map."
   [options]
-  (if (even? (count options))
-    (apply hash-map options)
-    (when (map? (last options))
-      (into (apply hash-map (butlast options)) (last options)))))
+  (let [m (if (even? (count options))
+            (apply hash-map options)
+            (when (map? (last options))
+              (into (apply hash-map (butlast options)) (last options))))]
+    (when (and m (every? keyword? (keys m))) m)))
+
+(defn- unchecked-spec [ctx form reason type]
+  (when-let [gap (:spec-gap ctx)] (gap form reason))
+  (vary-meta type assoc ::unchecked-contract true))
 
 (defn- wrapped-spec-form [op [_ spec & options]]
   (when (case op
@@ -1564,7 +1926,7 @@
             (with-meta combined
               {::referenced-specs (shape-references shapes)})))))))
 
-(defn- spec-conjunction-type [ctx forms]
+(defn- spec-conjunction [ctx forms]
   ;; The first transforming spec can still constrain the original input
   ;; when all earlier predicates preserve it.
   (let [prefix (seq (take-while some? (map #(transparent-predicate-type ctx % #{}) forms)))
@@ -1585,8 +1947,13 @@
                    (ref-t leading)
                    refined)
             references (shape-references (cons refined prefix))]
-        (cond-> type (seq references) (vary-meta assoc ::referenced-specs references)))
-      (or map-shape (parse-type ctx (first forms))))))
+        {:type (cond-> type (seq references) (vary-meta assoc ::referenced-specs references))
+         :exact? (and (empty? remaining)
+                      (some #(= refined %) prefix)
+                      (not-any? (comp seq :numeric-predicates) prefix)
+                      (every? #(= :proved (:status (contract-sub-result refined %))) prefix))})
+      {:type (or map-shape (parse-type ctx (first forms)))
+       :exact? (empty? (next forms))})))
 
 (defn- flat-keys [x] (cond (keyword? x) [x] (seq? x) (mapcat flat-keys (rest x)) :else []))
 
@@ -1613,7 +1980,7 @@
     (when (every? #(or (nil? %) (sequential? %)) [req opt req-un opt-un])
       options)))
 
-(defn- parse-keys [{:keys [req opt req-un opt-un]}]
+(defn- parse-keys [ctx form {:keys [req opt req-un opt-un]}]
   (let [short-key (comp keyword name)
         un (fn [ks] (map (fn [k] [(short-key k) (ref-t k)]) ks))
         q (fn [ks] (map (fn [k] [k (ref-t k)]) ks))
@@ -1627,6 +1994,10 @@
         conflicts (into (set (filter req-map (keys opt-map)))
                         (keep (fn [[k entries]] (when (next (distinct entries)) k)))
                         (group-by first (concat required optional)))
+        conflicts (vec (sort-by pr-str conflicts))
+        req-map (reduce #(if (contains? %1 %2) (assoc %1 %2 unknown) %1) req-map conflicts)
+        opt-map (reduce #(if (contains? %1 %2) (assoc %1 %2 unknown) %1) opt-map conflicts)
+        opt-map (apply dissoc opt-map (keys req-map))
         grouped? (or (seq qualified-groups) (seq unqualified-groups))
         groups (concat (map #(key-group-branches identity %) qualified-groups)
                        (map #(key-group-branches short-key %) unqualified-groups))
@@ -1639,9 +2010,11 @@
                                      :opt (apply dissoc opt-map ks)})))
                    (vary-meta row assoc ::unchecked-contract true))
                  row)]
+    (when (and (seq conflicts) (:key-conflict ctx))
+      ((:key-conflict ctx) "TSP120-02" form (str "conflicting s/keys declarations for " (str/join ", " conflicts))))
     (vary-meta result merge
                (cond-> {}
-                 (seq conflicts) (assoc ::shape-conflicts (sort-by pr-str conflicts))
+                 (seq conflicts) (assoc ::shape-conflicts conflicts ::unchecked-contract true)
                  grouped? (assoc ::shape-form 's/keys)))))
 
 (defn- parse-operator [ctx operator form]
@@ -1649,11 +2022,12 @@
         argc (dec (count form))
         valid-arity? (case operator
                        (t/pick t/omit) (pos? argc)
-                       (t/partial t/keys-of) (= 1 argc)
+                       (t/partial t/keys-of t/exact) (= 1 argc)
                        t/get (= 2 argc))]
     (if (and valid-arity? (every? keyword? keys))
       (let [failed? (volatile! false)
-            input (parse-type (assoc ctx :fail (fn [bad] (vreset! failed? true) ((:fail ctx) bad))) source)]
+            input (parse-type (assoc (dissoc ctx :key-conflict)
+                                    :fail (fn [bad] (vreset! failed? true) ((:fail ctx) bad))) source)]
         (if @failed?
           (with-meta unknown {::invalid-operator true})
           (with-meta {:t :operator :operator operator :input input :keys (vec (sort-by pr-str (distinct keys)))}
@@ -1663,6 +2037,113 @@
                                         (t/pick t/omit) "a map type followed by zero or more keyword literals"
                                         t/get "a map type and one keyword literal"
                                         "one map type")))
+          (with-meta unknown {::invalid-operator true})))))
+
+(defn- parse-template [ctx form]
+  (let [pieces (rest form)]
+    (if (seq pieces)
+      (let [failed? (volatile! false)
+            parse (fn [piece]
+                    (if (string? piece)
+                      (lit piece)
+                      (parse-type (assoc ctx :fail (fn [bad] (vreset! failed? true) ((:fail ctx) bad))) piece)))
+            inputs (mapv parse pieces)]
+        (if @failed?
+          (with-meta unknown {::invalid-operator true})
+          (with-meta {:t :operator :operator 't/template :inputs inputs} {::operator-form form})))
+      (do ((:operator-error ctx) "TSP273-01" form "t/template expects at least one string literal or finite string type")
+          (with-meta unknown {::invalid-operator true})))))
+
+(defn- parse-map-fields [ctx form]
+  (let [[_ source fields & args] form
+        {:keys [presence] :or {presence :preserve} :as options} (spec-option-map args)
+        field-spec? (fn [value]
+                      (or (keyword? value)
+                          (and (vector? value) (= 2 (count value)) (keyword? (first value)))))]
+    (if (and options (every? #{:presence} (keys options)) (#{:preserve :optional :required} presence)
+             (map? fields) (every? keyword? (keys fields)) (every? field-spec? (vals fields)))
+      (let [failed? (volatile! false)
+            operands (assoc ctx :fail (fn [bad] (vreset! failed? true) ((:fail ctx) bad)))
+            input (parse-type operands source)
+            field-ctx (-> operands
+                          (dissoc :operator-error)
+                          (update :type-vars assoc 't/field {:t :mapped-value} 't/key {:t :mapped-key}))
+            mappings (mapv (fn [[from spec]]
+                             (if (keyword? spec)
+                               {:from from :to spec :type {:t :mapped-value}}
+                               {:from from :to (first spec) :type (parse-type field-ctx (second spec))}))
+                           (sort-by (comp pr-str key) fields))]
+        (if @failed?
+          (with-meta unknown {::invalid-operator true})
+          (with-meta {:t :operator :operator 't/map-fields :input input :mappings mappings :presence presence}
+            {::operator-form form})))
+      (do ((:operator-error ctx) "TSP271-01" form
+           "t/map-fields expects a map type, a map of source keys to target keys or [key type], and optional :presence")
+          (with-meta unknown {::invalid-operator true})))))
+
+(defn- parse-conditional-operator [ctx operator form]
+  (let [args (rest form)
+        condition? (= 't/if-sub operator)]
+    (if (= (count args) (if condition? 4 1))
+      (let [failed? (volatile! false)
+            operands (assoc ctx :fail (fn [bad] (vreset! failed? true) ((:fail ctx) bad)))
+            inputs (mapv #(parse-type operands %) args)]
+        (if @failed?
+          (with-meta unknown {::invalid-operator true})
+          (with-meta {:t :operator :operator operator :inputs inputs} {::operator-form form})))
+      (do ((:operator-error ctx) "TSP272-01" form
+           (str operator " expects " (if condition? "input, bound, true type, and false type" "one input type")))
+          (with-meta unknown {::invalid-operator true})))))
+
+(defn- qualify-protocol [ctx protocol]
+  (when (symbol? protocol)
+    (let [protocol (get (:refers ctx) protocol protocol)
+          owner (if-let [alias (namespace protocol)]
+                  (get (:aliases ctx) (symbol alias) alias)
+                  (:ns ctx))]
+      (when owner (symbol (str owner) (name protocol))))))
+
+(defn- parse-direct-protocol [ctx [_ protocol :as form]]
+  (when (and (:bound-context ctx) (= 2 (count form)))
+    (when-let [name (qualify-protocol ctx protocol)] {:t :direct-protocol :name name})))
+
+(defn- parse-associated [ctx operator form]
+  (let [[_ protocol first-arg second-arg] form
+        source? (= :t/associated-source operator)
+        name (qualify-protocol ctx protocol)
+        slot (if source? first-arg second-arg)
+        valid? (and name (keyword? slot)
+                    (if source? (and (:bound-context ctx) (= 3 (count form))) (= 4 (count form))))]
+    (if valid?
+      (if source?
+        {:t :associated-source :protocol name :slot slot}
+        (let [receiver (parse-type (assoc ctx :bound-context true) first-arg)]
+          (if (#{:class :var} (:t receiver))
+            (with-meta {:t :associated :protocol name :receiver receiver :slot slot} {::associated-form form})
+            (do ((:operator-error ctx) "TSP232-01" form "t/associated requires a nominal class or generic receiver")
+                (with-meta unknown {::invalid-operator true})))))
+      (do ((:operator-error ctx) "TSP232-01" form
+           (if source? "t/associated-source expects a protocol and slot keyword in a generic bound"
+                       "t/associated expects a protocol, receiver type and slot keyword"))
+          (with-meta unknown {::invalid-operator true})))))
+
+(defn- parse-row-edit [ctx operator [_ input & args :as form]]
+  (let [assoc? (= :t/row-assoc operator)
+        keys (if assoc? (take-nth 2 args) args)
+        valid? (and (:inside-all ctx) (not (:bound-context ctx)) (seq keys) (every? keyword? keys)
+                    (or (not assoc?) (even? (count args))))]
+    (if valid?
+      (let [source (parse-type ctx input)]
+        (if (symbolic-row? source)
+          (vary-meta (row-edit source (if assoc?
+                                        (mapv (fn [[key type]] [:assoc key (parse-type ctx type)]) (partition 2 args))
+                                        (mapv #(vector :dissoc %) keys)))
+                     assoc ::row-form form)
+          (do ((:operator-error ctx) "TSP311-01" form "row operations require a generic map parameter as input")
+              (with-meta unknown {::invalid-operator true}))))
+      (do ((:operator-error ctx) "TSP311-01" form
+           (if assoc? "t/row-assoc expects a generic map parameter and keyword/type pairs"
+                      "t/row-dissoc expects a generic map parameter and keyword literals"))
           (with-meta unknown {::invalid-operator true})))))
 
 (def ^:private spec-regex-ops #{:s/cat :s/alt :s/? :s/* :s/+ :s/& :s/keys*})
@@ -1693,6 +2174,7 @@
             (recur (assoc spec-context
                           :fail (:fail ctx)
                           :spec-definitions (:spec-definitions ctx)
+                          :unchecked-regex (:unchecked-regex ctx)
                           :regex-expansion-budget (:regex-expansion-budget ctx)
                           :active-regex-specs (conj (:active-regex-specs ctx) form))
                    spec-form)))))))
@@ -1737,9 +2219,11 @@
                ;; The remaining predicates inspect the conformed arguments.
                ;; They can reject a match without enlarging the argument shape.
                (run! (:fail ctx) (rest operands))
+               (when-let [unchecked (:unchecked-regex ctx)]
+                 (when (next operands) (vreset! unchecked true)))
                branches))
       :s/keys* (when-let [options (spec-keys-options operands)]
-                 [(assoc empty-branch :kwargs (parse-keys options) :keyword-regex? true)]))))
+                 [(assoc empty-branch :kwargs (parse-keys ctx form options) :keyword-regex? true)]))))
 
 (defn- regex-branches [ctx form]
   (if-let [{source :context regex :form} (resolve-regex ctx form false)]
@@ -1748,10 +2232,12 @@
 
 (defn spec-args->arities [ctx args ret]
   (when (some? args)
-    (let [ctx (assoc ctx :active-regex-specs #{} :regex-expansion-budget (volatile! 256))
+    (let [unchecked (volatile! false)
+          ctx (assoc ctx :active-regex-specs #{} :regex-expansion-budget (volatile! 256) :unchecked-regex unchecked)
           {source :context regex :form} (resolve-regex ctx args true)]
       (if-let [branches (when regex (regex-form-branches source regex))]
-        (mapv #(assoc % :ret ret) branches)
+        (cond-> (mapv #(assoc % :ret ret) branches)
+          @unchecked (with-meta {::unchecked-contract true}))
         (do ((:fail ctx) args) nil)))))
 
 (defn- packed-regex-type [ctx form]
@@ -1784,6 +2270,17 @@
         (if (every? some? arities) {:t :fn :arities arities} unknown))
       (do ((:fail ctx) form) unknown))))
 
+(defn- generic-call-shape [signature]
+  (let [arities (:arities signature)
+        fixed (map arity-minimum (remove :rest arities))
+        [variadic & others] (filter :rest arities)
+        minimum (some-> variadic arity-minimum)]
+    (when (and (seq arities) (empty? others) (= (count fixed) (count (distinct fixed)))
+               (or (nil? minimum) (every? #(<= % minimum) fixed)))
+      (cond-> signature
+        (some #{minimum} fixed)
+        (update :arities #(mapv (fn [arity] (cond-> arity (:rest arity) (assoc :rest-min 1))) %))))))
+
 (defn- parse-all [ctx form]
   (let [[_ declarations body & extra] form
         failed (atom false)
@@ -1800,16 +2297,39 @@
                                 (and bounded? (or (not= 3 (count decl)) (not= :< (second decl)))))
                           (do (bad declarations) nil)
                           (let [bound (parse-type (assoc c :bound-context true) b)]
-                            (if-not (#{:prim :unknown} (:t bound))
+                            (if-not (and (#{:prim :unknown :class :ref :map :map-of :coll :lit
+                                           :union :nil :some :never :operator :direct-protocol :associated-source} (:t bound))
+                                         (not (::unchecked-contract (meta bound))))
                               (do (bad b) nil)
                               (recur (next xs)
-                                     (conj out {:id (gensym "binder") :name n :bound bound})))))))))
+                                     (conj out (with-meta {:id (gensym "binder") :name n :bound bound}
+                                                 {::bound-form decl}))))))))))
         vars (into {} (map (fn [{:keys [id name]}] [name {:t :var :id id :name name}]) binders))]
-    (if (or (:inside-all ctx) extra (not (seq binders)) (not (vector? body))
-            (some #{'&} body) (not= 1 (count (filter #{:->} body))))
+    (if (or (:inside-all ctx) extra (not (seq binders)))
       (do (bad form) unknown)
-      (let [t (parse-type (assoc c :type-vars vars) body)]
-        (if @failed unknown {:t :all :binders binders :body t})))))
+      (let [signature (parse-sig (assoc c :type-vars vars) body)
+            shape (when-not @failed (generic-call-shape signature))]
+        (cond @failed unknown
+              shape {:t :all :binders binders :body shape}
+              :else (do (bad body) unknown))))))
+
+(defn stable-binder-ids
+  "Replace generated rank-1 binder identities for persistent fingerprints."
+  [type]
+  (walk/postwalk
+   (fn [node]
+     (if (= :all (:t node))
+       (let [ids (zipmap (map :id (:binders node)) (range))]
+         (-> node
+             (update :binders #(mapv (fn [binder] (update binder :id ids)) %))
+             (update :body
+                     (partial walk/postwalk
+                              (fn [part]
+                                (if (and (#{:var :ivar :rigid} (:t part)) (contains? ids (:id part)))
+                                  (update part :id ids)
+                                  part))))))
+       node))
+   type))
 
 (defn alpha-equivalent?
   "Equality modulo rank-1 binder names and equivalent rest minima."
@@ -2049,17 +2569,52 @@
            (let [value (:val base)]
              (or (string? value) (ident? value) (number? value) (boolean? value))))))
 
-(defn- parse-java-class-type [ctx [_ class-form & arguments]]
-  (when-let [name (resolve-class (:imports ctx) class-form)]
-    (let [type (class-type name)]
-      (if (empty? arguments)
-        type
-        (when (= (java-generic-parameter-count name) (count arguments))
-          (let [classes (mapv #(when (symbol? %) (resolve-class (:imports ctx) %)) arguments)]
-            (when (every? #(and % (not (primitives %)) (not= "void" %)) classes)
-              (case (count classes)
-                1 (assoc type :java-type-args classes :java-element-class (first classes))
-                2 (assoc type :java-type-args classes :java-map-classes classes)))))))))
+(defn- parse-java-argument [ctx form depth]
+  (when (pos? depth)
+    (cond
+      (symbol? form)
+      (when-let [name (resolve-class (:imports ctx) form)]
+        (when-not (or (= "void" name) (primitives name)) name))
+
+      (and (seq? form) (= :t/class (type-form-op ctx (first form))))
+      (let [[_ class-form & arguments] form
+            class-name (when (symbol? class-form) (resolve-class (:imports ctx) class-form))]
+        (when (= (java-generic-parameter-count class-name) (count arguments))
+          (let [args (mapv #(parse-java-argument ctx % (dec depth)) arguments)]
+            (when (every? some? args) {:class class-name :args args})))))))
+
+(defn- parse-java-class-type [ctx [_ class-form & arguments :as form]]
+  (if (empty? arguments)
+    (some-> (resolve-class (:imports ctx) class-form) class-type)
+    (when-let [{class-name :class :keys [args]} (parse-java-argument ctx form 16)]
+      (merge (class-type class-name) {:java-type-args args} (java-parameter-facts args nil)))))
+
+(defn- parse-string-keys [parse [_ required & args]]
+  (when-let [{:keys [opt closed rest] :or {opt {} closed false} :as options} (spec-option-map args)]
+    (when (and (every? #{:opt :closed :rest} (keys options)) (boolean? closed)
+               (map? required) (map? opt) (every? string? (concat (keys required) (keys opt)))
+               (not-any? #(contains? required %) (keys opt))
+               (not (and closed (contains? options :rest))))
+      (let [fields (fn [input] (into {} (map (fn [[k v]] [k (parse v)])) input))]
+        (cond-> {:t :map :req (fields required) :opt (fields opt) :string-keys? true}
+          closed (assoc :complete-keys? true :exact-keys? true)
+          (not closed) (assoc :map-index {:t :map-of :k (prim :string) :v (if (contains? options :rest) (parse rest) unknown)}))))))
+
+(defn- parse-bounded-string [[_ bounds & extra]]
+  (when (and (map? bounds) (empty? extra)
+             (every? #{:min :max} (keys bounds))
+             (every? #(and (nat-int? %) (<= % Integer/MAX_VALUE)) (vals bounds)))
+    (let [{:keys [min max] :or {min 0}} bounds]
+      (when (or (nil? max) (<= min max))
+        (length/with-bounds (prim :string) min max)))))
+
+(defn- parse-keyword-tail [ctx [_ fields marker tail & extra :as form]]
+  (when (and (= :rest marker) tail (empty? extra) (map? fields)
+             (every? #{:req :opt :req-un :opt-un} (keys fields))
+             (every? #(and (vector? %) (every? qualified-keyword? %)) (vals fields)))
+    (let [index (parse-type ctx tail)]
+      (when (and (= :map-of (:t index)) (not (length/constrained? index)))
+        (vary-meta (assoc (parse-keys ctx form fields) :map-index index) assoc ::keyword-tail true)))))
 
 (defn parse-type
   "Reads a type form (plain data). ctx: {:aliases :imports :fail (fn [form])}."
@@ -2075,53 +2630,77 @@
                        (or (get (:type-vars ctx) nm) qualification (builtin-predicate-type predicate)
                            (when (:spec? ctx) (source-set-type ctx form false))
                            (case nm
-                             t/unknown unknown
+                             t/unknown (unknown-from :explicit-unknown)
                              t/never never
                              t/count-input count-input-type
-                             (if-let [c (when-not (:inside-all ctx) (resolve-class (:imports ctx) nm))]
+                             (if-let [c (when (or (not (:inside-all ctx)) (:bound-context ctx))
+                                          (resolve-class (:imports ctx) nm))]
                                (class-type c)
                                (fail)))))
       (set? form) (or (parse-literal-set ctx form false) (fail))
-      (vector? form) (if (and (:inside-all ctx) (some #{'&} form)) (fail) (parse-sig ctx form))
+      (vector? form) (cond
+                       (and (not (:spec? ctx)) (= :string (first form))) (or (parse-bounded-string form) (fail))
+                       (and (:inside-all ctx) (some #{'&} form)) (fail)
+                       :else (parse-sig ctx form))
       (seq? form)
       (case (type-form-op ctx (first form))
         :t/all (parse-all ctx form)
         :t/atom (if (= 2 (count form)) {:t :atom :of (p (second form))} (fail))
+        :t/volatile (if (= 2 (count form)) {:t :volatile :of (p (second form))} (fail))
+        :t/validated (let [[_ spec & extra] form]
+                       (if (and (not (:spec? ctx)) (empty? extra) (qualified-keyword? spec)
+                                (contains? (:validated-specs ctx) spec))
+                         (validated-type spec)
+                         (fail)))
         :t/brand (if (and (true? (:brands ctx)) (not (:spec? ctx))
                           (= 3 (count form)) (qualified-keyword? (nth form 2)))
                    (let [base (p (second form))]
                      (if (scalar-brand-base? base)
-                       {:t :brand :base base :id (nth form 2)}
+                       (with-meta {:t :brand :base base :id (nth form 2)}
+                         (select-keys (meta form) [:typespec/pos]))
                        (fail)))
                    (fail))
         :quote (let [value (second form)]
                  (if (set? value)
                    (or (parse-literal-set ctx value true) (fail))
                    (p value)))
-        :s/nilable (vary-meta (union (p (second form)) nil-t) assoc ::shape-form 's/nilable)
-        :s/or (vary-meta (apply union (map p (take-nth 2 (drop 2 form))))
-                         assoc ::shape-form 's/or ::spec-tags (vec (take-nth 2 (rest form))))
+        :s/nilable (if (= 2 (count form))
+                     (vary-meta (union (p (second form)) nil-t) assoc ::shape-form 's/nilable)
+                     (fail))
+        :s/or (let [clauses (rest form)
+                    tags (vec (take-nth 2 clauses))]
+                (if (and (even? (count clauses)) (every? keyword? tags))
+                  (vary-meta (apply union (map p (take-nth 2 (next clauses))))
+                             assoc ::shape-form 's/or ::spec-tags tags)
+                  (fail)))
         :t/or (vary-meta (apply union (map p (rest form))) assoc ::shape-form 't/or)
-        :s/and (if-let [counted (when (:spec? ctx) (count-range-spec ctx (rest form) #{}))]
-                 (vary-meta counted assoc ::shape-form (first form))
-                 (vary-meta
-                  (if (:spec? ctx)
-                    (let [type (spec-conjunction-type ctx (rest form))]
-                      (or (when (and (= 3 (count form))
-                                     (#{'seq 'not-empty} (core-name ctx (nth form 2)))
-                                     (emptiness-preserving-spec? ctx (second form)))
-                            (nonempty-collection-type type))
-                          type))
-                    (p (second form)))
-                  assoc ::shape-form (first form) ::unchecked-contract true))
-        (:t/and :t/exact) (vary-meta (p (second form)) assoc ::shape-form (first form) ::unchecked-contract true)
-        :s/spec (or (packed-regex-type ctx form) (p (second form)))
+        :s/and (let [operands (next form)
+                     counted (when (:spec? ctx) (count-range-spec ctx operands #{}))
+                     {:keys [type exact?]} (cond
+                                             (empty? operands) {:type any :exact? true}
+                                             counted {:type counted :exact? true}
+                                             (:spec? ctx) (spec-conjunction ctx operands)
+                                             :else {:type (p (first operands)) :exact? (empty? (next operands))})
+                     nonempty (when (and (not counted) (:spec? ctx) (= 2 (count operands))
+                                          (#{'seq 'not-empty} (core-name ctx (second operands)))
+                                          (emptiness-preserving-spec? ctx (first operands)))
+                                (nonempty-collection-type type))
+                     model (vary-meta (or nonempty type) assoc ::shape-form (first form))]
+                 (if (or exact? nonempty)
+                   model
+                   (unchecked-spec ctx form :unmodeled-conjunction model)))
+        :t/and (vary-meta (p (second form)) assoc ::shape-form (first form) ::unchecked-contract true)
+        :s/spec (if-let [inner (wrapped-spec-form :s/spec form)]
+                  (or (packed-regex-type ctx form) (p inner))
+                  (fail))
         :s/nonconforming (if (= 2 (count form))
                            (or (packed-regex-type ctx form) (p (second form)))
                            (fail))
         :s/with-gen (if (= 3 (count form)) (p (second form)) (fail))
         :s/int-in (or (int-range-spec-type ctx form) (fail))
-        :s/keys (if-let [options (spec-keys-options (rest form))] (parse-keys options) (fail))
+        :s/keys (if-let [options (spec-keys-options (rest form))] (parse-keys ctx form options) (fail))
+        :t/keys (or (when-not (:spec? ctx) (parse-keyword-tail ctx form)) (fail))
+        :t/keys-str (or (when-not (:spec? ctx) (parse-string-keys p form)) (fail))
         :s/merge {:t :merge :types (mapv p (rest form))}
         (:s/coll-of :s/every) (if-let [options (when (next form) (spec-option-map (drop 2 form)))]
                                (collection-type ctx form (second form) options)
@@ -2133,10 +2712,19 @@
         :s/map-of (if-let [options (when (nnext form) (spec-option-map (drop 3 form)))]
                     (map-of-type ctx form options)
                     (fail))
-        :s/tuple (tuple-contract (mapv p (rest form)))
-        :s/fspec (if-let [{:keys [args ret]} (when-not (:inside-all ctx) (spec-option-map (rest form)))]
-                   (let [r (if ret (p ret) unknown)]
-                     {:t :fn :arities (spec-args->arities ctx args r) :ret r})
+        :s/tuple (if (or (next form) (not (:spec? ctx)))
+                   (tuple-contract (mapv p (rest form)))
+                   (fail))
+        :s/conformer (if (<= 2 (count form) 3)
+                       (unchecked-spec ctx form :spec-conformer (fail))
+                       (fail))
+        :s/fspec (if-let [{:keys [args ret] relation :fn} (when-not (:inside-all ctx) (spec-option-map (rest form)))]
+                   (let [r (if ret (p ret) unknown)
+                         arities (spec-args->arities ctx args r)
+                         type (with-meta {:t :fn :arities arities :ret r} (meta arities))]
+                     (if (some? relation)
+                       (unchecked-spec ctx relation :spec-function-relation type)
+                       type))
                    (fail))
         :t/fn (if (:inside-all ctx)
                 (if (and (= 2 (count form)) (vector? (second form))) (p (second form)) (fail))
@@ -2144,7 +2732,18 @@
         (:fn* :fn) (or (predicate-spec-type ctx form) (fail))
         :partial (or (partial-instance-type ctx form) (fail))
         :t/class (or (parse-java-class-type ctx form) (fail))
-        (:t/pick :t/omit :t/partial :t/keys-of :t/get)
+        (:t/pick :t/omit :t/partial :t/keys-of :t/get :t/exact)
         (if (:operator-error ctx) (parse-operator ctx (first form) form) (fail))
+        :t/template (if (:operator-error ctx) (parse-template ctx form) (fail))
+        :t/map-fields (if (:operator-error ctx) (parse-map-fields ctx form) (fail))
+        (:t/if-sub :t/element-of :t/return-of)
+        (if (:operator-error ctx) (parse-conditional-operator ctx (first form) form) (fail))
+        :t/direct-protocol (or (parse-direct-protocol ctx form) (fail))
+        (:t/associated :t/associated-source) (if (:operator-error ctx)
+                                              (parse-associated ctx (type-form-op ctx (first form)) form)
+                                              (fail))
+        (:t/row-assoc :t/row-dissoc) (if (:operator-error ctx)
+                                     (parse-row-edit ctx (type-form-op ctx (first form)) form)
+                                     (fail))
         (or (callable-predicate-type ctx form) (fail)))
       :else (fail))))

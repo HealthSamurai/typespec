@@ -8,6 +8,46 @@
 (defn- locations [result]
   (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
 
+(deftest checks-finite-dispatch-coverage-and-repeated-registrations-in-a-source-snapshot
+  (let [provider (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::kind #{:one :two :three})
+(s/def ::request (s/keys :req-un [::kind]))
+(s/fdef render :args (s/cat :request ::request) :ret string?)
+(defmulti render :kind)")
+        first-method (parse/parse-string "a.clj" "(ns a (:require [api :as api]))
+(defmethod api/render :one [_] \"one\")")
+        duplicate (parse/parse-string "z.clj" "(ns z (:require [api :as api]))
+(do (defmethod api/render :one [_] \"redefined\"))")
+        opts {:levels {'TSP440-01 :warning 'TSP440-02 :warning} ::check/coverage true}
+        result (check/check-files [duplicate first-method provider] opts)
+        [missing conflict] (:diagnostics result)]
+    (is (= [["api.clj" 5 "TSP440-01"] ["z.clj" 2 "TSP440-02"]] (locations result))
+        (pr-str (:diagnostics result)))
+    (is (str/includes? (:message missing) ":three, :two"))
+    (is (= "api.clj" (get-in missing [:related 0 :file])))
+    (is (= "a.clj" (get-in conflict [:related 0 :file])))
+    (is (= [[":one" "a.clj"] [":one" "z.clj"]]
+           (mapv (juxt :dispatch :file) (get-in (first (contracts/index result identity)) [:multimethod :registrations]))))
+    (is (= (:diagnostics result) (:diagnostics (check/check-files [provider first-method duplicate] opts))))
+    (is (empty? (:diagnostics (check/check-files [duplicate first-method provider] {}))))))
+
+(deftest default-and-computed-registrations-keep-different-coverage-evidence
+  (let [file (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/fdef log :args (s/cat :kind #{\"a\" \"b\"}) :ret string?)
+(defmulti log identity :default \"fallback\")
+(defmethod log \"fallback\" [_] \"default\")
+(s/fdef render :args (s/cat :kind #{:a :b}) :ret string?)
+(defmulti render identity)
+(defmethod render (keyword \"a\") [_] \"computed\")
+(defmulti custom identity :hierarchy (atom (make-hierarchy)))
+(defmethod custom :a [_] \"custom\")")
+        opts {:levels {'TSP440-01 :warning 'TSP440-04 :warning} ::check/coverage true}
+        result (check/check-files [file] opts)]
+    (is (= [["api.clj" 7 "TSP440-04"] ["api.clj" 8 "TSP440-04"]] (locations result))
+        (pr-str (:diagnostics result)))
+    (is (= [#{:computed-multimethod-key} #{:custom-multimethod-hierarchy}]
+           (mapv :reasons (:diagnostics result))))))
+
 (deftest checks-methods-and-call-sites-against-the-same-spec
   (let [provider (parse/parse-string "display.clj"
                                     "(ns catalog.display (:require [clojure.spec.alpha :as s]))

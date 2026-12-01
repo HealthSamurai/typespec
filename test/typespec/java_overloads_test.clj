@@ -4,6 +4,36 @@
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
+(deftest compatible-expression-hints-preserve-clojure-value-shapes
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::payload (s/tuple int? string?))
+(s/def ::label string?)
+(s/def ::entry (s/keys :req-un [::label]))
+(s/def ::two (s/and string? #(= 2 (count %))))
+(s/fdef payload :args (s/cat) :ret ::payload)
+(defn payload [] ^clojure.lang.IPersistentVector (vector 7 \"ready\"))
+(s/fdef entry :args (s/cat) :ret ::entry)
+(defn entry [] ^clojure.lang.IPersistentMap (assoc {} :label \"ready\"))
+(s/fdef text :args (s/cat :flag boolean?) :ret (s/nilable ::two))
+(defn text [flag] ^CharSequence (if flag (str \"😀\") nil))
+(s/fdef bad-payload :args (s/cat) :ret ::payload)
+(defn bad-payload [] ^clojure.lang.IPersistentVector (vector \"wrong\" 7))
+(defn bad-hint [] ^String (vector 7 \"ready\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(let [[number text] (a/payload)] [(inc number) (subs text 0)])
+(let [{:keys [label]} (a/entry)] (subs label 0))
+(.length ^CharSequence (str \"😀\"))
+(subs (a/text true) 0)
+(inc (second (a/payload)))
+(defn maybe-length [flag] (.length ^CharSequence (if flag (str \"😀\") nil)))")
+        issues (:diagnostics (check/check-files [client api] {:strict-nil true}))]
+    (is (= [["api.clj" 13 "TSP2322"] ["api.clj" 14 "TSP2322"]
+            ["client.clj" 5 "TSP2531"] ["client.clj" 6 "TSP2345"]
+            ["client.clj" 7 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (re-find #"vector element 0" (:message (first issues))))))
+
 (deftest source-classes-expose-overloads-from-multiple-java-interfaces
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defrecord Lookup [value]
@@ -371,6 +401,34 @@
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
     (is (= "String" (main/type-at result "client.clj" 2 1)))))
+
+(deftest string-tags-function-metadata-and-primitive-arity-follow-clojure
+  (let [file (parse/parse-string "hints.clj" "(ns hints)
+(defn label {:tag 'String} [^\"String\" x] x)
+(defn other ([x] 1) {:tag String})
+(label 42)
+((fn ^String [] 42))
+(fn [^int x] x)
+(defn variadic ^long [x & more] 1)
+(fn ^long [a b c d e] 1)
+(defn four ^long [^long a b c d] a)")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[3 "TSP2322"] [4 "TSP2345"] [5 "TSP2322"]
+            [6 "TSP111-03"] [7 "TSP111-03"] [8 "TSP7025"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest hint-overlap-uses-the-possible-runtime-class-and-retains-known-values
+  (let [file (parse/parse-string "hints.clj" "(ns hints (:require [clojure.spec.alpha :as s]))
+(s/fdef work :args (s/cat :x java.io.Closeable) :ret any?)
+(defn work [^Runnable x] (.run x))
+(let [^Runnable x (Object.)] (.run x))
+(let [x 42] (identity ^String x))
+(let [x \"valid\"] (.length ^String x))
+(defn comparator [a b] (compare a b))
+(java.util.PriorityQueue. ^java.util.Comparator comparator)")
+        issues (:diagnostics (check/check-files [file] {:levels {'TSP111-02 :warning}}))]
+    (is (= [[3 "TSP111-02"] [4 "TSP2322"] [5 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
 
 (deftest return-hints-on-defn-names-must-agree-with-contracts
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

@@ -1,7 +1,9 @@
 (ns typespec.spec-predicate-test
   (:require [clojure.spec.alpha :as s]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [typespec.check :as check]
+            [typespec.main :as main]
             [typespec.parse :as parse]
             [typespec.project-contracts :as contracts]
             [typespec.spec-conform :as conform]
@@ -9,6 +11,129 @@
 
 (s/def ::http-method #(contains? #{:get :post :put :delete :patch :head} %))
 (s/def ::middleware #(or (list? %) (vector? %)))
+
+(deftest opted-in-validation-is-nominal-and-follows-the-value
+  (let [source "(ns validation (:require [clojure.spec.alpha :as s]))
+(s/def ::slug (s/and string? #(boolean (re-matches #\"[a-z]+\" %))))
+(s/def ::other (s/and string? #(boolean (re-matches #\"[a-z]+\" %))))
+(defn publish {:t/sig '[(t/validated ::slug) :-> string?]} [slug] (subs slug 0))
+(defn checked [raw] (when (s/valid? ::slug raw) (let [copy raw] (publish copy))))
+(defn checked-otherwise [raw] (if (not (s/valid? ::slug raw)) \"bad\" (publish raw)))
+(defn wrong-spec [raw] (when (s/valid? ::other raw) (publish raw)))
+(defn unchecked {:t/sig '[string? :-> any?]} [raw] (publish raw))
+(defn fake {:t/sig '[string? :-> (t/validated ::slug)]} [raw] raw)
+(defn transformed [raw] (when (s/valid? ::slug raw) (publish (str raw \"!\"))))
+(defn checked-join [a b condition]
+  (let [value (if condition (if (s/valid? ::slug a) a (throw (Exception.)))
+                           (if (s/valid? ::slug b) b (throw (Exception.))))]
+    (publish value)))
+(defn unchecked-join [a] (publish (if (s/valid? ::slug a) a \"fallback\")))
+(defn branded {:t/sig '[(t/brand string? ::slug) :-> any?]} [raw] (publish raw))
+(defn shadowed [raw]
+  (when (s/valid? ::slug raw)
+    (let [raw \"new\"] (publish raw))))
+(def current (atom \"ready\"))
+(defn reread []
+  (let [snapshot @current]
+    (when (s/valid? ::slug snapshot)
+      (reset! current \"NOT A SLUG\")
+      (publish snapshot)
+      (publish @current))))"
+        result (check/check-files [(parse/parse-string "validation.clj" source)]
+                                  {:validated-specs #{:validation/slug :validation/other} :brands true
+                                   ::check/coverage true})
+        issues (:diagnostics result)]
+    (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2322"] [10 "TSP2345"]
+            [15 "TSP2345"] [16 "TSP2345"] [19 "TSP2345"] [26 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (some #(contains? (set (:trust %)) :spec-registry) (get-in result [:coverage :expressions])))))
+
+(deftest validation-requires-a-single-visible-immutable-spec
+  (let [source "(ns validation (:require [clojure.spec.alpha :as s]))
+(s/def ::slug string?)
+(s/def ::mutable (s/coll-of string?))
+(defn rewrite [] (s/def ::slug keyword?))
+(defn validate [x]
+  (if (s/valid? ::slug x) :slug
+      (if (s/valid? ::mutable x) :mutable
+          (when (s/valid? ::missing x) :missing))))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "validation.clj" source)]
+                                                 {:validated-specs #{:validation/slug :validation/mutable :validation/missing}
+                                                  :levels {'TSP260-02 :warning}}))
+        validation-issues (filter #(= "TSP260-02" (:code %)) issues)]
+    (is (= [#{:redefined-spec} #{:unsupported-validation-type} #{:missing-runtime-spec}]
+           (mapv :reasons validation-issues))
+        (pr-str issues))
+    (is (= [4 3] (keep (comp :row :pos first :related) validation-issues)))))
+
+(deftest validation-strengthens-only-the-same-snapshot-and-stable-map-path
+  (let [source "(ns validation (:require [clojure.spec.alpha :as s]))
+(s/def ::slug string?)
+(s/def ::document (s/keys :opt-un [::slug]))
+(defn publish {:t/sig '[(t/validated ::slug) :-> string?]} [slug] (subs slug 0))
+(defn prior-alias [value]
+  (let [alias value] (when (s/valid? ::slug value) (publish alias))))
+(defn stable-field {:t/sig '[::document :-> any?]} [document]
+  (when (s/valid? ::slug (:slug document)) (publish (:slug document))))
+(defn unstable [state]
+  (when (s/valid? ::slug @state) (publish @state)))"
+        result (check/check-files [(parse/parse-string "validation.clj" source)]
+                                  {:strict-nil true :validated-specs #{:validation/slug}
+                                   ::check/capture-refinements true})
+        proofs (mapcat :refinements (:types result))]
+    (is (= [[10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (some #(and (= :trusted (:proof %)) (= ":validation/slug" (:dependency %)) (= [:slug] (:path %))) proofs))
+    (is (not-any? #(= 10 (get-in % [:pos :row])) proofs))))
+
+(deftest runtime-spec-redefinitions-invalidate-aliases-without-poisoning-other-keys
+  (let [source "(ns mutable-spec (:require [clojure.spec.alpha :as s]))
+(s/def ::changed string?)
+(s/def ::alias ::changed)
+(s/def ::stable string?)
+(defn install! [] (s/def-impl '::changed 'keyword? keyword?))
+(defn invalidated [value] (when (s/valid? ::alias value) (subs value 0)))
+(defn known [value] (when (s/valid? ::stable value) (subs value 0)))"
+        result (check/check-files [(parse/parse-string "mutable_spec.clj" source)]
+                                  {:levels {'TSP260-02 :warning} ::check/capture-refinements true})
+        issues (filter #(#{6 7} (get-in % [:pos :row])) (:diagnostics result))]
+    (is (= [[6 "TSP260-02"] [6 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))
+    (is (= 5 (get-in (first issues) [:related 0 :pos :row])))
+    (is (some #(and (= :checked (:proof %)) (= 7 (get-in % [:pos :row])))
+              (mapcat :refinements (:types result))))))
+
+(deftest a-computed-spec-registration-stops-runtime-narrowing
+  (let [source "(ns mutable-spec (:require [clojure.spec.alpha :as s]))
+(s/def ::value string?)
+(defn register! [key] (s/def-impl key 'keyword? keyword?))
+(defn unchecked [value] (when (s/valid? ::value value) (subs value 0)))"
+        result (check/check-files [(parse/parse-string "mutable_spec.clj" source)]
+                                  {:validated-specs #{:mutable-spec/value} :levels {'TSP260-02 :warning}})
+        issues (filter #(= 4 (get-in % [:pos :row])) (:diagnostics result))]
+    (is (= ["TSP260-02" "TSP210-01"] (mapv :code issues)) (pr-str (:diagnostics result)))
+    (is (= #{:computed-spec-key} (:reasons (first issues))))
+    (is (= :computed-spec-key (get-in result [:env :validation-specs :mutable-spec/value :reason])))))
+
+(deftest a-first-class-spec-registrar-cannot-establish-validation
+  (let [source "(ns mutable-spec (:require [clojure.spec.alpha :as s]))
+(s/def ::value string?)
+(defn install! [] (let [register s/def-impl] (register ::value 'keyword? keyword?)))
+(defn unchecked [value] (when (s/valid? ::value value) (subs value 0)))"
+        check-source (fn [text]
+                       (check/check-files [(parse/parse-string "mutable_spec.clj" text)]
+                                          {:levels {'TSP260-02 :warning}}))
+        issues (filter #(= 4 (get-in % [:pos :row])) (:diagnostics (check-source source)))
+        quoted (str/replace source
+                            "(let [register s/def-impl] (register ::value 'keyword? keyword?))"
+                            "(quote s/def-impl)")]
+    (is (= ["TSP260-02" "TSP210-01"] (mapv :code issues)) (pr-str issues))
+    (is (= #{:computed-spec-key} (:reasons (first issues))))
+    (is (= 3 (get-in (first issues) [:related 0 :pos :row])))
+    (is (empty? (:diagnostics (check-source quoted))))))
 
 (def ^:private api
   (parse/parse-string "api.clj"
@@ -21,6 +146,55 @@
 (defn method [x] x)
 (s/fdef middleware :args (s/cat :x ::middleware) :ret any?)
 (defn middleware [x] x)"))
+
+(deftest conflicting-key-specs-recover-with-unknown-in-every-file-order
+  (let [first-file (parse/parse-string "a.clj" "(ns a (:require [clojure.spec.alpha :as s]))
+(s/def :contract/id string?)
+(s/def :contract/local string?)
+(s/def :contract/local number?)")
+        last-file (parse/parse-string "z.clj" "(ns z (:require [clojure.spec.alpha :as s]))
+(s/def :contract/id int?)")
+        caller (parse/parse-string "caller.clj" "(ns caller)
+(defn render {:t/sig '[:contract/id :-> string?]} [id] (subs id 0))
+{:contract/id :no-winner :contract/local 1}")
+        results (mapv #(check/check-files % {:levels {'TSP120-01 :warning}})
+                      [[first-file last-file caller] [last-file caller first-file]])
+        issues (:diagnostics (first results))]
+    (is (= issues (:diagnostics (second results))))
+    (is (= [["a.clj" 4 "TSP120-01"] ["caller.clj" 2 "TSP210-01"] ["z.clj" 2 "TSP722-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= "a.clj" (get-in (last issues) [:related 0 :file])))
+    (is (= ["a.clj" "z.clj"]
+           (mapv :file (get-in (first results) [:env :specs :contract/id :declarations]))))
+    (is (= (t/prim :number) (get-in (first results) [:env :specs :contract/local :type])))
+    (is (= t/unknown (get-in (first results) [:env :specs :contract/id :type])))))
+
+(deftest unqualified-key-collisions-are-rejected-before-using-the-shape
+  (let [file (parse/parse-string "row.clj" "(ns row (:require [clojure.spec.alpha :as s]))
+(s/def :source.a/id string?)
+(s/def :source.b/id int?)
+(s/def ::bad (s/keys :req-un [:source.a/id :source.b/id]))
+(defn read-id {:t/sig '[::bad :-> string?]} [row] (subs (:id row) 0))
+(defn other {:t/sig '[(s/keys :opt-un [:source.a/id :source.b/id]) :-> any?]} [row] row)")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[4 "TSP120-02"] [5 "TSP210-01"] [6 "TSP120-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest qualified-key-contracts-cite-the-declaration-and-strict-reads-require-evidence
+  (let [decl (parse/parse-string "decl.clj" "(ns decl (:require [clojure.spec.alpha :as s]))
+(s/def :contract/id string?)
+(s/def ::row (s/keys :req [:contract/id]))")
+        client (parse/parse-string "client.clj" "(ns client (:require [decl :as decl]))
+(defn raw {:t/sig '[t/unknown :-> string?]} [row] (subs (:contract/id row) 0))
+(defn typed {:t/sig '[::decl/row :-> string?]} [row] (subs (:contract/id row) 0))
+(assoc {} :contract/id 42)
+(assoc {} :contract/id \"ok\")")
+        default (:diagnostics (check/check-files [decl client] {}))
+        strict (:diagnostics (check/check-files [decl client] {:strict true}))]
+    (is (= [[4 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) default)) (pr-str default))
+    (is (= [[2 "TSP210-01"] [4 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) strict)) (pr-str strict))
+    (is (= [["decl.clj" [2 8] "key contract"]]
+           (mapv (juxt :file (comp :start :range) :message) (:related (main/diag->json (last strict))))))))
 
 (deftest integer-contracts-accept-arbitrary-precision-across-files
   (let [source (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

@@ -2,6 +2,7 @@
 ;; Update the expected files with: clojure -M:test --update
 (ns typespec.demo-test
   (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [typespec.main :as main]
@@ -44,6 +45,9 @@
                [(keyword k) v]))))
 
 (def example-re #"(?s)```clojure example\n(.*?)```")
+(def sidecar-re #"(?s)```edn sidecar\n(.*?)```")
+(def config-re #"(?s)```edn config\n(.*?)```")
+(def schema-re #"(?s)```json schema\n(.*?)```")
 (def output-re #"(?s)```text output\n(.*?)```")
 (def sig-re #"(?s)```text sig\n(.*?)```")
 
@@ -54,17 +58,30 @@
         root (.toFile (java.nio.file.Files/createTempDirectory
                        "typespec-card" (make-array java.nio.file.attribute.FileAttribute 0)))
         f (io/file root "src" "example.clj")
-        flags (set (str/split (or (:flags m) "") #"[\s,]+"))]
-    (io/make-parents f)
-    (spit f (second (re-find example-re text)))
-    (let [res (main/run-check (str root) nil {:strict (contains? flags "strict")
-                                              :strict-nil (contains? flags "strict-nil")})
-          line (fn [d] (format "%d:%d  %s  %s%s" (:row (:pos d)) (:col (:pos d)) (:code d) (:message d)
-                               (if (= :warning (:severity d)) "  [warning]" "")))]
-      {:output (if (seq (:diagnostics res))
-                 (str (str/join "\n" (map line (:diagnostics res))) "\n")
-                 "(no diagnostics)\n")
-       :sig (str (str/join "\n" (main/sig-lines res 'example)) "\n")})))
+        flags (set (str/split (or (:flags m) "") #"[\s,]+"))
+        levels (some-> (:levels m) edn/read-string)]
+    (try
+      (io/make-parents f)
+      (spit f (second (re-find example-re text)))
+      (when-let [[_ sidecar] (re-find sidecar-re text)]
+        (spit (io/file root "src" "example.types.edn") sidecar))
+      (when-let [[_ config] (re-find config-re text)]
+        (spit (io/file root "typespec.edn") config))
+      (when-let [[_ schema] (re-find schema-re text)]
+        (spit (io/file root "schema.json") schema :encoding "UTF-8")
+        (let [issues (:diagnostics (main/run-schema root nil :generate))]
+          (when (seq issues) (throw (ex-info "card schema could not be generated" {:issues issues})))))
+      (let [res (main/run-check (str root) nil {:strict (contains? flags "strict")
+                                                :strict-nil (contains? flags "strict-nil")
+                                                :levels levels})
+            line (fn [d] (format "%d:%d  %s  %s%s" (:row (:pos d)) (:col (:pos d)) (:code d) (:message d)
+                                 (if (= :warning (:severity d)) "  [warning]" "")))]
+        {:output (if (seq (:diagnostics res))
+                   (str (str/join "\n" (map line (:diagnostics res))) "\n")
+                   "(no diagnostics)\n")
+         :sig (str (str/join "\n" (main/sig-lines res 'example)) "\n")})
+      (finally
+        (doseq [file (reverse (file-seq root))] (io/delete-file file))))))
 
 (defn cards-index []
   (let [cards (for [f (card-files)] (assoc (card-meta (slurp f)) :file (.getName ^java.io.File f)))

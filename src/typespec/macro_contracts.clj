@@ -42,7 +42,9 @@
 
 (defn- expression-args-definition? [contract]
   (and (map? contract) (= :expression-args (:shape contract))
-       (every? #{:shape :ret} (keys contract))))
+       (every? #{:shape :ret :sig :evaluation} (keys contract))
+       (#{:eager :conditional} (get contract :evaluation :eager))
+       (not (and (contains? contract :ret) (contains? contract :sig)))))
 
 (defn- endpoint-definition? [contract]
   (and (map? contract)
@@ -886,8 +888,11 @@
                                    :pos {:row 1 :col 1 :end-row 1 :end-col 1}
                                    :message message}))
         parse (fn [form]
-                (let [ty (t/parse-type {:aliases {} :imports {}
-                                        :fail #(throw (ex-info (str "not a type: " (pr-str %)) {}))} form)]
+                (let [context {:aliases {} :imports {}
+                               :fail #(throw (ex-info (str "not a type: " (pr-str %)) {}))}
+                      ty (if (and (seq? form) (seq form) (every? vector? form))
+                           (t/parse-sig context form)
+                           (t/parse-type context form))]
                   (walk/postwalk
                    (fn [x]
                      (when (and (map? x) (= :ref (:t x))
@@ -912,7 +917,14 @@
                   (setting-definition? contract) (endpoint-definition? contract))
               (assoc acc sym contract)
               (expression-args-definition? contract)
-              (assoc acc sym (cond-> contract (contains? contract :ret) (update :ret parse)))
+              (assoc acc sym
+                     (if (contains? contract :sig)
+                       (let [type (parse (:sig contract))
+                             shape (if (= :all (:t type)) (:body type) type)]
+                         (when-not (and (= :fn (:t shape)) (seq (:arities shape)))
+                           (throw (ex-info "macro :sig must declare a callable signature" {})))
+                         (assoc contract :sig type))
+                       (cond-> contract (contains? contract :ret) (update :ret parse))))
               (and (map? contract)
                    (= #{:shape :bindings :ret} (set (keys contract)))
                    (= :binding-body (:shape contract))
@@ -926,7 +938,8 @@
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :setting-accessors :read-types? boolean},"
                                    " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol},"
-                                   " or {:shape :expression-args :ret type}") {})))
+                                   " or {:shape :expression-args :ret type} / {:shape :expression-args :sig signature},"
+                                   " with optional :evaluation :eager or :conditional") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))
@@ -944,6 +957,72 @@
          (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))
                        (not= '& (:val %))) (:children bindings))
          (= (count used) (count (distinct used))))))
+
+(def ^:private lint-as-targets
+  '#{clojure.core/let clojure.core/loop clojure.core/binding clojure.core/with-open
+     clojure.core/if clojure.core/if-not clojure.core/when clojure.core/when-not
+     clojure.core/if-let clojure.core/if-some clojure.core/when-let clojure.core/when-some
+     clojure.core/for clojure.core/doseq clojure.core/-> clojure.core/->>
+     clojure.core/cond-> clojure.core/cond->> clojure.core/do})
+
+(defn lint-as-diagnostic [file severity message reason]
+  {:code "TSP610-01" :severity severity :file file
+   :pos {:row 1 :col 1 :end-row 1 :end-col 1}
+   :message message :reasons #{reason}})
+
+(defn- lint-target [aliases start]
+  (loop [target start searched #{}]
+    (cond
+      (lint-as-targets target) {:target (symbol (name target))}
+      (not (qualified-symbol? target)) {:reason :invalid-lint-target}
+      (contains? searched target) {:reason :lint-as-cycle}
+      (= 32 (count searched)) {:reason :lint-as-depth}
+      (contains? aliases target) (recur (get aliases target) (conj searched target))
+      :else {:reason :unsupported-lint-target})))
+
+(defn compile-lint-as [direct imported env configured built-in?]
+  (let [valid-direct (if (map? direct) direct {})
+        valid-imported (if (map? imported) imported {})
+        aliases (merge valid-imported valid-direct)
+        conflicts (fn [sym]
+                    (cond
+                      (not (qualified-symbol? sym)) :invalid-lint-as
+                      (or (built-in? sym) (= "clojure.core" (namespace sym))) :built-in-lint-source
+                      (and (get-in env [:vars sym]) (not (contains? (:macros env) sym))) :function-lint-source
+                      (and (contains? valid-direct sym) (contains? configured sym)) :conflicting-macro-contract))
+        routes (into {} (remove (fn [[sym _]] (or (conflicts sym) (contains? configured sym)))) aliases)
+        malformed (for [[value file severity] [[direct "typespec.edn" :error]
+                                               [imported ".clj-kondo/config.edn" :warning]]
+                        :when (and (some? value) (not (map? value)))]
+                    (lint-as-diagnostic file severity ":lint-as must be a map" :invalid-lint-as))]
+    (reduce (fn [result [sym _]]
+              (let [explicit? (contains? valid-direct sym)
+                    file (if explicit? "typespec.edn" ".clj-kondo/config.edn")
+                    conflict? (contains? configured sym)
+                    reason (conflicts sym)
+                    resolved (when-not (or reason conflict?) (lint-target routes sym))]
+                (if-let [cause (or reason (:reason resolved))]
+                  (update result :diagnostics conj
+                          (lint-as-diagnostic file (if explicit? :error :warning)
+                                              (str "cannot use lint-as for " sym " (" (name cause) ")") cause))
+                  (if-let [target (:target resolved)]
+                    (assoc-in result [:contracts sym] {:shape :lint-as :target target :origin file})
+                    result))))
+            {:contracts {} :diagnostics (vec malformed)}
+            (sort-by (comp pr-str key) aliases))))
+
+(defn lint-as-shape? [target args]
+  (let [binding (first args)
+        pairs? (and (= :vector (:op binding)) (even? (count (:children binding))))]
+    (case target
+      (let loop binding with-open for doseq) pairs?
+      (if-let if-some) (and pairs? (= 2 (count (:children binding))) (<= 2 (count args) 3))
+      (when-let when-some) (and pairs? (= 2 (count (:children binding))) (next args))
+      (if if-not) (<= 2 (count args) 3)
+      (cond-> cond->>) (and (seq args) (even? (count (rest args))))
+      (when when-not -> ->>) (seq args)
+      do true
+      false)))
 
 (defn- binding-name [node]
   (let [sym (:val node)]

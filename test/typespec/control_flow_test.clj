@@ -10,8 +10,216 @@
 (defn- issues [result]
   (mapv (juxt (comp :row :pos) (comp :col :pos) :code :severity) (:diagnostics result)))
 
+(defn- effect-summary [result function]
+  (->> (get-in result [:effects :functions])
+       (some #(when (= (str "flow/" function) (:function %)) %))
+       :arities first))
+
+(defn- effect-diagnostics [result]
+  (filterv #(re-matches #"TSP450-\d+" (:code %)) (:diagnostics result)))
+
+(deftest pure-contracts-distinguish-state-io-unknown-and-throwing
+  (let [result (checked
+                "(ns flow)
+(defn square {:t/pure true :t/sig '[int? :-> int?]} [x] (* x x))
+(defn divide {:t/pure true :t/sig '[int? int? :-> number?]} [x y] (/ x y))
+(defn state {:t/pure true :t/sig '[(t/atom int?) :-> int?]} [cell] @cell)
+(defn modify {:t/pure true :t/sig '[(t/atom int?) :-> int?]} [cell] (reset! cell 1))
+(defn report [text] (println text) nil)
+(defn report-caller {:t/pure true} [] (report \"visible\"))
+(defn dynamic-call {:t/pure true} [callback] (callback 1))
+(defn ignored-branch {:t/pure true} [] (if false (println \"unreachable\") 1))
+(defn repeats {:t/pure true} [] (repeats))
+(defn malformed {:t/pure :yes} [] 1)
+(defn clock {:t/pure true} [] (System/nanoTime))")
+        diagnostics (effect-diagnostics result)]
+    (is (= [[4 "TSP450-02" #{:read-state}]
+            [5 "TSP450-02" #{:write-state}]
+            [7 "TSP450-02" #{:io}]
+            [8 "TSP450-03" #{:unknown-effect}]
+            [11 "TSP450-01" nil]
+            [12 "TSP450-02" #{:nondeterministic}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) diagnostics))
+        (pr-str diagnostics))
+    (is (= ["call to flow/report" "println"] (mapv :message (:related (nth diagnostics 2)))))
+    (is (true? (:may-throw (effect-summary result "divide"))))
+    (is (= [] (:effects (effect-summary result "repeats"))))))
+
+(deftest effects-follow-lazy-realization-delays-escaping-functions-and-futures
+  (let [result (checked
+                "(ns flow)
+(defn prepared [] (delay (println \"later\") 42))
+(defn lazy-output [] (map println [1 2]))
+(defn eager-output [] (mapv println [1 2]))
+(defn delayed-second [] (map inc (map (fn [x] (println x) x) [1 2])))
+(defn ignore-lazy {:t/pure true} [] (let [xs (lazy-output)] 1))
+(defn force-delay {:t/pure true} [] (force (prepared)))
+(defn force-twice [] (let [d (prepared)] (force d) (force d)))
+(defn discard-closure {:t/pure true} [] (let [d (delay (fn [] (println \"later\")))] (force d) 1))
+(defn take-closure {:t/pure true} [] (first [(delay (println \"kept\"))]))
+(defn async {:t/pure true} [] (future (println \"async\")))")
+        diagnostics (effect-diagnostics result)
+        summary #(select-keys (effect-summary result %) [:effects :latent-effects])]
+    (is (= [[7 "TSP450-02" #{:io}]
+            [10 "TSP450-02" #{:io}]
+            [11 "TSP450-02" #{:async :io}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) diagnostics))
+        (pr-str (:diagnostics result)))
+    (is (= {:effects [] :latent-effects [:io]} (summary "prepared") (summary "lazy-output") (summary "delayed-second")))
+    (is (= {:effects [:io] :latent-effects []} (summary "eager-output") (summary "force-twice")))
+    (is (= {:effects [] :latent-effects []} (summary "discard-closure") (summary "ignore-lazy")))))
+
+(deftest higher-order-call-effects-instantiate-at-each-call
+  (let [result (checked
+                "(ns flow)
+(defn twice [f x] (f x) (f x))
+(defn quiet {:t/pure true} [] (twice inc 1))
+(defn loud {:t/pure true} [] (twice println \"one\"))
+(defn pure-mapping {:t/pure true} [] (first (map #(inc %) [1 2])))
+(defn transducer [] (map println))
+(defn chained [] (sequence (transducer) [1 2]))
+(defn immutable-data {:t/pure true} [] (let [x (map println [1])] (force x) 0))")
+        diagnostics (effect-diagnostics result)]
+    (is (= [[4 "TSP450-02" #{:io}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) diagnostics))
+        (pr-str (:diagnostics result)))
+    (is (= #{:invoke :call-result} (set (map :operation (:requirements (effect-summary result "twice"))))))
+    (is (= [] (:effects (effect-summary result "quiet"))))
+    (is (= [:io] (:latent-effects (effect-summary result "transducer"))
+           (:latent-effects (effect-summary result "chained"))))))
+
+(deftest effect-analysis-considers-the-arity-and-returned-latent-value
+  (let [result (checked
+                "(ns flow)
+(defn reducer ([] (println \"empty\") 0) ([x _] x))
+(defn empty-reduce {:t/pure true} [] (reduce reducer []))
+(defn seeded {:t/pure true} [] (reduce reducer 1 []))
+(defn lookup {:t/pure true} [] (:item {:item (delay (println \"returned\"))}))
+(defn default-value {:t/pure true} [] (nth [1] 2 (delay (println \"late\"))))
+(defn unannounced {:t/pure true} [] (doall (map println [])))
+(defn remainder {:t/pure true} [] (doall (map println [] (map println [1 2]))))")
+        diagnostics (effect-diagnostics result)]
+    (is (= [[3 "TSP450-02" #{:io}]
+            [5 "TSP450-02" #{:io}]
+            [6 "TSP450-02" #{:io}]
+            [8 "TSP450-02" #{:io}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) diagnostics))
+        (pr-str diagnostics))
+    (is (= [] (:effects (effect-summary result "seeded")) (:effects (effect-summary result "unannounced"))))
+    (is (= [:io] (:latent-effects (effect-summary result "lookup"))))))
+
+(deftest external-effect-contracts-retain-their-trust-source
+  (let [file (parse/parse-string "flow.clj"
+                               "(ns flow (:require [vendor :as v]))
+                                (defn use-config {:t/pure true} [] (v/load-config))
+                                (defn config-reader {:t/pure true} [] v/load-config)")
+        entry {:source :extern :file "external.edn"
+               :type {:t :fn :arities [{:params [] :ret {:t :prim :name :string}}]}}
+        opts {:extern-contracts {:vars {'vendor/load-config entry}}}
+        unchecked (check/check-files [file] opts)
+        trusted (check/check-files [file] (assoc opts :trusted-effects {'vendor/load-config {:now #{}}}))
+        invalid (check/check-files [file] (assoc opts :trusted-effects {'flow/use-config {:now #{}}}))]
+    (is (= ["TSP450-03" "TSP450-03"] (mapv :code (effect-diagnostics unchecked))))
+    (is (empty? (effect-diagnostics trusted)) (pr-str (:diagnostics trusted)))
+    (is (= ["vendor/load-config"] (:trusted-sources (effect-summary trusted "use-config"))))
+    (is (= ["vendor/load-config"] (:trusted-sources (effect-summary trusted "config-reader"))))
+    (is (= ["vendor/load-config"] (get-in trusted [:effects :trusted-externs])))
+    (is (some #(= "TSP450-01" (:code %)) (effect-diagnostics invalid)))))
+
+(deftest effects-cross-returned-closures-and-transducer-setup
+  (let [result (checked
+                "(ns flow)
+(defn wrap [f] (fn [x] (f x)))
+(defn hidden-io {:t/pure true} [] ((wrap println) \"visible\"))
+(defn quiet {:t/pure true} [] ((wrap inc) 1))
+(defn make-xf [f] (map f))
+(defn finish ([] (println \"init\") 0) ([x] x) ([x y] (+ x y)))
+(defn setup {:t/pure true} [] (transduce (make-xf inc) finish [1 2]))
+(defn from-collection {:t/pure true} [] (apply (fn [x y] x) {:key 1}))")]
+    (is (= [[3 "TSP450-02" #{:io}] [7 "TSP450-02" #{:io}] [8 "TSP450-03" #{:unknown-effect}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) (effect-diagnostics result)))
+        (pr-str (effect-diagnostics result)))
+    (is (= [] (:requirements (effect-summary result "quiet"))))
+    (is (= [:io] (:effects (effect-summary result "hidden-io"))))))
+
+(deftest transducer-effects-follow-clojure-sequence-and-empty-input
+  (let [result (checked
+                "(ns flow)
+(defn line [x] (println x) x)
+(defn discard {:t/pure true} [] (sequence (map line) [1 2]) 0)
+(defn singleton [] (sequence (map line) [1]))
+(defn empty-sequence {:t/pure true} [] (sequence (map line) []))
+(defn finish ([] 0) ([x] x) ([x y] (+ x y)))
+(defn empty-transduce {:t/pure true} [] (transduce (map line) finish []))")
+        summary #(select-keys (effect-summary result %) [:effects :latent-effects])]
+    (is (= [[3 "TSP450-02" #{:io}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) (effect-diagnostics result)))
+        (pr-str (effect-diagnostics result)))
+    (is (= {:effects [:io] :latent-effects []} (summary "singleton")))
+    (is (= {:effects [] :latent-effects []} (summary "empty-sequence") (summary "empty-transduce")))))
+
+(deftest effects-include-agent-callbacks-and-empty-apply-tails
+  (let [result (checked
+                "(ns flow)
+(defn report [x] (println x) x)
+(defn send-report {:t/pure true} [worker] (send worker report))
+(defn send-report-off [worker] (send-off worker report))
+(defn apply-report {:t/pure true} [] (apply report \"ready\" nil))")
+        issues (effect-diagnostics result)]
+    (is (= [[3 "TSP450-02" #{:async :io}] [5 "TSP450-02" #{:io}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) issues))
+        (pr-str issues))
+    (is (= [:async :io] (:effects (effect-summary result "send-report-off"))))))
+
+(deftest fold-effects-follow-accumulator-between-steps
+  (let [result (checked
+                "(ns flow)
+(defn step [f x] (f x) println)
+(defn drive
+  ([] inc)
+  ([f] 0)
+  ([f x] (step f x)))
+(defn one {:t/pure true} [] (reduce step inc [1]) 0)
+(defn two {:t/pure true} [] (reduce step inc [1 2]) 0)
+(defn three {:t/pure true} [] (transduce (map inc) drive [1 2]) 0)
+(defn unknown {:t/pure true} [xs] (reduce step inc xs) 0)")
+        diagnostics (effect-diagnostics result)]
+    (is (= [[8 "TSP450-02" #{:io}] [9 "TSP450-02" #{:io}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) (take 2 diagnostics)))
+        (pr-str diagnostics))
+    (is (= 10 (get-in (last diagnostics) [:pos :row])))
+    (is (some #{:io :unknown} (:effects (effect-summary result "unknown"))))))
+
 (definterface CloseWithArgument
   (close [argument]))
+
+(deftest never-return-cannot-be-established-by-an-unchecked-value-or-call
+  (let [source "(ns flow)
+(defn assumed {:t/sig '[any? :-> t/never]} [value] value)
+(defn incomplete {:t/sig '[t/unknown :-> t/never]} [value] value)
+(defn circular {:t/sig '[:-> t/never]} [] (circular))
+(defn stop {:t/sig '[string? :-> t/never]} [value]
+  (if (string? value) (throw (Exception.)) value))
+(assumed 1)
+(incomplete nil)
+(stop \"known\")
+(stop #_(t/any) 1)
+(stop 1)
+(apply stop [#_(t/any) 1])
+(do #_(t/cast t/never) 1 2)
+(do #_(t/any) (throw (Exception.)) 2)
+(defn invoke-unknown {:t/sig '[t/unknown :-> any?]} [f] (f))
+(defn invoke-guarded {:t/sig '[t/unknown :-> any?]} [f] (when (ifn? f) (f)))
+(defn lookup {:t/sig '[t/unknown :-> some?]} [x]
+  (if (some? x) (:key x) (throw (Exception.))))"
+        result (checked source)
+        ds (:diagnostics result)]
+    (is (= [[2 "TSP2322"] [3 "TSP210-01"] [4 "TSP210-01"] [11 "TSP2345"]
+            [13 "TSP2322"] [15 "TSP210-01"] [18 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) ds))
+        (pr-str ds))
+    (is (= ["t/unknown" "t/unknown" "t/never" "t/unknown" "t/unknown" "t/unknown" "2" "t/never"]
+           (mapv #(main/type-at result "flow.clj" % 1) (range 7 15))))))
 
 (deftest membership-in-a-closed-map-refines-a-computed-key
   (let [options (parse/parse-string "options.clj" "(ns options)
@@ -1378,6 +1586,57 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result))) (pr-str (:diagnostics result)))
     (is (= "nil?" (main/type-at result "flow.clj" 5 1)))
     (is (= (:diagnostics result) (binding [*assert* false] (:diagnostics (checked source)))))))
+
+(deftest configured-assertions-model-the-selected-compilation-mode
+  (let [source "(ns flow)
+(defn suffix {:t/sig '[(s/nilable string?) :-> string?]} [text]
+  (assert (string? text))
+  (subs text 0))
+(do (assert false) :unreachable)
+(assert (subs 42 0))
+(assert)"
+        enabled (checked source {:assert-mode :enabled})
+        disabled (checked source {:assert-mode :disabled ::check/coverage true})
+        default (checked source)]
+    (is (= [[6 "TSP2345"] [7 "TSP2554"]] (mapv (juxt first #(nth % 2)) (issues enabled)))
+        (pr-str (:diagnostics enabled)))
+    (is (= [[4 "TSP2531"] [7 "TSP2554"]] (mapv (juxt first #(nth % 2)) (issues disabled)))
+        (pr-str (:diagnostics disabled)))
+    (is (= ["t/never" ":unreachable" ":unreachable"]
+           (mapv #(main/type-at % "flow.clj" 5 1) [enabled disabled default])))
+    (is (= :disabled (get-in disabled [:coverage :options :assert-mode])))
+    (is (empty? (get-in disabled [:coverage :gaps])) (pr-str (get-in disabled [:coverage :gaps]))))
+  (is (thrown? AssertionError (binding [*assert* true] (eval '(do (assert false) :unreachable)))))
+  (is (= :unreachable (binding [*assert* false] (eval '(do (assert false) :unreachable))))))
+
+(deftest try-checks-clause-form-and-recur-boundaries
+  (let [source "(ns flow)
+(try 1 (catch String ex :bad))
+(try 1 (catch Exception [] :bad))
+(try 1 (finally nil) (catch Exception ex :bad))
+(try 1 (catch Exception ex :ok) 2)
+(try 1 (catch unavailable.Missing ex :unknown))
+(loop [n 0] (try (recur 1) (finally nil)))
+(try (loop [n 0] (if (zero? n) (recur 1) n)))
+(loop [n 0] (if (zero? n) (recur) n))
+(defn cross [n] (try (recur n)))
+(defn wrong [n] (recur n n))
+(try (try 1 (finally (throw (Exception.)))) (catch Exception ex :caught))
+(try 1 (catch Throwable ex :first) (catch Exception ex :second))"
+        result (checked source {:strict true :levels {'TSP420-04 :warning}})
+        relevant (filter #(contains? #{"TSP420-02" "TSP420-03" "TSP420-04" "TSP2554"} (:code %)) (:diagnostics result))]
+    (is (= [[2 "TSP420-02"] [3 "TSP420-02"] [4 "TSP420-02"] [5 "TSP420-02"] [6 "TSP420-03"]
+            [7 "TSP420-02"] [9 "TSP2554"] [10 "TSP420-02"] [11 "TSP2554"] [13 "TSP420-04"]]
+           (mapv (juxt (comp :row :pos) :code) relevant)) (pr-str relevant))
+    (is (= ":caught" (main/type-at result "flow.clj" 12 1)))
+    (is (= [13 15] ((juxt :row :col) (get-in (last relevant) [:related 0 :pos])))))
+  (let [report (:coverage (checked "(ns flow) (try (throw nil) (catch Exception e (str e)) (finally nil))"
+                                   {::check/coverage true}))]
+    (is (:complete report) (pr-str (:gaps report))))
+  (is (empty? (:diagnostics (checked "(ns flow (:require [unavailable.lib :as lib]))
+(defn f [x] (lib/foreign-loop [] (recur)))"))))
+  (is (thrown? clojure.lang.Compiler$CompilerException (eval '(loop [n 0] (try (recur 1))))))
+  (is (= 1 (eval '(try (loop [n 0] (if (zero? n) (recur 1) n)))))))
 
 (deftest assertion-checking-respects-source-bindings
   (let [result (checked "(ns flow (:refer-clojure :exclude [assert]))

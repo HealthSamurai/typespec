@@ -91,6 +91,50 @@
            (mapv (juxt (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest direct-method-coverage-and-metadata-dispatch-are-tracked-separately
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display :extend-via-metadata true
+  (render [this] [this suffix]))
+(s/fdef render :args (s/cat :this any? :suffix (s/? string?)) :ret string?)
+(defn partial-display []
+  (reify Display
+    (render [this] (if (satisfies? Display this) \"direct\" 42))))
+(defn metadata-display []
+  (with-meta {} {`render (fn [_ suffix] suffix)}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/render (a/partial-display))
+(a/render (a/partial-display) \"suffix\")
+(a/render (a/metadata-display) \"suffix\")
+(a/render 42 \"suffix\")
+(defn describe [use-protocol?]
+  (let [value (if use-protocol? (a/partial-display) \"ordinary\")]
+    (if (satisfies? a/Display value) \"protocol\" (subs value 0))))")
+        r (check/check-files [client api] {:levels {'TSP430-03 :warning} ::check/coverage true})
+        issues (:diagnostics r)
+        missing-call (first (filter #(= "client.clj" (:file %)) issues))]
+    (is (= [["api.clj" 6 "TSP430-02"] ["client.clj" 3 "TSP430-02"] ["client.clj" 5 "TSP430-03"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= [["api.clj" 3]]
+           (mapv (juxt :file (comp :row :pos)) (:related missing-call))))
+    (is (some #(and (= "client.clj" (:file %)) (= :protocol-dispatch (:reason %)))
+              (get-in r [:coverage :gaps])))))
+
+(deftest dynamic-extension-and-malformed-protocol-forms-have-source-evidence
+  (let [file (parse/parse-string "protocols.clj" "(ns example (:require [clojure.spec.alpha :as s]))
+(defprotocol Display (label [this]))
+(s/fdef label :args (s/cat :this any?) :ret string?)
+(defn install [cls methods] (extend cls Display methods))
+(defn install-string [methods] (extend String Display methods))
+(extend String Display)
+(defprotocol Broken (bad [this]) (bad [this arg]) (empty []))")
+        r (check/check-files [file] {:levels {'TSP430-03 :warning} ::check/coverage true})
+        issues (:diagnostics r)]
+    (is (= [[4 "TSP430-03"] [5 "TSP430-03"] [6 "TSP2554"] [7 "TSP430-01"] [7 "TSP430-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= [#{:unknown-extension-target} #{:computed-protocol-extension}]
+           (mapv :reasons (take 2 issues))))
+    (is (= 7 (get-in (nth issues 3) [:related 0 :pos :row])))))
+
 (deftest extends-recursive-and-reader-functions-with-method-parameter-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defprotocol Display (render [this suffix]))

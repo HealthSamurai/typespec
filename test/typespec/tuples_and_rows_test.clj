@@ -3,7 +3,8 @@
             [clojure.spec.alpha :as s]
             [typespec.check :as check]
             [typespec.main :as main]
-            [typespec.parse :as parse]))
+            [typespec.parse :as parse]
+            [typespec.types :as t]))
 
 (defn- checked [source]
   (check/check-files [(parse/parse-string "sample.clj" (str "(ns sample (:require [clojure.spec.alpha :as s]))\n" source))]
@@ -11,6 +12,73 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 (defn- type-at [result row] (main/type-at result "sample.clj" row 1))
+
+(deftest explicit-row-edits-preserve-each-callers-rest-and-check-the-body
+  (let [result (checked
+                "(defn stamp
+  {:t/sig '(t/all [(r :< map?) a] [r a :-> (t/row-assoc (t/row-dissoc r :temp) :version a)])}
+  [row value] (assoc (dissoc row :temp) :version value))
+(defn text {:t/sig '[string? :-> string?]} [x]
+  (let [f stamp] (:name (f {:name x :version \"old\" :temp true} 1))))
+(defn integer {:t/sig '[int? :-> int?]} [x]
+  (:amount (stamp {:amount x :name 2 :temp true} \"latest\")))
+(defn overwritten {:t/sig '[string? :-> int?]} [x] (:version (stamp {:version 42} x)))
+(defn removed {:t/sig '[int? :-> nil?]} [x] (:temp (stamp {:temp x} 2)))
+(defn impossible {:t/sig '(t/all [(r :< map?)] [r :-> r])} [row] (assoc row :version 2))
+(defn wrong-change {:t/sig '(t/all [(r :< map?)] [r :-> (t/row-dissoc r :version)])}
+  [row] (dissoc row :temp))
+(defn dynamic-change {:t/sig '(t/all [(r :< map?)] [r keyword? :-> (t/row-dissoc r :version)])}
+  [row key] (dissoc row key))")
+        issues (:diagnostics result)]
+    (is (= [[9 "TSP2322"] [11 "TSP2322"] [13 "TSP2322"] [15 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest row-edits-compose-and-keep-union-branches
+  (let [result (checked
+                "(defn add {:t/sig '(t/all [(r :< map?) v] [r v :-> (t/row-assoc r :item v)])} [r v] (assoc r :item v))
+(defn nested {:t/sig '(t/all [(r :< map?) v] [r v :-> (t/row-dissoc (t/row-assoc r :item v) :gone)])}
+  [r v] (dissoc (add r v) :gone))
+(defn from-union {:t/sig '[boolean? :-> (t/or int? string?)]} [b]
+  (:label (nested (if b {:label 1 :gone true} {:label \"one\" :gone false}) :t)))
+(defrecord Box [^long item])
+(defn number-before-removing {:t/sig '[number? :-> int?]} [n]
+  (:item (add (->Box 1) n)))
+(defn after-removing
+  {:t/sig '(t/all [(r :< map?) v] [r v :-> (t/row-assoc (t/row-dissoc r :item) :item v)])}
+  [r v] (assoc (dissoc r :item) :item v))
+(defn text-after-removing {:t/sig '[string? :-> string?]} [s]
+  (:item (after-removing (->Box 1) s)))")]
+    (is (empty? (codes result)) (pr-str (:diagnostics result)))
+    (is (some #{"(t/row-dissoc (t/row-assoc r :item v) :gone)"}
+              (map (fn [site] (t/show (:type site))) (:types result))))))
+
+(deftest row-edits-reject-unbounded-rows-and-malformed-edits
+  (let [result (checked
+                "(defn no-map {:t/sig '(t/all [r] [r :-> (t/row-assoc r :k int?)])} [r] r)
+(defn no-pair {:t/sig '(t/all [(r :< map?)] [r :-> (t/row-assoc r :k)])} [r] r)
+(defn no-keys {:t/sig '(t/all [(r :< map?)] [r :-> (t/row-dissoc r)])} [r] r)")]
+    (is (= ["TSP311-01" "TSP311-01" "TSP311-01"] (codes result)) (pr-str (:diagnostics result)))
+    (is (every? #(false? (get-in result [:env :vars % :complete?]))
+                ['sample/no-map 'sample/no-pair 'sample/no-keys]))))
+
+(deftest row-edits-retain-known-fields-next-to-opaque-values
+  (let [result (checked
+                "(s/def ::label string?)
+(s/def ::entity (s/keys :req-un [::label]))
+(defn stamp {:t/sig '(t/all [(r :< map?)] [r :-> (t/row-assoc r :version int?)])}
+  [r] (assoc r :version 1))
+(defn keep-label {:t/sig '[string? t/unknown :-> string?]} [label payload]
+  (:label (stamp {:label label :payload payload})))
+(defn local-literal {:t/sig '[t/unknown :-> int?]} [payload]
+  (let [row {:payload payload}] (:version (stamp row))))
+(defn need-label {:t/sig '(t/all [(r :< ::entity)] [r :-> (t/row-assoc r :version int?)])}
+  [r] (assoc r :version 1))
+(defn unknown-label [label] (need-label {:label label}))
+(defn unknown-row [row] (stamp row))")]
+    (is (= [[12 "TSP210-01"] [13 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
 
 (deftest update-vals-preserves-required-fields-and-vector-kind
   (let [api (parse/parse-string "rows.clj" "(ns rows (:require [clojure.spec.alpha :as s]))

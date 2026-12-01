@@ -52,6 +52,160 @@
           (is (= :kept (get-in merged [:vars 'never.loaded/f :body])))
           (is (= resource (get-in merged [:vars 'never.loaded/f :extern/resource]))))))))
 
+(deftest emits-reproducible-public-bundles-with-transitive-specs
+  (with-project []
+    (fn [producer]
+      (let [source (io/file producer "src" "published.clj")]
+        (io/make-parents source)
+        (spit source "(ns published (:require [clojure.spec.alpha :as s]))
+(s/def ::word string?)
+(s/def ::label ::word)
+(defn label {:t/sig '[::label :-> ::label]} [value] value)
+(defn keep-value {:t/sig '(t/all [a] [a :-> a])} [value] value)
+(defn- internal {:t/sig '[int? :-> int?]} [value] value)")
+        (let [{:keys [bundle diagnostics]} (main/run-emit producer nil 'published {})
+              wire (pr-str bundle)]
+          (is (empty? diagnostics) (pr-str diagnostics))
+          (is (= #{'published/label 'published/keep-value :published/label :published/word}
+                 (set (keys (:declarations bundle)))))
+          (is (= wire (pr-str (:bundle (main/run-emit producer nil 'published {})))))
+          (is (re-matches #"[0-9a-f]{64}" (:sha256 bundle)))
+          (with-project [wire]
+            (fn [consumer]
+              (let [source (io/file consumer "src" "consumer.clj")]
+                (io/make-parents source)
+                (spit source "(ns consumer (:require [published :as p]))
+(subs (p/keep-value (p/label \"valid\")) 0)
+(p/label :wrong)")
+                (let [result (main/run-check consumer nil {:extern-resources [resource]})]
+                  (is (= [[3 "TSP2345"]]
+                         (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+                      (pr-str (:diagnostics result)))
+                  (is (= (:sha256 bundle) (get-in result [:env :vars 'published/label :extern/bundle :sha256])))
+                  (is (= "src/published.clj" (get-in result [:env :vars 'published/label :extern/origin :file])))
+                  (is (= (str "classpath:" resource) (get-in (:diagnostics result) [0 :related 0 :file])))
+                  (is (nil? (find-ns 'published)))))))
+          (with-project [wire]
+            (fn [consumer]
+              (let [path (str "classpath:" resource)
+                    good {path {:sha256 (:sha256 bundle) :clojure (:clojure bundle)}}
+                    ok (load-resource consumer {:extern-pins good})
+                    bad (load-resource consumer {:extern-pins (assoc-in good [path :sha256] (apply str (repeat 64 "0")))})
+                    version (load-resource consumer {:clojure "1.13.0-alpha11"})]
+                (is (true? (get-in ok [:vars 'published/label :extern/bundle :pinned])))
+                (is (= [#{:extern-pin-mismatch}] (mapv :reasons (:diagnostics bad))))
+                (is (empty? (:vars bad)))
+                (is (= [#{:extern-clojure-mismatch}] (mapv :reasons (:diagnostics version))))
+                (is (empty? (:vars version))))))
+          (doseq [[wire code] [[(assoc bundle :sha256 "tampered") "TSP710-03"]
+                               [(assoc bundle :typespec.export/version 2) "TSP710-01"]]]
+            (with-project [(pr-str wire)]
+              (fn [consumer]
+                (let [{:keys [vars specs diagnostics]} (load-resource consumer)]
+                  (is (= [code] (mapv :code diagnostics)) (pr-str diagnostics))
+                  (is (empty? vars))
+                  (is (empty? specs)))))))))))
+
+(deftest exported-string-bounds-map-tails-and-generic-cells-remain-checked
+  (with-project []
+    (fn [producer]
+      (let [source (io/file producer "src/published.clj")
+            options '{:macro-contracts {malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}]
+        (io/make-parents source)
+        (spit source "(ns published (:require [malli.experimental :as m] [clojure.spec.alpha :as s]))
+(m/defn prefix :- [:string {:min 2 :max 2}] [text :- :string] (subs text 0 2))
+(defn to-cell {:t/sig '(t/all [a] [a :-> (t/atom a)])} [value] (atom value))
+(s/def ::id string?)
+(defn field {:t/sig '[(t/keys {:req-un [::id]} :rest (s/map-of keyword? int?)) :-> string?]}
+  [row] (:id row))")
+        (let [{:keys [bundle diagnostics]} (main/run-emit producer nil 'published options)]
+          (is (empty? diagnostics) (pr-str diagnostics))
+          (when bundle
+            (is (= '[string? :-> [:string {:min 2 :max 2}]]
+                   (get-in bundle [:declarations 'published/prefix])))
+            (with-project [(pr-str bundle)]
+              (fn [consumer]
+                (let [file (io/file consumer "src/consumer.clj")]
+                  (io/make-parents file)
+                  (spit file "(ns consumer (:require [published :as p]))
+(defn checked {:t/sig '[:-> [:string {:min 2 :max 2}]]} [] (p/prefix \"label\"))
+(defn too-wide {:t/sig '[:-> [:string {:min 3}]]} [] (p/prefix \"label\"))
+(inc @(p/to-cell 12))
+(p/field {:id \"ok\" :value 1})
+(p/field {:id \"ok\" :value \"wrong\"})")
+                  (let [issues (:diagnostics (main/run-check consumer nil {:extern-resources [resource]}))]
+                    (is (= [[3 "TSP2322"] [6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues))
+                        (pr-str issues))))))))))))
+
+(deftest emit-requires-portable-checked-declarations
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "published.clj")]
+        (io/make-parents source)
+        (spit source "(ns published)\n(defn incomplete [x] x)")
+        (let [result (main/run-emit root nil 'published {})]
+          (is (= ["TSP710-04"] (mapv :code (:diagnostics result))) (pr-str result))
+          (is (nil? (:bundle result))))
+        (spit source "(ns published)\n(defn broken {:t/sig '[string? :-> int?]} [x] x)")
+        (let [result (main/run-emit root nil 'published {})]
+          (is (= ["TSP2322"] (mapv :code (:diagnostics result))))
+          (is (nil? (:bundle result))))))))
+
+(deftest exported-operators-keep-input-specs-and-dependent-map-results
+  (with-project []
+    (fn [producer]
+      (let [source (io/file producer "src" "published.clj")]
+        (io/make-parents source)
+        (spit source "(ns published (:require [clojure.spec.alpha :as s]))
+(s/def ::suffix #{\"created\" \"deleted\"})
+(defn event? {:t/sig '[(t/template \"user/\" ::suffix) :-> boolean?]} [_] true)
+(defn versioned {:t/sig '(t/all [(r :< map?)] [r :-> (t/row-assoc r :version int?)])}
+  [row] (assoc row :version 1))")
+        (let [{:keys [bundle diagnostics] :as emitted} (main/run-emit producer nil 'published {})]
+          (is (empty? diagnostics) (pr-str emitted))
+          (is (= #{'published/event? 'published/versioned :published/suffix} (set (keys (:declarations bundle)))))
+          (with-project [(pr-str bundle)]
+            (fn [consumer]
+              (let [source (io/file consumer "src/consumer.clj")]
+                (io/make-parents source)
+                (spit source "(ns consumer (:require [published :as p]))
+(p/event? \"user/created\")
+(p/event? \"user/wrong\")
+(defn label {:t/sig '[string? :-> string?]} [x] (:label (p/versioned {:label x})))
+(defn wrong {:t/sig '[string? :-> string?]} [x] (:version (p/versioned {:label x})))")
+                (let [checked (main/run-check consumer nil {:extern-resources [resource]})]
+                  (is (= [[3 "TSP2345"] [5 "TSP2322"]]
+                         (mapv (juxt (comp :row :pos) :code) (:diagnostics checked)))
+                      (pr-str (:diagnostics checked))))))))))))
+
+(deftest extern-files-check-all-visible-implementation-arities-and-bodies
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "visible.clj")
+            stub (io/file root "declarations.edn")
+            options {:externs ["declarations.edn"]}]
+        (io/make-parents source)
+        (spit source "(ns visible)\n(defn render [value] value)")
+        (spit stub "{visible/render ([string? :-> string?] [string? int? :-> string?])}")
+        (let [result (main/run-check root nil options)
+              problem (first (:diagnostics result))]
+          (is (= ["TSP2790"] (mapv :code (:diagnostics result))) (pr-str (:diagnostics result)))
+          (is (= ["declarations.edn" "src/visible.clj"] [(:file problem) (get-in problem [:related 0 :file])])))
+        (spit stub "{visible/render [string? :-> int?]}")
+        (let [result (main/run-check root nil options)]
+          (is (= ["TSP2322"] (mapv :code (:diagnostics result))) (pr-str (:diagnostics result))))))))
+
+(deftest missing-third-party-declarations-can-be-reported-at-the-call
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "consumer.clj")]
+        (io/make-parents source)
+        (spit source "(ns consumer (:require [unavailable.vendor :as vendor]))\n(vendor/parse 42)")
+        (let [result (main/run-check root nil {:levels {'TSP711-02 :warning}})
+              issue (first (:diagnostics result))]
+          (is (= ["TSP711-02" :warning #{:missing-extern}] ((juxt :code :severity :reasons) issue)))
+          (is (= "t/unknown" (main/type-at result "src/consumer.clj" 2 1))))))))
+
 (deftest duplicates-and-missing
   (with-project [] #(is (errors? (load-resource %))))
   (with-project ["{}" "{}"] #(is (errors? (load-resource %))))
@@ -286,6 +440,59 @@
           (is (re-find #"is outside" (:message (nth diagnostics 2))))
           (is (re-find #"cannot be verified" (:message (nth diagnostics 3)))))))))
 
+(deftest sidecars-prove-structural-refinements-through-nested-type-references
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src/api.clj")]
+        (io/make-parents source)
+        (spit source "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::words (s/coll-of string? :kind vector?))
+(s/def ::invalid (s/coll-of string? :kind vector?))
+(s/fdef read-words :args (s/cat :x ::words) :ret ::words)
+(defn read-words [x] x)")
+        (spit (io/file root "src/api.types.edn")
+              "{:api/word #{\"ok\"}
+                :api/words (s/tuple :api/word)
+                :api/invalid (s/tuple int?)}")
+        (spit (io/file root "src/client.clj") "(ns client (:require [api :as a]))
+(a/read-words [\"ok\"])
+(a/read-words [\"other\"])
+(a/read-words [\"ok\" \"extra\"])")
+        (let [{:keys [diagnostics env]} (main/run-check root nil {})
+              conflict (first diagnostics)
+              words (get-in env [:specs :api/words])]
+          (is (= [["src/api.types.edn" 3 "TSP2791"] ["src/client.clj" 3 "TSP2345"]
+                  ["src/client.clj" 4 "TSP330-01"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics)) (pr-str diagnostics))
+          (is (= "src/api.clj" (get-in conflict [:related 0 :file])))
+          (is (= 3 (get-in conflict [:related 0 :pos :row])))
+          (is (= "src/api.types.edn" (:extern/path words)))
+          (is (= :string (get-in words [:typespec.types/runtime-type :of :name])))
+          (is (= "ok" (get-in words [:type :items 0 :val]))))))))
+
+(deftest sidecars-check-keyword-fspecs-against-source-arity-coverage
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src/api.clj")]
+        (io/make-parents source)
+        (spit source "(ns api)
+(defn render [name & {:keys [limit]}] limit)
+(defn fixed [name] name)")
+        (spit (io/file root "src/api.types.edn")
+              "{:api/limit int?
+                api/render (s/fspec :args (s/cat :name string? :opts (s/keys* :req-un [:api/limit])) :ret int?)
+                api/fixed (s/fspec :args (s/cat :name string? :opts (s/keys* :req-un [:api/limit])) :ret int?)}")
+        (spit (io/file root "src/client.clj") "(ns client (:require [api :as a]))
+(a/render \"ok\" :limit 3)
+(a/render \"bad\" :limit \"wrong\")
+(a/fixed \"ok\")
+(a/fixed \"bad\" :limit 3)")
+        (let [{:keys [diagnostics env]} (main/run-check root nil {})]
+          (is (= [["src/api.types.edn" 3 "TSP2790"] ["src/client.clj" 3 "TSP2322"]
+                  ["src/client.clj" 5 "TSP2554"]]
+                 (mapv (juxt :file (comp :row :pos) :code) diagnostics)) (pr-str diagnostics))
+          (is (= [:extern :hints] (mapv #(get-in env [:vars % :source]) ['api/render 'api/fixed]))))))))
+
 (deftest source-preconditions-refine-parameters-declared-in-a-sidecar
   (with-project []
     (fn [root]
@@ -396,6 +603,38 @@
           (is (= [["src/client.clj" 3 "TSP2345"]]
                  (mapv (juxt :file (comp :row :pos) :code) issues))
               (pr-str issues)))))))
+
+(deftest branded-sidecar-types-retain-their-identity-across-generic-calls
+  (with-project []
+    (fn [root]
+      (let [api (io/file root "src" "domain.clj")
+            sidecar (io/file root "src" "domain.types.edn")
+            client (io/file root "src" "client.clj")
+            options {:brands true}]
+        (io/make-parents api)
+        (spit api "(ns domain)\n(defn render [value] (subs value 0))")
+        (spit sidecar "{:domain/id (t/brand string? :domain/id)
+                        domain/render [:domain/id :-> string?]}")
+        (spit client "(ns client (:require [domain :as d]))
+(defn keep-id {:t/sig '(t/all [a] [a :-> a])} [value] value)
+(defn label {:t/sig '[(t/brand #{\"staff\"} :domain/id) :-> string?]} [value]
+  (d/render (keep-id value)))
+(d/render #_(t/cast :domain/id) \"checked by caller\")
+(d/render \"plain\")")
+        (let [issues (:diagnostics (main/run-check root nil options))]
+          (is (= [["src/client.clj" 6 "TSP2345"]]
+                 (mapv (juxt :file (comp :row :pos) :code) issues))
+              (pr-str issues)))
+        (spit (io/file root "src" "wrong.clj")
+              "(ns wrong)
+(defn incompatible {:t/sig '[(t/brand keyword? :domain/id) :-> keyword?]} [value] value)")
+        (let [issues (:diagnostics (main/run-check root nil options))
+              conflict (first (filter #(= "TSP290-01" (:code %)) issues))]
+          (is (= [["src/client.clj" 6 "TSP2345"] ["src/wrong.clj" 2 "TSP290-01"]]
+                 (mapv (juxt :file (comp :row :pos) :code) issues))
+              (pr-str issues))
+          (is (= "src/client.clj" (get-in conflict [:related 0 :file])))
+          (is (= ["brand-base-conflict"] (:reasons (main/diag->json conflict)))))))))
 
 (deftest path-and-config-validation
   (is (empty? (:diagnostics (externs/load-contracts "." {}))))

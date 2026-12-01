@@ -1,0 +1,174 @@
+(ns typespec.baseline-test
+  (:require [clojure.java.io :as io]
+            [clojure.test :refer [deftest is testing]]
+            [typespec.check :as check]
+            [typespec.main :as main]))
+
+(defn- write-file [root path contents]
+  (let [file (io/file root path)]
+    (io/make-parents file)
+    (spit file contents)))
+
+(defn- with-baseline [source test-project]
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-baseline" (make-array java.nio.file.attribute.FileAttribute 0)))]
+    (try
+      (write-file root "src/api.clj" source)
+      (write-file root "typespec.edn" "{:baseline \"baseline.edn\"}")
+      (let [snapshot (main/run-baseline (str root) nil {})]
+        (write-file root "baseline.edn" (pr-str snapshot))
+        (test-project root snapshot #(main/run-check (str root) nil %)))
+      (finally
+        (doseq [file (reverse (file-seq root))]
+          (io/delete-file file))))))
+
+(deftest incremental-check-reuses-independent-components-and-preserves-diagnostics
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true :incremental true :audit-ignores true}
+        run #(main/run-check (str root) nil %)
+        checked #(select-keys % [:diagnostics :trust :ignore-audit])]
+    (try
+      (write-file root "src/api.clj" "(ns api)\n(defn accept {:t/sig '[string? :-> string?]} [x] x)")
+      (write-file root "src/client.clj" "(ns client (:require [api :as a]))\n(a/accept 42)")
+      (write-file root "src/other.clj" "(ns other)
+(inc #_(t/any) \"legacy\")
+#_(t/ignore TSP2345 \"fixture\") (inc \"bad\")")
+      ;; Reading this many entries back changes the EDN map's representation.
+      (dotimes [i 9]
+        (write-file root (str "src/unrelated" i ".clj") (str "(ns unrelated" i ")\n(inc 1)")))
+      (let [cold (run opts)
+            warm (run opts)]
+        (is (= {:checked 12 :reused 0} (:incremental cold)))
+        (is (= {:checked 0 :reused 12} (:incremental warm)))
+        (is (= (checked cold) (checked warm)))
+        (is (= ["TSP2345"] (mapv :code (:diagnostics warm))))
+        (is (= {:any 1 :cast 0 :ignore 1} (:trust warm))))
+      (write-file root "src/api.clj" "(ns api)\n(defn accept {:t/sig '[int? :-> int?]} [x] x)")
+      (let [changed (run opts)
+            full (run (dissoc opts :incremental))]
+        (is (= {:checked 2 :reused 10} (:incremental changed)))
+        (is (= (checked full) (checked changed)))
+        (is (empty? (:diagnostics changed))))
+      (write-file root ".typespec/check-cache.edn" "{:damaged")
+      (is (= {:checked 12 :reused 0} (:incremental (run opts))))
+      (write-file root "src/client.clj" "(ns client (:require [api :as a] [external :as e]))\n(e/parse 42)")
+      (let [external (assoc opts :externs ["external.edn"])]
+        (write-file root "external.edn" "{external/parse [string? :-> string?]}")
+        (is (= ["TSP2345"] (mapv :code (:diagnostics (run external)))))
+        (write-file root "external.edn" "{external/parse [int? :-> int?]}")
+        (let [changed (run external)
+              full (run (dissoc external :incremental))]
+          (is (= {:checked 12 :reused 0} (:incremental changed)))
+          (is (= (checked full) (checked changed)))
+          (is (empty? (:diagnostics changed)))))
+      (finally
+        (doseq [file (reverse (file-seq root))]
+          (io/delete-file file true))))))
+
+(deftest generic-externs-have-stable-cache-and-baseline-fingerprints
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-generic-cache" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true :incremental true}
+        run #(main/run-check root nil %)]
+    (try
+      (write-file root "src/client.clj" "(ns client (:require [external :as e]))\n(e/numeric \"wrong\")")
+      (write-file root "typespec.edn" "{:externs [\"external.edn\"]}")
+      (write-file root "external.edn" "{external/numeric (t/all [(a :< number?)] [a :-> a])}")
+      (let [cold (run opts)
+            warm (run opts)
+            snapshot (main/run-baseline root nil {})]
+        (is (= {:checked 1 :reused 0} (:incremental cold)))
+        (is (= {:checked 0 :reused 1} (:incremental warm)))
+        (is (= (:diagnostics cold) (:diagnostics warm)))
+        (is (re-find #"generic bound a" (get-in warm [:diagnostics 0 :message])))
+        (write-file root "baseline.edn" (pr-str snapshot))
+        (is (= :passed (get-in (run (assoc opts :baseline "baseline.edn")) [:baseline :status]))))
+      (write-file root "external.edn" "{external/numeric (t/all [(value :< number?)] [value :-> value])}")
+      (let [fresh (run opts)]
+        (is (= {:checked 1 :reused 0} (:incremental fresh)))
+        (is (re-find #"generic bound value" (get-in fresh [:diagnostics 0 :message]))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest matches-known-errors-through-whitespace-and-keeps-multiplicity
+  (with-baseline "(ns api)\n(inc \"bad\")"
+    (fn [root snapshot check]
+      (write-file root "src/api.clj" "(ns api)\n\n  (inc\n    \"bad\")")
+      (let [{:keys [baseline diagnostics]} (check {})]
+        (is (= [:passed 1] ((juxt :status :known-errors) baseline)))
+        (is (= ["TSP2345"] (mapv :code diagnostics)))
+        (is (= 4 (get-in diagnostics [0 :pos :row]))))
+      (write-file root "src/api.clj" "(ns api)\n(inc \"bad\")\n(inc \"bad\")")
+      (let [baseline (:baseline (check {}))]
+        (is (= [:failed 1] ((juxt :status :known-errors) baseline)))
+        (is (= [["src/api.clj" 3]] (mapv (juxt :file (comp :row :pos)) (:new-errors baseline)))))
+      (write-file root "src/api.clj" "(ns api)\n(inc 42)")
+      (write-file root "src/nested/api.clj" "(ns nested.api)\n(inc \"bad\")")
+      (let [baseline (:baseline (check {}))]
+        (is (= ["src/nested/api.clj"] (mapv :file (:new-errors baseline))))
+        (is (= ["src/api.clj"] (mapv :file (:resolved-errors baseline)))))
+      (write-file root "src/nested/api.clj" "(ns nested.api)\n(inc 42)")
+      (is (= :passed (get-in (check {}) [:baseline :status])))
+      (is (= (pr-str snapshot) (slurp (io/file root "baseline.edn")))))))
+
+(deftest tracks-new-and-moved-trust-sites-independently
+  (with-baseline "(ns api)
+#_(t/ignore TSP2345 \"legacy\") (inc \"wrong\")
+(defn display [] (inc #_(t/any \"migration\") \"bad\"))
+(defn render [] (inc 1))"
+    (fn [root _ check]
+      (write-file root "src/api.clj" "(ns api)\n\n;; moved down\n
+#_(t/ignore TSP2345 \"legacy\") (inc \"wrong\")
+(defn display [] (inc #_(t/any \"migration\") \"bad\"))
+(defn render [] (inc 1))")
+      (is (= :passed (get-in (check {}) [:baseline :status])))
+      (write-file root "src/api.clj" "(ns api)
+#_(t/ignore TSP2345 \"legacy\") (inc \"wrong\")
+(defn display [] (inc 1))
+(defn render [] (inc #_(t/any \"migration\") \"bad\"))")
+      (let [baseline (:baseline (check {}))]
+        (is (= :failed (:status baseline)))
+        (is (empty? (:trust-growth baseline)))
+        (is (= [:any] (mapv :kind (:new-trust-sites baseline)))))
+      (write-file root "src/api.clj" "(ns api)
+(defn display [] (inc #_(t/any \"migration\") \"bad\"))
+(defn render [] (inc #_(t/cast int?) 1))")
+      (is (= {:cast {:before 0 :after 1}} (get-in (check {}) [:baseline :trust-growth]))))))
+
+(deftest checks-public-contracts-and-referenced-specs
+  (let [source (fn [type input]
+                 (str "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::label " type ")
+(defn label {:t/sig '[" input " :-> ::label]} [text] \"ok\")"))]
+    (with-baseline (source "string?" "string?")
+      (fn [root _ check]
+        (write-file root "src/api.clj" (source "string?" "any?"))
+        (is (= [["api/label" :any]]
+               (mapv (juxt :var :kind) (get-in (check {}) [:baseline :contract-changes]))))
+        (write-file root "src/api.clj" (source "(s/nilable string?)" "string?"))
+        (is (= [["api/label" :return]]
+               (mapv (juxt :var :kind) (get-in (check {}) [:baseline :contract-changes]))))
+        (write-file root "src/api.clj" (source "string?" "(s/nilable string?)"))
+        (is (= :passed (get-in (check {}) [:baseline :status])))))))
+
+(deftest rejects-incompatible-scope-and-invalid-snapshots
+  (with-baseline "(ns api)\n(inc 1)"
+    (fn [root snapshot check]
+      (let [reject? (fn [opts] (= [:incompatible "TSP840-04"]
+                                ((juxt :status :code) (:baseline (check opts)))))]
+        (testing "config, runtime and source scope"
+          (is (reject? {:strict-nil true}))
+          (is (reject? {:levels {'TSP2345 :off}}))
+          (is (reject? {:paths ["missing"]}))
+          (io/delete-file (io/file root "src/api.clj"))
+          (is (reject? {}))
+          (write-file root "src/api.clj" "(ns api)\n(inc 1)")
+          (write-file root "baseline.edn" (pr-str (assoc snapshot :runtime ["old" "old"])))
+          (is (reject? {})))
+        (testing "missing and malformed baseline"
+          (io/delete-file (io/file root "baseline.edn"))
+          (is (reject? {}))
+          (doseq [contents ["{" (str (pr-str snapshot) " nil")
+                            (pr-str (assoc snapshot :version 42))]]
+            (write-file root "baseline.edn" contents)
+            (is (reject? {}))))))))

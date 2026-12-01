@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is use-fixtures]]
             [typespec.check :as check]
+            [typespec.java :as java]
             [typespec.main :as main]
             [typespec.parse :as parse])
   (:import [java.net URL URLClassLoader]
@@ -122,6 +123,130 @@ Integer/TYPE
         (finally
           (doseq [file (reverse (file-seq root))]
             (io/delete-file file true)))))))
+
+(defn- with-class-fixture [relative-path source prepare test]
+  (let [root (.toFile (Files/createTempDirectory "typespec-class-contract-" (make-array FileAttribute 0)))
+        file (io/file root relative-path)
+        thread (Thread/currentThread)
+        parent (.getContextClassLoader thread)]
+    (try
+      (io/make-parents file)
+      (spit file source)
+      (when-not (zero? (.run (ToolProvider/getSystemJavaCompiler)
+                            nil nil nil (into-array String ["-d" (str root) (str file)])))
+        (throw (ex-info "Could not compile JVM contract fixture" {:source relative-path})))
+      (prepare root)
+      (with-open [loader (URLClassLoader. (into-array URL [(.toURL (.toURI root))]) parent)]
+        (.setContextClassLoader thread loader)
+        (try (test)
+             (finally (.setContextClassLoader thread parent))))
+      (finally
+        (doseq [item (reverse (file-seq root))]
+          (io/delete-file item true))))))
+
+(deftest jvm-contracts-follow-the-current-loader-and-keep-erased-descriptors
+  (let [name "typespec.loaderfixture.Marker"
+        file (parse/parse-string "loader.clj"
+                                "(ns loader (:import typespec.loaderfixture.Marker))\n(Marker/token)")
+        run (fn [java-type initializer]
+              (with-class-fixture
+                "typespec/loaderfixture/Marker.java"
+                (str "package typespec.loaderfixture; public class Marker { public " java-type " value;"
+                     " public static " java-type " token() { return " initializer "; }}")
+                identity
+                (fn []
+                  (let [method (first (java/methods-named name "token" true))
+                        field (java/field-info name "value" false)
+                        result (check/check-files [file] {})]
+                    {:method (:descriptor method)
+                     :field (:descriptor field)
+                     :owner (get-in method [:origin :class])
+                     :source (get-in method [:origin :code-source])
+                     :type (main/type-at result "loader.clj" 2 1)}))))]
+    (is (= :class-not-found (:reason (java/class-contract-info name))))
+    (let [first (run "String" "\"ok\"")
+          second (run "int" "42")]
+      (is (= ["()Ljava/lang/String;" "Ljava/lang/String;" name "String"]
+             ((juxt :method :field :owner :type) first)))
+      (is (= ["()I" "I" name "int"]
+             ((juxt :method :field :owner :type) second)))
+      (is (every? string? [(:source first) (:source second)]))
+      (is (not= (:source first) (:source second))))))
+
+(deftest missing-and-unreadable-jvm-contracts-have-distinct-reasons
+  (with-class-fixture
+    "typespec/unlinked/Host.java"
+    "package typespec.unlinked; public class Host {
+       public static Dependency field;
+       public Host(Dependency dependency) {}
+       public static Dependency method() { return null; }
+     } class Dependency {}"
+    (fn [root]
+      (io/delete-file (io/file root "typespec/unlinked/Dependency.class"))
+      (spit (io/file root "typespec/unlinked/Broken.class") "invalid class bytes"))
+    (fn []
+      (let [file (parse/parse-string "unlinked.clj" "(ns unlinked (:import [typespec.unlinked Host Missing Broken]))
+(Host/method)
+(Host. nil)
+(. Host -field)
+(Missing/method)
+(Broken/method)")
+            opts {:levels {'TSP510-01 :warning 'TSP510-02 :warning} ::check/coverage true}
+            result (check/check-files [file] opts)
+            issues (:diagnostics result)]
+        (is (= ["TSP510-01" "TSP510-01" "TSP510-01" "TSP510-01" "TSP510-02"] (mapv :code issues))
+            (pr-str issues))
+        (is (= [#{:class-dependency-not-found} #{:class-dependency-not-found} #{:class-dependency-not-found}
+                #{:class-not-found} #{:class-format}]
+               (mapv :reasons issues)))
+        (is (= (repeat 5 "t/unknown") (map #(main/type-at result "unlinked.clj" % 1) (range 2 7))))))))
+
+(deftest direct-reference-overloads-use-compiler-types
+  (with-class-fixture
+    "typespec/overloadfixture/Probe.java"
+    "package typespec.overloadfixture;
+     import java.io.Serializable;
+     public class Probe {
+       public static Number choose(Object x) { return 0; }
+       public static Integer choose(CharSequence x) { return 1; }
+       public static Long choose(String x) { return 2L; }
+       public static Integer ambiguous(CharSequence x) { return 1; }
+       public static Long ambiguous(Serializable x) { return 2L; }
+       public static Integer unrelated(String x) { return 1; }
+       public static Long unrelated(StringBuilder x) { return 2L; }
+       public static Integer tied(CharSequence x) { return 1; }
+       public static Long tied(Serializable x) { return 2L; }
+       public static String tied(Object x) { return \"fallback\"; }
+       public static Long number(long x) { return 1L; }
+       public static Integer number(int x) { return 2; }
+       public static String number(Object x) { return \"boxed\"; }
+       public Long inst(String x) { return 2L; }
+       public Number inst(Object x) { return 0; }
+     }"
+    identity
+    (fn []
+      (let [file (parse/parse-string "overloads.clj" "(ns overloads (:import typespec.overloadfixture.Probe))
+(Probe/choose \"text\")
+(Probe/choose nil)
+(let [x (identity \"text\")] (Probe/choose ^Object x))
+(Probe/ambiguous \"text\")
+(Probe/unrelated nil)
+(^[CharSequence] Probe/ambiguous \"text\")
+(.inst (Probe.) \"text\")
+(defn reflective [p] (when (instance? Probe p) (.inst p \"text\")))
+(Probe/tied \"text\")
+(Probe/number 1)
+(Probe/number Integer/MAX_VALUE)")
+            result (check/check-files [file] {})
+            issues (:diagnostics result)]
+        (is (= ["Long" "Long" "Number" "t/unknown" "t/unknown" "Integer" "Long" "t/unknown" "Long" "Integer"]
+               (mapv #(main/type-at result "overloads.clj" % 1) [2 3 4 5 6 7 8 10 11 12])))
+        (is (= [[5 "TSP7022"] [6 "TSP7022"] [9 "TSP7023"] [10 "TSP7022"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= ["review"] (mapv :risk (:fixes (first (filter #(= "TSP7023" (:code %)) issues))))))
+        (is (= ["(Ljava/io/Serializable;)Ljava/lang/Long;" "(Ljava/lang/CharSequence;)Ljava/lang/Integer;"]
+               (mapv :descriptor (:jvm-candidates (main/diag->json (first issues))))))))))
 
 (deftest field-metadata-keeps-method-lookup-and-does-not-initialize-the-class
   (let [file (parse/parse-string

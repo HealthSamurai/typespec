@@ -30,7 +30,7 @@
 | Conditional/mapped/template-literal types | Поддержаны | Не реализованы; не обязательны для первого выпуска | [Исследование](../features/TS-FLOW-RESEARCH.md) |
 | as const / satisfies | Сохранение литералов и проверка совместимости с сохранением исходного типа | `t/const` сохраняет литеральные элементы вложенных коллекций. `t/satisfies` проверяет поддерживаемые контракты | [F280](../features/F280-literal-preservation.md) |
 | Рекурсивные типы | Recursive aliases с ограничениями | Регулярные `s/keys`, коллекции и объединения сравниваются структурно; ошибка указывает путь до поля | [F295](../features/F295-recursive-types.md) |
-| Номинальные brands | Обычно паттерн через unique symbol и пересечение | В дизайне, не реализованы; brand не доказательство валидации | [F290](../features/F290-brands.md) |
+| Номинальные brands | Обычно паттерн через unique symbol и пересечение | Опциональные скалярные brands в сигнатурах и sidecar | [F290](../features/F290-brands.md) |
 | Уточнения runtime-предикатами | Произвольная логика валидатора статически не доказывается | s/and аппроксимируется; свидетельства валидации — план | [F260](../features/F260-opaque-refinements.md) |
 | Изменяемые контейнеры / variance | readonly и правила совместимости с известными компромиссами | Общая модель atom/volatile/channel пока отсутствует | [F340](../features/F340-mutation-and-variance.md) |
 | Java interop | JS APIs описываются declarations | Reflection-контракты, вывод номинального результата наследуемых generic-методов, platform-типы и частичные Java-перегрузки | [F510](../features/F510-jvm-contracts.md), [F520](../features/F520-java-overloads.md), [F530](../features/F530-java-generics-nullability.md) |
@@ -40,8 +40,8 @@
 | Модули и инкрементальность | Declarations, project references, incremental builds | sig есть; кэш интерфейсов и инвалидация ещё не реализованы | [F720](../features/F720-module-interfaces.md) |
 | Строгий режим | strict и отдельные опции; строгая политика зависит от конфигурации | --strict требует публичные сигнатуры; strict по ns — план | [F730](../features/F730-strict-namespaces.md) |
 | Подавление ошибок | @ts-ignore, @ts-expect-error; второй замечает отсутствие ошибки, но не задаёт конкретный код | ignore и unused-проверка есть; фильтр по коду не реализован | [F830](../features/F830-targeted-suppressions.md) |
-| Покрытие типами | Не стандартная команда tsc; возможны сторонние инструменты | Есть записи типов, но полноценного покрытия нет | [F810](../features/F810-type-coverage.md) |
-| Бюджет доверия | Не стандартная функция tsc | Счётчики есть; baseline/CI-gate пока нет | [F840](../features/F840-trust-budget.md) |
+| Покрытие типами | Не стандартная команда tsc; возможны сторонние инструменты | `coverage` учитывает выражения, выполненные проверки, неполные типы и доверие | [F810](../features/F810-type-coverage.md) |
+| Бюджет доверия | Не стандартная функция tsc | EDN baseline проверяет новые ошибки, допущения и регрессии публичных контрактов | [F840](../features/F840-trust-budget.md) |
 | CLI / редактор | tsc и language service | check/sig/type-at/JSON; полноценная LSP-интеграция — план | [F910](../features/F910-agent-and-editor.md) |
 
 ## Что делать первым

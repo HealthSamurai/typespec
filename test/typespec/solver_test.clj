@@ -17,12 +17,15 @@
     (is (= (t/prim :int) (get-in (invoke identity-t (t/prim :int)) [:type :arities 0 :ret])))))
 
 (deftest grammar-and-roundtrip
-  (doseq [f ['(t/all [a] [a :-> a]) '(t/all [(a :< number?)] [a :-> a])]]
+  (doseq [f ['(t/all [a] [a :-> a]) '(t/all [(a :< number?)] [a :-> a])
+             '(t/all [a] [a & a :-> a])
+             '(t/all [a b] ([a :-> a] [a & b :-> (s/nilable b)]))]]
     (is (= (t/show (parse f)) (t/show (parse (read-string (t/show (parse f))))))))
   (doseq [f ['(t/all [a a] [a :-> a]) '(t/all [a] [b :-> a])
-             '(t/all [(a :< b)] [a :-> a]) '(t/all [a] [a & a :-> a])
+             '(t/all [(a :< b)] [a :-> a]) '(t/all [a] [a & a a :-> a])
              '(t/all [a] [(t/all [b] [b :-> b]) :-> a])
-             '(t/all [a] ([a :-> a] [a a :-> a]))]]
+             '(t/all [a] ([a :-> a] [a :-> a]))
+             '(t/all [a] ([a & a :-> a] [a a & a :-> a]))]]
     (is (thrown? clojure.lang.ExceptionInfo (parse f)))))
 
 (deftest bounded-and-rigid
@@ -131,6 +134,21 @@
     (is (= :mismatch (:status (s/solve {} (s/constrain state (keys-t {} {:value (t/prim :int)}) target :field)))))
     (is (= :inconclusive (:status (s/solve {} (s/constrain state (keys-t {} {}) (keys-t {} {:value v}) :field)))))
     (is (= :proved (:status (s/solve {} (s/constrain state (keys-t {} {:value (t/prim :int)}) (keys-t {} {:value v}) :field)))))))
+
+(deftest indexed-map-evidence-keeps-length-and-unknown-tails
+  (let [expected (parse '(t/all [a] [(s/map-of string? a :min-count 1) :-> a]))
+        typed (parse '(s/map-of string? int? :min-count 1))
+        one-key (assoc (keys-t {"hint" (t/prim :int)} {}) :complete-keys? true)
+        empty-map (assoc (keys-t {} {}) :complete-keys? true)]
+    (is (= :proved (:status (invoke expected typed))))
+    (is (= :proved (:status (invoke expected one-key))))
+    (is (= (t/prim :int) (get-in (invoke expected one-key) [:type :arities 0 :ret])))
+    (is (= :mismatch (:status (invoke expected empty-map))))
+    (is (= #{:collection-length} (get-in (invoke expected empty-map) [:issues 0 :reasons])))
+    (let [result (invoke expected (dissoc one-key :complete-keys?))]
+      (is (= :inconclusive (:status result)))
+      (is (= #{:key-presence} (get-in result [:issues 0 :reasons])))
+      (is (= (set (keys (:substitution result))) (:uncertain result))))))
 
 (deftest named-bounds-and-post-substitution-refs
   (let [env {:specs {:test/numeric {:type (t/prim :number)}}}

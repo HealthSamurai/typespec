@@ -1,7 +1,8 @@
 (ns typespec.diagnostics-regression-test
   (:require [clojure.test :refer [deftest is testing]]
             [typespec.parse :as parse]
-            [typespec.check :as check]))
+            [typespec.check :as check]
+            [typespec.main :as main]))
 
 (defn result [source & [opts]]
   (check/check-files [(parse/parse-string "src/sample.clj" (str "(ns sample)\n" source))] (or opts {})))
@@ -84,3 +85,88 @@
 
 (deftest incomplete-diagnostic-is-a-known-code
   (is (= ["TSP2578"] (codes "#_(t/ignore TSP210-01 \"known limitation\") (inc 1)"))))
+
+(deftest ignore-policy-preserves-protected-diagnostics
+  (let [opts {:forbid-ignore #{'TSP2345}}
+        targeted "#_(t/ignore TSP2345 \"blocked\") (inc \"bad\")"
+        broad "#_(t/ignore \"legacy\") (do (inc \"bad\") (inc))"]
+    (is (= ["TSP830-02" "TSP2345"] (codes targeted opts)))
+    (is (= ["TSP2345"] (codes broad opts)))
+    (is (= ["TSP2578" "TSP2345"]
+           (codes "#_(t/ignore \"legacy\") (inc \"bad\")" opts)))
+    (is (= ["TSP830-01" "TSP2345"]
+           (codes "#_(t/ignore TSP2345 \"\") (inc \"bad\")" opts)))))
+
+(deftest ignore-audit-records-original-diagnostics-and-their-owner
+  (let [source "#_(t/ignore TSP2345 \"outer\")
+(do #_(t/ignore TSP2345 \"inner\") (inc \"a\") (inc \"b\") (inc))"
+        opts {:audit-ignores true :levels {'TSP2345 :off}}
+        {:keys [ignore-audit trust diagnostics]} (result source opts)
+        events (:suppressed ignore-audit)
+        diags (mapv :diagnostic events)
+        directives (mapv :directive events)]
+    (is (= ["TSP2554"] (mapv :code diagnostics)))
+    (is (= 2 (:ignore trust) (:directives ignore-audit) (:used ignore-audit)))
+    (is (= ["inner" "outer"] (mapv :reason directives)))
+    (is (= [3 2] (mapv (comp :row :pos) directives)))
+    (is (= [:error :error] (mapv :severity diags)))
+    (is (= 2 (count (set (map :id diags)))))
+    (is (= ignore-audit (:ignore-audit (result source (dissoc opts :levels)))))
+    (is (not (contains? (result source) :ignore-audit)))
+    (let [json (#'main/ignore-audit->json ignore-audit)]
+      (is (= "error" (get-in json [:suppressed 0 :diagnostic :severity])))
+      (is (= [3 7] (get-in json [:suppressed 0 :directive :range :start]))))))
+
+(deftest nil-to-string-lint-uses-resolved-calls-and-current-types
+  (let [api (parse/parse-string "src/api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::nullable (s/nilable string?))
+(s/def ::alias ::nullable)
+(defn check-strings {:t/sig '[::alias :-> string?]} [x]
+  (clojure.core/str x)
+  (if (some? x) (str x) \"missing\")
+  (if (nil? x) \"missing\" (str x))
+  (str x))
+(defn hinted [^String x] (str x))
+(defn opaque [x] (str x))
+(defn unchecked {:t/sig '[any? :-> string?]} [x] (str x))
+(str (.getName (Class/forName \"java.lang.String\")))
+(str (if (odd? (rand-int 2)) nil (System/getProperty \"unknown\")))
+(str)
+(str nil false)
+(str false)
+(apply str [nil])
+(let [f str] (f nil))
+(let [str identity] (str nil))
+(-> nil str)
+(if false (str nil) \"unreachable\")
+(str (throw (Exception.)))
+#_(t/ignore TSP820-01 \"Intentional empty string\") (str nil)
+(str nil)
+(defn mixed-platform [^String x flag] (str (if flag nil x)))")
+        shadow (parse/parse-string "src/shadow.clj" "(ns shadow (:refer-clojure :exclude [str]))
+(defn str [x] x)
+(str nil)
+(clojure.core/str nil)")
+        renamed (parse/parse-string "src/renamed.clj" "(ns renamed (:refer-clojure :rename {str render}))
+(render nil)")
+        opts {:levels {'TSP820-01 :warning}}
+        run #(check/check-files [api shadow renamed] %)
+        lint #(filterv (fn [d] (= "TSP820-01" (:code d))) (:diagnostics %))
+        warnings (lint (run opts))
+        strict (lint (run (assoc opts :strict-nil true)))]
+    (is (= [["src/api.clj" 5] ["src/api.clj" 8] ["src/api.clj" 13] ["src/api.clj" 24]
+            ["src/renamed.clj" 2] ["src/shadow.clj" 4]]
+           (mapv (juxt :file (comp :row :pos)) warnings))
+        (pr-str warnings))
+    (is (= warnings strict))
+    (is (every? #(= :warning (:severity %)) warnings))
+    (is (= [:error :error :error :error :error :error]
+           (mapv :severity (lint (run {:levels {'TSP820-01 :error}})))))
+    (is (empty? (lint (run {}))))
+    (is (empty? (lint (run {:levels {'TSP820-01 :off}}))))
+    (is (not-any? #(= "TSP2578" (:code %)) (:diagnostics (run opts))))
+    (let [diagnostic (nth warnings 3)
+          json (main/diag->json diagnostic)]
+      (is (= {:start [24 6] :end [24 9]} (:range json)))
+      (is (= (:id diagnostic) (:id json)))
+      (is (not (contains? json :fixes))))))

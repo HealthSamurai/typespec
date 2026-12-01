@@ -95,6 +95,7 @@ clojure -M:check check --root demo        # a small clinic app with 23 planted m
 clojure -M:check check --root demo --json
 clojure -M:check sig clinic.billing --root demo
 clojure -M:check type-at src/clinic/patients.clj:57:9 --root demo
+clojure -M:check coverage --root demo --trust
 clojure -M:test                           # compares the output with the expected files
 ```
 
@@ -109,6 +110,13 @@ To hide unknown-type warnings during adoption, put this rule in your project's `
 `check` keeps errors and warnings with other reasons visible and reports
 how many warnings it hid. Use `typespec check --show-suppressed-warnings`
 to bypass this filter for one run. [Warning configuration](docs/reference.md#7-configuration)
+
+Use `{:typespec/strict :local}` on an `ns` form for namespace-scoped
+checking, or `:transitive` to include static source dependencies. To
+adopt Typespec in CI, capture the accepted revision with `typespec baseline`
+and set `:baseline "baseline.edn"` in `typespec.edn`. The check reports
+known errors and blocks new errors, new trust sites, and contract
+regressions. [Configuration](docs/reference.md#7-configuration)
 
 **Where the prototype takes types from**, in this order:
 
@@ -140,7 +148,7 @@ These check all nine production source files in `pg` and all eight in `http`. Th
 
 The Ring Core audit checks all 28 Clojure sources in the pinned release with the standard `check` command. [Ring Core results and reproduction](docs/ring-core-check.md)
 
-**What does not work yet:** higher-rank generics and general generic overload inference, `reify`/`proxy`/protocols/multimethods, arbitrary project macro expansion, automatic declaration discovery and library-version matching, per-namespace caching and the daemon, `fix` and `annotate`, the trust budget in CI. Undescribed project macros remain incomplete; configured macro contracts are trusted assumptions, not verification of the macro implementation. Java classes are read by reflection, not from bytecode. JVM arrays in `join` and regex-group-specific callback inference remain outside the string contracts' supported scope.
+**What does not work yet:** higher-rank generics and general generic overload inference, `reify`/`proxy`/protocols/multimethods, arbitrary project macro expansion, automatic declaration discovery and library-version matching, per-namespace caching and the daemon, `fix` and `annotate`. Undescribed project macros remain incomplete; configured macro contracts are trusted assumptions, not verification of the macro implementation. Java classes are read by reflection, not from bytecode. JVM arrays in `join` and regex-group-specific callback inference remain outside the string contracts' supported scope.
 
 **First run on real code.** Three modules of an internal library (5,800 lines, almost no specs) check in 1–4 seconds each, JVM start included. The result is 1 error and 39 warnings. The error is real: a `BufferedReader` is passed to a parameter hinted `^InputStream`, a `ClassCastException` at run time. The warnings are reflective calls and undescribed project macros. Code without specs gives the checker little to work with, so little is reported; getting to zero false errors took about ten fixes to the checker.
 
@@ -321,7 +329,7 @@ with-tax       [:clinic/invoice number? :-> number?]   ; from the body
 | Platform types | `lib.d.ts`, maintained separately from the runtime | Java types read from bytecode | + |
 | Nominal types | no (brands by convention) | records and Java classes; `t/brand` (optional) | + |
 | Runtime validation | a separate tool (zod, io-ts) | the same `s/def` validates at run time | + |
-| Mutation and variance | `readonly`, known unsound spots | data is immutable; atoms and channels are invariant | + |
+| Mutation and variance | `readonly`, known unsound spots | persistent data is immutable. Typed atoms and volatiles are invariant | + |
 | Macros | none in the language | must be described (`:lint-as`, hooks); weaker inside custom DSLs | − |
 | Dynamic code | `eval` is rare | REPL redefinition, `binding`, `resolve` are common; typed as `t/unknown` | − |
 | Data DSLs | typed builders and JSX are common | honeysql, hiccup, Integrant configs are typed as plain data, not by meaning | − |

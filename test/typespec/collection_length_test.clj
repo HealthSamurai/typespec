@@ -18,6 +18,38 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- at [r row] (main/type-at r "length.clj" row 1))
 
+(deftest core-lazy-producers-retain-sequential-proof
+  (let [result (checked "(defn accept {:t/sig '[(s/coll-of int? :kind sequential?) :-> any?]} [xs] xs)
+(accept (for [x [1]] x))
+(accept (concat [1] [2]))
+(accept (mapcat vector [1]))
+(accept (map-indexed (fn [i _] i) [1]))
+(accept (keep identity [1 nil]))
+(accept (keep-indexed (fn [i _] i) [1]))
+(accept (interpose 0 [1 2]))
+(accept (iterate inc 1))
+(accept (lazy-seq [1]))
+(accept (lazy-seq []))
+(accept (take 0 [1]))
+(accept (take-while int? [1]))
+(accept (drop-while nil? [nil 1]))
+(accept (first (split-with int? [1 2])))
+(defn accept-groups {:t/sig '[(s/coll-of (s/coll-of int? :kind sequential?) :kind sequential?) :-> any?]} [xs] xs)
+(accept-groups (partition-all 2 [1 2 3]))
+(defn arbitrary {:t/sig '[(s/coll-of int? :kind seq?) :-> any?]} [xs] (accept xs))")]
+    (is (= [[19 "TSP210-01" #{:sequence-kind}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest concat-retains-small-keyword-domains-across-optional-sources
+  (let [result (checked "(defn accept {:t/sig '[(s/coll-of #{:distinct :sum :avg} :kind sequential?) :-> any?]} [xs] xs)
+(defn valid {:t/sig '[boolean? :-> any?]} [flag]
+  (accept (concat [:distinct] (when flag [:sum :avg]))))
+(accept (concat [:distinct] [:bad]))")]
+    (is (= [[5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest sequential-collection-contracts-check-kind-size-and-items
   (let [source (parse/parse-string "api.clj"
                  "(ns api (:require [clojure.spec.alpha :as s]))
@@ -143,6 +175,36 @@
     (is (= "0 is not assignable to :api/two (2)" (:message (first issues)))))
   (is (= 2 (count "🐈")))
   (is (= Integer (class (count [1 2])))))
+
+(deftest count-carries-bounded-lengths-into-integer-contracts
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::text (s/and string? #(<= 2 (count %) 4)))
+(s/def ::values (s/coll-of int? :kind vector? :min-count 2 :max-count 4))
+(s/fdef width :args (s/cat :x ::text) :ret (s/int-in 2 5))
+(defn width [x] (count x))
+(s/fdef value-count :args (s/cat :x (s/nilable ::values)) :ret (t/or #{0} (s/int-in 2 5)))
+(defn value-count [x] (count x))
+(s/fdef map-size :args (s/cat :x (s/map-of keyword? int? :max-count 4)))
+(defn map-size [x] (count x))
+(s/fdef wrong-width :args (s/cat :x ::text) :ret (s/int-in 5 7))
+(defn wrong-width [x] (count x))
+(s/fdef unknown-width :args (s/cat :x string?) :ret (s/int-in 2 5))
+(defn unknown-width [x] (count x))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef size :args (s/cat :n (s/int-in 0 5)) :ret int?)
+(defn size [n] n)
+(size (a/map-size {:a 1}))
+(a/width \"😀\")
+(a/width \"a\")
+(a/value-count nil)
+(a/value-count [1])")
+        issues (:diagnostics (check/check-files [client api] {:strict-nil true}))]
+    (is (= [["api.clj" 11 "TSP2322"] ["api.clj" 13 "TSP210-01"]
+            ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= #{:integer-range} (:reasons (second issues)))))
+  (is (= [2 3 4] (mapv count ["😀" "abc" "😀😀"]))))
 
 (deftest count-checks-direct-and-higher-order-jvm-inputs
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

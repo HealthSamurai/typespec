@@ -22,6 +22,23 @@
   (is (false? (t/sub? {} {:t :coll :of t/unknown} {:t :coll :of string-t})))
   (is (false? (t/sub? {} (t/union t/unknown string-t) string-t))))
 
+(deftest bottom-requires-evidence-even-with-a-type-escape
+  (let [tracked {::t/track-bypasses? true}
+        explicit (t/with-assumption t/any :any)]
+    (is (= :mismatch (:status (t/sub-result tracked explicit t/never))))
+    (is (= {:status :inconclusive :reasons #{:unknown}} (t/sub-result tracked t/unknown t/never)))
+    (is (= #{:any} (:assumptions (t/sub-result tracked explicit string-t))))
+    (is (= #{:any-contract}
+           (:assumptions (t/sub-result tracked {:t :coll :of t/any} {:t :coll :of string-t}))))
+    (is (nil? (:assumptions (t/sub-result tracked explicit t/unknown))))))
+
+(deftest literal-brand-bases-round-trip
+  (let [ctx {:brands true :fail #(throw (ex-info "Unexpected invalid brand" {:form %}))}
+        source '(t/brand #{"staff"} :domain/id)
+        type (t/parse-type ctx source)]
+    (is (= source (read-string (t/show type))))
+    (is (= type (t/parse-type ctx (read-string (t/show type)))))))
+
 (deftest finite-proof-budget
   (is (false? (binding [t/*depth* 13] (t/sub? {} string-t string-t))))
   (let [nest (fn [x] (nth (iterate #(hash-map :t :coll :of %) x) 20))]

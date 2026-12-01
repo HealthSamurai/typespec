@@ -50,17 +50,23 @@
                  [seen order])))
            [#{} []] (keys graph))))
 
-(defn- cyclic-components [graph reverse-edges]
-  (loop [order (rseq (finish-order graph)) seen #{} cycles []]
+(defn dependency-components
+  "Strongly connected components in dependency-first order."
+  ([graph] (dependency-components graph (reverse-graph graph)))
+  ([graph reverse-edges]
+   (loop [order (rseq (finish-order graph)) seen #{} components ()]
     (if-let [node (first order)]
       (if (contains? seen node)
-        (recur (next order) seen cycles)
+        (recur (next order) seen components)
         (let [component (reachable reverse-edges [node] seen)
               members (sort component)]
-          (recur (next order) (into seen component)
-                 (cond-> cycles
-                   (or (next members) (contains? (graph node) node)) (conj members)))))
-      (sort-by first cycles))))
+          (recur (next order) (into seen component) (conj components members))))
+      components))))
+
+(defn- cyclic-components [graph reverse-edges]
+  (sort-by first
+           (filter (fn [[node :as members]] (or (next members) (contains? (graph node) node)))
+                   (dependency-components graph reverse-edges))))
 
 (defn- cycle-witness [graph component]
   (let [start (first component)
@@ -177,15 +183,23 @@
   (let [required (sort-by pr-str (keys (:req b)))
         optional (sort-by pr-str (keys (:opt b)))
         unchecked (set (filter #(presence-unchecked? a %) required))
-        source-field #(or (get (:req a) %) (get (:opt a) %))]
-    (if-let [[missing] (seq (remove #(or (contains? (:req a) %) (contains? unchecked %)) required))]
-      (assoc (mismatch a b) :path [missing] :missing-key missing)
-      (cond-> {:all (into (mapv (fn [k] [k (or (source-field k) {:t :unknown}) (get (:req b) k)]) required)
-                          (for [k optional
-                                :let [source (or (source-field k) (when strict-contracts? {:t :any}))]
-                                :when source]
-                            [k source (get (:opt b) k)]))}
-        (seq unchecked) (assoc :incomplete-reasons #{:key-presence})))))
+        source-field #(or (get (:req a) %) (get (:opt a) %))
+        extra (when (:exact-keys? b)
+                (seq (sort-by pr-str (for [[k v] (concat (:req a) (:opt a))
+                                           :when (and (not= :never (:t v))
+                                                      (not (or (contains? (:req b) k) (contains? (:opt b) k))))]
+                                       k))))
+        missing (seq (remove #(or (contains? (:req a) %) (contains? unchecked %)) required))]
+    (cond
+      missing (assoc (mismatch a b) :path [(first missing)] :missing-key (first missing))
+      extra (assoc (mismatch a b) :path [(first extra)] :unexpected-key (first extra))
+      :else (cond-> {:all (into (mapv (fn [k] [k (or (source-field k) {:t :unknown}) (get (:req b) k)]) required)
+                                (for [k optional
+                                      :let [source (or (source-field k) (when strict-contracts? {:t :any}))]
+                                      :when source]
+                                  [k source (get (:opt b) k)]))}
+              (or (seq unchecked) (and (:exact-keys? b) (not (:complete-keys? a))))
+              (assoc :incomplete-reasons #{:key-presence})))))
 
 (defn- collection-obligation [a b leaf]
   (let [actual (:items a)

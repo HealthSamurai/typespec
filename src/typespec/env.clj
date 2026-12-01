@@ -1,11 +1,14 @@
 (ns typespec.env
   "Collects declarations from source text: s/def, s/fdef, {:t/sig ...}, type hints. No code is loaded."
-  (:require [typespec.parse :as parse]
+  (:require [clojure.string :as str]
+            [typespec.parse :as parse]
             [typespec.types :as t]
             [typespec.length :as length]
             [typespec.core-types :as core]
             [typespec.recursive-types :as recursive]
+            [typespec.contract-sources :as contract-sources]
             [typespec.type-operators :as operators]
+            [typespec.associated :as associated]
             [typespec.externs :as externs]))
 
 (defn resolve-sym
@@ -32,27 +35,37 @@
 (defn attr-get [attr k]
   (some (fn [[kn vn]] (when (= k (:val kn)) vn)) (partition 2 (:children attr))))
 
-(defn tag-node
-  "The supported type hint from reader metadata, with outer metadata taking precedence."
+(defn raw-tag-node
+  "The effective :tag metadata entry, with outer metadata taking precedence."
   [node]
-  (let [tag (some (fn [m]
-                    (case (:op m)
-                      (:sym :str) m
-                      :map (attr-get m :tag)
-                      :kw (when (= :tag (:val m)) m)
-                      nil))
-                  (:meta node))]
-    (when (or (= :sym (:op tag)) (array-descriptor-node? tag))
-      tag)))
+  (some (fn [m]
+          (case (:op m)
+            (:sym :str) m
+            :map (attr-get m :tag)
+            :kw (when (= :tag (:val m)) m)
+            nil))
+        (:meta node)))
+
+(defn tag-node [node]
+  (let [tag (raw-tag-node node)]
+    (if (and (= :quote (:op tag)) (= :sym (:op (first (:children tag)))))
+      (first (:children tag))
+      (when (#{:sym :str} (:op tag)) tag))))
 
 (def ^:private array-hint-classes
   {'booleans "[Z" 'bytes "[B" 'chars "[C" 'shorts "[S" 'ints "[I"
    'longs "[J" 'floats "[F" 'doubles "[D" 'objects "[Ljava.lang.Object;"})
 
 (defn hint-class [file tag]
-  (or (array-hint-classes (:val tag))
-      (when (and (array-descriptor-node? tag) (t/load-class (:val tag))) (:val tag))
-      (when (= :sym (:op tag)) (t/resolve-class (:imports file) (:val tag)))))
+  (when (#{:sym :str} (:op tag))
+    (let [value (:val tag)]
+      (or (array-hint-classes (if (string? value) (symbol value) value))
+          (when (and (array-descriptor-node? tag) (t/load-class value)) value)
+          (when (= "void" (str value)) "void")
+          (t/resolve-class (:imports file) value)))))
+
+(defn primitive-tag? [tag]
+  (or (t/primitives (str (:val tag))) (= "void" (str (:val tag)))))
 
 (defn hint-type [file node]
   (when-let [tag (tag-node node)]
@@ -64,7 +77,7 @@
     {:tag (tag-node params) :type type}
     (let [tag (tag-node name)]
       ;; A primitive tag on the name does not define the arity's return.
-      (when-not (some-> tag :val str t/primitives)
+      (when-not (primitive-tag? tag)
         (when-let [type (hint-type file name)]
           {:tag tag :type type})))))
 
@@ -79,11 +92,15 @@
 (defn defn-parts [node]
   (let [[h nm & more] (:children node)
         [doc more] (if (= :str (:op (first more))) [(first more) (rest more)] [nil more])
-        [attr more] (if (= :map (:op (first more))) [(first more) (rest more)] [nil more])]
-    {:name nm
+        [attr more] (if (= :map (:op (first more))) [(first more) (rest more)] [nil more])
+        final-attr (when (and (= :list (:op (first more))) (= :map (:op (last more)))) (last more))
+        attr-tag (or (attr-get final-attr :tag) (attr-get attr :tag))]
+    {:name (cond-> nm attr-tag
+             (update :meta #(cons {:op :map :children [{:op :kw :val :tag} attr-tag]} %)))
      :private? (boolean (or (#{'defn- 'clojure.core/defn-} (:val h))
                             (some #(= :private (:val %)) (:meta nm))))
      :attr attr
+     :final-attr final-attr
      :arities (function-arities more)}))
 
 (defn defmethod-parts [node]
@@ -185,6 +202,22 @@
                   :when (= :sym op)
                   :let [resolved (resolve-sym file val)]]
               (if (qualified-symbol? resolved) resolved (symbol (str (:ns file)) (name resolved))))))
+
+(defn- source-class-protocol-methods [file declarations]
+  (loop [[form & more] declarations, target nil, implementations {}]
+    (if (nil? form)
+      implementations
+      (let [[method parameters] (:children form)]
+        (case (:op form)
+          :sym (let [resolved (resolve-sym file (:val form))]
+                 (recur more (if (qualified-symbol? resolved) resolved (symbol (str (:ns file)) (name resolved)))
+                        implementations))
+          :list (let [{:keys [fixed rest]} (when (= :vector (:op parameters)) (split-params parameters))]
+                  (recur more target
+                         (cond-> implementations
+                           (and target (= :sym (:op method)) (seq fixed) (nil? rest))
+                           (update target (fnil conj #{}) [(:val method) (count fixed)]))))
+          (recur more target implementations))))))
 
 (defn- source-zero-arg-methods [declarations]
   (into #{}
@@ -311,6 +344,7 @@
                           (assoc-in [:qualified (symbol class-name)] class-name)
                           (assoc-in [:interfaces class-name] interfaces)
                           (assoc-in [:protocol-references class-name] (source-class-protocol-references file declarations))
+                          (assoc-in [:protocol-methods class-name] (source-class-protocol-methods file declarations))
                           (assoc-in [:constructors class-name] (source-constructors file operator fields class-name interfaces))
                           (assoc-in [:instance-fields class-name] (source-instance-fields file operator fields))
                           (assoc-in [:zero-arg-methods class-name] (source-zero-arg-methods declarations))
@@ -744,7 +778,7 @@
 
 (defn type-ctx [file fail]
   (assoc (select-keys file [:ns :aliases :refers :imports :refer-clojure :defined-symbols
-                           :local-source-class-names :brands :literal-var-values])
+                           :local-source-class-names :brands :validated-specs :literal-var-values])
          :fail fail))
 
 (defn- map-pattern-keys
@@ -759,13 +793,16 @@
           :let [nsp (or (namespace (:val k)) (namespace (:val s)))]]
       [(keyword nsp (name (:val s))) (and (= "keys!" (name (:val k))) (not missing?))])))
 
-(defn pre-conditions
-  "Test nodes of {:pre [...]} at the start of a function body."
-  [body]
-  (let [m (first body)]
-    (when (and (= :map (:op m)) (next body))
-      (some (fn [[k v]] (when (and (= :pre (:val k)) (= :vector (:op v))) (:children v)))
-            (partition 2 (:children m))))))
+(defn function-conditions
+  "Split conditions from the executable body, using the same source precedence as fn."
+  [params body]
+  (let [leading-map? (and (= :map (:op (first body))) (next body))
+        entries (if leading-map? (take 1 body) (filter #(= :map (:op %)) (:meta params)))
+        pre (some #(attr-get % :pre) entries)]
+    {:forms (if leading-map? (next body) body)
+     :pre pre
+     :tests (when (#{:vector :list} (:op pre)) (:children pre))
+     :post (some #(attr-get % :post) entries)}))
 
 (def ^:private pre-preds
   '{string? :string number? :number keyword? :keyword boolean? :boolean
@@ -788,16 +825,19 @@
       (or (t/core-name file sym) (let [resolved (resolve-sym file sym)]
                                   (when (namespace resolved) resolved))))))
 
-(defn- parameter-bindings [pattern]
+(defn parameter-bindings
+  "Local names introduced by a binding pattern."
+  [pattern]
   (case (:op pattern)
     :sym (when (not= '& (:val pattern)) [(:val pattern)])
     :vector (mapcat parameter-bindings (:children pattern))
     :map (mapcat (fn [[k v]]
                    (case (when (= :kw (:op k)) (name (:val k)))
                      "or" nil
-                     "as" (parameter-bindings v)
-                     ("keys" "strs" "syms")
-                     (for [{:keys [op val]} (:children v) :when (#{:sym :kw} op)]
+                     ("as" "select" "excess" "all" "missing") (parameter-bindings v)
+                     "req!" (mapcat (comp parameter-bindings first) (partition 2 (:children v)))
+                     ("keys" "strs" "syms" "keys!" "strs!" "syms!")
+                     (for [{:keys [op val]} (take-while #(not= '& (:val %)) (:children v)) :when (#{:sym :kw} op)]
                        (symbol (name val)))
                      (parameter-bindings k)))
                  (partition 2 (:children pattern)))
@@ -966,7 +1006,7 @@
 (defn pre-facts
   "Facts about parameter bindings with their source conditions from supported :pre forms."
   [env file params body]
-  (when-let [tests (seq (pre-conditions body))]
+  (when-let [tests (seq (:tests (function-conditions params body)))]
     (let [bindings (frequencies (parameter-bindings params))
           file (update file :locals #(into (set %) (keys bindings)))
           facts (mapcat #(concat (condition-facts env file %) (precondition-key-facts env file %)) tests)
@@ -978,6 +1018,36 @@
           sizes (when (seq value-types) (mapcat #(sized-value-facts file value-types %) tests))]
       (filter #(= 1 (get bindings (first %)))
               (concat facts sizes)))))
+
+(defn malformed-precondition? [pre]
+  (#{:bool :char :kw :num :regex :sym} (:op pre)))
+
+(defn unchecked-preconditions
+  "Find conditions whose truth cannot be represented by the extracted facts."
+  [env file params pre tests facts]
+  (let [file (update file :locals #(into (set %) (parameter-bindings params)))
+        checked? (fn [[_ type _ path]]
+                   (or (and path (nil? type))
+                       (and type (not-any? #(or (#{:unknown :any} (:t %))
+                                                (::t/unchecked-contract (meta %))
+                                                (::t/sampled-spec (meta %)))
+                                           (t/members env type)))))
+        known-tests (comp (filter checked?) (map #(nth % 2)))]
+    (letfn [(missing [known test]
+              (let [head (precondition-head file test)
+                    args (next (:children test))]
+                (cond
+                  (= 'and head) (mapcat (partial missing known) args)
+                  (and (= 'or head) (contains? known test))
+                  (mapcat (fn [branch]
+                            (missing (into known known-tests (concat (condition-facts env file branch)
+                                                                     (precondition-key-facts env file branch)))
+                                     branch)) args)
+                  (or (contains? known test) (and (= :bool (:op test)) (= true (:val test)))) []
+                  :else [test])))]
+      (if (and pre (not (or (#{:nil :vector :list} (:op pre)) (malformed-precondition? pre))))
+        [pre]
+        (mapcat (partial missing (into #{} known-tests facts)) tests)))))
 
 (defn- precondition-domain [ty]
   (case (:t ty)
@@ -998,6 +1068,9 @@
             (cond
               (= :nil (:t left)) (not (t/may-be-nil-leaf? right))
               (= :nil (:t right)) (not (t/may-be-nil-leaf? left))
+              (= :lit (:t left) (:t right)) (not= (:val left) (:val right))
+              (and (:int-range left) (:int-range right))
+              (= t/never (t/intersect-int-ranges [(:int-range left) (:int-range right)]))
               :else (let [a (precondition-domain left) b (precondition-domain right)
                           left-qualified (t/name-qualification left)
                           right-qualified (t/name-qualification right)]
@@ -1005,6 +1078,12 @@
                                             (and (#{:keyword :symbol} a)
                                                  (some? left-qualified) (some? right-qualified)
                                                  (not= left-qualified right-qualified))))))))))
+
+(defn precondition-conflict?
+  "True when a known input type and an assertion fact have no possible common value."
+  [env declared fact]
+  (and declared fact (not= t/never declared)
+       (incompatible-preconditions? (assoc env :strict-nil true) declared fact)))
 
 (defn- intersect-precondition [env previous type]
   (cond
@@ -1165,7 +1244,7 @@
 (defn- positional-pattern-type [env file params node body delegated-nil?]
   (let [type (pattern-type env file node)]
     (if (and (= :map (:t type)) (:inferred type) (empty? (:req type))
-             (not (seq (pre-conditions body)))
+             (not (seq (:tests (function-conditions params body))))
              (or delegated-nil? (not (uses-map-alias? node body))
                  (nil-safe-map-alias? file params node body)
                  (guard-skips-map-alias-on-nil? file params node body)))
@@ -1245,6 +1324,21 @@
                   :when (and (= :nil (:op argument)) (empty? (:meta argument)) (empty? (:directives argument)))]
               [(count args) index])))))
 
+(defn- precondition-origins [env file facts params types]
+  (into {}
+        (keep-indexed
+         (fn [index {:keys [op val]}]
+           (when (= :sym op)
+             (let [origins (for [[param fact test path] facts
+                                 :when (and (= val param) (nil? path) (= (nth types index) fact))
+                                 :let [spec (when (= :ref (:t fact)) (get-in env [:specs (:name fact)]))]
+                                 origin (cond-> [{:file (:file file) :pos (:pos test) :message "parameter precondition"}]
+                                          (and (:file spec) (:pos spec))
+                                          (conj (assoc (select-keys spec [:file :pos]) :message "Spec used by precondition")))]
+                             origin)]
+               (when (seq origins) [index (vec (distinct origins))])))))
+        params))
+
 (defn- hints-sig [env file parts conflict!]
   (let [delegated-nil (delegated-nil-positions env file parts)]
     {:t :fn
@@ -1253,21 +1347,23 @@
                                facts (pre-facts env file params body)
                                pre (pre-types env params facts conflict!)
                                field-facts (group-by first (filter #(nth % 3 nil) facts))
-                               forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))]]
-                     (cond-> {:params (mapv (fn [index node]
-                                              (or (:declared-parameter-type node)
-                                                  (let [name (case (:op node)
-                                                               :sym (:val node)
-                                                               :map (:val (attr-get node :as))
-                                                               nil)
-                                                        type (or (when (= :sym (:op node)) (get pre name))
-                                                                 (precondition-map-fields
-                                                                  env node (positional-pattern-type env file params node body (forwarded? index)) pre))]
-                                                    (apply-precondition-fields env type (get field-facts name) 0 conflict!))))
-                                            (range) fixed)
-                              :ret (or (:declared-return-type (:name parts))
-                                       (:type (return-hint file (:name parts) params))
-                                       t/unknown)}
+                               forwarded? #(and (not rest) (contains? delegated-nil [(count fixed) %]))
+                               types (mapv (fn [index node]
+                                             (or (:declared-parameter-type node)
+                                                 (let [name (case (:op node)
+                                                              :sym (:val node)
+                                                              :map (:val (attr-get node :as))
+                                                              nil)
+                                                       type (or (when (= :sym (:op node)) (get pre name))
+                                                                (precondition-map-fields
+                                                                 env node (positional-pattern-type env file params node body (forwarded? index)) pre))]
+                                                   (apply-precondition-fields env type (get field-facts name) 0 conflict!))))
+                                           (range) fixed)
+                               origins (when (seq facts) (precondition-origins env file facts fixed types))]]
+                     (cond-> {:params types :ret (or (:declared-return-type (:name parts))
+                                                     (:type (return-hint file (:name parts) params))
+                                                     t/unknown)}
+                       (seq origins) (vary-meta assoc ::precondition-origins origins)
                        (= :map (:op rest))
                        (assoc :kwargs
                               (apply-precondition-fields
@@ -1275,14 +1371,14 @@
                                (get field-facts (:val (attr-get rest :as))) 0 conflict!))
                        (and rest (not= :map (:op rest))) (assoc :rest t/unknown))))}))
 
-(defn- note [diags file node code msg]
-  (swap! diags conj {:code code :file (:file file) :pos (:pos node) :message msg}))
+(defn- note [diags file node code msg & [details]]
+  (swap! diags conj (merge {:code code :file (:file file) :pos (:pos node) :message msg} details)))
 
 (defn- operator-errors [diags file pos]
   (fn [code form message]
     (note diags file {:pos (or (:typespec/pos (meta form)) pos)} code message)))
 
-(defn- source-signature [file node diags]
+(defn- source-signature [file node spec-definitions diags]
   (when node
     (let [[head value & extra] (:children node)
           quoted (case (:op node)
@@ -1295,7 +1391,15 @@
               fail (fn [form]
                      (vreset! failed? true)
                      (note diags file node "TSP9001" (str "not a type: " (pr-str form))))
-              ctx (assoc (type-ctx file fail) :operator-error (operator-errors diags file (:pos node)))
+              operator-error (operator-errors diags file (:pos node))
+              ctx (assoc (type-ctx file fail)
+                         :spec-definitions spec-definitions
+                         :key-conflict (fn [code form message]
+                                         (vreset! failed? true)
+                                         (operator-error code form message))
+                         :operator-error (fn [code form message]
+                                           (vreset! failed? true)
+                                           (operator-error code form message)))
               data (parse/node->data quoted true)
               type (if (and (seq? data) (seq data) (every? vector? data))
                      (t/parse-sig ctx data)
@@ -1303,7 +1407,9 @@
               function (if (= :all (:t type)) (:body type) type)]
           (cond
             (and (= :fn (:t function)) (seq (:arities function)))
-            (cond-> type @failed? (vary-meta assoc ::incomplete-signature true))
+            (cond-> type
+              (= :fn (:t type)) (dissoc :ret)
+              @failed? (vary-meta assoc ::incomplete-signature true))
 
             (not @failed?) (do (note diags file node "TSP9001" ":t/sig must declare a function type")
                                nil)))))))
@@ -1335,6 +1441,29 @@
                                                          [(count fixed)
                                                           {:params (mapv #(or (hint-type file %) t/unknown) fixed)
                                                            :ret (or (hint-type file params) t/unknown)}]))))]))))
+
+(defn- check-native-protocol! [diags opts file name forms]
+  (loop [[form & more] forms, seen {}, gaps []]
+    (if form
+      (let [[method & parts] (:children form)
+            m (:val method)]
+        (if (and (= :list (:op form)) (simple-symbol? m))
+          (let [params (filter #(= :vector (:op %)) parts)
+                unsupported (filter #(some? (:rest (split-params %))) params)]
+            (when-let [earlier (get seen m)]
+              (note diags file method "TSP430-01"
+                    (str "protocol " (:val name) " declares " m " more than once")
+                    {:related [{:file (:file file) :pos earlier :message "first method declaration"}]}))
+            (when (or (empty? params) (some #(empty? (:children %)) params))
+              (note diags file method "TSP430-01" (str "protocol method " m " requires a receiver parameter")))
+            (when (#{:warning :error} (get-in opts [:levels 'TSP430-03]))
+              (doseq [params unsupported]
+                (note diags file params "TSP430-03" "protocol method uses an unsupported parameter vector"
+                      {:severity :warning :reasons #{:protocol-parameter-vector}})))
+            (recur more (if (contains? seen m) seen (assoc seen m (:pos method)))
+                   (into gaps (map #(hash-map :file (:file file) :pos (:pos %) :reason :protocol-parameter-vector)) unsupported)))
+          (recur more seen gaps)))
+      gaps)))
 
 (defn- dispatch-function [file dispatch]
   (if (= :fn-lit (:op dispatch))
@@ -1447,23 +1576,237 @@
                                (dispatch-projection file dispatch))]
         (assoc projection :default (if (empty? options) :default (:val fallback)))))))
 
-(defn- register-spec [acc bucket sym entry diags]
-  (when-let [previous (get-in acc [bucket sym])]
-    (when (and (not= (:file entry) (:file previous))
-               (or (not (t/alpha-equivalent? (:type entry) (:type previous)))
-                   (not= (some-> previous :type meta ::t/spec-tags)
-                         (some-> entry :type meta ::t/spec-tags))))
-      (let [[earlier later] (sort-by :file [previous entry])]
-        (note diags later later "TSP722-01"
-              (str "conflicting spec declarations for " sym ", also declared in " (:file earlier))))))
-  (assoc-in acc [bucket sym] entry))
+(defn- multimethod-declaration [file target forms]
+  (let [selector (multimethod-dispatch file forms)]
+    (cond-> {:file (:file file) :pos (:pos target)}
+      selector (assoc :selector selector)
+      (nil? selector) (assoc :reason (if (some #(= :hierarchy (:val %)) forms)
+                                       :custom-multimethod-hierarchy
+                                       :unmodeled-multimethod-dispatch)))))
+
+(defn- multimethod-registration [file dispatch]
+  (cond-> {:file (:file file) :pos (:pos dispatch)}
+    (and (#{:kw :str :num :bool :char :nil} (:op dispatch)) (plain-dispatch-node? dispatch))
+    (assoc :dispatch (:val dispatch))))
+
+(defn- collect-multimethods [files]
+  (reduce (fn [catalog [file form]]
+            (let [[head target & body] (:children form)]
+              (case (t/core-name file (:val head))
+                defmulti (if-let [sym (var-name file target)]
+                           (update-in catalog [:multimethod-declarations sym] (fnil conj [])
+                                      (multimethod-declaration file target body))
+                           catalog)
+                defmethod (if (and (= :sym (:op target)) (first body))
+                            (let [resolved (resolve-sym file (:val target))
+                                  sym (if (namespace resolved) resolved (var-name file target))]
+                              (update-in catalog [:multimethod-registrations sym] (fnil conj [])
+                                         (multimethod-registration file (first body))))
+                            catalog)
+                catalog)))
+          {}
+          (for [file files form (grouped-declaration-forms file) :when (= :list (:op form))]
+            [file form])))
+
+(defn- same-spec-type? [left right]
+  (and (t/alpha-equivalent? (:type left) (:type right))
+       (= (some-> left :type meta ::t/spec-tags) (some-> right :type meta ::t/spec-tags))))
 
 (defn- spec-definition [file form]
   (let [[_ k body] (:children form)]
     (when (and (= :kw (:op k)) body)
       [(:val k) {:file (:file file) :pos (:pos k)
-                 :spec-form (parse/node->data body)
+                 :spec-form (parse/node->data body true)
                  :spec-context (assoc (dissoc (type-ctx file nil) :fail) :spec? true)}])))
+
+(defn- opaque-spec [diags file node]
+  (fn [form]
+    (note diags file node "TSP9002" (str "this spec is opaque to the checker and is treated as t/unknown: " (pr-str form))
+          {:severity :warning})))
+
+(defn- spec-gap-recorder [gaps diags opts file node]
+  (fn [form reason]
+    (let [[code message] (case reason
+                           :unmodeled-conjunction ["TSP112-01" "this s/and is only partially modeled"]
+                           :spec-conformer ["TSP112-03" "the input and output of this conformer are unknown"]
+                           :spec-function-relation ["TSP112-03" "the Spec relationship between arguments and return is unchecked"])
+          pos (or (:typespec/pos (meta form)) (:pos node))
+          gap {:file (:file file) :pos pos :reason reason}]
+      (when-not (some #{gap} @gaps)
+        (vswap! gaps conj gap)
+        (when (#{:warning :error} (get-in opts [:levels (symbol code)]))
+          (note diags file {:pos pos} code message {:severity :warning :reasons #{reason}}))))))
+
+(defn- source-position [entry]
+  [(:file entry) (get-in entry [:pos :row]) (get-in entry [:pos :col])])
+
+(defn- brand-conflicts! [diags entries]
+  (let [declarations (for [{:keys [type file pos]} entries
+                           part (tree-seq coll? seq type)
+                           :when (and (map? part) (= :brand (:t part)) (not (:validation? part)))
+                           :let [base (:base part)]]
+                       {:id (:id part) :base base :file file
+                        :pos (or (:typespec/pos (meta part)) pos)
+                        :representation (:name (if (= :lit (:t base)) (t/lit-prim (:val base)) base))})]
+    (doseq [[brand group] (sort-by key (group-by :id declarations))
+            :let [[first-declaration & later] (distinct (sort-by source-position group))]
+            [_ conflict] (sort-by key (group-by :representation
+                                               (remove #(= (:representation first-declaration) (:representation %)) later)))
+            :let [entry (first conflict)]]
+      (note diags entry entry "TSP290-01"
+            (str "brand " brand " uses incompatible bases " (t/show (:base first-declaration))
+                 " and " (t/show (:base entry)))
+            {:reasons #{:brand-base-conflict}
+             :related [(assoc (select-keys first-declaration [:file :pos]) :message "other brand declaration")]}))))
+
+(defn- spec-declarations [files]
+  (group-by :name
+            (for [file files form (declaration-forms file)
+                  :when (= 'clojure.spec.alpha/def (head file form))
+                  :let [[name entry] (spec-definition file form)]
+                  :when entry]
+              (assoc entry :name name :body (nth (:children form) 2) :pfile file))))
+
+(defn- registry-sites [files]
+  (let [registrar 'clojure.spec.alpha/def-impl
+        children (fn [file node]
+                   (let [operator (head file node)]
+                     (cond
+                       (or (= 'quote operator) (#{:quote :opaque} (:op node))) nil
+                       (= registrar operator) (rest (:children node))
+                       :else (:children node))))]
+    (for [file files
+          :let [children (partial children file)]
+          form (:forms file)
+          node (tree-seq (comp seq children) children form)
+          :let [operator (head file node)
+                registrar-value? (and (= :sym (:op node)) (= registrar (resolve-sym file (:val node))))]
+          :when (or registrar-value? (= registrar operator) (= 'clojure.spec.alpha/def operator))
+          :let [[_ name] (:children node)
+                value (or (:val name) (:val (parse/quoted-node name)))
+                runtime? (or registrar-value? (= registrar operator) (not= node form))
+                key (cond
+                      (qualified-keyword? value) value
+                      (or registrar-value? (= registrar operator)) ::computed-spec-key)]
+          :when key]
+      {:key key :runtime? runtime? :file (:file file) :pos (:pos node)
+       :reason (if (= ::computed-spec-key key) :computed-spec-key :redefined-spec)})))
+
+(defn runtime-spec-mutation [env spec]
+  (let [mutations (:spec-mutations env)]
+    (when (seq mutations)
+      (or (::computed-spec-key mutations)
+          (loop [pending [spec] visited #{}]
+            (when-let [key (peek pending)]
+              (cond
+                (visited key) (recur (pop pending) visited)
+                (get mutations key) (get mutations key)
+                (>= (count visited) 256) {:reason :spec-registry-search-budget}
+                :else (recur (into (pop pending) (sort (t/type-references (get-in env [:specs key :type]))))
+                             (conj visited key)))))))))
+
+(defn- validation-specs [registrations parsed mutations requested]
+  (when (seq requested)
+    (let [registrations (frequencies (map :key registrations))]
+      (into {}
+            (for [spec requested
+                  :let [[entry] (get parsed spec)
+                        type (:type entry)
+                        reason (cond
+                                 (nil? entry) :missing-runtime-spec
+                                 (not= 1 (get registrations spec)) :redefined-spec
+                                 (::computed-spec-key mutations) :computed-spec-key
+                                 (not (and (= :prim (:t type))
+                                           (#{:string :keyword :symbol :boolean :uuid :int :double} (:name type))))
+                                 :unsupported-validation-type)]]
+              [spec (cond-> (select-keys entry [:file :pos])
+                      reason (assoc :reason reason)
+                      (nil? reason) (assoc :type type))])))))
+
+(defn- checked-spec-declaration [seed diags opts {:keys [body pfile spec-form spec-context] :as entry}]
+  (let [opaque? (volatile! false)
+        gaps (volatile! [])
+        opaque (opaque-spec diags pfile body)
+        ctx (assoc spec-context :spec-definitions seed
+                   :spec-gap (spec-gap-recorder gaps diags opts pfile body)
+                   :key-conflict (operator-errors diags pfile (:pos body))
+                   :fail (fn [form] (vreset! opaque? true) (opaque form)))
+        type (t/parse-type ctx spec-form)]
+    (cond-> (assoc (dissoc entry :name :body :pfile) :type type)
+      @opaque? (assoc :opaque? true)
+      (seq @gaps) (assoc :contract-gaps (vec (distinct @gaps))))))
+
+(defn- equivalent-key-spec? [left right]
+  (and (same-spec-type? left right)
+       (or (not-any? #(or (:opaque? %) (-> % :type meta ::t/unchecked-contract)
+                          (-> % :type meta ::t/sampled-spec)) [left right])
+           (= (:spec-form left) (:spec-form right)))))
+
+(defn- report-key-spec-conflict! [diags name prior entry code severity]
+  (note diags entry entry code (str "conflicting spec declarations for " name ", also declared in " (:file prior))
+        {:severity severity :related [(assoc (select-keys prior [:file :pos]) :message "other Spec declaration")]}))
+
+(defn- reconcile-key-spec [name candidates diags opts]
+  (let [by-file (partition-by :file candidates)
+        [first-declaration & others] (map last by-file)
+        conflicts (remove #(equivalent-key-spec? first-declaration %) others)
+        effective (cond-> (peek candidates)
+                    (next candidates) (assoc :declarations (mapv #(select-keys % [:file :pos]) candidates)))]
+    (when (#{:warning :error} (get-in opts [:levels 'TSP120-01]))
+      (doseq [entries by-file
+              [prior local] (partition 2 1 entries)
+              :when (not (equivalent-key-spec? prior local))]
+        (report-key-spec-conflict! diags name prior local "TSP120-01" :warning)))
+    (if (seq conflicts)
+      (do (doseq [conflict conflicts]
+            (report-key-spec-conflict! diags name first-declaration conflict "TSP722-01" :error))
+          (-> effective
+              (dissoc :spec-form :spec-context)
+              (assoc :type t/unknown ::t/runtime-type t/unknown :conflicted? true)))
+      effective)))
+
+(defn- compare-fdefs [env left right]
+  (let [a (:type left) b (:type right)]
+    (cond
+      (or (nil? a) (nil? b)) {:status :inconclusive :reasons #{:opaque-spec-args}}
+      (and (:ret a) (:ret b))
+      (let [result (contract-sources/compare-types env (:ret a) (:ret b))]
+        (if (and (= :equal (:status result)) (or (:opaque-args? left) (:opaque-args? right)))
+          {:status :inconclusive :reasons #{:opaque-spec-args}}
+          result))
+      (or (:ret a) (:ret b))
+      (let [[whole partial] (if (:ret a) [b a] [a b])
+            result (contract-sources/compare-signatures env whole partial)]
+        (if (= :different (:status result)) result {:status :inconclusive :reasons #{:opaque-spec-args}}))
+      :else (contract-sources/compare-signatures env a b))))
+
+(defn- reconcile-fdefs [env declarations diags opts]
+  (into {}
+        (for [[sym unsorted] (sort-by key declarations)
+              :let [candidates (vec (sort-by source-position unsorted))
+                    latest (map last (partition-by :file candidates))
+                    first-entry (or (first (remove :opaque-args? latest)) (first latest))
+                    others (remove #(= (:file first-entry) (:file %)) latest)
+                    unresolved (remove (comp #{:equal} :status second)
+                                       (map #(vector % (compare-fdefs env first-entry %)) others))
+                    chosen (cond-> (peek candidates)
+                             (contract-sources/incomplete-type? env (:type (peek candidates))) (assoc :incomplete? true)
+                             (next candidates) (assoc :declarations (mapv #(select-keys % [:file :pos]) candidates)))]]
+          (if (seq unresolved)
+            (do (doseq [[entry {:keys [status reasons path]}] unresolved]
+                  (case status
+                    :different (note diags entry entry "TSP722-01"
+                                     (str "conflicting spec declarations for " sym ", also declared in " (:file first-entry))
+                                     {:type-path path
+                                      :related [(assoc (select-keys first-entry [:file :pos])
+                                                       :message "other s/fdef declaration")]})
+                    :inconclusive (when (#{:warning :error} (get-in opts [:levels 'TSP110-01]))
+                                    (note diags entry entry "TSP110-01" (str "agreement of s/fdef declarations for " sym " is unresolved")
+                                          {:severity :warning :reasons reasons :type-path path
+                                           :related [(assoc (select-keys first-entry [:file :pos])
+                                                            :message "other s/fdef declaration")]}))))
+                [sym (assoc chosen :type nil :opaque-args? true :conflicted? true)])
+            [sym chosen]))))
 
 (defn- stable-literal-var-values [env]
   (into {} (keep (fn [sym]
@@ -1477,47 +1820,46 @@
                      (when (seq values) [sym values]))))
         (keys (:var-declarations env))))
 
-(defn- collect-file [acc file spec-definitions diags]
+(defn- collect-file [acc file spec-definitions diags checker-options]
   (reduce
    (fn [acc form]
      (let [h (head file form)
            fail (fn [n] (fn [f] (note diags file n "TSP9001" (str "not a type: " (pr-str f)))))
-           opaque (fn [n] (fn [f] (swap! diags conj {:code "TSP9002" :severity :warning :file (:file file) :pos (:pos n)
-                                                     :message (str "this spec is opaque to the checker and is treated as t/unknown: "
-                                                                   (pr-str f))})))
+           opaque (partial opaque-spec diags file)
            qualify (fn [s] (let [r (resolve-sym file s)] (if (namespace r) r (symbol (str (:ns file)) (name r)))))
            constructor (factory-kind (if (qualified-symbol? h) h
                                          (t/core-name file (:val (first (:children form))))))]
        (cond
-         (= 'clojure.spec.alpha/def h)
-         (if-let [[k {:keys [spec-form spec-context] :as entry}] (spec-definition file form)]
-           (let [body (nth (:children form) 2)
-                 ctx (assoc spec-context :spec-definitions spec-definitions :fail (opaque body))]
-             (register-spec acc :specs k (assoc entry :type (t/parse-type ctx spec-form)) diags))
-           acc)
-
          (= 'clojure.spec.alpha/fdef h)
          (let [[_ nm & opts] (:children form)
-               options (t/spec-option-map (map parse/node->data opts))
-               {:keys [args ret]} options
-               ctx (assoc (type-ctx file (opaque form)) :spec-definitions spec-definitions :spec? true)
+               options (t/spec-option-map (map #(parse/node->data % true) opts))
+               {:keys [args ret] relation :fn} options
+               gaps (volatile! [])
+               gap! (spec-gap-recorder gaps diags checker-options file form)
+               unchecked? (volatile! false)
+               fail (opaque form)
+               ctx (assoc (type-ctx file (fn [model] (vreset! unchecked? true) (fail model)))
+                          :spec-definitions spec-definitions :spec? true :spec-gap gap!
+                          :key-conflict (operator-errors diags file (:pos form)))
                result (if ret (t/parse-type ctx ret) t/unknown)
                ars (if options
                      (t/spec-args->arities ctx args result)
                      (do ((:fail ctx) (parse/node->data form)) nil))
                type (cond
-                      ars {:t :fn :arities ars}
+                      ars (with-meta {:t :fn :arities ars} (meta ars))
                       (not= t/unknown result) {:t :fn :ret result})
-               opaque-args? (and (some? args) (nil? ars))]
-           (if (= :sym (:op nm))
-             (let [sym (qualify (:val nm))
-                   location {:file (:file file) :pos (:pos form)}
-                   opaque? (or (nil? type) opaque-args?)]
-               (cond-> acc
-                 type (register-spec :fdefs sym (assoc location :type type :opaque-args? opaque-args?) diags)
-                 opaque? (assoc-in [:opaque-fdefs sym] location)
-                 (not opaque?) (update :opaque-fdefs dissoc sym)))
-             acc))
+               type (cond-> type (and type (some? relation)) (vary-meta assoc ::t/unchecked-contract true))
+               opaque-args? (or (nil? type) (and (some? args) (nil? ars)))]
+           (when (some? relation) (gap! relation :spec-function-relation))
+           (let [acc (update acc :spec-gaps into @gaps)]
+             (if (= :sym (:op nm))
+               (let [sym (qualify (:val nm))
+                     entry (cond-> {:file (:file file) :pos (:pos form) :type type :opaque-args? opaque-args?}
+                             (seq @gaps) (assoc :contract-gaps (vec (distinct @gaps)))
+                             (or @unchecked? (seq @gaps)) (assoc :incomplete? true))]
+                 (update-in acc [:fdef-declarations sym] (fnil conj []) entry))
+               (do (note diags file (or nm form) "TSP9002" "s/fdef requires a function symbol" {:severity :warning})
+                   acc))))
 
          (or (protocol-declaration? h) (potemkin-interface-macros h))
          (let [[_ nm & forms] (:children form)]
@@ -1528,7 +1870,8 @@
                    methods (if (and (= 'defprotocol h) (metadata-protocol? forms))
                              (update-vals methods #(assoc % :metadata-dispatch? true))
                              methods)]
-               (assoc-in acc [bucket (symbol (str (:ns file)) (name (:val nm)))] methods))
+               (cond-> (assoc-in acc [bucket (symbol (str (:ns file)) (name (:val nm)))] methods)
+                 (= 'defprotocol h) (update :protocol-gaps into (check-native-protocol! diags checker-options file nm forms))))
              acc))
 
          constructor
@@ -1540,12 +1883,6 @@
                          (assoc-in [:defns sym] (cond-> factory prior-defn (assoc :prior-defn prior-defn))))))
                  acc (positional-factories file form constructor))
 
-         (= 'defmulti (t/core-name file (:val (first (:children form)))))
-         (let [[_ target & forms] (:children form)]
-           (if-let [sym (var-name file target)]
-             (update-in acc [:multimethod-dispatches sym] (fnil conj []) (multimethod-dispatch file forms))
-             acc))
-
          (#{'defn 'defn-} h)
          (let [parts (defn-parts form)
                sig-node (some-> (:attr parts) (attr-get :t/sig))
@@ -1555,7 +1892,7 @@
                             :parts parts :pos (:pos (:name parts)) :bindings (:bindings capture)
                             :definition form
                             :sig-pos (:pos sig-node)
-                            :sig (source-signature file sig-node diags)}]
+                            :sig (source-signature file sig-node spec-definitions diags)}]
            (-> acc
                (update-in [:root-definitions sym] (fnil inc 0))
                (cond-> (:conditional? capture) (update :conditional-defns (fnil conj []) [sym declaration])
@@ -1568,7 +1905,7 @@
            (cond-> (update-in acc [:root-definitions sym] (fnil inc 0))
              (and (= 'def h) init (contains? (get-in acc [:defns sym]) :factory-arity))
              (update :defns dissoc sym)
-             (and (= :list (:op init)) (= 'atom (t/core-name file (:val (first (:children init)))))
+             (and (= :list (:op init)) (#{'atom 'volatile!} (t/core-name file (:val (first (:children init)))))
                   (not (dynamic-var? target)))
              (assoc-in [:atom-initializers sym] {:file file :node init})))
 
@@ -1596,13 +1933,15 @@
           (do
             (when (some (complement valid?) contracts)
               (note diags fd fd "TSP430-01"
-                    (str "s/fdef of " var " has an arity outside " protocol " " arities)))
+                    (str "s/fdef of " var " has an arity outside " protocol " " arities)
+                    {:related [{:file file :pos pos :message "protocol method declaration"}]}))
             [var (cond-> {:file file :pos pos :contract (select-keys fd [:file :pos])
                            :source (if fd :fdef kind)
                            :contract-arities (vec valid)
-                           :type {:t :fn :arities (into (vec valid)
-                                                       (for [n arities :when (not (contains? covered n))]
-                                                         (default-arity n)))}}
+                           :type (cond-> {:t :fn :arities (into (vec valid)
+                                                               (for [n arities :when (not (contains? covered n))]
+                                                                 (default-arity n)))}
+                                   (= :protocol kind) (vary-meta assoc ::t/protocol-method [protocol var]))}
                    (= :protocol kind) (assoc :protocol protocol))]))))
 
 (defn- impossible-factory-return? [env class-name declared]
@@ -1676,19 +2015,45 @@
     (let [normalized (operators/normalize operator-env sig (operator-errors diags file sig-pos))
           arities (:arities (if (= :all (:t normalized)) (:body normalized) normalized))]
       (if (and (seq (:arities parts))
-               (not-any? :kwargs arities)
                (let [runtime (source-hint-arities parts file)]
-                 (some #(nil? (t/dispatch-plan runtime %)) arities)))
+                 (some (fn [arity]
+                         (nil? (if (:keyword-regex? arity)
+                                 (t/keyword-regex-plan operator-env runtime arity :total)
+                                 (t/dispatch-plan runtime arity))))
+                       arities)))
         (do (note diags file {:pos sig-pos} "TSP2790"
                   (str "implementation of " sym " does not accept every arity in " (t/show normalized)))
             nil)
         normalized))))
 
-(defn- function-var [env operator-env sym d fd diags]
+(defn- report-contract-comparison! [diags opts sym file at left right details]
+  (case (:comparison details)
+    :different (note diags file at "TSP2790"
+                     (str "t/sig and s/fdef of " (name sym) " disagree: " left " vs " right)
+                     (dissoc details :comparison))
+    :inconclusive (when (#{:warning :error} (get-in opts [:levels 'TSP110-01]))
+                    (note diags file at "TSP110-01"
+                          (str "agreement of t/sig and s/fdef of " (name sym) " is unresolved ("
+                               (str/join ", " (sort (map name (:reasons details)))) ")")
+                          (assoc (dissoc details :comparison) :severity :warning)))
+    nil))
+
+(defn- function-var [env operator-env sym d fd diags opts]
   (let [sig (inline-signature operator-env sym d diags)
+        fd (when (or sig (:type fd) (:conflicted? fd)) fd)
         return-only (get-in fd [:type :ret])
         declared (or sig (when-not return-only (:type fd)))
         invalid? (or (operators/invalid? sig) (::incomplete-signature (meta (:sig d))))
+        spec-positions (when fd (map #(assoc % :source :fdef) (or (:declarations fd) [(select-keys fd [:file :pos])])))
+        sig-position (when sig {:source :sig :file (:file (:file d)) :pos (:sig-pos d)})
+        positions (into (if sig-position [sig-position] []) spec-positions)
+        comparison (when (and sig fd (not invalid?))
+                     (let [result (when (:type fd)
+                                    (contract-sources/compare-signatures operator-env sig (:type fd)))]
+                       (if (and (:opaque-args? fd) (not= :different (:status result)))
+                         {:status :inconclusive :reasons (conj (get result :reasons #{}) :opaque-spec-args)
+                          :path (get result :path [:arities])}
+                         result)))
         hints (when-not declared
                 (hints-sig env (:file d) (:parts d)
                            (fn [at param previous type]
@@ -1697,35 +2062,42 @@
                                         (t/show previous) " and " (t/show type))))))
         inferred (cond-> hints (and hints return-only)
                    (update :arities #(mapv (fn [arity] (assoc arity :ret return-only)) %)))]
-    (when (and sig fd (not invalid?)
-               (if return-only
-                 (some #(not (t/alpha-equivalent? (:ret %) return-only))
-                       (:arities (if (= :all (:t sig)) (:body sig) sig)))
-                 (not (t/alpha-equivalent? sig (:type fd)))))
-      (note diags (:file d) (:name (:parts d)) "TSP2790"
-            (str "t/sig and s/fdef of " (name sym) " disagree: "
-                 (t/show sig) " vs " (if return-only (str ":ret " (t/show return-only)) (t/show (:type fd))))))
-    {:parts (:parts d) :pfile (:file d) :definition (:definition d) :bindings (:bindings d)
-     :type (or declared inferred)
-     :contract (if sig {:file (:file (:file d)) :pos (:sig-pos d)}
-                   (select-keys fd [:file :pos]))
-     :source (cond sig :sig fd :fdef :else :hints)
-     :return-only? (boolean (and return-only (not sig)))
-     :tagged? (boolean (or (some #(tag-node (:params %)) (:arities (:parts d)))
-                           (tag-node (:name (:parts d)))))
-     :complete? (if declared
-                  (not invalid?)
-                  (and (not (:opaque-args? fd))
-                       (every? (fn [a] (and (not= :unknown (:t (:ret a)))
-                                            (not-any? #(= :unknown (:t %)) (:params a))))
-                               (:arities inferred))))
-     :private? (:private? (:parts d))
-     :file (:file (:file d)) :pos (:pos d)}))
+    (when (#{:different :inconclusive} (:status comparison))
+      (report-contract-comparison! diags opts sym (:file d) (:name (:parts d))
+                                   (t/show sig) (if return-only (str ":ret " (t/show return-only)) (t/show (:type fd)))
+                                   (cond-> {:comparison (:status comparison)
+                                            :type-path (:path comparison)
+                                            :related (mapv (fn [position]
+                                                             (assoc (dissoc position :source) :message
+                                                                    (if (= :sig (:source position)) "t/sig declaration" "s/fdef declaration")))
+                                                           positions)}
+                                     (:reasons comparison) (assoc :reasons (:reasons comparison)))))
+    (cond-> {:parts (:parts d) :pfile (:file d) :definition (:definition d) :bindings (:bindings d)
+             :type (cond-> (or declared inferred)
+                     (next (:arities declared)) (vary-meta assoc ::t/written-overloads true))
+             :contract (select-keys (or sig-position fd) [:file :pos])
+             :source (cond sig :sig fd :fdef :else :hints)
+             :return-only? (boolean (and return-only (not sig)))
+             :tagged? (boolean (or (some #(tag-node (:params %)) (:arities (:parts d)))
+                                   (tag-node (:name (:parts d)))))
+             :complete? (and (not (:incomplete? fd))
+                             (if declared
+                               (and (not invalid?) (or (nil? comparison) (= :equal (:status comparison))))
+                               (and (not (:opaque-args? fd))
+                                    (every? (fn [a] (and (not= :unknown (:t (:ret a)))
+                                                         (not-any? #(= :unknown (:t %)) (:params a))))
+                                            (:arities inferred)))))
+             :private? (:private? (:parts d))
+             :file (:file (:file d)) :pos (:pos d)}
+      (next positions) (assoc :contract-declarations positions)
+      (:contract-gaps fd) (assoc :contract-gaps (:contract-gaps fd))
+      comparison (assoc :contract-comparison comparison))))
 
 (defn build
   "Environment from parsed files: {:specs :vars :macros :key-nss}. Returns [env diagnostics]."
   ([files] (build files {}))
-  ([files contracts]
+  ([files contracts] (build files contracts {}))
+  ([files contracts opts]
   (let [diags (atom [])
         files (mapv index-load-time-declarations files)
         macro-definitions (group-by first (for [file files {:keys [form locals]} (::macro-declarations file)
@@ -1754,50 +2126,87 @@
         files (mapv #(assoc (with-source-class-imports % source-class-imports)
                             :literal-var-values literal-var-values)
                     files)
-        spec-definitions (into {} (for [file files form (declaration-forms file)
-                                        :when (= 'clojure.spec.alpha/def (head file form))
-                                        :let [entry (spec-definition file form)]
-                                        :when entry]
-                                    entry))
-        acc (reduce (fn [acc file] (collect-file acc file spec-definitions diags))
-                    {:specs {} :fdefs {} :defns {} :protocols {}} files)
-        contracts (externs/normalize-contracts (:specs acc) contracts)
-        operator-env {:specs (merge (:specs contracts) (:specs acc))}
-        env (assoc names :specs (:specs acc) :opaque-fdefs (:opaque-fdefs acc)
+        declarations (update-vals (spec-declarations files) #(vec (sort-by source-position %)))
+        seed (update-vals declarations #(dissoc (peek %) :name :body :pfile))
+        parsed-specs (update-vals declarations #(mapv (partial checked-spec-declaration seed diags opts) %))
+        specs (into {} (for [[name candidates] (sort-by key parsed-specs)]
+                         [name (reconcile-key-spec name candidates diags opts)]))
+        spec-definitions (reduce-kv (fn [defs name spec]
+                                     (if (:conflicted? spec) (dissoc defs name) defs)) seed specs)
+        acc (reduce (fn [acc file] (collect-file acc file spec-definitions diags opts))
+                    {:specs specs :defns {} :protocols {}} files)
+        type-env (assoc names :specs (:specs acc) :protocols (:protocols acc)
+                        :source-class-names (set (vals (:qualified source-class-imports)))
+                        :source-class-imports source-class-imports)
+        slot-data (associated/read-declarations
+                    (update type-env :specs #(merge (:schema-specs contracts) (:specs contracts) %))
+                    (:associated-types opts))
+        _ (swap! diags into (:diagnostics slot-data))
+        type-env (assoc type-env :associated-types (:registry slot-data))
+        contracts (externs/normalize-contracts type-env contracts)
+        operator-env (assoc type-env :specs (merge (:specs contracts) (:specs acc)))
+        reconciled-fdefs (reconcile-fdefs operator-env (:fdef-declarations acc) diags opts)
+        method-data (associated/method-contracts operator-env (:declarations slot-data) reconciled-fdefs)
+        _ (swap! diags into (:diagnostics method-data))
+        fdefs (into {} (filter (fn [[_ d]] (or (:type d) (:conflicted? d)))) reconciled-fdefs)
+        opaque-fdefs (into {} (keep (fn [[sym d]] (when (:opaque-args? d) [sym (select-keys d [:file :pos])]))) reconciled-fdefs)
+        spec-gaps (into (vec (:spec-gaps acc)) (mapcat :contract-gaps) (mapcat val parsed-specs))
+        registrations (vec (registry-sites files))
+        spec-mutations (into {} (map (juxt :key identity))
+                             (sort-by source-position (filter :runtime? registrations)))
+        {:keys [multimethod-declarations multimethod-registrations]} (collect-multimethods files)
+        env (assoc names :specs (:specs acc) :spec-gaps (vec (sort-by source-position (distinct spec-gaps)))
+                   :spec-mutations spec-mutations
+                   :validation-specs (validation-specs registrations parsed-specs spec-mutations
+                                                      (when (set? (:validated-specs opts)) (:validated-specs opts)))
+                   :protocol-gaps (:protocol-gaps acc)
+                   :opaque-fdefs opaque-fdefs
                    :macros macros :macro-definitions macro-definitions :import-vars-forwarders forwarders
                    :root-definitions (:root-definitions acc)
                    :protocols (:protocols acc)
+                   :associated-types (:registry slot-data)
                    :record-classes (:records source-class-imports)
                    :source-class-names (set (vals (:qualified source-class-imports)))
                    :source-class-imports source-class-imports
                    :atom-initializers (into {} (filter (fn [[sym]] (= 1 (get-in acc [:root-definitions sym]))))
                                             (:atom-initializers acc))
+                   :multimethod-declarations multimethod-declarations
+                   :multimethod-registrations multimethod-registrations
                    :multimethod-dispatches (into {}
-                                                 (for [[sym [dispatch :as declarations]] (:multimethod-dispatches acc)
-                                                       :when (and dispatch (= 1 (count declarations))
+                                                 (for [[sym [{:keys [selector]} :as declarations]] multimethod-declarations
+                                                       :when (and selector (= 1 (count declarations))
                                                                   (not (contains? (:root-definitions acc) sym)))]
-                                                   [sym dispatch]))
+                                                   [sym selector]))
                    :key-nss (set (keep namespace (keys (:specs acc)))))
-        conditional-vars (mapv (fn [[sym d]] [sym (function-var env operator-env sym d (get-in acc [:fdefs sym]) diags)])
+        conditional-vars (mapv (fn [[sym d]] [sym (function-var env operator-env sym d (get reconciled-fdefs sym) diags opts)])
                                (:conditional-defns acc))
         conditional-sites (into {} (map (fn [[sym v]] [[(:file v) (:pos (:definition v))] (assoc v :sym sym)]))
                                 conditional-vars)
         vars (into (into {} (filter (fn [[sym _]] (= 1 (get-in acc [:root-definitions sym])))) conditional-vars)
                    (for [[sym d] (:defns acc)
-                         :let [fd (get-in acc [:fdefs sym])]]
+                         :let [fd (get fdefs sym)]]
                      [sym (if (contains? d :factory-arity)
                             (cond-> (factory-var env sym d fd diags)
                               (:prior-defn d) (assoc :prior-defn
-                                                     (function-var env operator-env sym (:prior-defn d) nil diags)))
-                            (function-var env operator-env sym d fd diags))]))
-        only-fdef (for [[sym fd] (:fdefs acc) :when (not (contains? vars sym))]
-                    [sym (cond-> {:type (:type fd) :source :fdef :file (:file fd) :pos (:pos fd)}
-                           (:opaque-args? fd) (assoc :complete? false))])]
+                                                     (function-var env operator-env sym (:prior-defn d) nil diags opts)))
+                            (function-var env operator-env sym d (get reconciled-fdefs sym) diags opts))]))
+        only-fdef (for [[sym fd] fdefs :when (not (contains? vars sym))]
+                    [sym (cond-> {:type (cond-> (or (:type fd) t/unknown)
+                                        (next (get-in fd [:type :arities])) (vary-meta assoc ::t/written-overloads true))
+                                  :source :fdef :file (:file fd) :pos (:pos fd)}
+                           (or (:opaque-args? fd) (:incomplete? fd)) (assoc :complete? false)
+                           (:contract-gaps fd) (assoc :contract-gaps (:contract-gaps fd))
+                           (:declarations fd) (assoc :contract-declarations (mapv #(assoc % :source :fdef) (:declarations fd))))])]
     (let [vars (merge (into vars only-fdef)
-                      (protocol-vars (:interfaces acc) (:fdefs acc) diags :interface)
-                      (protocol-vars (:protocols acc) (:fdefs acc) diags :protocol))
+                      (protocol-vars (:interfaces acc) fdefs diags :interface)
+                      (merge-with merge
+                                  (protocol-vars (:protocols acc) fdefs diags :protocol)
+                                  (:vars method-data)))
           [env ext-diags] (externs/merge-contracts (assoc env :vars vars :conditional-functions conditional-sites)
                                                  contracts #(source-hint-arities (:parts %) (:pfile %)))
           {:keys [diagnostics] :as recursion} (recursive/analyze (:specs env))]
+      (when (true? (:brands opts))
+        (brand-conflicts! diags (concat (vals (:vars env)) (vals (:specs env))
+                                       (vals (:vars contracts)) (vals (:specs contracts)))))
       [(assoc env :recursive-types (dissoc recursion :diagnostics))
        (into (into @diags ext-diags) diagnostics)]))))

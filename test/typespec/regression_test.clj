@@ -19,6 +19,9 @@
     typespec.spec-conform-test
     typespec.project-contracts-test
     typespec.contract-diff-test
+    typespec.baseline-test
+    typespec.coverage-test
+    typespec.strict-namespaces-test
     typespec.protocol-contracts-test
     typespec.multimethod-contracts-test
     typespec.case-narrowing-test
@@ -49,6 +52,7 @@
     typespec.pg-json-contract-test
     typespec.pg-precision-test
     typespec.extern-resources-test
+    typespec.schema-provider-test
     typespec.pg-boundary-contract-test
     typespec.metadata-autoload-test
     typespec.metadata-determinism-test

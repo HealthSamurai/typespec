@@ -477,6 +477,36 @@
     (is (every? #(= #{:java-type-arguments} (:reasons %))
                 (filter #(= "TSP210-01" (:code %)) diagnostics)))))
 
+(deftest nested-java-container-arguments-survive-lookup-and-inheritance
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:import java.util.Map java.util.List typespec.fixture.GenericReturns))
+(defn read-label {:t/sig '[(t/class Map String (t/class List String)) :-> int?]}
+  [^Map labels]
+  (if-some [xs (.get labels 42)] (.length ^String (.get ^List xs 0)) 0))
+(defn replace-labels {:t/sig '[(t/class Map String (t/class List String)) :-> any?]}
+  [^Map labels] (.put labels \"labels\" (.get (GenericReturns/nestedIntegers) 0)))
+(defn labels ^Map [] (GenericReturns/nestedEntries))
+(defn inherited ^Map [] (.fromInterface (GenericReturns/nestedProvider)))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]) (:import java.util.Map java.util.List typespec.fixture.GenericReturns))
+(a/read-label (a/labels))
+(a/read-label (a/inherited))
+(a/read-label (System/getProperties))
+(if-some [xs (.get ^Map (a/labels) \"labels\")] (inc (.get ^List xs 0)) 0)
+(if-some [xs (.get ^Map (a/labels) \"labels\")] (.add ^List xs 42) false)
+(if-some [xs (.get ^Map (GenericReturns/nestedNullableEntries) \"labels\")]
+  (.length ^String (.get ^List xs 0)) 0)
+(if-some [xs (.get ^Map (GenericReturns/nestedNullableEntries) \"labels\")]
+  (if-some [text (.get ^List xs 0)] (.length ^String text) 0) 0)")
+        result (check/check-files [client api] {})
+        issues (:diagnostics result)]
+    (is (= [["api.clj" 6 "TSP2345"] ["client.clj" 4 "TSP210-01"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"] ["client.clj" 8 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (some #(re-find #"\(t/class java.util.Map java.lang.String \(t/class java.util.List java.lang.String\)\)" %)
+              (main/sig-lines result 'api)))))
+
 (deftest generic-java-writes-preserve-the-box-of-numeric-literals
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn integer-values ^java.util.List [] (GenericReturns/integerValues))
@@ -811,10 +841,10 @@
 (defn platform [^String input] (GenericReturns/required input))
 (defn guarded [^String input] (when (some? input) (GenericReturns/required input)))")
         issues (fn [opts] (:diagnostics (check/check-files [source] opts)))]
-    (is (= [[3 "TSP2531"] [4 "TSP2531"] [7 "TSP2531"] [10 "TSP2531"]]
+    (is (= [[3 "TSP2531"] [4 "TSP2531"] [6 "TSP2531"] [7 "TSP2531"] [10 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (issues {})))
         (pr-str (issues {})))
-    (is (= [[3 "TSP2531"] [4 "TSP2531"] [7 "TSP2531"] [10 "TSP2531"] [11 "TSP2531"]]
+    (is (= [[3 "TSP2531"] [4 "TSP2531"] [6 "TSP2531"] [7 "TSP2531"] [10 "TSP2531"] [11 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (issues {:strict-nil true})))
         (pr-str (issues {:strict-nil true}))))
   (is (nil? (-> (java/methods-named (str owner "$Required") "equals" false)

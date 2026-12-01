@@ -240,3 +240,47 @@
   (let [index (fn [r] (into {} (map (juxt :var identity)) (:contracts r)))]
     (vec (concat (compare-vars before after (index before) (index after))
                  (compare-conform before after)))))
+
+(defn callable-snapshot [res relative]
+  (let [env (:env res)
+        specs (:specs env)
+        vars (set/union (set (keys (:vars env))) (set (keys (:opaque-fdefs env))))]
+    (binding [t/*cur-ns* nil]
+      (into (sorted-map)
+            (keep (fn [sym]
+                    (when-let [{:keys [type file pos contract]} (declared-entry res sym)]
+                      [(str sym)
+                       {:signature (t/show type)
+                        :arities (view-arities env type)
+                        :specs (into (sorted-map)
+                                     (for [key (keys (project/dependency-paths specs type))
+                                           :let [spec (get specs key)]]
+                                       [key [(some-> spec :type t/show) (some-> spec :spec-form pr-str)]]))
+                        :declaration {:file (relative (or (:file contract) file))
+                                      :pos (or (:pos contract) pos)}}])))
+            vars))))
+
+(defn- any-slots [arities]
+  (letfn [(slots [value path]
+            (cond
+              (and (map? value) (= :any (:t value))) [path]
+              (map? value) (mapcat (fn [[k v]] (slots v (conj path k)))
+                                  (cond-> (dissoc value :as) (:items value) (dissoc :of)))
+              (vector? value) (mapcat (fn [i v] (slots v (conj path i))) (range) value)))]
+    (set (slots arities []))))
+
+(defn compare-callable-snapshots [before after]
+  (vec
+   (for [[var prior] (sort-by key before)
+         :let [current (get after var)]
+         :when (not= (dissoc prior :declaration) (dissoc current :declaration))
+         :let [extra-any (seq (set/difference (any-slots (:arities current)) (any-slots (:arities prior))))
+               issues (cond
+                        (nil? current) [{:status :inconclusive :kind :signature
+                                         :message "previous public contract is unavailable"}]
+                        extra-any [{:status :inconclusive :kind :any
+                                    :message "public signature adds any?"}]
+                        :else (compare-callables (:arities prior) (:arities current)))]
+         issue issues]
+     (assoc issue :var var :before (select-keys prior [:signature :declaration])
+            :after (some-> current (select-keys [:signature :declaration]))))))

@@ -258,5 +258,12 @@
        :quote (list 'quote (read-child (first (:children n))))
        :var (list 'var (read-child (first (:children n))))
        :fn-lit (with-meta (list 'fn* '[%] (apply list (map read-child (:children n))))
-                 {::reader-fn true})
+                 (cond-> {::reader-fn true} positions? (assoc :typespec/pos (:pos n))))
        ::opaque))))
+
+(defn try-clause
+  "Returns the literal catch or finally marker in a try clause."
+  [node]
+  (when (= :list (:op node))
+    (let [head (first (:children node))]
+      (when (and (= :sym (:op head)) (#{'catch 'finally} (:val head))) (:val head)))))

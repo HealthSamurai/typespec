@@ -1,18 +1,27 @@
 (ns typespec.check
   "The checker: walks forms, infers types, reports diagnostics."
   (:require [clojure.string :as str]
+            [clojure.set :as set]
             [clojure.walk :as walk]
+            [typespec.baseline :as baseline]
             [typespec.parse :as parse]
             [typespec.types :as t]
             [typespec.length :as length]
             [typespec.literals :as literals]
             [typespec.type-operators :as operators]
+            [typespec.refinements :as refinements]
+            [typespec.effects :as effects]
             [typespec.spec-conform :as conform]
             [typespec.solver :as solver]
             [typespec.env :as env]
+            [typespec.destructuring :as destructuring]
+            [typespec.contract-sources :as contracts]
+            [typespec.externs :as externs]
             [typespec.java :as java]
             [typespec.core-types :as core]
             [typespec.guards :as guards]
+            [typespec.strict-namespaces :as strict-namespaces]
+            [typespec.coverage :as coverage]
             [typespec.recursive-types :as recursive]
             [typespec.macro-contracts :as macros])
   (:import [clojure.lang Reflector]
@@ -33,15 +42,16 @@
   (assoc empty-map-shape :complete-keys? false :unchecked-extra-keys? true))
 
 (declare infer infer-body bind-pattern apply-fn-node why-of var-type infer-fn narrow record! force-callback fn-bodies
-         assoc-map-key dissoc-map-key specialize-map-return dynamic-definition? read-map-of literal-element-type
+         specialize-map-return dynamic-definition? read-map-of literal-element-type
          finite-map-keys array-component array-read-type append-to-vectors checked-vector-into
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
-         apply-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
+         apply-body-preconditions check-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          assoc-call dissoc-call apply-arity! assoc-vector-value record-write-value
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
-         java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind)
+         java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
+         project-map-keys dissoc-map-keys merge-map-shapes)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -99,8 +109,10 @@
 
 (defn- report! [ctx node code msg & {:as extra}]
   (when-not (:quiet ctx)
-    (let [at (at-type-path node (:type-path extra))]
-      (swap! *diags* conj (merge {:code code :severity :error :file (:file (:file ctx)) :pos (:pos at) :message msg} extra))))
+    (let [at (at-type-path node (:type-path extra))
+          diagnostic (merge {:code code :severity :error :file (:file (:file ctx)) :pos (:pos at) :message msg} extra)]
+      (swap! *diags* conj diagnostic)
+      (when coverage/*state* (coverage/diagnostic! ctx node (assoc diagnostic :id (diag-id diagnostic))))))
   nil)
 
 (defn- eff
@@ -148,14 +160,20 @@
 ;; ---- maps and keys ----
 
 (defn- map-members [ctx ty]
-  (filter #(= :map (:t %)) (t/members (:env ctx) ty)))
+  (filter #(= :map (:t %)) (t/read-members (:env ctx) ty)))
 
 (defn- indexed-map-entry [env index k]
   (if-let [value (t/map-of-entry env index k)] [:opt value] [:absent nil]))
 
+(defn- nested-java-argument [member i]
+  (let [argument (get (or (:java-type-args member) (:java-known-args member)) i)]
+    (when (map? argument) argument)))
+
 (defn- java-map-entry-info [member i]
   (when-let [class-name (get (:java-map-classes member) i)]
-    [class-name (get (:java-map-nullness member) i)]))
+    (if-let [argument (nested-java-argument member i)]
+      [class-name (get (:java-map-nullness member) i) nil argument]
+      [class-name (get (:java-map-nullness member) i)])))
 
 (defn- java-map-entry-type [member i]
   (when-let [info (java-map-entry-info member i)]
@@ -205,7 +223,7 @@
 
 (defn- lookup-key [ctx ty k & [path?]]
   (let [env (:env ctx)
-        ms (remove #(= :nil (:t %)) (t/members env ty))
+        ms (remove #(= :nil (:t %)) (t/read-members env ty))
         spec (when (and (qualified-keyword? k) (get-in env [:specs k])) (t/ref-t k))
         loose [:unknown (or spec t/unknown)]
         one (fn [m]
@@ -223,7 +241,8 @@
                 :class (if-let [field (source-record-field env m k)]
                          [:req (source-record-field-type field)]
                          (if-let [value (java-map-value-type m)] [:opt value] loose))
-                (:unknown :any :var :rigid :ivar) loose
+                :unknown (if spec loose [:unknown (t/unknown-result m)])
+                (:any :var :rigid :ivar) loose
                 :prim (cond
                         (or (= :map (:name m)) (and path? (= :coll (:name m)))) loose
                         (guards/scalar-without-keys? m) [:scalar-miss nil]
@@ -261,8 +280,10 @@
                               (contains? (:key-nss env) (namespace k))
                               (or (:strict (:opts ctx)) (similar k spec-keys)))
                      (report! ctx node "TSP2304" (str "no spec for " k (hint-suffix k spec-keys))))
-                   ;; nothing is known about the map: nil is not checked, as for other platform types
-                   {:type (if (#{:unknown :any} (:t type)) type (assoc type :platform true))
+                   {:type (cond
+                            (#{:unknown :any} (:t type)) type
+                            (and (:strict (:opts ctx)) (not= :any (:t (t/resolve-t env ty)))) t/unknown
+                            :else (assoc type :platform true))
                     :optional? (boolean path?) :declared? false :unchecked-presence? true})
       :missing (do (report! ctx node "TSP2339"
                             (str k " is not a key of " (t/show (t/remove-nil env ty))
@@ -298,12 +319,14 @@
 (defn- show-map-key [key]
   (if (nil? key) "nil" (str key)))
 
-(defn- nested-type-problem [ctx code {:keys [path missing-key actual expected length?] :as problem}]
+(defn- nested-type-problem [ctx code {:keys [path missing-key unexpected-key actual expected length?] :as problem}]
   (when (seq path)
-    (let [missing? (contains? problem :missing-key)]
-      [(cond missing? "TSP2741" length? "TSP330-01" :else code)
+    (let [missing? (contains? problem :missing-key)
+          extra? (contains? problem :unexpected-key)]
+      [(cond missing? "TSP2741" extra? "TSP2353" length? "TSP330-01" :else code)
        (str "at " (pr-str path) ": "
             (cond missing? (str "required key " (show-map-key missing-key) " is missing")
+                  extra? (str "key " (show-map-key unexpected-key) " is not allowed in this closed map")
                   length? (length-message actual expected)
                   :else (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected))))
        {:type-path path}])))
@@ -314,6 +337,12 @@
     [code (str "at " (pr-str path) ": " (show-ref ctx platform-origin)
                " may be nil, expected " (show-ref ctx expected))
      {:type-path path}]))
+
+(defn- exact-map-mismatch [env actual expected result]
+  (let [maps (remove #(= :nil (:t %)) (t/members env expected))]
+    (when (and (seq maps) (every? :exact-keys? maps))
+      (let [mismatch (t/structural-mismatch-path env actual expected result)]
+        (when (contains? mismatch :unexpected-key) mismatch)))))
 
 (defn- fresh-field-problems [ctx actual fields]
   (for [[k v] (:req actual)
@@ -335,7 +364,8 @@
                (seq ms) (every? #(= :map (:t %)) ms))
       (let [fields #(merge (:opt %) (:req %))
             m (first ms)
-            known (concat (keys (:req m)) (keys (:opt m)))]
+            known (concat (keys (:req m)) (keys (:opt m)))
+            rest-type (when (:string-keys? m) (get-in m [:map-index :v]))]
         (if (next ms)
           ;; A value that fails the same field contract in every alternative
           ;; can be reported at that field even when the required keys vary.
@@ -344,17 +374,22 @@
             (filter #(= "TSP2322" (first %)) (fresh-field-problems ctx actual shared)))
           (concat
            (for [k (keys (:req m)) :when (not (contains? (:req actual) k))]
-             ["TSP2741" (str "required key " (show-map-key k) " of " (t/show expected) " is missing")])
-           (fresh-field-problems ctx actual (fields m))
+             (cond-> ["TSP2741" (str "required key " (show-map-key k) " of " (t/show expected) " is missing")]
+               (:string-keys? m) (conj {:type-path [k]})))
+           (fresh-field-problems ctx actual (if rest-type
+                                              (merge (zipmap (filter string? (keys (:req actual))) (repeat rest-type)) (fields m))
+                                              (fields m)))
            ;; An open inferred shape only describes the keys we have seen.
-           (when (and (:fresh actual) (or (not (:inferred m)) (:complete-keys? m)))
+           (when (and (:fresh actual) (not rest-type) (or (not (:inferred m)) (:complete-keys? m)))
              (for [k (keys (:req actual))
                    :when (and (not (some #{k} known))
                               (not (and (qualified-keyword? k) (get-in env [:specs k])))
                               ;; a qualified key with no spec is already reported as TSP2304
                               (not (and (qualified-keyword? k) (contains? (:key-nss env) (namespace k))))
-                              (or (qualified-keyword? k) (similar k known)))]
-               ["TSP2353" (str "unknown key " k " in a literal of " (t/show expected) (hint-suffix k known)) nil [:key k]]))))))))
+                              (or (:exact-keys? m) (qualified-keyword? k) (similar k known)))]
+               (if (:exact-keys? m)
+                 ["TSP2353" (str "key " (show-map-key k) " is not allowed in this closed map") nil [:key k]]
+                 ["TSP2353" (str "unknown key " k " in a literal of " (t/show expected) (hint-suffix k known)) nil [:key k]])))))))))
 
 (defn- missing-req
   "[key optional-there?] when `actual` is a map type that lacks a required key of `expected`."
@@ -416,7 +451,7 @@
          (t/sub? env expected actual)
          (not (t/sub? env actual expected)))))
 
-(defn- problems
+(defn- raw-problems
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
   (let [env (:env ctx) actual (eff ctx actual)
@@ -424,11 +459,18 @@
                         (callback-signature ctx expected))
                  (or (referenced-var-value (assoc ctx :quiet true) node actual) t/unknown)
                  actual)
-        result (t/sub-result env actual expected)
+        bypasses (::compatibility-bypasses ctx)
+        result (t/sub-result (cond-> env (or bypasses coverage/*state*) (assoc ::t/track-bypasses? true))
+                             actual expected)
         nested-error (when (= :mismatch (:status result))
                        (or (nested-platform-problem ctx "TSP2531" actual expected result)
-                           (nested-type-problem ctx (if (:fresh actual) "TSP2322" "TSP2345") result)))
+                           (nested-type-problem ctx (if (:fresh actual) "TSP2322" "TSP2345")
+                                                (or (exact-map-mismatch env actual expected result) result))))
         collection-error (when (= :mismatch (:status result)) (collection-problem ctx actual expected))]
+    (when (and bypasses (seq (:assumptions result)))
+      (vswap! bypasses into (:assumptions result)))
+    (doseq [assumption (:assumptions result)]
+      (coverage/trusted! ctx assumption))
     (cond
       (:generic-failure actual) []
       (= :proved (:status result)) (if (:fresh actual) (filter #(= "TSP2353" (first %)) (fresh-problems ctx actual expected)) [])
@@ -438,11 +480,12 @@
       collection-error [collection-error]
       (and (not (#{:nil :map} (:op node))) (t/nilable? env actual) (not (t/nilable? env expected))
            (t/sub? env (t/remove-nil env actual) expected))
-      [["TSP2531" (str (or (:display node) (parse/unparse node)) " may be nil"
-                       (when-let [w (if (= :sym (:op node))
-                                      (get-in ctx [:why (:val node)])
-                                      (why-of ctx node actual))]
-                         (str ": " w)))]]
+      (let [local (when (= :sym (:op node)) (:val node))
+            path (get-in ctx [:projections local :path])
+            why (if local (get-in ctx [:why local]) (why-of ctx node actual))]
+        [(cond-> ["TSP2531" (str (or (:display node) (parse/unparse node)) " may be nil" (when why (str ": " why)))]
+           (and (seq path) (every? #(or (ident? %) (string? %) (number? %) (boolean? %) (nil? %)) path))
+           (conj {:binding-path path}))])
       (and (or (env/tag-node node) (::explicit-hint (meta actual)))
            (possible-java-downcast? ctx actual expected))
       [(incomplete-problem ctx actual expected {:reasons #{:java-downcast}})]
@@ -452,9 +495,59 @@
                          (when opt? " (it is optional there)"))]]
         [["TSP2345" (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected))]]))))
 
+(defn- origins-at [origins path]
+  (seq (keep (fn [[prefix origin]] (when (= prefix path) origin)) origins)))
+
+(defn- provider-origins [env expected path seen]
+  (case (:t expected)
+    :ref (let [name (:name expected)
+               entry (get-in env [:specs name])]
+           (when-not (contains? seen name)
+             (if-let [origins (seq (:schema-origins entry))]
+               (loop [fields (mapv #(if (integer? %) :items %) path)]
+                 (or (origins-at origins fields)
+                     (when (seq fields)
+                       (or (origins-at origins (conj (pop fields) :additional-properties))
+                           (recur (pop fields))))))
+               (provider-origins env (:type entry) path (conj seen name)))))
+    :union (mapcat #(provider-origins env % path seen) (:types expected))
+    :map (when-let [[field & tail] (seq path)]
+           (provider-origins env (or (get (:req expected) field) (get (:opt expected) field)
+                                     (get-in expected [:map-index :v])) tail seen))
+    :coll (when-let [[index & tail] (seq path)]
+            (provider-origins env (or (get (:items expected) index) (:of expected)) tail seen))
+    nil))
+
+(defn- annotate-schema-problem [ctx expected [code message details location :as problem]]
+  (let [env (:env ctx)]
+    (if (:schema-types? env)
+      (let [path (or (:type-path details) (when location [(second location)]))
+            origins (provider-origins env expected path #{})]
+        (if (seq origins)
+          [code message (cond-> (update details :related
+                                        (fn [prior]
+                                          (into (vec prior)
+                                                (map (fn [{:keys [file pointer]}]
+                                                       {:file file :pos externs/position :schema-pointer pointer
+                                                        :message "JSON Schema declaration"}))
+                                                (distinct origins))))
+                          (and (= :value (first location)) (seq path)) (assoc :type-path path))
+           location]
+          problem))
+      problem)))
+
+(defn- problems [ctx node actual expected]
+  (let [issues (raw-problems ctx node actual expected)]
+    (if (:schema-types? (:env ctx))
+      (map #(annotate-schema-problem ctx expected %) issues)
+      issues)))
+
 (defn- assignable! [ctx node actual expected]
-  (doseq [[code msg extra] (problems ctx node actual expected)]
-    (apply report! ctx node code msg (mapcat identity extra))))
+  (let [issues (problems ctx node actual expected)]
+    (when (and coverage/*state* (not (:generic-failure actual)) (empty? issues))
+      (coverage/checked! ctx nil :assignment))
+    (doseq [[code msg extra] issues]
+      (apply report! ctx node code msg (mapcat identity extra)))))
 
 ;; ---- locals and narrowing ----
 
@@ -477,10 +570,32 @@
              (contains? (:locals ctx) (:val node)))
     (:val node)))
 
+(defn- binding-snapshot [ctx sym]
+  (when-let [id (get-in ctx [:binding-ids sym])]
+    (let [{:keys [origin path type binding-id]} (get-in ctx [:projections sym])]
+      (if (and origin (= id binding-id) (= type (get-in ctx [:locals sym])))
+        [origin path]
+        [id []]))))
+
 (defn- active-condition [ctx local]
-  (when-let [{:keys [bindings] :as condition} (get-in ctx [:conditions local])]
-    (when (every? (fn [[sym id]] (= id (get-in ctx [:binding-ids sym]))) bindings)
-      condition)))
+  (when-let [{:keys [bindings targets] :as condition} (get-in ctx [:conditions local])]
+    (let [stale (remove (fn [[sym id]] (= id (get-in ctx [:binding-ids sym]))) bindings)]
+      (if (empty? stale)
+        condition
+        (when (every? #(contains? targets (key %)) stale)
+          (let [available (into {} (map (fn [sym] [(binding-snapshot ctx sym) sym]))
+                                (sort (keys (:binding-ids ctx))))
+                aliases (into {} (keep (fn [[sym]]
+                                         (when-let [alias (get available (get targets sym))]
+                                           [sym alias])))
+                              stale)]
+            (when (= (count stale) (count aliases))
+              (update-in condition [:test :children]
+                         (fn [[head & args]]
+                           (into [head] (map (fn [arg]
+                                               (if-let [alias (get aliases (:val arg))]
+                                                 (assoc arg :val alias)
+                                                 arg))) args))))))))))
 
 (defn- builtin-head [ctx node]
   (let [file (:file ctx)
@@ -539,7 +654,8 @@
 
 (defn- remember-projection [ctx sym origin path]
   (assoc-in ctx [:projections sym]
-            {:origin origin :path path :type (get-in ctx [:locals sym])}))
+            {:origin origin :path path :type (get-in ctx [:locals sym])
+             :binding-id (get-in ctx [:binding-ids sym])}))
 
 (declare projected-type)
 
@@ -656,8 +772,8 @@
   (when (and (empty? (:directives node)) (not (env/tag-node node)))
     (if-let [sym (plain-local ctx node)]
       (let [ty (get-in ctx [:locals sym])
-            {:keys [origin path type]} (get-in ctx [:projections sym])]
-        (if (and origin (= type ty))
+            {:keys [origin path type binding-id]} (get-in ctx [:projections sym])]
+        (if (and origin (= type ty) (= binding-id (get-in ctx [:binding-ids sym])))
           {:origin origin :path path :type (get-in ctx [:origins origin])}
           {:local sym :path [] :type ty}))
       (when (= :list (:op node))
@@ -688,7 +804,7 @@
 (defn- track-path [ctx {:keys [local origin path type]}]
   (if origin
     [ctx origin path]
-    (let [origin (Object.)
+    (let [origin (or (get-in ctx [:binding-ids local]) (Object.))
           ctx (assoc-in ctx [:origins origin] type)]
       [(cond-> ctx local (remember-projection local origin [])) origin path])))
 
@@ -726,8 +842,10 @@
 (defn- refine-origin [ctx {:keys [local origin]} ty]
   (when-not (= :never (:t ty))
     (if origin
-      (reduce-kv (fn [c sym {:keys [path type] :as p}]
-                   (if (and (= origin (:origin p)) (= type (get-in ctx [:locals sym])))
+      (reduce-kv (fn [c sym {:keys [path type binding-id] :as p}]
+                   (if (and (= origin (:origin p))
+                            (= binding-id (get-in ctx [:binding-ids sym]))
+                            (= type (get-in ctx [:locals sym])))
                      (if-let [narrowed (projected-type c ty path)]
                        (cond-> (-> c (assoc-in [:locals sym] narrowed) (remember-projection sym origin path))
                          (and (get-in c [:why sym]) (t/nilable? (:env c) narrowed)
@@ -737,6 +855,20 @@
                      c))
                  (assoc-in ctx [:origins origin] ty) (:projections ctx))
       (assoc-in ctx [:locals local] ty))))
+
+(defn- evidence-subject [ctx {:keys [local origin]}]
+  (or origin (get-in ctx [:binding-ids local])))
+
+(defn- remember-refinement [before after {:keys [path type local] :as subject} polarity]
+  (if-let [site (::test-evidence before)]
+    (let [old (or (when type (projected-type before type path)) (get-in before [:locals local]))
+          updated (or (when-let [id (:origin subject)] (projected-type after (get-in after [:origins id]) path))
+                      (get-in after [:locals local]))]
+      (if (and updated (not= old updated))
+        (refinements/remember after (evidence-subject before subject) (vec path)
+                              (assoc site :branch polarity :type updated))
+        after))
+    after))
 
 (defn- optional-map-value [env shape key]
   (or (get-in shape [:opt key])
@@ -799,14 +931,15 @@
                                             (cons [t/nil-t (constantly (assoc-in m [:opt key] t/never))]
                                                   present)))))
                            paths (for [m members]
-                                   (cond
-                                     (position-step-for? step m)
-                                     (position-alternatives m step #(walk % more))
+                                   (when-not (or (:java-map-classes m) (:array-length m))
+                                     (cond
+                                       (position-step-for? step m)
+                                       (position-alternatives m step #(walk % more))
 
-                                     (get-in m [:req key]) (required m (get-in m [:req key]))
-                                     (and presence? (= :map (:t m))) (optional m)
-                                     (and presence? (= :map-of (:t m))) (optional (indexed-map-shape m))
-                                     (and presence? (= :nil (:t m))) [[t/nil-t (constantly m)]]))]
+                                       (get-in m [:req key]) (required m (get-in m [:req key]))
+                                       (and presence? (= :map (:t m))) (optional m)
+                                       (and presence? (= :map-of (:t m))) (optional (indexed-map-shape m))
+                                       (and presence? (= :nil (:t m))) [[t/nil-t (constantly m)]])))]
                        (when (every? some? paths)
                          (mapcat identity paths)))
                      (map (fn [member] [member identity]) members)))))]
@@ -830,7 +963,7 @@
              (for [m members
                    :let [falsy? (or (= :nil (:t m)) (false-literal? m))]
                    :when (if (= :brand (:t m))
-                           (not= t/never (truth-part env (:base m) truthy?))
+                           (not= t/never (truth-part env (t/brand-base env m) truthy?))
                            (or (opaque? m) (boolean? m) (= :some (:t m))
                                (= truthy? (not falsy?))))]
                (cond
@@ -892,7 +1025,7 @@
         projected-local (when (some optional-position-index (:path subject)) (plain-local ctx node))
         alternatives (when subject (path-alternatives ctx (:type subject) (:path subject) true))
         local (when-not alternatives (plain-local ctx node))
-        subject (if local {:local local} subject)
+        subject (if local {:local local :path [] :type (get-in ctx [:locals local])} subject)
         alternatives (or alternatives (when local (path-alternatives ctx (get-in ctx [:locals local]) [])))]
     (when alternatives
       (let [split-leaves (fn [leaves] (map (fn [[leaf rebuild]] [(split leaf) rebuild]) leaves))
@@ -903,12 +1036,15 @@
                             (split-leaves leaves)))
             branch (fn [i]
                      (when-let [branch (refine-alternatives ctx subject parts #(nth % i))]
-                       (if field-parts
-                         (refine-alternatives branch field field-parts #(nth % i))
-                         (cond-> branch
-                           projected-local
-                           (assoc-in [:locals projected-local]
-                                     (apply t/union (keep #(nth (first %) i) parts)))))))]
+                       (let [polarity (if (zero? i) :truthy :falsey)
+                             branch (remember-refinement ctx branch subject polarity)]
+                         (if field-parts
+                           (when-let [refined (refine-alternatives branch field field-parts #(nth % i))]
+                             (remember-refinement branch refined field polarity))
+                           (cond-> branch
+                             projected-local
+                             (assoc-in [:locals projected-local]
+                                       (apply t/union (keep #(nth (first %) i) parts))))))))]
         [(branch 0) (branch 1)]))))
 
 (defn- guard-call-contexts [ctx args summary]
@@ -992,7 +1128,7 @@
         (if-let [field (optional-map-value env shape key)]
           (if (= t/never field)
             [nil leaf]
-            [(assoc-map-key shape key field) (assoc-in shape [:opt key] t/never)])
+            [(t/assoc-map-field shape key field) (assoc-in shape [:opt key] t/never)])
           [leaf leaf])))
     [leaf leaf]))
 
@@ -1001,9 +1137,11 @@
 (def ^:private jvm-type-predicates
   '{future? "java.util.concurrent.Future"
     reversible? "clojure.lang.Reversible"
+    record? "clojure.lang.IRecord"
     sequential? "clojure.lang.Sequential"
     delay? "clojure.lang.Delay"
     class? "java.lang.Class"
+    ifn? "clojure.lang.IFn"
     var? "clojure.lang.Var"
     volatile? "clojure.lang.Volatile"})
 
@@ -1014,7 +1152,7 @@
         range (t/fixed-integer-predicate-range head)]
     (cond
       (= :brand tag)
-      (mapv #(when % (assoc leaf :base %)) (predicate-parts ctx head target (:base leaf)))
+      (mapv #(when % (assoc leaf :base %)) (predicate-parts ctx head target (t/brand-base env leaf)))
       (= 'int? head) (mapv #(when-not (= t/never %) %) (guards/fixed-integer-parts leaf))
       range (mapv #(when-not (= t/never %) %) (guards/fixed-integer-range-parts leaf range))
       (= :never tag) [nil nil]
@@ -1067,6 +1205,11 @@
     (and (:plain-map? leaf) (contains? (get-in ctx [:env :record-classes]) class-name))
     [nil leaf]
 
+    (and (= "clojure.lang.IRecord" class-name)
+         (= :map (:t leaf)) (not (:record leaf))
+         (or (:plain-map? leaf) (:fresh leaf)))
+    [nil leaf]
+
     (and (= "clojure.lang.Sequential" class-name)
          (= :prim (:t leaf)) (#{:keyword :symbol} (:name leaf)))
     [nil leaf]
@@ -1108,11 +1251,15 @@
       0 nil
       1 (first paths)
       (let [locals (apply merge-with t/union (map :locals paths))]
-        (reduce-kv (fn [c sym {:keys [origin path]}]
-                     (if (every? #(= (get-in % [:locals sym]) (get-in % [:projections sym :type])) paths)
+        (reduce-kv (fn [c sym {:keys [origin path binding-id]}]
+                     (if (every? (fn [branch]
+                                   (let [entry (get-in branch [:projections sym])]
+                                     (and (= [origin path binding-id] ((juxt :origin :path :binding-id) entry))
+                                          (= (get-in branch [:locals sym]) (:type entry)))))
+                                 paths)
                        (remember-projection c sym origin path)
-                       c))
-                   (assoc base :locals locals :origins (apply merge-with t/union (map :origins paths)))
+                       (update c :projections dissoc sym)))
+                   (refinements/join (assoc base :locals locals :origins (apply merge-with t/union (map :origins paths))) paths)
                    (:projections base))))))
 
 (defn- computed-presence-contexts [ctx source key-node]
@@ -1297,22 +1444,31 @@
                             false)))
 
 (defn- condition-capture [ctx node]
-  (let [head (builtin-head ctx node)]
-    (when (or (primitive-predicates head)
-              (jvm-type-predicates head)
-              (guards/exact-number-predicates head)
-              (t/qualification-target head)
-              (blank-guard? ctx head)
-              (guard-call ctx node)
-              (literal-set-guard node)
-              (env/predicate-combination-test (partial builtin-head ctx) node)
-              (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
-                 'every? 'not-every?
-                 'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
-      {:test node
-       :head head
-       :bindings (into {} (for [n (tree-seq (comp seq :children) :children node) :when (= :sym (:op n))]
-                            [(:val n) (get-in ctx [:binding-ids (:val n)])]))})))
+  (or (when-let [local (when-not (env/tag-node node) (plain-local ctx node))]
+        (get-in ctx [:conditions local]))
+      (let [head (builtin-head ctx node)]
+        (when (or (primitive-predicates head)
+                  (jvm-type-predicates head)
+                  (guards/exact-number-predicates head)
+                  (t/qualification-target head)
+                  (blank-guard? ctx head)
+                  (guard-call ctx node)
+                  (literal-set-guard node)
+                  (env/predicate-combination-test (partial builtin-head ctx) node)
+                  (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
+                     'every? 'not-every?
+                     'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
+          (let [args (rest (:children node))]
+            {:test node
+             :head head
+             :bindings (into {} (for [n (tree-seq (comp seq :children) :children node) :when (= :sym (:op n))]
+                                  [(:val n) (get-in ctx [:binding-ids (:val n)])]))
+             ;; Only direct operands can be replayed through a surviving alias.
+             :targets (when (every? #(or (literal-node? %) (= :sym (:op %))) args)
+                        (into {} (keep (fn [arg]
+                                         (when-let [sym (when-not (env/tag-node arg) (plain-local ctx arg))]
+                                           [sym (binding-snapshot ctx sym)])))
+                              args))})))))
 
 (defn- find-call-contexts [ctx node]
   (when (and (= :list (:op node)) (= 'find (builtin-head ctx node)))
@@ -1349,13 +1505,25 @@
                                    :let [ty (truth-part (:env ctx) leaf truthy?)]]
                                (when-not (= :never (:t ty)) ty))))))
 
+(defn- clear-absent-bindings [ctx local]
+  (when ctx
+    (reduce-kv (fn [ctx sym binding-id]
+                 (if (= binding-id (get-in ctx [:binding-ids sym]))
+                   (update-in ctx [:locals sym] #(t/remove-nil (:env ctx) %))
+                   ctx))
+               ctx (get-in ctx [:missing-of local]))))
+
 (defn- some-contexts [ctx node]
-  (or (find-contexts ctx node)
-      (namespace-contexts ctx node)
-      (refine-path ctx node (fn [leaf]
-                             (let [present (t/non-nil-leaf leaf)]
-                               [(when-not (= t/never present) present)
-                                (when (t/may-be-nil-leaf? leaf) t/nil-t)])))))
+  (when-let [branches
+             (or (find-contexts ctx node)
+                 (namespace-contexts ctx node)
+                 (refine-path ctx node (fn [leaf]
+                                         (let [present (t/non-nil-leaf leaf)]
+                                           [(when-not (= t/never present) present)
+                                            (when (t/may-be-nil-leaf? leaf) t/nil-t)]))))]
+    (if-let [local (plain-local ctx node)]
+      (update branches 1 clear-absent-bindings local)
+      branches)))
 
 (defn- emptiness-contexts [ctx node some?]
   (let [[source & extra] (rest (:children node))]
@@ -1380,6 +1548,8 @@
                            members)]
         [(if exact? absent ctx) present]))))
 
+(declare ^:private stable-protocol-name ^:private directly-implements-protocol?)
+
 (defn- narrow-test [ctx test h]
   (let [env (:env ctx)
         [a b :as args] (vec (rest (:children test)))
@@ -1396,14 +1566,15 @@
       (let [ty (eff ctx (get-in ctx [:locals local]))
             positive (truth-part env ty true)
             negative (truth-part env ty false)
-            update-type (fn [ty] (when-not (= :never (:t ty)) (assoc-in ctx [:locals local] ty)))
-            fc (update-type negative)]
-        (or (when (or (= 'find captured-head) (seq (get-in ctx [:projections local :path])))
+            subject {:local local :type ty :path []}
+            update-type (fn [ty polarity]
+                          (when-not (= :never (:t ty))
+                            (remember-refinement ctx (assoc-in ctx [:locals local] ty) subject polarity)))
+            fc (update-type negative :falsey)]
+        (or (when (or (= 'find captured-head) (get-in ctx [:projections local]))
               (truth-contexts ctx test))
-            [(update-type positive)
-             (if (= t/nil-t negative)
-               (reduce (fn [c s] (update-in c [:locals s] #(t/remove-nil env %))) fc (get-in ctx [:missing-of local]))
-               fc)]))
+            [(update-type positive :truthy)
+             (if (= t/nil-t negative) (clear-absent-bindings fc local) fc)]))
 
       (#{'some? 'nil?} h)
       (if-let [branches (when (= 1 (count args)) (some-contexts ctx a))]
@@ -1467,21 +1638,62 @@
             (refine-path ctx b #(instance-parts ctx c %)))
           [ctx ctx])
 
+      (and (= 'satisfies? h) (= 2 (count args)))
+      (or (when-let [protocol (stable-protocol-name ctx a)]
+            (when-let [[_ negative]
+                       (refine-path (assoc ctx :env (assoc env :strict-nil true)) b
+                                    (fn [member]
+                                      [member (when-not (directly-implements-protocol? env protocol member) member)]))]
+              [ctx (some-> negative (assoc :env env))]))
+          [ctx ctx])
+
+      (and (= 'record? h) (= 1 (count args)))
+      (let [strict (assoc ctx :env (assoc env :strict-nil true))]
+        (if-let [branches (refine-path strict a #(instance-parts strict "clojure.lang.IRecord" %))]
+          (mapv #(some-> % (assoc :env env)) branches)
+          [ctx ctx]))
+
       (and (jvm-type-predicates h) (= 1 (count args)))
       (or (refine-path ctx a #(instance-parts ctx (jvm-type-predicates h) %)) [ctx ctx])
 
       (and (= 'clojure.spec.alpha/valid? h) (= 2 (count args)) (= :kw (:op a)))
-      (let [expected (t/runtime-spec-type env (:val a))
+      (let [spec (:val a)
+            changed (or (env/runtime-spec-mutation env spec)
+                        (when (or (get-in env [:var-declarations h :root-may-change?])
+                                  (get-in env [:var-declarations h :root-rebound?]))
+                          {:reason :redefined-validation-predicate}))
+            expected (when-not changed (t/runtime-spec-type env spec))
+            validation (get-in env [:validation-specs spec])
+            valid-evidence? (and validation (not (:reason validation)) (stable-path ctx b)
+                                 (not changed) (not (:guards-disabled? ctx)))
             accepted (fn [current]
                        (if (and (not (#{:unknown :any} (:t (t/resolve-t env current))))
                                 (t/sub? env current expected))
                          current
-                         expected))]
-        (if-let [local (plain-local ctx b)]
-          [(update-in ctx [:locals local] accepted) ctx]
-          (or (when-not (#{:unknown :any} (:t (t/resolve-t env expected)))
-                (refine-path ctx b (fn [leaf] [(accepted leaf) leaf])))
-              [ctx ctx])))
+                         expected))
+            possibly-valid? (fn [leaf]
+                              (or (not (finite-value? leaf))
+                                  (not= :mismatch (:status (t/contract-sub-result env leaf expected)))))]
+        (when-let [reason (:reason (or changed validation))]
+          (coverage/uncovered! ctx a reason)
+          (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP260-02]))
+            (report! ctx a "TSP260-02" (str "cannot use Spec " spec " as validation evidence (" (name reason) ")")
+                     :severity :warning :reasons #{reason}
+                     :related (when-let [site (:pos (or changed validation))]
+                                [{:file (:file (or changed validation)) :pos site
+                                  :message (if changed "runtime Spec registration" "Spec declaration")}]))))
+        (cond
+          changed [ctx ctx]
+          valid-evidence?
+          (do (when coverage/*state* (coverage/trusted! ctx :spec-registry))
+              (let [trusted (cond-> ctx (::test-evidence ctx)
+                              (update ::test-evidence assoc :proof :trusted :dependency (str spec)))]
+                (or (refine-path trusted b
+                                 (fn [leaf] [(when (possibly-valid? leaf) (t/validated-type spec)) leaf]))
+                    [ctx ctx])))
+          :else (or (when-not (#{:unknown :any} (:t (t/resolve-t env expected)))
+                      (refine-path ctx b (fn [leaf] [(when (possibly-valid? leaf) (accepted leaf)) leaf])))
+                    [ctx ctx])))
 
       (and (= 'clojure.spec.alpha/invalid? h) (= 1 (count args)))
       (or (refine-path ctx a #(invalid-parts ctx %)) [ctx ctx])
@@ -1545,29 +1757,44 @@
   (< (count states) (* (count (distinct (map first states)))
                        (count (distinct (map second states))))))
 
+(defn- test-evidence [ctx test]
+  (when (and (get-in ctx [:opts ::capture-refinements]) (:pos test))
+    (let [head (when (= :list (:op test)) (guard-symbol ctx (first (:children test))))
+          summary (when head (guard-call ctx test))]
+      (cond-> {:file (:file (:file ctx)) :pos (:pos test)
+               :predicate (str (or head 'truthiness))
+               :proof (if (= :trusted (:mode summary)) :trusted :checked)}
+        summary (assoc :dependency (str head))))))
+
 (defn- narrow
   "Truth and falsity contexts. A nil context denotes an unreachable path."
   [ctx test]
-  (let [head (builtin-head ctx test)
+  (let [prior (::test-evidence ctx)
+        site (test-evidence ctx test)
+        ctx (cond-> ctx site (assoc ::test-evidence site))
+        head (builtin-head ctx test)
         pair (when-not (or (::partitioning-nil-pair? ctx) (:guards-disabled? ctx))
-               (or (active-nil-pair ctx) (nullable-local-pair ctx test head)))]
-    (if pair
-      (let [paths (keep (fn [state]
-                          (when-let [branch (partition-nil-pair ctx pair state)]
-                            [state (narrow-test branch test head)]))
-                        (:states pair))
-            base (dissoc ctx ::nil-pair)]
-        (mapv (fn [outcome]
-                (let [surviving (keep (fn [[state branches]]
-                                        (when-let [branch (nth branches outcome)]
-                                          [state (dissoc branch ::partitioning-nil-pair? ::nil-pair)]))
-                                      paths)
-                      states (mapv first surviving)]
-                  (when-let [joined (join-contexts base (map second surviving))]
-                    (cond-> joined
-                      (correlated-nil-states? states) (assoc ::nil-pair (assoc pair :states states))))))
-              [0 1]))
-      (narrow-test ctx test head))))
+               (or (active-nil-pair ctx) (nullable-local-pair ctx test head)))
+        branches (if pair
+                   (let [paths (keep (fn [state]
+                                       (when-let [branch (partition-nil-pair (dissoc ctx ::test-evidence) pair state)]
+                                         [state (narrow-test (cond-> branch site (assoc ::test-evidence site)) test head)]))
+                                     (:states pair))
+                         base (dissoc ctx ::nil-pair)]
+                     (mapv (fn [outcome]
+                             (let [surviving (keep (fn [[state branches]]
+                                                     (when-let [branch (nth branches outcome)]
+                                                       [state (dissoc branch ::partitioning-nil-pair? ::nil-pair)]))
+                                                   paths)
+                                   states (mapv first surviving)]
+                               (when-let [joined (join-contexts base (map second surviving))]
+                                 (cond-> joined
+                                   (correlated-nil-states? states) (assoc ::nil-pair (assoc pair :states states))))))
+                           [0 1]))
+                   (narrow-test ctx test head))]
+    (if (or prior (::test-evidence ctx))
+      (mapv #(when % (if prior (assoc % ::test-evidence prior) (dissoc % ::test-evidence))) branches)
+      branches)))
 
 (defn- condition-contexts [ctx test]
   (let [ty (eff ctx (infer ctx test))
@@ -1598,7 +1825,9 @@
 
 (defn- has-bang? [pattern]
   (and (= :map (:op pattern))
-       (some (fn [[k _]] (or (:bang? (keys-directive k)) (has-bang? k))) (partition 2 (:children pattern)))))
+       (nil? (env/attr-get pattern :missing))
+       (some (fn [[k _]] (or (= :req! (:val k)) (:bang? (keys-directive k)) (has-bang? k)))
+             (partition 2 (:children pattern)))))
 
 (defn- map-binding-key [node]
   (case (:op node)
@@ -1653,9 +1882,10 @@
   (let [env (:env ctx)
         {:keys [type optional? declared? status]} (or selected (destructuring-key-info ctx ty key node))
         local (when (= :sym (:op pattern)) (:val pattern))
-        default (get defaults local)
-        default-type (when default (infer ctx default))
-        bang? (has-bang? pattern)
+        default (or (get defaults local) (when (= :alpha11 (destructuring/dialect (get-in ctx [:opts :clojure])))
+                                          (get defaults key)))
+        default-type (when default (or (::default-type default) (infer ctx default)))
+        bang? (and (not (::inherited-missing? ctx)) (has-bang? pattern))
         tname (when (and declared? (or optional? bang?)) (t/show (t/remove-nil env ty)))
         why (cond
               default (when (t/nilable? env type)
@@ -1719,7 +1949,7 @@
       :coll (let [[key value] (:items tail)]
               (if-let [k (when (and (= :vector (:kind tail)) (= 2 (count (:items tail))))
                            (selector-literal-key (t/resolve-t (:env ctx) key)))]
-                (assoc-map-key shape k value)
+                (t/assoc-map-field shape k value)
                 (t/prim :map)))
       :map (let [index (:map-index tail)
                  unspecified (fn [k]
@@ -1806,8 +2036,9 @@
         members (when element (t/members env element))
         [lower upper] (length/bounds member)]
     (if (and (seq members)
-             (not (t/nilable? (assoc env :strict-nil true) element))
-             (every? invalid-destructuring-tail? members))
+             (or (and (= lower upper) (even? lower))
+                 (and (not (t/nilable? (assoc env :strict-nil true) element))
+                      (every? invalid-destructuring-tail? members))))
       (if (and (= lower upper) (odd? lower))
         (do (report! ctx pattern "TSP2345"
                      (str "map destructuring cannot append " (t/show element)
@@ -1815,7 +2046,7 @@
             t/never)
         (length/with-bounds {:t :map-of :k element :v element}
                             (if (<= 2 lower) 1 0) (some-> upper (quot 2))))
-      t/unknown)))
+      (t/prim :map))))
 
 (defn- destructuring-sequence-map [ctx pattern member]
   (let [env (:env ctx)
@@ -1861,9 +2092,25 @@
        (t/assumption ty))
       ty)))
 
-(defn- destructure-map [ctx pattern ty outer-why projection]
-  (let [env (:env ctx)
-        source (destructuring-map-input ctx pattern ty)
+(defn- bind-required-key [ctx binding node key type missing]
+  (let [{value-type :type :keys [optional? declared?]} (key-info ctx type key node)
+        nonnil? (not-any? t/may-be-nil-leaf? (t/members (assoc (:env ctx) :strict-nil true) value-type))
+        ctx (if binding
+              (bind-pattern ctx binding (if missing (t/union value-type t/nil-t) value-type)
+                            (when missing
+                              (if (and nonnil? (symbol? missing)) (str key " is missing when " missing " is not nil")
+                                  (str key " can be present with nil or absent"))))
+              ctx)
+        local (when (= :sym (:op binding)) (:val binding))]
+    (when (and (nil? missing) optional? declared?)
+      (report! ctx node "TSP2741" (str ":keys! requires " key ", but it is optional in "
+                                        (t/show (t/remove-nil (:env ctx) type)))))
+    (if (and (symbol? missing) local nonnil?)
+      (assoc-in ctx [:missing-of missing local] (get-in ctx [:binding-ids local]))
+      ctx)))
+
+(defn- legacy-destructure-map [ctx pattern ty outer-why projection]
+  (let [source (destructuring-map-input ctx pattern ty)
         ;; A sequence and the map constructed from it have different identities.
         projection (when (= source ty) projection)
         ty source
@@ -1871,7 +2118,6 @@
         special (into {} (for [[k v] pairs :when (and (= :kw (:op k)) (nil? (namespace (:val k))))] [(:val k) v]))
         defaults (into {} (for [[k v] (partition 2 (:children (:or special)))] [(:val k) v]))
         missing-sym (some-> (:missing special) :val)
-        tname (t/show (t/remove-nil env ty))
         ;; Destructuring evaluates its input once. Its whole value and plain
         ;; field bindings share this identity, even without :as.
         [ctx origin path] (track-path ctx (or projection {:path [] :type ty}))
@@ -1895,14 +2141,7 @@
                         (let [sym (symbol (name (:val s)))
                               binding (assoc s :op :sym :val sym)]
                           (if (:bang? kd)
-                            (let [{:keys [type optional? declared?]} (key-info ctx ty key s)]
-                              (if missing-sym
-                                (-> (bind ctx sym (t/union type t/nil-t)
-                                          :why (str key " is missing when " missing-sym " is not nil"))
-                                    (update-in [:missing-of missing-sym] (fnil conj []) sym))
-                                (do (when (and optional? declared?)
-                                      (report! ctx s "TSP2741" (str ":keys! requires " key ", but it is optional in " tname)))
-                                    (bind ctx sym type))))
+                              (bind-required-key ctx binding s key ty missing-sym)
                             (bind-map-entry ctx binding s key ty outer-why (project key) defaults)))
                         ctx))
                     ctx (:children v))
@@ -1916,6 +2155,102 @@
                    (bind-map-selector ctx binding v ty outer-why project defaults))))
              ctx (map-binding-order pairs))]
     ctx))
+
+(defn- absent-keys-type [ctx source keys]
+  (apply t/union
+         (for [member (t/members (:env ctx) source)
+               :when (not= :never (:t member))
+               :let [shape (reduce (fn [shape k]
+                                     (case (:status (lookup-key ctx member k))
+                                       :req shape
+                                       (:nil :absent) (assoc-in shape [:req k] t/nil-t)
+                                       (assoc-in shape [:opt k] t/nil-t)))
+                                   empty-map-shape keys)]]
+           (cond (seq (:req shape)) shape
+                 (seq (:opt shape)) (t/union shape t/nil-t)
+                 :else t/nil-t))))
+
+(defn- alpha-alias-types [ctx pattern source fields defaults]
+  (let [selected (mapv (fn [{[key] :literal}] [pattern (t/lit key)]) fields)
+        defaults-shape (assoc empty-map-shape :req defaults)
+        map-with-defaults (fn [member]
+                            (cond
+                              (empty? defaults) member
+                              (= t/nil-t member) defaults-shape
+                              (= :map (:t member)) (merge-map-shapes (:env ctx) defaults-shape member)
+                              :else t/unknown))
+        members (t/members (:env ctx) source)]
+    {:all (apply t/union (map map-with-defaults members))
+     :select (apply t/union
+                    (for [source (map map-with-defaults members)]
+                      (if (#{:nil :never :unknown} (:t source)) source
+                          (project-map-keys (assoc ctx :quiet true) source selected))))
+     :excess (apply t/union
+                    (for [member members
+                          :let [remaining (dissoc-map-keys member (map (comp first :literal) fields) true)]]
+                      (if (#{:nil :never} (:t remaining))
+                        remaining
+                        (let [[lower upper] (length/bounds (t/map-length remaining))]
+                          (cond (= 0 upper) t/nil-t
+                                (pos? lower) remaining
+                                :else (t/union remaining t/nil-t))))))}))
+
+(defn- alpha-destructure-map [ctx pattern input outer-why projection]
+  (let [source (destructuring-map-input ctx pattern input)
+        fields (destructuring/alpha-bindings pattern)
+        missing (some-> (env/attr-get pattern :missing) :val)
+        handles-missing (or missing (::inherited-missing? ctx))
+        ctx (dissoc ctx ::inherited-missing?)
+        summaries (into {} (keep (fn [key] (when-let [node (env/attr-get pattern key)] [key node]))) [:select :excess :all])
+        flat? (every? #(and (:literal %) (not= :map (get-in % [:binding :op]))) fields)
+        defaults (into {}
+                       (map (fn [[k v]] [(parse/node->data k) (assoc v ::default-type (infer ctx v))]))
+                       (partition 2 (:children (env/attr-get pattern :or))))
+        ctx (reduce note-binding-stop ctx (map ::default-type (vals defaults)))
+        [ctx origin path] (track-path ctx (or (when (= input source) projection) {:path [] :type source}))
+        projected (fn [key] {:origin origin :path (conj path key)})
+        ctx (if-let [alias (env/attr-get pattern :as)]
+              (bind-pattern ctx alias source nil {:origin origin :path path}) ctx)
+        ctx (cond-> ctx missing
+              (bind missing (if flat?
+                              (absent-keys-type ctx source (map (comp first :literal) (filter :required? fields)))
+                              (t/union (t/prim :map) t/nil-t))))
+        default-key (fn [{:keys [binding literal]}] (or (get defaults (:val binding)) (when literal (get defaults (first literal)))))
+        ctx (reduce (fn [ctx {:keys [binding at selector literal required?] :as field}]
+                      (let [key (first literal)
+                            local (:val binding)
+                            child (cond-> ctx (and handles-missing (= :map (:op binding))) (assoc ::inherited-missing? true))]
+                        (cond
+                          (and required? (default-key field))
+                          (report! ctx at "TSP113-01" "a required binding cannot have a default")
+                          (and literal (not= local key) (get defaults local) (get defaults key))
+                          (report! ctx at "TSP113-01" "a binding has defaults under both its name and its key"))
+                        (cond
+                          (and literal required?) (bind-required-key child binding at key source handles-missing)
+                          (and literal binding) (bind-map-entry child binding at key source outer-why (projected key) defaults)
+                          literal ctx
+                          binding (bind-map-selector child binding selector source outer-why projected defaults)
+                          :else (do (infer ctx selector) ctx))))
+                    ctx fields)]
+    (when (and (not flat?) (or missing (seq summaries)))
+      (coverage/uncovered! ctx pattern :alpha-binding-summary)
+      (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP113-02]))
+        (report! ctx pattern "TSP113-02" "nested or computed destructuring summary is not checked" :severity :warning)))
+    (let [result (when (and flat? (seq summaries))
+                   (alpha-alias-types ctx pattern source fields
+                                     (into {} (keep (fn [{:keys [literal] :as field}]
+                                                      (when-let [default (default-key field)]
+                                                        [(first literal) (::default-type default)]))) fields)))]
+      (reduce-kv (fn [ctx key node] (bind-pattern ctx node (get result key t/unknown))) ctx summaries))))
+
+(defn- binding-syntax! [ctx pattern params?]
+  (when-let [version (destructuring/dialect (get-in ctx [:opts :clojure]))]
+    (when (and (:pos pattern) (not (:synthetic pattern)))
+      (when-let [[at message] (if params? (destructuring/vector-syntax-problem pattern true)
+                                 (destructuring/syntax-problem version pattern))]
+        (report! ctx (or at pattern) "TSP113-01" message))
+      (when (= :opaque (:op pattern))
+        (coverage/uncovered! ctx pattern :unsupported-binding-form)))))
 
 (defn- array-sequence-element [member]
   (let [element (array-read-type member)]
@@ -1933,8 +2268,11 @@
 
 (defn- java-element-info [member]
   (when-let [class-name (:java-element-class member)]
-    (cond-> [class-name (:java-element-nullness member)]
-      (:java-element-entry-fields member) (conj (:java-element-entry-fields member)))))
+    (let [entry-fields (:java-element-entry-fields member)]
+      (if-let [argument (nested-java-argument member 0)]
+        [class-name (:java-element-nullness member) entry-fields argument]
+        (cond-> [class-name (:java-element-nullness member)]
+          entry-fields (conj entry-fields))))))
 
 (defn- with-java-class-facts [type facts]
   (case (:t type)
@@ -1942,12 +2280,16 @@
     :union (update type :types #(mapv (fn [member] (with-java-class-facts member facts)) %))
     type))
 
-(defn- java-element-type [[class-name nullness entry-fields] shown]
+(defn- nested-java-argument-facts [{:keys [args nullness]}]
+  (assoc (t/java-parameter-facts args nullness) :java-known-args args))
+
+(defn- java-element-type [[class-name nullness entry-fields argument] shown]
   (cond-> (cond
             nullness (annotated-java-type class-name nullness "the Java collection can contain null")
             class-name (t/platform (t/class-type class-name) shown)
             :else t/unknown)
-    entry-fields (with-java-class-facts {:java-entry-fields entry-fields})))
+    entry-fields (with-java-class-facts {:java-entry-fields entry-fields})
+    argument (with-java-class-facts (nested-java-argument-facts argument))))
 
 (defn- character-sequence-class? [member]
   (when-let [^Class cls (final-value-class member)]
@@ -1973,7 +2315,7 @@
     t/unknown))
 
 (defn- elem-type [ctx ty]
-  (t/with-assumption (apply t/union (map member-element (t/members (:env ctx) ty)))
+  (t/with-assumption (apply t/union (map member-element (t/read-members (:env ctx) ty)))
                      (t/assumption ty)))
 
 (defn- literal-string-size [member]
@@ -1997,15 +2339,17 @@
     (when (and (seq parts) (every? second parts))
       [(apply min (map first parts)) (apply max (map second parts))])))
 
-(defn- sequence-summary [ctx source]
-  (let [parts (for [member (t/members (:env ctx) source)
-                    :let [element (elem-type ctx member)
-                          [lo hi] (if (= t/never element) [0 0] (sequence-member-bounds member))]]
-                {:lower lo :upper hi
-                 :element (if (= 0 hi) t/never element)})]
-    {:lower (apply min (map :lower parts))
-     :upper (when (every? :upper parts) (apply max (map :upper parts)))
-     :element (t/with-assumption (apply t/union (map :element parts)) (t/assumption source))}))
+(defn- sequence-summary
+  ([ctx source] (sequence-summary ctx source elem-type))
+  ([ctx source element-type]
+   (let [parts (for [member (t/members (:env ctx) source)
+                     :let [element (element-type ctx member)
+                           [lo hi] (if (= t/never element) [0 0] (sequence-member-bounds member))]]
+                 {:lower lo :upper hi
+                  :element (if (= 0 hi) t/never element)})]
+     {:lower (apply min (map :lower parts))
+      :upper (when (every? :upper parts) (apply max (map :upper parts)))
+      :element (t/with-assumption (apply t/union (map :element parts)) (t/assumption source))})))
 
 (defn- positional-bounds? [member]
   (or (:items member) (length/constrained? member) (= :nil (:t member))
@@ -2017,7 +2361,7 @@
   (if (#{:unknown :any :never :nil} (:t el)) el (assoc el :platform true)))
 
 (defn- positional-type
-  ([ctx ty i] (positional-type ctx ty i (t/members (:env ctx) ty)))
+  ([ctx ty i] (positional-type ctx ty i (t/read-members (:env ctx) ty)))
   ([ctx ty i members]
    (t/with-assumption
     (if (some positional-bounds? members)
@@ -2036,7 +2380,7 @@
     (t/assumption ty))))
 
 (defn- sequence-position-type [ctx ty i]
-  (positional-type ctx ty i (map #(or (map-entry-sequence %) %) (t/members (:env ctx) ty))))
+  (positional-type ctx ty i (map #(or (map-entry-sequence %) %) (t/read-members (:env ctx) ty))))
 
 (defn- entry-positions [member]
   (if (:java-entry-fields member)
@@ -2077,35 +2421,79 @@
 (defn- positional-rest [ctx ty i]
   (sequence-tail ctx ty i true))
 
-(defn- interface-type? [{:keys [t name]}]
-  (and (= :class t)
-       (some-> ^Class (t/load-class name) .isInterface)))
+(defn- java-hint-overlap? [left right]
+  (when (and (= :class (:t left) (:t right))
+             (not (::exact-jvm-class (meta left))))
+    (and (some-> ^Class (t/load-class (:name left)) .isInterface)
+         (some-> ^Class (t/load-class (:name right)) .isInterface))))
 
 (defn- hint-conflicts? [env actual hint]
-  (and (not (t/sub? env actual hint))
-       (not (t/sub? env hint actual))
-       (let [interface-hint? (interface-type? hint)]
-         (not-any? (fn [member]
-                     (or (t/sub? env member hint)
-                         ;; A value may implement both unrelated interfaces.
-                         (and interface-hint? (interface-type? member))))
-                   (t/members env actual)))))
+  (not-any? (fn [member]
+              (or (t/sub? env member hint)
+                  (and (not (::exact-jvm-class (meta member))) (t/sub? env hint member))
+                  (java-hint-overlap? member hint)))
+            (t/members env actual)))
+
+(defn- check-resolved-hint! [ctx tag h actual what role]
+  (let [env (:env ctx)
+        a (t/remove-nil env (eff ctx actual))
+        declared? (and (::declared-hint? ctx) (#{:binding :return} role))
+        status (cond
+                 (= :never (:t a)) (if declared? :declared :proved)
+                 (#{:unknown :any} (:t a)) (cond declared? :declared (= :any (:t h)) :proved :else :assumed)
+                 (t/sub? env a h) (if declared? :declared :proved)
+                 (hint-conflicts? env a h) :conflict
+                 :else :assumed)]
+    (coverage/hint! ctx tag status role actual h)
+    (case status
+      :conflict
+      (let [details (when-let [sites (seq (::expected-origins ctx))] {:related (vec sites)})]
+        (apply report! ctx tag "TSP2322"
+               (str "hint " (t/show h) " contradicts the " what ": " (t/show (dissoc actual :platform)))
+               (mapcat identity details)))
+      :assumed
+      (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP111-02]))
+        (report! ctx tag "TSP111-02" (str "the hint " (t/show h) " is not proved by " (t/show actual))
+                 :severity :warning :reasons #{:type-hint}))
+      nil)))
+
+(defn- check-tag-resolution! [ctx node role]
+  (when-let [raw (env/raw-tag-node node)]
+    (when (and (not= :nil (:op raw)) (not (env/hint-type (:file ctx) node)))
+      (coverage/hint! ctx raw :unresolved role nil nil)
+      (coverage/uncovered! ctx raw :unresolved-type-hint)
+      (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP111-01]))
+        (report! ctx raw "TSP111-01" (str "cannot resolve type hint " (parse/unparse raw))
+                 :severity :warning :reasons #{:unresolved-type-hint})))))
 
 (defn- check-hint!
   "A hint that cannot be true for the value it is put on."
-  [ctx node actual what]
-  (when-let [h (env/hint-type (:file ctx) node)]
-    (let [env (:env ctx) a (t/remove-nil env (eff ctx actual))]
-      (when (and (not (#{:never :unknown :any} (:t (t/resolve-t env a))))
-                 (hint-conflicts? env a h))
-        (report! ctx (env/tag-node node) "TSP2322"
-                 (str "hint " (t/show h) " contradicts the " what ": " (t/show (dissoc actual :platform))))))
-    h))
+  [ctx node actual what role]
+  (if-let [h (env/hint-type (:file ctx) node)]
+    (do (check-resolved-hint! ctx (env/tag-node node) h actual what role)
+        h)
+    (check-tag-resolution! ctx node role)))
+
+(defn- check-primitive-arity! [ctx params fixed rest]
+  (let [tags (filter env/primitive-tag? (keep env/tag-node (conj fixed rest params)))]
+    (doseq [tag tags :when (not (#{"long" "double"} (str (:val tag))))]
+      (report! ctx tag "TSP111-03" "Clojure fn supports only long and double primitive hints"))
+    (when (seq tags)
+      (cond
+        rest (report! ctx params "TSP111-03" "functions taking or returning primitives cannot be variadic")
+        (> (count fixed) 4) (report! ctx params "TSP7025" "functions taking primitives support only 4 or fewer parameters")))))
 
 (defn- anonymous-java-parents? [env member]
   (and (= :class (:t member))
        (< 1 (count (:interfaces member)))
        (not (contains? (:source-class-names env) (:name member)))))
+
+(defn- known-value-shape? [member]
+  (case (:t member)
+    (:coll :map :map-of) true
+    :prim (and (= :string (:name member)) (length/constrained? member))
+    :lit true
+    false))
 
 (defn- hinted-value-type [env original hint]
   (let [members (t/members env original)
@@ -2123,7 +2511,7 @@
                        (when (:null-return (meta original)) t/nil-t))]
     (cond
       (= :never (:t original)) original
-      (and (some #(or (= :brand (:t %)) (anonymous-java-parents? env %)) present)
+      (and (some #(or (= :brand (:t %)) (t/cell-classes (:t %)) (anonymous-java-parents? env %)) present)
            (every? #(t/sub? env % hint) present)) original
       (and nil-member (= :any (:t hint))) original
       (and (nil? nil-member) (not (:platform original)) (::java-non-null (meta original)))
@@ -2132,6 +2520,22 @@
       (every? #(= :nil (:t %)) members) nil-member
       :else (with-meta (t/union (dissoc hint :platform) nil-member)
               (select-keys (meta original) [:null-return ::t/assumption])))))
+
+(defn- hinted-expression-type [env original hint]
+  (let [members (t/members (assoc env :strict-nil true) original)
+        present (remove #(= :nil (:t %)) members)
+        hinted (hinted-value-type env original hint)]
+    (if (and (not= :any (:t hint)) (some known-value-shape? present)
+             (every? #(t/sub? env % hint) present))
+      ;; Java overload selection still uses the explicit class at the tagged expression.
+      (vary-meta original assoc ::java-expression-type
+                 (cond-> hinted
+                   (not-any? t/may-be-nil-leaf? members) (dissoc :platform)))
+      hinted)))
+
+(defn- java-expression-type [node ty]
+  (let [hinted (::java-expression-type (meta ty))]
+    (if (and hinted (env/tag-node node)) hinted ty)))
 
 (defn- invalid-position-input? [seq-input? member]
   (case (:t member)
@@ -2166,8 +2570,9 @@
   ([ctx pattern ty] (bind-pattern ctx pattern ty nil))
   ([ctx pattern ty why] (bind-pattern ctx pattern ty why nil))
   ([ctx pattern ty why projection]
+   (binding-syntax! ctx pattern false)
    (case (:op pattern)
-     :sym (let [h (check-hint! ctx pattern ty "type")
+     :sym (let [h (check-hint! ctx pattern ty "type" :binding)
                 compiler-class (when h (env/hint-class (:file ctx) (env/tag-node pattern)))
                 env (:env ctx)
                 ;; the compiler believes the hint; keep the inferred type only when it agrees and says more
@@ -2182,7 +2587,9 @@
                                  why)
                           :hinted (boolean h) :compiler-class compiler-class)
               origin (remember-projection (:val pattern) origin path)))
-     :map (destructure-map ctx pattern ty why projection)
+     :map (if (= :alpha11 (destructuring/dialect (get-in ctx [:opts :clojure])))
+            (alpha-destructure-map ctx pattern ty why projection)
+            (legacy-destructure-map ctx pattern ty why projection))
      :vector (let [members (t/members (:env ctx) ty)
                    operation (vector-pattern-operation pattern)
                    _ (check-vector-pattern-input! ctx pattern members operation)
@@ -2314,18 +2721,24 @@
         [tail-node problem]))))
 
 (defn- arg-problems [ctx a arg-nodes arg-types call-node]
-  (let [check-arg (fn [n at pt]
+  (let [check-arg (fn [n at pt origins]
                     (when at
                       (if-let [[expected actual] (::callback-arity-error (meta at))]
                         [[n ["TSP2554" (str "callback expects " expected " parameter(s) in this call, got " actual)]]]
-                        (map #(vector n %) (problems ctx n at pt)))))
+                        (for [[code msg details path :as problem] (problems ctx n at pt)
+                              :let [related (cond-> (if (= "TSP2345" code) (vec origins) [])
+                                              (::argument-origin ctx) (conj (::argument-origin ctx)))]]
+                          [n (if (seq related)
+                               [code msg (update details :related #(into (vec %) related)) path]
+                               problem)]))))
         k (count (:params a))
-        fixed (mapcat check-arg
-                      arg-nodes arg-types (:params a))
+        origins (::env/precondition-origins (meta a))
+        fixed (mapcat (fn [i n actual expected] (check-arg n actual expected (get origins i)))
+                      (range) arg-nodes arg-types (:params a))
         extra (drop k (map vector arg-nodes arg-types))]
     (concat
      fixed
-     (when (:rest a) (mapcat (fn [[n at]] (check-arg n at (:rest a))) extra))
+     (when (:rest a) (mapcat (fn [[n at]] (check-arg n at (:rest a) nil)) extra))
      (when-let [kw (:kwargs a)]
        (cond
          (:keyword-regex? a) (keyword-regex-problems ctx kw extra call-node)
@@ -2355,28 +2768,48 @@
   [solved]
   (apply dissoc (:substitution solved) (:uncertain solved)))
 
-(defn- generic-result [ctx node label state]
+(defn- resolve-generic-result [env type report!]
+  (operators/materialize-conditionals env (t/resolve-dependent-types env type) report!))
+
+(defn- generic-result [ctx node label state origin]
   (let [{:keys [status issues] :as solved} (solver/solve (:env ctx) state)
         issue (or (first (filter #(= :mismatch (:status %)) issues)) (first issues))
+        bound? (= :bound (:origin issue))
+        bound-text (when bound? (str " for generic bound " (:variable issue) " :< " (t/show (:declared-bound issue))))
+        related (or (when origin [origin])
+                    (when-let [declaration (and bound? (::generic-origin state))] [declaration]))
         ret (solver/substitute (:ret (first (:arities (:type state)))) (trusted-substitution solved))
         ;; Only the solver snapshot keeps unsolved ivars. Do not leak them, or an
         ;; incomplete candidate, into ordinary inference after the diagnostic.
-        ret (solver/substitute ret (into {} (for [v (:vars state)] [(:id v) t/unknown])))]
+        conditional-issue (volatile! nil)
+        ret (resolve-generic-result (:env ctx)
+                                    (solver/substitute ret (into {} (for [v (:vars state)] [(:id v) t/unknown])))
+                                    (fn [code _ message] (when-not @conditional-issue (vreset! conditional-issue [code message]))))]
     ;; A solve snapshot is pure. Only this final solve emits, once per call.
     (when issue
       (if (= :mismatch status)
-        (report! ctx node "TSP2345"
-                 (str label ": " (t/show (:left issue)) " is not assignable to " (t/show (:right issue))))
-        (report! ctx node "TSP210-01"
-                 (str label ": generic call not checked ("
-                      (str/join ", " (sort (map name (into #{} (mapcat :reasons issues))))) ")")
-                 :severity (if (:strict (:opts ctx)) :error :warning)
-                 :reasons (into #{} (mapcat :reasons issues)))))
+        (apply report! ctx node "TSP2345"
+               (str label ": " (t/show (:left issue)) " is not assignable to " (t/show (:right issue)) bound-text)
+               (when related [:related related]))
+        (apply report! ctx node "TSP210-01"
+               (str label ": generic call not checked" bound-text " ("
+                    (str/join ", " (sort (map name (into #{} (mapcat :reasons issues))))) ")")
+               :severity (if (:strict (:opts ctx)) :error :warning)
+               :reasons (into #{} (mapcat :reasons issues))
+               (when related [:related related]))))
+    (when (and (not issue) @conditional-issue)
+      (let [[code message] @conditional-issue]
+        (report! ctx node code message :severity (if (:strict (:opts ctx)) :error :warning)
+                 :reasons #{:deferred-conditional} :related related)))
     ;; The flag silences follow-up checks of a result that means nothing: after
     ;; a mismatch, or when the result itself is not known. A fully known result
     ;; of a merely unchecked call is still checked where it is used.
-    (cond-> (or ret t/unknown)
-      (or (= :mismatch status) (and (not= :proved status) (unresolved-type? ret)))
+    (cond-> (cond
+              (and issue (= :never (:t ret))) (t/unknown-from :unproved-never)
+              ret ret
+              :else t/unknown)
+      (or issue @conditional-issue) (vary-meta assoc ::generic-unchecked true)
+      (or @conditional-issue (= :mismatch status) (and (not= :proved status) (unresolved-type? ret)))
       (assoc :generic-failure true))))
 
 (defn- ivar-ids [ty]
@@ -2448,9 +2881,12 @@
       {:t :fn :arities (apply mapv (fn [& ars] (assoc (first ars) :ret (apply t/union (map :ret ars))))
                                (map :arities signatures))})))
 
+(def ^:private cell-constructors {'atom :atom 'volatile! :volatile})
+
 (defn- infer-with-expected [ctx node expected]
   (let [head (when expected (builtin-head ctx node))
-        ty (when (= 'atom head)
+        cell-kind (cell-constructors head)
+        ty (when cell-kind
              (t/resolve-t (:env ctx) expected))
         tail-form? (#{'let 'letfn 'do 'and 'or 'if 'if-not 'when 'when-not 'if-let 'if-some 'when-let
                       'when-some 'when-first 'cond 'case} head)
@@ -2458,7 +2894,7 @@
         local (when expected (deferred-callback ctx node))
         signature (when (or tail-form? callback? local) (callback-signature ctx expected))]
     (let [ctx (cond-> ctx
-                (= :atom (:t ty)) (assoc :atom-content (:of ty))
+                (and cell-kind (= cell-kind (:t ty))) (assoc :cell-content (:of ty))
                 (and tail-form? signature) (assoc ::callback-result signature))]
       (cond
         (and local signature) (record! ctx node (force-callback ctx local signature))
@@ -2471,7 +2907,7 @@
                         (some #(callback-signature ctx (argument-type ctx % arg-nodes i)) fits)))
         types (mapv (fn [i arg]
                       (when-not (pending? i arg)
-                        (let [params (when (= 'atom (builtin-head ctx arg))
+                        (let [params (when (cell-constructors (builtin-head ctx arg))
                                        (map #(argument-type ctx % arg-nodes i) fits))]
                           (infer-with-expected ctx arg (when (and (seq params) (apply = params)) (first params))))))
                     (range) arg-nodes)
@@ -2485,63 +2921,117 @@
                      (infer ctx arg))))
           (range) arg-nodes types)))
 
+(defn- generic-arity-state [state arity]
+  (let [active (ivar-ids arity)]
+    (-> state
+        (assoc-in [:type :arities] [arity])
+        (update :vars #(filterv (comp active :id) %)))))
+
+(defn- contextual-generic-callback [ctx actual params]
+  (let [exposed (t/dispatch-arity (get-in actual [:body :arities]) (count params))
+        state (solver/instantiate (or (:partial-target actual) actual))
+        inputs (into (vec (:captured-args actual)) params)
+        arity (t/dispatch-arity (get-in state [:type :arities]) (count inputs))]
+    (cond
+      (or (nil? exposed) (nil? arity))
+      {:mismatch :callback-arity :left actual
+       :right {:t :fn :arities [{:params params :ret t/unknown}]}}
+
+      (not (or (:composition exposed) (:kwargs arity)))
+      (let [expected (concat (:params arity) (repeat (:rest arity)))
+            state (reduce (fn [current [input target]]
+                            (solver/constrain current input target :callback-argument))
+                          (generic-arity-state state arity) (map vector inputs expected))
+            solved (solver/solve (:env ctx) state)]
+        (case (:status solved)
+          :proved (let [ret (resolve-generic-result (:env ctx)
+                                                    (solver/substitute (:ret arity) (trusted-substitution solved))
+                                                    (fn [& _]))]
+                    (when-not (unresolved-type? ret)
+                      {:type {:t :fn :arities [{:params params :ret ret}]}}))
+          :mismatch (assoc (first (filter #(= :mismatch (:status %)) (:issues solved))) :mismatch :callback-contract)
+          nil)))))
+
 (defn- constrain-generic-arguments [ctx state arity arguments]
-  (let [entries (mapv (fn [i expected arg] (assoc arg :i i :expected expected))
-                      (range) (:params arity) arguments)
+  (let [parameters (concat (:params arity) (repeat (:rest arity)))
+        entries (mapv (fn [i expected arg] (assoc arg :i i :expected expected))
+                      (range) parameters arguments)
         ordinary-types (mapv (fn [{:keys [node type]}]
                                (or type (when-not (callback-node? ctx node)
                                           (or (infer ctx node) t/unknown))))
                              entries)
-        constrain (fn [st {:keys [i expected]} actual callback?]
-                    (solver/constrain st (eff ctx actual) expected
-                                      (cond-> {:argument i} callback? (assoc :callback true))))
+        later? (mapv (fn [{:keys [expected]} actual]
+                       (or (nil? actual) (and (= :all (:t actual)) (= :fn (:t expected)))))
+                     entries ordinary-types)
         ordinary-state (reduce (fn [st [entry actual]]
-                                 (if actual (constrain st entry actual false) st))
-                               state (map vector entries ordinary-types))
-        pending (keep (fn [[entry actual]] (when-not actual (:expected entry)))
-                      (map vector entries ordinary-types))
+                                 (solver/constrain st (eff ctx actual) (:expected entry) {:argument (:i entry)}))
+                               state
+                               (keep (fn [[entry actual pending?]] (when-not pending? [entry actual]))
+                                     (map vector entries ordinary-types later?)))
+        pending (keep (fn [[entry pending?]] (when pending? (:expected entry)))
+                      (map vector entries later?))
         partial (when (seq pending)
                   (callback-substitution (trusted-substitution (solver/solve (:env ctx) ordinary-state))
                                          pending))
-        types (mapv (fn [{:keys [node expected]} actual]
-                      (or actual
-                          (if-let [params (callback-context expected partial)]
-                            (infer ctx node {:t :fn :arities [{:params params :ret t/unknown}]})
-                            (do (infer ctx node) t/unknown))))
-                    entries ordinary-types)
-        state (reduce (fn [st [entry ordinary? actual]]
-                        (if ordinary? st (constrain st entry actual true)))
-                      ordinary-state (map vector entries ordinary-types types))]
-    [state types]))
+        callbacks (mapv (fn [{:keys [node expected]} actual pending?]
+                          (when pending?
+                            (let [params (callback-context expected partial)]
+                              (if actual
+                                (or (when params (contextual-generic-callback ctx actual params)) {:type actual})
+                                {:type (if params
+                                         (infer ctx node {:t :fn :arities [{:params params :ret t/unknown}]})
+                                         (do (infer ctx node) t/unknown))}))))
+                        entries ordinary-types later?)
+        state (reduce (fn [st [{:keys [i expected]} callback]]
+                        (if-let [{:keys [mismatch left right type]} callback]
+                          (solver/constrain st (if mismatch left (eff ctx type)) (if mismatch right expected)
+                                            {:argument i :callback true} mismatch)
+                          st))
+                      ordinary-state (map vector entries callbacks))]
+    [state (mapv #(or (:type %1) %2) callbacks ordinary-types)]))
 
 (defn- call-generic
-  "Rank-1, single fixed arity: infer ordinary arguments before contextual callbacks.
+  "Infer ordinary arguments for the dispatched rank-1 arity before contextual callbacks.
   Typed arguments are used by apply-type; node arguments are visited at most once."
   [ctx node label ftype arg-nodes typed-args]
   (let [captured (:captured-args ftype)
-        state (solver/instantiate (or (:partial-target ftype) ftype))
-        ars (:arities (:type state)) ar (first ars)
+        origin (::extern-origin (meta ftype))
+        state (assoc (solver/instantiate (or (:partial-target ftype) ftype))
+                     ::generic-origin (::generic-origin (meta ftype)))
+        arities (get-in state [:type :arities])
         n (count (or typed-args arg-nodes))
-        remaining (- (count (:params ar)) (count captured))]
+        arity (t/dispatch-arity arities (+ n (count captured)))
+        exposed (t/dispatch-arity (get-in ftype [:body :arities]) n)]
     (cond
-      (or (not= 1 (count ars)) (:rest ar) (:kwargs ar))
+      (some :kwargs arities)
       (do (when-not typed-args (run! #(infer ctx %) arg-nodes))
-          (report! ctx node "TSP210-01" "generic overloads and variadic contracts are unsupported"
+          (report! ctx node "TSP210-01" "generic keyword argument contracts are unsupported"
                    :severity (if (:strict (:opts ctx)) :error :warning))
           (assoc t/unknown :generic-failure true))
-      (not= n remaining)
+      (not arity)
       (do (when-not typed-args (run! #(infer ctx %) arg-nodes))
-          (report! ctx node "TSP2554" (str label " expects " remaining " argument(s), got " n))
+          (apply report! ctx node "TSP2554"
+                 (str label " expects "
+                      (str/join " or " (map #(str (t/arity-minimum %) (when (:rest %) "+"))
+                                           (get-in ftype [:body :arities])))
+                      " argument(s), got " n)
+                 (when origin [:related [origin]]))
           (assoc t/unknown :generic-failure true))
       :else
-      (let [entries (concat (map #(hash-map :type %) captured)
+      (let [state (generic-arity-state state arity)
+            entries (concat (map #(hash-map :type %) captured)
                             (if typed-args (map #(hash-map :type %) typed-args)
                                 (map #(hash-map :node %) arg-nodes)))
-            [state types] (constrain-generic-arguments ctx state ar entries)]
+            [state types] (constrain-generic-arguments ctx state arity entries)]
         (if (some #(= :never (:t %)) types)
           t/never
-          (let [ret (generic-result ctx node label state)
-                steps (get-in ftype [:body :arities 0 :composition])]
+          (let [ret (generic-result ctx node label state origin)
+                ret (if (and (= :never (:t ret))
+                             (some #(or (= :any (:t %)) (t/assumption %)) types))
+                      (t/unknown-from :unproved-never) ret)
+                steps (:composition exposed)]
+            (when (and coverage/*state* (not (:generic-failure ret)) (not (::generic-unchecked (meta ret))))
+              (coverage/checked! ctx node :call))
             (if (and steps (not (:generic-failure ret)))
               (or (run-composition ctx node steps ret) (assoc t/unknown :generic-failure true))
               ret)))))))
@@ -2590,10 +3080,43 @@
           (if (next returns) t/unknown (first returns))))
       (:ret (nth fits i)))))
 
+(defn- overload-gap! [ctx node reason message]
+  (coverage/uncovered! ctx node reason)
+  (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP410-02]))
+    (report! ctx node "TSP410-02" message :severity :warning :reasons #{reason})))
+
+(defn- written-overload-result [ctx node arities arg-types vague?]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        returns (distinct (map #(or (specialize-call-return ctx node % arg-types) t/unknown) arities))]
+    (if (next returns)
+      (or (when (and (not vague?) (<= (count returns) 8))
+            (first (filter (fn [candidate]
+                             (every? #(= :proved (:status (t/contract-sub-result env candidate %))) returns))
+                           (sort-by t/show returns))))
+          (do (overload-gap! ctx node :overload-return "the matching overloads have no proved common result")
+              t/unknown))
+      (first returns))))
+
+(declare ^:private check-protocol-call!)
+
+(defn- never-type? [env type]
+  (= :never (:t (if (= :ref (:t type)) (t/resolve-t env type) type))))
+
+(defn- uncertain-call-return [ctx type]
+  (if (never-type? (:env ctx) type) (t/unknown-from :unproved-never) type))
+
+(defn- bottom-call-proved? [ctx arity node arg-nodes arg-types]
+  (let [bypasses (volatile! #{})
+        ctx (assoc ctx :quiet true ::compatibility-bypasses bypasses)]
+    (and (not-any? t/assumption arg-types)
+         (empty? (arg-problems ctx arity arg-nodes arg-types node))
+         (empty? @bypasses))))
+
 (defn- call-fn [ctx node fname ftype arg-nodes & [typed-args]]
   (if (= :all (:t ftype))
     (call-generic ctx node fname ftype arg-nodes typed-args)
     (let [n (count arg-nodes)
+          origin (::extern-origin (meta ftype))
           initial-fits (matching-arities ftype n)
           arg-types (or typed-args (infer-call-arguments ctx node arg-nodes initial-fits))
           stopped? (some #(= :never (:t %)) arg-types)
@@ -2601,30 +3124,50 @@
           ars (:arities (call-shape target))
           fits (if (identical? ftype target) initial-fits (matching-arities target n))]
     (cond
-      (and (seq ars) (empty? fits)) (do (report! ctx node "TSP2554"
-                                 (str fname " expects " (str/join " or " (distinct (map #(str (t/arity-minimum %) (when (or (:rest %) (:kwargs %)) "+")) ars)))
-                                      " argument(s), got " n))
-                        (if stopped? t/never (apply t/union (map :ret ars))))
+      (and (seq ars) (empty? fits)) (do (apply report! ctx node "TSP2554"
+                                         (str fname " expects " (str/join " or " (distinct (map #(str (t/arity-minimum %) (when (or (:rest %) (:kwargs %)) "+")) ars)))
+                                              " argument(s), got " n)
+                                         (when origin [:related [origin]]))
+                        (if stopped? t/never (uncertain-call-return ctx (apply t/union (map :ret ars)))))
       stopped? t/never
       (empty? ars) (or (:ret ftype) t/unknown)
-      :else (let [problems (map #(arg-problems ctx % arg-nodes arg-types node) fits)
+      :else (let [argument-ctx (cond-> ctx origin (assoc ::argument-origin origin))
+                  problems (map #(arg-problems argument-ctx % arg-nodes arg-types node) fits)
                   passing (keep-indexed (fn [i ps] (when (empty? ps) i)) problems)]
               (if-let [i (first passing)]
                 (let [vague? (and (next fits)
-                                  (some #(#{:unknown :any} (:t (t/resolve-t (:env ctx) %))) arg-types))]
-                  (if (and vague? (next (distinct (map #(:ret (nth fits %)) passing))))
-                    t/unknown
-                    (or (specialize-call-return ctx node (nth fits (if vague? (last passing) i)) arg-types) t/unknown)))
-                (failed-call-result ctx node fits arg-nodes arg-types problems)))))))
+                                  (some #(#{:unknown :any} (:t (t/resolve-t (:env ctx) %))) arg-types))
+                      dispatch-proved? (if-let [[protocol method] (::t/protocol-method (meta target))]
+                                         (check-protocol-call! ctx (or (first arg-nodes) node) protocol method n (first arg-types))
+                                         true)
+                      matches (map #(nth fits %) passing)
+                      selected (nth fits (if vague? (last passing) i))
+                      multiple? (and (::t/written-overloads (meta target)) (next passing))
+                      result (cond
+                               multiple? (written-overload-result ctx node matches arg-types vague?)
+                               (and vague? (next (distinct (map :ret matches)))) t/unknown
+                               :else (or (specialize-call-return ctx node selected arg-types) t/unknown))]
+                  (when (and coverage/*state* dispatch-proved?) (coverage/checked! ctx node :call))
+                  (if (and (never-type? (:env ctx) result)
+                           (or (not dispatch-proved?)
+                               (not-every? #(bottom-call-proved? ctx % node arg-nodes arg-types)
+                                           (if multiple? matches [selected]))))
+                    (t/unknown-from :unproved-never)
+                    result))
+                (uncertain-call-return ctx (failed-call-result ctx node fits arg-nodes arg-types problems))))))))
 
 ;; ---- inference ----
 
 (defn- args-of [node] (vec (rest (:children node))))
 
 (defn- record! [ctx node ty]
+  (when coverage/*state* (coverage/visit! ctx node ty))
   (when (and *types* (:pos node) (not (:synthetic node)))
-    (let [parameter (when (= :sym (:op node)) (get-in ctx [:contextual-params (:val node)]))]
+    (let [parameter (when (= :sym (:op node)) (get-in ctx [:contextual-params (:val node)]))
+          evidence (when (get-in ctx [:opts ::capture-refinements])
+                     (refinements/evidence ctx (evidence-subject ctx (stable-path ctx node))))]
       (swap! *types* conj (cond-> {:file (:file (:file ctx)) :pos (:pos node) :type ty :ns (:ns (:file ctx))}
+                           evidence (assoc :refinements evidence)
                            parameter (assoc :context parameter)))))
   ty)
 
@@ -2703,13 +3246,25 @@
 
 (defn- read-var [ctx sym node kind]
   (let [{full :sym :as resolved} (resolve-var ctx sym node)
+        entry (get-in ctx [:env :vars full])
+        origin (when (= :extern (:source entry))
+                 (or (:argument-contract entry)
+                     (select-keys entry [:file :pos])))
         {:keys [tracks-root? initializers]} (get-in ctx [:env :var-declarations full])]
     (record-var-use! ctx full node kind)
+    (when coverage/*state*
+      (when (= :extern (get-in ctx [:env :vars full :source])) (coverage/trusted! ctx :extern))
+      (when (and (= :call kind) (= :trusted (get-in ctx [:env :guards full :mode])))
+        (coverage/trusted! ctx :trusted-guard)))
     (if (and tracks-root? (not (root-initialized? ctx full initializers node)))
       (do (when-not (contains? (:possible-bindings ctx) sym)
             (report-unbound-var! ctx node full))
           (assoc resolved :type t/unknown))
-      resolved)))
+      (cond-> resolved
+        (and (:type resolved) (:file origin))
+        (update :type vary-meta assoc ::extern-origin (assoc origin :message "external declaration"))
+        (and (= :all (:t (:type resolved))) (get-in entry [:contract :file]) (get-in entry [:contract :pos]))
+        (update :type vary-meta assoc ::generic-origin (assoc (:contract entry) :message "generic declaration"))))))
 
 (defn- java-static?
   "Class name when `Foo/bar` refers to a Java class and not to a Clojure namespace."
@@ -2888,9 +3443,9 @@
                                           (cond
                                             v (let [target (if nil-source? empty-map-shape shape)
                                                     value (record-write-value ctx target k (widen (dissoc v :fresh)) node v)]
-                                                (assoc-map-key target k value))
+                                                (t/assoc-map-field target k value))
                                             nil-source? shape
-                                            :else (dissoc-map-key shape k true))))
+                                            :else (t/dissoc-map-field shape k true))))
                                       (dissoc m :fresh) map-edits)))]
           (if (t/sub? env result ret) (t/with-assumption result (t/assumption arg)) ret))
         ret))))
@@ -2906,7 +3461,7 @@
                   (doseq [[code message details] (boxed-class-problems ctx "record factory" field type boxed false)]
                     (apply report! ctx node code (str message " at " key)
                            (mapcat identity (assoc details :type-path [key])))))
-                (assoc-map-key result key (or boxed type))))
+                (t/assoc-map-field result key (or boxed type))))
             (dissoc shape :fresh :record) fields)))
 
 (defn- specialize-record-return [ctx node {:keys [record-fields record-map? record]} inputs]
@@ -2947,7 +3502,7 @@
                         (for [member members]
                           (if (= :nil (:t member))
                             record
-                            (assoc (reduce-kv assoc-map-key (dissoc member :fresh :record) fields)
+                            (assoc (reduce-kv t/assoc-map-field (dissoc member :fresh :record) fields)
                                    :record (:record record)))))
                  (t/class-type (get-in record [:record :class])))]
     (t/with-assumption result (or (t/assumption record) (t/assumption extension)))))
@@ -3093,10 +3648,21 @@
   (if-let [v (get-in (:env ctx) [:vars sym])]
     (let [arities (get-in v [:type :arities])
           bodies (get-in v [:parts :arities])
+          env (:env ctx)
           stable? (and (= 1 (get-in ctx [:env :root-definitions sym]))
                        (not (dynamic-definition? v)))
+          never-return? (fn [{:keys [ret]}]
+                          (and (seq bodies) (never-type? env ret)))
+          declares-never? (some never-return? arities)
+          fallback (if declares-never?
+                     (update (:type v) :arities
+                             (fn [arities]
+                               (mapv #(cond-> % (never-return? %) (assoc :ret (t/unknown-from :unproved-never)))
+                                     arities)))
+                     (:type v))
+          verify-never? (and declares-never? stable? (not (:generated-declaration? (:definition v))))
           missing-return? (some #(= :unknown (:t (:ret %))) arities)
-          spec-bodies (when (and missing-return? (= :fdef (:source v)) stable?)
+          spec-bodies (when (or verify-never? (and missing-return? (= :fdef (:source v)) stable?))
                         (spec-inference-bodies v arities))
           infer-return? (and missing-return? (not (:generated-declaration? (:definition v)))
                              (or (= :hints (:source v)) (some some? spec-bodies)))
@@ -3114,16 +3680,17 @@
       (cond
         (and (not stable?) (#{:hints :sig} (:source v)) (get-in ctx [:env :var-declarations sym :conditional-function?]))
         t/unknown
-        (not (or infer-return? shape-candidate? (some generic-hint? arities))) (:type v)
+        (not (or infer-return? verify-never? shape-candidate? (some generic-hint? arities))) fallback
         (contains? @*rets* sym) (get @*rets* sym)
         :else
-        (do (swap! *rets* assoc sym (:type v)) ; a recursive call sees the declared part only
+        (do (swap! *rets* assoc sym fallback)
             (let [fctx (function-context ctx v)
-                  ars (mapv (fn [a {:keys [params body]}]
+                  ars (mapv (fn [a fallback-arity {:keys [params body]}]
                               (let [hinted? (generic-hint? a)
-                                    inferred? (and infer-return? (= :unknown (:t (:ret a))))]
-                                (if (or (nil? params) (not (or shape-candidate? inferred? hinted?)))
-                                  a
+                                    inferred? (and infer-return? (= :unknown (:t (:ret a))))
+                                    verify? (and verify-never? (never-return? a))]
+                                (if (or (nil? params) (not (or verify? shape-candidate? inferred? hinted?)))
+                                  fallback-arity
                                   (let [{:keys [fixed rest]} (env/split-params params)
                                         c (reduce (fn [c [p ty]] (bind-pattern c p ty)) fctx (map vector fixed (:params a)))
                                         c (if rest
@@ -3131,25 +3698,25 @@
                                                                        (arity-body-tail c (count fixed) a))
                                                                     (:kwargs a) t/unknown))
                                             c)
-                                        a (if (or inferred? hinted?)
-                                            (let [tests (seq (env/pre-conditions body))
+                                        a (if (or inferred? hinted? verify?)
+                                            (let [{:keys [forms tests]} (env/function-conditions params body)
                                                   facts (when tests
                                                           (let [file (assoc (:pfile v) :locals (set (keys (:locals fctx))))]
                                                             (seq (env/pre-facts (:env ctx) file params body))))
-                                                  forms (if tests (next body) body)
                                                   ret (binding [*types* nil *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
                                                         (infer-body (apply-body-preconditions c facts tests) forms))]
-                                              (if inferred?
-                                                (assoc a :ret (inferred-return-type c (last forms) ret) :inferred true)
-                                                (assoc a :ret (with-java-return-facts (:env ctx) ret (:ret a)))))
-                                            a)
+                                              (cond
+                                                verify? (if (= :never (:t ret)) (assoc a :ret t/never) fallback-arity)
+                                                inferred? (assoc a :ret (inferred-return-type c (last forms) ret) :inferred true)
+                                                :else (assoc a :ret (with-java-return-facts env ret (:ret a)))))
+                                            fallback-arity)
                                         param (first fixed)
                                         expr (first body)
                                         edits (when (and shape-candidate? (not rest) (= :sym (:op param)) (= 1 (count body))
                                                          (not-any? :directives (tree-seq (comp seq :children) :children expr)))
                                                 (seq (infer-map-edits c (:val param) expr)))]
                                     (cond-> a edits (assoc :map-edits (vec edits)))))))
-                            arities (or spec-bodies bodies))
+                            arities (:arities fallback) (or spec-bodies bodies))
                   ty (assoc (:type v) :arities ars)]
               (swap! *rets* assoc sym ty)
               ty))))
@@ -3335,7 +3902,10 @@
                   ty (cond
                        callback (callback-local-type callback)
                        transducer (record! ctx init (:type transducer))
-                       :else (dissoc (infer ctx init) :fresh))
+                       :else (let [inferred (infer ctx init)]
+                               (cond-> (dissoc inferred :fresh)
+                                 (and (= :map (:t inferred)) (:fresh inferred) (not (:record inferred)))
+                                 (assoc :plain-map? true))))
                   _ (when on-init (on-init ctx p init ty))
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
@@ -3410,11 +3980,12 @@
      (if form
        (let [reachable? (not= :never (:t result))
              continuation (when (and reachable? (or after (seq more))
-                                     (#{'do 'if 'if-not 'when 'when-not 'if-let 'when-let 'if-some 'when-some 'when-first}
-                                      (builtin-head ctx form)))
+                                     (let [head (builtin-head ctx form)]
+                                       (or (#{'do 'if 'if-not 'when 'when-not 'if-let 'when-let 'if-some 'when-some 'when-first} head)
+                                           (and (= 'assert head) (= :enabled (get-in ctx [:opts :assert-mode]))))))
                             (volatile! nil))
              analysis (cond-> ctx
-                        (not reachable?) (dissoc :recur-types)
+                        (not reachable?) (dissoc :recur-target)
                         continuation (assoc ::form-continuation [form continuation]))
              ;; Keep diagnostics for later forms without adding dead loop edges.
              inferred (infer-with-expected analysis form (when-not (seq more) expected))
@@ -3434,7 +4005,7 @@
 (defn- infer-bound-body [ctx forms expected]
   (let [stopped (::binding-stop ctx)
         analysis (cond-> (dissoc ctx ::binding-stop)
-                   stopped (dissoc :recur-types))
+                   stopped (dissoc :recur-target))
         result (infer-body analysis forms expected)]
     (or stopped result)))
 
@@ -3447,9 +4018,14 @@
           more (if (= :sym (:op (first more))) (rest more) more)
           bodies (if (= :vector (:op (first more))) [more]
                      (for [l more :when (= :list (:op l))] (:children l)))]
-      (mapv (fn [[params & body]] (assoc (env/split-params params) :body body)) bodies))))
+      (mapv (fn [[params & body]] (assoc (env/split-params params) :params params :body body)) bodies))))
 
-(defn- infer-fn-branch [ctx {:keys [fixed rest body reader?]} contracts]
+(declare ^:private check-return!)
+
+(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader?]} contracts]
+  (binding-syntax! ctx params true)
+  (check-primitive-arity! ctx params fixed rest)
+  (check-tag-resolution! ctx params :return)
   (let [env (:env ctx)
         file (:file ctx)
         kwargs (when (= :map (:op rest)) (env/pattern-type env file rest))
@@ -3459,7 +4035,8 @@
                          (env/pattern-type env file p)))
                      (range) fixed)
         c (reduce (fn [c [i p ty]]
-                    (let [bound (cond-> (bind-pattern c p ty)
+                    (let [bound (cond-> (dissoc (bind-pattern (assoc c ::declared-hint? (empty? contracts)) p ty)
+                                                ::declared-hint?)
                                   (and (seq contracts) (= :sym (:op p)))
                                   (assoc-in [:contextual-params (:val p)] {:source :callback :parameter (inc i) :type ty}))]
                       (when (seq contracts)
@@ -3481,20 +4058,32 @@
                                        (t/union tail t/nil-t)
                                        :else tail))
             c)
-        expected-result (when (seq contracts)
-                          (callback-signature ctx (apply t/union (map :ret contracts))))]
+        return-hint (env/hint-type file params)
+        expected-result (or return-hint
+                            (when (seq contracts)
+                              (callback-signature ctx (apply t/union (map :ret contracts)))))
+        {:keys [forms pre tests]} (env/function-conditions params body)
+        facts (when (seq tests)
+                (env/pre-facts env (assoc file :locals (set (keys (:locals ctx)))) params body))
+        c (check-body-preconditions c params pre facts tests)
+        c (assoc c :recur-target {:arity (+ (count fixed) (if rest 1 0))})
+        result (infer-bound-body c forms expected-result)]
+    (when return-hint
+      (coverage/hint! ctx (env/tag-node params) :declared :return result return-hint)
+      (when-let [result-node (last forms)]
+        (check-return! c result-node result return-hint)))
     (cond-> {:params (if (seq contracts)
                        (mapv #(or (env/hint-type file %1) %2) fixed ptypes)
                        ptypes)
              :rest rest-of
-             :ret (let [ret (infer-bound-body c body expected-result)] (if (seq contracts) (eff ctx ret) ret))}
+             :ret (or return-hint (if (seq contracts) (eff ctx result) result))}
       kwargs (assoc :kwargs kwargs))))
 
-(defn- callback-branch-shape [ctx {:keys [fixed rest]}]
+(defn- callback-branch-shape [ctx {:keys [params fixed rest]}]
   (let [{:keys [env file]} ctx
         kwargs? (= :map (:op rest))]
     (cond-> {:params (mapv #(env/pattern-type env file %) fixed)
-             :ret t/unknown}
+             :ret (or (env/hint-type file params) t/unknown)}
       kwargs? (assoc :kwargs (env/pattern-type env file rest))
       (and rest (not kwargs?)) (assoc :rest t/unknown))))
 
@@ -3524,7 +4113,7 @@
         siblings (when (and name positional? (> (count bodies) 1)) (volatile! #{}))
         ;; Bound repeated exploration of different arities even on an acyclic path.
         budget (when siblings (volatile! 64))
-        ctx (dissoc ctx :recur-types :load-time?)]
+        ctx (dissoc ctx :recur-target :load-time?)]
     (letfn [(check-branch [analysis i contracts active]
               (when (and checked-branches (not (:quiet analysis)))
                 (vswap! checked-branches conj i))
@@ -3557,7 +4146,7 @@
                                   (check-branch ctx i (map second (get contracts i)) #{})
                                   (callback-branch-shape ctx (nth bodies i)))))
                           indices)
-            ft (with-meta {:t :fn :arities arities} {::t/dispatch positional?})]
+            ft (with-meta {:t :fn :arities arities} {::t/dispatch positional? ::t/native-closure true})]
         (cond-> ft
           (and positional? (= 1 (count targets) (count shapes)) (nil? (first plans)) (not (:rest (first targets))))
           (vary-meta assoc ::callback-arity-error
@@ -3648,10 +4237,19 @@
               (let [[code msg extra] (incomplete-problem ctx a p result)]
                 (apply report! ctx at code msg (mapcat identity extra)))
               (report! ctx at "TSP2345" (str label " takes " (show-ref ctx p) ", but gets " (show-ref ctx a)))))))
-      (cond (and vague? (next (distinct (map :ret ok)))) t/unknown
-            (seq ok) (or (specialize-call-return ctx at ar arg-types) t/unknown)
-            require-match? t/unknown
-            :else (:ret ar)))
+      (let [multiple? (and (::t/written-overloads (meta ftype)) (next ok))
+            result (cond
+                     multiple? (written-overload-result ctx at ok arg-types vague?)
+                     (and vague? (next (distinct (map :ret ok)))) t/unknown
+                     (seq ok) (or (specialize-call-return ctx at ar arg-types) t/unknown)
+                     require-match? t/unknown
+                     :else (:ret ar))]
+        (if (and (never-type? env result)
+                 (or (empty? ok)
+                     (not-every? #(bottom-call-proved? ctx % at (repeat at) arg-types)
+                                 (if multiple? ok [ar]))))
+          (t/unknown-from :unproved-never)
+          result)))
     (if (seq (:arities ftype))
       (do (report! ctx at "TSP2554" (str label " is called with " (count arg-types) " argument(s)")) t/unknown)
       (or (return-type-without-arity ftype) t/unknown)))))
@@ -4021,8 +4619,10 @@
       (let [generic? (= :all (:t resolved))
             shape (cond
                     entry entry
-                    generic? (update-in (:body resolved) [:arities 0]
-                                        #(assoc % :ret t/unknown :composition (or (:composition %) [])))
+                    generic? (update (:body resolved) :arities
+                                     #(mapv (fn [arity]
+                                              (assoc arity :ret t/unknown :composition (or (:composition arity) [])))
+                                            %))
                     :else (or (function-shape ctx resolved)
                               (when (return-type-without-arity resolved) resolved)
                               (check-composable! ctx right resolved "comp")))
@@ -4038,13 +4638,13 @@
         captured (or (:captured-args ty) [])
         state (solver/instantiate target)
         [arity & overloads] (:arities (:type state))
-        remaining (- (count (:params arity)) (count captured))]
+        remaining (max 0 (- (count (:params arity)) (count captured)))]
     (cond
-      (or (nil? arity) (seq overloads) (:rest arity) (:kwargs arity))
+      (or (nil? arity) (seq overloads) (:kwargs arity))
       (do (run! #(infer ctx %) args)
-          (unchecked-hof! ctx node "partial: generic overloads and variadic contracts not checked" :unsupported-function))
+          (unchecked-hof! ctx node "partial: multi-arity and generic keyword argument contracts not checked" :unsupported-function))
 
-      (> (count args) remaining)
+      (and (not (:rest arity)) (> (count args) remaining))
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" (str "partial: no arity accepts " (count args) " captured argument(s)")))
 
@@ -4133,15 +4733,19 @@
 (defn- check-key-value!
   "Check a qualified key's Spec. Recover with the declaration after a definite mismatch."
   [ctx k vnode vtype]
-  (if (and (qualified-keyword? k) (get-in (:env ctx) [:specs k]))
+  (if-let [{:keys [file pos schema-origins]} (when (qualified-keyword? k) (get-in (:env ctx) [:specs k]))]
     (let [actual (eff ctx vtype) expected (t/ref-t k)
-          result (t/sub-result (:env ctx) actual expected)]
+          result (t/sub-result (:env ctx) actual expected)
+          emit (fn [problem]
+                 (let [[code message details] (annotate-schema-problem ctx expected problem)
+                       details (cond-> details
+                                 (and file pos (empty? schema-origins))
+                                 (update :related (fnil conj []) {:file file :pos pos :message "key contract"}))]
+                   (apply report! ctx vnode code message (mapcat identity details))))]
       (case (:status result)
-        :inconclusive (let [[code msg details] (incomplete-problem ctx actual expected result)]
-                        (apply report! ctx vnode code msg (mapcat identity details)))
-        :mismatch (if-let [[code msg details] (nested-platform-problem ctx "TSP2322" actual expected result)]
-                    (apply report! ctx vnode code msg (mapcat identity details))
-                    (report! ctx vnode "TSP2322" (str (t/show actual) " is not assignable to " (show-ref ctx expected))))
+        :inconclusive (emit (incomplete-problem ctx actual expected result))
+        :mismatch (emit (or (nested-platform-problem ctx "TSP2322" actual expected result)
+                            ["TSP2322" (str (t/show actual) " is not assignable to " (show-ref ctx expected))]))
         :proved nil)
       (if (= :mismatch (:status result)) expected vtype))
     vtype))
@@ -4164,12 +4768,12 @@
 
 (defn- class-of [ctx ty]
   (let [env (:env ctx)
-        [member & alternatives] (remove #(= :nil (:t %)) (t/members env ty))]
+        [member & alternatives] (remove #(= :nil (:t %)) (t/read-members env ty))]
     (if (seq alternatives)
       (when-let [cname (source-member-class env member)]
         (when (every? #(= cname (source-member-class env %)) alternatives) cname))
       (case (:t member)
-        :brand (class-of ctx (:base member))
+        :brand (class-of ctx (t/brand-base env member))
         :class (:name member)
         :map (get-in member [:record :class])
         :coll (:jvm-class member)
@@ -4364,10 +4968,10 @@
     (report! ctx arg "TSP2531"
              (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))
 
-(defn- check-java-generic-argument! [ctx node type class-name]
+(defn- check-java-generic-argument! [ctx node type class-name argument]
   (let [env (:env ctx)
         actual (t/remove-nil env (eff ctx type))
-        expected (t/class-type class-name)
+        expected (cond-> (t/class-type class-name) argument (assoc :java-type-args (:args argument)))
         wrong-box (when (#{:int :double} (:name expected))
                     (some (fn [member]
                             (when-let [^Class box (t/literal-number-class member)]
@@ -4382,9 +4986,64 @@
 (defn- check-java-generic-arguments! [ctx arg-nodes arg-types candidates]
   (when (some :generic-inputs candidates)
     (doseq [[i node type] (map vector (range) arg-nodes arg-types)
-            :let [[class-name & others] (distinct (map #(get-in % [:generic-inputs i 0]) candidates))]
+            :let [[[class-name argument] & others]
+                  (distinct (map (fn [candidate]
+                                   (let [[name _ _ argument] (get-in candidate [:generic-inputs i])]
+                                     [name argument]))
+                                 candidates))]
             :when (and class-name (empty? others))]
-      (check-java-generic-argument! ctx node type class-name))))
+      (check-java-generic-argument! ctx node type class-name argument))))
+
+(defn- compiler-java-argument [ctx {:keys [op val] :as node}]
+  (or (some-> (compiler-value-class ctx node) t/load-class)
+      (case op
+        :nil ::java-null
+        :str String
+        :bool Boolean
+        :num (cond (instance? Long val) Long/TYPE
+                   (instance? Double val) Double/TYPE
+                   :else (class val))
+        nil)))
+
+(defn- more-specific-parameters? [left right]
+  (and (not= left right)
+       (every? true? (map (fn [^Class a ^Class b] (.isAssignableFrom b a)) left right))))
+
+(defn- resolved-reference-signatures [inputs signatures]
+  (let [applicable (filterv (fn [[_ params]]
+                              (every? true? (map (fn [actual ^Class expected]
+                                                  (Reflector/paramArgTypeMatch expected
+                                                                               (when-not (= ::java-null actual) actual)))
+                                                inputs params)))
+                            signatures)]
+    (when (every? (fn [[_ params]]
+                    (every? true? (map (fn [actual ^Class expected]
+                                        (and (not (.isPrimitive expected))
+                                             (or (= ::java-null actual)
+                                                 (.isAssignableFrom expected ^Class actual))))
+                                      inputs params)))
+                  applicable)
+      (let [maximal (filterv (fn [[_ params]]
+                               (not-any? #(more-specific-parameters? (second %) params) applicable))
+                             applicable)
+            shadowed (remove (set maximal) applicable)]
+        ;; Clojure compares candidates in reflection order. This condition
+        ;; only reports ambiguity when every maximal candidate beats every
+        ;; discarded candidate, so reflection order cannot break the tie.
+        (when (and (seq maximal)
+                   (every? (fn [[_ inferior]]
+                             (every? #(more-specific-parameters? (second %) inferior) maximal))
+                           shadowed))
+          (mapv first maximal))))))
+
+(defn- resolve-java-overload [ctx arg-nodes candidates]
+  (when (and (:java-direct? ctx) (next candidates) (<= (count candidates) 24))
+    (let [inputs (mapv #(compiler-java-argument ctx %) arg-nodes)
+          signatures (mapv #(vector % (mapv t/load-class (:params %))) candidates)]
+      (when (and (every? some? inputs) (every? #(every? some? (second %)) signatures))
+        (if-let [[exact & others] (seq (keep (fn [[method params]] (when (= inputs params) method)) signatures))]
+          (when (empty? others) [exact])
+          (resolved-reference-signatures inputs signatures))))))
 
 (defn- checked-java-overloads [ctx node label arg-nodes arg-types candidates]
   ;; Clojure calls the JVM descriptor directly, with one array argument for varargs.
@@ -4397,14 +5056,25 @@
         (report! ctx arg "TSP2345"
                  (str label " has more than one matching overload for the Clojure callback ("
                       (str/join ", " targets) "). Use Java parameter tags to select one."))
-        (let [ctx (cond-> ctx (next fits) (dissoc :java-direct?))
-              ok (filterv #(every? boolean (map (partial java-arg-ok? ctx) arg-types (:params %))) fits)]
-          (if (seq ok)
-            (do (check-java-null-arguments! ctx label arg-nodes arg-types ok)
-                (check-java-generic-arguments! ctx arg-nodes arg-types ok)
+        (let [argument-ctx (cond-> ctx (next fits) (dissoc :java-direct?))
+              resolved (resolve-java-overload ctx arg-nodes fits)
+              considered (or resolved fits)
+              ok (filterv #(every? boolean (map (partial java-arg-ok? argument-ctx) arg-types (:params %))) considered)]
+          (cond
+            (next resolved)
+            (let [methods (sort-by (juxt :params :declaring :descriptor) resolved)]
+              (report! ctx node "TSP7022"
+                       (str label " has ambiguous JVM overloads "
+                            (str/join ", " (map #(str "(" (str/join ", " (map java/short-name (:params %))) ")")
+                                                methods)))
+                       :jvm-candidates (mapv #(select-keys % [:declaring :descriptor :params]) methods)))
+            (seq ok)
+            (do (check-java-null-arguments! argument-ctx label arg-nodes arg-types ok)
+                (check-java-generic-arguments! argument-ctx arg-nodes arg-types ok)
                 ok)
-            (do (report-java-argument-mismatch! ctx node label arg-nodes arg-types fits)
-                fits)))))))
+            :else
+            (do (report-java-argument-mismatch! argument-ctx node label arg-nodes arg-types considered)
+                considered)))))))
 
 (defn- java-parameter-tags [member]
   (let [tags (some #(case (:op %)
@@ -4446,15 +5116,16 @@
 
 (defn- infer-java-arguments [ctx args candidates]
   (let [fits (filterv #(= (count args) (count (:params %))) candidates)
+        infer-argument (fn [arg] (java-expression-type arg (infer ctx arg)))
         pending (mapv (fn [i arg]
                         (and (seq fits) (callback-node? ctx arg)
                              (some #(java/functional-method (nth (:params %) i)) fits)))
                       (range) args)]
     (if (some identity pending)
-      (let [types (mapv #(when-not %2 (infer ctx %1)) args pending)
+      (let [types (mapv #(when-not %2 (infer-argument %1)) args pending)
             possible (filterv #(every? identity (map (partial possible-java-argument? ctx) types (:params %))) fits)]
         (mapv (fn [i arg ty] (or ty (infer ctx arg (java-callback-context possible i)))) (range) args types))
-      (mapv #(infer ctx %) args))))
+      (mapv infer-argument args))))
 
 (defn- java-receiver-fact [ctx receiver cname owner fact]
   (let [env (:env ctx)]
@@ -4509,7 +5180,7 @@
      ["put" ["java.lang.Object" "java.lang.Object"]]
      ["putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
      ["replace" ["java.lang.Object" "java.lang.Object"]])
-    (some-> (java-receiver-map-entry ctx receiver cname 1) first (vector nil))
+    (some-> (java-receiver-map-entry ctx receiver cname 1) (assoc 1 nil))
     ["getOrDefault" ["java.lang.Object" "java.lang.Object"]]
     (java-receiver-map-entry ctx receiver cname 1)
     nil))
@@ -4534,11 +5205,13 @@
     nil))
 
 (defn- java-method-element [ctx receiver cname mname method]
-  (let [[class-name nullness fields :as inherited] (java-returned-element ctx receiver cname mname (:params method))]
+  (let [[class-name nullness fields argument :as inherited] (java-returned-element ctx receiver cname mname (:params method))]
     (if-let [declared (:element-class method)]
       (let [same-class? (= declared class-name)]
-        (cond-> [declared (or (:element-nullness method) (when same-class? nullness))]
-          (and same-class? fields) (conj fields)))
+        (let [nullness (or (:element-nullness method) (when same-class? nullness))]
+          (if (and same-class? argument)
+            [declared nullness fields argument]
+            (cond-> [declared nullness] (and same-class? fields) (conj fields)))))
       inherited)))
 
 (defn- java-callback-inputs [ctx receiver cname mname params]
@@ -4553,6 +5226,13 @@
                   nil)]
     (when (some some? elements)
       (mapv #(java-element-type % (some-> (first %) java/short-name)) elements))))
+
+(defn- unavailable-java-contract! [ctx node cname reason]
+  (let [code (if (#{:class-not-found :class-dependency-not-found} reason) "TSP510-01" "TSP510-02")]
+    (coverage/uncovered! ctx node reason)
+    (when (#{:warning :error} (get-in ctx [:opts :levels (symbol code)]))
+      (report! ctx node code (str "cannot read JVM contract for " cname " (" (name reason) ")")
+               :severity :warning :reasons #{reason}))))
 
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class]}]]
@@ -4576,8 +5256,11 @@
         label (str shown "." mname)
         methods (when (and (not field) (seq ms)) (if tags (tagged-java-overload ctx tags label ms) ms))
         arg-types (infer-java-arguments ctx arg-nodes methods)
+        failure (when (and (not source-class) (not field) (empty? ms))
+                  (java/method-resolution-failure cname))
         result
         (cond
+          failure (do (unavailable-java-contract! ctx member-node cname failure) (t/unknown-from :unresolved-java))
           (not (java/has-class? cname)) t/unknown
           field (java-field-type field)
           (empty? ms) (do (report! ctx member-node "TSP2339"
@@ -4591,8 +5274,9 @@
                 rets (distinct
                       (for [method candidates
                             :let [owner (:lookup-class method cname)
-                                  [element element-nullness fields] (when (= "java.lang.Object" (:ret method))
-                                                                      (java-read-element ctx receiver owner mname (:params method)))
+                                  [element element-nullness fields argument]
+                                  (when (= "java.lang.Object" (:ret method))
+                                    (java-read-element ctx receiver owner mname (:params method)))
                                   future-value (when (and (= "java.lang.Object" (:ret method))
                                                           (= "get" mname)
                                                           (#{[] ["long" "java.util.concurrent.TimeUnit"]} (:params method)))
@@ -4611,7 +5295,9 @@
                                                          (and element-nullness (nil? (:return-nullness method)))
                                                          (assoc :return-nullness element-nullness))
                                                        arg-types))
-                                  result (cond-> result fields (with-java-class-facts {:java-entry-fields fields}))]]
+                                  result (cond-> result
+                                           fields (with-java-class-facts {:java-entry-fields fields})
+                                           argument (with-java-class-facts (nested-java-argument-facts argument)))]]
                         (if (and element (= "getOrDefault" mname))
                           (t/union result (second arg-types))
                           result)))]
@@ -4621,7 +5307,8 @@
                                                                 candidates))
                     [generic-facts & other-facts] (distinct (map #(select-keys % [:map-classes :map-nullness :type-arguments])
                                                                 candidates))
-                    [element-class element-nullness fields] returned-element
+                    [element-class element-nullness fields argument] returned-element
+                    known-args (or (:type-arguments generic-facts) (when argument [argument]))
                     facts (cond-> {}
                             (and element-class (empty? others)) (assoc :java-element-class element-class)
                             (and element-nullness (empty? others)) (assoc :java-element-nullness element-nullness)
@@ -4630,8 +5317,8 @@
                             (assoc :java-map-classes (:map-classes generic-facts))
                             (and (:map-nullness generic-facts) (empty? other-facts))
                             (assoc :java-map-nullness (:map-nullness generic-facts))
-                            (and (:type-arguments generic-facts) (empty? other-facts))
-                            (assoc :java-known-args (:type-arguments generic-facts)))]
+                            (and known-args (empty? other-facts) (empty? others))
+                            (assoc :java-known-args known-args))]
                 (if (seq facts) (with-java-class-facts result facts) result))
               t/unknown)))]
     (if (some #(= :never (:t %)) (cons receiver arg-types)) t/never result)))
@@ -4639,10 +5326,13 @@
 (defn- constructor-call [ctx node cname arg-nodes]
   (let [source (get-in ctx [:env :source-class-imports :constructors cname])
         source-match (some #(when (= (count arg-nodes) (count (:params %))) %) source)
-        ^Class cls (when (and cname (not source)) (t/load-class cname))
-        constructors (or source (when cls (java/constructors cls)))
+        {^Class cls :class reason :reason} (when (and cname (not source)) (java/class-contract-info cname))
+        jvm-contract (when cls (java/constructor-contracts cls))
+        failure (or (:reason jvm-contract) reason)
+        constructors (or source (:constructors jvm-contract))
         abstract? (and cls (Modifier/isAbstract (.getModifiers cls)))
         arg-types (infer-java-arguments ctx arg-nodes (when-not abstract? constructors))]
+    (when failure (unavailable-java-contract! ctx node cname failure))
     (when (some? constructors)
       (let [shown (java/short-name cname)]
         (cond
@@ -4657,20 +5347,21 @@
                                   node (str "the " shown " constructor") arg-nodes arg-types constructors))))
     (cond
       (some #(= :never (:t %)) arg-types) t/never
+      failure (t/unknown-from :unresolved-java)
       (:record source-match)
       (let [record (specialize-record-return ctx node source-match arg-types)]
         (if-let [extension-index (:record-extension-index source-match)]
           (record-with-extension ctx record (nth arg-types extension-index))
           record))
       ;; Direct instantiation of Object produces a concrete value.
-      (= cname "java.lang.Object") {:t :class :name cname}
+      (= cname "java.lang.Object") (with-meta {:t :class :name cname} {::exact-jvm-class true})
       (= cname "java.lang.Boolean") (assoc (t/class-type cname) ::guards/new-boolean true)
-      cname (t/class-type cname)
+      cname (vary-meta (t/class-type cname) assoc ::exact-jvm-class true)
       :else t/unknown)))
 
 (defn- java-receiver-type [ctx target]
-  (let [actual (infer ctx target)
-        hinted (check-hint! ctx target actual "type of the receiver")
+  (let [actual (java-expression-type target (infer ctx target))
+        hinted (env/hint-type (:file ctx) target)
         env (:env ctx)]
     ;; Compatible hints must not erase known nullability or its provenance.
     (eff ctx (if (and hinted
@@ -4710,16 +5401,19 @@
 (defn- lookup-java-field [ctx node cname fname static?]
   (when cname
     (let [source-fields (when-not static? (get-in ctx [:env :source-class-imports :instance-fields cname]))
+          jvm-contract (when-not source-fields (java/field-contract cname fname static?))
           field (if source-fields
                   (when-let [{:keys [class-name public?] :as entry} (get source-fields (munge fname))]
                     (when (or public? (= cname (:enclosing-source-class ctx)))
                       (assoc entry :type (t/load-class class-name))))
-                  (java/field-info cname fname static?))]
+                  (:field jvm-contract))]
       (or field
-          (when (or source-fields (java/has-class? cname))
-            (report! ctx node "TSP2339"
-                     (str (java/short-name cname) " has no public "
-                          (if static? "static" "instance") " field " fname)))))))
+          (if-let [reason (:reason jvm-contract)]
+            (unavailable-java-contract! ctx node cname reason)
+            (when (or source-fields (java/has-class? cname))
+              (report! ctx node "TSP2339"
+                       (str (java/short-name cname) " has no public "
+                            (if static? "static" "instance") " field " fname))))))))
 
 (defn- java-field-read [ctx member-node cname fname static? & [receiver]]
   (if-let [{:keys [class-name record-key] :as field} (lookup-java-field ctx member-node cname fname static?)]
@@ -4785,6 +5479,17 @@
        (map first)
        (sort-by (juxt (comp count :params) :params))
        seq))
+
+(defn- receiver-hint-risk [ctx receiver class-name methods arg-nodes]
+  (let [zero-arity (filter #(empty? (:params %)) methods)
+        env (assoc (:env ctx) :strict-nil true)
+        public? (fn [name] (when-let [^Class cls (t/load-class name)] (Modifier/isPublic (.getModifiers cls))))]
+    (if (and (empty? arg-nodes) (= 1 (count zero-arity))
+             (:descriptor (first zero-arity))
+             (public? class-name) (public? (:declaring (first zero-arity)))
+             (not-any? t/may-be-nil-leaf? (t/members env receiver)))
+      "safe"
+      "review")))
 
 (defn- method-call [ctx node target member-node mname arg-nodes field-fallback]
   (let [tty (java-receiver-type ctx target)
@@ -4859,22 +5564,22 @@
       :else
       (do
         (check-nil-receiver! ctx target tty)
-        (when (and (java/has-class? cname) (not direct?)
-                   (or overloads (seq (java/methods-named cname mname false))))
-          (if (or multiple-owners? (and generated-parents hinted))
-            (report! ctx node "TSP7023"
-                     (str "reflective call: " mname " on " (parse/unparse target)
-                          (if multiple-owners? " has JVM overloads across its parents"
-                              " has no matching overload on the hinted type"))
-                     :severity :warning)
-            (let [hint (if generated-parents cname (java/short-name (or source-class cname)))]
+        (when (and (java/has-class? cname) (not direct?))
+          (when-let [methods (or overloads (seq (java/methods-named cname mname false)))]
+            (if (or multiple-owners? (and generated-parents hinted))
               (report! ctx node "TSP7023"
-                       (str "reflective call, but " (parse/unparse target) " is known to be " hint)
-                       :severity :warning
-                       :fixes [{:title (str "Add hint ^" hint) :risk "safe"
-                                :edits [{:range {:start [(:row (:pos target)) (:col (:pos target))]
-                                                 :end [(:row (:pos target)) (:col (:pos target))]}
-                                         :text (str "^" hint " ")}]}]))))
+                       (str "reflective call: " mname " on " (parse/unparse target)
+                            (if multiple-owners? " has JVM overloads across its parents"
+                                " has no matching overload on the hinted type"))
+                       :severity :warning)
+              (let [hint (if generated-parents cname (java/short-name (or source-class cname)))]
+                (report! ctx node "TSP7023"
+                         (str "reflective call, but " (parse/unparse target) " is known to be " hint)
+                         :severity :warning
+                         :fixes [{:title (str "Add hint ^" hint) :risk (receiver-hint-risk ctx tty (or source-class cname) methods arg-nodes)
+                                  :edits [{:range {:start [(:row (:pos target)) (:col (:pos target))]
+                                                   :end [(:row (:pos target)) (:col (:pos target))]}
+                                           :text (str "^" hint " ")}]}])))))
         (java-call (assoc ctx :java-direct? direct?)
                    node member-node cname mname false arg-nodes field-fallback
                    {:receiver tty :overloads overloads :source-class source-class})))))
@@ -5411,7 +6116,7 @@
 (doseq [[head class-name result-key] '[[future "java.util.concurrent.Future" :future-result]
                                        [delay "clojure.lang.Delay" :delay-result]]]
   (defmethod special head [ctx node _]
-    (let [value (infer-body (dissoc ctx :recur-types) (args-of node))]
+    (let [value (infer-body (dissoc ctx :recur-target) (args-of node))]
       (assoc (t/class-type class-name) result-key (dissoc value :fresh)))))
 
 (def ^:private promise-type
@@ -5434,16 +6139,52 @@
                              (or (t/assumption result) (some t/assumption inputs)))))
       result)))
 
+(defn- explicit-nil-alternative? [env type]
+  (let [members (t/members (dissoc env :strict-nil) type)]
+    (and (some #(= :nil (:t %)) members)
+         (not-any? #(or (:platform %)
+                        (::t/platform-origin (meta %))
+                        (#{:unknown :any :rigid :var :ivar :all} (:t %)))
+                   members))))
+
 (defmethod special 'str [ctx node _]
   (let [head (first (:children node))
         args (args-of node)
-        {:keys [type]} (read-var ctx (:val head) head :call)
+        {:keys [sym type]} (read-var ctx (:val head) head :call)
         inputs (mapv #(infer ctx %) args)]
+    (when (and (not (:quiet ctx))
+               (#{:off :warning :error} (get-in ctx [:opts :levels 'TSP820-01]))
+               (= 'clojure.core/str sym) (= 1 (count args))
+               (not-any? :synthetic [node head (first args)])
+               (explicit-nil-alternative? (:env ctx) (first inputs)))
+      (report! ctx (first args) "TSP820-01"
+               (str "str turns nil into an empty string. Argument type is " (show-ref ctx (first inputs)))
+               :severity :warning))
     (bounded-str-result ctx inputs (call-fn ctx node (str (:val head)) type args inputs))))
+
+(defn- substring-bounds [ctx [source start end :as inputs]]
+  (when-let [[start-min start-max] (fixed-integer-bounds ctx start)]
+    (when (<= 0 start-min start-max Integer/MAX_VALUE)
+      (when-let [[end-min end-max] (if (= 3 (count inputs))
+                                    (fixed-integer-bounds ctx end)
+                                    (string-argument-bounds ctx source))]
+        (when (and (<= 0 end-min end-max Integer/MAX_VALUE) (<= start-min end-max))
+          [(max 0 (- end-min start-max)) (- end-max start-min)])))))
+
+(defmethod special 'subs [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)
+        declaration (get-in ctx [:env :var-declarations 'clojure.core/subs])
+        bounds (when (and (= :string (:name result)) (#{2 3} (count inputs))
+                          (not (or (:root-may-change? declaration) (:root-rebound? declaration))))
+                 (substring-bounds ctx inputs))]
+    (if-let [[lower upper] bounds]
+      (t/with-assumption (length/with-bounds result lower upper)
+                         (or (t/assumption result) (some t/assumption inputs)))
+      result)))
 
 (defmethod special 'with-out-str [ctx node _]
   (let [body (args-of node)
-        result (infer-body (dissoc ctx :recur-types) body)]
+        result (infer-body (dissoc ctx :recur-target) body)]
     (cond
       (= t/never result) result
       (empty? body) (t/lit "")
@@ -5455,7 +6196,7 @@
       (assignable! ctx input type (t/prim :string))
       (if (= t/never type)
         t/never
-        (infer-body (dissoc ctx :recur-types) body)))
+        (infer-body (dissoc ctx :recur-target) body)))
     (do (report! ctx node "TSP2554" "with-in-str expects an input string")
         t/unknown)))
 
@@ -5480,7 +6221,7 @@
       (check-thread-binding-keys! ctx bindings type)
       (if (= t/never type)
         t/never
-        (infer-body (dissoc ctx :recur-types) body)))
+        (infer-body (dissoc ctx :recur-target) body)))
     (do (report! ctx node "TSP2554" "with-bindings expects a binding map")
         t/unknown)))
 
@@ -5492,7 +6233,7 @@
       (if (= t/never (t/remove-nil env type))
         t/never
         (let [locked (or (first (some-contexts ctx monitor)) ctx)]
-          (infer-body (dissoc locked :recur-types) body))))
+          (infer-body (dissoc locked :recur-target) body))))
     (do (report! ctx node "TSP2554" "locking expects a monitor")
         t/unknown)))
 
@@ -5501,7 +6242,7 @@
     (if definition
       (let [ty (infer ctx definition)]
         (when-not (= t/never ty)
-          (infer-body (dissoc ctx :load-time? :recur-types) body))
+          (infer-body (dissoc ctx :load-time? :recur-target) body))
         ty)
       (do (report! ctx node "TSP2554" "with-test expects a definition")
           t/unknown))))
@@ -5525,7 +6266,7 @@
             target (second (:children node))]
         (if-let [signature (env/hinted-var-function (:file ctx) target)]
           (check-return! ctx init (function-arities-and-results (:env ctx) actual) signature)
-          (check-hint! ctx target actual "type of the initializer"))))
+          (check-hint! ctx target actual "type of the initializer" :var))))
     t/unknown))
 
 (defmethod special 'let [ctx node _]
@@ -5579,7 +6320,7 @@
                                 [scope []] pairs)
         bind-loop (fn [ts calls]
                     (reduce (fn [c [[p _] ty]] (bind-pattern c p ty))
-                            (assoc scope :recur-types calls) (map vector pairs ts)))
+                            (assoc scope :recur-target {:arity (count ts) :calls calls}) (map vector pairs ts)))
         stopped (::binding-stop initial)
         ;; Join back edges, not just initializers: recur can change a local's
         ;; type. Bound structural growth and keep trial diagnostics/caches local.
@@ -5590,15 +6331,13 @@
                    (loop [ts seeds n 0]
                      (let [calls (atom [])
                            _ (infer-body (assoc (bind-loop ts calls) :quiet true) body)
-                           next-ts (if (every? #(= (count ts) (count %)) @calls)
-                                     (mapv (fn [i ty]
-                                             (let [joined (widen (apply t/union ty (map #(nth % i) @calls)))]
-                                               ;; Repeated vector appends may grow the shape on every back edge.
-                                               (or (when (and (>= n 2) (not= ty joined))
-                                                     (widen-vector-growth (:env ctx) joined))
-                                                   joined)))
-                                           (range (count ts)) ts)
-                                     (vec (repeat (count ts) t/unknown)))]
+                           next-ts (mapv (fn [i ty]
+                                           (let [joined (widen (apply t/union ty (map #(nth % i) @calls)))]
+                                             ;; Repeated vector appends may grow the shape on every back edge.
+                                             (or (when (and (>= n 2) (not= ty joined))
+                                                   (widen-vector-growth (:env ctx) joined))
+                                                 joined)))
+                                         (range (count ts)) ts)]
                        (cond (= ts next-ts) ts
                              (>= n 7) (vec (repeat (count ts) t/unknown))
                              :else (recur next-ts (inc n)))))))]
@@ -5608,9 +6347,12 @@
 
 (defmethod special 'recur [ctx node _]
   (let [inputs (mapv #(infer ctx %) (args-of node))
-        calls (:recur-types ctx)]
-    (when (and calls (not-any? #{t/never} inputs))
-      (swap! calls conj inputs)))
+        {:keys [arity calls crosses-try?]} (:recur-target ctx)]
+    (cond
+      crosses-try? (report! ctx node "TSP420-02" "recur cannot cross a try boundary")
+      (and arity (not= arity (count inputs)))
+      (report! ctx node "TSP2554" (str "recur expects " arity " argument(s), got " (count inputs)))
+      (and calls (not-any? #{t/never} inputs)) (swap! calls conj inputs)))
   t/never)
 
 (defmethod special 'while [ctx node _]
@@ -5652,15 +6394,24 @@
 
 (defmethod special 'assert [ctx node _]
   (if (= 'assert (t/core-name (:file ctx) (:val (first (:children node)))))
-    (let [[test message :as args] (args-of node)]
-      (if (<= 1 (count args) 2)
-        (let [[_ failure] (condition-contexts ctx test)]
+    (let [[test message :as args] (args-of node)
+          mode (get-in ctx [:opts :assert-mode])]
+      (cond
+        (not (<= 1 (count args) 2))
+        (do (when-not (= :disabled mode) (run! #(infer ctx %) args))
+            (report! ctx node "TSP2554" "assert expects one or two arguments")
+            t/nil-t)
+
+        (= :disabled mode) t/nil-t
+
+        :else
+        (let [[success failure] (condition-contexts ctx test)]
           (when (and message failure)
-            (infer failure message)))
-        (do (run! #(infer ctx %) args)
-            (report! ctx node "TSP2554" "assert expects one or two arguments")))
-      ;; Clojure may omit assertions at compile time.
-      t/nil-t)
+            (infer failure message))
+          (when (and (= :enabled mode) success)
+            (when-let [continuation (form-continuation ctx node)]
+              (vreset! continuation success)))
+          (if (and (= :enabled mode) (nil? success)) t/never t/nil-t))))
     t/unknown))
 
 (doseq [h '[some? nil?]]
@@ -6227,8 +6978,24 @@
     (loop [[clause & more] clauses, caught [], remaining thrown, types []]
       (if clause
         (let [[class-name local & body] (args-of clause)
-              name (t/resolve-class imports (:val class-name))
+              name (when (= :sym (:op class-name)) (t/resolve-class imports (:val class-name)))
               class (when name (t/load-class name))
+              binding? (and (= :sym (:op local)) (simple-symbol? (:val local)))
+              throwable? (or (nil? class) (.isAssignableFrom Throwable class))
+              shadow (when (and class throwable?)
+                       (some (fn [[^Class earlier at]] (when (.isAssignableFrom earlier class) at)) caught))
+              _ (cond
+                  (or (not= :sym (:op class-name)) (not binding?))
+                  (report! ctx (or (when (= :sym (:op class-name)) local) class-name clause)
+                           "TSP420-02" "catch expects an exception class and a local symbol")
+                  (not throwable?)
+                  (report! ctx class-name "TSP420-02" (str name " is not a subclass of Throwable"))
+                  (and (nil? class) (:strict (:opts ctx)))
+                  (report! ctx class-name "TSP420-03" (str "cannot check catch class " (:val class-name)))
+                  (and shadow (#{:warning :error} (get-in ctx [:opts :levels 'TSP420-04])))
+                  (report! ctx class-name "TSP420-04" (str name " is already handled by an earlier catch")
+                           :severity :warning
+                           :related [{:file (:file (:file ctx)) :pos (:pos shadow) :message "earlier catch class"}]))
               candidates (when class
                            (distinct
                             (keep (fn [^Class exception]
@@ -6236,18 +7003,20 @@
                                       (.isAssignableFrom ^Class class exception) exception
                                       (.isAssignableFrom exception class) class))
                                   remaining)))
-              reachable? (and (or (nil? class) (not-any? #(.isAssignableFrom ^Class % class) caught))
+              reachable? (and binding? (= :sym (:op class-name)) throwable? (nil? shadow)
                               (or (nil? remaining) (seq candidates) (and (nil? class) (seq remaining))))
               known-catch? (and class reachable? (.isAssignableFrom Throwable class))
               actual (when (and reachable? (seq candidates) (nil? (next candidates)))
                        (.getName ^Class (first candidates)))
               narrowed? (and actual (not= actual name))
               type (if name (t/class-type (or actual name)) t/unknown)
-              body-ctx (bind ctx (:val local) (cond-> type narrowed? (vary-meta assoc ::catch-class name))
-                             :hinted true :compiler-class (when narrowed? name))
-              value (infer-body (cond-> body-ctx (not reachable?) (dissoc :recur-types)) body)]
+              body-ctx (if binding?
+                         (bind ctx (:val local) (cond-> type narrowed? (vary-meta assoc ::catch-class name))
+                               :hinted true :compiler-class (when narrowed? name))
+                         ctx)
+              value (infer-body body-ctx body)]
           (recur more
-                 (cond-> caught known-catch? (conj class))
+                 (cond-> caught (and class binding? throwable? (nil? shadow)) (conj [class class-name]))
                  (if (and known-catch? (some? remaining))
                    (filterv #(not (.isAssignableFrom ^Class class %)) remaining)
                    remaining)
@@ -6255,14 +7024,23 @@
         types))))
 
 (defmethod special 'try [ctx node _]
-  (let [forms (args-of node)
-        catch? #(= 'catch (env/head (:file ctx) %))
-        finally? #(= 'finally (env/head (:file ctx) %))
-        body (remove #(or (catch? %) (finally? %)) forms)
+  (let [ctx (cond-> ctx (:recur-target ctx) (update :recur-target assoc :crosses-try? true :calls nil))
+        [body clauses] (split-with (complement parse/try-clause) (args-of node))
+        [catches [cleanup & after]] (split-with #(= 'catch (parse/try-clause %)) clauses)
+        finally? (= 'finally (parse/try-clause cleanup))
+        _ (when (and cleanup (or (seq after) (not finally?)))
+            (if finally?
+              (report! ctx cleanup "TSP420-02" "finally must be the last clause of try")
+              (report! ctx cleanup "TSP420-02" "only catch or finally may follow catch")))
         normal (apply t/union (infer-body ctx body)
-                      (catch-result-types ctx (filter catch? forms) (direct-throw-classes ctx body)))
-        cleanup (mapv #(infer-body ctx (args-of %)) (filter finally? forms))]
-    (if (some #(= :never (:t %)) cleanup) t/never normal)))
+                      (catch-result-types ctx catches (direct-throw-classes ctx body)))
+        cleanup-type (when finally? (infer-body ctx (args-of cleanup)))]
+    (doseq [form (cond-> after (and cleanup (not finally?)) (conj cleanup))]
+      (case (parse/try-clause form)
+        catch (catch-result-types ctx [form] nil)
+        finally (infer-body ctx (args-of form))
+        (infer ctx form)))
+    (if (= t/never cleanup-type) t/never normal)))
 
 (defn- mentions-symbol? [node sym]
   (or (and (= :sym (:op node)) (= sym (:val node)))
@@ -6307,14 +7085,21 @@
       (infer-body body-ctx body))
     t/nil-t))
 
+(defn- lazy-seq-shape [type]
+  (case (:t type)
+    :coll (assoc type :jvm-class "clojure.lang.LazySeq")
+    :union (update type :types #(mapv lazy-seq-shape %))
+    type))
+
 (defmethod special 'for [ctx node _]
   (let [[bindings & body] (args-of node)]
     (if-let [{body-ctx :ctx :keys [lower upper assumption]} (bind-seq-pairs ctx 'for bindings)]
       (t/with-assumption
-       (length/with-bounds {:t :coll :kind :seq :of (widen (dissoc (infer-body body-ctx body) :fresh))}
-                           lower upper)
+       (lazy-seq-shape
+        (length/with-bounds {:t :coll :kind :seq :of (widen (dissoc (infer-body body-ctx body) :fresh))}
+                            lower upper))
        assumption)
-      (length/with-bounds {:t :coll :kind :seq :of t/never} 0 0))))
+      (lazy-seq-shape (length/with-bounds {:t :coll :kind :seq :of t/never} 0 0)))))
 
 (defmethod special 'dotimes [ctx node _]
   (let [[bindings & body] (args-of node)
@@ -6327,7 +7112,7 @@
   (or (class-of ctx member)
       (:jvm-class member)
       (case (:t member)
-        :atom "clojure.lang.Atom"
+        (:atom :volatile) (t/cell-classes (:t member))
         :map (when (= :map (:op init)) "clojure.lang.APersistentMap")
         :coll (case (:op init)
                 :vector "clojure.lang.PersistentVector"
@@ -6371,7 +7156,7 @@
                               (if (= t/never actual)
                                 (vreset! reachable? false)
                                 (check-close! c binding init actual)))))
-            result (infer-body (cond-> c (not @reachable?) (dissoc :recur-types)) body)]
+            result (infer-body (cond-> c (not @reachable?) (dissoc :recur-target)) body)]
         (if @reachable? result t/never))
       (do (report! ctx (or bindings node) "TSP2345" "with-open expects a binding vector of symbol and initializer pairs")
           (when (= :vector (:op bindings))
@@ -6391,7 +7176,7 @@
     (let [type (java-receiver-type ctx receiver)
           display (parse/unparse receiver)
           hinted? (compiler-knows? ctx receiver)
-          body-ctx (dissoc ctx :recur-types)]
+          body-ctx (dissoc ctx :recur-target)]
       (if (or (= t/never type)
               (some #(= t/never (threaded-step body-ctx % true receiver display type hinted?)) forms))
         t/never
@@ -6889,20 +7674,6 @@
           t/unknown)
       (get-in-input-types ctx mty path (infer ctx path) (if default (infer ctx default) t/nil-t) "get-in"))))
 
-(defn- forget-unchecked-key [shape key]
-  (if-let [remaining (not-empty (disj (:unchecked-keys shape) key))]
-    (assoc shape :unchecked-keys remaining)
-    (dissoc shape :unchecked-keys)))
-
-(defn- assoc-map-key [m k ty]
-  (-> m (dissoc :fresh) (assoc-in [:req k] ty) (update :opt dissoc k) (forget-unchecked-key k)))
-
-(defn- dissoc-map-key [shape key track-absence?]
-  (cond-> (-> shape (update :req dissoc key) (update :opt dissoc key) (forget-unchecked-key key))
-    (contains? (get-in shape [:record :fields]) key) (-> (dissoc :record) (assoc :plain-map? true))
-    (and (or track-absence? (:unchecked-extra-keys? shape)) (not (:complete-keys? shape)))
-    (assoc-in [:opt key] t/never)))
-
 (defn- map-assoc-source? [member]
   (or (#{:map :map-of :nil} (:t member)) (= (t/prim :map) (t/strip member))))
 
@@ -6925,7 +7696,7 @@
                                   :prim unchecked-map-shape
                                   :map-of (indexed-map-shape member)
                                   member)]]
-                (assoc-map-key shape k (record-write-value ctx shape k value value-node input))))
+                (t/assoc-map-field shape k (record-write-value ctx shape k value value-node input))))
        (t/assumption ty))
       ty)))
 
@@ -7002,7 +7773,7 @@
            (get-in env [:specs k]) (t/union (t/ref-t k) t/nil-t)
            :else t/unknown)
          (fn [value node]
-           (assoc-map-key m k (record-write-value ctx m k value node value)))]
+           (t/assoc-map-field m k (record-write-value ctx m k value node value)))]
         (if-let [domain (map-index-domain m)]
           (recur ctx domain key-node key-type)
           (when (and (:complete-keys? m) (empty? (:req m)) (empty? (:opt m)))
@@ -7198,6 +7969,10 @@
                           (= :nil (:t shape)) (t/prim :map)
                           :else (assoc-unresolved-key ctx base kt vt)))]
               (cond
+                (t/symbolic-row? ty)
+                (if (and (keyword? literal-key) (t/sub? env ty (t/prim :map)))
+                  (t/row-edit ty [[:assoc literal-key written]])
+                  (t/unknown-from :unresolved-row-write))
                 keys
                 (let [written (mapv #(written-key-type ctx % v vt) keys)]
                   (if (<= (* (count keys) (count members)) map-path-budget)
@@ -7226,7 +8001,7 @@
                 :else member)]
     (if (= :map (:t shape))
       (reduce (fn [shape k]
-                (dissoc-map-key shape k (or track-absence? (:map-index shape) (string? k) (symbol? k))))
+                (t/dissoc-map-field shape k (or track-absence? (:map-index shape) (string? k) (symbol? k))))
               (dissoc shape :fresh) keys)
       shape)))
 
@@ -7237,7 +8012,7 @@
         unchanged (cond-> (dissoc member :fresh)
                     (:map-index member) (update :map-index dissoc :min-count))]
     (if (<= (count possible) map-path-budget)
-      (apply t/union unchanged (map #(dissoc-map-key unchanged % true) possible))
+      (apply t/union unchanged (map #(t/dissoc-map-field unchanged % true) possible))
       (t/prim :map))))
 
 (defn- dissoc-input-types [ctx mty ks typed-keys]
@@ -7247,6 +8022,10 @@
         keys (mapv #(if (= :kw (:op %)) (:val %) (stable-map-key %)) ks)]
     (cond
       (empty? ks) mty
+      (t/symbolic-row? mty)
+      (if (and (every? keyword? keys) (t/sub? env mty (t/prim :map)))
+        (t/row-edit mty (mapv #(vector :dissoc %) keys))
+        (t/unknown-from :unresolved-row-write))
       (and map-shapes? (every? some? keys))
       (apply t/union (map #(dissoc-map-keys % keys false) members))
       :else
@@ -7331,11 +8110,22 @@
           (write-map-paths ctx mty key-type paths f arg-types true)
           (do (infer ctx f) (forget-map-keys ctx mty)))))))
 
-(defn- merge-map-shapes [left right]
+(defn- merged-map-index [left right]
+  (when (every? #(or (:complete-keys? %) (:map-index %)) [left right])
+    (when-let [indexes (seq (keep :map-index [left right]))]
+      {:t :map-of :k (apply t/union (map :k indexes)) :v (apply t/union (map :v indexes))})))
+
+(defn- merge-map-shapes [env left right]
   (let [field (fn [shape key]
-                (or (get (:req shape) key) (get (:opt shape) key)
-                    (if (:complete-keys? shape) t/never t/unknown)))
-        keys (distinct (mapcat keys [(:req left) (:req right) (:opt left) (:opt right)]))]
+                (or (get (:req shape) key) (optional-map-value env shape key) t/unknown))
+        keys (distinct (mapcat keys [(:req left) (:req right) (:opt left) (:opt right)]))
+        index (merged-map-index left right)
+        complete? (and (:complete-keys? left) (:complete-keys? right))
+        shape (cond-> (assoc empty-map-shape :complete-keys? (boolean complete?))
+                index (assoc :map-index index)
+                (and (or complete? (= (t/prim :string) (:k index)))
+                     (or (:string-keys? left) (:string-keys? right))
+                     (every? string? keys)) (assoc :string-keys? true))]
     (reduce (fn [result key]
               (let [right-required (get (:req right) key)
                     required? (or right-required (contains? (:req left) key))
@@ -7343,8 +8133,7 @@
                               (let [a (field left key) b (field right key)]
                                 (if (or (= t/unknown a) (= t/unknown b)) t/unknown (t/union a b))))]
                 (assoc-in result [(if required? :req :opt) key] value)))
-            (assoc empty-map-shape :complete-keys? (boolean (and (:complete-keys? left) (:complete-keys? right))))
-            keys)))
+            shape keys)))
 
 (defn- finish-map-merge [env record shape]
   (if record
@@ -7357,6 +8146,18 @@
 (defn- open-merged-record [left]
   (assoc unchecked-map-shape :req (zipmap (keys (:req left)) (repeat t/unknown))))
 
+(defn- field-value-node [node field]
+  (or (when (= :map (:op node))
+        (some (fn [[key value]] (when (= field (map-literal-key key)) value))
+              (partition 2 (:children node))))
+      node))
+
+(defn- check-record-field-writes! [ctx record-shape node entries]
+  (when (and (:record record-shape) node)
+    (doseq [[field value] entries
+            :when (not= t/never value)]
+      (record-write-value ctx record-shape field value (field-value-node node field) value))))
+
 (defn- merge-map-branch [env members]
   (let [[left & overlays :as maps] (remove #(= :nil (:t %)) members)
         record (:record (first members))
@@ -7366,15 +8167,17 @@
                 (empty? overlays) left
                 (and (indexed? left) (every? #(and (:complete-keys? %) (empty? (:opt %))) overlays))
                 (let [base (if (= :map-of (:t left)) (indexed-map-shape left) left)]
-                  (reduce #(reduce-kv assoc-map-key %1 (:req %2)) base overlays))
-                (some indexed? maps)
-                (if record (open-merged-record left) (t/prim :map))
-                :else (reduce merge-map-shapes
-                              (map #(if (= :prim (:t %)) (assoc empty-map-shape :complete-keys? false) %) maps)))]
+                  (reduce #(reduce-kv t/assoc-map-field %1 (:req %2)) base overlays))
+                (and record (some indexed? maps)) (open-merged-record left)
+                :else (reduce (partial merge-map-shapes env)
+                              (map #(case (:t %)
+                                      :prim (assoc empty-map-shape :complete-keys? false)
+                                      :map-of (indexed-map-shape %)
+                                      %) maps)))]
     ;; merge starts with its first argument, using {} when that argument is nil.
     (finish-map-merge env record shape)))
 
-(defn- merge-input-types [ctx inputs]
+(defn- merge-input-types [ctx inputs & [nodes]]
   (let [env (:env ctx)]
     (if (some #{t/never} inputs)
       t/never
@@ -7382,11 +8185,18 @@
             supported? #(or (#{:nil :map :map-of} (:t %)) (= (t/prim :map) (t/strip %)))
             branches (when (every? supported? (mapcat identity domains)) (bounded-combinations [domains]))]
         (if branches
-          (t/with-assumption (apply t/union (map #(merge-map-branch env %) branches)) (some t/assumption inputs))
+          (t/with-assumption
+           (apply t/union
+                  (for [[base & overlays :as members] branches]
+                    (do (doseq [[overlay node] (map vector overlays (rest nodes))]
+                          (check-record-field-writes! ctx base node (concat (:req overlay) (:opt overlay))))
+                        (merge-map-branch env members))))
+           (some t/assumption inputs))
           t/unknown)))))
 
 (defmethod special 'merge [ctx node _]
-  (merge-input-types ctx (mapv #(infer ctx %) (args-of node))))
+  (let [args (args-of node)]
+    (merge-input-types ctx (mapv #(infer ctx %) args) args)))
 
 (defn- merge-spread-maps [ctx inputs tail]
   (when (seq inputs)
@@ -7424,7 +8234,7 @@
             (assoc empty-map-shape :complete-keys? (boolean (and closed-left? closed-right?)))
             (distinct (concat (keys old-fields) (keys new-fields))))))
 
-(defn- merge-with-input-types [ctx types combine]
+(defn- merge-with-input-types [ctx types combine at]
   (let [env (:env ctx)
         types (mapv #(t/resolve-t env (eff ctx %)) types)]
     (cond
@@ -7437,7 +8247,10 @@
             maps (remove #{t/nil-t} members)
             shape (cond
                     (every? #(and (= :map (:t %)) (nil? (:map-index %))) maps)
-                    (reduce (fn [left right] (finish-map-merge env record (combine-map-fields combine left right)))
+                    (reduce (fn [left right]
+                              (let [result (combine-map-fields combine left right)]
+                                (check-record-field-writes! ctx left at (:req result))
+                                (finish-map-merge env record result)))
                             (finish-map-merge env record (first maps)) (rest maps))
                     (and (some :record maps) (every? map-assoc-source? maps))
                     (if record
@@ -7452,7 +8265,8 @@
                   ctx (mapv #(infer ctx %) args)
                   (fn [old value]
                     (vreset! called? true)
-                    (apply-fn-node ctx f [old value])))]
+                    (apply-fn-node ctx f [old value]))
+                  f)]
       (when-not @called? (infer ctx f))
       result)
     (do (report! ctx node "TSP2554" "merge-with expects a function") t/unknown)))
@@ -7490,7 +8304,7 @@
              value (apply t/union (concat (map second entries) (when prior [prior])))]
          (cond
            (empty? entries) shape
-           (or required? (contains? (:req shape) new)) (assoc-map-key shape new value)
+           (or required? (contains? (:req shape) new)) (t/assoc-map-field shape new value)
            :else (assoc-in shape [:opt new] value))))
      (remove-renamed-index-keys ctx (dissoc-map-keys source (keys renames) true) renames)
      (group-by renames (keys renames)))
@@ -7645,6 +8459,27 @@
                 member))))
         members))
 
+(defn- spread-length-bounds [ctx member items]
+  (cond
+    (some? items) [(count items) (count items)]
+    (= t/never (spread-element-type ctx member)) [0 0]
+    (= :map (:t member)) (length/bounds (t/map-length member))
+    :else (sequence-member-bounds member)))
+
+(defn- impossible-spread-arity? [ctx shape prefix-size members spreads]
+  (let [arities (:arities shape)]
+    (and (= :fn (:t shape)) (seq arities) (every? spread-seqable? members)
+         (not-any? (fn [[member items]]
+                     (let [[lower upper] (spread-length-bounds ctx member items)
+                           lower (+ prefix-size lower)
+                           upper (when upper (+ prefix-size upper))]
+                       (some (fn [arity]
+                               (let [minimum (t/arity-minimum arity)]
+                                 (and (or (nil? upper) (<= minimum upper))
+                                      (or (:rest arity) (:kwargs arity) (<= lower minimum)))))
+                             arities)))
+                   (map vector members spreads)))))
+
 (defn- spread-call-candidates [ctx shape prefix-size members spreads]
   (let [arities (:arities shape)]
     (when (and (= :fn (:t shape)) (seq arities) (not-any? :kwargs arities)
@@ -7657,7 +8492,7 @@
                                (if items
                                  [{:items items :exact? true}]
                                  (let [element (spread-element-type ctx member)
-                                       [lo hi] (if (= t/never element) [0 0] (sequence-member-bounds member))
+                                       [lo hi] (spread-length-bounds ctx member items)
                                        low (min lo limit)
                                        high (min (or hi limit) limit)]
                                    (map (fn [n] {:items (vec (repeat n element))})
@@ -7727,7 +8562,7 @@
       (apply-arity! ctx node label [1 2] (count args))
       (t/with-assumption
        (apply t/union
-              (for [member (t/members env (eff ctx source))]
+              (for [member (t/read-members env (eff ctx source))]
                 (case (:t member)
                   :never t/never
                   (:map :map-of) (read-literal-map-key ctx member key not-found)
@@ -7859,7 +8694,7 @@
 
 (defn- apply-merge-with [ctx node label nodes [callback & maps]]
   (if callback
-    (merge-with-input-types ctx maps #(invoke-spread-callback ctx (first nodes) callback [%1 %2]))
+    (merge-with-input-types ctx maps #(invoke-spread-callback ctx (first nodes) callback [%1 %2]) (first nodes))
     (apply-arity! ctx node label ["1+"] 0)))
 
 (defn- apply-get-in [ctx node label [_ path] [source path-type not-found :as inputs]]
@@ -7980,7 +8815,7 @@
                       pairs)]
       (t/with-assumption
        (if (every? #(literal-map-key-type? (first %)) pairs)
-         (vary-meta (reduce (fn [shape [k v]] (assoc-map-key shape (:val k) v)) empty-map-shape pairs)
+         (vary-meta (reduce (fn [shape [k v]] (t/assoc-map-field shape (:val k) v)) empty-map-shape pairs)
                     assoc ::known-map-fields true)
          (length/with-bounds {:t :map-of
                               :k (apply t/union (map first pairs))
@@ -8202,7 +9037,7 @@
                           (= 'hash-set constructor) (constructed-set types)
                           (= 'sorted-map constructor) (constructed-sorted-map ctx node label types nodes)
                           (= 'sorted-map-by constructor) (sorted-map-by-result ctx node label (first nodes) types true)
-                          (= 'merge constructor) (merge-input-types ctx types)
+                          (= 'merge constructor) (merge-input-types ctx types nodes)
                           (= 'concat constructor) (checked-concat ctx nodes types)
                           (= 'map constructor) (apply-map-sequences ctx node label nodes types contextual-callback?)
                           (= 'juxt constructor)
@@ -8256,6 +9091,10 @@
 
           (and (= 'sorted-map-by constructor) (seq prefix))
           (sorted-map-by-result ctx node (str "apply " (parse/unparse f)) (first prefix) prefix-types false)
+
+          (and (nil? candidates) (impossible-spread-arity? ctx shape (count prefix) tail-members spreads))
+          (do (report! ctx tail "TSP2554" (str "apply " (parse/unparse f) " has no arity for the possible argument counts"))
+              t/unknown)
 
           candidates
           (let [label (str "apply " (parse/unparse f))
@@ -8327,14 +9166,15 @@
 
 (defmethod special 'lazy-seq [ctx node _]
   (let [forms (args-of node)
-        body (eff ctx (infer-body (dissoc ctx :recur-types) forms))
+        body (eff ctx (infer-body (dissoc ctx :recur-target) forms))
         bad (or (unsupported-sequence-member ctx body)
                 (impossible-spread-member (t/members (:env ctx) body)))]
-    (cond
-      bad (do (report! ctx (last forms) "TSP2345" (str "lazy-seq cannot realize a sequence from " (t/show bad)))
-              (coll-of :seq t/unknown))
-      (= t/never body) (coll-of :seq t/never)
-      :else (sequence-tail ctx body 0 false))))
+    (lazy-seq-shape
+     (cond
+       bad (do (report! ctx (last forms) "TSP2345" (str "lazy-seq cannot realize a sequence from " (t/show bad)))
+               (coll-of :seq t/unknown))
+       (= t/never body) (coll-of :seq t/never)
+       :else (sequence-tail ctx body 0 false)))))
 
 (doseq [[h i] {'first 0 'second 1}]
   (defmethod special h [ctx node _]
@@ -8826,7 +9666,7 @@
                              compiler-array (update :hinted conj target-sym))
                 body-ctx (-> (bind-pattern target-ctx index (t/prim :int))
                              (assoc-in [:compiler-local-classes index-sym] "long")
-                             (dissoc :recur-types))
+                             (dissoc :recur-target))
                 target-type (record! target-ctx target (get-in target-ctx [:locals target-sym]))
                 _ (record! body-ctx index (get-in body-ctx [:locals index-sym]))
                 body-type (infer body-ctx body)]
@@ -8895,14 +9735,19 @@
             nil)]
     (when (and (integer? n) (<= 0 n Integer/MAX_VALUE)) n)))
 
-(defn- exact-count-type [member]
+(defn- count-result-type [member]
   (when-not (or (:platform member) (= :sequential (:kind member)))
-    (let [size (or (exact-sequence-length member)
-                   (when-let [bounds (t/map-length member)]
-                     (let [[lo hi] (length/bounds bounds)]
-                       (when (= lo hi) lo))))]
-      (when (and (integer? size) (<= 0 size Integer/MAX_VALUE))
-        (t/lit (int size))))))
+    (let [[lower upper] (if-let [map-shape (t/map-length member)]
+                          (length/bounds map-shape)
+                          (when (or (#{:coll :nil} (:t member))
+                                    (= :string (:name member))
+                                    (some? (literal-string-size member))
+                                    (some? (:array-length member)))
+                            (sequence-member-bounds member)))]
+      (when (and (integer? lower) (integer? upper) (<= 0 lower upper Integer/MAX_VALUE))
+        (if (= lower upper)
+          (t/lit (int lower))
+          (t/fixed-int-range lower (inc upper)))))))
 
 (defmethod special 'count [ctx node _]
   (let [head (first (:children node))
@@ -8912,7 +9757,7 @@
         result (call-fn ctx node (str (:val head)) type args arg-types)]
     (or (when (= 1 (count arg-types))
           (let [source (first arg-types)
-                counts (mapv exact-count-type (t/members (:env ctx) source))]
+                counts (mapv count-result-type (t/members (:env ctx) source))]
             (when (every? some? counts)
               (t/with-assumption (apply t/union counts) (t/assumption source)))))
         result)))
@@ -9520,7 +10365,7 @@
              :else (t/union (length/with-bounds result 1 upper) t/nil-t)))))
 
 (defmethod special 'take [ctx node _]
-  (check-sequence-slice ctx node 'take true (partial limited-sequence ctx false)))
+  (lazy-seq-shape (check-sequence-slice ctx node 'take true (partial limited-sequence ctx false))))
 
 (defn- skipped-sequence [ctx source limit nullable?]
   (if (some? limit)
@@ -9784,7 +10629,8 @@
                               :else (length/with-bounds (coll-of chunk-kind (elem-type ctx member))
                                                         (if size 1 0)
                                                         (cond (and size hi) (min size hi) size size :else hi)))]]
-            (cond-> (length/with-bounds (coll-of :seq chunk) minimum maximum)
+            (cond-> (length/with-bounds (coll-of :seq (if (= :seq chunk-kind) (lazy-seq-shape chunk) chunk))
+                                       minimum maximum)
               positions (assoc :items positions))))
    (t/assumption source)))
 
@@ -9883,7 +10729,7 @@
               (partition-type ctx source size step padding))))))))
 
 (defmethod special 'partition-all [ctx node _]
-  (check-partitions ctx node 'partition-all true (partial partition-all-type :seq)))
+  (lazy-seq-shape (check-partitions ctx node 'partition-all true (partial partition-all-type :seq))))
 
 (defmethod special 'partitionv-all [ctx node _]
   (check-partitions ctx node 'partitionv-all true (partial partition-all-type :vector)))
@@ -9920,7 +10766,8 @@
                       :let [element (elem-type ctx member)
                             [lo hi] (if (= t/never element) [0 0] (length/bounds member))
                             output (interposed-element element separator-type hi)]]
-                  (length/with-bounds (coll-of :seq output) (interposed-length lo) (interposed-length hi))))
+                  (lazy-seq-shape
+                   (length/with-bounds (coll-of :seq output) (interposed-length lo) (interposed-length hi)))))
          (t/assumption source))))))
 
 (defn- last-position-type [ctx member unbounded-result]
@@ -10239,11 +11086,21 @@
           source))))
 
 (defn- concatenated-sequences [ctx sources]
-  (let [parts (mapv #(sequence-summary ctx %) sources)]
+  (let [element-type (fn [ctx member]
+                       (or (when-let [items (not-empty (:items member))]
+                             (when (<= (count items) 16)
+                               (let [domain (apply t/union items)]
+                                 (when (finite-literal-type? domain keyword?) domain))))
+                           (elem-type ctx member)))
+        parts (mapv #(sequence-summary ctx % element-type) sources)
+        element (apply t/union (map :element parts))
+        output (cond-> (coll-of :seq element)
+                 (finite-literal-type? element keyword?) (assoc :of (dissoc element :fresh)))]
     (t/with-assumption
-     (length/with-bounds (coll-of :seq (apply t/union (map :element parts)))
-                         (reduce +' 0 (map :lower parts))
-                         (when (every? :upper parts) (reduce +' 0 (map :upper parts))))
+     (lazy-seq-shape
+      (length/with-bounds output
+                          (reduce +' 0 (map :lower parts))
+                          (when (every? :upper parts) (reduce +' 0 (map :upper parts)))))
      (some t/assumption sources))))
 
 (defn- checked-concat [ctx nodes types]
@@ -10442,12 +11299,15 @@
       :else
       (let [parts (mapv #(mapping-source-summary ctx %) sources)]
         (if (some #(= 0 (:upper %)) parts)
-          (do (infer ctx f) (length/with-bounds (coll-of :seq t/never) 0 0))
-          (let [ret (eff ctx (apply-fn-node ctx f (mapv :element parts)))
+          (do (infer ctx f) (lazy-seq-shape (length/with-bounds (coll-of :seq t/never) 0 0)))
+          (let [arguments (mapv :element parts)
+                ret (eff ctx (if (core-callback-head ctx f #{'vector})
+                               (do (infer ctx f) (constructed-vector ctx arguments))
+                               (apply-fn-node ctx f arguments)))
                 invalid (unsupported-sequence-member ctx ret)]
             (when invalid
               (report! ctx f "TSP2345" (str "mapcat cannot sequence callback result " (t/show invalid))))
-            (coll-of :seq (if invalid t/unknown (:element (mapping-source-summary ctx ret))))))))))
+            (lazy-seq-shape (coll-of :seq (if invalid t/unknown (:element (mapping-source-summary ctx ret)))))))))))
 
 (defn- map-lookup-positions [ctx callback sources maximum]
   (when (and maximum (<= 1 maximum 64) (not (callback-node? ctx callback)))
@@ -10555,7 +11415,7 @@
                                  (do (infer ctx f) t/never)
                                  (apply-indexed-callback ctx f element))]
                     (t/with-assumption
-                     (length/with-bounds (coll-of :seq result) lower upper)
+                     (lazy-seq-shape (length/with-bounds (coll-of :seq result) lower upper))
                      (t/assumption source)))))
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "map-indexed expects 1 or 2 arguments")
@@ -10604,7 +11464,7 @@
                    (into [] (remove #{t/nil-t}) items))
         lo (cond selected (count selected) (= t/never element) 0 (nonnil? result) lower :else 0)
         hi (cond selected (count selected) (= t/never element) 0 :else upper)]
-    (cond-> (length/with-bounds (coll-of :seq element) lo hi)
+    (cond-> (lazy-seq-shape (length/with-bounds (coll-of :seq element) lo hi))
       selected (assoc :items selected))))
 
 (defn- check-keep [ctx node head indexed?]
@@ -10929,17 +11789,17 @@
                               lower upper))))))
 
 (defmethod special 'take-while [ctx node _]
-  (check-while-sequence ctx node 'take-while true take-while-type))
+  (lazy-seq-shape (check-while-sequence ctx node 'take-while true take-while-type)))
 
 (defmethod special 'drop-while [ctx node _]
-  (check-while-sequence ctx node 'drop-while true (partial drop-while-type ctx)))
+  (lazy-seq-shape (check-while-sequence ctx node 'drop-while true (partial drop-while-type ctx))))
 
 (defmethod special 'split-with [ctx node _]
   (check-while-sequence
    ctx node 'split-with false
    (fn [member predicate]
-     (t/tuple [(take-while-type member predicate)
-               (drop-while-type ctx member predicate)]))))
+     (t/tuple [(lazy-seq-shape (take-while-type member predicate))
+               (lazy-seq-shape (drop-while-type ctx member predicate))]))))
 
 (defn- check-collection-callback [ctx node head narrow? finish]
   (let [[f source :as args] (args-of node)]
@@ -11035,7 +11895,7 @@
                       (= t/never member) t/never
                       (= 0 hi) empty-map-shape
                       (and items (every? literal-map-key-type? items))
-                      (reduce-kv (fn [shape k n] (assoc-map-key shape k (t/lit n)))
+                      (reduce-kv (fn [shape k n] (t/assoc-map-field shape k (t/lit n)))
                                  empty-map-shape (frequencies (map :val items)))
                       :else (length/with-bounds {:t :map-of :k (member-element member) :v (t/prim :int)}
                                                (min 1 lo) hi))))
@@ -11069,7 +11929,7 @@
            (= 0 upper) empty-map-shape
            (and key-items (every? literal-map-key-type? key-items)
                 (or value-items (>= (:lower value-shape) (count key-items))))
-           (reduce (fn [shape [key value]] (assoc-map-key shape (:val key) (dissoc value :fresh)))
+           (reduce (fn [shape [key value]] (t/assoc-map-field shape (:val key) (dissoc value :fresh)))
                    empty-map-shape (map vector key-items (or value-items (repeat (:element value-shape)))))
            :else (length/with-bounds {:t :map-of :k (:element key-shape) :v (:element value-shape)}
                                      lower upper))
@@ -11333,7 +12193,7 @@
       (or (= t/never initial) (= #{0} lengths)) initial
 
       (and lengths (every? #{0 1} lengths))
-      (let [step (infer-step (dissoc index-ctx :recur-types) initial)]
+      (let [step (infer-step (dissoc index-ctx :recur-target) initial)]
         (when (= :unknown (:t step))
           (unchecked-hof! ctx body "areduce accumulator is not checked" :accumulator))
         (if (contains? lengths 0) (t/union initial step) step))
@@ -11341,7 +12201,7 @@
       :else
       (let [body-ctx (-> index-ctx
                          (update-in [:locals index-sym] widen)
-                         (dissoc :recur-types))
+                         (dissoc :recur-target))
             seed (widen (dissoc initial :fresh))
             stable (array-reduction-invariant body-ctx seed infer-step)
             step (infer-step body-ctx (or stable seed))]
@@ -11407,7 +12267,8 @@
                 [element stable?] (iteration-element ctx start #(apply-fn-node %1 f [%2] true) widen)
                 step (apply-fn-node ctx f [element])]
             (t/with-assumption
-             (length/with-bounds (coll-of :seq (if stable? element t/unknown)) 1 nil)
+             (assoc (length/with-bounds (coll-of :seq (if stable? element t/unknown)) 1 nil)
+                    :jvm-class "clojure.lang.Iterate")
              (or (t/assumption initial) (t/assumption step)))))))))
 
 (defn- tree-callback-result [ctx callback element]
@@ -11858,16 +12719,30 @@
    (or (t/assumption target) (t/assumption source))))
 
 (defn- conj-map-value [ctx node target entry]
-  (let [[key value] (:items entry)
-        key (when (and (= :vector (:kind entry)) (= 2 (count (:items entry))))
-              (selector-literal-key (t/resolve-t (:env ctx) key)))]
+  (let [env (:env ctx)
+        target (source-record-shape env target)
+        [key value] (:items entry)
+        key-choice (when (and (= :vector (:kind entry)) (= 2 (count (:items entry))))
+                     (lookup-key-choice (t/resolve-t env key)))
+        key (first key-choice)]
     (cond
       (some #{t/never} [target entry]) t/never
       (or (= t/nil-t entry) (= (t/lit "") entry)) target
       (and (= :map-of (:t entry)) (= 0 (:max-count entry))) target
-      (some? key) (assoc-key-type ctx target key value)
+      key-choice
+      (let [value-node (or (when (= :vector (:op node)) (second (:children node))) node)
+            written (if (:record target) (written-key-type ctx key value-node value) value)]
+        (assoc-key-type ctx target key written value-node value))
       (and (= :map (:t entry)) (:complete-keys? entry) (empty? (:opt entry)))
-      (reduce-kv #(assoc-key-type ctx %1 %2 %3) target (:req entry))
+      (reduce-kv (fn [shape key value]
+                   (let [value-node (field-value-node node key)]
+                     (assoc-key-type ctx shape key value value-node value)))
+                 target (:req entry))
+      (:record target)
+      (let [domain (conj-map-input ctx node "conj" entry)]
+        (if (= t/never domain)
+          t/never
+          (assoc-unresolved-key ctx target (get domain :k t/unknown) (get domain :v t/unknown))))
       :else (if-let [domain (map-conj-domain target)]
               (conj-map-step ctx node domain [entry])
               t/unknown))))
@@ -11882,11 +12757,30 @@
                 t/unknown))
             target (map vector nodes types))))
 
+(defn- into-record-elements [ctx node target element lower]
+  (let [env (:env ctx)
+        members (t/members env (eff ctx element))
+        result (if (next members)
+                 (let [domains (remove #{t/never} (map #(conj-map-input ctx node "into" %) members))]
+                   (if (seq domains)
+                     (do
+                       (doseq [domain domains
+                               :let [key (some-> (:k domain) lookup-key-choice first)]
+                               :when (some? key)]
+                         (record-write-value ctx target key (:v domain) node (:v domain)))
+                       (assoc-unresolved-key ctx target
+                                             (apply t/union (map #(get % :k t/unknown) domains))
+                                             (apply t/union (map #(get % :v t/unknown) domains))))
+                     t/never))
+                 (conj-map-value ctx node target (first members)))]
+    (if (zero? lower) (t/union target result) result)))
+
 (defn- conj-present [ctx target members nodes types]
   (let [member (first members)]
     (cond
       (empty? members) t/never
-      (every? #(#{:map :map-of} (:t %)) members) (conj-map-values ctx target nodes types)
+      (every? #(or (#{:map :map-of} (:t %)) (source-record-member? (:env ctx) %)) members)
+      (conj-map-values ctx target nodes types)
       (some :map-index members) (t/prim :map)
       (every? vector-member? members)
       (let [items (vec types)]
@@ -11917,6 +12811,38 @@
   (let [[collection & nodes] (args-of node)
         target (when collection (infer ctx collection))]
     (conj-input-types ctx target nodes (map #(infer ctx %) nodes))))
+
+(defmethod special 'record? [ctx node _]
+  (let [[value :as args] (args-of node)
+        types (mapv #(infer ctx %) args)]
+    (if (= 1 (count args))
+      (let [type (first types)
+            env (assoc (:env ctx) :strict-nil true)
+            strict (assoc ctx :env env)
+            outcomes (map #(instance-parts strict "clojure.lang.IRecord" %) (t/members env type))]
+        (cond
+          (= t/never type) t/never
+          (every? (comp nil? second) outcomes) (t/lit true)
+          (every? (comp nil? first) outcomes) (t/lit false)
+          :else (t/prim :boolean)))
+      (do (report! ctx (or value node) "TSP2554" "record? expects one argument")
+          t/unknown))))
+
+(defmethod special 'empty [ctx node _]
+  (let [[value :as args] (args-of node)
+        types (mapv #(infer ctx %) args)]
+    (if (= 1 (count args))
+      (let [type (first types)
+            env (assoc (:env ctx) :strict-nil true)
+            members (t/members env type)]
+        (if (and (seq members) (every? #(record-member? env %) members))
+          (do
+            (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP350-04]))
+              (report! ctx value "TSP350-04" "empty cannot create a value of this record class"
+                       :severity :warning :reasons #{:record-empty}))
+            t/never)
+          (if (= t/never type) t/never t/unknown)))
+      (do (report! ctx node "TSP2554" "empty expects one argument") t/unknown))))
 
 (defn- transducer-element [ctx ty]
   (t/with-assumption
@@ -12241,20 +13167,23 @@
                                      (or (t/assumption source) (t/assumption (:element output))))))))))
 
 (defn- into-transformed-map [ctx target {:keys [node element lower]}]
-  (let [domain (map-conj-domain target)
-        result (conj-map-step ctx node domain [(eff ctx element)] "into")]
-    (cond
-      (= t/never result) (if (pos? lower) t/never (dissoc target :fresh))
-      (and (= :map-of (:t result)) (or (= :map-of (:t target)) (= t/never (:k domain))))
-      (t/with-assumption result (or (t/assumption target) (t/assumption element)))
-      :else (t/prim :map))))
+  (if (:record target)
+    (into-record-elements ctx node target element lower)
+    (let [domain (map-conj-domain target)
+          result (conj-map-step ctx node domain [(eff ctx element)] "into")]
+      (cond
+        (= t/never result) (if (pos? lower) t/never (dissoc target :fresh))
+        (and (= :map-of (:t result)) (or (= :map-of (:t target)) (= t/never (:k domain))))
+        (t/with-assumption result (or (t/assumption target) (t/assumption element)))
+        :else (t/prim :map)))))
 
 (defn- into-transformed [ctx target out & [{:keys [node lower upper] :or {lower 0} :as output}]]
   (if (= t/never out)
     (dissoc target :fresh)
     (let [out (widen (dissoc out :fresh))]
       (apply t/union
-             (for [m (t/members (:env ctx) target)]
+             (for [member (t/members (:env ctx) target)
+                   :let [m (source-record-shape (:env ctx) member)]]
                (case (:t m)
                  :coll (let [result (update (dissoc (forget-list-kind m) :fresh :items :min-count :max-count :entry-map)
                                             :of t/union out)]
@@ -12291,8 +13220,11 @@
                   (repeat node))]
       (conj-map-values ctx target nodes items))
     (= :coll (:t source))
-    (let [result (conj-map-step ctx node (map-conj-domain target) [(:of source)])]
-      (if (and (= t/never result) (zero? (first (length/bounds source)))) target result))
+    (let [lower (first (length/bounds source))]
+      (if (record-member? (:env ctx) target)
+        (into-record-elements ctx node (source-record-shape (:env ctx) target) (:of source) lower)
+        (let [result (conj-map-step ctx node (map-conj-domain target) [(:of source)])]
+          (if (and (= t/never result) (zero? lower)) target result))))
     (or (and (= :lit (:t source)) (string? (:val source)))
         (unsupported-sequence-member ctx source))
     (do (report! ctx node "TSP2345" (str "into cannot add entries from " (t/show source) " to a map")) t/never)
@@ -12314,7 +13246,8 @@
               members (t/members (:env ctx) target)]
           (cond (some #{t/never} [target source]) t/never
                 (every? vector-member? members) (checked-vector-into ctx second-arg target members source)
-                (every? #(#{:map :map-of} (:t %)) members) (checked-map-into ctx second-arg target members source)
+                (every? #(or (#{:map :map-of} (:t %)) (source-record-member? (:env ctx) %)) members)
+                (checked-map-into ctx second-arg target members source)
                 (and (= :vector (:op to)) (empty? (:children to))) (coll-of :vector (elem-type ctx source))
                 (and (= :set (:op to)) (empty? (:children to))) (coll-of :set (elem-type ctx source))
                 (some #(or (:items %) (length/constrained? %) (:map-index %)) members)
@@ -12332,7 +13265,7 @@
           (report! ctx node "TSP2554" "into expects zero to three arguments")
           t/unknown))))
 
-(defn- initial-atom-content [ty]
+(defn- initial-cell-content [ty]
   ;; IObj is an implicit interface of reify, independent of its protocols.
   (if (and (= "clojure.lang.IObj" (:name ty)) (seq (:protocols ty)))
     t/unknown
@@ -12342,50 +13275,78 @@
       :coll (if (and (= :never (:t (:of ty))) (:kind ty))
               (t/prim (:kind ty))
               (dissoc ty :items :min-count :max-count :fresh :entry-map))
-      :union (apply t/union (map initial-atom-content (:types ty)))
+      :union (apply t/union (map initial-cell-content (:types ty)))
       (widen (dissoc ty :fresh :java-element-class :java-element-nullness
                      :java-map-classes :java-map-nullness :java-entry-fields :java-element-entry-fields
                      :java-known-args)))))
 
-(defn- atom-contents [ctx node ty]
+(defn- cell-contents [ctx node ty kind]
   (let [members (t/members (:env ctx) (eff ctx ty))
-        atoms (filter #(= :atom (:t %)) members)]
-    (when (and (seq atoms) (every? #(#{:atom :nil} (:t %)) members))
+        allowed? (if kind #{kind} t/cell-classes)
+        cells (filter #(allowed? (:t %)) members)]
+    (when (and (seq cells) (every? #(or (= :nil (:t %)) (allowed? (:t %))) members))
       (when (some #(= :nil (:t %)) members)
-        (assignable! ctx node ty (t/class-type "clojure.lang.Atom")))
-      (vec (distinct (map :of atoms))))))
+        (let [[class-name & other-classes] (distinct (map (comp t/cell-classes :t) cells))
+              expected (t/class-type (if (seq other-classes) "clojure.lang.IDeref" class-name))]
+          (assignable! ctx node ty expected)))
+      (vec (distinct (map :of cells))))))
 
-(defn- atom-write! [ctx node actual content]
+(defn- cell-write! [ctx node actual content kind]
   (binding [t/*strict-shapes* true]
     (let [resolved (t/resolve-t (:env ctx) content)]
       (if (= :unknown (:t resolved))
-        (unchecked-hof! ctx node "atom content type is not checked" :atom-content)
+        (unchecked-hof! ctx node (str (name kind) " content type is not checked")
+                        (if (= :volatile kind) :volatile-content :atom-content))
         (assignable! ctx node actual content)))))
+
+(defn- typed-cell [kind actual expected]
+  (if (= t/never actual)
+    t/never
+    (let [nil-seed? (= t/nil-t actual)
+          content (or expected (if nil-seed? t/unknown (initial-cell-content actual)))]
+      (cond-> {:t kind :of content}
+        nil-seed? (vary-meta assoc ::cell-initial-nil true)))))
 
 (defmethod special 'atom [ctx node _]
   (let [[init & options] (args-of node)
-        content (:atom-content ctx)
-        ctx (dissoc ctx :atom-content)]
+        content (:cell-content ctx)
+        ctx (dissoc ctx :cell-content)]
     (if init
       (let [ty (infer-with-expected ctx init content)]
         (run! #(infer ctx %) options)
-        (when content (atom-write! ctx init ty content))
+        (when content (cell-write! ctx init ty content :atom))
         (when (odd? (count options))
           (report! ctx node "TSP2554" "atom expects key/value options after its initializer"))
-        (if (= t/never ty)
-          t/never
-          (let [nil-seed? (= t/nil-t ty)
-                inferred (if nil-seed? t/unknown (initial-atom-content ty))]
-            (cond-> {:t :atom :of (or content inferred)}
-              nil-seed? (vary-meta assoc ::atom-initial-nil true)))))
+        (typed-cell :atom ty content))
       (do (report! ctx node "TSP2554" "atom expects an initializer") t/unknown))))
 
-(doseq [head '[var-set vreset!]]
-  (defmethod special head [ctx node _]
-    (let [[inputs result] (core-call-result ctx node)]
-      (if (and (= 2 (count inputs)) (not= t/never result))
-        (peek inputs)
-        result))))
+(defmethod special 'volatile! [ctx node _]
+  (let [[init & extra] (args-of node)
+        content (:cell-content ctx)
+        ctx (dissoc ctx :cell-content)]
+    (if (and init (empty? extra))
+      (let [type (infer-with-expected ctx init content)]
+        (cond
+          (= t/never type) t/never
+          content (do (cell-write! ctx init type content :volatile)
+                      (typed-cell :volatile type content))
+          :else (t/class-type (t/cell-classes :volatile))))
+      (second (core-call-result ctx node)))))
+
+(defmethod special 'var-set [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)]
+    (if (and (= 2 (count inputs)) (not= t/never result))
+      (peek inputs)
+      result)))
+
+(defmethod special 'vreset! [ctx node _]
+  (let [[[reference value :as inputs] result] (core-call-result ctx node)
+        [target update-node] (args-of node)]
+    (if (and (= 2 (count inputs)) (not= t/never result))
+      (do (doseq [content (cell-contents (assoc ctx :quiet true) target reference :volatile)]
+            (cell-write! ctx update-node value content :volatile))
+          value)
+      result)))
 
 (defmethod special 'remove-watch [ctx node _]
   (let [[inputs result] (core-call-result ctx node)]
@@ -12401,7 +13362,7 @@
                                  (not (env/tag-node target)))
         invalid (some (fn [member]
                         (when (or literal-collection?
-                                  (and timed? (= :atom (:t member)))
+                                  (and timed? (t/cell-classes (:t member)))
                                   (when-let [^Class cls (known-object-class ctx nil member)]
                                     (and (not (.isAssignableFrom reference cls))
                                          (not (.isAssignableFrom future cls)))))
@@ -12414,7 +13375,7 @@
 (defmethod special 'deref [ctx node _]
   (let [[target & options :as args] (args-of node)
         ty (when target (infer ctx target))
-        contents (when ty (atom-contents ctx target ty))
+        contents (when ty (cell-contents ctx target ty nil))
         members (when (and ty (not (seq contents))) (t/members (:env ctx) (eff ctx ty)))
         reduced? (and (seq members) (every? reduced-type? members))
         delayed-results (map #(or (:future-result %) (:delay-result %)) members)
@@ -12423,13 +13384,15 @@
     (cond
       (some #{t/never} (cons ty option-types)) t/never
       (and (seq contents) (empty? options))
-      (if (and (= 'atom (builtin-head ctx target)) (::atom-initial-nil (meta ty)))
+      (if (and (cell-constructors (builtin-head ctx target)) (::cell-initial-nil (meta ty)))
         t/nil-t
         (apply t/union contents))
       (and reduced? (empty? options))
       (t/with-assumption (apply t/union (map reduced-payload members)) (t/assumption ty))
       (or (not (#{1 3} (count args))) (seq contents) reduced? (and delay? (seq options)))
-      (do (report! ctx node "TSP2554" (cond (seq contents) "deref of an atom expects one argument"
+      (do (report! ctx node "TSP2554" (cond (seq contents) (if (= :atom (:t ty))
+                                                           "deref of an atom expects one argument"
+                                                           "deref of a mutable cell expects one argument")
                                            reduced? "deref of Reduced expects one argument"
                                            delay? "deref of Delay expects one argument"
                                            :else "deref expects 1 or 3 arguments"))
@@ -12451,7 +13414,7 @@
                                     (referenced-var-value ctx node %))))))))
 
 (defn- atom-write-contents [ctx target ty values?]
-  (or (atom-contents ctx target ty)
+  (or (cell-contents ctx target ty :atom)
       (let [expected (t/class-type (if values? "clojure.lang.IAtom2" "clojure.lang.IAtom"))]
         (when (= :mismatch (:status (t/sub-result (:env ctx) (eff ctx ty) expected)))
           (assignable! ctx target ty expected))
@@ -12478,7 +13441,7 @@
         (let [contents (atom-write-contents ctx (first args) (first types) values?)
               actual (peek types)]
           ;; The old value in compare-and-set! is an identity test. Only the new value is written.
-          (doseq [content contents] (atom-write! ctx (last args) actual content))
+          (doseq [content contents] (cell-write! ctx (last args) actual content :atom))
           (cond compare? (t/prim :boolean)
                 values? (atom-value-pairs contents (dissoc actual :fresh))
                 (and (seq contents)
@@ -12512,7 +13475,7 @@
               (if (or (= t/never result) (some #{t/never} arg-types))
                 t/never
                 (do (when (or (not= :unknown (:t result)) (= before (count @*diags*)))
-                      (doseq [content contents] (atom-write! ctx f result content)))
+                      (doseq [content contents] (cell-write! ctx f result content :atom)))
                     (if values? (atom-value-pairs contents nil) current))))
             (do (infer ctx f)
                 (cond (or (= t/never ty) (some #{t/never} arg-types)) t/never
@@ -12533,13 +13496,22 @@
           result (t/sub-result env actual expected)
           nested-error (when (= :mismatch (:status result))
                          (or (nested-platform-problem ctx "TSP2322" actual expected result)
-                             (nested-type-problem ctx "TSP2322" result)))
+                             (nested-type-problem ctx "TSP2322" (or (exact-map-mismatch env actual expected result) result))))
           collection-error (when (= :mismatch (:status result)) (collection-problem ctx actual expected))
-          emit (fn [[c m extra]]
-                 (apply report! ctx node c (if implementation (str m " (" implementation ")") m)
-                        (mapcat identity extra)))]
+          emit (fn [problem]
+                 (let [[c m extra] (annotate-schema-problem ctx expected problem)
+                       message (if implementation (str m " (" implementation ")") m)
+                       extra (cond-> extra
+                               (and (seq (::return-origins ctx)) (not (:related extra)))
+                               (assoc :related (::return-origins ctx)))
+                       arguments (mapcat identity extra)]
+                   (if-let [owner (when coverage/*state* (coverage/source-key ctx node))]
+                     (binding [coverage/*owner* owner] (apply report! ctx node c message arguments))
+                     (apply report! ctx node c message arguments))))]
+      (when (and coverage/*state* (= :proved (:status result)))
+        (coverage/checked! ctx node :return))
       (cond
-        (= :proved (:status result)) (run! emit (problems ctx node actual expected))
+        (= :proved (:status result)) (run! emit (raw-problems ctx node actual expected))
         nested-error (emit nested-error)
         (seq (fresh-problems ctx actual expected)) (run! emit (fresh-problems ctx actual expected))
         (= :inconclusive (:status result)) (emit (incomplete-problem ctx actual expected result))
@@ -12555,40 +13527,6 @@
                 (emit ["TSP2322" (str "returns " (show-ref ctx actual) ", but the signature says "
                                      (show-ref ctx expected))]))))))
 
-(defn- keyword-regex-plan [ctx runtime {:keys [params kwargs] :as contract} coverage]
-  (let [prefix (count params)
-        required (map #(count (:req %)) (map-members ctx kwargs))
-        minimum (+ prefix (* 2 (apply min (or (seq required) [0]))))
-        accepts? #(and (<= minimum %) (even? (- % prefix)))
-        fixed (remove :rest runtime)
-        fixed-counts (into #{} (map t/arity-minimum) fixed)
-        variadic (first (filter :rest runtime))
-        variadic-prefix (some-> variadic t/arity-minimum)
-        params-at (fn [n]
-                    (mapv (fn [i]
-                            (if (< i prefix)
-                              (nth params i)
-                              (if (even? (- i prefix)) (t/prim :keyword) t/unknown)))
-                          (range n)))]
-    (when (or (= :partial coverage)
-              (and variadic (every? fixed-counts (range minimum variadic-prefix 2))))
-      (cond-> (vec (for [body fixed
-                         :let [n (t/arity-minimum body)]
-                         :when (accepts? n)]
-                     [body (assoc contract :params (params-at n) :kwargs nil)]))
-        variadic
-        (conj (let [start (max minimum variadic-prefix)
-                    start (if (accepts? start) start (inc start))
-                    first-count (first (drop-while fixed-counts (iterate #(+ % 2) start)))]
-                [variadic (assoc contract
-                                 :params (params-at variadic-prefix)
-                                 :kwargs (when (= prefix variadic-prefix)
-                                           (if (= first-count variadic-prefix)
-                                             (t/union kwargs t/nil-t)
-                                             kwargs))
-                                 :rest t/unknown
-                                 :rest-min (- first-count variadic-prefix))]))))))
-
 (defn- implementation-plans [ctx bodies contracts coverage]
   (let [runtime (mapv (fn [{:keys [params]}]
                         (let [{:keys [fixed rest]} (env/split-params params)]
@@ -12596,7 +13534,7 @@
                            :rest (when rest t/unknown)}))
                       bodies)]
     (mapv #(if (:keyword-regex? %)
-             (keyword-regex-plan ctx runtime % coverage)
+             (t/keyword-regex-plan (:env ctx) runtime % coverage)
              (t/dispatch-plan runtime % coverage))
           contracts)))
 
@@ -12642,6 +13580,112 @@
             (or (first (narrow ctx test)) ctx))
           (apply-preconditions ctx facts) tests))
 
+(defn- check-body-preconditions [ctx params pre facts tests]
+  (when (env/malformed-precondition? pre)
+    (report! ctx pre "TSP114-04" ":pre must be a sequence of assertions or nil"))
+  (let [level (get-in ctx [:opts :levels 'TSP114-03])]
+    (when (and pre (not (:quiet ctx)) (or coverage/*state* (#{:warning :error} level)))
+      (let [file (assoc (:file ctx) :locals (set (keys (:locals ctx))))]
+        (doseq [test (env/unchecked-preconditions (:env ctx) file params pre tests facts)]
+          (coverage/uncovered! ctx test :unchecked-precondition)
+          (when (#{:warning :error} level)
+            (report! ctx test "TSP114-03" "precondition has no complete static type contract" :severity level))))))
+  (loop [condition-ctx ctx, [test & more] tests]
+    (when test
+      (infer condition-ctx test)
+      (recur (or (first (narrow condition-ctx test)) condition-ctx) more)))
+  (apply-body-preconditions ctx facts tests))
+
+(defn- declared-precondition-type [env root path]
+  (reduce (fn [type key]
+            (let [fields (map #(when (= :map (:t %)) (get (:req %) key)) (t/members env type))]
+              (if (and (seq fields) (every? some? fields))
+                (apply t/union fields)
+                (reduced nil))))
+          root path))
+
+(defn- contract-origin [{:keys [file pos]} label]
+  (when (and file pos) [{:file file :pos pos :message label}]))
+
+(defn- check-declared-preconditions! [ctx v facts]
+  (when (and (not (:return-only? v)) (or (#{:sig :fdef} (:source v)) (:sidecar? v)))
+    (let [env (assoc (:env ctx) :strict-nil true)
+          origin (contract-origin (or (:argument-contract v) (:contract v)) "parameter contract")
+          warn-partial? (#{:warning :error} (get-in ctx [:opts :levels 'TSP110-02]))]
+      (doseq [[param fact test path] facts
+              :let [declared (declared-precondition-type env (get-in ctx [:locals param]) path)
+                    subject (str "precondition on " param (when path (str " at " (pr-str path))))]
+              :when (and declared fact)]
+        (cond
+          (env/precondition-conflict? env declared fact)
+          (report! ctx test "TSP114-02"
+                   (str subject " requires " (t/show fact) ", which cannot accept the declared " (t/show declared))
+                   :related origin)
+
+          (and warn-partial? (not= :any (:t (t/resolve-t env declared)))
+               (= :equal (:status (contracts/compare-types env fact fact)))
+               (= :mismatch (:status (t/contract-sub-result env declared fact))))
+          (report! ctx test "TSP110-02"
+                   (str subject " may reject inputs admitted by " (t/show declared) ", because it requires " (t/show fact))
+                   :severity :warning :related origin))))))
+
+(defn- check-defn-body! [ctx v name params body declared implementation]
+  (let [{:keys [env file]} ctx
+        {:keys [fixed rest]} (env/split-params params)
+        input-origin (contract-origin (when-not (:return-only? v) (or (:argument-contract v) (:contract v)))
+                                      "parameter contract")
+        body-ctx (reduce (fn [c [i p ty]]
+                           (let [sites (or input-origin (get (::env/precondition-origins (meta declared)) i))
+                                 bound (dissoc (bind-pattern (assoc c ::expected-origins sites ::declared-hint? (empty? sites)) p ty)
+                                               ::expected-origins ::declared-hint?)]
+                             (record! ctx p ty)
+                             (if (= :sym (:op p)) (update bound :params (fnil conj #{}) (:val p)) bound)))
+                         (dissoc ctx :recur-target :load-time? ::binding-stop)
+                         (map vector (range) fixed (:params declared)))
+        rest-type (when rest
+                    (cond
+                      (and (:kwargs declared) (= :map (:op rest))) (:kwargs declared)
+                      (:tail declared) (:tail declared)
+                      (:rest declared) (t/union {:t :coll :kind :seq :of (:rest declared)} t/nil-t)
+                      :else t/unknown))
+        body-ctx (if rest (bind-pattern body-ctx rest rest-type) body-ctx)
+        {ret-tag :tag ret-hint :type} (env/return-hint file name params)
+        expected (:ret declared)]
+    (when ret-hint
+      (check-resolved-hint! (assoc ctx ::expected-origins (contract-origin (:contract v) "result contract")
+                                  ::declared-hint? (and (= :hints (:source v)) (not (:sidecar? v))))
+                            ret-tag ret-hint expected "signature" :return))
+    (let [{:keys [forms pre tests]} (env/function-conditions params body)
+          facts (when (seq tests)
+                  (seq (env/pre-facts env (assoc file :locals (set (keys (:locals ctx)))) params body)))
+          _ (check-declared-preconditions! body-ctx v facts)
+          body-ctx (assoc (check-body-preconditions body-ctx params pre facts tests)
+                          :recur-target {:arity (+ (count fixed) (if rest 1 0))})
+          actual (infer-bound-body body-ctx forms expected)]
+      (when-let [result (last forms)]
+        (if (and (= :hints (:source v)) ret-hint (possible-java-downcast? body-ctx actual expected))
+          (let [[code message details] (incomplete-problem body-ctx actual expected {:reasons #{:java-downcast}})]
+            (apply report! body-ctx result code message (mapcat identity details)))
+          (check-return! body-ctx result actual expected implementation))))))
+
+(defn- check-overloaded-body! [ctx v name params body contracts]
+  (let [all-types *types*
+        observations (when all-types (atom []))
+        fixed (count (:fixed (env/split-params params)))]
+    (binding [*types* observations]
+      (doseq [contract contracts]
+        (check-defn-body! ctx v name params body (merge-implementation-contracts fixed [contract])
+                          (str "overload " (t/show {:t :fn :arities [contract]})))))
+    (when all-types
+      (let [site (juxt :file :pos)
+            grouped (group-by site @observations)]
+        (swap! all-types into
+               (for [id (distinct (map site @observations))
+                     :let [entries (get grouped id)
+                           contexts (distinct (map :context entries))]]
+                 (cond-> (assoc (first entries) :type (apply t/union (map :type entries)))
+                   (next contexts) (dissoc :context))))))))
+
 (defn- check-defn [ctx node]
   (let [file (:file ctx) env (:env ctx)
         parts (env/defn-parts node)
@@ -12653,66 +13697,45 @@
         v (or (:prior-defn v) v)
         ftype (if (= :all (:t (:type v))) (solver/open-rigid (:type v)) (:type v))
         bodies (:arities parts)
-        plans (when (and (or (#{:fdef :sig} (:source v)) (:sidecar? v))
+        plans (when (and (or (#{:fdef :sig} (:source v)) (:sidecar? v) (:extern-implementation? v))
                          (not (:return-only? v))
                          (or (some :keyword-regex? (:arities ftype))
                              (not-any? #(= :map (:op (:rest (env/split-params (:params %))))) bodies)))
                 (implementation-plans ctx bodies (:arities ftype) :total))
         body-contracts (group-by (comp :node first) (mapcat identity plans))]
+    (check-tag-resolution! ctx nm :return)
     (when-let [tn (env/tag-node nm)]
-      (when (t/primitives (str (:val tn)))
+      (when (env/primitive-tag? tn)
         (report! ctx tn "TSP7021"
                  (str "a hint on the name is not a return type: write (defn " (:val nm) " ^" (:val tn) " [...] ...)"))))
     (when (and (:strict (:opts ctx)) (not (:private? parts))
                (or (= :hints (:source v)) (:return-only? v))
-               (some (fn [a] (or (= :unknown (:t (:ret a))) (some #(= :unknown (:t %)) (:params a)))) (:arities ftype)))
+               (some (fn [a] (or (= :unknown (:t (:ret a))) (some #(= :unknown (:t %)) (:params a))
+                                 (and (::strict-scope (:opts ctx)) (= :unknown (:t (:rest a)))))) (:arities ftype)))
       (report! ctx nm "TSP7010" (str "public function " (:val nm) " has no signature: add s/fdef, {:t/sig '[...]} or type hints")))
     (when (some nil? plans)
       (report! ctx nm "TSP2790" (str "implementation of " (:val nm) " does not accept every arity in " (t/show ftype))))
     (doseq [{:keys [params body]} bodies
             :let [{:keys [fixed rest]} (env/split-params params)
+                  contracts (distinct (map second (get body-contracts params)))
+                  _ (binding-syntax! ctx params true)
                   declared (if plans
-                             (merge-implementation-contracts (count fixed) (map second (get body-contracts params)))
+                             (merge-implementation-contracts (count fixed) contracts)
                              (or (first (filter #(and (= (count fixed) (count (:params %)))
                                                     (= (boolean rest) (boolean (or (:rest %) (:kwargs %)))))
                                               (:arities ftype)))
                                  (first (filter #(= (count fixed) (count (:params %))) (:arities ftype)))))]]
-      (if (nil? declared)
+      (check-primitive-arity! ctx params fixed rest)
+      (check-tag-resolution! ctx params :return)
+      (cond
+        (nil? declared)
         (report! ctx params "TSP2790" (str "the signature of " (:val nm) " has no arity with " (count fixed) " parameter(s)"))
-        (let [prims (filter #(some-> (env/tag-node %) :val str t/primitives) fixed)
-              _ (when (and (seq prims) (> (count fixed) 4))
-                  (report! ctx params "TSP7025" "functions taking primitives support only 4 or fewer parameters"))
-              ctx' (reduce (fn [c [p ty]]
-                             (let [c' (bind-pattern c p ty)]
-                               (record! ctx p ty)
-                               (if (= :sym (:op p)) (update c' :params (fnil conj #{}) (:val p)) c')))
-                           (dissoc ctx :recur-types :load-time? ::binding-stop)
-                           (map vector fixed (:params declared)))
-              ctx' (cond (nil? rest) ctx'
-                         (and (:kwargs declared) (= :map (:op rest))) (bind-pattern ctx' rest (:kwargs declared))
-                         (:tail declared) (bind-pattern ctx' rest (:tail declared))
-                         (:rest declared) (bind-pattern ctx' rest (t/union {:t :coll :kind :seq :of (:rest declared)} t/nil-t))
-                         :else (bind-pattern ctx' rest t/unknown))
-              {ret-tag :tag ret-hint :type} (env/return-hint file nm params)]
-          (when (and ret-hint (not (#{:unknown :any} (:t (:ret declared))))
-                     (hint-conflicts? env (:ret declared) ret-hint))
-            (report! ctx ret-tag "TSP2322"
-                     (str "hint " (t/show ret-hint) " contradicts the signature: " (t/show (:ret declared)))))
-          (let [tests (when (or (#{:sig :fdef :hints} (:source v)) (:sidecar? v))
-                        (seq (env/pre-conditions body)))
-                facts (when tests
-                        (seq (env/pre-facts env (assoc file :locals (set (keys (:locals ctx)))) params body)))
-                forms (if tests
-                        (do (infer ctx' (first body)) (next body))
-                        body)
-                body-ctx (apply-body-preconditions ctx' facts tests)
-                expected (:ret declared)
-                rty (infer-bound-body body-ctx forms expected)]
-            (when (seq forms)
-              (if (and (= :hints (:source v)) ret-hint (possible-java-downcast? body-ctx rty expected))
-                (let [[code message details] (incomplete-problem body-ctx rty expected {:reasons #{:java-downcast}})]
-                  (apply report! body-ctx (last forms) code message (mapcat identity details)))
-                (check-return! body-ctx (last forms) rty expected)))))))
+        (<= 2 (count contracts) 8)
+        (check-overloaded-body! ctx v nm params body contracts)
+        :else
+        (do (when (> (count contracts) 8)
+              (overload-gap! ctx params :overload-budget "the implementation has more than eight overloads to check"))
+            (check-defn-body! ctx v nm params body declared nil))))
     t/unknown))
 
 (defmethod special 'defn [ctx node _] (check-defn ctx node))
@@ -12771,19 +13794,84 @@
           types))
       types)))
 
+(defn- finite-multimethod-inputs [env signature {:keys [arity index path kind]}]
+  (when (and (not= :class kind) (seq (:arities signature)))
+    (let [ctx {:env (assoc env :strict-nil true)}
+          choices (map (fn [{:keys [params rest kwargs]}]
+                         (when (and (nil? rest) (nil? kwargs) (= arity (count params)) (< index arity))
+                           (when-let [paths (seq (path-alternatives ctx (nth params index) path))]
+                             (let [leaves (map first paths)]
+                               (when (every? #(and (= :lit (:t %))
+                                                   (or (string? (:val %)) (simple-keyword? (:val %))))
+                                             leaves)
+                                 (map :val leaves))))))
+                       (:arities signature))]
+      (when (every? some? choices)
+        (let [keys (into #{} cat choices)]
+          (when (<= 1 (count keys) 64) keys))))))
+
+(defn- multimethod-snapshot-issue! [opts site code reason message related]
+  (let [ctx {:opts opts :file {:file (:file site)}}]
+    (coverage/uncovered! ctx site reason)
+    (when (#{:warning :error} (get-in opts [:levels (symbol code)]))
+      (report! ctx site code message :severity :warning :reasons #{reason} :related related))))
+
+(defn- check-multimethod-snapshots! [env opts]
+  (when (or coverage/*state*
+            (some #(#{:warning :error} (get-in opts [:levels %])) '[TSP440-01 TSP440-02 TSP440-04]))
+    (let [position (juxt :file (comp :row :pos) (comp :col :pos))
+          registrations (:multimethod-registrations env)]
+      (doseq [[sym declarations] (sort-by key (:multimethod-declarations env))
+              :let [[declaration & others] (sort-by position declarations)
+                    selector (get-in env [:multimethod-dispatches sym])
+                    methods (sort-by position (get registrations sym))
+                    [literal computed] ((juxt filter remove) #(contains? % :dispatch) methods)
+                    by-value (group-by :dispatch literal)
+                    contract (get-in env [:vars sym])]]
+        (doseq [method computed]
+          (multimethod-snapshot-issue! opts method "TSP440-04" :computed-multimethod-key
+                                     (str "the dispatch value of a method of " sym " is computed") []))
+        (doseq [[k entries] (sort-by (comp pr-str key) by-value)
+                :let [per-file (map last (partition-by :file entries))
+                      [first-entry & conflicts] per-file]
+                conflict conflicts]
+          (multimethod-snapshot-issue! opts conflict "TSP440-02" :duplicate-multimethod-key
+                                     (str "multiple files register " (pr-str k) " for " sym)
+                                     (contract-origin first-entry "other method registration")))
+        (if-not selector
+          (multimethod-snapshot-issue! opts declaration "TSP440-04"
+                                     (cond (seq others) :redeclared-multimethod
+                                           (:reason declaration) (:reason declaration)
+                                           :else :changed-multimethod-root)
+                                     (str "the selected sources do not establish a dispatch projection for " sym)
+                                     (vec (mapcat #(contract-origin % "other multimethod declaration") others)))
+          (when (and (empty? computed) (not (contains? by-value (:default selector))))
+            (if-let [keys (finite-multimethod-inputs env (:type contract) selector)]
+              (let [missing (sort-by pr-str (remove #(contains? by-value %) keys))]
+                (when (seq missing)
+                  (multimethod-snapshot-issue! opts declaration "TSP440-01" :missing-multimethod-keys
+                                             (str "the selected sources have no exact method or default for "
+                                                  (str/join ", " (map pr-str missing)) " in " sym)
+                                             (contract-origin (or (:contract contract) contract) "input contract"))))
+              (multimethod-snapshot-issue! opts declaration "TSP440-04" :unproved-multimethod-domain
+                                         (str "the dispatch domain of " sym " is not a supported finite set") []))))))))
+
 (defmethod special 'defmethod [ctx node _]
   (let [{:keys [target dispatch local-name arities]} (env/defmethod-parts node)
         {:keys [env file]} ctx
         sym (when (and (= :sym (:op target)) (not (contains? (:locals ctx) (:val target))))
               (qualified-var file (:val target)))
         shared (get-in env [:vars sym])
-        {contracts :arities return-only :ret} (when (= :fdef (:source shared)) (:type shared))
+        {contracts :arities return-only :ret} (when (or (#{:fdef :extern} (:source shared)) (:sidecar? shared))
+                                               (:type shared))
         selector (get-in env [:multimethod-dispatches sym])
         plans (implementation-plans ctx arities contracts :partial)
         by-params (group-by (comp :node first) (mapcat identity plans))
-        description (when (or contracts return-only) (str "defmethod " sym " " (parse/unparse dispatch) ", s/fdef"))
+        description (when (or contracts return-only)
+                      (str "defmethod " sym " " (parse/unparse dispatch) ", "
+                           (cond (:sidecar? shared) "sidecar" (= :extern (:source shared)) "extern" :else "s/fdef")))
         malli-return (::macros/malli-method-return-type node)
-        ctx (cond-> (dissoc ctx :recur-types :load-time?)
+        ctx (cond-> (dissoc ctx :recur-target :load-time?)
               local-name (bind (:val local-name) t/unknown))]
     (when sym (record-var-use! ctx sym target :implementation))
     (doseq [{:keys [params body]} arities
@@ -12818,7 +13906,9 @@
                   actual (infer-body method-ctx body)
                   position (or (last body) params)]]
       (when expected
-        (check-return! method-ctx position actual (:ret expected) description))
+        (check-return! (assoc method-ctx ::return-origins
+                              (contract-origin (or (:contract shared) shared) "multimethod contract"))
+                       position actual (:ret expected) description))
       (when (and malli-return
                  (or (nil? (:ret expected))
                      (not= (t/resolve-t env (:ret expected)) (t/resolve-t env malli-return))))
@@ -12834,8 +13924,13 @@
               :else groups))
           [] forms))
 
-(defn- protocol-diagnostic! [ctx at code message]
-  (report! ctx at code message :severity (if (:strict (:opts ctx)) :error :warning)))
+(defn- protocol-diagnostic! [ctx at code message & [extra]]
+  (apply report! ctx at code message :severity (if (:strict (:opts ctx)) :error :warning) (mapcat identity extra)))
+
+(defn- unchecked-protocol! [ctx node reason message]
+  (coverage/uncovered! ctx node reason)
+  (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP430-03]))
+    (protocol-diagnostic! ctx node "TSP430-03" message {:reasons #{reason}})))
 
 (defn- implementation-parts [form]
   (env/defn-parts (update form :children #(into [{:op :sym :val 'defn}] %))))
@@ -12864,7 +13959,7 @@
                                (and class-name (= :sym (:op p)) (not= "java.lang.Object" class-name))
                                (bind c (:val p) ty :compiler-class class-name :hinted (not (t/primitives class-name)))
                                :else (bind-pattern c p ty)))
-                           (dissoc ctx :recur-types :load-time?) (map vector fixed types compiler-classes))
+                           (dissoc ctx :recur-target :load-time? ::return-origins) (map vector fixed types compiler-classes))
         actual (infer-body method-ctx body)
         result-node (or (last body) params method)]
     (when expected
@@ -12872,7 +13967,21 @@
         (report! method-ctx result-node "TSP2322"
                  (str "primitive result " primitive " cannot implement return type " (:java-return expected)
                       " (" (:implementation expected) ")"))
-        (check-return! method-ctx result-node actual (:ret expected) (:implementation expected))))))
+        (check-return! (assoc method-ctx ::return-origins (::return-origins ctx))
+                       result-node actual (:ret expected) (:implementation expected))))))
+
+(defn- associated-method-arity [ctx entry arity form-kind]
+  (when (and (:associated-method? entry) (#{:record :deftype} form-kind))
+    (let [env (:env ctx)
+          type (:type entry)
+          class (:enclosing-source-class ctx)
+          receiver (when class (t/class-type class))
+          {:keys [id bound]} (first (:binders type))]
+      (when (and receiver (= :proved (:status (t/contract-sub-result env receiver bound))))
+        (when-let [clause (t/dispatch-arity (get-in type [:body :arities]) arity)]
+          (t/resolve-dependent-types env (-> clause
+                                             (update :params #(mapv (fn [type] (solver/substitute type {id receiver})) %))
+                                             (update :ret solver/substitute {id receiver}))))))))
 
 (defn- check-protocol-group [ctx protocol methods receiver form-kind]
   (let [full (qualified-var (:file ctx) (:val protocol))
@@ -12884,7 +13993,8 @@
                       method-name (when (= :sym (:op method))
                                     ;; extend-type and extend-protocol key the method by its name.
                                     (if (#{:reify :record :deftype} form-kind) (:val method) (symbol (name (:val method)))))
-                      {:keys [var] allowed :arities} (get declared method-name)]]
+                      {:keys [var] allowed :arities :as declaration} (get declared method-name)
+                      origin (contract-origin declaration "protocol method declaration")]]
           (if-not (and var (seq arities))
             (report! ctx (or method form) "TSP430-01"
                      (str "invalid method " (parse/unparse method) " for protocol " full))
@@ -12894,24 +14004,35 @@
                       :let [{:keys [fixed rest]} (env/split-params params)
                             n (count fixed)
                             method-arity [method-name n]
-                            contracts (get-in ctx [:env :vars var :contract-arities])
-                            contract (merge-implementation-contracts n (filter #(= n (count (:params %))) contracts))]]
+                            entry (get-in ctx [:env :vars var])
+                            contracts (:contract-arities entry)
+                            contract (or (associated-method-arity ctx entry n form-kind)
+                                         (merge-implementation-contracts n (filter #(= n (count (:params %))) contracts)))]]
                 (cond
                   (or rest (not (contains? allowed n)))
-                  (report! ctx params "TSP430-01" (str var " has no fixed arity " n " in " full))
+                  (report! ctx params "TSP430-01" (str var " has no fixed arity " n " in " full) :related origin)
 
                   (contains? @covered method-arity)
-                  (report! ctx params "TSP430-01" (str "duplicate implementation of " var " with arity " n))
+                  (report! ctx params "TSP430-01" (str "duplicate implementation of " var " with arity " n) :related origin)
 
                   :else
                   (do (vswap! covered conj method-arity)
                       (when-not contract
-                        (protocol-diagnostic! ctx method "TSP430-03" (str var " has no s/fdef for arity " n)))
-                      (check-protocol-body ctx method fixed body params contract receiver)))))))
+                        (let [associated? (:associated-method? entry)]
+                          (coverage/uncovered! ctx method (if associated? :missing-associated-contract :missing-protocol-contract))
+                          (protocol-diagnostic! ctx method "TSP430-03"
+                                                (str var (if associated? " has no associated contract for this receiver at arity "
+                                                             " has no s/fdef for arity ") n)
+                                                {:related origin})))
+                      (check-protocol-body
+                       (assoc ctx ::return-origins (contract-origin (get-in ctx [:env :vars var :contract]) "method contract"))
+                       method fixed body params contract receiver)))))))
         (when-not (#{:extend-protocol :extend} form-kind)
-          (doseq [[method {:keys [var arities]}] (sort-by key declared)
+          (doseq [[method {:keys [var arities] :as declaration}] (sort-by key declared)
                   n arities :when (not (contains? @covered [method n]))]
-            (protocol-diagnostic! ctx protocol "TSP430-02" (str "missing implementation of " var " with arity " n))))))))
+            (coverage/uncovered! ctx protocol :missing-protocol-method)
+            (protocol-diagnostic! ctx protocol "TSP430-02" (str "missing implementation of " var " with arity " n)
+                                  {:related (contract-origin declaration "protocol method declaration")})))))))
 
 (defmethod special 'proxy [ctx node _]
   (let [[_ arguments] (args-of node)
@@ -12970,21 +14091,35 @@
               (some-> ^Class (t/load-class class-name) .isInterface))
       class-name)))
 
+(defn- declared-protocol-methods [methods]
+  (into #{}
+        (for [form methods
+              :let [{method :name arities :arities} (implementation-parts form)]
+              :when (and (= :sym (:op method)) (simple-symbol? (:val method)))
+              {:keys [params]} arities
+              :let [{:keys [fixed rest]} (env/split-params params)]
+              :when (nil? rest)]
+          [(:val method) (count fixed)])))
+
 (defn- reify-result-type [ctx node]
   (let [declared (get-in ctx [:env :protocols])
-        implementations (mapv (fn [target]
+        implementations (mapv (fn [[target methods]]
                                 (let [name (qualified-var (:file ctx) (:val target))]
                                   {:protocol (when (contains? declared name) name)
+                                   :methods (declared-protocol-methods methods)
                                    :class (java-implementation-class ctx target)}))
-                              (filter (comp #{:sym} :op) (args-of node)))
+                              (method-groups (args-of node) #{:sym}))
         interfaces (distinct (remove #{"java.lang.Object" "clojure.lang.IObj"} (keep :class implementations)))
-        protocols (into #{} (keep :protocol) implementations)]
+        protocol-methods (reduce (fn [result {:keys [protocol methods]}]
+                                  (cond-> result protocol (update protocol (fnil into #{}) methods)))
+                                {} implementations)]
     (when (and (seq implementations) (every? #(or (:class %) (:protocol %)) implementations))
       (let [[primary & additional] interfaces
             type (if primary
                    (assoc (t/class-type primary) :interfaces (into ["clojure.lang.IObj"] additional))
                    (t/class-type "clojure.lang.IObj"))]
-        (cond-> type (seq protocols) (assoc :protocols protocols))))))
+        (cond-> type (seq protocol-methods)
+          (assoc :protocols (set (keys protocol-methods)) :protocol-methods protocol-methods))))))
 
 (defn- check-java-method-group [ctx interface methods receiver]
   (when-let [class-name (java-implementation-class ctx interface)]
@@ -13011,9 +14146,13 @@
 
 (defn- check-instance-methods [ctx declarations receiver form-kind]
   (doseq [[interface methods] (method-groups declarations #{:sym})]
-    (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val interface))])
-      (check-protocol-group ctx interface methods nil form-kind)
-      (check-java-method-group ctx interface methods receiver))))
+    (cond
+      (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val interface))])
+      (check-protocol-group ctx interface methods receiver form-kind)
+      (java-implementation-class ctx interface)
+      (check-java-method-group ctx interface methods receiver)
+      :else (unchecked-protocol! ctx interface :unresolved-protocol-target
+                                 (str "implementation target " (:val interface) " could not be resolved")))))
 
 (defmethod special 'reify [ctx node _]
   (let [receiver (reify-result-type ctx node)]
@@ -13021,23 +14160,54 @@
     (or receiver t/unknown)))
 
 (defn- directly-implements-protocol? [env protocol member]
-  (or (contains? (:protocols member) protocol)
+  (or (and (= :direct-protocol (:t member)) (= protocol (:name member)))
+      (and (= :associated-source (:t member)) (= protocol (:protocol member)))
+      (contains? (:protocols member) protocol)
       (when-let [class (source-member-class env member)]
         (contains? (get-in env [:source-class-imports :protocol-references class]) protocol))))
+
+(defn- stable-protocol-name [ctx node]
+  (when (and (= :sym (:op node)) (empty? (:directives node))
+             (not (env/tag-node node)) (not (contains? (:locals ctx) (:val node))))
+    (let [name (qualified-var (:file ctx) (:val node))
+          env (:env ctx)]
+      (when (and (contains? (:protocols env) name)
+                 (not (get-in env [:var-declarations name :root-may-change?])))
+        name))))
+
+(defn- check-protocol-call! [ctx at protocol method arity receiver]
+  (when (and receiver (not (:quiet ctx)))
+    (let [env (:env ctx)
+          members (t/read-members (assoc env :strict-nil true) receiver)
+          member-method [(symbol (name method)) arity]
+          direct-status (fn [member]
+                          (if-let [methods (get-in member [:protocol-methods protocol])]
+                            (if (contains? methods member-method) :implemented :missing)
+                            (when (or (directly-implements-protocol? env protocol member)
+                                      (contains? (:metadata-protocol-methods member) (into [protocol] member-method)))
+                              :implemented)))
+          statuses (mapv direct-status members)]
+      (cond
+        (and (seq statuses) (every? #{:missing} statuses))
+        (let [declaration (get-in env [:protocols protocol (first member-method)])]
+          (coverage/uncovered! ctx at :missing-protocol-method)
+          (protocol-diagnostic! ctx at "TSP430-02" (str "the receiver has no implementation of " method " with arity " arity)
+                                {:related (contract-origin declaration "protocol method declaration")}))
+        (not-every? #{:implemented} statuses)
+        (unchecked-protocol! ctx at :protocol-dispatch
+                             (str "dispatch to " method " with arity " arity " could not be proved for this receiver"))
+        :else true))))
 
 (defmethod special 'satisfies? [ctx node _]
   (let [[protocol _ :as args] (args-of node)
         [_ receiver :as types] (mapv #(infer ctx %) args)
         env (:env ctx)
-        name (when (and (= :sym (:op protocol)) (empty? (:directives protocol))
-                        (not (env/tag-node protocol)) (not (contains? (:locals ctx) (:val protocol))))
-               (qualified-var (:file ctx) (:val protocol)))]
+        name (stable-protocol-name ctx protocol)]
     (cond
       (not= 2 (count types)) (do (report! ctx node "TSP2554" "satisfies? expects 2 arguments") t/unknown)
       (some #{t/never} types) t/never
-      (and (contains? (:protocols env) name)
-           (not (get-in env [:var-declarations name :root-may-change?]))
-           (every? #(directly-implements-protocol? env name %) (t/members (assoc env :strict-nil true) receiver)))
+      (and name
+           (every? #(directly-implements-protocol? env name %) (t/read-members (assoc env :strict-nil true) receiver)))
       (t/with-assumption (t/lit true) (t/assumption receiver))
       :else (t/prim :boolean))))
 
@@ -13069,15 +14239,26 @@
 (defmethod special 'extend-type [ctx node _]
   (let [[target & groups] (args-of node)
         receiver (extension-receiver ctx target)]
+    (when (and target (nil? receiver))
+      (unchecked-protocol! ctx target :unknown-extension-target "the extend-type receiver class could not be resolved"))
     (doseq [[protocol methods] (method-groups groups #{:sym})]
-      (check-protocol-group ctx protocol methods receiver :extend-type)))
+      (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
+        (check-protocol-group ctx protocol methods receiver :extend-type)
+        (unchecked-protocol! ctx protocol :unresolved-protocol-target
+                             (str "protocol " (:val protocol) " could not be resolved")))))
   t/nil-t)
 
 (defmethod special 'extend-protocol [ctx node _]
   (let [[protocol & groups] (args-of node)]
     (when (= :sym (:op protocol))
-      (doseq [[target methods] (method-groups groups #{:sym :nil})]
-        (check-protocol-group ctx protocol methods (extension-receiver ctx target) :extend-protocol))))
+      (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
+        (doseq [[target methods] (method-groups groups #{:sym :nil})
+                :let [receiver (extension-receiver ctx target)]]
+          (when (nil? receiver)
+            (unchecked-protocol! ctx target :unknown-extension-target "the extend-protocol receiver class could not be resolved"))
+          (check-protocol-group ctx protocol methods receiver :extend-protocol))
+        (unchecked-protocol! ctx protocol :unresolved-protocol-target
+                             (str "protocol " (:val protocol) " could not be resolved")))))
   t/nil-t)
 
 (defn- direct-extension-receiver [ctx target]
@@ -13144,8 +14325,14 @@
                 (check-protocol-group ctx protocol (keep #(nth % 2) entries) receiver :extend)
                 (doseq [[key f form] entries :when (nil? form)]
                   (check-extension-method-value ctx protocol receiver key f)))
-              (do (infer ctx protocol) (infer ctx method-map))))
-          (run! #(infer ctx %) groups))
+              (do (infer ctx protocol)
+                  (infer ctx method-map)
+                  (unchecked-protocol! ctx method-map :computed-protocol-extension
+                                       "extend needs a resolved protocol and literal method keys for body checking"))))
+          (do (run! #(infer ctx %) groups)
+              (if (odd? (count groups))
+                (report! ctx node "TSP2554" "extend expects protocol and method map pairs")
+                (unchecked-protocol! ctx target :unknown-extension-target "the extend receiver class could not be resolved"))))
         (if (= t/never target-type) t/never t/nil-t)))))
 
 (defn- metadata-method [ctx key]
@@ -13168,16 +14355,28 @@
                   (mapv (fn [[key f]] [key f (metadata-method ctx key)]) (partition 2 (:children metadata))))]
     (if (some #(nth % 2) entries)
       (let [receiver (infer ctx value)
+            method-shapes (volatile! #{})
             values (mapv (fn [[key f [protocol method]]]
                            (if protocol
                              (if-let [inline (inline-extension-method ctx method f)]
-                               (check-protocol-group ctx protocol [inline] receiver :extend)
-                               (check-extension-method-value ctx protocol receiver method f))
+                               (do (check-protocol-group ctx protocol [inline] receiver :extend)
+                                   (vswap! method-shapes into (map #(into [(:val protocol)] %))
+                                           (declared-protocol-methods [inline]))
+                                   t/unknown)
+                               (let [actual (check-extension-method-value ctx protocol receiver method f)
+                                     method-name (symbol (name (:val method)))
+                                     arities (get-in ctx [:env :protocols (:val protocol) method-name :arities])]
+                                 (vswap! method-shapes into
+                                         (for [n arities :when (t/dispatch-arity (:arities actual) n)]
+                                           [(:val protocol) method-name n]))
+                                 actual))
                              (let [key-type (infer ctx key)
                                    value-type (infer ctx f)]
                                (if (= t/never key-type) t/never value-type))))
                          entries)]
-        (if (or (= t/never receiver) (some #{t/never} values)) t/never receiver))
+        (if (or (= t/never receiver) (some #{t/never} values))
+          t/never
+          (assoc receiver :metadata-protocol-methods @method-shapes)))
       ::none)))
 
 (defn- guard-claim [env entry]
@@ -13412,10 +14611,17 @@
   ;; A trusted body contract says nothing about the expansion's expression type.
   t/unknown)
 
-(defn- check-macro-expressions [ctx args return-type]
-  (let [ctx (dissoc ctx :load-time? :recur-types)]
-    (run! #(infer ctx %) args))
-  (or return-type t/unknown))
+(defn- check-macro-expressions [ctx node sym args {:keys [sig ret evaluation]}]
+  (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+  (let [ctx (dissoc ctx :load-time? :recur-target)
+        active (cond
+                 sig (call-fn ctx node (str sym) sig args)
+                 evaluation (let [types (mapv #(infer ctx %) args)]
+                              (if (some #(= :never (:t %)) types) t/never (or ret t/unknown)))
+                 :else (do (run! #(infer ctx %) args) (or ret t/unknown)))]
+    (if (= :conditional evaluation)
+      (t/union active t/nil-t)
+      active)))
 
 (defn- check-endpoint-body [ctx head args contract]
   (let [file (:file ctx)
@@ -13426,7 +14632,7 @@
       (let [body-ctx (reduce (fn [c {:keys [binding type]}]
                               (record! c binding type)
                               (bind-pattern c binding type))
-                            (dissoc ctx :load-time? :recur-types) params)
+                            (dissoc ctx :load-time? :recur-target) params)
             actual (infer-body body-ctx body return-type)]
         (when return-type
           (check-return! body-ctx (or (last body) head) actual return-type "Malli endpoint response")))
@@ -13441,7 +14647,7 @@
       (let [origin (get-in env [:var-imports sym])
             contract (or (get-in env [:macro-contracts sym]) (get-in env [:macro-contracts origin]))]
         (if contract
-          (when (= :expression-args (:shape contract)) contract)
+          (when (and (= :expression-args (:shape contract)) (not (:sig contract))) contract)
           (recur (get-in env [:expression-argument-forwarders (or origin sym)]) (conj seen sym)))))))
 
 (defn- check-spec-macro [ctx node sym {:keys [spec index arity]} args]
@@ -13460,7 +14666,7 @@
                      :children (into [{:op :sym :val 'clojure.core/let :synthetic true}
                                       {:op :vector :children [binding initial] :synthetic true}]
                                      (concat body [binding]))}]
-      (special (dissoc ctx :recur-types) expansion 'let))
+      (special (dissoc ctx :recur-target) expansion 'let))
     (do (report! ctx node "TSP2554" (str (parse/unparse (first (:children node))) " expects at least one argument"))
         t/unknown)))
 
@@ -13509,16 +14715,16 @@
                  (str (parse/unparse (first (:children node))) " expects at least " arity " argument(s)"))
         t/unknown)))
 
-(defn- check-unknown-call [ctx args]
+(defn- check-unknown-call [ctx args reason]
   (let [binding-vector (first args)
         bindings (:children binding-vector)
         possible? (and (= :vector (:op binding-vector)) (seq bindings)
                        (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) bindings))
-        ;; The call may be a foreign binding macro. Without a contract these
-        ;; names could be locals, so their uses cannot prove a read of a Var.
-        ctx (cond-> ctx possible? (update :possible-bindings (fnil into #{}) (map :val bindings)))]
+        ;; An unresolved call may be a macro that introduces locals or a loop.
+        ctx (cond-> (dissoc ctx :recur-target)
+              possible? (update :possible-bindings (fnil into #{}) (map :val bindings)))]
     (run! #(infer ctx %) args)
-    t/unknown))
+    (t/unknown-from reason)))
 
 (defn- call-typed-value [ctx node target type args arg-types]
   (let [env (:env ctx)
@@ -13537,7 +14743,9 @@
                   (let [expected (t/class-type "clojure.lang.IFn")]
                     (when (= :mismatch (:status (t/sub-result env value expected)))
                       (assignable! ctx target value expected))))
-                t/unknown)))))))
+                (when (contains? (t/unknown-origins type) :explicit-unknown)
+                  (assignable! ctx target type (t/class-type "clojure.lang.IFn")))
+                (t/unknown-result type))))))))
 
 (defmethod special 'deliver [ctx node _]
   (let [[target value :as args] (args-of node)]
@@ -13593,18 +14801,22 @@
           (report! ctx node "TSP2554" "vswap! expects a volatile and a callback")
           t/unknown)
       (let [reference (infer ctx target)
-            inputs (into [t/unknown] (map #(infer ctx %) arguments))
+            contents (cell-contents ctx target reference :volatile)
+            current (if (seq contents) (apply t/union contents) t/unknown)
+            inputs (into [current] (map #(infer ctx %) arguments))
             expected (when (callback-node? ctx callback) (direct-callback-context inputs false))
             callable (infer ctx callback expected)
             env (:env ctx)]
         (if (some #{t/never} (into [reference callable] inputs))
           t/never
           (do
-            (doseq [[at actual contract] [[target reference (t/class-type "clojure.lang.Volatile")]
-                                          [callback callable (t/class-type "clojure.lang.IFn")]]
+            (doseq [[at actual contract] (cond-> [[callback callable (t/class-type "clojure.lang.IFn")]]
+                                          (empty? contents) (conj [target reference (t/class-type (t/cell-classes :volatile))]))
                     :when (= :mismatch (:status (t/sub-result env (eff ctx actual) contract)))]
               (assignable! ctx at actual contract))
-            (call-typed-value ctx callback callback (eff ctx callable) (cons target arguments) inputs)))))))
+            (let [result (call-typed-value ctx callback callback (eff ctx callable) (cons target arguments) inputs)]
+              (doseq [content contents] (cell-write! ctx callback result content :volatile))
+              result)))))))
 
 (defmethod special 'alter-var-root [ctx node _]
   (let [[variable callback & arguments :as args] (args-of node)]
@@ -13753,6 +14965,10 @@
             body-function (or (get-in ctx [:env :body-function-macros contract-sym])
                               (when origin (get-in ctx [:env :body-function-macros origin])))
             import-forwarder? (contains? (get-in ctx [:env :import-vars-forwarders]) contract-sym)
+            _ (when (and (::transitive-strict (:opts ctx)) (not own?)
+                         (#{'eval 'load 'load-file 'load-string 'require 'requiring-resolve 'resolve 'ns-resolve}
+                          (t/core-name file sym)))
+                (report! ctx h "TSP730-03" (str "strict scope cannot resolve the dependencies of " sym)))
             r (cond (#{:malli-defn :malli-defmethod} (:shape contract))
                     (do (report! ctx h "TSP7031"
                                  (str "macro " sym " does not match the supported top-level Malli declaration")
@@ -13763,7 +14979,19 @@
                                  (str "macro " sym " does not match the supported top-level setting declaration")
                                  :severity :warning)
                         t/unknown)
-                    (= :expression-args (:shape contract)) (check-macro-expressions ctx args (:ret contract))
+                    (= :expression-args (:shape contract)) (check-macro-expressions ctx node sym args contract)
+                    (= :lint-as (:shape contract))
+                    (if (macros/lint-as-shape? (:target contract) args)
+                      (do (when coverage/*state* (coverage/trusted! ctx :lint-as))
+                          (special ctx node (:target contract)))
+                      (do (coverage/uncovered! ctx node :unsupported-macro-shape)
+                          (report! ctx h "TSP610-02"
+                                   (str "macro " sym " does not match the shape of " (:target contract))
+                                   :reasons #{:unsupported-macro-shape}
+                                   :related [{:file (:origin contract)
+                                              :pos {:row 1 :col 1 :end-row 1 :end-col 1}
+                                              :message "lint-as declaration"}])
+                          (t/unknown-from :unsupported-macro)))
                     (= :malli-defendpoint (:shape contract)) (check-endpoint-body ctx h args contract)
                     contract (check-macro-body ctx node contract)
                     has-rule? (special ctx node head)
@@ -13773,7 +15001,8 @@
                     constructor (check-constructor-macro ctx node constructor args)
                     body-function (check-body-function-macro ctx node body-function args)
                     ;; a macro of Clojure itself without a rule yet: its body is not checked
-                    (and (not own?) (not extern?) (core/stdlib-macro? core-sym)) t/unknown
+                    (and (not own?) (not extern?) (core/stdlib-macro? core-sym))
+                    (do (coverage/uncovered! ctx node :skipped-macro) (t/unknown-from :unsupported-macro))
                     :else ::none)
             cname (when (= ::none r) (java-static? ctx sym))
             constructor-sym (when (= ::none r) (dotted-constructor-symbol sym))]
@@ -13791,12 +15020,21 @@
                              {:tags (java-parameter-tags h)}))
           (contains? (:macros (:env ctx)) (:sym (resolve-var (assoc ctx :quiet true) sym h)))
           (do (report! ctx h "TSP7031" (str "macro " sym " is not described: its body is not checked") :severity :warning)
-              t/unknown)
+              (coverage/uncovered! ctx node :skipped-macro)
+              (t/unknown-from :unsupported-macro))
           :else
-          (let [{:keys [type]} (read-var ctx sym h :call)]
+          (let [{full :sym :keys [type known-ns?]} (read-var ctx sym h :call)]
             (if type
               (call-typed-value ctx node h type args nil)
-              (check-unknown-call ctx args))))))))
+              (let [reason (cond known-ns? :missing-contract
+                                 (qualified-symbol? resolved) :missing-extern
+                                 (= (namespace full) (str (:ns file))) :unresolved-call
+                                 :else :missing-contract)]
+                (when (and (= :missing-extern reason)
+                           (#{:warning :error} (get-in ctx [:opts :levels 'TSP711-02])))
+                  (report! ctx h "TSP711-02" (str "no external declaration for " full)
+                           :severity :warning :reasons #{reason}))
+                (check-unknown-call ctx args reason)))))))))
 
 (defn- literal-element-type [ctx types]
   (apply t/union (if (:preserve-literals? ctx) types (map widen types))))
@@ -13835,16 +15073,25 @@
     :kw (t/lit (:val node))
     :bool (t/lit (:val node))
     :nil t/nil-t
+    :opaque (t/unknown-from :unsupported-reader-form)
     :var (var-reference ctx (:children node))
     :regex (regex-literal-type node)
     :sym (let [s (:val node)
                cname (java-static? ctx s)]
            (cond (contains? (:locals ctx) s) (get-in ctx [:locals s])
                  (class-symbol-name ctx node) (t/class-type "java.lang.Class")
-                 cname (if-let [field (java/field-info cname (name s) true)]
-                         (java-field-type field)
-                         t/unknown)
-                 :else (or (:type (read-var ctx s node :value)) t/unknown)))
+                 cname (let [{:keys [field reason]} (java/field-contract cname (name s) true)]
+                         (when reason (unavailable-java-contract! ctx node cname reason))
+                         (cond field (java-field-type field)
+                               reason (t/unknown-from :unresolved-java)
+                               :else t/unknown))
+                 :else (let [{:keys [sym type]} (read-var ctx s node :value)
+                             entry (get-in ctx [:env :vars sym])]
+                         (cond-> (or type t/unknown)
+                           (and (= :fn (:t type)) (:parts entry)
+                                (= 1 (get-in ctx [:env :root-definitions sym]))
+                                (not (dynamic-definition? entry)))
+                           (vary-meta assoc ::t/native-closure true)))))
     :vector (let [items (mapv #(dissoc (infer ctx %) :fresh) (:children node))]
               (if (some #{t/never} items)
                 t/never
@@ -13887,43 +15134,71 @@
     :list (infer-list ctx node)
     t/unknown))
 
+(defn- infer-expression [ctx node callback-arity]
+  (let [dirs (:directives node)
+        find-d (fn [h] (first (filter #(= h (directive-head %)) dirs)))
+        literal-dirs (literal-directives ctx node)
+        satisfies (get literal-dirs 't/satisfies)
+        before-trust (when satisfies @*trust*)
+        ctx (if (and (#{:map :vector :set} (:op node))
+                     (or (:preserve-literals? ctx) (get literal-dirs 't/const)))
+              (assoc ctx :preserve-literals? true)
+              (dissoc ctx :preserve-literals?))
+        ty (if-let [callback (deferred-callback ctx node)]
+             (force-callback ctx callback callback-arity)
+             (if callback-arity (infer-callback ctx node callback-arity) (infer* ctx node)))
+        ty (if (seq (:meta node))
+             (if-let [h (check-hint! ctx node ty "type of the expression" :expression)]
+               (if (= :sym (:op node)) ty (hinted-expression-type (:env ctx) ty h))
+               ty)
+             ty)
+        ty (if-let [cast (find-d 't/cast)]
+             (do (when coverage/*state* (coverage/original-type! ctx node ty))
+                 (record-escape! ctx cast :cast)
+                 (let [requested (parse-directive-type ctx cast)]
+                   (cond
+                     (= :never (:t ty)) ty
+                     (never-type? (:env ctx) requested)
+                     (do (report! ctx cast "TSP2322" "a cast cannot establish that this expression never returns")
+                         ty)
+                     :else (t/with-assumption requested :cast))))
+             (if-let [any (find-d 't/any)]
+               (do (when coverage/*state* (coverage/original-type! ctx node ty))
+                   (record-escape! ctx any :any)
+                   (if (= :never (:t ty)) ty (t/with-assumption t/any :any)))
+               ty))]
+    (when satisfies (check-satisfies! ctx node satisfies ty before-trust))
+    (record! ctx node ty)))
+
 (defn infer
   ([ctx node] (infer ctx node nil))
   ([ctx node callback-arity]
-   (let [dirs (:directives node)
-         find-d (fn [h] (first (filter #(= h (directive-head %)) dirs)))
-         literal-dirs (literal-directives ctx node)
-         satisfies (get literal-dirs 't/satisfies)
-         before-trust (when satisfies @*trust*)
-         ctx (if (and (#{:map :vector :set} (:op node))
-                      (or (:preserve-literals? ctx) (get literal-dirs 't/const)))
-               (assoc ctx :preserve-literals? true)
-               (dissoc ctx :preserve-literals?))
-         ty (if-let [callback (deferred-callback ctx node)]
-              (force-callback ctx callback callback-arity)
-              (if callback-arity (infer-callback ctx node callback-arity) (infer* ctx node)))
-         ty (if-let [h (and (not= :sym (:op node)) (env/hint-type (:file ctx) node))]
-              (do (check-hint! ctx node ty "type of the expression")
-                  (hinted-value-type (:env ctx) ty h))
-              ty)
-         ty (if-let [cast (find-d 't/cast)]
-              (do (record-escape! ctx cast :cast)
-                  (t/with-assumption (parse-directive-type ctx cast) :cast))
-              (if-let [any (find-d 't/any)]
-                (do (record-escape! ctx any :any) (t/with-assumption t/any :any))
-                ty))]
-     (when satisfies (check-satisfies! ctx node satisfies ty before-trust))
-     (record! ctx node ty))))
+   (let [owner (when coverage/*state* (coverage/source-key ctx node))]
+     (if owner
+       (binding [coverage/*owner* owner] (infer-expression ctx node callback-arity))
+       (infer-expression ctx node callback-arity)))))
 
 ;; ---- entry points ----
 
 (def ^:private known-diagnostic-codes
-  #{"TSP250-01" "TSP250-02" "TSP250-03" "TSP270-01" "TSP270-02" "TSP270-03" "TSP280-01" "TSP280-02"
-    "TSP295-01" "TSP295-02" "TSP330-01" "TSP330-02" "TSP410-01" "TSP430-01" "TSP430-02" "TSP430-03"
-    "TSP2304" "TSP2305" "TSP2322" "TSP2339" "TSP2345" "TSP2353"
-    "TSP2531" "TSP2554" "TSP2578" "TSP2678" "TSP2741" "TSP2790"
-    "TSP7010" "TSP7020" "TSP7021" "TSP7023" "TSP7025" "TSP7031" "TSP7032" "TSP721-01" "TSP722-01"
-    "TSP8001" "TSP9001" "TSP9002" "TSP9003" "TSP9004" "TSP830-01" "TSP210-01"})
+  #{"TSP110-01" "TSP110-02" "TSP111-01" "TSP111-02" "TSP111-03" "TSP112-01" "TSP112-03"
+    "TSP113-01" "TSP113-02" "TSP114-01" "TSP114-02" "TSP114-03" "TSP114-04" "TSP120-01" "TSP120-02"
+    "TSP150-01" "TSP150-02" "TSP150-03"
+    "TSP250-01" "TSP250-02" "TSP250-03"
+    "TSP270-01" "TSP270-02" "TSP270-03"
+    "TSP271-01" "TSP271-02" "TSP271-03" "TSP272-01" "TSP272-02" "TSP272-03"
+    "TSP273-01" "TSP273-02" "TSP273-03"
+    "TSP280-01" "TSP280-02" "TSP290-01"
+    "TSP295-01" "TSP295-02" "TSP311-01" "TSP330-01" "TSP330-02" "TSP350-04" "TSP410-01" "TSP410-02" "TSP420-02" "TSP420-03" "TSP420-04"
+    "TSP430-01" "TSP430-02" "TSP430-03" "TSP440-01" "TSP440-02" "TSP440-04"
+    "TSP450-01" "TSP450-02" "TSP450-03" "TSP510-01" "TSP510-02"
+    "TSP610-01" "TSP610-02"
+    "TSP710-01" "TSP710-03" "TSP710-04" "TSP711-01" "TSP711-02"
+    "TSP2304" "TSP2305" "TSP231-01" "TSP232-01" "TSP2322" "TSP2339" "TSP2345" "TSP2353"
+    "TSP2531" "TSP2554" "TSP2578" "TSP2678" "TSP2741" "TSP2790" "TSP2791"
+    "TSP7010" "TSP7020" "TSP7021" "TSP7022" "TSP7023" "TSP7025" "TSP7031" "TSP7032" "TSP721-01" "TSP722-01"
+    "TSP730-01" "TSP730-02" "TSP730-03"
+    "TSP8001" "TSP820-01" "TSP830-01" "TSP830-02" "TSP9001" "TSP9002" "TSP9003" "TSP9004" "TSP210-01" "TSP260-02"})
 
 (defn- directive-children
   "Directive scope follows source code, not quoted data or opaque declarations.
@@ -13939,7 +15214,7 @@
 (defn- collect-ignores
   "Collect once from source AST, excluding data and opaque declaration contents.
   Invalid directives never enter matching and cannot themselves be ignored."
-  [files]
+  [files forbidden]
   (reduce
     (fn [acc [file node d]]
       (let [args (rest (:children d))
@@ -13952,13 +15227,17 @@
                       (not (or broad? (= 2 (count args)))) "t/ignore requires [CODE] and a nonblank string reason"
                       (or (not= :str (:op reason)) (str/blank? (:val reason))) "t/ignore requires a nonblank string reason"
                       (and (not broad?) (not (known-diagnostic-codes code))) (str "unknown t/ignore code: " (parse/unparse code-node)))
-            entry {:file file :pos (:pos node) :at (:pos d) :code code}]
+            blocked? (contains? forbidden code)
+            entry {:file file :pos (:pos node) :at (:pos d) :code code :reason (:val reason)}
+            diagnostic {:severity :error :file file :pos (:pos d)}]
         (-> acc
             (update :count inc)
-            (update (if problem :invalid :valid) conj
-                    (if problem
-                      {:code "TSP830-01" :severity :error :file file :pos (:pos d) :message problem}
-                      entry)))))
+            (cond->
+              problem (update :invalid conj (assoc diagnostic :code "TSP830-01" :message problem))
+              (and (not problem) blocked?)
+              (update :invalid conj (assoc diagnostic :code "TSP830-02"
+                                           :message (str code " cannot be suppressed with t/ignore")))
+              (not (or problem blocked?)) (update :valid conj entry)))))
     {:count 0 :valid [] :invalid []}
     (for [f files form (:forms f)
           node (tree-seq #(seq (directive-children f %)) #(directive-children f %) form)
@@ -13982,6 +15261,28 @@
     ;; 128 bits of SHA-256: stable across runs, with practical collision resistance.
     (.formatHex (java.util.HexFormat/of) digest 0 16)))
 
+(defn- ignore-audit [total used matches]
+  {:directives total
+   :used (count used)
+   :suppressed (->> matches
+                    (keep (fn [[diagnostic {:keys [file at code reason] :as directive}]]
+                            (when directive
+                              (let [origin {:file file :pos at :code code :reason reason}]
+                                {:diagnostic (assoc diagnostic :id (diag-id diagnostic))
+                                 :directive (assoc origin :id (diag-id (assoc origin :message reason)))}))))
+                    (sort-by (juxt (comp :file :diagnostic) (comp :row :pos :diagnostic)
+                                   (comp :col :pos :diagnostic) (comp :code :diagnostic)))
+                    vec)})
+
+(defn- trust-sites [env escape-sites valid-ignores invalid-ignores]
+  (concat (for [[kind sites] escape-sites [file pos] sites]
+            {:kind kind :file file :pos pos})
+          (for [{:keys [file at]} valid-ignores] {:kind :ignore :file file :pos at})
+          (for [{:keys [file pos]} invalid-ignores] {:kind :ignore :file file :pos pos})
+          (for [[sym guard] (:guards env) :when (= :trusted (:mode guard))
+                :let [{:keys [file pos]} (get-in env [:vars sym])]]
+            {:kind :guard :file file :pos pos :subject (str sym)})))
+
 (defn- filter-warnings [diagnostics rules]
   (if (and (map? rules) (seq rules))
     (reduce (fn [[visible suppressed] {:keys [code severity reasons] :as diagnostic}]
@@ -13993,66 +15294,140 @@
             [[] 0] diagnostics)
     [diagnostics 0]))
 
-(defn check-files
-  "Checks parsed files. With ::diagnostics-only, omit expression types and the signature index."
+(defn- check-source-file! [file env opts]
+  (binding [t/*cur-ns* (:ns file)]
+    (let [ctx {:env env :file (env/with-source-class-imports file (:source-class-imports env))
+               :opts opts :locals {} :load-time? true}]
+      (doseq [form (:forms file)] (infer ctx form)))))
+
+(defn- check-with-cache! [file env opts key previous cache]
+  (if (and (= key (:key previous)) (vector? (:diagnostics previous)) (map? (:escapes previous)))
+    (do (swap! *diags* into (:diagnostics previous))
+        (swap! *trust* update ::escape-sites #(merge-with into % (:escapes previous)))
+        (vswap! cache update :reused inc)
+        (vswap! cache assoc-in [:entries (:file file)] previous))
+    (let [start (count @*diags*)
+          prior (::escape-sites @*trust*)]
+      (check-source-file! file env opts)
+      (let [escapes (into {}
+                          (keep (fn [[kind sites]]
+                                  (let [added (set/difference sites (get prior kind #{}))]
+                                    (when (seq added) [kind added]))))
+                          (::escape-sites @*trust*))]
+        (vswap! cache assoc-in [:entries (:file file)]
+                {:key key :diagnostics (subvec @*diags* start) :escapes escapes})))))
+
+(defn- check-files-with-class-resolutions
   [files opts]
-  (let [files (cond->> files (true? (:brands opts)) (mapv #(assoc % :brands true)))
+  (let [source-files files
+        validations (when (set? (:validated-specs opts)) (:validated-specs opts))
+        files (cond->> files
+                (true? (:brands opts)) (mapv #(assoc % :brands true))
+                (seq validations) (mapv #(assoc % :validated-specs validations)))
         {:keys [files malli-registries]} (macros/prepare-files files (:macro-contracts opts))
-        [env0 env-diags] (env/build files (:extern-contracts opts))
-        compiled (macros/compile-contracts
-                  (get opts :macro-contracts {}) env0
-                  #(or (contains? (:import-vars-forwarders env0) %)
-                       (not= (get-method special %) (get-method special ::none))))
-        env-diags (concat env-diags (:diagnostics compiled))
+        [env0 env-diags] (env/build files (:extern-contracts opts) opts)
+        built-in? #(or (contains? (:import-vars-forwarders env0) %)
+                       (not= (get-method special %) (get-method special ::none)))
+        compiled (macros/compile-contracts (get opts :macro-contracts {}) env0 built-in?)
+        lint-as (macros/compile-lint-as (:lint-as opts) (::imported-lint-as opts)
+                                        env0 (:contracts compiled) built-in?)
+        env-diags (concat env-diags (:diagnostics compiled) (::lint-as-diagnostics opts) (:diagnostics lint-as))
         guard-env (assoc (merge env0 (macros/infer-source-contracts env0))
-                         :macro-contracts (:contracts compiled)
+                         :macro-contracts (merge (:contracts compiled) (:contracts lint-as))
                          :malli-registries malli-registries
+                         :assert-mode (:assert-mode opts)
                          :strict-nil (boolean (:strict-nil opts))
                          :nss (set (map :ns files)))
         guard-result (compile-guards guard-env opts)
         env (assoc guard-env :guards (:guards guard-result))
+        scope (strict-namespaces/scopes files env)
+        effects? (effects/active? files opts)
+        cache (when-not effects? (::body-cache opts))
+        cache-result (when cache (volatile! {:reused 0 :entries (sorted-map)}))
+        catalog (when cache
+                  (baseline/fingerprint
+                   [(sort (keys (:specs env)))
+                    (mapv (fn [[namespace names]] [namespace (sort names)]) (sort-by key (:ns-defs env)))]))
         guard-trust (count (filter #(= :trusted (:mode %)) (vals (:guards env))))]
-    (binding [*diags* (atom (vec (map #(merge {:severity :error} %) (concat env-diags (:diagnostics guard-result)))))
-              *types* (when-not (::diagnostics-only opts) (atom []))
+    (binding [*diags* (atom (vec (map #(merge {:severity :error} %)
+                                      (concat env-diags (:diagnostics guard-result) (:issues scope)))))
+              *types* (when (or effects? (not (::diagnostics-only opts))) (atom []))
               *var-uses* (when (:track-uses opts) (atom #{}))
               *spec-uses* (when (:track-uses opts) (atom #{}))
               *ignores* (atom [])
               *trust* (atom (cond-> {:cast 0 :any 0 :ignore 0} (pos? guard-trust) (assoc :guard guard-trust)))
+              coverage/*state* (when (::coverage opts)
+                                 (atom (-> (coverage/inventory source-files env #(not= (get-method special %) (get-method special ::none)))
+                                           (update :gaps into (::coverage-gaps opts)))))
+              coverage/*owner* nil
               *rets* (atom {})]
+      (check-multimethod-snapshots! env opts)
       (doseq [f files]
-        (binding [t/*cur-ns* (:ns f)]
-          (let [ctx {:env env :file (env/with-source-class-imports f (:source-class-imports env))
-                     :opts opts :locals {} :load-time? true}]
-            (doseq [form (:forms f)] (infer ctx form)))))
-      (let [{:keys [valid invalid] ignore-count :count} (collect-ignores files)
+        (let [file-opts (cond-> opts
+                          (contains? (:strict-ns scope) (:ns f)) (assoc :strict true ::strict-scope true)
+                          (contains? (:transitive-ns scope) (:ns f)) (assoc ::transitive-strict true))]
+          (if-let [dependency-key (get-in cache [:keys (:file f)])]
+            (let [key [dependency-key catalog (select-keys file-opts [:strict ::strict-scope ::transitive-strict])]]
+              (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
+            (check-source-file! f env file-opts))))
+      (let [effect-result (when effects? (effects/check-project env opts @*types*))
+            _ (when effect-result (swap! *diags* into (:diagnostics effect-result)))
+            forbidden (into #{} (map str) (:forbid-ignore opts))
+            {:keys [valid invalid] ignore-count :count} (collect-ignores files forbidden)
+            {::keys [escape-sites] :as trust} @*trust*
+            sites (when (or scope (::capture-trust-sites opts))
+                    (vec (trust-sites env escape-sites valid invalid)))
+            {:keys [scopes diagnostics]} (when scope
+                                         (strict-namespaces/outcomes scope (concat @*diags* invalid)
+                                                                     (into #{} (map :file) sites)))
             ;; Inner ranges win; equal ranges retain source directive order.
             ignores (sort-by (fn [i] [(- (or (:row (:pos i)) 0)) (- (or (:col (:pos i)) 0))
                                      (:end-row (:pos i)) (:end-col (:pos i))]) valid)
-            _ (swap! *trust* assoc :ignore ignore-count)
-            hit (fn [d] (first (filter #(and (= (:file %) (:file d))
-                                             (or (nil? (:code %)) (= (:code %) (:code d)))
-                                             (inside? (:pos d) (:pos %))) ignores)))
-            all (distinct @*diags*)
-            used (set (keep hit all))
+            hit (fn [d] (when-not (contains? forbidden (:code d))
+                          (first (filter #(and (= (:file %) (:file d))
+                                               (or (nil? (:code %)) (= (:code %) (:code d)))
+                                               (inside? (:pos d) (:pos %))) ignores))))
+            matches (mapv (juxt identity hit) (distinct (concat @*diags* diagnostics)))
+            used (into #{} (keep second) matches)
+            unmatched (keep (fn [[diagnostic directive]] (when-not directive diagnostic)) matches)
             unused (for [i ignores :when (not (used i))]
                      {:code "TSP2578" :severity :warning :file (:file i) :pos (:at i) :message "unused t/ignore: nothing to ignore here"})
             levels (:levels opts)
-            report (->> (concat (remove hit all) invalid unused)
+            report (->> (concat unmatched invalid unused)
                         (map #(if-let [l (get levels (symbol (:code %)))] (assoc % :severity l) %))
                         (remove #(= :off (:severity %))))
             [visible suppressed] (filter-warnings report (:suppress-warnings opts))
-            {::keys [escape-sites] :as trust} @*trust*
             trust (assoc (dissoc trust ::escape-sites)
                          :cast (count (:cast escape-sites))
-                         :any (count (:any escape-sites)))
+                         :any (count (:any escape-sites))
+                         :ignore ignore-count)
             ds (->> visible
                     (map #(assoc % :id (diag-id %)))
                     (sort-by (juxt :file #(:row (:pos %)) #(:col (:pos %)) :code)))]
-        (cond-> {:diagnostics (vec ds) :types (if *types* @*types* []) :trust trust :env env
+        (cond-> {:diagnostics (vec ds) :types (if (::diagnostics-only opts) [] @*types*) :trust trust :env env
                  :uses (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) :var :kind) (when *var-uses* @*var-uses*)))
                  :spec-uses (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) :spec) (when *spec-uses* @*spec-uses*)))
                  :sigs (if (::diagnostics-only opts)
                          {}
                          (into {} (for [sym (keys (:vars env))]
                                     [sym (var-type {:env env :opts opts} sym)])))}
-          (pos? suppressed) (assoc :suppressed-warnings suppressed))))))
+          (pos? suppressed) (assoc :suppressed-warnings suppressed)
+          effect-result (assoc :effects (:report effect-result))
+          (seq scopes) (assoc :strict-namespaces scopes)
+          cache-result (assoc ::body-cache @cache-result)
+          coverage/*state* (assoc :coverage
+                                  (coverage/report @coverage/*state* env
+                                                   (cond-> {:strict (boolean (:strict opts)) :strict-nil (boolean (:strict-nil opts))
+                                                            :strict-namespaces (mapv #(select-keys % [:namespace :mode]) scopes)}
+                                                     (#{:enabled :disabled} (:assert-mode opts)) (assoc :assert-mode (:assert-mode opts))
+                                                     (destructuring/dialect (:clojure opts)) (assoc :clojure (:clojure opts)))
+                                                   trust (map (fn [d] (assoc d :id (diag-id d)))
+                                                              (concat (map first matches) invalid unused))))
+          (::capture-trust-sites opts) (assoc ::trust-sites sites)
+          (:audit-ignores opts) (assoc :ignore-audit (ignore-audit ignore-count used matches)))))))
+
+(defn check-files
+  "Checks parsed files. With ::diagnostics-only, omit expression types and the signature index."
+  [files opts]
+  (binding [t/*class-resolutions* (atom {})]
+    (check-files-with-class-resolutions files opts)))

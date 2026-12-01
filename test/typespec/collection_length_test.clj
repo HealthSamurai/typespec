@@ -36,7 +36,11 @@
 (accept (first (split-with int? [1 2])))
 (defn accept-groups {:t/sig '[(s/coll-of (s/coll-of int? :kind sequential?) :kind sequential?) :-> any?]} [xs] xs)
 (accept-groups (partition-all 2 [1 2 3]))
-(defn arbitrary {:t/sig '[(s/coll-of int? :kind seq?) :-> any?]} [xs] (accept xs))")]
+(defn arbitrary {:t/sig '[(s/coll-of int? :kind seq?) :-> any?]} [xs] (accept xs))
+(accept (first (partitionv-all 2 [1 2 3])))
+(defn lazy-groups {:t/sig '[clojure.lang.LazySeq :-> any?]} [xs] xs)
+(lazy-groups (partitionv-all 2 [1 2 3]))
+(lazy-groups (interleave [1 2] (repeat 0)))")]
     (is (= [[19 "TSP210-01" #{:sequence-kind}]]
            (mapv (juxt (comp :row :pos) :code :reasons) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
@@ -627,6 +631,46 @@
   (is (nil? (nth nil 4)))
   (is (thrown? IndexOutOfBoundsException (nth [:head :middle :tail] 3))))
 
+(deftest subvec-preserves-positions-length-bounds-and-checked-indices
+  (let [result (checked "(nth (subvec [:head 7 \"tail\"] 1 3) 0)
+(nth (subvec [:head 7 \"tail\"] 1.9 3.0) 1)
+(count (subvec [:head 7 \"tail\"] 3))
+(defn suffix {:t/sig '[(s/coll-of string? :kind vector? :min-count 3 :max-count 5) :-> (s/coll-of string? :kind vector? :min-count 2 :max-count 4)]} [items]
+  (subvec items 1))
+(defn window {:t/sig '[(s/tuple #{:head} string? string? #{:tail}) (s/int-in 1 3) :-> (s/coll-of string? :kind vector? :min-count 1 :max-count 2)]} [items start]
+  (subvec items start 3))
+(subvec [1] 2)
+(subvec [1] 1 0)
+(subvec [1] 4294967296)
+(subvec '(1 2) 0)
+(subvec [1])")]
+    (is (= ["7" "\"tail\"" "0" "t/never" "t/never" "t/never"]
+           (mapv #(at result %) [2 3 4 9 10 11])))
+    (is (= [[9 "TSP330-02"] [10 "TSP330-02"] [11 "TSP330-02"] [12 "TSP2345"] [13 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [:b :c] (subvec [:a :b :c] 1.9 3.0)))
+  (is (thrown? IndexOutOfBoundsException (subvec [1] 2)))
+  (is (thrown? ArithmeticException (subvec [1] 4294967296))))
+
+(deftest subvec-slice-information-survives-function-values
+  (let [result (checked "(nth (apply subvec [[:head 7 \"tail\"] 1 3]) 0)
+(nth (apply subvec [:head 7 \"tail\"] [1 3]) 1)
+(let [slice subvec] (first (slice [:head 7 \"tail\"] 1)))
+(first ((partial subvec [:head 7 \"tail\"] 1) 3))
+(nth ((partial (partial subvec [:head 7 \"tail\"]) 1) 3) 1)
+((comp first subvec) [:head 7 \"tail\"] 1 3)
+(apply subvec [[1] 2])
+((partial subvec [1] 0) 4294967296)")
+        rebound (checked "(first (let [slice subvec] (slice [:original] 0)))
+(with-redefs-fn {#'clojure.core/subvec (fn [& args] [:replacement])} (fn [] nil))")]
+    (is (= ["7" "\"tail\"" "7" "7" "\"tail\"" "7" "t/never" "t/never"]
+           (mapv #(at result %) (range 2 10))))
+    (is (= [[8 "TSP330-02"] [9 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "t/unknown" (at rebound 2)))))
+
 (deftest nth-guards-with-nil-default-refine-vectors-across-namespaces
   (let [issues (vector-guard-diagnostics
                  "(s/fdef from-nth :args (s/cat :v ::api/nums :i #{2}) :ret int?)
@@ -947,6 +991,66 @@
             "(s/coll-of (s/coll-of t/never :kind seq? :max-count 0) :kind seq? :min-count 1)"]
            (mapv #(at r %) [5 7 8 9])))))
 
+(deftest partition-all-keeps-groups-for-bounded-size-and-step
+  (let [result (checked "(s/def ::row (s/tuple #{:a} #{:b} #{:c} #{:d}))
+(defn default-step {:t/sig '[::row (s/int-in 2 4) :-> #{:c :d}]} [items size]
+  (first (second (partitionv-all size items))))
+(defn group-count {:t/sig '[::row (s/int-in 1 3) :-> (s/coll-of (s/coll-of keyword? :kind seq? :min-count 1 :max-count 2) :kind seq? :min-count 2 :max-count 4)]} [items step]
+  (partition-all 2 step items))
+(defn third-group {:t/sig '[::row (s/int-in 1 3) (s/int-in 1 3) :-> (s/nilable #{:c})]} [items size step]
+  (first (nth (partitionv-all size step items) 2 nil)))
+(defn empty-input {:t/sig '[(s/int-in 1 3) :-> nil?]} [size]
+  (first (partitionv-all size [])))
+(defn assumes-third-group {:t/sig '[::row (s/int-in 1 3) (s/int-in 1 3) :-> #{:c}]} [items size step]
+  (first (nth (partitionv-all size step items) 2 nil)))")]
+    (is (= [[12 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [[:a :b :c] [:d]] (vec (partitionv-all 3 [:a :b :c :d]))))
+  (is (= [[:a] [:c]] (mapv vec (partition-all 1 2 [:a :b :c :d])))))
+
+(deftest partition-all-uses-count-bounds-for-wide-positive-ranges
+  (let [r (checked "(s/def ::source (s/coll-of int? :kind vector? :min-count 20 :max-count 30))
+(s/def ::groups (s/coll-of (s/coll-of int? :kind seq? :min-count 1 :max-count 12) :kind seq? :min-count 2 :max-count 15))
+(defn wide-default {:t/sig '[::source (s/int-in 2 13) :-> ::groups]} [items width]
+  (partition-all width items))
+(defn wide-vector {:t/sig '[::source (s/int-in 1 13) (s/int-in 2 11) :-> (s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 12) :kind seq? :min-count 2 :max-count 15)]} [items width step]
+  (partitionv-all width step items))
+(defn wrong-bound {:t/sig '[::source (s/int-in 2 13) :-> (s/coll-of seq? :kind seq? :max-count 14)]} [items width]
+  (partition-all width items))
+(partitionv-all 2 2 \"abc\")")]
+    (is (= [[9 "TSP330-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= "(s/coll-of (s/coll-of java.lang.Character :kind vector? :min-count 1 :max-count 2) :kind seq? :min-count 2 :max-count 2)"
+           (at r 10))))
+  (is (instance? clojure.lang.LazySeq (partitionv-all 2 [1 2 3]))))
+
+(deftest rebound-core-operations-do-not-use-built-in-sequence-shapes
+  (let [r (checked "(defn sampled {:t/sig '[(s/int-in 1 3) :-> any?]} [step]
+  (take-nth step [:a :b]))
+(partitionv-all 2 [:a :b])
+(partitionv-all (throw (Exception.)) [:a :b])
+(with-redefs [interpose (fn [& _] [:replacement])]
+  (interpose :separator [:a :b]))
+(with-redefs-fn {#'take-nth (fn [& _] [:replacement])
+                 #'clojure.core/partitionv-all (fn [& _] [:replacement])}
+  (fn [] nil))
+(first (into [] (take-nth 2) [:a :b :c]))")
+        aliases (check/check-files
+                 [(parse/parse-string "aliases.clj"
+                    "(ns aliases (:refer-clojure :rename {with-redefs-fn rebind take-nth stride}))
+(stride 2 [:a :b])
+(rebind {#'stride (fn [& _] [:replacement])} (fn [] nil))")]
+                 {})]
+    (is (= [[11 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["t/unknown" "t/unknown" "t/never" "t/unknown"]
+           (mapv (fn [[row col]] (main/type-at r "length.clj" row col))
+                 [[3 3] [4 1] [5 1] [7 3]])))
+    (is (= "t/unknown" (main/type-at aliases "aliases.clj" 2 1)))))
+
 (deftest partition-all-transducers-bound-the-number-and-size-of-groups
   (let [r (checked "(into [] (partition-all 5) [10 20])
 (into [] (partition-all 0) [])
@@ -1090,6 +1194,18 @@
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "t/unknown"]
            (mapv #(at r %) [2 3 4 5 6 11])))))
+
+(deftest interpose-keeps-known-positions-and-counts-literal-strings
+  (let [result (checked "(first (interpose :separator [\"first\" 7]))
+(second (interpose :separator [\"first\" 7]))
+(nth (interpose nil [\"first\" 7]) 2)
+(second (interpose nil [\"first\" 7]))
+(count (interpose :separator \"ab\"))
+(count (interpose :separator (int-array 3)))")]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["\"first\"" ":separator" "7" "nil?" "3" "5"]
+           (mapv #(at result %) (range 2 8)))))
+  (is (= ["first" nil 7] (vec (interpose nil ["first" 7])))))
 
 (deftest concat-combines-element-types-and-length-bounds
   (let [r (checked "(concat)
@@ -1250,6 +1366,22 @@
            (mapv #(at r %) (range 2 9))))
     (is (= "(s/coll-of string? :kind seq? :max-count 4)"
            (main/type-at r "length.clj" 18 28)))))
+
+(deftest drop-last-with-bounded-amount-keeps-prefix-shape
+  (let [result (checked "(s/def ::row (s/tuple #{:head} #{:middle} #{:tail}))
+(defn first-item {:t/sig '[::row (s/int-in 1 3) :-> #{:head}]} [items offset]
+  (first (drop-last offset items)))
+(defn unchanged-tail {:t/sig '[::row (s/int-in -4 1) :-> #{:tail}]} [items offset]
+  (nth (drop-last offset items) 2))
+(defn wide-prefix {:t/sig '[(s/coll-of string? :kind vector? :min-count 20 :max-count 25) (s/int-in 2 19) :-> (s/coll-of string? :kind seq? :min-count 2 :max-count 23)]} [items offset]
+  (drop-last offset items))
+(defn wrongly-assume-prefix {:t/sig '[::row (s/int-in 3 6) :-> #{:head}]} [items offset]
+  (first (drop-last offset items)))")]
+    (is (= [[10 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [:head] (vec (drop-last 2 [:head :middle :tail]))))
+  (is (empty? (drop-last 4 [:head :middle :tail]))))
 
 (deftest mapv-keeps-the-shortest-input-length
   (let [r (checked "(mapv inc [1 2])
@@ -1493,6 +1625,33 @@
     (is (= ["\"word\"" "nil?" "\"one\"" "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest sequence-slices-refine-bounded-integer-amounts
+  (let [result (checked "(s/def ::row (s/tuple #{:head} #{:middle} #{:tail}))
+(defn prefix-start {:t/sig '[::row (s/int-in 1 3) :-> #{:head}]} [items amount]
+  (first (take amount items)))
+(defn suffix-start {:t/sig '[::row (s/int-in 1 3) :-> #{:middle :tail}]} [items amount]
+  (first (drop amount items)))
+(defn last-items {:t/sig '[::row (s/int-in 1 3) :-> #{:middle :tail}]} [items amount]
+  (first (take-last amount items)))
+(defn maybe-last {:t/sig '[::row (s/int-in 0 2) :-> (s/nilable (s/coll-of #{:tail} :kind seq? :count 1))]} [items amount]
+  (take-last amount items))
+(defn wide-prefix {:t/sig '[(s/coll-of string? :kind vector? :min-count 20 :max-count 25) (s/int-in 2 19) :-> (s/coll-of string? :kind seq? :min-count 2 :max-count 18)]} [items amount]
+  (take amount items))
+(defn wide-tail {:t/sig '[(s/coll-of string? :kind vector? :min-count 20 :max-count 25) (s/int-in 2 19) :-> (s/coll-of string? :kind seq? :min-count 2 :max-count 23)]} [items amount]
+  (drop amount items))
+(defn nonpositive {:t/sig '[(s/int-in -5 1) :-> #{0}]} [amount]
+  (count (take amount 42)))
+(defn empty-tail {:t/sig '[::row (s/int-in 3 10) :-> #{0}]} [items amount]
+  (count (drop amount items)))")
+        trusted (checked "(take #_(t/cast (s/int-in -5 1)) (identity -2) 42)")
+        take-type (some (fn [{:keys [pos type]}]
+                          (when (= [2 1] ((juxt :row :col) pos)) type))
+                        (:types trusted))]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= :cast (t/assumption take-type))))
+  (is (empty? (take -2 42)))
+  (is (nil? (take-last 0 [1]))))
+
 (deftest drop-keeps-the-selected-tail-and-its-bounds
   (let [r (checked "(first (drop 1 [1 \"word\" :tail]))
 (first (drop 0.5 [:first :second]))
@@ -1540,6 +1699,30 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (nil? (nthnext nil :unused)))
   (is (thrown? ClassCastException (nthnext [] :invalid))))
+
+(deftest nthrest-and-nthnext-preserve-bounded-offset-results
+  (let [result (checked "(s/def ::row (s/tuple #{:head} #{:middle} #{:tail}))
+(defn keep-scalar {:t/sig '[(s/int-in -3 1) :-> #{:original}]} [offset]
+  (nthrest :original offset))
+(defn maybe-keep-scalar {:t/sig '[(s/int-in 0 2) :-> #{:original}]} [offset]
+  (nthrest :original offset))
+(defn rest-label {:t/sig '[::row (s/int-in 1 3) :-> #{:middle :tail}]} [items offset]
+  (first (nthrest items offset)))
+(defn rest-with-zero {:t/sig '[::row (s/int-in 0 2) :-> #{:head :middle}]} [items offset]
+  (first (nthrest items offset)))
+(defn next-label {:t/sig '[::row (s/int-in 1 3) :-> #{:middle :tail}]} [items offset]
+  (first (nthnext items offset)))
+(defn exhausted {:t/sig '[::row (s/int-in 3 8) :-> nil?]} [items offset]
+  (nthnext items offset))
+(defn maybe-tail {:t/sig '[::row (s/int-in 2 5) :-> (s/nilable #{:tail})]} [items offset]
+  (first (nthnext items offset)))
+(defn must-skip-scalar {:t/sig '[(s/int-in 1 3) :-> any?]} [offset]
+  (nthrest :original offset))")]
+    (is (= [[18 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (vector? (nthrest [:head :middle :tail] 0)))
+  (is (= [:tail nil nil] (mapv #(first (nthnext [:head :middle :tail] %)) [2 3 4]))))
 
 (deftest nth-applies-known-string-and-array-lengths
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
@@ -1778,6 +1961,28 @@
   (is (= [[1] ["word"]] (mapv vec (split-at 1 [1 "word"]))))
   (is (thrown? IllegalArgumentException (first (second (split-at 1 42))))))
 
+(deftest split-keeps-positions-and-lengths-for-bounded-offsets
+  (let [result (checked "(s/def ::row (s/tuple #{:head} #{:middle} #{:tail}))
+(defn first-item {:t/sig '[::row (s/int-in 1 3) :-> #{:head}]} [items offset]
+  (first (first (split-at offset items))))
+(defn prefix {:t/sig '[::row (s/int-in 1 3) :-> (s/or :one (s/tuple #{:head}) :two (s/tuple #{:head} #{:middle}))]} [items offset]
+  (first (splitv-at offset items)))
+(defn tail {:t/sig '[::row (s/int-in 1 3) :-> (s/coll-of #{:middle :tail} :kind seq? :min-count 1 :max-count 2)]} [items offset]
+  (second (split-at offset items)))
+(defn wide-prefix {:t/sig '[(s/coll-of string? :kind vector? :min-count 20 :max-count 25) (s/int-in 2 19) :-> (s/coll-of string? :kind seq? :min-count 2 :max-count 18)]} [items offset]
+  (first (split-at offset items)))
+(defn wide-tail {:t/sig '[(s/coll-of string? :kind vector? :min-count 20 :max-count 25) (s/int-in 2 19) :-> (s/coll-of string? :kind seq? :min-count 2 :max-count 23)]} [items offset]
+  (second (split-at offset items)))
+(defn nonpositive {:t/sig '[::row (s/int-in -4 1) :-> #{:head}]} [items offset]
+  (first (second (split-at offset items))))
+(defn wrongly-assume-tail {:t/sig '[::row (s/int-in 2 5) :-> #{:tail}]} [items offset]
+  (first (second (split-at offset items))))")]
+    (is (= [[16 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [[:head :middle :tail] []] (mapv vec (split-at 4 [:head :middle :tail]))))
+  (is (= [[] [:head :middle :tail]] (mapv vec (split-at -2 [:head :middle :tail])))))
+
 (deftest split-with-keeps-both-sides-of-the-first-rejected-element
   (let [r (checked "(first (first (split-with number? [1 \"word\" 2])))
 (first (second (split-with number? [1 \"word\" 2])))
@@ -1814,6 +2019,24 @@
   (is (= [1 3 5] (into [] (take-nth -2) [1 2 3 4 5])))
   (is (thrown? ArithmeticException (into [] (take-nth 0) [1]))))
 
+(deftest take-nth-refines-bounded-strides
+  (let [result (checked "(s/def ::items (s/tuple #{:head} #{:one} #{:two} #{:three} #{:four}))
+(defn second-item {:t/sig '[::items (s/int-in 2 4) :-> #{:two :three}]} [items step]
+  (second (take-nth step items)))
+(defn count-items {:t/sig '[::items (s/int-in 2 4) :-> #{2 3}]} [items step]
+  (count (take-nth step items)))
+(defn bounded-length {:t/sig '[(s/coll-of string? :kind vector? :min-count 20 :max-count 30) (s/int-in 2 19) :-> (s/coll-of string? :kind seq? :min-count 2 :max-count 15)]} [items step]
+  (take-nth step items))
+(defn repeats-first {:t/sig '[(s/tuple string? int?) (s/int-in -4 1) :-> string?]} [items step]
+  (first (take-nth step items)))
+(defn wrongly-assume-finite {:t/sig '[::items (s/int-in 0 3) :-> (s/coll-of keyword? :kind seq? :max-count 5)]} [items step]
+  (take-nth step items))")]
+    (is (= [[12 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [[:head :two :four] [:head :three]] (mapv #(vec (take-nth % [:head :one :two :three :four])) [2 3])))
+  (is (= [:head :head :head] (vec (take 3 (take-nth -2 [:head :tail]))))))
+
 (deftest interleave-keeps-row-order-and-stops-at-the-shortest-source
   (let [r (checked "(second (interleave [1] [\"word\" :unused]))
 (nth (interleave [1 3] [\"word\"] [:tag :unused]) 2)
@@ -1830,6 +2053,24 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= [1 "word" :tag] (vec (interleave [1 3] ["word"] [:tag :unused]))))
   (is (thrown? ClassCastException (inc (second (interleave [1] ["word"]))))))
+
+(deftest interleave-uses-finite-rows-with-direct-infinite-repeat
+  (let [r (checked "(count (interleave [:a :b] (clojure.core/repeat [:inline 0])))
+(nth (interleave [:a :b] (repeat [:inline 0])) 2)
+(first (nth (interleave [:a :b] (repeat [:inline 0])) 1))
+(nth (interleave (repeat false) [nil :b] (repeat :tag)) 5)
+(count (interleave [1 2] (repeat :sep) (repeat 1 :tag)))
+(first (interleave [] (repeat :sep)))
+(interleave (repeat :sep) (repeat :tag))
+(count (interleave (repeat 129 :finite) (repeat :sep)))
+(let [repeat (fn [_] [:local])] (count (interleave [:a :b] (repeat :sep))))
+(count (interleave [:a :b] #_(t/cast (s/coll-of keyword? :kind seq? :min-count 1 :max-count 1)) (repeat :sep)))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["4" ":b" ":inline" ":tag" "3" "nil?"
+            "(s/coll-of keyword? :kind seq? :min-count 2)" "258" "2" "2"]
+           (mapv #(at r %) (range 2 12)))))
+  (is (= [:a [:inline 0] :b [:inline 0]] (vec (interleave [:a :b] (repeat [:inline 0])))))
+  (is (= [1 :sep :tag] (vec (interleave [1 2] (repeat :sep) (repeat 1 :tag))))))
 
 (deftest keep-removes-nil-and-retains-false-and-known-positions
   (let [r (checked "(first (keep identity [nil false \"word\"]))

@@ -139,19 +139,27 @@
   (when (and (= :sym (:op node)) (simple-symbol? (:val node)))
     (symbol (str (:ns file)) (name (:val node)))))
 
+(def sequence-shape-vars
+  '#{clojure.core/take clojure.core/drop clojure.core/nthrest clojure.core/nthnext
+     clojure.core/take-last clojure.core/drop-last clojure.core/split-at clojure.core/splitv-at
+     clojure.core/take-nth clojure.core/partition-all clojure.core/partitionv-all
+     clojure.core/interpose clojure.core/interleave clojure.core/repeat})
+
+(defn- referenced-var-names [file symbol-node]
+  (when (= :sym (:op symbol-node))
+    (let [sym (resolve-sym file (:val symbol-node))]
+      (if (namespace sym)
+        [sym]
+        (let [core-var (referred-core-var (assoc file :defined-symbols (::top-level-vars file)) sym)]
+          ;; A nested def may also intern a Var with this name.
+          (cond-> [(var-name file symbol-node)]
+            (or (contains? core/table core-var) (sequence-shape-vars core-var)) (conj core-var)))))))
+
 (defn- literal-var-names [file node]
-  (let [symbol-node (case (:op node)
-                      :var (first (:children node))
-                      :list (when (= 'var (head file node)) (second (:children node)))
-                      nil)]
-    (when (= :sym (:op symbol-node))
-      (let [sym (resolve-sym file (:val symbol-node))]
-        (if (namespace sym)
-          [sym]
-          (let [core-var (referred-core-var (assoc file :defined-symbols (::top-level-vars file)) sym)]
-            ;; A nested def may also intern a Var with this name.
-            (cond-> [(var-name file symbol-node)]
-              (contains? core/table core-var) (conj core-var))))))))
+  (referenced-var-names file (case (:op node)
+                               :var (first (:children node))
+                               :list (when (= 'var (head file node)) (second (:children node)))
+                               nil)))
 
 (defn- dynamic-var? [node]
   (some #(or (= :dynamic (:val %)) (:dynamic (parse/node->data %))) (:meta node)))
@@ -572,7 +580,8 @@
   '#{clojure.core/vector clojure.core/list clojure.core/array-map clojure.core/hash-map clojure.core/hash-set})
 
 (def ^:private core-roots-used-by-inference
-  '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?})
+  '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
+     clojure.core/subvec})
 
 (defn- literal-collection-constructor [file node]
   (when (and (= :list (:op node)) (empty? (:directives node)) (not (tag-node node)))
@@ -625,11 +634,7 @@
 (defn- literal-root-overrides [file operator target]
   (case operator
     with-redefs (when (= :vector (:op target))
-                  (keep (fn [[name-node _]]
-                          (when (= :sym (:op name-node))
-                            (let [sym (resolve-sym file (:val name-node))]
-                              (if (qualified-symbol? sym) sym (var-name file name-node)))))
-                        (partition 2 (:children target))))
+                  (mapcat #(referenced-var-names file (first %)) (partition 2 (:children target))))
     with-redefs-fn (when (= :map (:op target))
                      (mapcat #(literal-var-names file (first %)) (partition 2 (:children target))))
     nil))
@@ -661,7 +666,13 @@
   (letfn [(collect [by-name file form at-load?]
             (let [[head-node target] (:children form)
                   name (var-name file target)
-                  operator (when-not (contains? macros (var-name file head-node)) (head file form))
+                  operator (when-not (contains? macros (var-name file head-node))
+                             (let [core-name (when (seq (get-in file [:refer-clojure :rename]))
+                                               (t/core-name (assoc file :defined-symbols (::top-level-vars file))
+                                                            (:val head-node)))]
+                               (if (#{'with-redefs 'with-redefs-fn 'alter-var-root} core-name)
+                                 core-name
+                                 (head file form))))
                   factories (when-let [kind (when at-load? (factory-kind operator))]
                               (positional-factories file form kind))
                   data? (or (= 'def operator)
@@ -737,7 +748,8 @@
           (filter (fn [[sym entry]]
                     (or (:tracks-root? entry) (seq (:initializers entry))
                         (and (:root-may-change? entry) (contains? core/table sym))
-                        (and (or (literal-collection-constructors sym) (core-roots-used-by-inference sym))
+                        (and (or (literal-collection-constructors sym) (core-roots-used-by-inference sym)
+                                 (sequence-shape-vars sym))
                              (or (:root-may-change? entry) (:root-rebound? entry))))))
           (reduce (fn [acc file] (reduce #(collect %1 file %2 true) acc (:forms file))) {} files))))
 

@@ -61,6 +61,8 @@
  clojure.core/even?      [number? :-> boolean?]
  clojure.core/odd?       [number? :-> boolean?]
  clojure.core/count      [t/count-input :-> int?]
+ clojure.core/subvec     ([vector? number? :-> vector?]
+                         [vector? number? number? :-> vector?])
  clojure.core/counted?   [any? :-> boolean?]
  clojure.core/list       [& any? :-> list?]
  clojure.core/rseq       [clojure.lang.Reversible :-> (s/nilable seq?)]

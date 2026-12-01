@@ -233,6 +233,22 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest core-map-views-preserve-java-key-and-value-types
+  (let [file (parse/parse-string "views.clj" "(ns views)
+(defn names []
+  (->> (Thread/getAllStackTraces) keys
+       (filter #(= (.getName %) \"main\"))
+       (mapv (fn [thread] (.getName thread)))))
+(defn sizes [] (mapv #(alength %) (vals (Thread/getAllStackTraces))))
+(defn bad-keys [] (mapv inc (keys (Thread/getAllStackTraces))))
+(defn bad-values [] (mapv #(subs % 0) (vals (Thread/getAllStackTraces))))")
+        result (check/check-files [file] {})
+        issues (filter #(not= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[7 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/coll-of int? :kind vector?)" (main/type-at result "views.clj" 6 16)))))
+
 (deftest java-map-for-each-contextualizes-key-and-value-parameters
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn traces [] (Thread/getAllStackTraces))
@@ -506,6 +522,61 @@
         (pr-str issues))
     (is (some #(re-find #"\(t/class java.util.Map java.lang.String \(t/class java.util.List java.lang.String\)\)" %)
               (main/sig-lines result 'api)))))
+
+(deftest custom-java-generics-flow-through-pagination
+  (let [api (parse/parse-string "api.clj"
+              "(ns api (:import [typespec.fixture GenericReturns GenericReturns$Page]))
+(defn text-page ^GenericReturns$Page [] (GenericReturns/textPage))
+(defn values {:t/sig '[(t/class GenericReturns$Page String) :-> (t/class java.lang.Iterable String)]}
+  [^GenericReturns$Page page] (.getValues page))")
+        client (parse/parse-string "client.clj"
+                 "(ns client (:require [api :as a]) (:import [typespec.fixture GenericReturns GenericReturns$Page]))
+(mapv #(subs % 0) (.getValues (a/text-page)))
+(mapv inc (.getValues (a/text-page)))
+(if-some [page (.getNextPage (a/text-page))] (mapv inc (.getValues page)) [])
+(.setValue (a/text-page) 42)
+(.setValue (a/text-page) nil)
+(.length ^String (.getValue (GenericReturns/nullableTextPage)))
+(mapv #(subs % 0) (.getValues (GenericReturns/nullableTextPage)))
+(a/values (GenericReturns/textPage))
+(a/values (GenericReturns/integerPage))
+(a/values (GenericReturns/rawPage))
+(a/values (GenericReturns/wildcardPage))
+(defn unrelated [] (.unrelatedValue ^GenericReturns$Page (a/text-page)))")
+        result (check/check-files [client api] {:strict-nil true})
+        diagnostics (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"]
+            ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2531"]
+            ["client.clj" 7 "TSP2531"] ["client.clj" 8 "TSP2531"]
+            ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP210-01"]
+            ["client.clj" 12 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str (:diagnostics result)))
+    (is (= "any?" (main/type-at result "client.clj" 13 21))))
+  (let [invalid (atom [])
+        ctx {:fail #(swap! invalid conj %)}
+        forms '[(t/class java.lang.Enum String) (t/class java.util.List String Integer)]]
+    (is (= [t/unknown t/unknown] (mapv #(t/parse-type ctx %) forms)))
+    (is (= forms @invalid))))
+
+(deftest concrete-receiver-arguments-follow-annotated-java-parents
+  (let [result (checked "(subs (.read (GenericReturns/textPort)) 0)
+(inc (.read (GenericReturns/textPort)))
+(.write (GenericReturns/textPort) 42)
+(.write (GenericReturns/textPort) nil)
+(.write (GenericReturns/nullablePort) nil)
+(.length ^String (.read (GenericReturns/nullablePort)))
+(if-some [value (.read (GenericReturns/nullablePort))] (subs value 0) \"\")
+(.length ^String (.get (.read (GenericReturns/nestedPort)) 0))
+(.read (GenericReturns/rawPort))
+(inc (typespec.fixture.GenericReturns$Port/.read (GenericReturns/textPort)))
+(mapv #(subs % 0) (.values (.get (.entries (GenericReturns/nullablePort)) 0)))")
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2531"]
+            [7 "TSP2531"] [9 "TSP2531"] [11 "TSP2345"] [12 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str (:diagnostics result)))
+    (is (= "any?" (main/type-at result "interop.clj" 10 1)))))
 
 (deftest generic-java-writes-preserve-the-box-of-numeric-literals
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))

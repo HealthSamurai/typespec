@@ -171,6 +171,87 @@ public final class GenericReturns {
         return null;
     }
 
+    public static final class Page<T extends @Nullable Object> {
+        public @NonNull Iterable<T> getValues() {
+            return Collections.emptyList();
+        }
+
+        public @Nullable Page<T> getNextPage() {
+            return null;
+        }
+
+        public T getValue() {
+            throw new UnsupportedOperationException();
+        }
+
+        public void setValue(T value) {}
+
+        public <T> T unrelatedValue() {
+            return null;
+        }
+    }
+
+    public static @NonNull Page<@NonNull String> textPage() {
+        return new Page<>();
+    }
+
+    public static @NonNull Page<@Nullable String> nullableTextPage() {
+        return new Page<>();
+    }
+
+    public static @NonNull Page<Integer> integerPage() {
+        return new Page<>();
+    }
+
+    public static @NonNull Page<? extends CharSequence> wildcardPage() {
+        return new Page<String>();
+    }
+
+    @SuppressWarnings("rawtypes")
+    public static @NonNull Page rawPage() {
+        return new Page();
+    }
+
+    public interface Port<T extends @Nullable Object> {
+        default T read() {
+            throw new UnsupportedOperationException();
+        }
+
+        default void write(T value) {}
+
+        default @NonNull List<@NonNull Map<@NonNull String, T>> entries() {
+            return Collections.emptyList();
+        }
+    }
+
+    @NullMarked
+    public static class PortBase<T extends @Nullable Object> implements Port<T> {}
+
+    public static final class TextPort<T extends @Nullable Object> extends PortBase<T> {}
+
+    public static final class NullablePort<T> implements Port<@Nullable T> {}
+
+    public static final class NestedPort<T> implements Port<@NonNull List<@Nullable T>> {}
+
+    @SuppressWarnings("rawtypes")
+    public static final class RawPort<T> extends PortBase {}
+
+    public static @NonNull TextPort<@NonNull String> textPort() {
+        return new TextPort<>();
+    }
+
+    public static @NonNull NullablePort<@NonNull String> nullablePort() {
+        return new NullablePort<>();
+    }
+
+    public static @NonNull NestedPort<@NonNull String> nestedPort() {
+        return new NestedPort<>();
+    }
+
+    public static @NonNull RawPort<@NonNull String> rawPort() {
+        return new RawPort<>();
+    }
+
     public static int required(@NonNull String value) {
         return value.length();
     }

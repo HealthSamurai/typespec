@@ -37,96 +37,8 @@
 (defn method-resolution-failure [cname]
   (:reason (public-methods cname)))
 
-(defn- model-class [model]
-  (if (map? model) (:raw model) model))
-
-(defn- generic-model [lookup ty depth]
-  (when (pos? depth)
-    (cond
-      (instance? Class ty) ty
-      (instance? TypeVariable ty) (lookup ty)
-      (instance? ParameterizedType ty)
-      {:raw (.getRawType ^ParameterizedType ty)
-       :args (mapv #(generic-model lookup % (dec depth))
-                   (.getActualTypeArguments ^ParameterizedType ty))})))
-
-(defn- nominal-class [bindings ty]
-  (cond
-    (instance? Class ty) ty
-    (instance? TypeVariable ty) (model-class (get bindings ty))
-    (instance? ParameterizedType ty) (.getRawType ^ParameterizedType ty)))
-
-(defn- parent-binding [bindings ty]
-  (if (instance? ParameterizedType ty)
-    (let [^ParameterizedType ty ty
-          ^Class raw (.getRawType ty)]
-      [raw (zipmap (.getTypeParameters raw)
-                   (map #(generic-model bindings % 16) (.getActualTypeArguments ty)))])
-    [ty {}]))
-
-(defn- inherited-return [^Class receiver ^Class owner variable]
-  ;; A class-level variable is identified by its declaration, not its name.
-  ;; Treat an unresolved path as evidence against choosing a concrete return.
-  (loop [remaining (list [receiver {}]), seen #{}, results #{}, budget 128]
-    (cond
-      (empty? remaining) (when (= 1 (count results)) (first results))
-      (zero? budget) nil
-      :else
-      (let [[[^Class c bindings :as entry] & more] remaining]
-        (cond
-          (seen entry) (recur more seen results (dec budget))
-          (or (= c owner) (and (empty? bindings) (seq (.getTypeParameters c))))
-          (recur more (conj seen entry) (conj results (get bindings variable)) (dec budget))
-          :else
-          (let [parents (keep (fn [ty]
-                                (when-let [^Class raw (nominal-class bindings ty)]
-                                  (when (.isAssignableFrom owner raw)
-                                    (parent-binding bindings ty))))
-                              (cons (.getGenericSuperclass c) (.getGenericInterfaces c)))]
-            (recur (concat parents more) (conj seen entry) results (dec budget))))))))
-
-(defn- exact-type-argument [model]
-  (if (map? model)
-    (let [name (.getName ^Class (:raw model))
-          args (mapv exact-type-argument (:args model))]
-      (when (and (= (t/java-generic-parameter-count name) (count args)) (every? some? args))
-        {:class name :args args}))
-    (some-> ^Class model .getName)))
-
-(defn- method-generic-signature [^Class receiver ^Method method]
-  (try
-    (let [erased (.getReturnType method)
-          owner (.getDeclaringClass method)
-          lookup (fn [^TypeVariable variable]
-                   (when (and (not= receiver owner) (= owner (.getGenericDeclaration variable)))
-                     (inherited-return receiver owner variable)))
-          generic (.getGenericReturnType method)
-          model (generic-model lookup generic 16)
-          ^Class nominal (model-class model)
-          return (if (and nominal (.isAssignableFrom erased nominal)) nominal erased)
-          class-name (.getName ^Class return)
-          arity (t/java-generic-parameter-count class-name)]
-      (cond-> {:return class-name}
-        (and (= return nominal) arity (= arity (count (:args model))))
-        (merge
-         (let [models (:args model)
-               ;; A wildcard's upper bound can describe reads without identifying an invariant argument.
-               observed (if (instance? ParameterizedType generic)
-                          (mapv (fn [argument value]
-                                  (if (instance? WildcardType argument)
-                                    (let [[upper & more] (.getUpperBounds ^WildcardType argument)]
-                                      (when (empty? more) (generic-model lookup upper 16)))
-                                    value))
-                                (.getActualTypeArguments ^ParameterizedType generic) models)
-                          models)
-               exact (mapv exact-type-argument models)]
-           {:classes (mapv #(let [^Class cls (model-class %)]
-                             (when (and cls (not= Object cls)) (.getName cls)))
-                           observed)
-            :exact (when (every? some? exact) exact)}))))
-    (catch TypeNotPresentException _ nil)
-    (catch MalformedParameterizedTypeException _ nil)
-    (catch LinkageError _ nil)))
+(defn generic-class? [class-name]
+  (some-> (t/load-class class-name) t/java-type-parameter-count))
 
 (defn- most-specific [class-of methods]
   (let [classes (distinct (map class-of methods))]
@@ -178,12 +90,14 @@
       (and (contains? kinds :kotlin) (instance? Class declaration)
            (nil? (.getEnclosingClass ^Class declaration))) :unmarked)))
 
-(defn- null-marked? [^Member member]
-  (let [^Class owner (.getDeclaringClass member)
-        start (if (instance? Executable member) member owner)
-        scopes (concat (take-while some? (iterate enclosing-declaration start))
+(defn- declaration-null-marked? [^Class owner start]
+  (let [scopes (concat (take-while some? (iterate enclosing-declaration start))
                        [(.getPackage owner) (.getModule owner)])]
     (= :marked (some declaration-nullness (remove nil? scopes)))))
+
+(defn- null-marked? [^Member member]
+  (let [owner (.getDeclaringClass member)]
+    (declaration-null-marked? owner (if (instance? Executable member) member owner))))
 
 (defn- type-use-nullness [^AnnotatedType annotated marked?]
   (let [type (.getType annotated)]
@@ -193,6 +107,138 @@
           (first kinds)
           (when (and (not (instance? TypeVariable type)) @marked?)
             :non-null))))))
+
+(defn- model-class [model]
+  (if (map? model) (:raw model) model))
+
+(defn- generic-model [lookup ty depth]
+  (when (pos? depth)
+    (cond
+      (instance? Class ty) ty
+      (instance? TypeVariable ty) (lookup ty)
+      (instance? ParameterizedType ty)
+      {:raw (.getRawType ^ParameterizedType ty)
+       :args (mapv #(generic-model lookup % (dec depth))
+                   (.getActualTypeArguments ^ParameterizedType ty))})))
+
+(defn- nominal-class [ty]
+  (cond
+    (instance? Class ty) ty
+    (instance? ParameterizedType ty) (.getRawType ^ParameterizedType ty)))
+
+(defn- annotate-model [model ^AnnotatedType usage marked?]
+  (when model
+    (let [nullness (type-use-nullness usage marked?)
+          model (if (and (seq (:args model)) (instance? AnnotatedParameterizedType usage))
+                  (update model :args #(mapv (fn [argument use] (annotate-model argument use marked?))
+                                              % (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType usage)))
+                  model)]
+      (if nullness
+        (assoc (if (map? model) model {:raw model}) :use-nullness nullness)
+        model))))
+
+(defn- parent-binding [bindings ^Class parent ^AnnotatedType usage marked?]
+  [parent
+   (if (instance? AnnotatedParameterizedType usage)
+     (zipmap (.getTypeParameters parent)
+             (map (fn [^AnnotatedType argument]
+                    (annotate-model (generic-model bindings (.getType argument) 16) argument marked?))
+                  (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType usage)))
+     {})])
+
+(defn- inherited-argument [^Class receiver ^Class owner variable receiver-bindings]
+  ;; A class-level variable is identified by its declaration, not its name.
+  ;; Treat an unresolved path as evidence against choosing a concrete return.
+  (loop [remaining (list [receiver receiver-bindings]), seen #{}, results #{}, budget 128]
+    (cond
+      (empty? remaining) (when (= 1 (count results)) (first results))
+      (zero? budget) nil
+      :else
+      (let [[[^Class c bindings :as entry] & more] remaining]
+        (cond
+          (seen entry) (recur more seen results (dec budget))
+          (or (= c owner) (and (empty? bindings) (seq (.getTypeParameters c))))
+          (recur more (conj seen entry) (conj results (get bindings variable)) (dec budget))
+          :else
+          (let [marked? (delay (declaration-null-marked? c c))
+                parents (keep (fn [^AnnotatedType usage]
+                                (when-let [^Class raw (nominal-class (.getType usage))]
+                                  (when (.isAssignableFrom owner raw)
+                                    (parent-binding bindings raw usage marked?))))
+                              (filter some? (cons (.getAnnotatedSuperclass c) (.getAnnotatedInterfaces c))))]
+            (recur (concat parents more) (conj seen entry) results (dec budget))))))))
+
+(defn- exact-type-argument [model]
+  (if (map? model)
+    (let [name (.getName ^Class (:raw model))
+          args (mapv exact-type-argument (:args model))
+          nullness (mapv :use-nullness (:args model))]
+      (if (empty? args)
+        name
+        (when (every? some? args)
+          (cond-> {:class name :args args}
+            (some some? nullness) (assoc :nullness nullness)))))
+    (some-> ^Class model .getName)))
+
+(defn- argument-model [argument nullness]
+  (when-let [raw (t/load-class (t/java-argument-class argument))]
+    {:raw raw :use-nullness nullness
+     :args (mapv (fn [i child] (argument-model child (get (:nullness argument) i)))
+                 (range) (:args argument))}))
+
+(defn- receiver-bindings [^Class receiver {:keys [args nullness]}]
+  (let [variables (.getTypeParameters receiver)]
+    (when (= (count variables) (count args))
+      (zipmap variables (map-indexed #(argument-model %2 (get nullness %1)) args)))))
+
+(defn- method-generic-signature [^Class receiver ^Method method receiver-type]
+  (try
+    (let [erased (.getReturnType method)
+          owner (.getDeclaringClass method)
+          bindings (when receiver-type (receiver-bindings receiver receiver-type))
+          lookup (fn [^TypeVariable variable]
+                   (when (= owner (.getGenericDeclaration variable))
+                     (if (= receiver owner)
+                       (get bindings variable)
+                       (inherited-argument receiver owner variable bindings))))
+          generic (.getGenericReturnType method)
+          model (generic-model lookup generic 16)
+          ^Class nominal (model-class model)
+          return (if (and nominal (.isAssignableFrom erased nominal)) nominal erased)
+          inputs (when (seq bindings)
+                   (into {}
+                         (keep-indexed (fn [i variable]
+                                         (when-let [value (when (instance? TypeVariable variable) (lookup variable))]
+                                           (let [argument (exact-type-argument value)]
+                                             (when argument
+                                               [i [(t/java-argument-class argument) (:use-nullness value) nil
+                                                   (when (map? argument) argument)]])))))
+                         (.getGenericParameterTypes method)))]
+      (cond-> {:return (.getName ^Class return)}
+        (seq inputs) (assoc :generic-inputs inputs)
+        (and (= return nominal) (:use-nullness model)) (assoc :return-nullness (:use-nullness model))
+        (and (= return nominal) (seq (:args model)))
+        (merge
+         (let [models (:args model)
+               ;; A wildcard's upper bound can describe reads without identifying an invariant argument.
+               observed (if (instance? ParameterizedType generic)
+                          (mapv (fn [argument value]
+                                  (if (instance? WildcardType argument)
+                                    (let [[upper & more] (.getUpperBounds ^WildcardType argument)]
+                                      (when (empty? more) (generic-model lookup upper 16)))
+                                    value))
+                                (.getActualTypeArguments ^ParameterizedType generic) models)
+                          models)
+               exact (mapv exact-type-argument models)]
+           {:classes (mapv #(let [^Class cls (model-class %)]
+                             (when (and cls (not= Object cls)) (.getName cls)))
+                           observed)
+            :argument-nullness (mapv :use-nullness observed)
+            :exact (when (every? some? exact) exact)}))))
+    (catch TypeNotPresentException _ nil)
+    (catch MalformedParameterizedTypeException _ nil)
+    (catch AnnotationFormatError _ nil)
+    (catch LinkageError _ nil)))
 
 (defn- record-equals? [^Method method params]
   (and method (= "equals" (.getName method)) (= ["java.lang.Object"] params)
@@ -205,11 +251,16 @@
               (type-use-nullness argument marked?)))
           (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated))))
 
+(defn- merge-argument-nullness [declared inherited arity]
+  (mapv #(or (get declared %) (get inherited %)) (range arity)))
+
 (defn- annotated-type-arguments [arguments annotated marked?]
   (if (and (some map? arguments) (instance? AnnotatedParameterizedType annotated))
     (mapv (fn [argument usage]
             (if (and (map? argument) (instance? AnnotatedParameterizedType usage))
-              (let [nullness (type-arguments-nullness usage marked?)]
+              (let [nullness (merge-argument-nullness (type-arguments-nullness usage marked?)
+                                                      (:nullness argument)
+                                                      (count (:args argument)))]
                 (cond-> (update argument :args annotated-type-arguments usage marked?)
                   (some some? nullness) (assoc :nullness nullness)))
               argument))
@@ -224,8 +275,10 @@
           annotated-return (when (and method (not (.isPrimitive (.getReturnType method))))
                              (.getAnnotatedReturnType method))
           return-nullness (when annotated-return (type-use-nullness annotated-return marked?))
-          arguments-nullness (when (or (:element-class signature) (:map-classes signature))
+          argument-count (count (or (:argument-nullness signature) (:type-arguments signature)))
+          declared-arguments (when (pos? argument-count)
                                (type-arguments-nullness annotated-return marked?))
+          arguments-nullness (merge-argument-nullness declared-arguments (:argument-nullness signature) argument-count)
           element-nullness (when (:element-class signature) (first arguments-nullness))
           map-nullness (when (:map-classes signature)
                          (mapv (fn [class-name nullness] (when class-name nullness))
@@ -233,9 +286,11 @@
           annotated-params (.getAnnotatedParameterTypes executable)
           parameter-nullness (when (= (count annotated-params) (count (:params signature)))
                                (mapv #(type-use-nullness % parameter-marked?) annotated-params))]
-      (cond-> signature
+      (cond-> (dissoc signature :argument-nullness)
         (some map? (:type-arguments signature))
         (update :type-arguments annotated-type-arguments annotated-return marked?)
+        (and (:type-arguments signature) (some some? arguments-nullness))
+        (assoc :type-argument-nullness arguments-nullness)
         return-nullness (assoc :return-nullness return-nullness)
         element-nullness (assoc :element-nullness element-nullness)
         (some some? map-nullness) (assoc :map-nullness map-nullness)
@@ -245,47 +300,57 @@
     (catch AnnotationFormatError _ signature)
     (catch LinkageError _ signature)))
 
+(defn- method-description [^Class receiver ^Method method params receiver-type]
+  (let [erased (.getReturnType method)
+        owner (.getDeclaringClass method)
+        {:keys [return classes exact argument-nullness return-nullness generic-inputs]}
+        (when (or (t/java-type-parameter-count erased)
+                  (and (t/java-type-parameter-count owner)
+                       (or receiver-type (and (not (.isPrimitive erased)) (not= receiver owner)))))
+          (method-generic-signature receiver method receiver-type))
+        return (or return (.getName erased))
+        collection-arity (t/java-generic-parameter-count return)
+        element (when (= 1 collection-arity) (first classes))]
+    (with-signature-nullness
+      (cond-> {:params params
+               :varargs (.isVarArgs method)
+               :ret return
+               :declaring (.getName owner)
+               :descriptor (Type/getMethodDescriptor method)
+               :origin (.get class-origins owner)
+               :modifiers (.getModifiers method)
+               :bridge? (.isBridge method)
+               :synthetic? (.isSynthetic method)}
+        element (assoc :element-class element)
+        (and (= 2 collection-arity (count classes)) (some some? classes))
+        (assoc :map-classes classes)
+        (seq exact) (assoc :type-arguments exact)
+        (seq argument-nullness) (assoc :argument-nullness argument-nullness)
+        return-nullness (assoc :return-nullness return-nullness)
+        generic-inputs (assoc :generic-inputs generic-inputs))
+      method)))
+
 (defn methods-named
   "Public overloads with erased parameters and the most specific known nominal return."
-  [cname mname static?]
-  (let [{^Class c :class all :methods :as result} (public-methods cname)]
-    (when-not (:reason result)
-      (let [params (fn [^Method m] (mapv #(.getName ^Class %) (.getParameterTypes m)))
-          public-methods (cond-> all
-                           (and (.isInterface c) (not static?)) (concat (.get public-method-tables Object)))
-          methods (->> public-methods
-                       (filter (fn [^Method m] (and (= mname (.getName m))
-                                                    (= (boolean static?) (Modifier/isStatic (.getModifiers m))))))
-                       (sort-by (fn [^Method m] [(.getParameterCount m) (if (= Object (.getReturnType m)) 1 0)])))
-          by-params (group-by params methods)]
-      (mapv (fn [ps]
-              (let [^Method m (select-method (get by-params ps))
-                    erased (.getReturnType m)
-                    erased-name (.getName erased)
-                    owner (.getDeclaringClass m)
-                    {:keys [return classes exact]}
-                    (when (or (t/java-generic-parameter-count erased-name)
-                              (and (not (.isPrimitive erased)) (not= c owner) (seq (.getTypeParameters owner))))
-                      (method-generic-signature c m))
-                    return (or return erased-name)
-                    generic-count (t/java-generic-parameter-count return)
-                    element (when (= 1 generic-count) (first classes))]
-                (with-signature-nullness
-                  (cond-> {:params ps
-                           :varargs (.isVarArgs m)
-                           :ret return
-                           :declaring (.getName (.getDeclaringClass m))
-                           :descriptor (Type/getMethodDescriptor m)
-                           :origin (.get class-origins (.getDeclaringClass m))
-                           :modifiers (.getModifiers m)
-                           :bridge? (.isBridge m)
-                           :synthetic? (.isSynthetic m)}
-                    element (assoc :element-class element)
-                    (and (= 2 generic-count (count classes)) (some some? classes))
-                    (assoc :map-classes classes)
-                    (= generic-count (count exact)) (assoc :type-arguments exact))
-                  m)))
-            (distinct (map params methods)))))))
+  ([cname mname static?] (methods-named cname mname static? nil))
+  ([cname mname static? receiver-type]
+   (let [{^Class c :class all :methods :as result} (public-methods cname)]
+     (when-not (:reason result)
+       (let [^Class observed (when-let [owner (:owner receiver-type)]
+                               (if (= owner cname) c (t/load-class owner)))
+             specialised? (and observed (.isAssignableFrom c observed))
+             receiver (if specialised? observed c)
+             receiver-type (when specialised? receiver-type)
+             params (fn [^Method m] (mapv #(.getName ^Class %) (.getParameterTypes m)))
+             public-methods (cond-> all
+                              (and (.isInterface c) (not static?)) (concat (.get public-method-tables Object)))
+             methods (->> public-methods
+                          (filter (fn [^Method m] (and (= mname (.getName m))
+                                                       (= (boolean static?) (Modifier/isStatic (.getModifiers m))))))
+                          (sort-by (fn [^Method m] [(.getParameterCount m) (if (= Object (.getReturnType m)) 1 0)])))
+             by-params (group-by params methods)]
+         (mapv (fn [ps] (method-description receiver (select-method (get by-params ps)) ps receiver-type))
+               (distinct (map params methods))))))))
 
 (defn method-names [cname]
   (when-let [methods (:methods (public-methods cname))]

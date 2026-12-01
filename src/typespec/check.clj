@@ -2280,8 +2280,13 @@
     :union (update type :types #(mapv (fn [member] (with-java-class-facts member facts)) %))
     type))
 
-(defn- nested-java-argument-facts [{:keys [args nullness]}]
-  (assoc (t/java-parameter-facts args nullness) :java-known-args args))
+(defn- java-generic-receiver [class-name args nullness]
+  {:owner class-name :args args :nullness nullness})
+
+(defn- nested-java-argument-facts [{:keys [class args nullness]}]
+  (if (t/java-generic-parameter-count class)
+    (assoc (t/java-parameter-facts args nullness) :java-known-args args)
+    {:java-generic-receiver (java-generic-receiver class args nullness)}))
 
 (defn- java-element-type [[class-name nullness entry-fields argument] shown]
   (cond-> (cond
@@ -2499,7 +2504,7 @@
   (let [members (t/members env original)
         present (remove #(= :nil (:t %)) members)
         [facts & others] (distinct (map #(select-keys % [:java-element-class :java-element-nullness
-                                                       :java-map-classes :java-map-nullness :java-known-args
+                                                       :java-map-classes :java-map-nullness :java-known-args :java-generic-receiver
                                                        :java-entry-fields :java-element-entry-fields :future-result])
                                         present))
         hint (cond-> hint
@@ -3051,6 +3056,12 @@
                       [(count rejected) (mapv - rejected) (- i)])))
          ffirst)))
 
+(defn- fixed-unary-overloads? [fits]
+  (and (<= 2 (bounded-count 9 fits) 8)
+       (every? (fn [{:keys [params rest kwargs]}]
+                 (and (= 1 (count params)) (not (or rest kwargs))))
+               fits)))
+
 (defn- failed-call-result [ctx node fits arg-nodes arg-types all]
   ;; Incomplete evidence is not a mismatch. Prefer a candidate whose known
   ;; arguments fit, but still emit its uncertainty.
@@ -3061,8 +3072,14 @@
         nil-only (first (keep-indexed (fn [i ps] (when (empty? ps) i)) non-nil-problems))
         nil-compatible (keep-indexed (fn [i ps] (when (incomplete? ps) i)) non-nil-problems)
         unchecked? (some #(= "TSP210-01" (first (second %))) (mapcat identity all))
-        i (or (first incomplete) nil-only (if (next fits) (closest-arity-index arg-nodes all) 0))]
-    (doseq [[pn [code msg extra]] (nth all i)]
+        i (or (first incomplete) nil-only (if (next fits) (closest-arity-index arg-nodes all) 0))
+        issues (if (and (::argument-origin ctx) (fixed-unary-overloads? fits)
+                        (= (count incomplete) (count fits))
+                        (= :unknown (:t (t/resolve-t (:env ctx) (first arg-types)))))
+                 (let [domain (apply t/union (map (comp first :params) fits))]
+                   (arg-problems ctx {:params [domain]} arg-nodes arg-types node))
+                 (nth all i))]
+    (doseq [[pn [code msg extra]] issues]
       (apply report! ctx pn code msg (mapcat identity extra)))
     (if unchecked?
       (do
@@ -3105,12 +3122,28 @@
 (defn- uncertain-call-return [ctx type]
   (if (never-type? (:env ctx) type) (t/unknown-from :unproved-never) type))
 
-(defn- bottom-call-proved? [ctx arity node arg-nodes arg-types]
+(defn- call-arguments-proved? [ctx arity node arg-nodes arg-types]
   (let [bypasses (volatile! #{})
         ctx (assoc ctx :quiet true ::compatibility-bypasses bypasses)]
     (and (not-any? t/assumption arg-types)
          (empty? (arg-problems ctx arity arg-nodes arg-types node))
          (empty? @bypasses))))
+
+(defn- split-unary-overload [ctx node ftype fits arg-nodes [argument]]
+  (when (and (or (::t/written-overloads (meta ftype)) (::extern-origin (meta ftype)))
+             (not (::t/protocol-method (meta ftype)))
+             (fixed-unary-overloads? fits)
+             (not-any? #(or (:composition %) (:deferred-call %) (:record-fields %)) fits))
+    (let [members (vec (take 9 (t/members (:env ctx) (eff ctx argument))))]
+      (when (and (<= 2 (count members) 8)
+                 (not (t/assumption argument))
+                 (not-any? unresolved-type? members))
+        (let [choices (binding [coverage/*state* nil]
+                        (mapv (fn [member]
+                                (filterv #(call-arguments-proved? ctx % node arg-nodes [member]) fits))
+                              members))]
+          (when (every? #(= 1 (count %)) choices)
+            (apply t/union (map (comp :ret first) choices))))))))
 
 (defn- call-fn [ctx node fname ftype arg-nodes & [typed-args]]
   (if (= :all (:t ftype))
@@ -3150,11 +3183,13 @@
                   (when (and coverage/*state* dispatch-proved?) (coverage/checked! ctx node :call))
                   (if (and (never-type? (:env ctx) result)
                            (or (not dispatch-proved?)
-                               (not-every? #(bottom-call-proved? ctx % node arg-nodes arg-types)
+                               (not-every? #(call-arguments-proved? ctx % node arg-nodes arg-types)
                                            (if multiple? matches [selected]))))
                     (t/unknown-from :unproved-never)
                     result))
-                (uncertain-call-return ctx (failed-call-result ctx node fits arg-nodes arg-types problems))))))))
+                (if-let [ret (split-unary-overload ctx node target fits arg-nodes arg-types)]
+                  (do (when coverage/*state* (coverage/checked! ctx node :call)) ret)
+                  (uncertain-call-return ctx (failed-call-result argument-ctx node fits arg-nodes arg-types problems)))))))))
 
 ;; ---- inference ----
 
@@ -3637,7 +3672,8 @@
 
 (defn- with-java-return-facts [env observed hint]
   (let [present (t/remove-nil env observed)]
-    (if (and (or (:java-element-class present) (:java-map-classes present) (:java-known-args present))
+    (if (and (or (:java-element-class present) (:java-map-classes present) (:java-known-args present)
+                 (= (:name hint) (get-in present [:java-generic-receiver :owner])))
              (t/sub? env present hint))
       (hinted-value-type env observed hint)
       hint)))
@@ -3670,7 +3706,7 @@
                           (and stable? (= :hints (:source v))
                                (not (:generated-declaration? (:definition v)))
                                (= :class (:t ret)) (:platform ret)
-                               (t/java-generic-parameter-count (:name ret))))
+                               (java/generic-class? (:name ret))))
           shape-candidate? (and (#{:hints :sig :fdef} (:source v))
                                 stable?
                                 (= 1 (count arities) (count bodies))
@@ -4229,27 +4265,29 @@
                                         a)))
           nil-ok (remove bad-non-nil fits)
           ar (or (if vague? (last ok) (first ok)) (first nil-ok) (last fits))]
-      (when-let [[a p] (bad ar)]
-        (if (seq nil-ok)
-          (report! ctx at "TSP2531" (str label " takes " (show-ref ctx p) ", but may get nil: " (show-ref ctx a)))
-          (let [result (t/sub-result env (eff ctx a) p)]
-            (if (= :inconclusive (:status result))
-              (let [[code msg extra] (incomplete-problem ctx a p result)]
-                (apply report! ctx at code msg (mapcat identity extra)))
-              (report! ctx at "TSP2345" (str label " takes " (show-ref ctx p) ", but gets " (show-ref ctx a)))))))
-      (let [multiple? (and (::t/written-overloads (meta ftype)) (next ok))
-            result (cond
-                     multiple? (written-overload-result ctx at ok arg-types vague?)
-                     (and vague? (next (distinct (map :ret ok)))) t/unknown
-                     (seq ok) (or (specialize-call-return ctx at ar arg-types) t/unknown)
-                     require-match? t/unknown
-                     :else (:ret ar))]
-        (if (and (never-type? env result)
-                 (or (empty? ok)
-                     (not-every? #(bottom-call-proved? ctx % at (repeat at) arg-types)
-                                 (if multiple? ok [ar]))))
-          (t/unknown-from :unproved-never)
-          result)))
+      (or (when-not (seq ok) (split-unary-overload ctx at ftype fits (repeat at) arg-types))
+          (do
+            (when-let [[a p] (bad ar)]
+              (if (seq nil-ok)
+                (report! ctx at "TSP2531" (str label " takes " (show-ref ctx p) ", but may get nil: " (show-ref ctx a)))
+                (let [result (t/sub-result env (eff ctx a) p)]
+                  (if (= :inconclusive (:status result))
+                    (let [[code msg extra] (incomplete-problem ctx a p result)]
+                      (apply report! ctx at code msg (mapcat identity extra)))
+                    (report! ctx at "TSP2345" (str label " takes " (show-ref ctx p) ", but gets " (show-ref ctx a)))))))
+            (let [multiple? (and (::t/written-overloads (meta ftype)) (next ok))
+                  result (cond
+                           multiple? (written-overload-result ctx at ok arg-types vague?)
+                           (and vague? (next (distinct (map :ret ok)))) t/unknown
+                           (seq ok) (or (specialize-call-return ctx at ar arg-types) t/unknown)
+                           require-match? t/unknown
+                           :else (:ret ar))]
+              (if (and (never-type? env result)
+                       (or (empty? ok)
+                           (not-every? #(call-arguments-proved? ctx % at (repeat at) arg-types)
+                                       (if multiple? ok [ar]))))
+                (t/unknown-from :unproved-never)
+                result)))))
     (if (seq (:arities ftype))
       (do (report! ctx at "TSP2554" (str label " is called with " (count arg-types) " argument(s)")) t/unknown)
       (or (return-type-without-arity ftype) t/unknown)))))
@@ -5236,7 +5274,14 @@
 
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class]}]]
-  (let [ms (map (fn [method]
+  (let [member (when receiver (t/remove-nil (:env ctx) receiver))
+        receiver-class (:name member)
+        receiver-type (when (and (not static?) (= :class (:t member)) (not (t/java-generic-parameter-count receiver-class)))
+                        (let [inferred (:java-generic-receiver member)]
+                          (if-let [args (:java-type-args member)]
+                            (java-generic-receiver receiver-class args nil)
+                            (when (= receiver-class (:owner inferred)) inferred))))
+        ms (map (fn [method]
                   (let [owner (:lookup-class method cname)
                         inputs (java-callback-inputs ctx receiver owner mname (:params method))
                         generic-inputs (when receiver
@@ -5245,7 +5290,7 @@
                     (cond-> (assoc method :name mname)
                       inputs (assoc :callback-input-types {0 inputs})
                       generic-inputs (assoc :generic-inputs generic-inputs))))
-                (or overloads (java/methods-named cname mname static?)))
+                (or overloads (java/methods-named cname mname static? receiver-type)))
         field (when (and (empty? arg-nodes)
                                (case field-fallback
                                  :no-methods (empty? ms)
@@ -5305,10 +5350,13 @@
               (let [result (first rets)
                     [returned-element & others] (distinct (map #(java-method-element ctx receiver (:lookup-class % cname) mname %)
                                                                 candidates))
-                    [generic-facts & other-facts] (distinct (map #(select-keys % [:map-classes :map-nullness :type-arguments])
+                    [generic-facts & other-facts] (distinct (map #(select-keys % [:ret :map-classes :map-nullness
+                                                                                :type-arguments :type-argument-nullness])
                                                                 candidates))
                     [element-class element-nullness fields argument] returned-element
-                    known-args (or (:type-arguments generic-facts) (when argument [argument]))
+                    {returned-class :ret args :type-arguments nullness :type-argument-nullness} generic-facts
+                    standard? (t/java-generic-parameter-count returned-class)
+                    known-args (or (when standard? args) (when argument [argument]))
                     facts (cond-> {}
                             (and element-class (empty? others)) (assoc :java-element-class element-class)
                             (and element-nullness (empty? others)) (assoc :java-element-nullness element-nullness)
@@ -5318,7 +5366,9 @@
                             (and (:map-nullness generic-facts) (empty? other-facts))
                             (assoc :java-map-nullness (:map-nullness generic-facts))
                             (and known-args (empty? other-facts) (empty? others))
-                            (assoc :java-known-args known-args))]
+                            (assoc :java-known-args known-args)
+                            (and (seq args) (not standard?) (empty? other-facts))
+                            (assoc :java-generic-receiver (java-generic-receiver returned-class args nullness)))]
                 (if (seq facts) (with-java-class-facts result facts) result))
               t/unknown)))]
     (if (some #(= :never (:t %)) (cons receiver arg-types)) t/never result)))
@@ -12617,9 +12667,12 @@
                 (for [member (t/members (:env ctx) source)]
                   (case (:t member)
                     (:nil :never) member
-                    (let [{[lo hi] :bounds :as entries} (when (#{:map :map-of} (:t member))
-                                                        (kv-reduction-input member))
-                          element (if (or (= :map-of (:t member)) (:complete-keys? member) (:map-index member))
+                    (let [map-shape? (or (= :map-of (:t member)) (:complete-keys? member) (:map-index member))
+                          java-map? (and (= :class (:t member))
+                                         (t/sub? (:env ctx) member (t/class-type "java.util.Map")))
+                          {[lo hi] :bounds :as entries} (when (or (#{:map :map-of} (:t member)) java-map?)
+                                                         (kv-reduction-input member))
+                          element (if (or map-shape? (and java-map? (:java-map-classes member)))
                                     (part entries) t/any)
                           minimum (or lo 0)]
                       (if (= 0 hi)
@@ -13278,7 +13331,7 @@
       :union (apply t/union (map initial-cell-content (:types ty)))
       (widen (dissoc ty :fresh :java-element-class :java-element-nullness
                      :java-map-classes :java-map-nullness :java-entry-fields :java-element-entry-fields
-                     :java-known-args)))))
+                     :java-known-args :java-generic-receiver)))))
 
 (defn- cell-contents [ctx node ty kind]
   (let [members (t/members (:env ctx) (eff ctx ty))

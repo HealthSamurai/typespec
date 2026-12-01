@@ -3,7 +3,8 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [typespec.length :as length]
-            [typespec.recursive-types :as recursive]))
+            [typespec.recursive-types :as recursive])
+  (:import [java.lang.reflect ParameterizedType TypeVariable]))
 
 (def any {:t :any})
 (def unknown {:t :unknown})
@@ -57,7 +58,8 @@
 (defn strip [t]
   (dissoc t :platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box?
           :regex-groups :java-element-class :java-element-nullness :java-map-classes :java-map-nullness
-          :java-entry-fields :java-element-entry-fields :java-known-args :var-symbols :fixed-int?))
+          :java-entry-fields :java-element-entry-fields :java-known-args :java-generic-receiver
+          :var-symbols :fixed-int?))
 
 (defn- join-java-nullness [left right]
   (if (= left right) left (some #{:nullable} [left right])))
@@ -98,6 +100,8 @@
                                            (mapv join-java-nullness
                                                  (:java-map-nullness % [nil nil]) (:java-map-nullness x [nil nil])))
                                     (not= (:java-known-args %) (:java-known-args x)) (dissoc :java-known-args)
+                                    (not= (:java-generic-receiver %) (:java-generic-receiver x))
+                                    (dissoc :java-generic-receiver)
                                     (not= (:java-entry-fields %) (:java-entry-fields x)) (dissoc :java-entry-fields)
                                     (::sampled-spec (meta x)) (vary-meta assoc ::sampled-spec true)
                                     (and (:var-symbols %) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
@@ -226,6 +230,13 @@
 
 (defn load-class [name]
   (:class (load-class-info name)))
+
+(defn java-type-parameter-count [^Class cls]
+  (try
+    (let [arity (alength (.getTypeParameters cls))]
+      (when (pos? arity) arity))
+    (catch TypeNotPresentException _ nil)
+    (catch LinkageError _ nil)))
 
 (def class->prim
   {"java.lang.String" :string
@@ -1035,7 +1046,14 @@
       (= :nil tt) false
       (and (= :class tt) (:java-type-args t))
       (and (sub1? env s (dissoc t :java-type-args))
-           (if-let [actual (or (:java-type-args s) (:java-known-args s))]
+           (if-let [actual (or (when (= (:name s) (:name t))
+                                 (or (:java-type-args s)
+                                     (when (= (:name t) (get-in s [:java-generic-receiver :owner]))
+                                       (get-in s [:java-generic-receiver :args]))))
+                               (when (java-generic-parameter-count (:name t))
+                                 (or (:java-known-args s)
+                                     (when (java-generic-parameter-count (:name s))
+                                       (:java-type-args s)))))]
              (= (mapv java-argument-shape actual) (mapv java-argument-shape (:java-type-args t)))
              (inconclusive! :java-type-arguments)))
       (and (= :class tt) (seq (:interfaces t)))
@@ -2569,6 +2587,26 @@
            (let [value (:val base)]
              (or (string? value) (ident? value) (number? value) (boolean? value))))))
 
+(defn- java-arguments-fit-bounds? [^Class cls arguments]
+  (try
+    (let [parameters (.getTypeParameters cls)
+          classes (mapv #(load-class (java-argument-class %)) arguments)
+          bindings (zipmap parameters classes)
+          bound-class (fn [bound]
+                        (cond
+                          (instance? Class bound) bound
+                          (instance? ParameterizedType bound) (.getRawType ^ParameterizedType bound)
+                          (instance? TypeVariable bound) (get bindings bound)))]
+      (and (every? some? classes)
+           (every? true? (map (fn [^TypeVariable parameter ^Class actual]
+                                (every? (fn [bound]
+                                          (when-let [^Class upper (bound-class bound)]
+                                            (.isAssignableFrom upper actual)))
+                                        (.getBounds parameter)))
+                              parameters classes))))
+    (catch TypeNotPresentException _ false)
+    (catch LinkageError _ false)))
+
 (defn- parse-java-argument [ctx form depth]
   (when (pos? depth)
     (cond
@@ -2578,16 +2616,19 @@
 
       (and (seq? form) (= :t/class (type-form-op ctx (first form))))
       (let [[_ class-form & arguments] form
-            class-name (when (symbol? class-form) (resolve-class (:imports ctx) class-form))]
-        (when (= (java-generic-parameter-count class-name) (count arguments))
+            class-name (when (symbol? class-form) (resolve-class (:imports ctx) class-form))
+            cls (load-class class-name)]
+        (when (= (some-> cls java-type-parameter-count) (count arguments))
           (let [args (mapv #(parse-java-argument ctx % (dec depth)) arguments)]
-            (when (every? some? args) {:class class-name :args args})))))))
+            (when (and (every? some? args) (java-arguments-fit-bounds? cls args))
+              {:class class-name :args args})))))))
 
 (defn- parse-java-class-type [ctx [_ class-form & arguments :as form]]
   (if (empty? arguments)
     (some-> (resolve-class (:imports ctx) class-form) class-type)
     (when-let [{class-name :class :keys [args]} (parse-java-argument ctx form 16)]
-      (merge (class-type class-name) {:java-type-args args} (java-parameter-facts args nil)))))
+      (cond-> (assoc (class-type class-name) :java-type-args args)
+        (java-generic-parameter-count class-name) (merge (java-parameter-facts args nil))))))
 
 (defn- parse-string-keys [parse [_ required & args]]
   (when-let [{:keys [opt closed rest] :or {opt {} closed false} :as options} (spec-option-map args)]

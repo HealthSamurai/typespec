@@ -1,6 +1,8 @@
 (ns typespec.incomplete-overload-test
   (:require [clojure.test :refer [deftest is]]
             [typespec.check :as c]
+            [typespec.main :as main]
+            [typespec.parse :as parse]
             [typespec.types :as t]))
 
 (deftest no-proof-ambiguous-result
@@ -14,6 +16,37 @@
                                   {:params [(t/prim :number)] :ret (t/prim :number)}]}
                 [node]))))
       (is (= 1 (count @c/*diags*))))))
+
+(deftest fixed-unary-overloads-cover-each-member-of-a-known-union
+  (let [source (parse/parse-string "overloads.clj" "(ns overloaded)
+(defn decode {:t/sig '([nil? :-> nil?] [string? :-> int?])} [value]
+  (when (string? value) (count value)))
+(defn direct {:t/sig '[(s/nilable string?) :-> (s/nilable int?)]} [value]
+  (decode value))
+(defn applied {:t/sig '[(s/nilable string?) :-> (s/nilable int?)]} [value]
+  (apply decode [value]))
+(defn invalid {:t/sig '[(t/or nil? boolean?) :-> t/unknown]} [value]
+  (decode value))")
+        result (c/check-files [source] {})
+        diagnostics (:diagnostics result)]
+    (is (= [[9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (= "(s/nilable int?)" (main/type-at result "overloads.clj" 5 3)))
+    (is (= "(s/nilable int?)" (main/type-at result "overloads.clj" 7 3)))))
+
+(deftest an-unknown-extern-argument-shows-the-overload-domain
+  (let [node {:op :sym :val 'x :pos {:row 1 :col 1}}
+        ctx {:env {} :file {:file "overloads.clj"} :opts {}}
+        contract (with-meta {:t :fn :arities [{:params [t/nil-t] :ret t/nil-t}
+                                             {:params [(t/prim :string)] :ret (t/class-type "java.io.File")}]}
+                   {::c/extern-origin {:file "externs.edn"}})]
+    (binding [c/*diags* (atom [])]
+      (is (= t/unknown (#'c/call-fn ctx node 'file contract [node] [t/unknown])))
+      (let [[{:keys [code message]} & others] @c/*diags*]
+        (is (empty? others))
+        (is (= "TSP210-01" code))
+        (is (re-find #"\(s/nilable string\?\)" message))))))
 
 (deftest builtin-style-application
   (doseq [strict [false true]]

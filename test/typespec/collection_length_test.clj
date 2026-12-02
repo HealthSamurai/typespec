@@ -40,6 +40,7 @@
 (accept (first (partitionv-all 2 [1 2 3])))
 (defn lazy-groups {:t/sig '[clojure.lang.LazySeq :-> any?]} [xs] xs)
 (lazy-groups (partitionv-all 2 [1 2 3]))
+(lazy-groups (partitionv 2 [1 2 3]))
 (lazy-groups (interleave [1 2] (repeat 0)))")]
     (is (= [[19 "TSP210-01" #{:sequence-kind}]]
            (mapv (juxt (comp :row :pos) :code :reasons) (:diagnostics result)))
@@ -96,6 +97,21 @@
   (is (empty? (repeat 0.5 :value)))
   (is (thrown? IllegalArgumentException (repeat 9223372036854775808N :value))))
 
+(deftest repeat-preserves-bounded-counts-and-normalizes-negative-counts
+  (let [r (checked "(defn bounded {:t/sig '[(s/int-in -3 4) :-> (s/coll-of string? :kind seq? :max-count 3)]} [n]
+  (repeat n \"word\"))
+(defn positive {:t/sig '[(s/int-in 2 5) :-> string?]} [n]
+  (first (repeat n \"word\")))
+(defn negative {:t/sig '[(s/int-in -6 0) :-> (s/coll-of string? :kind seq? :max-count 0)]} [n]
+  (repeat n \"word\"))
+(defn wide {:t/sig '[(s/int-in 2147483648 2147483651) :-> any?]} [n]
+  (repeat n \"word\"))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["(s/coll-of string? :kind seq? :max-count 3)" "string?"
+            "(s/coll-of t/never :kind seq? :max-count 0)"
+            "(s/coll-of string? :kind seq? :min-count 2147483648 :max-count 2147483650)"]
+           (mapv #(main/type-at r "length.clj" % 3) [3 5 7 9])))))
+
 (deftest repeatedly-checks-the-zero-arity-callback-when-it-can-run
   (let [r (checked "(first (repeatedly (fn [] \"word\")))
 (repeatedly 1.9 (fn [] \"word\"))
@@ -113,6 +129,28 @@
   (is (= [:value :value] (vec (repeatedly 1.9 (constantly :value)))))
   (is (empty? (repeatedly 0 42)))
   (is (thrown? clojure.lang.ArityException (first (repeatedly 2 inc)))))
+
+(deftest repeatedly-preserves-bounded-counts-and-skips-unused-callback-invocation
+  (let [r (checked "(defn mixed {:t/sig '[(s/int-in -3 4) :-> (s/coll-of string? :kind seq? :max-count 3)]} [n]
+  (repeatedly n (fn [] \"word\")))
+(defn positive {:t/sig '[(s/int-in 2 5) :-> string?]} [n]
+  (first (repeatedly n (fn [] \"word\"))))
+(defn empty-sequence {:t/sig '[(s/int-in -4 1) :-> nil?]} [n]
+  (first (repeatedly n :unused)))
+(defn eager-callback {:t/sig '[(s/int-in -4 1) :-> any?]} [n]
+  (repeatedly n (throw (Exception.))))
+(defn wide {:t/sig '[(s/int-in 2147483648 2147483651) :-> any?]} [n]
+  (repeatedly n (fn [] \"word\")))
+(defn invalid-callback {:t/sig '[(s/int-in 2 5) :-> any?]} [n]
+  (repeatedly n inc))")]
+    (is (= ["(s/coll-of string? :kind seq? :max-count 3)" "string?" "nil?" "t/never"
+            "(s/coll-of string? :kind seq? :min-count 2147483648 :max-count 2147483650)"]
+           (mapv #(main/type-at r "length.clj" % 3) [3 5 7 9 11])))
+    (is (= [[13 "TSP2554"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= [0 0 2 4] (mapv #(count (repeatedly % (constantly :value))) [-3 0 2 4])))
+  (is (empty? (repeatedly Long/MIN_VALUE (fn [] (throw (AssertionError.))))))
+  (is (thrown? IllegalStateException (repeatedly 0 (throw (IllegalStateException.))))))
 
 (deftest iterate-checks-the-callback-for-repeated-application
   (let [r (checked "(first (iterate inc 0))
@@ -346,6 +384,40 @@
   (is (= {:a 2 :b 1} (frequencies [:a :a :b])))
   (is (thrown? ClassCastException (subs (:a (frequencies [:a])) 0))))
 
+(deftest frequencies-uses-source-bounds-and-finite-key-domains
+  (let [r (checked "(s/def ::sources (s/coll-of #{:a :b} :kind vector? :min-count 3 :max-count 6))
+(defn number-of-keys {:t/sig '[::sources :-> (s/int-in 1 3)]} [items]
+  (count (frequencies items)))
+(defn counters {:t/sig '[(s/coll-of keyword? :kind vector? :max-count 5) :-> (s/map-of keyword? (s/int-in 1 6))]} [items]
+  (frequencies items))
+(defn exact-counter {:t/sig '[(s/coll-of #{:only} :kind vector? :count 4) :-> #{4}]} [items]
+  (:only (frequencies items)))
+(defn optional-counter {:t/sig '[(s/coll-of #{:only} :kind vector? :max-count 4) :-> (s/nilable (s/int-in 1 5))]} [items]
+  (:only (frequencies items)))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r))))
+  (is (= {:only 4} (frequencies [:only :only :only :only])))
+  (is (nil? (:only (frequencies [])))))
+
+(deftest frequencies-preserves-types-through-function-values
+  (let [r (checked "(let [tally frequencies] (:a (tally [:a :a :b])))
+(:b ((partial frequencies [:a :b :b])))
+((comp :a frequencies) [:a :a :a])
+(:a ((comp frequencies first) [[:a :a :b]]))
+(:a (apply frequencies [[:a :a :a :b]]))
+(let [tally frequencies] (get (apply tally [nil]) :absent :missing))
+(let [tally frequencies] (tally 42))
+(let [tally frequencies] (tally))
+(apply frequencies [[] []])")
+        rebound (checked "(let [tally frequencies] (tally [:a :a]))
+(with-redefs [frequencies (fn [] :replacement)]
+  (let [tally frequencies] (tally)))")]
+    (is (= ["2" "2" "3" "2" "3" ":missing"] (mapv #(at r %) (range 2 8))))
+    (is (= [[8 "TSP2345"] [9 "TSP2554"] [10 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= "t/unknown" (at rebound 2)))
+    (is (empty? (:diagnostics rebound)) (pr-str (:diagnostics rebound)))))
+
 (deftest zipmap-pairs-positions-and-uses-the-last-value-for-duplicates
   (let [api (parse/parse-string "values.clj" "(ns values (:require [clojure.spec.alpha :as s]))
 (s/fdef read-values :args (s/cat) :ret (s/tuple string? int?))
@@ -365,6 +437,24 @@
     (is (= ["2" ":fallback" ":fallback"] (mapv #(main/type-at r "client.clj" % 1) [5 6 7]))))
   (is (= {:word 2} (zipmap [:word :word] ["first" 2])))
   (is (thrown? IllegalArgumentException (zipmap :bad [1]))))
+
+(deftest zipmap-with-a-bounded-value-prefix-retains-possible-keys
+  (let [r (checked "(s/def ::values (s/coll-of string? :kind vector? :min-count 2 :max-count 3))
+(defn required {:t/sig '[::values :-> string?]} [xs]
+  (:a (zipmap [:a :b :a :c] xs)))
+(defn outside {:t/sig '[::values :-> nil?]} [xs]
+  (:c (zipmap [:a :b :a :c] xs)))
+(defn unique-count {:t/sig '[::values :-> #{2}]} [xs]
+  (count (zipmap [:a :b :a :c] xs)))
+(defn maybe-present {:t/sig '[(s/coll-of int? :kind vector? :min-count 1 :max-count 2) :-> (s/nilable int?)]} [xs]
+  (:b (zipmap [:a :b :c] xs)))
+(defn wrongly-certain {:t/sig '[(s/coll-of int? :kind vector? :min-count 1 :max-count 2) :-> int?]} [xs]
+  (:b (zipmap [:a :b :c] xs)))")]
+    (is (= [[12 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= [{:a "x" :b "y"} {:a "z" :b "y"}]
+         (mapv #(zipmap [:a :b :a :c] %) [["x" "y"] ["x" "y" "z"]]))))
 
 (deftest random-sample-preserves-bounds-for-deterministic-probabilities
   (let [r (checked "(second (random-sample 1 [0 \"word\"]))
@@ -606,6 +696,59 @@
         (pr-str (:diagnostics result))))
   (is (= :head (get [:head :middle :tail] 4294967296 :missing))))
 
+(deftest bounded-indices-prove-entry-presence-and-position-types
+  (let [result (checked "(defn found {:t/sig '[(s/int-in 1 3) :-> string?]} [i]
+  (val (find [42 \"one\" \"two\"] i)))
+(defn absent {:t/sig '[(s/int-in 3 8) :-> nil?]} [i]
+  (find [42 \"one\" \"two\"] i))
+(defn text-position {:t/sig '[(s/int-in 0 2) :-> #{true}]} [i]
+  (contains? \"😀\" i))
+(defn array-position {:t/sig '[(s/int-in 2 4) :-> #{false}]} [i]
+  (contains? (int-array 2) i))
+(defn wrapped {:t/sig '[(s/int-in 4294967296 4294967297) :-> boolean?]} [i]
+  (contains? [:head] i))")]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["nil?" "true" "false" "boolean?"]
+           (mapv #(main/type-at result "length.clj" % 3) [5 7 9 11]))))
+  (is (= ["one" "two"] (mapv #(val (find [42 "one" "two"] %)) [1 2])))
+  (is (contains? [:head] 4294967296)))
+
+(deftest bounded-index-reads-preserve-array-and-string-element-types
+  (let [result (checked "(s/def ::inside (s/int-in 0 2))
+(s/def ::partial (s/int-in 1 3))
+(s/def ::outside (s/int-in 2 4))
+(defn get-chars {:t/sig '[::inside :-> char?]} [index]
+  (get \"😀\" index :missing))
+(defn nth-chars {:t/sig '[::inside :-> char?]} [index]
+  (nth \"😀\" index :missing))
+(defn get-ints {:t/sig '[::inside :-> int?]} [index]
+  (get (int-array [1 2]) index :missing))
+(defn nth-ints {:t/sig '[::inside :-> int?]} [index]
+  (nth (int-array [1 2]) index :missing))
+(defn some-chars {:t/sig '[::partial :-> (t/or char? #{42})]} [index]
+  (nth (char-array \"ab\") index 42))
+(defn absent {:t/sig '[::outside :-> #{42}]} [index]
+  (nth (int-array [1 2]) index 42))
+(defn get-refs {:t/sig '[::inside :-> (s/nilable string?)]} [index]
+  (get (make-array String 2) index :missing))
+(defn nth-refs {:t/sig '[::inside :-> (s/nilable string?)]} [index]
+  (nth (make-array String 2) index :missing))
+(defn guarded {:t/sig '[(s/nilable string?) (s/int-in 0 5) :-> (t/or char? #{:outside})]} [text index]
+  (if (< index (count text)) (nth text index :missing) :outside))
+(defn partial-miss {:t/sig '[::partial :-> char?]} [index]
+  (nth \"😀\" index))
+(defn complete-miss {:t/sig '[::outside :-> char?]} [index]
+  (nth (char-array \"ab\") index))")
+        issues (:diagnostics result)]
+    (is (= [[24 "TSP330-02"] [26 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= ["index range 1 to 2 may be out of bounds for length 2"
+            "index range 2 to 3 is out of bounds for length 2"]
+           (mapv :message issues))))
+  (is (= [\a \b 42] (mapv #(nth "ab" % 42) (range 3))))
+  (is (= [nil nil 42] (mapv #(get (make-array String 2) % 42) (range 3)))))
+
 (deftest nth-without-default-distinguishes-possible-and-certain-range-failure
   (let [result (checked "(s/def ::row (s/tuple #{:head} #{:middle} #{:tail}))
 (defn partial-hit {:t/sig '[::row (s/int-in 2 5) :-> #{:tail}]} [row index]
@@ -727,14 +870,14 @@
     (is (= [[10 12 "TSP2345"] [11 1 "TSP2554"]]
            (mapv (juxt (comp :row :pos) (comp :col :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of int?)"
+    (is (= ["(s/coll-of integer?)"
             "(s/coll-of int?)"
             "(s/coll-of int?)"
             "(s/coll-of number?)"
-            "(s/coll-of int?)"
+            "(s/coll-of (s/int-in 1 5) :kind seq?)"
             "(s/coll-of int?)"
             "(s/coll-of number?)"
-            "(s/coll-of int?)"]
+            "(s/coll-of (s/int-in 4 5) :kind seq? :min-count 1)"]
            (mapv #(at r %) (range 2 10))))))
 
 (deftest reduce-uses-proven-collection-lengths
@@ -893,6 +1036,32 @@
         (pr-str issues)))
   (is (= ["seed" "step"] (vec (reduce concat ["seed"] [["step"]]))))
   (is (= {:keep "kept"} (reduce dissoc {:drop 42 :keep "kept"} [:drop]))))
+
+(deftest core-vector-reducers-preserve-bounded-source-positions
+  (let [r (checked "(nth (reduce conj [:seed] [1 \"ready\"]) 2)
+(nth (reduce clojure.core/conj [[:seed] 9 \"done\"]) 1)
+(nth (reduce conj [] '(1 :tail)) 1)
+(nth (reduce into [:seed] [[1] nil [\"ready\" :tail]]) 3)
+(count (reduce into [[:seed] [1] []]))
+(count (reduce conj [:seed] []))
+(nth (reduce conj [[:seed]]) 0)
+(count (reduce conj [] [1 2 3 4 5 6 7 8 9]))
+(defn typed-items {:t/sig '[(s/tuple int? string?) :-> string?]} [items]
+  (nth (reduce conj [:seed] items) 2))
+(nth (reduce conj [] [:a :b]) 2)
+(reduce conj 42 [1])")
+        trusted (checked "(reduce conj [] [#_(t/cast string?) (identity \"ready\") :tail])")
+        reduce-type (some (fn [{:keys [pos type]}]
+                            (when (= [2 1] ((juxt :row :col) pos)) type))
+                          (:types trusted))]
+    (is (= [[12 "TSP330-02"] [13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["\"ready\"" "9" ":tail" ":tail" "2" "1" ":seed" "int?"]
+           (mapv #(at r %) (range 2 10))))
+    (is (= :cast (t/assumption reduce-type))))
+  (is (= [:seed 9 "done"] (reduce conj [[:seed] 9 "done"])))
+  (is (= [:seed 1 "ready" :tail] (reduce into [:seed] [[1] nil ["ready" :tail]]))))
 
 (deftest reducer-invariants-preserve-fixed-vector-positions
   (let [result (checked "(defn cursor {:t/sig '[(s/coll-of t/unknown) :-> int?]} [keys]
@@ -1066,6 +1235,27 @@
             "(s/coll-of t/never :kind vector?)"
             "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :max-count 1)"]
            (mapv #(at r %) [2 3 4])))))
+
+(deftest partition-all-transducers-refine-bounded-capacities
+  (let [r (checked "(defn positive {:t/sig '[(s/coll-of int? :kind vector? :min-count 20 :max-count 25) (s/int-in 2 11) :-> any?]} [items capacity]
+  (into [] (partition-all capacity) items))
+(defn maybe-unsplit {:t/sig '[(s/int-in 0 4) :-> any?]} [capacity]
+  (into [] (partitionv-all capacity) [1 2 3 4 5]))
+(defn unsplit {:t/sig '[(s/int-in 0 1) :-> any?]} [capacity]
+  (into [] (partition-all capacity) [1 2 3 4 5]))
+(defn empty-source {:t/sig '[(s/int-in 0 4) :-> any?]} [capacity]
+  (into [] (partitionv-all capacity) []))
+(defn possibly-invalid {:t/sig '[(s/int-in -1 3) :-> any?]} [capacity]
+  (into [] (partition-all capacity) [1 2 3 4 5]))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 10) :kind vector? :min-count 2 :max-count 13)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 5) :kind vector? :min-count 1 :max-count 5)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 5) :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of t/never :kind vector?)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 5) :kind vector? :max-count 5)"]
+           (mapv #(main/type-at r "length.clj" % 3) [3 5 7 9 11]))))
+  (is (= [[[1 2 3 4 5]] [[1 2] [3 4] [5]]]
+         (mapv #(into [] (partitionv-all %) [1 2 3 4 5]) [0 2]))))
 
 (deftest partition-all-transducers-use-counts-from-another-namespace
   (let [api (parse/parse-string
@@ -1258,6 +1448,40 @@
     (is (= "::package" (main/type-at r "length.clj" 12 5)))
     (is (= [":missing" ":missing"] (mapv #(at r %) [15 16])))))
 
+(deftest comparator-preserves-a-proven-predicate-domain-and-result
+  (let [r (checked "(defn lexical? {:t/sig '[string? string? :-> boolean?]} [left right] (neg? (compare left right)))
+(defn always {:t/sig '[string? string? :-> #{:ordered}]} [left right] :ordered)
+(defn never-ordered {:t/sig '[string? string? :-> false?]} [left right] false)
+((comparator always) \"a\" \"b\")
+(apply (comparator never-ordered) [\"a\" \"b\"])
+(defn bounded {:t/sig '[:-> (s/int-in -1 2)]} [] ((comparator <) 1 2))
+(count (sort (comparator lexical?) [\"b\" \"a\"]))
+(sorted-set-by (comparator lexical?) \"b\" \"a\")
+((comparator lexical?) 1 \"b\")
+(sort (comparator lexical?) [1 2])
+(sorted-set-by (comparator lexical?) 1 2)
+(comparator (throw (Exception.)))
+(comparator)
+(comparator (fn [_ _] true))
+(defn takes-int-comparator {:t/sig '[[int? int? :-> int?] :-> nil?]} [f] nil)
+(takes-int-comparator (comparator lexical?))
+(defn asymmetric {:t/sig '[string? int? :-> boolean?]} [left right] false)
+(comparator asymmetric)
+(defn boxed {:t/sig '[string? string? :-> java.lang.Object]} [left right] false)
+(defn cannot-assume-truth {:t/sig '[:-> #{-1}]} [] ((comparator boxed) \"a\" \"b\"))")]
+    (is (= ["-1" "0" "2" "t/never" "t/unknown" "t/unknown"]
+           (mapv #(at r %) [5 6 8 13 15 19])))
+    (is (= [[10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"] [14 "TSP2554"] [17 "TSP2345"] [21 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (let [r (checked "(with-redefs-fn {#'comparator (fn [_] :replacement)} (fn [] nil))
+(comparator <)")]
+    (is (= "t/unknown" (at r 3))))
+  (let [compare-number (comparator <)]
+    (is (instance? java.util.Comparator compare-number))
+    (is (= [-1 0 1] [(compare-number 1 2) (compare-number 1 1) (compare-number 2 1)])))
+  (is (= -1 ((comparator (constantly 0)) :a :b))))
+
 (deftest sort-by-preserves-element-types-and-lengths
   (let [r (checked "(sort-by identity > [3 1 2])
 (sort-by identity [])
@@ -1267,7 +1491,7 @@
 (sort-by identity)
 (sort-by identity > [1] :extra)
 (sort-by identity (throw (Exception.)) [1])
-(sort-by #(inc %) [\"bad\"])
+(sort-by #(inc %) [\"bad\" \"worse\"])
 (s/def ::name string?)
 (s/def ::tool (s/keys :req-un [::name]))
 (s/def ::tools (s/coll-of ::tool :kind vector? :min-count 1 :max-count 3))
@@ -1287,6 +1511,33 @@
             "(s/coll-of java.lang.Character :kind seq? :min-count 2 :max-count 2)"
             "t/never"]
            (mapv #(at r %) [2 3 4 5 9])))))
+
+(deftest sorting-retains-singletons-and-checks-reachable-comparators
+  (let [r (checked "(first (sort [42]))
+(first (sort nil [:solo]))
+(first (sort-by #(inc %) nil [\"word\"]))
+(count (sort 42 []))
+(sort 42 [1])
+(sort (fn [_] 0) [1 2])
+(sort (fn [_ _] \"wrong\") [1 2])
+(sort-by identity nil [1 2])
+(sort-by (throw (Exception.)) [])
+(count (sort-by val > {:high 2 :low 1}))
+(defn mixed {:t/sig '[(s/or :single (s/tuple string?) :many (s/tuple int? int?)) :-> any?]} [xs]
+  (sort > xs))
+(first (sort (fn [x _] (inc x)) [:solo]))
+(sort-by (fn ^String [_] 42) [:solo])
+(sort (throw (Exception.)) [])")]
+    (is (= ["42" ":solo" "\"word\"" "0" "t/never" "2" ":solo" "t/never"]
+           (mapv #(at r %) [2 3 4 5 10 11 14 16])))
+    (is (= [[6 "TSP2345"] [7 "TSP2554"] [8 "TSP2345"] [9 "TSP2345"] [15 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (empty? (sort 42 [])))
+  (is (= ["word"] (vec (sort-by #(inc %) nil ["word"]))))
+  (is (= [:solo] (vec (sort (fn [x _] (inc x)) [:solo]))))
+  (is (thrown? ClassCastException (sort 42 [1])))
+  (is (thrown? NullPointerException (sort-by identity nil [1 2]))))
 
 (deftest sort-reads-the-collection-in-both-arities
   (let [r (checked "(sort [3 1 2])
@@ -1901,6 +2152,24 @@
   (is (= [[1 "ready"]] (vec (partitionv 2 [1 "ready" :tail]))))
   (is (= [[1 "ready"] ["ready" :tail]] (vec (partitionv 2 1 [1 "ready" :tail])))))
 
+(deftest partitionv-uses-bounded-widths-and-steps-for-complete-groups
+  (let [r (checked "(s/def ::source (s/coll-of int? :kind vector? :min-count 20 :max-count 25))
+(defn wide-explicit {:t/sig '[::source (s/int-in 2 11) (s/int-in 2 19) :-> any?]} [items width step]
+  (partitionv width step items))
+(defn wide-shared {:t/sig '[(s/coll-of int? :kind vector? :count 24) (s/int-in 2 12) :-> any?]} [items width]
+  (partitionv width items))
+(defn too-wide {:t/sig '[(s/int-in 2147483638 2147483648) :-> any?]} [width]
+  (partitionv width [:a :b :c :d :e]))
+(defn overlapping {:t/sig '[(s/tuple int? string? keyword?) (s/int-in 2 4) :-> (s/nilable string?)]} [items width]
+  (first (nth (partitionv width 1 items) 1 nil)))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["(s/coll-of (s/coll-of int? :kind vector? :min-count 2 :max-count 10) :kind seq? :min-count 1 :max-count 12)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 2 :max-count 11) :kind seq? :min-count 2 :max-count 12)"
+            "(s/coll-of t/never :kind seq? :max-count 0)"]
+           (mapv #(main/type-at r "length.clj" % 3) [4 6 8]))))
+  (is (= ["ready" nil]
+         (mapv #(first (nth (partitionv % 1 [1 "ready" :tail]) 1 nil)) [2 3]))))
+
 (deftest partitionv-all-keeps-exact-group-positions-and-transducer-bounds
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef chunks :args (s/cat :items (s/tuple int? string? keyword?)))
@@ -1954,7 +2223,7 @@
 (inc (first (second (split-at 1 [1 \"word\"]))))
 (split-at 1 42)
 (split-at 1)")]
-    (is (= ["string?" "\"whole\"" "\"whole\"" "nil?"]
+    (is (= ["[:string {:min 1}]" "\"whole\"" "\"whole\"" "nil?"]
            (mapv #(at r %) (range 2 6))))
     (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
@@ -2019,6 +2288,35 @@
   (is (= [1 3 5] (into [] (take-nth -2) [1 2 3 4 5])))
   (is (thrown? ArithmeticException (into [] (take-nth 0) [1]))))
 
+(deftest range-refines-lengths-and-elements-for-fixed-integer-arguments
+  (let [r (checked "(count (range 5))
+(nth (range 2 9 2) 2)
+(nth (range 9 2 -3) 2)
+(count (range 8 3))
+(count (range 3 3 0))
+(first (range 4 2 0))
+(defn rising {:t/sig '[(s/int-in 0 2) (s/int-in 5 8) (s/int-in 2 4) :-> (s/int-in 2 5)]} [start end step]
+  (count (range start end step)))
+(defn falling {:t/sig '[(s/int-in 8 10) (s/int-in 1 4) (s/int-in -3 -1) :-> (s/int-in 2 5)]} [start end step]
+  (count (range start end step)))
+(defn element {:t/sig '[(s/int-in 5 8) :-> (s/int-in 3 7)]} [end]
+  (first (range 3 end)))
+(count (range 9223372036854775807 9223372036854775806 -1))
+(count (range 0 9223372036854775807 9223372036854775807))
+(count ((partial range 2) 5))
+(count (apply range [2 10 3]))
+(range 9223372036854775806 9223372036854775810N)
+(defn mixed {:t/sig '[(s/int-in -2 3) :-> (s/coll-of (s/int-in 1 5) :kind seq?)]} [step]
+  (range 4 0 step))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["5" "6" "3" "0" "0" "(s/int-in 4 5)" "1" "1" "3" "3" "(s/coll-of integer?)"]
+           (mapv #(at r %) [2 3 4 5 6 7 14 15 16 17 18])))
+    (is (= ["(s/int-in 2 5)" "(s/int-in 2 5)" "(s/int-in 3 7)"]
+           (mapv #(main/type-at r "length.clj" % 3) [9 11 13]))))
+  (is (= [4 4 4] (vec (take 3 (range 4 2 0)))))
+  (is (= [9 6 3] (vec (range 9 2 -3))))
+  (is (instance? clojure.lang.BigInt (nth (range 9223372036854775806 9223372036854775810N) 2))))
+
 (deftest take-nth-refines-bounded-strides
   (let [result (checked "(s/def ::items (s/tuple #{:head} #{:one} #{:two} #{:three} #{:four}))
 (defn second-item {:t/sig '[::items (s/int-in 2 4) :-> #{:two :three}]} [items step]
@@ -2036,6 +2334,69 @@
         (pr-str (:diagnostics result))))
   (is (= [[:head :two :four] [:head :three]] (mapv #(vec (take-nth % [:head :one :two :three :four])) [2 3])))
   (is (= [:head :head :head] (vec (take 3 (take-nth -2 [:head :tail]))))))
+
+(deftest take-nth-transducer-refines-bounded-strides
+  (let [r (checked "(s/def ::items (s/coll-of keyword? :kind vector? :min-count 20 :max-count 30))
+(s/def ::strided (s/coll-of keyword? :kind vector? :min-count 2 :max-count 15))
+(defn positive {:t/sig '[::items (s/int-in 2 19) :-> ::strided]} [items step]
+  (into [] (take-nth step) items))
+(defn negative {:t/sig '[::items (s/int-in -18 -1) :-> ::strided]} [items step]
+  (into [] (take-nth step) items))
+(defn mixed {:t/sig '[::items (s/int-in -3 4) :-> (s/coll-of keyword? :kind vector? :min-count 7 :max-count 30)]} [items step]
+  (into [] (take-nth step) items))
+(defn too-tight {:t/sig '[::items (s/int-in 2 19) :-> (s/coll-of keyword? :kind vector? :max-count 14)]} [items step]
+  (into [] (take-nth step) items))
+(defn zero-stride {:t/sig '[(s/int-in 0 1) :-> any?]} [step]
+  (into [] (take-nth step) [:a]))
+(defn no-items {:t/sig '[(s/int-in 0 1) :-> #{0}]} [step]
+  (count (into [] (take-nth step) [])))
+(into [] (comp (take 0) (take-nth 0)) [:a])
+(into [] (comp (take-nth 0) (take 0)) [:a])")]
+    (is (= [[11 "TSP330-01"] [13 "TSP2345"] [17 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= [3 3 2 2] (mapv #(count (into [] (take-nth %) [:a :b :c :d :e])) [2 -2 3 -3])))
+  (is (= [:a] (into [] (take-nth Long/MIN_VALUE) [:a :b :c])))
+  (is (= [] (into [] (take-nth 0) [])))
+  (is (= [] (into [] (comp (take 0) (take-nth 0)) [:a])))
+  (is (thrown? ArithmeticException (into [] (comp (take-nth 0) (take 0)) [:a]))))
+
+(deftest take-and-drop-transducers-keep-bounded-counts
+  (let [r (checked "(s/def ::items (s/coll-of keyword? :kind vector? :min-count 8 :max-count 10))
+(defn clip {:t/sig '[::items (s/int-in 2 5) :-> (s/coll-of keyword? :kind vector? :min-count 2 :max-count 4)]} [items amount]
+  (into [] (take amount) items))
+(defn skip {:t/sig '[::items (s/int-in 2 5) :-> (s/coll-of keyword? :kind vector? :min-count 4 :max-count 8)]} [items amount]
+  (into [] (drop amount) items))
+(defn negative {:t/sig '[(s/int-in -4 1) :-> (s/coll-of int? :kind vector? :max-count 0)]} [amount]
+  (into [] (comp (take amount) (map inc)) [:unused]))
+(defn huge {:t/sig '[(s/int-in 2147483648 2147483650) :-> #{0}]} [amount]
+  (count (into [] (drop amount) [:a :b])))
+(defn too-tight {:t/sig '[::items (s/int-in -2 5) :-> (s/coll-of keyword? :kind vector? :max-count 9)]} [items amount]
+  (into [] (drop amount) items))")]
+    (is (= [[12 "TSP330-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= [[0 8] [2 6] [4 4]]
+         (mapv (fn [amount]
+                 [(count (into [] (take amount) (range 8)))
+                  (count (into [] (drop amount) (range 8)))])
+               [-2 2 4]))))
+
+(deftest interpose-and-partition-by-transducers-preserve-nonempty-counts
+  (let [r (checked "(s/def ::items (s/coll-of int? :kind vector? :min-count 2 :max-count 5))
+(s/def ::group (s/coll-of int? :kind vector? :min-count 1 :max-count 5))
+(defn pad {:t/sig '[::items :-> (s/coll-of int? :kind vector? :min-count 3 :max-count 9)]} [items]
+  (into [] (interpose 0) items))
+(defn groups {:t/sig '[::items :-> (s/coll-of ::group :kind vector? :min-count 1 :max-count 5)]} [items]
+  (into [] (partition-by odd?) items))
+(defn small-groups {:t/sig '[::items :-> (s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :min-count 1 :max-count 2)]} [items]
+  (into [] (comp (take 2) (partition-by odd?)) items))
+(count (into [] (interpose :separator) [:a :b :c]))
+(count (into [] (partition-by odd?) []))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["5" "0"] (mapv #(at r %) [10 11]))))
+  (is (= [1 0 3 0 2] (into [] (interpose 0) [1 3 2])))
+  (is (= [[1 3] [2 4] [5]] (into [] (partition-by odd?) [1 3 2 4 5]))))
 
 (deftest interleave-keeps-row-order-and-stops-at-the-shortest-source
   (let [r (checked "(second (interleave [1] [\"word\" :unused]))
@@ -2284,7 +2645,7 @@
         (pr-str (:diagnostics r)))
     (is (= ["java.lang.Character" "nil?" "java.lang.Character" "nil?" "nil?" "nil?"
             "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"
-            "(s/coll-of t/never :kind seq? :max-count 0)" "int?"]
+            "(s/coll-of t/never :kind seq? :max-count 0)" "(s/int-in -2147483648 2147483648)"]
            (mapv #(at r %) (range 2 11))))))
 
 (deftest array-sequences-preserve-length-and-component-across-namespaces
@@ -2425,9 +2786,27 @@
     (is (= [[6 "TSP2345"] [7 "TSP2554"] [8 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["(s/map-of keyword? (s/coll-of int? :kind vector? :min-count 1 :max-count 2))"
+    (is (= ["(s/keys :req [:bucket])"
             ":missing" ":missing" "t/never"]
            (mapv #(at r %) (range 2 6))))))
+
+(deftest group-by-bounds-finite-domains-and-single-key-buckets
+  (let [r (checked "(count (group-by str [1 2 3]))
+(count (group-by odd? [1 2 3]))
+(defn finite-domain {:t/sig '[(s/coll-of int?) :-> any?]} [items]
+  (count (group-by (fn [item] (if (odd? item) :odd :even)) items)))
+(defn required-bucket {:t/sig '[(s/coll-of int? :kind vector? :min-count 2 :max-count 4) :-> any?]} [items]
+  (get (group-by (fn [_] :bucket) items) :bucket))
+(defn optional-bucket {:t/sig '[(s/coll-of int? :kind vector? :max-count 4) :-> any?]} [items]
+  (get (group-by (fn [_] :bucket) items) :bucket))
+(count (group-by (fn [_] 1.0) [1 2 3]))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["(s/int-in 1 4)" "(s/int-in 1 3)" "(s/int-in 1 4)"]
+           (mapv #(at r %) [2 3 10])))
+    (is (= ["(s/int-in 0 3)"
+            "(s/coll-of int? :kind vector? :min-count 2 :max-count 4)"
+            "(s/nilable (s/coll-of int? :kind vector? :min-count 1 :max-count 4))"]
+           (mapv #(main/type-at r "length.clj" % 3) [5 7 9])))))
 
 (deftest apply-checks-key-selection-with-tuple-and-nonempty-tails
   (let [provider (parse/parse-string "provider.clj" "(ns provider (:require [clojure.spec.alpha :as s]))
@@ -2462,6 +2841,18 @@
         (pr-str (:diagnostics r)))
     (is (= [":only" "#{\"a\" \"bb\"}" "string?" "#{1 2}"]
            (mapv #(at r %) (range 2 6))))))
+
+(deftest key-selection-prunes-rows-with-dominated-fixed-integer-scores
+  (let [r (checked "(:winner (max-key :score {:score 3 :winner :low} {:score 9 :winner :high}))
+(:winner (max-key :score {:score 9 :winner :left} {:score 9 :winner :right}))
+(:winner (apply min-key :score [{:score 3 :winner :low} {:score 9 :winner :high}]))
+(defn guaranteed {:t/sig '[(s/int-in 1 5) :-> #{:high}]} [score]
+  (:winner (max-key :score {:score score :winner :maybe} {:score 5 :winner :high})))
+(defn overlapping {:t/sig '[(s/int-in 3 7) :-> #{:maybe :high}]} [score]
+  (:winner (max-key :score {:score score :winner :maybe} {:score 5 :winner :high})))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= [":high" ":right" ":low"] (mapv #(at r %) (range 2 5)))))
+  (is (= :right (:winner (min-key :score {:score 3 :winner :left} {:score 3 :winner :right})))))
 
 (deftest min-key-checks-all-candidates-and-keeps-their-result-type
   (let [r (checked "(min-key 42 \"only\")
@@ -3483,6 +3874,73 @@
            (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest bounded-jvm-array-sizes-refine-lengths-and-definite-index-failures
+  (let [r (checked "(defn primitive-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (alength (int-array n)))
+(defn initialized-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (alength (float-array n 1.0)))
+(defn mixed-sign {:t/sig '[(s/int-in -2 3) :-> (s/int-in 0 3)]} [n]
+  (alength (aclone (object-array n))))
+(defn zero-only-return {:t/sig '[(s/int-in -2 1) :-> #{0}]} [n]
+  (alength (object-array n)))
+(defn out-of-int-range {:t/sig '[(s/int-in 2147483646 2147483649) :-> any?]} [n]
+  (alength (int-array n)))
+(defn reflect-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (java.lang.reflect.Array/getLength (object-array n)))
+(defn definite-read {:t/sig '[(s/int-in 2 5) :-> any?]} [n]
+  (aget (int-array n) 4))
+(defn definite-store {:t/sig '[(s/int-in 2 5) :-> any?]} [n]
+  (aset-int (int-array n) 4 42))
+(defn possible-read {:t/sig '[(s/int-in 2 5) :-> int?]} [n]
+  (aget (int-array n) 3))
+(defn correlated {:t/sig '[(s/int-in 1 5) boolean? :-> int?]} [n flag]
+  (aget (if flag (int-array n) (long-array 12)) (if flag 0 5)))")]
+    (is (= [[15 "TSP330-02"] [17 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= "array index 4 is out of bounds for maximum length 4" (:message (first (:diagnostics r)))))
+    (is (= ["(s/int-in 2 5)" "(s/int-in 2 5)" "(s/int-in 0 3)" "0" "int?" "(s/int-in 2 5)"
+            "t/never" "t/never" "int?"]
+           (mapv #(main/type-at r "length.clj" % 3) (range 3 20 2)))))
+  (is (= [2 3 4] (mapv #(alength (int-array %)) [2 3 4])))
+  (is (thrown? NegativeArraySizeException (object-array -1))))
+
+(deftest array-construction-and-eduction-preserve-source-count-ranges
+  (let [r (checked "(s/def ::ints (s/coll-of int? :kind vector? :min-count 2 :max-count 4))
+(s/def ::text (s/and string? #(<= 2 (count %) 4)))
+(defn from-vector {:t/sig '[::ints :-> (s/int-in 2 5)]} [values]
+  (alength (int-array values)))
+(defn from-string {:t/sig '[::text :-> (s/int-in 2 5)]} [text]
+  (alength (char-array text)))
+(defn from-array {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (alength (object-array (int-array n))))
+(defn same-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (count (into [] (eduction (map inc) (int-array n)))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= (repeat 4 "(s/int-in 2 5)")
+           (mapv #(main/type-at r "length.clj" % 3) [5 7 9 11]))))
+  (is (= 2 (alength (char-array "😀"))))
+  (is (= [1 1] (into [] (eduction (map inc) (int-array 2))))))
+
+(deftest jvm-array-index-ranges-report-only-definite-failures
+  (let [r (checked "(defn high {:t/sig '[(s/int-in 2 5) (s/int-in 4 8) :-> any?]} [n i]
+  (aget (int-array n) i))
+(defn negative {:t/sig '[(s/int-in -4 0) :-> any?]} [i]
+  (aset-int (int-array 4) i 42))
+(defn possible {:t/sig '[(s/int-in 0 2) :-> int?]} [i]
+  (aget (int-array 1) i))
+(defn outside-int {:t/sig '[(s/int-in 4294967296 4294967298) :-> int?]} [i]
+  (aget (int-array 2) i))
+(defn matrix-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (alength (make-array Integer/TYPE n 2)))
+(defn empty-range {:t/sig '[(s/int-in -2 2) :-> any?]} [i]
+  (aget (int-array 0) i))")]
+    (is (= [[3 "TSP330-02"] [5 "TSP330-02"] [13 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["t/never" "t/never" "int?" "int?" "(s/int-in 2 5)" "t/never"]
+           (mapv #(main/type-at r "length.clj" % 3) (range 3 14 2))))))
+
 (deftest aget-uses-the-jvm-component-and-checks-indices
   (let [r (checked "(aget (byte-array [1]) 0)
 (aget (char-array [\\a]) 0)
@@ -3595,6 +4053,23 @@
     (is (= root (first files)))
     (is (not (counted? files))))
   (is (thrown? NullPointerException (first (file-seq nil)))))
+
+(deftest line-seq-describes-buffered-reader-lines-and-end-of-file
+  (let [r (checked "(defn read-first {:t/sig '[java.io.BufferedReader :-> (s/nilable string?)]} [reader]
+  (first (line-seq reader)))
+(defn first-upper {:t/sig '[java.io.BufferedReader :-> (s/nilable string?)]} [reader]
+  (when-let [lines (line-seq reader)] (str/upper-case (first lines))))
+(line-seq (java.io.StringReader. \"text\"))
+(line-seq nil)
+(line-seq)")]
+    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (with-open [reader (java.io.BufferedReader. (java.io.StringReader. "first\n"))]
+    (let [lines (line-seq reader)]
+      (is (instance? clojure.lang.Cons lines))
+      (is (= ["first"] (vec lines)))
+      (is (nil? (line-seq reader))))))
 
 (deftest java-sequence-adapters-check-inputs-and-emptiness
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]) (:import [java.util Enumeration Iterator]))
@@ -3783,7 +4258,7 @@
 (defn mixed-box [flag]
   (aset (into-array Long [nil]) 0 (if flag (alength (int-array 3)) 3)))" {})]
     (is (= ["3" "1" "2" "2" "2" "0"] (mapv #(at r %) (range 2 8))))
-    (is (= ["1" "int?" "int?" "int?"]
+    (is (= ["1" "(s/int-in 1 3)" "int?" "int?"]
            (mapv #(main/type-at r "length.clj" % 3) [9 11 13 15])))
     (is (= ["TSP210-01"] (codes r)) (pr-str (:diagnostics r)))))
 
@@ -3801,6 +4276,39 @@
     (is (= [[6 "TSP330-02"] [7 "TSP2345"] [9 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
+
+(deftest arrays-copy-preserves-bounded-result-lengths
+  (let [r (checked "(defn copied {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (alength (java.util.Arrays/copyOf (int-array 1) (int n))))
+(defn copied-range {:t/sig '[(s/int-in 1 3) (s/int-in 3 6) :-> (s/int-in 1 5)]} [from to]
+  (alength (java.util.Arrays/copyOfRange (int-array 4) (int from) (int to))))
+(defn reverse-range {:t/sig '[(s/int-in 3 5) (s/int-in 0 3) :-> any?]} [from to]
+  (java.util.Arrays/copyOfRange (int-array 4) (int from) (int to)))
+(defn missing-source {:t/sig '[(s/int-in 1 3) (s/int-in 3 5) :-> any?]} [n from]
+  (java.util.Arrays/copyOfRange (int-array n) (int from) 6))
+(defn negative-size {:t/sig '[(s/int-in -3 0) :-> any?]} [n]
+  (java.util.Arrays/copyOf (int-array 4) (int n)))
+(defn clipped-size {:t/sig '[(s/int-in -2 3) :-> (s/int-in 0 3)]} [n]
+  (alength (java.util.Arrays/copyOf (int-array 4) (int n))))
+(defn clipped-source {:t/sig '[(s/int-in 2 6) (s/int-in 6 9) :-> (s/int-in 4 7)]} [from to]
+  (alength (java.util.Arrays/copyOfRange (int-array 2) (int from) (int to))))
+(defn clipped-start {:t/sig '[(s/int-in -2 2) (s/int-in 3 6) :-> (s/int-in 2 6)]} [from to]
+  (alength (java.util.Arrays/copyOfRange (int-array 4) (int from) (int to))))
+(defn negative-end {:t/sig '[(s/int-in -3 0) :-> any?]} [to]
+  (java.util.Arrays/copyOfRange (int-array 1) 0 (int to)))
+(defn clipped-end {:t/sig '[(s/int-in -2 4) :-> (s/int-in 0 3)]} [to]
+  (alength (java.util.Arrays/copyOfRange (int-array 4) 1 (int to))))
+(alength (java.util.Arrays/copyOfRange (int-array 1) 1 -2147483648))")]
+    (is (= [[7 "TSP2345"] [9 "TSP330-02"] [11 "TSP2345"] [19 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["(s/int-in 2 5)" "(s/int-in 1 5)" "t/never" "t/never" "t/never" "(s/int-in 0 3)"
+            "(s/int-in 4 7)" "(s/int-in 2 6)" "t/never" "(s/int-in 0 3)"]
+           (mapv #(main/type-at r "length.clj" % 3) [3 5 7 9 11 13 15 17 19 21])))
+    (is (= "int?" (at r 22))))
+  (is (= 4 (alength (java.util.Arrays/copyOfRange (int-array 1) 0 4))))
+  (is (= 0 (alength (java.util.Arrays/copyOfRange (int-array 1) 1 1))))
+  (is (thrown? IndexOutOfBoundsException (java.util.Arrays/copyOfRange (int-array 1) 2 3))))
 
 (deftest arrays-copy-checks-and-preserves-the-explicit-destination-class
   (let [r (checked "(alength (java.util.Arrays/copyOf (object-array [nil]) 3 String/1))
@@ -4065,14 +4573,17 @@
 (s/fdef shadowed :args (s/cat :xs (s/coll-of string? :kind vector?)) :ret string?)
 (defn shadowed [xs]
   (let [count (fn [_] 2)]
-    (if (= 2 (count xs)) (second xs) \"other\")))
-(s/fdef rebound :args (s/cat :xs (s/coll-of string? :kind vector?)) :ret string?)
+    (if (= 2 (count xs)) (second xs) \"other\")))")
+        rebound (checked "(s/fdef rebound :args (s/cat :xs (s/coll-of string? :kind vector?)) :ret string?)
 (defn rebound [xs]
   (with-redefs [clojure.core/count (fn [_] 2)]
     (if (= 2 (count xs)) (second xs) \"other\")))")]
-    (is (= [[8 "TSP2322"] [11 "TSP2322"] [15 "TSP2322"]]
+    (is (= [[8 "TSP2322"] [11 "TSP2322"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
+    (is (= [[4 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics rebound)))
+        (pr-str (:diagnostics rebound)))
     (is (= "(t/or (s/coll-of string? :kind vector? :min-count 1 :max-count 1) (s/coll-of string? :kind vector? :min-count 3 :max-count 3))"
            (main/type-at r "length.clj" 5 5)))))
 
@@ -4177,20 +4688,31 @@
 (defn shadowed [xs]
   (let [empty? (fn [_] false)]
     (if (empty? xs) \"none\" (first xs))))
+(s/fdef via-binding :args (s/cat :xs ::names) :ret string?)
+(defn via-binding [xs] (if-let [nothing? (empty? xs)] \"none\" (first xs)))
+(let [xs [:item]] (if-some [nothing? (empty? xs)] nothing? (subs 42 0)))
+(defn wrapped-empty? {:t/sig '[::names :-> boolean?]} [xs] (empty? xs))
+(let [xs []] (if (wrapped-empty? xs) :empty (subs 42 0)))" opts)
+          rebound (checked "(s/def ::names (s/coll-of string? :kind vector? :max-count 3))
 (s/fdef rebound :args (s/cat :xs ::names) :ret string?)
 (defn rebound [xs]
   (with-redefs [clojure.core/empty? (fn [_] false)]
     (if (empty? xs) \"none\" (first xs))))
-(s/fdef via-binding :args (s/cat :xs ::names) :ret string?)
-(defn via-binding [xs] (if-let [nothing? (empty? xs)] \"none\" (first xs)))
-(let [xs [:item]] (if-some [nothing? (empty? xs)] nothing? (subs 42 0)))" opts)]
-      (is (= [[17 "TSP2322"] [20 "TSP2322"] [24 "TSP2322"]]
+(defn wrapped-empty? {:t/sig '[::names :-> boolean?]} [xs] (empty? xs))
+(let [xs []] (if (empty? xs) :empty :other))
+(let [xs [:item]] (if (empty? xs) :empty :other))
+(let [xs []] (if (wrapped-empty? xs) :empty :other))" opts)]
+      (is (= [[17 "TSP2322"] [20 "TSP2322"]]
              (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
           (pr-str (:diagnostics r)))
+      (is (= [[5 "TSP2322"]]
+             (mapv (juxt (comp :row :pos) :code) (:diagnostics rebound)))
+          (pr-str (:diagnostics rebound)))
+      (is (= (repeat 3 "#{:empty :other}") (mapv #(at rebound %) [8 9 10])))
       (is (= ["(s/coll-of string? :kind vector? :max-count 0)"
               "(s/coll-of string? :kind vector? :min-count 1 :max-count 3)"]
              (mapv #(main/type-at r "length.clj" % 7) [12 13])))
-      (is (= [":empty" ":item"] (mapv #(at r %) [14 15]))))))
+      (is (= [":empty" ":item" ":empty"] (mapv #(at r %) [14 15 26]))))))
 
 (deftest tails-and-destructuring-preserve-position-and-presence
   (let [r (checked "(seq [])

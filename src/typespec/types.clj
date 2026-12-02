@@ -121,6 +121,20 @@
 
 (declare ^:private join-java-map-content)
 
+(defn- join-array-length [result left right]
+  (let [bounds (fn [array]
+                 (if-some [size (:array-length array)]
+                   [size size]
+                   (length/bounds array)))
+        [left-lo left-hi] (bounds left)
+        [right-lo right-hi] (bounds right)
+        lower (min left-lo right-lo)
+        upper (when (and left-hi right-hi) (max left-hi right-hi))
+        result (dissoc result :array-length :min-count :max-count)]
+    (if (= lower upper)
+      (assoc result :array-length lower)
+      (length/with-bounds result lower upper))))
+
 (defn union [& ts]
   (let [[flat nullable?]
         (loop [xs (seq ts) seen {} out [] nullable? false]
@@ -138,12 +152,15 @@
                                  #(cond-> %
                                     (:platform x) (assoc :platform true)
                                     (not (:generic-failure x)) (dissoc :generic-failure)
+                                    (and (::exact-jvm-class (meta %)) (not (::exact-jvm-class (meta x))))
+                                    (vary-meta dissoc ::exact-jvm-class)
                                     (not (:exact-array? x)) (dissoc :exact-array?)
                                     (not (:fixed-int? x)) (dissoc :fixed-int?)
                                     (not= (:java-boxed-class %) (:java-boxed-class x)) (dissoc :java-boxed-class)
                                     (and (:iterate-seed %) (:iterate-seed x)) (update :iterate-seed union (:iterate-seed x))
                                     (not (:iterate-seed x)) (dissoc :iterate-seed)
-                                    (not= (:array-length %) (:array-length x)) (dissoc :array-length)
+                                    (and (= :class (:t x)) (str/starts-with? (:name x) "["))
+                                    (join-array-length % x)
                                     (not= (:regex-groups %) (:regex-groups x)) (dissoc :regex-groups :regex-required-groups)
                                     (and (= (:regex-groups %) (:regex-groups x))
                                          (not= (:regex-required-groups %) (:regex-required-groups x)))
@@ -1593,7 +1610,7 @@
          (map class-type (into ["clojure.lang.Seqable" "java.lang.Iterable" "java.lang.CharSequence" "java.util.Map"]
                               array-class-names))))
 
-(def ^:private count-input-type
+(def count-input-type
   (apply union nil-t
          (map class-type (into ["clojure.lang.Counted" "clojure.lang.IPersistentCollection"
                                 "java.lang.CharSequence" "java.util.Collection" "java.util.Map" "java.util.Map$Entry"]

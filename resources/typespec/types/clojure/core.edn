@@ -22,6 +22,12 @@
  clojure.core/bigdec     [(t/or number? string? (t/class "[C")) :-> java.math.BigDecimal]
  clojure.core/inc        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
  clojure.core/dec        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
+ clojure.core/unchecked-inc ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
+ clojure.core/unchecked-dec ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
+ clojure.core/unchecked-negate ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
+ clojure.core/unchecked-add ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
+ clojure.core/unchecked-subtract ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
+ clojure.core/unchecked-multiply ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
  ;; Clojure 1.11+: Numbers/abs preserves integer inputs; ratios stay numeric.
  clojure.core/abs        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
  clojure.core/+          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
@@ -55,18 +61,32 @@
  clojure.core/quot       ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
  clojure.core/rem        ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
  clojure.core/mod        ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
+ clojure.core/bit-and    [int? int? & int? :-> int?]
+ clojure.core/bit-or     [int? int? & int? :-> int?]
+ clojure.core/bit-xor    [int? int? & int? :-> int?]
+ clojure.core/bit-and-not [int? int? & int? :-> int?]
+ clojure.core/bit-not    [int? :-> int?]
+ clojure.core/bit-clear  [int? int? :-> int?]
+ clojure.core/bit-set    [int? int? :-> int?]
+ clojure.core/bit-flip   [int? int? :-> int?]
+ clojure.core/bit-test   [int? int? :-> boolean?]
+ clojure.core/bit-shift-left [int? int? :-> int?]
+ clojure.core/bit-shift-right [int? int? :-> int?]
+ clojure.core/unsigned-bit-shift-right [int? int? :-> int?]
  clojure.core/zero?      [number? :-> boolean?]
  clojure.core/pos?       [number? :-> boolean?]
  clojure.core/neg?       [number? :-> boolean?]
  clojure.core/even?      [number? :-> boolean?]
  clojure.core/odd?       [number? :-> boolean?]
  clojure.core/count      [t/count-input :-> int?]
+ clojure.core/frequencies [any? :-> (s/map-of any? pos-int?)]
  clojure.core/subvec     ([vector? number? :-> vector?]
                          [vector? number? number? :-> vector?])
  clojure.core/counted?   [any? :-> boolean?]
  clojure.core/list       [& any? :-> list?]
  clojure.core/rseq       [clojure.lang.Reversible :-> (s/nilable seq?)]
  clojure.core/file-seq   [java.io.File :-> (s/coll-of java.io.File :kind seq? :min-count 1)]
+ clojure.core/line-seq   [java.io.BufferedReader :-> (s/nilable (s/coll-of string? :kind seq? :min-count 1))]
  clojure.core/iterator-seq    [java.util.Iterator :-> (s/nilable (s/coll-of t/unknown :kind seq? :min-count 1))]
  clojure.core/enumeration-seq [java.util.Enumeration :-> (s/nilable (s/coll-of t/unknown :kind seq? :min-count 1))]
  clojure.core/subs       ([string? int? :-> string?] [string? int? int? :-> string?])
@@ -187,11 +207,15 @@
  clojure.core/push-thread-bindings [clojure.lang.Associative :-> nil?]
  clojure.core/pop-thread-bindings  [:-> nil?]
  clojure.core/with-bindings* [clojure.lang.Associative clojure.lang.IFn & any? :-> t/unknown]
- clojure.core/range      ([:-> (s/coll-of int?)]
-                          [number? :-> (s/coll-of int?)]
-                          [int? number? :-> (s/coll-of int?)]
+ clojure.core/range      ([:-> (s/coll-of integer?)]
+                          [int? :-> (s/coll-of int?)]
+                          [number? :-> (s/coll-of integer?)]
+                          [int? int? :-> (s/coll-of int?)]
+                          [int? number? :-> (s/coll-of integer?)]
                           [number? number? :-> (s/coll-of number?)]
-                          [int? number? int? :-> (s/coll-of int?)]
+                          [int? int? int? :-> (s/coll-of int?)]
+                          [int? number? int? :-> (s/coll-of integer?)]
                           [number? number? number? :-> (s/coll-of number?)])
  clojure.core/keys       [any? :-> (s/nilable (s/coll-of any?))]
+ clojure.core/meta       [any? :-> (s/nilable map?)]
  clojure.core/vals       [any? :-> (s/nilable (s/coll-of any?))]}

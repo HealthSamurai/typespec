@@ -147,6 +147,60 @@
           (str/join (into-array Object [:k 2])) (str/join nil)]))
   (is (thrown? IllegalArgumentException (str/join 42))))
 
+(deftest join-propagates-utf16-widths-and-collection-bounds
+  (let [source (parse/parse-string "join.clj"
+                 "(ns joined (:require [clojure.string :as str :refer [join]] [clojure.spec.alpha :as s]))
+(count (join \"😀\" [\"a\" nil \"é\"]))
+(count (str/join \"😀\"))
+(count (str/join \"-\" \"😀\"))
+(count (str/join nil [\"a\" \"😀\"]))
+(count (str/join nil))
+(count (str/join [1 false :x]))
+(count (str/join (Object.) [\"abc\"]))
+(str/join [(Object.)])
+(count (str/join ^java.util.List [\"abc\"]))
+(defn bounded {:t/sig '[(s/coll-of #{\"xy\"} :kind vector? :min-count 2 :max-count 4) :-> (s/int-in 5 12)]} [items]
+  (count (str/join \",\" items)))
+(defn overflow {:t/sig '[(s/coll-of #{\"ab\"} :kind vector? :min-count 1073741824) :-> any?]} [items]
+  (str/join items))")
+        rebound (parse/parse-string "rebound-join.clj"
+                  "(ns rebound-join (:require [clojure.string :as str]))
+(str/join [\"abc\"])
+(with-redefs [clojure.core/str (fn [& _] \"replacement\")] nil)")
+        result (check/check-files [source] {})
+        rebound-result (check/check-files [rebound] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["6" "2" "3" "3" "0" "8" "3" "string?" "int?"]
+           (mapv #(main/type-at result "join.clj" % 1) (range 2 11))))
+    (is (= "(s/int-in 5 12)" (main/type-at result "join.clj" 12 3)))
+    (is (= "t/never" (main/type-at result "join.clj" 14 3)))
+    (is (= "string?" (main/type-at rebound-result "rebound-join.clj" 2 1))))
+  (is (= [6 2 3 3] (mapv count [(str/join "😀" ["a" nil "é"])
+                                 (str/join "😀")
+                                 (str/join "-" "😀")
+                                 (str/join nil ["a" "😀"])]))))
+
+(deftest stringification-preserves-literal-and-ranged-widths
+  (let [source (parse/parse-string "stringify.clj"
+                 "(ns stringify (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
+(s/def ::prefix (s/and string? #(<= 3 (count %))))
+(count (str :a 'thing false nil 17))
+(count (apply str [nil -7 :tag]))
+(defn decimal {:t/sig '[(s/int-in -99 200) :-> (s/int-in 4 7)]} [n]
+  (count (str \"id=\" n)))
+(defn decimals {:t/sig '[(s/int-in -99 200) :-> (s/int-in 3 8)]} [n]
+  (count (str/join \",\" (repeat 2 n))))
+(defn prefix {:t/sig '[any? :-> ::prefix]} [x]
+  (str \"abc\" x))
+(defn width {:t/sig '[any? :-> (s/int-in 3 2147483648)]} [x]
+  (count (str \"abc\" x)))")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["14" "6"] (mapv #(main/type-at result "stringify.clj" % 1) [3 4])))
+    (is (= ["(s/int-in 4 7)" "(s/int-in 3 8)" "(s/int-in 3 2147483648)"]
+           (mapv #(main/type-at result "stringify.clj" % 3) [6 8 12]))))
+  (is (= [6 4 6] (mapv #(count (str "id=" %)) [-99 0 199]))))
+
 (deftest trimming-variants-check-char-sequences-and-return-strings
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
 (s/fdef trim-left :args (s/cat :text java.lang.CharSequence) :ret string?)
@@ -166,6 +220,57 @@
                         (str/trim-newline (StringBuilder. "a\n\r"))]))
   (is (thrown? ClassCastException (str/triml 42)))
   (is (thrown? NullPointerException (str/trimr nil))))
+
+(deftest reverse-and-trim-preserve-proven-utf16-lengths
+  (let [source (parse/parse-string "widths.clj" "(ns widths (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
+(count (str/reverse \"a😀b\"))
+(count (str/trim \"\\u2003a😀\\u2003\"))
+(count (str/triml \"\\u2003😀 \\n\"))
+(count (str/trimr \"\\u2003😀 \\n\"))
+(count (str/trim-newline \"😀 \\r\\n\\r\"))
+(count (str/trim \"\\u00a0\"))
+(count (str/trim \"\\u2003\\t\"))
+(str/reverse (StringBuilder. \"text\"))
+(s/def ::bounded (s/and string? #(<= 2 (count %) 4)))
+(s/def ::at-least-two (s/and string? #(<= 2 (count %))))
+(s/def ::at-most-four (s/and string? #(<= (count %) 4)))
+(defn reverse-bounded {:t/sig '[::bounded :-> ::bounded]} [text] (str/reverse text))
+(defn reverse-minimum {:t/sig '[::at-least-two :-> ::at-least-two]} [text] (str/reverse text))
+(defn trim-bounded {:t/sig '[::bounded :-> ::at-most-four]} [text] (str/trim text))
+(defn trim-left {:t/sig '[::bounded :-> ::at-most-four]} [text] (str/triml text))
+(defn trim-right {:t/sig '[::bounded :-> ::at-most-four]} [text] (str/trimr text))
+(defn trim-end {:t/sig '[::bounded :-> ::at-most-four]} [text] (str/trim-newline text))
+(defn loses-minimum {:t/sig '[::bounded :-> ::bounded]} [text] (str/trim text))")
+        result (check/check-files [source] {})]
+    (is (= ["4" "3" "4" "3" "3" "1" "0" "string?"]
+           (mapv #(main/type-at result "widths.clj" % 1) (range 2 10))))
+    (is (= [[19 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [source (parse/parse-string "rebound.clj" "(ns rebound (:require [clojure.string :as str]))
+(with-redefs-fn {#'str/trim (fn [_] :replacement)} (fn [] nil))
+(str/trim \"text\")")
+        result (check/check-files [source] {})]
+    (is (= "t/unknown" (main/type-at result "rebound.clj" 3 1))))
+  (is (= "b😀a" (str/reverse "a😀b")))
+  (is (= [3 4 3 3 1]
+         (mapv count [(str/trim "\u2003a😀\u2003") (str/triml "\u2003😀 \n")
+                      (str/trimr "\u2003😀 \n") (str/trim-newline "😀 \r\n\r")
+                      (str/trim "\u00a0")]))))
+
+(deftest replace-keeps-utf16-length-for-equal-width-literal-replacements
+  (let [source (parse/parse-string "widths.clj" "(ns widths (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
+(count (str/replace \"a😀a\" \\a \\b))
+(count (str/replace \"ab😀ab\" \"ab\" \"😀\"))
+(count (str/replace \"a\" #\"a\" \"long\"))
+(count (str/replace \"a\" \"a\" \"long\"))
+(s/def ::bounded (s/and string? #(<= 2 (count %) 4)))
+(defn substitute {:t/sig '[::bounded :-> ::bounded]} [text] (str/replace text \\a \\b))")
+        result (check/check-files [source] {})]
+    (is (= ["4" "6" "int?" "int?"]
+           (mapv #(main/type-at result "widths.clj" % 1) (range 2 6))))
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result))))
+  (is (= [4 6] (mapv count [(str/replace "a😀a" \a \b) (str/replace "ab😀ab" "ab" "😀")]))))
 
 (deftest replace-first-checks-replacement-types-by-match-kind
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
@@ -435,6 +540,34 @@
   (is (= ["b" nil "b"] (re-matches #"(a)?(b)" "b")))
   (is (nil? (re-matches #"[a-z]+" "wrong 7")))
   (is (thrown? ClassCastException (re-matches #"x" 42))))
+
+(deftest condp-regex-predicates-preserve-successful-match-shapes
+  (let [source (parse/parse-string "condp.clj" "(ns regex-condp)
+(defn grant-role {:t/sig '[string? :-> string?]} [grant]
+  (condp re-find grant
+    #\"^GRANT (.+) TO \" :>> (fn [[_ roles]] (subs roles 0))
+    \"\"))
+(def captured #\"(a)?(b)\")
+(condp clojure.core/re-matches \"b\" captured :>> (fn [[_ _ required]] (subs required 0)) \"\")
+(condp re-find \"xx\" #\"(?:x)+\" :>> (fn [whole] (subs whole 0)) \"\")
+(condp re-find \"b\" #\"(a)?b\" :>> (fn [[_ optional]] (subs optional 0)) \"\")
+(defn opaque {:t/sig '[java.util.regex.Pattern string? :-> any?]} [pattern text]
+  (condp re-find text pattern :>> (fn [[_ capture]] (subs capture 0)) \"\"))
+(condp re-find 42 #\"(x)\" :>> identity nil)
+(let [re-find (fn [_ _] [\"x\" 1])]
+  (condp re-find \"x\" #\"(x)\" :>> (fn [[_ capture]] (subs capture 0)) \"\"))")
+        rebound (parse/parse-string "rebound.clj" "(ns regex-rebound)
+(with-redefs-fn {#'re-find (fn [& _] \"replacement\")} (fn [] nil))
+(condp re-find \"x\" #\"(x)\" :>> (fn [[_ capture]] (subs capture 0)) \"\")")
+        issues (fn [file]
+                 (->> (check/check-files [file] {:strict-nil true})
+                      :diagnostics
+                      (mapv (juxt (comp :row :pos) :code))))]
+    (is (= [[9 "TSP2531"] [11 "TSP2345"] [12 "TSP2345"] [14 "TSP2345"]] (issues source)))
+    (is (= [[3 "TSP2345"]] (issues rebound))))
+  (is (= "role" (condp re-find "GRANT role TO user"
+                  #"^GRANT (.+) TO " :>> (fn [[_ roles]] (subs roles 0))
+                  ""))))
 
 (deftest a-successful-regex-test-refines-the-original-input
   (let [file (parse/parse-string "cron.clj" "(ns cron (:require [clojure.string :as str]))

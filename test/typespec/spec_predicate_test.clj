@@ -1193,6 +1193,37 @@
   (is (instance? Float (float 2/3)))
   (is (thrown? ClassCastException (float \a))))
 
+(deftest checked-integral-casts-preserve-result-bounds-and-boxes
+  (let [source (parse/parse-string "casts.clj" "(ns casts (:require [clojure.spec.alpha :as s]))
+(defn arbitrary-byte {:t/sig '[number? :-> (s/int-in -128 128)]} [n]
+  (byte n))
+(defn boxed-short {:t/sig '[number? :-> java.lang.Short]} [n]
+  (apply short [n]))
+(defn narrowed-int {:t/sig '[(s/int-in -12 42) :-> (s/int-in -12 42)]} [n]
+  (int n))
+(defn widened-long {:t/sig '[(s/int-in -12 42) :-> (s/int-in -12 42)]} [n]
+  (long n))
+(defn may-wrap {:t/sig '[(s/int-in 120 132) :-> (s/int-in -128 128)]} [n]
+  (byte n))
+(let [f byte] (f 5))
+(apply short [9])
+(int 2147483648)
+(byte 9223372036854775808N)
+(long 9223372036854775808N)
+(short 1.5)
+(int :wrong)")
+        rebound (parse/parse-string "rebound.clj" "(ns casts-rebound)
+(with-redefs-fn {#'int (fn [_] :replaced)} (fn [] nil))
+(int 7)")
+        r (check/check-files [source] {})]
+    (is (= [[18 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["(s/int-in 5 6)" "(s/int-in 9 10)" "(s/int-in -2147483648 2147483648)"
+            "(s/int-in -128 128)" "int?" "(s/int-in -32768 32768)"]
+           (mapv #(main/type-at r "casts.clj" % 1) (range 12 18))))
+    (is (= "int?" (main/type-at (check/check-files [rebound] {}) "rebound.clj" 3 1))))
+  (is (= [Byte Short Integer Long] (mapv class [(byte 5) (short 9) (int 12) (long 42)]))))
+
 (deftest reversible-predicates-export-contracts-and-narrow-through-local-tests
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::reversible reversible?)
@@ -1444,6 +1475,134 @@
   (is (every? integer? [(abs (biginteger -123)) (quot 17N 4) (rem 17N 4) (mod -5 2N)]))
   (is (= 1N (mod -5 2N)))
   (is (not (integer? (mod 1.5 2)))))
+
+(deftest fixed-integer-division-refines-runtime-result-ranges
+  (let [source (parse/parse-string "division.clj" "(ns division (:require [clojure.spec.alpha :as s]))
+(defn quotient {:t/sig '[(s/int-in -20 21) (s/int-in 2 5) :-> (s/int-in -10 11)]} [n d]
+  (quot n d))
+(defn mixed-divisor {:t/sig '[(s/int-in 10 16) (s/int-in -4 4) :-> (s/int-in -15 16)]} [n d]
+  (quot n d))
+(defn negative-remainder {:t/sig '[(s/int-in -20 0) (s/int-in 2 6) :-> (s/int-in -4 1)]} [n d]
+  (rem n d))
+(defn positive-modulus {:t/sig '[int? :-> (s/int-in 0 7)]} [n]
+  (mod n 7))
+(defn negative-modulus {:t/sig '[int? :-> (s/int-in -6 1)]} [n]
+  (mod n -7))
+(let [rounded quot] (rounded 17 4))
+(apply rem [-17 4])
+(mod -17 4)
+(defn zero-divisor {:t/sig '[(s/int-in 0 1) :-> any?]} [d]
+  (quot 17 d))")
+        rebound (parse/parse-string "rebound.clj" "(ns rebound)
+(with-redefs-fn {#'mod (fn [_ _] :other)} (fn [] nil))
+(mod -17 4)")
+        r (check/check-files [source] {})]
+    (is (= [[16 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["4" "-1" "3"] (mapv #(main/type-at r "division.clj" % 1) [12 13 14])))
+    (is (= "int?" (main/type-at (check/check-files [rebound] {}) "rebound.clj" 3 1))))
+  (is (= [-4 -1 3 -1] [(quot -17 4) (rem -17 4) (mod -17 4) (mod -17 -4)]))
+  (is (thrown? ArithmeticException (quot 17 0))))
+
+(deftest fixed-integer-extrema-propagate-bounds-through-calls
+  (let [source (parse/parse-string "extrema.clj" "(ns extrema (:require [clojure.spec.alpha :as s]))
+(defn clamp {:t/sig '[int? :-> (s/int-in 0 11)]} [n]
+  (min 10 (max 0 n)))
+(defn spread {:t/sig '[(s/tuple (s/int-in 2 4) (s/int-in 5 7)) :-> (s/int-in 2 4)]} [inputs]
+  (apply min inputs))
+(defn alias {:t/sig '[(s/int-in -2 5) :-> (s/int-in 0 5)]} [n]
+  (let [greatest max] (greatest n 0 -1)))
+(defn count-clamped {:t/sig '[int? :-> (s/int-in 0 3)]} [n]
+  (count (repeat (min 2 (max 0 n)) :value)))")
+        r (check/check-files [source] {})]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))))
+
+(deftest unchecked-fixed-integer-arithmetic-preserves-proven-results
+  (let [source (parse/parse-string "unchecked.clj" "(ns unchecked (:require [clojure.spec.alpha :as s]))
+(unchecked-inc 9223372036854775807)
+(unchecked-dec -9223372036854775808)
+(unchecked-negate -9223372036854775808)
+(unchecked-add 9223372036854775807 2)
+(unchecked-subtract -9223372036854775808 1)
+(unchecked-multiply 9223372036854775807 2)
+(apply unchecked-add [9223372036854775807 1])
+(let [subtract unchecked-subtract] (subtract 9 4))
+(unchecked-negate 9223372036854775808N)
+(unchecked-multiply 1.5 2.0)
+(defn ranged {:t/sig '[(s/int-in -4 6) (s/int-in 2 4) :-> (s/tuple (s/int-in -3 7) (s/int-in -5 5) (s/int-in -5 5) (s/int-in -2 9) (s/int-in -7 4) (s/int-in -12 16))]} [n m]
+  [(unchecked-inc n) (unchecked-dec n) (unchecked-negate n)
+   (unchecked-add n m) (unchecked-subtract n m) (unchecked-multiply n m)])
+(defn wrapped {:t/sig '[(s/int-in 9223372036854775806 9223372036854775808N) :-> int?]} [n]
+  (unchecked-inc n))
+(unchecked-inc \"invalid\")")
+        rebound (parse/parse-string "rebound.clj" "(ns unchecked-rebound)
+(with-redefs-fn {#'unchecked-inc (fn [_] :replaced)} (fn [] nil))
+(unchecked-inc 7)")
+        r (check/check-files [source] {})]
+    (is (= [[17 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["-9223372036854775808" "9223372036854775807" "-9223372036854775808"
+            "-9223372036854775807" "9223372036854775807" "-2" "-9223372036854775808" "5"
+            "integer?" "number?"]
+           (mapv #(main/type-at r "unchecked.clj" % 1) (range 2 12))))
+    (is (= "int?" (main/type-at r "unchecked.clj" 16 3)))
+    (is (= "int?" (main/type-at (check/check-files [rebound] {}) "rebound.clj" 3 1))))
+  (is (= [Long/MIN_VALUE Long/MAX_VALUE Long/MIN_VALUE -2]
+         [(unchecked-inc Long/MAX_VALUE) (unchecked-dec Long/MIN_VALUE)
+          (unchecked-negate Long/MIN_VALUE) (unchecked-multiply Long/MAX_VALUE 2)])))
+
+(deftest fixed-integer-bitwise-calls-preserve-exact-results
+  (let [source (parse/parse-string "bits.clj" "(ns bits)
+(apply bit-and [15 10 12])
+(bit-or 1 2 8)
+(bit-xor 7 3 2)
+(bit-and-not 15 3 8)
+(bit-not 0)
+(bit-test -1 127)
+(bit-test 0 63)
+(bit-set 0 64)
+(bit-clear 3 -64)
+(bit-flip 0 63)
+(bit-shift-left 1 9223372036854775807)
+(let [shift bit-shift-right] (shift -8 -9223372036854775808))
+(unsigned-bit-shift-right -1 65)
+(bit-not 1N)
+(bit-shift-right 1 9223372036854775808N)
+(bit-set 0 1.0)")
+        r (check/check-files [source] {})]
+    (is (= [[15 "TSP2345"] [16 "TSP2345"] [17 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["8" "11" "6" "4" "-1" "true" "false" "1" "2" "-9223372036854775808"
+            "-9223372036854775808" "-8" "9223372036854775807"]
+           (mapv #(main/type-at r "bits.clj" % 1) (range 2 15)))))
+  (is (= [Long/MIN_VALUE -8 Long/MAX_VALUE]
+         [(bit-shift-left 1 Long/MAX_VALUE) (bit-shift-right -8 Long/MIN_VALUE)
+          (unsigned-bit-shift-right -1 65)])))
+
+(deftest fixed-integer-bitwise-operations-propagate-proven-bounds
+  (let [source (parse/parse-string "ranges.clj" "(ns bits-ranges (:require [clojure.spec.alpha :as s]))
+(defn masked {:t/sig '[int? (s/int-in 3 9) :-> (s/int-in 0 9)]} [n mask]
+  (bit-and n 15 mask))
+(defn complement {:t/sig '[(s/int-in -4 9) :-> (s/int-in -9 4)]} [n]
+  (bit-not n))
+(defn shifted {:t/sig '[(s/int-in -16 16) :-> (s/int-in -8 8)]} [n]
+  (bit-shift-right n 65))
+(defn unsigned-mixed {:t/sig '[(s/int-in -4 9) :-> (s/int-in 0 4611686018427387904)]} [n]
+  (unsigned-bit-shift-right n 66))
+(defn unsigned-zero {:t/sig '[(s/int-in -4 9) :-> (s/int-in -4 9)]} [n]
+  (unsigned-bit-shift-right n -64))
+(defn unsigned-negative {:t/sig '[(s/int-in -16 -8) :-> (s/int-in 9223372036854775800 9223372036854775804)]} [n]
+  (unsigned-bit-shift-right n 1))
+(defn variable-distance {:t/sig '[(s/int-in -4 9) (s/int-in 63 66) :-> int?]} [n distance]
+  (unsigned-bit-shift-right n distance))")
+        rebound (parse/parse-string "rebound.clj" "(ns bits-rebound)
+(with-redefs-fn {#'bit-not (fn [_] :replaced)} (fn [] nil))
+(bit-not 0)")
+        r (check/check-files [source] {})]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= "int?" (main/type-at r "ranges.clj" 15 3)))
+    (is (= "int?" (main/type-at (check/check-files [rebound] {}) "rebound.clj" 3 1)))))
 
 (deftest arithmetic-preserves-guaranteed-floating-point-results
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

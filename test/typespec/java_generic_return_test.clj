@@ -1266,6 +1266,57 @@
   (is (thrown? IndexOutOfBoundsException
                (java.util.Objects/checkFromIndexSize Long/MAX_VALUE 1 Long/MAX_VALUE))))
 
+(deftest system-arraycopy-checks-definite-range-and-component-failures
+  (let [source (parse/parse-string "array_copy.clj" "(ns array-copy (:require [clojure.spec.alpha :as s]))
+(System/arraycopy (int-array 2) 2 (int-array 2) 2 0)
+(System/arraycopy (int-array 2) 0 (long-array 2) 0 0)
+(System/arraycopy (int-array 2) 0 (object-array 2) 0 0)
+(System/arraycopy (into-array String [nil]) 0 (into-array Long [nil]) 0 1)
+(System/arraycopy (int-array 2) -1 (int-array 2) 0 0)
+(System/arraycopy (int-array 2) 0 (int-array 2) -1 0)
+(System/arraycopy (int-array 2) 0 (int-array 2) 0 -1)
+(System/arraycopy (int-array 1) 2147483647 (int-array 1) 0 2147483647)
+(defn short-source {:t/sig '[(s/int-in 1 3) (s/int-in 2 4) (s/int-in 1 3) :-> any?]} [capacity start size]
+  (System/arraycopy (int-array capacity) (int start) (int-array 10) 0 (int size)))
+(defn short-destination {:t/sig '[(s/int-in 1 3) (s/int-in 2 4) (s/int-in 1 3) :-> any?]} [capacity start size]
+  (System/arraycopy (int-array 10) 0 (int-array capacity) (int start) (int size)))
+(defn maybe-valid-range {:t/sig '[(s/int-in -2 3) :-> nil?]} [start]
+  (System/arraycopy (int-array 2) (int start) (int-array 1) 0 1))
+(defn maybe-valid-component [flag]
+  (System/arraycopy (if flag (int-array 1) (byte-array 1)) 0 (int-array 1) 0 1))
+(defn incompatible-components [flag]
+  (System/arraycopy (if flag (int-array 1) (byte-array 1)) 0 (long-array 1) 0 0))
+(defn neither-source-fits [flag]
+  (System/arraycopy (if flag (int-array 0) (int-array 1)) 2 (int-array 1) 0 0))
+(defn one-source-fits [flag]
+  (System/arraycopy (if flag (int-array 1) (int-array 2)) 2 (int-array 1) 0 0))
+(defn negative-size {:t/sig '[(s/int-in -4 0) :-> any?]} [size]
+  (System/arraycopy (int-array 1) 0 (int-array 1) 0 (int size)))
+(System/arraycopy (int-array 1) 0 (int-array 1) 0)
+(System/arraycopy (int-array 1) \"bad\" (int-array 1) 0 -1)
+(System/arraycopy \"text\" 0 (int-array 1) 0 0)
+(System/arraycopy (int-array 1) 0 nil 0 0)")
+        result (check/check-files [source] {})
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [6 "TSP330-02"] [7 "TSP330-02"] [8 "TSP330-02"]
+            [9 "TSP330-02"] [11 "TSP330-02"] [13 "TSP330-02"] [19 "TSP2345"] [21 "TSP330-02"]
+            [25 "TSP330-02"] [26 "TSP2554"] [27 "TSP2345"] [28 "TSP2345"] [29 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= (repeat 5 "nil?")
+           (map (fn [[row column]] (main/type-at result "array_copy.clj" row column))
+                [[2 1] [5 1] [15 3] [17 3] [23 3]])))
+    (is (= "t/never" (main/type-at result "array_copy.clj" 9 1))))
+  (let [items (int-array [1 2 3])]
+    (is (nil? (System/arraycopy items 0 items 1 2)))
+    (is (= [1 1 2] (vec items)))
+    (is (nil? (System/arraycopy items 3 items 3 0))))
+  (is (thrown? ArrayStoreException (System/arraycopy (int-array 1) 0 (long-array 1) 0 0)))
+  (is (thrown? ArrayStoreException (System/arraycopy "text" 0 (int-array 1) 0 0)))
+  (is (thrown? NullPointerException (System/arraycopy (int-array 1) 0 nil 0 0)))
+  (is (thrown? IndexOutOfBoundsException
+               (System/arraycopy (int-array 1) Integer/MAX_VALUE (int-array 1) 0 Integer/MAX_VALUE))))
+
 (deftest java-sized-streams-and-collection-views-retain-count-intervals
   (let [result (checked "(defn count-optional [flag]
   (.count (java.util.stream.Stream/ofNullable (when flag :item))))
@@ -1283,6 +1334,61 @@
            (mapv #(main/type-at result "interop.clj" % 1) [4 7 8 9 10 11 12])))
     (is (empty? issues) (pr-str issues)))
   (is (= 2 (.size (.entrySet (java.util.Map/of :a 1 :b 2))))))
+
+(deftest array-backed-interop-results-preserve-bounded-source-lengths
+  (let [source (parse/parse-string "array_views.clj" "(ns array-views (:require [clojure.spec.alpha :as s]))
+(defn vector-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (count (clojure.lang.LazilyPersistentVector/createOwning (object-array n))))
+(defn list-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (.size (java.util.Arrays/asList (object-array n))))
+(defn stream-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (.count (java.util.stream.Stream/of (object-array n))))
+(defn stream-list-empty? {:t/sig '[(s/int-in 2 5) :-> #{false}]} [n]
+  (.isEmpty (.toList (java.util.stream.Stream/of (object-array n)))))
+(defn replace-item {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (let [items (java.util.Arrays/asList (object-array n))]
+    (.set items 0 :updated)
+    (.size items)))
+(defn out-of-bounds {:t/sig '[(s/int-in 2 5) :-> any?]} [n]
+  (.get (java.util.Arrays/asList (object-array n)) 4))")
+        result (check/check-files [source] {})
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[15 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= ["(s/int-in 2 5)" "(s/int-in 2 5)" "(s/int-in 2 5)" "false"
+            "(s/int-in 2 5)" "t/never"]
+           (mapv #(main/type-at result "array_views.clj" % 3) [3 5 7 9 11 15]))))
+  (let [array (object-array [:first :tail])
+        backed (java.util.Arrays/asList array)]
+    (is (= 2 (count (clojure.lang.LazilyPersistentVector/createOwning array))))
+    (is (= 2 (.count (java.util.stream.Stream/of ^objects array))))
+    (is (= :first (.set backed 0 :updated)))
+    (is (= 2 (.size backed)))
+    (is (thrown? UnsupportedOperationException (.add backed :extra)))))
+
+(deftest compatible-array-hints-preserve-runtime-length-and-component-facts
+  (let [source (parse/parse-string "array_hints.clj" "(ns array-hints (:require [clojure.spec.alpha :as s]))
+(defn sized {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (alength ^ints (int-array n)))
+(defn stream-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
+  (.count (java.util.stream.Stream/of ^objects (object-array n))))
+(alength ^objects (make-array String 2))
+(let [^objects values ^objects (into-array String [\"old\"]) alias values]
+  (aset alias 0 42))
+(aset ^objects (object-array 2) 1 :ready)
+(alength ^ints (object-array 2))
+(defn fixed ^objects [] (into-array String [\"a\" \"b\"]))
+(alength (fixed))
+(defn branch-size [flag]
+  (.size (java.util.Arrays/asList ^objects (if flag (make-array String 2) (make-array CharSequence 4)))))")
+        result (check/check-files [source] {})
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
+    (is (= [[8 "TSP2345"] [10 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= ["2" ":ready" "int?" "2"] (mapv #(main/type-at result "array_hints.clj" % 1) [6 9 10 12])))
+    (is (= (repeat 3 "(s/int-in 2 5)") (map #(main/type-at result "array_hints.clj" % 3) [3 5 14])))))
 
 (deftest java-sequenced-views-carry-joined-write-constraints
   (let [result (checked "(defn sub-list [flag]

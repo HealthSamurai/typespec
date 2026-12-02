@@ -139,11 +139,38 @@
   (when (and (= :sym (:op node)) (simple-symbol? (:val node)))
     (symbol (str (:ns file)) (name (:val node)))))
 
+(def empty-test-vars
+  '#{clojure.core/empty? clojure.core/counted? clojure.core/count clojure.core/zero?
+     clojure.core/not clojure.core/seq})
+
 (def sequence-shape-vars
   '#{clojure.core/take clojure.core/drop clojure.core/nthrest clojure.core/nthnext
      clojure.core/take-last clojure.core/drop-last clojure.core/split-at clojure.core/splitv-at
-     clojure.core/take-nth clojure.core/partition-all clojure.core/partitionv-all
-     clojure.core/interpose clojure.core/interleave clojure.core/repeat})
+     clojure.core/take-nth clojure.core/partition-all clojure.core/partition-by
+     clojure.core/partitionv clojure.core/partitionv-all
+     clojure.core/interpose clojure.core/interleave clojure.core/repeat clojure.core/repeatedly clojure.core/range
+     clojure.core/group-by clojure.core/frequencies clojure.core/zipmap
+     clojure.core/reduce clojure.core/conj clojure.core/into clojure.core/merge
+     clojure.core/set clojure.core/concat clojure.core/deref clojure.core/get
+     clojure.core/find clojure.core/contains? clojure.core/first clojure.core/second clojure.core/next
+     clojure.core/key clojure.core/val
+     clojure.core/sort clojure.core/sort-by clojure.core/sequence clojure.core/eduction clojure.core/map
+     clojure.core/comp clojure.core/apply clojure.core/last clojure.core/butlast clojure.core/with-redefs-fn
+     clojure.core/distinct clojure.core/dedupe clojure.core/map-indexed clojure.core/cat
+     clojure.core/keep clojure.core/keep-indexed clojure.core/mapcat clojure.core/random-sample clojure.core/rand
+     clojure.core/filter clojure.core/filterv clojure.core/remove
+     clojure.core/take-while clojure.core/drop-while clojure.core/complement
+     clojure.core/re-find clojure.core/re-matches
+     clojure.core/str clojure.string/join clojure.string/reverse clojure.string/trim
+     clojure.core/line-seq clojure.core/comparator clojure.core/min-key clojure.core/max-key
+     clojure.core/boolean-array clojure.core/byte-array clojure.core/char-array clojure.core/short-array
+     clojure.core/int-array clojure.core/long-array clojure.core/float-array clojure.core/double-array
+     clojure.core/object-array clojure.core/make-array clojure.core/aclone
+     clojure.core/alength clojure.core/aget clojure.core/aset
+     clojure.core/aset-boolean clojure.core/aset-byte clojure.core/aset-char clojure.core/aset-short
+     clojure.core/aset-int clojure.core/aset-long clojure.core/aset-float clojure.core/aset-double
+     clojure.string/triml clojure.string/trimr clojure.string/trim-newline clojure.string/replace
+     clojure.set/union clojure.set/intersection clojure.set/difference})
 
 (defn- referenced-var-names [file symbol-node]
   (when (= :sym (:op symbol-node))
@@ -153,7 +180,8 @@
         (let [core-var (referred-core-var (assoc file :defined-symbols (::top-level-vars file)) sym)]
           ;; A nested def may also intern a Var with this name.
           (cond-> [(var-name file symbol-node)]
-            (or (contains? core/table core-var) (sequence-shape-vars core-var)) (conj core-var)))))))
+            (or (contains? core/table core-var) (sequence-shape-vars core-var) (empty-test-vars core-var))
+            (conj core-var)))))))
 
 (defn- literal-var-names [file node]
   (referenced-var-names file (case (:op node)
@@ -581,7 +609,15 @@
 
 (def ^:private core-roots-used-by-inference
   '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
-     clojure.core/subvec})
+     clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
+     clojure.core/min clojure.core/max
+     clojure.core/byte clojure.core/short clojure.core/int clojure.core/long
+     clojure.core/unchecked-inc clojure.core/unchecked-dec clojure.core/unchecked-negate
+     clojure.core/unchecked-add clojure.core/unchecked-subtract clojure.core/unchecked-multiply
+     clojure.core/< clojure.core/<= clojure.core/> clojure.core/>=
+     clojure.core/bit-and clojure.core/bit-or clojure.core/bit-xor clojure.core/bit-and-not clojure.core/bit-not
+     clojure.core/bit-clear clojure.core/bit-set clojure.core/bit-flip clojure.core/bit-test
+     clojure.core/bit-shift-left clojure.core/bit-shift-right clojure.core/unsigned-bit-shift-right})
 
 (defn- literal-collection-constructor [file node]
   (when (and (= :list (:op node)) (empty? (:directives node)) (not (tag-node node)))
@@ -749,7 +785,7 @@
                     (or (:tracks-root? entry) (seq (:initializers entry))
                         (and (:root-may-change? entry) (contains? core/table sym))
                         (and (or (literal-collection-constructors sym) (core-roots-used-by-inference sym)
-                                 (sequence-shape-vars sym))
+                                 (sequence-shape-vars sym) (empty-test-vars sym))
                              (or (:root-may-change? entry) (:root-rebound? entry))))))
           (reduce (fn [acc file] (reduce #(collect %1 file %2 true) acc (:forms file))) {} files))))
 

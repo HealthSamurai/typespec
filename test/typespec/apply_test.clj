@@ -423,7 +423,8 @@
 (apply subs (list* \"text\" [\"bad\"]))
 (list* :key false)
 (list*)")]
-    (is (= ["string?" "string?" "string?" "nil?" ":key"] (mapv #(type-at r %) [2 3 4 5 6])))
+    (is (= ["string?" "string?" "[:string {:min 10, :max 10}]" "nil?" ":key"]
+           (mapv #(type-at r %) [2 3 4 5 6])))
     (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= "ex" (apply subs (list* "text" 1 [3]))))

@@ -478,6 +478,44 @@
   (is (= "value" (force (delay "value"))))
   (is (thrown? ClassCastException (deref (delay 3) 1 :fallback))))
 
+(deftest guards-refine-repeated-deref-of-a-known-delay
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(defn optional-text {:t/sig '[:-> (s/nilable string?)]} [] (when (zero? (System/nanoTime)) \"text\"))
+(s/def ::label string?)
+(defn optional-row {:t/sig '[:-> (s/nilable (s/keys :req-un [::label]))]} []
+  (when (zero? (System/nanoTime)) {:label \"text\"}))
+(defn cell {:t/sig '[:-> (t/atom (s/nilable string?))]} [] (atom nil))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(let [d (delay (a/optional-text))]
+  (when (some? @d) (subs @d 0)))
+(let [box {:deferred (delay (a/optional-text))} d (:deferred box)]
+  (when (some? @(get box :deferred)) (subs (deref d) 0)))
+(let [d (delay (a/optional-row))]
+  (if-some [{:keys [label]} @d] (subs (:label @d) 0) \"\"))
+(let [d (delay (a/optional-text)) old @d]
+  (when old (subs @d 0)))
+(let [d (delay (a/optional-text)) saved d]
+  (let [d (delay (a/optional-text))]
+    (when (some? @saved) (subs @d 0))))
+(let [cell (a/cell)]
+  (when (some? @cell) (subs @cell 0)))
+(let [d (delay (a/optional-text)) deref (constantly \"guard\")]
+  (when (some? (deref d)) (subs @d 0)))")
+        result (check/check-files [client api] {})
+        rebound (checked "(ns flow)
+(defn saved [] (delay \"text\"))
+(with-redefs [deref (constantly nil)] @(saved))
+@(saved)")]
+    (is (= [["client.clj" 12 "TSP2531"] ["client.clj" 14 "TSP2531"] ["client.clj" 16 "TSP2531"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "t/unknown" (main/type-at rebound "flow.clj" 4 1))))
+  (let [calls (atom 0)
+        d (delay (swap! calls inc) {:label "text"})]
+    (is (some? @d))
+    (is (= "text" (:label (deref d))))
+    (is (= 1 @calls))))
+
 (deftest future-results-survive-dereferencing-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn work [] (future (inc 2)))
@@ -1890,6 +1928,66 @@
                                      (eval '(inc 9223372036854775807)))))
   (is (= Long/MIN_VALUE (binding [*unchecked-math* true]
                           (eval '(inc 9223372036854775807))))))
+
+(deftest fixed-integer-ordering-checks-the-whole-comparison-chain
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(defn touch {:t/sig '[(s/int-in 1 3) (s/int-in 2 4) :-> #{true}]} [a b]
+  (<= a b))
+(defn ascending {:t/sig '[(s/int-in 5 7) (s/int-in 0 10) (s/int-in 0 3) :-> #{:ok}]} [a b c]
+  (if (< a b c) (inc \"unreachable\") :ok))
+(defn descending {:t/sig '[(s/int-in 0 3) (s/int-in 0 10) (s/int-in 5 7) :-> #{false}]} [a b c]
+  (> a b c))
+(defn still-possible {:t/sig '[(s/int-in 1 3) (s/int-in 2 4) :-> boolean?]} [a b]
+  (< a b))
+(defn aliased {:t/sig '[(s/int-in 3 5) :-> #{true}]} [a]
+  ((partial >= 7) a 0))")
+        rebound (checked "(ns flow)
+(with-redefs-fn {#'< (fn [& _] false)} (fn [] nil))
+(< 1 2)")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= "boolean?" (main/type-at r "flow.clj" 9 3)))
+    (is (= "boolean?" (main/type-at rebound "flow.clj" 3 1))))
+  (is (= [true false true] [(<= 2 2 3) (< 2 2 3) (> 9 4 0)])))
+
+(deftest empty-predicate-infers-known-results-for-supported-sources
+  (let [result (checked "(ns flow)
+(empty? nil)
+(empty? {})
+(empty? {:entry nil})
+(empty? [])
+(empty? [nil])
+(empty? #{})
+(empty? #{:entry})
+(empty? \"\")
+(empty? \"🦊\")
+(empty? (long-array 0))
+(empty? (object-array 2))
+(empty? (take 0 [1]))
+(empty? (take 1 [1 2]))
+(if (empty? []) :empty (subs 42 0))
+(empty? (java.util.ArrayList.))
+(let [empty? (fn [_] :shadowed)] (empty? []))
+(defn empty-vector? {:t/sig '[(s/coll-of any? :kind vector? :max-count 0) :-> #{true}]} [xs]
+  (empty? xs))
+(defn nonempty-map? {:t/sig '[(s/map-of keyword? any? :min-count 1) :-> #{false}]} [m]
+  (empty? m))
+(defn maybe-empty? {:t/sig '[(s/nilable (s/tuple string?)) :-> boolean?]} [xs]
+  (empty? xs))")]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["true" "true" "false" "true" "false" "true" "false" "true" "false"
+            "true" "false" "true" "false" ":empty" "boolean?" ":shadowed"]
+           (mapv #(main/type-at result "flow.clj" % 1) (range 2 18))))
+    (is (= "boolean?" (main/type-at result "flow.clj" 23 3))))
+  (is (= [true false true false] (mapv empty? [nil [nil] (long-array 0) (object-array 1)]))))
+
+(deftest empty-predicate-result-respects-runtime-root-overrides
+  (doseq [override ["(with-redefs [empty? (constantly false)] nil)"
+                    "(with-redefs [seq (constantly '(:value))] nil)"
+                    "(with-redefs-fn {#'count (constantly 0)} (fn [] nil))"
+                    "(alter-var-root #'counted? (constantly (constantly false)))"]]
+    (let [result (checked (str "(ns flow)\n" override "\n(empty? \"\")\n(empty? [1])"))]
+      (is (= ["boolean?" "boolean?"]
+             (mapv #(main/type-at result "flow.clj" % 1) [3 4])) override))))
 
 (deftest count-comparisons-with-bounded-locals-refine-collection-length
   (let [result (checked "(ns flow)

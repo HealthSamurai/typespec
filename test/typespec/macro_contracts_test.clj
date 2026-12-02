@@ -2277,7 +2277,7 @@ api/delayed")
     (is (= "(s/nilable int?)" (main/type-at r "app.clj" 6 31)))
     (is (= "(t/or (s/keys :req [:added :required]) (s/keys :req [:required]))"
            (main/type-at r "app.clj" 8 34)))
-    (is (= "(t/or string? 1)" (main/type-at r "app.clj" 10 34)))
+    (is (= "(t/or [:string {:min 1, :max 1}] 1)" (main/type-at r "app.clj" 10 34)))
     (is (= ":identity" (main/type-at r "app.clj" 11 24)))))
 
 (deftest qualified-aliased-and-referred-bodies

@@ -853,6 +853,42 @@ p/calculated")
         (pr-str issues))
     (is (= "7" (main/type-at result "consumer.clj" 2 13)))))
 
+(deftest with-redefs-fn-keeps-root-reads-scoped-to-the-callback
+  (let [result (checked "(def limit 7)
+(def ^:const constant-limit 8)"
+                        "(identity p/limit)
+(with-redefs-fn {#'p/limit (inc p/limit)}
+  (fn [] [p/limit p/constant-limit]))
+(clojure.core/with-redefs-fn {#'p/limit 9}
+  #(identity p/limit))
+(let [f (fn [] p/limit)]
+  (f)
+  (with-redefs-fn {#'p/limit 9} f)
+  (f))
+(let [f (fn [] p/limit)]
+  (with-redefs-fn {#'p/limit 9} f)
+  (f))
+(let [saved p/limit
+      f (fn [] saved)]
+  (with-redefs-fn {#'p/limit 9} f))
+(with-redefs-fn {#'p/limit 9}
+  (do p/limit (fn [] p/limit)))
+p/limit")
+        at (fn [row col] (main/type-at result "consumer.clj" row col))]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["7" "7" "t/unknown" "8" "t/unknown" "t/unknown" "7" "7"]
+           (mapv (fn [[row col]] (at row col))
+                 [[2 11] [3 33] [4 11] [4 19] [6 14] [17 1] [18 7] [19 1]])))
+    (is (= ["7" "t/unknown" "7" "t/unknown" "7" "7"]
+           (mapv #(at % 3) [8 9 10 12 13 16]))))
+  (let [source (parse/parse-string "opaque.clj" "(ns opaque)
+(defn choose [_] :original)
+(let [f (comp (fn [_] (choose :unused)) (fn [_] :fixed))
+      replacements (hash-map #'choose (constantly 42))]
+  (with-redefs-fn replacements (fn [] (f nil))))")
+        result (check/check-files [source] {})]
+    (is (= "t/unknown" (main/type-at result "opaque.clj" 5 3)))))
+
 (deftest stable-conversion-initializers-export-runtime-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (def ^:private scalar -9007199254740991)

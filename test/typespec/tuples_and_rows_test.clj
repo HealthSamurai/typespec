@@ -320,6 +320,64 @@
   (is (nil? (clojure.set/union nil #{})))
   (is (= #{} (clojure.set/union #{} nil))))
 
+(deftest set-intersection-and-difference-use-cardinality-and-membership
+  (let [r (checked "(first (clojure.set/difference #{:a :b} #{:b :c}))
+(first (clojure.set/intersection #{:a :b} #{:b :c}))
+(clojure.set/intersection #{} nil)
+(clojure.set/intersection nil #{})
+(clojure.set/intersection #{} #{:a} nil)
+(clojure.set/difference nil #{:a})
+(clojure.set/difference #{:a} [:a])
+(defn remaining {:t/sig '[(s/coll-of keyword? :kind set? :min-count 4 :max-count 6) (s/coll-of keyword? :kind set? :max-count 2) :-> (s/coll-of keyword? :kind set? :min-count 2 :max-count 6)]} [all removed]
+  (clojure.set/difference all removed))
+(defn from-smallest {:t/sig '[(s/coll-of keyword? :kind set? :count 1) (s/coll-of string? :kind set? :count 2) :-> (s/nilable keyword?)]} [smaller larger]
+  (first (clojure.set/intersection smaller larger)))
+(clojure.set/intersection)")]
+    (is (= [":a" ":b" "(s/coll-of t/never :kind set? :max-count 0)" "nil?" "nil?" "nil?" "t/unknown"]
+           (mapv #(type-at r %) (range 2 9))))
+    (is (= [[13 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (let [tree (sorted-set-by (fn [_ _] 0) "x")]
+    (is (= #{:a} (clojure.set/intersection #{:a} tree)))
+    (is (empty? (clojure.set/intersection tree #{:a})))
+    (is (empty? (clojure.set/difference tree #{:a})))
+    (is (= #{"x"} (clojure.set/difference tree #{:a :b})))))
+
+(deftest apply-set-overlap-checks-finite-spreads
+  (let [r (checked "(first (apply clojure.set/intersection [#{:a :b} #{:b :c}]))
+(first (apply clojure.set/difference #{:a :b} [#{:b}]))
+(apply clojure.set/difference [:unchanged])
+(apply clojure.set/intersection nil [#{}])
+(apply clojure.set/intersection [])
+(apply clojure.set/difference nil)
+(let [intersection (fn [a b] :replacement)] (apply intersection [1 2]))
+(defn common {:t/sig '[(s/coll-of (s/coll-of keyword? :kind set? :max-count 2) :min-count 1 :max-count 3) :-> (s/coll-of keyword? :kind set? :max-count 2)]} [groups]
+  (apply clojure.set/intersection groups))
+(defn unbounded {:t/sig '[(s/coll-of (s/coll-of keyword? :kind set?) :min-count 1) :-> any?]} [groups]
+  (apply clojure.set/intersection groups))")]
+    (is (= [":b" ":a" ":unchanged" "nil?" ":replacement"]
+           (mapv #(type-at r %) [2 3 4 5 8])))
+    (is (= "t/unknown" (main/type-at r "sample.clj" 12 3)))
+    (is (= [[6 "TSP2554"] [7 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest apply-set-overlap-respects-rebindings-and-externs
+  (let [r (checked "(with-redefs-fn {#'clojure.set/intersection (fn [& _] [:replacement])}
+  (fn [] nil))
+(apply clojure.set/intersection [#{:a} #{:a}])")]
+    (is (= "t/unknown" (type-at r 4))))
+  (let [source (parse/parse-string "external.clj" "(ns external (:require [clojure.set :as sets]))
+(apply sets/intersection [#{:a} #{:a}])
+(first (apply sets/difference [#{:a :b} #{:b}]))")
+        entry {:source :extern
+               :type {:t :fn :arities [{:params [t/any t/any] :ret (t/prim :string)}]}}
+        r (check/check-files [source] {:extern-contracts {:vars {'clojure.set/intersection entry}}})]
+    (is (= ["string?" ":a"]
+           (mapv #(main/type-at r "external.clj" % 1) [2 3])))
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))))
+
 (deftest tuple-contracts-check-positions-and-length
   (let [r (checked "(s/fdef pair :args (s/cat :p (s/tuple int? string?)) :ret string?)
 (defn pair [[id text]] (subs text id))

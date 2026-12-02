@@ -3,7 +3,8 @@
             [clojure.test :refer [deftest is]]
             [typespec.check :as check]
             [typespec.main :as main]
-            [typespec.parse :as parse]))
+            [typespec.parse :as parse]
+            [typespec.types :as t]))
 
 (def ^:private spec-source
   "(ns callbacks (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
@@ -677,6 +678,49 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest transducer-construction-happens-before-consuming-the-source
+  (let [result (check-source "(into [] (map (throw (Exception.))) [])
+(into [] (comp (map (throw (Exception.))) (take 2)) [1])
+(into (throw (Exception.)) (map inc) (inc \"unreachable\"))
+(transduce (map (throw (Exception.))) + 0 [])
+(transduce (throw (Exception.)) + 0 [])
+(into [] (map (fn [_] (throw (Exception.)))) [])")]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["t/never" "t/never" "t/never" "t/never" "t/never"
+            "(s/coll-of t/never :kind vector?)"]
+           (mapv #(main/type-at result "callbacks.clj" % 1) (range 5 11)))))
+  (is (thrown? IllegalStateException (into [] (map (throw (IllegalStateException.))) [])))
+  (is (= [] (into [] (map (fn [_] (throw (IllegalStateException.)))) []))))
+
+(deftest eduction-carries-its-transducer-shape-to-iterating-consumers
+  (let [result (check-source "(s/def ::xs (s/coll-of int? :kind vector? :min-count 3 :max-count 5))
+(defn labels {:t/sig '[::xs :-> (s/coll-of string? :kind vector? :count 2)]} [xs]
+  (vec (eduction (map str) (take 2) xs)))
+(defn take-label {:t/sig '[:-> string?]} []
+  (first (eduction (map str) [42])))
+(defn nested {:t/sig '[::xs :-> (s/coll-of string? :kind vector? :count 2)]} [xs]
+  (vec (eduction (map str) (eduction (take 2) xs))))
+(vec (eduction))
+(vec (eduction (java.util.ArrayList.)))
+(eduction (map (throw (Exception.))) [])
+(eduction (map inc) [\"wrong\"])
+(count (eduction))"
+                             {:strict-nil true})]
+    (is (= [[15 "TSP2345"] [16 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["(s/coll-of t/never :kind vector? :max-count 0)"
+            "(s/coll-of t/unknown :kind vector?)"
+            "t/never" "int?"]
+           (mapv #(main/type-at result "callbacks.clj" % 1) [12 13 14 16]))))
+  (is (= ["1" "2"] (vec (eduction (map str) (take 2) [1 2 3]))))
+  (is (empty? (vec (eduction))))
+  (is (thrown? UnsupportedOperationException (count (eduction))))
+  (let [items (java.util.ArrayList.)
+        output (eduction items)]
+    (.add items :late)
+    (is (= [:late] (vec output)))))
+
 (deftest into-partition-by-checks-the-key-function-and-emits-nonempty-vectors
   (let [result (check-source "(into [] (comp (take 1) (partition-by identity) (map first)) [\"ant\" \"arc\"])
 (into [] (partition-by {1 nil 2 false}) [1 1 2])
@@ -690,9 +734,9 @@
     (is (= [[8 "TSP2345"] [9 "TSP2554"] [11 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of string? :kind vector? :max-count 1)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1) :kind vector? :max-count 3)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1) :kind vector? :max-count 2)"
+    (is (= ["(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 3) :kind vector? :min-count 1 :max-count 3)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :min-count 1 :max-count 2)"
             "nil?"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 10])))))
 
@@ -717,6 +761,27 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest predicate-transducers-retain-lower-bounds-when-all-inputs-pass
+  (let [result (check-source "(s/def ::ints (s/coll-of int? :kind vector? :min-count 2 :max-count 4))
+(s/def ::out (s/coll-of int? :kind vector? :min-count 2 :max-count 4))
+(s/def ::seq-out (s/coll-of int? :kind seq? :min-count 2 :max-count 4))
+(defn filtered {:t/sig '[::ints :-> ::out]} [xs] (into [] (filter int?) xs))
+(defn removed {:t/sig '[::ints :-> ::seq-out]} [xs] (sequence (remove nil?) xs))
+(defn prefix {:t/sig '[::ints :-> ::out]} [xs] (vec (eduction (take-while int?) xs)))
+(defn suffix {:t/sig '[::ints :-> ::out]} [xs] (into [] (drop-while nil?) xs))
+(defn truthy {:t/sig '[::ints :-> ::out]} [xs] (into [] (filter (fn [_] :keep)) xs))
+(into [] (filter int?) [1 :skip 2])
+(count (sequence (take-while nil?) [1 2]))" {:strict-nil true})
+        start (inc (count (str/split-lines spec-source)))]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["(s/coll-of int? :kind vector? :max-count 3)" "0"]
+           (mapv #(main/type-at result "callbacks.clj" % 1) [(+ start 8) (+ start 9)]))))
+  (let [xs [1 2]]
+    (is (= xs (into [] (filter int?) xs)))
+    (is (= xs (vec (sequence (remove nil?) xs))))
+    (is (= xs (vec (eduction (take-while int?) xs))))
+    (is (= xs (into [] (drop-while nil?) xs)))))
+
 (deftest into-distinct-and-dedupe-preserve-the-input-type
   (let [r (check-source "(into [] (distinct) [nil nil false nil false])
 (into [] (dedupe) [nil nil false false nil])
@@ -731,6 +796,32 @@
             "(s/coll-of int? :kind vector? :min-count 1 :max-count 4)"
             "nil?"]
            (mapv #(main/type-at r "callbacks.clj" % 1) (range 5 9))))))
+
+(deftest dedupe-transducers-can-skip-the-initial-sentinel
+  (let [result (check-source "(count (sequence (dedupe) [:clojure.core/none]))
+(count (vec (eduction (dedupe) [:clojure.core/none])))
+(count (sequence (dedupe) [1]))
+(count (sequence (distinct) [:clojure.core/none]))" {:strict-nil true})
+        start (inc (count (str/split-lines spec-source)))]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["(s/int-in 0 2)" "(s/int-in 0 2)" "1" "1"]
+           (mapv #(main/type-at result "callbacks.clj" % 1) (range start (+ start 4))))))
+  (is (empty? (sequence (dedupe) [:clojure.core/none])))
+  (is (empty? (vec (eduction (dedupe) [:clojure.core/none]))))
+  (is (= [1] (vec (sequence (dedupe) [1]))))
+  (is (= [:clojure.core/none] (vec (sequence (distinct) [:clojure.core/none])))))
+
+(deftest rebound-transducer-constructors-do-not-prove-result-shapes
+  (let [result (check-source "(with-redefs [clojure.core/dedupe (fn [] (drop 1))]
+  (sequence (dedupe) [1]))
+(with-redefs-fn {#'clojure.core/comp (fn [& _] (drop 1))}
+  (fn [] (sequence (comp (map identity)) [1])))" {:strict-nil true})
+        diagnostics (:diagnostics result)]
+    (is (= ["TSP210-01" "TSP210-01"] (mapv :code diagnostics)) (pr-str diagnostics))
+    (is (every? #(str/starts-with? (:message %) "sequence: transducer") diagnostics)
+        (pr-str diagnostics)))
+  (is (empty? (with-redefs [clojure.core/dedupe (fn [] (drop 1))]
+                (sequence (dedupe) [1])))))
 
 (deftest into-distinct-and-dedupe-preserve-source-contracts-from-another-namespace
   (let [api (parse/parse-string
@@ -838,6 +929,70 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest sequence-keeps-coerced-positions-and-transduced-counts
+  (let [source (parse/parse-string "sequences.clj" "(ns sequences)
+(nth (sequence [:a 2 \"three\"]) 1)
+(second (sequence (lazy-seq [:a :b])))
+(count (sequence nil))
+(first (sequence (map #(subs % 1)) [\"one\" \"two\"]))
+(count (sequence (comp (map inc) (take 1)) [1 2 3]))
+(count (sequence (filter (constantly false)) [1 2]))
+(sequence (map (fn [a b] (+ a b))) [1 2] [3 4])
+(sequence (throw (Exception.)) [])
+(sequence (take (throw (Exception.))) [])
+(sequence (map identity) (throw (Exception.)))
+(sequence (throw (Exception.)) [] [])
+(sequence)
+(sequence 42)
+(sequence (map +) [1] 42)
+(sequence (map inc) [\"bad\"])
+(defn opaque [xf xs] (sequence xf xs))")
+        result (check/check-files [source] {})
+        diagnostics (:diagnostics result)]
+    (is (= ["2" ":b" "0" "string?" "1" "0" "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
+            "t/never" "t/never" "t/never" "t/never"]
+           (mapv #(main/type-at result "sequences.clj" % 1) (range 2 13))))
+    (is (= [[13 "TSP2554"] [14 "TSP2345"] [15 "TSP2345"] [16 "TSP2345"] [17 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (str/starts-with? (:message (last diagnostics)) "sequence: transducer")))
+  (let [source (lazy-seq (throw (Exception.)))]
+    (is (identical? source (sequence source))))
+  (is (instance? clojure.lang.PersistentList$EmptyList (sequence nil)))
+  (is (instance? clojure.lang.PersistentList$EmptyList (sequence (filter (constantly false)) [1 2])))
+  (is (instance? clojure.lang.LazySeq (sequence (map inc) [1 2])))
+  (is (= [4 6] (vec (sequence (map +) [1 2] [3 4])))))
+
+(deftest sequence-maps-each-input-and-preserves-shortest-counts
+  (let [source (parse/parse-string "sequences.clj" "(ns sequences)
+(count (sequence (map +) [1 2] [3 4 5]))
+(first (sequence (map :missing) [{:available 1}] [\"fallback\"]))
+(count (sequence (map (fn [one] (subs one 0))) [] [1]))
+(sequence (comp (map +) (take 1)) [1] [2])
+(sequence (map (fn [_ _] (throw (Exception.)))) [1] [2])
+(sequence (map (throw (Exception.))) [] [1])")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["2" "string?" "0" "(s/coll-of t/unknown :kind seq?)" "t/never" "t/never"]
+           (mapv #(main/type-at result "sequences.clj" % 1) (range 2 8)))))
+  (is (= ["fallback"] (vec (sequence (map :missing) [{:available 1}] ["fallback"]))))
+  (is (empty? (sequence (map (fn [_] :unused)) [] [1])))
+  (is (thrown? Exception (sequence (map (fn [_ _] (throw (Exception.)))) [1] [2]))))
+
+(deftest sequence-checks-nonreturning-single-source-mappers
+  (let [source (parse/parse-string "never_sequences.clj" "(ns never-sequences)
+(sequence (map (fn [_] (throw (IllegalStateException.)))) [1])
+(count (sequence (map (fn [_] (throw (IllegalStateException.)))) []))
+(defn maybe-empty [flag]
+  (count (sequence (map (fn [_] (throw (IllegalStateException.)))) (if flag [1] []))))")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["t/never" "0" "0"]
+           (mapv (fn [[row col]] (main/type-at result "never_sequences.clj" row col)) [[2 1] [3 1] [5 3]]))))
+  (let [mapper (map (fn [_] (throw (IllegalStateException.))))]
+    (is (empty? (sequence mapper [])))
+    (is (thrown? IllegalStateException (sequence mapper [1])))))
+
 (deftest into-interpose-includes-the-separator-when-the-input-can-repeat
   (let [r (check-source "(into [] (interpose nil) [1 2])
 (into [] (interpose false) [1 2])
@@ -860,17 +1015,17 @@
     (is (= [[13 "TSP2345"] [14 "TSP2345"] [15 "TSP2345"] [16 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of (s/nilable int?) :kind vector? :max-count 3)"
-            "(s/coll-of (t/or int? boolean?) :kind vector? :max-count 3)"
-            "(s/coll-of int? :kind vector? :max-count 1)"
-            "(s/coll-of int? :kind vector? :max-count 1)"
-            "(s/coll-of int? :kind vector? :max-count 1)"
+    (is (= ["(s/coll-of (s/nilable int?) :kind vector? :min-count 3 :max-count 3)"
+            "(s/coll-of (t/or int? boolean?) :kind vector? :min-count 3 :max-count 3)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"
             "nil?"
             "nil?"
-            "(s/coll-of (s/coll-of #{:key 1} :kind vector?) :kind vector? :max-count 1)"
-            "(s/coll-of int? :kind vector? :max-count 1)"
-            "(s/coll-of int? :kind vector? :max-count 1)"
-            "(s/coll-of int? :kind vector? :max-count 1)"]
+            "(s/coll-of (s/coll-of #{:key 1} :kind vector?) :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"]
            (mapv #(main/type-at r "callbacks.clj" % 1) (concat (range 5 13) [18 19 20]))))))
 
 (deftest into-interpose-uses-spec-bounds-from-another-namespace
@@ -909,7 +1064,7 @@
     (is (empty? (codes result)) (pr-str (:diagnostics result)))
     (is (= ["(s/coll-of string? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of int? :kind set? :max-count 2)"
-            "(s/coll-of int? :kind vector? :max-count 1)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of int? :kind vector?)"
             "(s/coll-of t/never :kind vector?)"]
@@ -1064,6 +1219,203 @@
   (let [r (check-source "((fn [x] (str x)) #_(t/any \"fixture\") 42)")]
     (is (empty? (codes r)) (pr-str (:diagnostics r)))
     (is (= 1 (get-in r [:trust :any])))))
+
+(deftest set-and-concat-keep-shapes-as-function-values
+  (let [source (parse/parse-string "collections.clj" "(ns collections (:require [clojure.spec.alpha :as s]))
+(let [make-set set] (count (make-set [:a :a :b])))
+(let [append concat] (count (append [:a] [:b :c])))
+(let [make-set set] (count (make-set nil)))
+(let [append concat] (count (append)))
+(defn combined {:t/sig '[:-> (s/coll-of keyword? :kind set? :min-count 1 :max-count 4)]} []
+  ((comp set concat) [:a :b] [:b :c]))
+(defn merged {:t/sig '[:-> (s/coll-of keyword? :kind set?)]} []
+  (:keep (merge-with (comp set concat) {:keep #{:a}} {:keep [:a :b]})))
+(defn indirect {:t/sig '[(s/coll-of (s/coll-of keyword? :kind vector? :count 1) :min-count 2) :-> (s/coll-of keyword? :kind seq?)]} [parts]
+  (let [append concat]
+    (apply append parts)))
+(defn direct {:t/sig '[(s/coll-of (s/coll-of keyword? :kind vector? :count 1) :min-count 2) :-> (s/coll-of keyword? :kind seq? :min-count 2)]} [parts]
+  (apply concat parts))
+(defn from-reducer {:t/sig '[clojure.lang.IReduceInit :-> set?]} [items]
+  (let [make-set set] (make-set items)))")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["2" "3" "0" "0"]
+           (mapv #(main/type-at result "collections.clj" % 1) (range 2 6))))
+    (is (= "(s/coll-of keyword? :kind seq?)"
+           (main/type-at result "collections.clj" 12 5)))
+    (is (= "(s/coll-of keyword? :kind seq? :min-count 2)"
+           (main/type-at result "collections.clj" 14 3))))
+  (let [source (parse/parse-string "rebound.clj" "(ns rebound)
+(with-redefs-fn {#'set (fn [_] :replacement) #'concat (fn [& _] :replacement)} (fn [] nil))
+(set [:a])
+(concat [:a])
+(let [make-set set] (make-set [:a]))
+(apply concat [[:a]])")
+        result (check/check-files [source] {})]
+    (is (= (repeat 4 "t/unknown")
+           (map #(main/type-at result "rebound.clj" % 1) (range 3 7)))))
+  (is (= #{:a :b :c} ((comp set concat) [:a :b] [:b :c]))))
+
+(deftest get-keeps-lookup-shapes-as-a-function-value
+  (let [source (parse/parse-string "lookup.clj" "(ns lookup)
+((partial get {:k 1 :other \"text\"}) :k)
+(apply get [{:k 1} :missing :fallback])
+(let [lookup get] (lookup [1 \"tail\"] 1))
+(let [lookup get] (lookup {:k nil} :k :fallback))
+(let [read-value (comp (partial get {:k \"good\"}) keyword)] (read-value \"k\"))
+(defn opaque [^Object value] (get value :k :fallback))
+(defn joined [^Object value flag]
+  (get (if flag (Object.) value) :k :fallback))
+(defn joined-indirect [^Object value flag]
+  (let [lookup get] (lookup (if flag value (Object.)) :k :fallback)))")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["1" ":fallback" "\"tail\"" "nil?"]
+           (mapv #(main/type-at result "lookup.clj" % 1) (range 2 6))))
+    (is (= ["t/unknown" "t/unknown" "t/unknown"]
+           (mapv (fn [[row col]] (main/type-at result "lookup.clj" row col)) [[7 30] [9 3] [11 3]]))))
+  (let [by-key (partial get {:k "good"})]
+    (is (= "good" ((comp by-key keyword) "k")))))
+
+(deftest entry-readers-keep-fields-as-function-values
+  (let [source (parse/parse-string "entry_callbacks.clj" "(ns entry-callbacks)
+(let [read-key key] (read-key (find {:rank 42} :rank)))
+(let [read-val val] (apply read-val [(java.util.Map/entry :rank \"high\")]))
+((comp :label val) (find {:entry {:label :ready}} :entry))
+((comp val :entry) {:entry (java.util.Map/entry :rank 42)})
+(let [score val] (val (apply max-key score (java.util.Map/of :a 42 :b 42))))
+(let [key (fn [_] :local) read-key key] (read-key [:rank 42]))
+(defn from-entry {:t/sig '[java.util.Map$Entry :-> any?]} [entry]
+  (let [read-val val] (read-val entry)))
+(let [read-val val] (read-val (find {:entry nil} :entry)))
+(defn commands []
+  (filter (comp :command meta val) (ns-interns 'entry-callbacks)))")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= [":rank" "\"high\"" ":ready" "42" "42" ":local" "nil?"]
+           (mapv #(main/type-at result "entry_callbacks.clj" % 1) [2 3 4 5 6 7 10])))
+    (is (= "t/unknown" (main/type-at result "entry_callbacks.clj" 9 3))))
+  (let [source (parse/parse-string "invalid_entry.clj" "(ns invalid-entry)
+(key [:rank 42])
+(val nil)
+(let [read-key key] (read-key [:rank 42]))
+(let [read-val val] (apply read-val []))")
+        result (check/check-files [source] {})]
+    (is (= ["TSP2345" "TSP2531" "TSP2345" "TSP2554"] (codes result))
+        (pr-str (:diagnostics result))))
+  (let [source (parse/parse-string "rebound_entry.clj" "(ns rebound-entry)
+(with-redefs-fn {#'key (fn [_] :replacement) #'val (fn [_] :replacement)} (fn [] nil))
+(key (find {:rank 42} :rank))
+(let [read-val val] (read-val (find {:rank 42} :rank)))
+(apply key [(find {:rank 42} :rank)])
+(defn not-refined [flag]
+  (let [entry (if flag (find {:rank 42} :rank) (find {:rank \"low\"} :rank))]
+    (when (int? (val entry)) (inc (second entry)))))")
+        result (check/check-files [source] {})]
+    (is (= (repeat 3 "t/unknown")
+           (map #(main/type-at result "rebound_entry.clj" % 1) (range 3 6))))
+    (is (some #(and (= 8 (get-in % [:pos :row])) (= "TSP2345" (:code %)))
+              (:diagnostics result))
+        (pr-str (:diagnostics result))))
+  (let [entry (java.util.AbstractMap$SimpleImmutableEntry. :rank 42)]
+    (is (= [:rank 42] ((juxt key val) entry))))
+  (is (thrown? NullPointerException (apply val [nil]))))
+
+(deftest seq-keeps-sequence-shapes-as-a-function-value
+  (let [source (parse/parse-string "seq_callback.clj" "(ns seq-callback (:require [clojure.spec.alpha :as s]))
+(let [as-seq seq] (as-seq []))
+(apply seq [nil])
+(first ((comp seq :parameters) {:parameters [:ready :tail]}))
+((comp seq :parameters) {})
+(let [as-seq seq] (count (as-seq \"abc\")))
+(let [as-seq seq] (count (as-seq (int-array 3))))
+(let [seq (fn [_] :replacement) as-seq seq] (as-seq [:a]))
+(defn qualifier {:t/sig '[qualified-keyword? :-> (s/nilable (s/coll-of java.lang.Character :kind seq? :min-count 1))]} [key]
+  ((comp seq namespace) key))
+(defn from-iseq {:t/sig '[clojure.lang.ISeq :-> (s/nilable (s/coll-of any? :kind seq? :min-count 1))]} [items]
+  (let [as-seq seq] (as-seq items)))
+(defn from-seqable {:t/sig '[clojure.lang.Seqable :-> (s/nilable (s/coll-of any? :kind seq? :min-count 1))]} [items]
+  (let [as-seq seq] (as-seq items)))")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["nil?" "nil?" ":ready" "nil?" "3" "3" ":replacement"]
+           (mapv #(main/type-at result "seq_callback.clj" % 1) (range 2 9)))))
+  (let [source (parse/parse-string "invalid_seq.clj" "(ns invalid-seq)
+(let [as-seq seq] (as-seq 42))
+(let [as-seq seq] (as-seq))")
+        result (check/check-files [source] {})]
+    (is (= ["TSP2345" "TSP2554"] (codes result)) (pr-str (:diagnostics result))))
+  (let [source (parse/parse-string "rebound_seq.clj" "(ns rebound-seq)
+(with-redefs-fn {#'seq (fn [_] :replacement)} (fn [] nil))
+(let [as-seq seq] (as-seq [:a]))")
+        result (check/check-files [source] {})]
+    (is (= "t/unknown" (main/type-at result "rebound_seq.clj" 3 1)))))
+
+(deftest first-and-second-retain-position-types-as-values
+  (let [source (parse/parse-string "position_callbacks.clj" "(ns position-callbacks (:require [clojure.spec.alpha :as s]))
+(let [head first] (head [:ready :tail]))
+(let [next-item second] (next-item [:ready]))
+(let [head first] (head nil))
+(let [next-item second] (apply next-item [[:ready :tail]]))
+((partial first [:ready :tail]))
+(let [head first] ((comp :value head) [{:value :ready}]))
+(let [first (fn [_] :local) read first] (read [:ready]))
+(defn heads {:t/sig '[(s/coll-of (s/tuple int? string?) :kind vector?) :-> (s/coll-of int? :kind vector?)]} [items]
+  (let [head first] (mapv head items)))
+(defn selected {:t/sig '[(s/coll-of (s/tuple int? boolean?) :kind vector?) :-> (s/coll-of (s/tuple int? boolean?) :kind vector?)]} [items]
+  (let [accept? second] (into [] (filter accept?) items)))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= [":ready" "nil?" "nil?" ":tail" ":ready" ":ready" ":local"]
+           (mapv #(main/type-at result "position_callbacks.clj" % 1) (range 2 9)))))
+  (let [source (parse/parse-string "invalid_positions.clj" "(ns invalid-positions)
+(let [head first] (head 42))
+(let [next-item second] (next-item))
+(let [head first] (mapv head [42]))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= ["TSP2345" "TSP2554" "TSP2345"] (codes result)) (pr-str (:diagnostics result))))
+  (let [source (parse/parse-string "rebound_positions.clj" "(ns rebound-positions)
+(with-redefs-fn {#'clojure.core/next (fn [_] nil)} (fn [] nil))
+(let [next-item second] (next-item [:ready :tail]))
+(second [:ready :tail])
+(let [head first] (head [:ready :tail]))
+(let [items [:ready :tail]]
+  (if (nil? (second items))
+    (nth items 1)
+    nil))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= ["t/unknown" "t/unknown" ":ready"]
+           (mapv #(main/type-at result "rebound_positions.clj" % 1) (range 3 6))))
+    (is (= ":tail" (main/type-at result "rebound_positions.clj" 8 5))))
+  (let [source (parse/parse-string "dynamic_positions.clj" "(ns dynamic-positions)
+(defn from-bindings {:t/sig '[clojure.lang.Associative :-> any?]} [bindings]
+  (with-redefs-fn bindings (fn [] (first [:ready]))))
+(with-redefs [identity (constantly nil)] (first [:ready]))
+(with-redefs-fn {} (fn [] (first [:ready])))
+(with-redefs-fn (hash-map #'comp (fn [_] (constantly :replacement)))
+  (fn [] ((comp (fn [_] :original)) 42)))")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= "t/unknown" (main/type-at result "dynamic_positions.clj" 3 3)))
+    (is (= [":ready" ":ready" "t/unknown"]
+           (mapv #(main/type-at result "dynamic_positions.clj" % 1) [4 5 6]))))
+  (is (= :ready ((comp :value first) [{:value :ready}])))
+  (is (= [[:ready true]] (vec (filter second [[:ready true] [:skip false]])))))
+
+(deftest count-retains-proven-sizes-in-composition-and-apply
+  (let [source (parse/parse-string "count_callback.clj" "(ns count-callback)
+((comp count range) 6)
+(apply count [[:ready :tail]])
+(let [measure count] (measure (int-array 3)))
+(comp str count)
+(let [length-plus-one (comp #(inc %) count)] (length-plus-one [:ready]))
+((comp #(subs % 0) str count) [:ready])
+(comp (throw (IllegalStateException.)) count)
+(comp count (throw (IllegalStateException.)))")
+        result (check/check-files [source] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["6" "2" "3" "[t/count-input :-> string?]" "int?" "string?" "t/never" "t/never"]
+           (mapv #(main/type-at result "count_callback.clj" % 1) [2 3 4 5 6 7 8 9])))))
 
 (deftest let-bound-callbacks-check-each-direct-use
   (let [api (parse/parse-string
@@ -1588,6 +1940,92 @@
             "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"
             "string?"]
            (mapv #(main/type-at r "client.clj" % 1) [4 7 8])))))
+
+(deftest reduce-set-union-shares-set-inference-with-direct-calls
+  (let [source (parse/parse-string
+                "unions.clj"
+                "(ns unions (:require [clojure.set :as set] [clojure.spec.alpha :as s]))
+(reduce set/union #{} [#{:a} #{:b}])
+(reduce set/union [])
+(reduce clojure.set/union nil [#{}])
+(reduce set/union #{} [nil])
+(defn gather {:t/sig '[(s/coll-of (s/nilable (s/coll-of keyword? :kind set?))) :-> (s/coll-of keyword? :kind set?)]} [groups]
+  (reduce set/union #{} groups))
+(let [union (fn [acc x] (str acc x))] (reduce union \"\" [1 2]))")
+        result (check/check-files [source] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["(s/coll-of keyword? :kind set? :min-count 1)"
+            "(s/coll-of t/never :kind set? :max-count 0)"
+            "nil?"
+            "(s/coll-of t/never :kind set? :max-count 0)"
+            "string?"]
+           (mapv #(main/type-at result "unions.clj" % 1) [2 3 4 5 8]))))
+  (let [source (parse/parse-string
+                "rebound.clj"
+                "(ns rebound (:require [clojure.set :as set]))
+(with-redefs [set/union (fn [acc xs] :replacement)]
+  (reduce set/union #{} [#{:a} #{:b}]))
+(clojure.set/union #{:a} #{:b})")
+        result (check/check-files [source] {})]
+    (is (= [[3 "TSP210-01" #{:accumulator}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "t/unknown" (main/type-at result "rebound.clj" 4 1)))))
+
+(deftest reduce-set-overlap-retains-element-types-and-checks-empty-input
+  (let [source (parse/parse-string "reduce-sets.clj" "(ns reduce-sets (:require [clojure.spec.alpha :as s] [clojure.set :as set]))
+(s/def ::set (s/coll-of string? :kind set? :max-count 8))
+(defn remaining {:t/sig '[::set (s/coll-of ::set) :-> ::set]} [base others]
+  (reduce set/difference base others))
+(defn common {:t/sig '[(s/coll-of ::set :min-count 1) :-> ::set]} [inputs]
+  (reduce set/intersection inputs))
+(reduce set/intersection [])
+(reduce set/difference [])")
+        result (check/check-files [source] {})]
+    (is (= [[7 "TSP2554"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= #{"b"} (reduce clojure.set/intersection [#{"a" "b"} #{"b" "c"}])))
+  (is (= #{"a"} (reduce clojure.set/difference #{"a" "b"} [#{"b"} #{"c"}]))))
+
+(deftest reduce-merge-shares-map-inference-with-direct-calls
+  (let [source (parse/parse-string
+                "folds.clj"
+                "(ns folds (:require [clojure.spec.alpha :as s]))
+(defrecord Row [label])
+(:label (reduce merge {:label \"left\"} [{:label \"right\"}]))
+(:label (reduce merge nil [{:label \"right\"}]))
+(reduce merge [])
+(reduce merge nil [nil])
+(:label (reduce merge {:label \"seed\"} []))
+(defn patched {:t/sig '[:-> Row]} []
+  (reduce clojure.core/merge (->Row \"left\") [{:label \"right\"}]))
+(:label (reduce merge (->Row \"left\") [{:label \"right\"}]))
+(defn gather {:t/sig '[(s/map-of keyword? string?) (s/coll-of (s/map-of keyword? string?)) :-> (s/map-of keyword? string?)]} [base overlays]
+  (reduce merge base overlays))
+(let [merge (fn [acc item] :shadow)] (reduce merge nil [{:label \"right\"}]))
+(defn- unproved [overlays] (reduce merge overlays))")
+        result (check/check-files [source] {:strict true})]
+    (is (= [[14 "TSP210-01" #{:accumulator}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"right\"" "\"right\"" "nil?" "nil?" "\"seed\"" "\"right\"" ":shadow"]
+           (mapv #(main/type-at result "folds.clj" % 1) [3 4 5 6 7 10 13]))))
+  (let [source (parse/parse-string "rebound.clj" "(ns rebound)
+(with-redefs-fn {#'clojure.core/merge (fn [& _] :replacement)} (fn [] nil))
+(reduce merge {} [{:label \"new\"}])")
+        result (check/check-files [source] {})]
+    (is (= [[3 "TSP210-01" #{:accumulator}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "t/unknown" (main/type-at result "rebound.clj" 3 1))))
+  (let [source (parse/parse-string "external.clj" "(ns external)
+(reduce clojure.core/merge nil [nil])")
+        entry {:source :extern
+               :type {:t :fn :arities [{:params [t/any t/any] :ret (t/lit :external)}]}}
+        result (check/check-files [source] {:extern-contracts {:vars {'clojure.core/merge entry}}})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ":external" (main/type-at result "external.clj" 2 1)))))
 
 (deftest reduce-kv-reads-key-and-value-types-from-map-entry-sequences
   (let [api (parse/parse-string "api.clj" "(ns api)

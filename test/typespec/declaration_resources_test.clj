@@ -106,7 +106,7 @@
                                :-> string?]))
   (let [arities #(mapv (fn [a] [(count (:params a)) (boolean (:rest a))]) (:arities (core/table %)))]
     (is (= [[1 true]] (arities 'clojure.core//)))
-    (is (= [[0 false] [1 false] [2 false] [2 false] [3 false] [3 false]]
+    (is (= [[0 false] [1 false] [1 false] [2 false] [2 false] [2 false] [3 false] [3 false] [3 false]]
            (arities 'clojure.core/range)))
     (is (= [[3 false] [3 false] [3 false] [3 false]] (arities 'clojure.string/replace)))
     (is (= :fn (get-in core/table ['clojure.string/replace :arities 3 :params 2 :t])))))

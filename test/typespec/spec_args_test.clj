@@ -1607,7 +1607,7 @@
 (a/any-count \"x\")")
         result (check/check-files [client api] {})
         issues (:diagnostics result)]
-    (is (= [["api.clj" 6 "TSP114-01"] ["api.clj" 11 "TSP210-01"]
+    (is (= [["api.clj" 6 "TSP114-01"]
             ["api.clj" 13 "TSP210-01"] ["api.clj" 14 "TSP210-01"]
             ["client.clj" 3 "TSP2345"] ["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
             ["client.clj" 6 "TSP2345"]]

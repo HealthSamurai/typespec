@@ -4,6 +4,24 @@
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
+(deftest clojure-default-imports-support-interop
+  (let [source "(ns default-imports)
+(instance? BigDecimal 1M)
+(Class/.getName BigInteger)
+(Class/.getName BigInteger/1)
+(Class/.getName Callable)
+(let [BigDecimal String] (instance? BigDecimal \"label\"))
+(defn invoke-task [^Callable callback] (.call callback))
+(BigInteger. 42)"
+        result (check/check-files [(parse/parse-string "default-imports.clj" source)] {})
+        issues (:diagnostics result)]
+    (is (= [[8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= ["true" "\"java.math.BigInteger\"" "\"[Ljava.math.BigInteger;\""
+            "\"java.util.concurrent.Callable\"" "true"]
+           (mapv #(main/type-at result "default-imports.clj" % 1) (range 2 7))))))
+
 (deftest compatible-expression-hints-preserve-clojure-value-shapes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::payload (s/tuple int? string?))
@@ -604,6 +622,36 @@
            (catch clojure.lang.Compiler$CompilerException ex
              (re-find #"More than one matching method" (ex-message (ex-cause ex)))))))
 
+(deftest reference-hints-on-loop-initializers-guide-jvm-method-resolution
+  (let [source "(ns loop-hints (:import [clojure.lang IPersistentCollection]))
+(defn hinted [init again?]
+  (loop [x ^IPersistentCollection init
+         n (.count x)
+         again again?]
+    (if again (recur (.cons x n) n false)
+        x)))
+(defn plain [init]
+  (loop [x init] (.cons x :a)))
+(defn broad [^String init]
+  (loop [x ^Object init] (.length x)))"
+        result (check/check-files [(parse/parse-string "loop-hints.clj" source)] {})
+        issues (:diagnostics result)]
+    (is (= [[9 "TSP7020"] [11 "TSP7023"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "t/unknown" (main/type-at result "loop-hints.clj" 7 9)))))
+
+(deftest inherited-loop-hint-controls-overload-after-receiver-narrowing
+  (let [source "(ns loop-overload)
+(defn remove-value [source]
+  (loop [x ^java.util.Collection source]
+    (if (instance? java.util.ArrayList x)
+      (.remove x (int 0))
+      false)))"
+        result (check/check-files [(parse/parse-string "loop-overload.clj" source)] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= "boolean" (main/type-at result "loop-overload.clj" 5 7)))))
+
 (deftest java-overloads-check-the-whole-argument-list
   (let [source "(ns example.overloads)
 (java.util.Arrays/equals (byte-array [1]) (byte-array [1]))
@@ -830,3 +878,29 @@
     (is (= [["consumer.clj" 4 23 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest bare-thread-steps-use-compiler-return-hints
+  (let [source "(ns threaded-hints)
+(defn bare [x] (when (some? x) (-> x class .getName)))
+(defn qualified [x] (when (some? x) (->> x clojure.core/class .getName)))
+(defn list-step [x] (when (some? x) (-> x (class) .getName)))
+(defn shadowed [x class] (-> x class .getName))
+(defn nilable [x] (-> x class .getName))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "threaded-hints.clj" source)] {}))]
+    (is (= [[5 "TSP7020"] [6 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest doto-retains-the-compiler-class-of-its-constructor-receiver
+  (let [source "(ns doto-hints (:import [java.util HashMap Map]))
+(defn direct [input]
+  (let [fm (doto (HashMap.) (.putAll ^Map input))]
+    (.get fm :item)))
+(defn inline [] (.get (doto (new HashMap) (.put :item 1)) :item))
+(defn unknown [input] (.get (doto input) :item))
+(defn make-map [] (HashMap.))
+(defn reflected [] (.get (doto (make-map)) :item))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "doto-hints.clj" source)] {}))]
+    (is (= [[6 "TSP7020"] [8 "TSP7023"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))

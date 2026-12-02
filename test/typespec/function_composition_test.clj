@@ -571,7 +571,7 @@
     (is (= [[8 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["string?" "nil?" "false" "nil?"]
+    (is (= ["\"json\"" "nil?" "false" "nil?"]
            (mapv #(main/type-at r "composition.clj" % 1) [6 7 9 10])))))
 
 (deftest composition-specializes-a-rightmost-position-at-direct-and-callback-calls

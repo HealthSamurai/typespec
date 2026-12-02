@@ -613,6 +613,68 @@
             "(s/coll-of keyword? :kind vector?)"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 8 9 10 11 14])))))
 
+(deftest keyword-predicates-refine-optional-fields-in-filtered-maps
+  (let [definitions "(s/def ::fk (s/nilable pos-int?))
+(s/def ::id (s/or :numeric int? :named string?))
+(s/def ::rows (s/coll-of (s/keys :req-un [::id] :opt-un [::fk]) :kind vector?))
+(s/def ::ids (s/coll-of pos-int? :kind set?))
+(s/fdef foreign-ids :args (s/cat :rows ::rows) :ret ::ids)
+"
+        filtered (check-source
+                  (str definitions
+                       "(defn foreign-ids [rows]
+  (into #{} (comp (filter (every-pred :fk (comp number? :id))) (map :fk)) rows))
+(s/fdef direct :args (s/cat :rows ::rows) :ret (s/coll-of pos-int? :kind vector?))
+(defn direct [rows] (mapv :fk (filter :fk rows)))
+(s/fdef missing :args (s/cat :rows ::rows) :ret (s/coll-of nil? :kind vector?))
+(defn missing [rows] (mapv :fk (remove :fk rows)))")
+                  {:strict-nil true})
+        shadowed (check-source
+                  (str definitions
+                       "(defn foreign-ids [rows]
+  (let [every-pred (fn [& _] (constantly true))]
+    (into #{} (comp (filter (every-pred :fk (comp number? :id))) (map :fk)) rows)))")
+                  {:strict-nil true})
+        rebound (check-source
+                 (str definitions
+                      "(defn foreign-ids [rows]
+  (with-redefs [clojure.core/every-pred (fn [& _] (constantly true))]
+    (set (map :fk (filter (every-pred :fk (comp number? :id)) rows)))))")
+                 {:strict-nil true})
+        oversized (check-source
+                   (str definitions
+                        "(defn foreign-ids [rows]
+  (into #{} (comp (filter (every-pred :fk "
+                        (str/join " " (repeat 64 "(every-pred :fk :id)"))
+                        ")) (map :fk)) rows))")
+                   {:strict-nil true})]
+    (is (empty? (:diagnostics filtered)) (pr-str (:diagnostics filtered)))
+    (is (= ["TSP2322"] (codes shadowed)) (pr-str (:diagnostics shadowed)))
+    (is (= ["TSP2322"] (codes rebound)) (pr-str (:diagnostics rebound)))
+    (is (= ["TSP2322"] (codes oversized)) (pr-str (:diagnostics oversized))))
+  (is (= #{7} (into #{} (comp (filter (every-pred :fk (comp number? :id))) (map :fk))
+                   [{:id 1} {:id 2 :fk nil} {:id 3 :fk 7} {:id "x" :fk 8}]))))
+
+(deftest collection-predicate-refinement-requires-an-unchanged-root
+  (let [definitions "(s/def ::fk (s/nilable pos-int?))
+(s/def ::rows (s/coll-of (s/keys :opt-un [::fk]) :kind vector?))
+(s/fdef proven-ids :args (s/cat :rows ::rows) :ret (s/coll-of pos-int? :kind vector?))
+"
+        all-ids "(defn proven-ids [rows]
+  (if (every? (every-pred :fk (every-pred :fk :fk)) rows) (mapv :fk rows) []))"
+        no-missing-ids "(defn proven-ids [rows]
+  (if (not-every? :fk rows) [] (mapv :fk rows)))"
+        rebound-every "(alter-var-root #'every? (constantly (constantly true)))\n"
+        rebound-not-every "(alter-var-root #'not-every? (constantly (constantly false)))\n"]
+    (doseq [[override form expected] [["" all-ids []]
+                                      ["" no-missing-ids []]
+                                      [rebound-every all-ids ["TSP2322"]]
+                                      [rebound-every no-missing-ids []]
+                                      [rebound-not-every all-ids []]
+                                      [rebound-not-every no-missing-ids ["TSP2322"]]]]
+      (let [result (check-source (str definitions override form) {:strict-nil true})]
+        (is (= expected (codes result)) (pr-str override form (:diagnostics result)))))))
+
 (deftest into-predicate-transducers-use-guards-from-another-namespace
   (let [api (parse/parse-string
              "parts.clj"
@@ -2160,3 +2222,28 @@
         (pr-str (:diagnostics result)))
     (is (= [":seed" ":seed" "\"changed\"" "t/never"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 11])))))
+
+(deftest class-hierarchy-collections-contextualize-callbacks
+  (let [source "(ns class-hierarchy)
+(defn primitive-fn? [f]
+  (and (fn? f) (boolean (some (fn [^Class c] (.startsWith (.getName c) \"clojure.lang.IFn$\")) (supers (class f))))))
+(some (fn [^Class c] (.getName c)) (bases String))
+(bases Object)
+(supers Runnable)
+(bases nil)
+(supers nil)
+(bases :not-a-class)
+(supers \"not a class\")"
+        result (check/check-files [(parse/parse-string "class-hierarchy.clj" source)] {})]
+    (is (= [[9 "TSP2345"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["(s/nilable (s/coll-of java.lang.Class :kind seq? :min-count 1))"
+            "(s/nilable (s/coll-of java.lang.Class :kind set? :min-count 1))"]
+           (mapv #(main/type-at result "class-hierarchy.clj" % 1) [5 6]))))
+  (is (some #{Object} (bases String)))
+  (is (contains? (supers String) Object))
+  (is (every? class? (concat (bases String) (supers String))))
+  (is (every? nil? [(bases Object) (supers Runnable) (apply bases [nil]) (apply supers [nil])]))
+  (is (thrown? ClassCastException (apply bases [:not-a-class])))
+  (is (thrown? ClassCastException (apply supers ["not a class"]))))

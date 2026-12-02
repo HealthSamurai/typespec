@@ -172,6 +172,8 @@
  clojure.core/var?       [any? :-> boolean?]
  clojure.core/class?     [any? :-> boolean?]
  clojure.core/class      [any? :-> (s/nilable java.lang.Class)]
+ clojure.core/bases      [(s/nilable java.lang.Class) :-> (s/nilable (s/coll-of java.lang.Class :kind seq? :min-count 1))]
+ clojure.core/supers     [(s/nilable java.lang.Class) :-> (s/nilable (s/coll-of java.lang.Class :kind set? :min-count 1))]
  clojure.core/bound?     [& clojure.lang.Var :-> boolean?]
  clojure.core/thread-bound? [& clojure.lang.Var :-> boolean?]
  clojure.core/var-get     [clojure.lang.Var :-> t/unknown]

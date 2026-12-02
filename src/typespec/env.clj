@@ -154,11 +154,13 @@
      clojure.core/set clojure.core/concat clojure.core/deref clojure.core/get
      clojure.core/find clojure.core/contains? clojure.core/first clojure.core/second clojure.core/next
      clojure.core/key clojure.core/val
+     clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol
      clojure.core/sort clojure.core/sort-by clojure.core/sequence clojure.core/eduction clojure.core/map
      clojure.core/comp clojure.core/apply clojure.core/last clojure.core/butlast clojure.core/with-redefs-fn
      clojure.core/distinct clojure.core/dedupe clojure.core/map-indexed clojure.core/cat
      clojure.core/keep clojure.core/keep-indexed clojure.core/mapcat clojure.core/random-sample clojure.core/rand
-     clojure.core/filter clojure.core/filterv clojure.core/remove
+     clojure.core/filter clojure.core/filterv clojure.core/remove clojure.core/every-pred
+     clojure.core/list* clojure.core/every? clojure.core/not-every?
      clojure.core/take-while clojure.core/drop-while clojure.core/complement
      clojure.core/re-find clojure.core/re-matches
      clojure.core/str clojure.string/join clojure.string/reverse clojure.string/trim
@@ -374,24 +376,31 @@
 
 (defn- collect-source-class-imports [files]
   (reduce (fn [imports [file target fields declarations operator]]
-            (let [class-name (source-class-name file target)
-                  interfaces (source-class-interfaces file operator declarations)]
-              (cond-> (-> imports
-                          (assoc-in [:qualified (symbol class-name)] class-name)
-                          (assoc-in [:interfaces class-name] interfaces)
-                          (assoc-in [:protocol-references class-name] (source-class-protocol-references file declarations))
-                          (assoc-in [:protocol-methods class-name] (source-class-protocol-methods file declarations))
-                          (assoc-in [:constructors class-name] (source-constructors file operator fields class-name interfaces))
-                          (assoc-in [:instance-fields class-name] (source-instance-fields file operator fields))
-                          (assoc-in [:zero-arg-methods class-name] (source-zero-arg-methods declarations))
-                          (assoc-in [:local (:ns file) (:val target)] class-name))
-                (= 'defrecord operator) (update :records (fnil conj #{}) class-name))))
+            (if (= 'defprotocol operator)
+              (let [class-name (str (munge (namespace-munge (:ns file))) "." (munge (:val target)))]
+                (assoc-in imports [:qualified (symbol class-name)] class-name))
+              (let [class-name (source-class-name file target)
+                    interfaces (source-class-interfaces file operator declarations)]
+                (cond-> (-> imports
+                            (assoc-in [:qualified (symbol class-name)] class-name)
+                            (assoc-in [:interfaces class-name] interfaces)
+                            (assoc-in [:protocol-references class-name] (source-class-protocol-references file declarations))
+                            (assoc-in [:protocol-methods class-name] (source-class-protocol-methods file declarations))
+                            (assoc-in [:constructors class-name] (source-constructors file operator fields class-name interfaces))
+                            (assoc-in [:instance-fields class-name] (source-instance-fields file operator fields))
+                            (assoc-in [:zero-arg-methods class-name] (source-zero-arg-methods declarations))
+                            (assoc-in [:local (:ns file) (:val target)] class-name))
+                  (= 'defrecord operator) (update :records (fnil conj #{}) class-name)))))
           {} (for [file files
                    form (declaration-forms file)
                    :let [operator (head file form)
-                         [_ target fields & declarations] (:children form)]
-                   :when (#{'defrecord 'deftype} operator)
-                   :when (factory-shape? target fields)]
+                         [callee target fields & declarations] (:children form)]
+                   :when (case operator
+                           (defrecord deftype) (factory-shape? target fields)
+                           defprotocol (and (= :sym (:op target)) (simple-symbol? (:val target))
+                                            (= operator (t/core-name file (:val callee)))
+                                            (not (str/ends-with? (str (:file file)) ".cljs")))
+                           false)]
                [file target fields declarations operator])))
 
 (defn with-source-class-imports
@@ -562,7 +571,15 @@
     (when-not (contains? seen sym)
       (if-let [{source :source imported-macro? :macro?} (get imports sym)]
         (recur source (conj seen sym) (or macro? imported-macro?))
-        {:source sym :macro? macro?}))))
+        {:source sym :macro? macro? :aliases seen}))))
+
+(defn- imported-root-overrides [candidates origins]
+  (into {}
+        (keep (fn [[target {:keys [aliases]}]]
+                (let [overrides (apply merge (map #(select-keys (get candidates %) [:root-may-change? :root-rebound?])
+                                                  aliases))]
+                  (when (seq overrides) [target overrides]))))
+        origins))
 
 (defn- expression-children [form operator]
   (let [[_ a & more] (:children form)]
@@ -780,14 +797,14 @@
                                           (and (= 'clojure.test/with-test operator)
                                                (identical? child target))))))
                       by-name (expression-children form operator))))]
-    (into {}
-          (filter (fn [[sym entry]]
-                    (or (:tracks-root? entry) (seq (:initializers entry))
-                        (and (:root-may-change? entry) (contains? core/table sym))
-                        (and (or (literal-collection-constructors sym) (core-roots-used-by-inference sym)
-                                 (sequence-shape-vars sym) (empty-test-vars sym))
-                             (or (:root-may-change? entry) (:root-rebound? entry))))))
-          (reduce (fn [acc file] (reduce #(collect %1 file %2 true) acc (:forms file))) {} files))))
+    (reduce (fn [acc file] (reduce #(collect %1 file %2 true) acc (:forms file))) {} files)))
+
+(defn- known-var-declaration? [[sym entry]]
+  (or (:tracks-root? entry) (seq (:initializers entry))
+      (and (:root-may-change? entry) (contains? core/table sym))
+      (and (or (literal-collection-constructors sym) (core-roots-used-by-inference sym)
+               (sequence-shape-vars sym) (empty-test-vars sym))
+           (or (:root-may-change? entry) (:root-rebound? entry)))))
 
 (defn unique-var-initializer [env sym]
   (let [[initializer & others] (get-in env [:var-declarations sym :initializers])]
@@ -818,10 +835,8 @@
   [env file node]
   (or (finite-set-members node) (stable-set-root env file node)))
 
-(defn namespace-vars
-  "Known names and Var initialization sites. Defs inside opaque macro bodies are excluded."
-  [files macros]
-  (let [declarations (var-declarations files macros)
+(defn- namespace-vars-from-declarations [files macros candidates]
+  (let [declarations (into {} (filter known-var-declaration?) candidates)
         top-level (reduce (fn [acc file]
                             (update acc (:ns file) (fnil into #{})
                                     (or (::top-level-vars file) (top-level-vars file))))
@@ -830,6 +845,11 @@
      :ns-defs (reduce (fn [acc sym]
                        (update acc (symbol (namespace sym)) (fnil conj #{}) (symbol (name sym))))
                      top-level (concat (keys declarations) macros))}))
+
+(defn namespace-vars
+  "Known names and Var initialization sites. Defs inside opaque macro bodies are excluded."
+  [files macros]
+  (namespace-vars-from-declarations files macros (var-declarations files macros)))
 
 (defn type-ctx [file fail]
   (assoc (select-keys file [:ns :aliases :refers :imports :refer-clojure :defined-symbols
@@ -2251,7 +2271,8 @@
                                                 :when sym]
                                             [sym (cond-> file (seq locals) (assoc :locals locals)) form]))
         macros (set (keys macro-definitions))
-        names (namespace-vars files macros)
+        var-candidates (var-declarations files macros)
+        names (namespace-vars-from-declarations files macros var-candidates)
         forwarders (import-vars-forwarders macro-definitions)
         imports (var-imports files (:ns-defs names) forwarders)
         origins (into {} (keep (fn [target]
@@ -2261,13 +2282,17 @@
         names (reduce (fn [env target]
                         (update-in env [:ns-defs (symbol (namespace target))] (fnil conj #{})
                                    (symbol (name target))))
-                      (assoc names :var-imports (update-vals origins :source)) (keys imports))
+                      (-> names
+                          (assoc :var-imports (update-vals origins :source))
+                          (update :var-declarations merge (imported-root-overrides var-candidates origins)))
+                      (keys imports))
         macros (into macros
                      (keep (fn [[target {:keys [source macro?]}]]
                              (when (or macro? (contains? macros source)) target)))
                      origins)
         files (mapv #(assoc % :defined-symbols (get-in names [:ns-defs (:ns %)])) files)
         source-class-imports (collect-source-class-imports files)
+        source-class-names (set (keys (:constructors source-class-imports)))
         literal-var-values (stable-literal-var-values names)
         files (mapv #(assoc (with-source-class-imports % source-class-imports)
                             :literal-var-values literal-var-values)
@@ -2282,7 +2307,7 @@
         acc (reduce (fn [acc file] (collect-file acc file spec-definitions diags opts))
                     {:specs specs :defns {} :protocols {}} files)
         type-env (assoc names :specs (:specs acc) :protocols (:protocols acc)
-                        :source-class-names (set (vals (:qualified source-class-imports)))
+                        :source-class-names source-class-names
                         :source-class-imports source-class-imports)
         slot-data (associated/read-declarations
                     (update type-env :specs #(merge (:schema-specs contracts) (:specs contracts) %))
@@ -2312,7 +2337,7 @@
                    :protocols (:protocols acc)
                    :associated-types (:registry slot-data)
                    :record-classes (:records source-class-imports)
-                   :source-class-names (set (vals (:qualified source-class-imports)))
+                   :source-class-names source-class-names
                    :source-class-imports source-class-imports
                    :atom-initializers (into {} (filter (fn [[sym]] (= 1 (get-in acc [:root-definitions sym]))))
                                             (:atom-initializers acc))

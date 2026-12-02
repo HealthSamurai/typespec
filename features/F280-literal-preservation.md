@@ -20,6 +20,10 @@ flags: strict strict-nil
 удовлетворяют контракту `double?`, в том числе после вывода результата
 функции в другом namespace.
 
+`name`, `namespace`, `symbol` и `keyword` сохраняют доказанное имя
+и квалификацию при передаче через локальные ссылки, `comp`, `partial`
+и `apply`.
+
 ```clojure example
 (ns example
   (:require [clojure.spec.alpha :as s]))

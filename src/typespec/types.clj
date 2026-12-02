@@ -463,13 +463,16 @@
 (defn resolve-class
   "JVM class name for a symbol (including Clojure array class symbols), or nil."
   [imports s]
-  (let [s (str s)]
-    (or (get imports (symbol s))
+  (let [s (str s)
+        sym (symbol s)]
+    (or (get imports sym)
         (when (primitives s) s)
         (when-let [[_ component rank] (re-matches #"([^/]+)/([1-9])" s)]
           (when-let [cls (some-> (resolve-class imports component) load-class)]
             (.getName ^Class (nth (iterate #(.arrayType ^Class %) cls) (parse-long rank)))))
         (when (and (or (str/includes? s ".") (str/starts-with? s "[")) (load-class s)) s)
+        (when-let [^Class default-class (get clojure.lang.RT/DEFAULT_IMPORTS sym)]
+          (.getName default-class))
         (when (and (re-matches #"[A-Z]\w*" s) (load-class (str "java.lang." s))) (str "java.lang." s)))))
 
 (defn- class-sub? [a b]

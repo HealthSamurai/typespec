@@ -1028,6 +1028,44 @@
   (is (nil? (namespace (symbol nil "space/local"))))
   (is (thrown? IllegalArgumentException (symbol 42))))
 
+(deftest naming-functions-preserve-qualification-through-indirect-calls
+  (let [file (parse/parse-string "identifiers.clj" "(ns identifiers)
+((comp namespace symbol) \"scope/key\")
+((comp name keyword) :scope/key)
+(let [to-symbol symbol] (namespace (apply to-symbol [nil \"plain\"])))
+(let [to-keyword keyword] (namespace ((partial to-keyword \"scope\") \"key\")))
+(defn namespace-of-tag {:t/sig '[qualified-symbol? :-> string?]} [x]
+  ((comp namespace keyword) x))
+(let [to-keyword keyword] (to-keyword false))")
+        result (check/check-files [file] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["\"scope\"" "\"key\"" "nil?" "\"scope\"" "string?" "nil?"]
+           (mapv (fn [[row col]] (main/type-at result "identifiers.clj" row col))
+                 [[2 1] [3 1] [4 1] [5 1] [7 3] [8 1]]))))
+  (let [file (parse/parse-string "rebound.clj" "(ns rebound)
+(defn select-branch {:t/sig '[qualified-symbol? :-> any?]} [x]
+  (if (namespace x) :has-namespace (subs 42 0)))
+(with-redefs [clojure.core/namespace (constantly nil)] (select-branch 'scope/key))
+(let [lookup namespace] (lookup 'scope/key))")
+        result (check/check-files [file] {})]
+    (is (= [[3 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "t/unknown" (main/type-at result "rebound.clj" 5 1)))))
+
+(deftest keyword-keeps-its-nilable-result-for-broad-inputs
+  (let [file (parse/parse-string "keyword-input.clj" "(ns keyword-input)
+(defn convert {:t/sig '[any? :-> (s/tuple (s/nilable keyword?) (s/nilable keyword?) (s/nilable keyword?) (s/nilable keyword?))]} [x]
+  (let [to-keyword keyword]
+    [(keyword x)
+     (to-keyword x)
+     ((comp to-keyword to-keyword) x)
+     (apply to-keyword [x])]))")
+        result (check/check-files [file] {:strict-nil true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= (repeat 4 "(s/nilable keyword?)")
+           (mapv (fn [[row col]] (main/type-at result "keyword-input.clj" row col))
+                 [[4 6] [5 6] [6 6] [7 6]])))))
+
 (deftest qualified-ident-covers-keywords-and-symbols-in-specs-and-guards
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef ns-of :args (s/cat :x qualified-ident?) :ret string?)
@@ -1098,6 +1136,61 @@
     (is (= ["TSP9002"] (mapv :code (:diagnostics result)))))
   (is (every? ident? ['value :key]))
   (is (not-any? ident? ["value" 42 nil])))
+
+(deftest leading-nil-guard-specializes-inferred-naming-returns
+  (let [origin (parse/parse-string "origin.clj" "(ns origin)
+(defn qualified-label [x]
+  (cond
+    (nil? x) nil
+    (keyword? x) (str (symbol x))
+    (symbol? x) (str x)
+    :else (if-let [scope (when (instance? clojure.lang.Named x) (namespace x))]
+            (str scope \"/\" (name x))
+            (name x))))
+(defn forwarded [x] (qualified-label x))
+(defn only-keyword [x] (cond (nil? x) nil (keyword? x) (name x)))")
+        facade (parse/parse-string "facade.clj" "(ns facade (:require [origin :as o] [potemkin :as p]))
+(p/import-vars [o qualified-label])")
+        shadowed (parse/parse-string "shadowed.clj" "(ns shadowed (:refer-clojure :exclude [nil?]))
+(defn nil? [_] true)
+(defn label [x] (cond (nil? x) nil :else (str x)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [origin :as o] [facade :as f] [shadowed :as s]))
+(f/qualified-label :space/key)
+(f/qualified-label nil)
+(o/forwarded \"ready\")
+(defn unknown-label [x] (o/qualified-label x))
+(o/only-keyword \"ready\")
+(s/label :space/key)")
+        result (check/check-files [origin facade shadowed client] {:strict-nil true})]
+    (is (= [["origin.clj" 8 "TSP210-01"] ["origin.clj" 9 "TSP210-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["(t/or string? [:string {:min 1}])" "nil?" "(t/or string? [:string {:min 1}])"
+            "(s/nilable (t/or string? [:string {:min 1}]))" "(s/nilable string?)"]
+           (mapv #(main/type-at result "client.clj" %1 %2) [2 3 4 5 6] [1 1 1 25 1])))
+    (is (not= "string?" (main/type-at result "client.clj" 7 1)))))
+
+(deftest replacing-a-facade-var-invalidates-its-imported-return
+  (let [origin (parse/parse-string "origin.clj" "(ns origin)
+(defn label [x] (cond (nil? x) nil :else (str x)))")
+        facade (parse/parse-string "facade.clj" "(ns facade (:require [origin :as o] [potemkin :as p]))
+(p/import-vars [o label])")
+        reexport (parse/parse-string "reexport.clj" "(ns reexport (:require [facade :as f] [potemkin :as p]))
+(p/import-vars [f label])")
+        client (parse/parse-string "client.clj" "(ns client (:require [origin :as o] [facade :as f] [reexport :as r]))
+(alter-var-root #'f/label (constantly (constantly nil)))
+(f/label :ready)
+(r/label :ready)
+(o/label :ready)")
+        scoped-client (parse/parse-string "scoped.clj" "(ns scoped (:require [facade :as f] [reexport :as r]))
+(with-redefs [f/label (constantly nil)] (r/label :ready))
+(r/label :ready)")
+        result (check/check-files [origin facade reexport client] {:strict-nil true})
+        scoped (check/check-files [origin facade reexport scoped-client] {:strict-nil true})]
+    (is (= ["t/unknown" "t/unknown" "string?"]
+           (mapv #(main/type-at result "client.clj" % 1) [3 4 5])))
+    (is (= ["t/unknown" "string?"]
+           (mapv #(main/type-at scoped "scoped.clj" % 1) [2 3])))))
 
 (deftest namespace-as-a-callback-keeps-qualification-from-the-input-spec
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

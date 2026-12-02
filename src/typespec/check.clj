@@ -53,7 +53,7 @@
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds subvec-result frequencies-result set-result
-         fixed-range-shape literal-bounded-range-result checked-get checked-count)
+         fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -594,6 +594,7 @@
       (update :why #(if why (assoc % sym why) (dissoc % sym)))
       (update :hinted #(if hinted (conj (or % #{}) sym) (disj (or % #{}) sym)))
       (update :compiler-local-classes #(if compiler-class (assoc % sym compiler-class) (dissoc % sym)))
+      (update ::compiler-receiver-hints disj sym)
       (update :params #(if param (conj (or % #{}) sym) (disj (or % #{}) sym)))
       (assoc-in [:binding-ids sym] (Object.))
       (update :projections dissoc sym)
@@ -724,6 +725,7 @@
                      (let [head (guard-symbol ctx (first (:children node)))]
                        (when (case head
                                clojure.core/empty? (stable-empty-test? ctx)
+                               clojure.core/namespace (stable-collection-callable? ctx head)
                                clojure.string/blank? (blank-guard? ctx head)
                                true)
                          head))))
@@ -1705,8 +1707,10 @@
       (captured-nilable-contexts ctx node regex-test-heads regex-call-contexts)))
 
 (defn- namespace-contexts [ctx node]
-  (when (and (= 'namespace (builtin-head ctx node)) (not (:guards-disabled? ctx)))
-    (let [[_ arg & more] (:children node)]
+  (let [[head arg & more] (:children node)]
+    (when (and (= 'namespace (builtin-head ctx node)) (not (:guards-disabled? ctx))
+               (= 'clojure.core/namespace (guard-symbol ctx head))
+               (stable-collection-callable? ctx 'clojure.core/namespace))
       (when (and arg (empty? more))
         (refine-path ctx arg
                      #(mapv (fn [ty] (when-not (= t/never ty) ty))
@@ -1965,7 +1969,11 @@
       (or (presence-contexts ctx a b) (membership-contexts ctx a b) [ctx ctx])
 
       (and (#{'every? 'not-every?} h) (= 2 (count args)))
-      (or (every-collection-contexts ctx h a b) [ctx ctx])
+      (let [operator (guard-symbol ctx (first (:children test)))]
+        (or (when (and (= operator (symbol "clojure.core" (name h)))
+                       (stable-collection-callable? ctx operator))
+              (every-collection-contexts ctx h a b))
+            [ctx ctx]))
 
       (and (= 'instance? h) (= 2 (count args)))
       (or (class-instance-contexts ctx a b) [ctx ctx])
@@ -3644,6 +3652,12 @@
           (when (every? #(= 1 (count %)) choices)
             (apply t/union (map (comp :ret first) choices))))))))
 
+(defn- ambiguous-overload-return? [vague? matches selected]
+  (and vague?
+       ;; The last unary keyword overload covers every input and includes nil.
+       (not= 'clojure.core/keyword (get-in selected [:deferred-call :operator]))
+       (next (distinct (map :ret matches)))))
+
 (defn- call-fn [ctx node fname ftype arg-nodes & [typed-args]]
   (if (= :all (:t ftype))
     (call-generic ctx node fname ftype arg-nodes typed-args)
@@ -3677,7 +3691,7 @@
                       multiple? (and (::t/written-overloads (meta target)) (next passing))
                       result (cond
                                multiple? (written-overload-result ctx node matches arg-types vague?)
-                               (and vague? (next (distinct (map :ret matches)))) t/unknown
+                               (ambiguous-overload-return? vague? matches selected) t/unknown
                                :else (or (specialize-call-return ctx node selected arg-types) t/unknown))]
                   (when (and coverage/*state* dispatch-proved?) (coverage/checked! ctx node :call))
                   (if (and (never-type? (:env ctx) result)
@@ -3770,6 +3784,15 @@
   (assoc-in (get core/table 'clojure.core/count) [:arities 0 :deferred-call]
             {:op :count :fallback (get-in core/table ['clojure.core/count :arities 0 :ret])}))
 
+(def ^:private naming-callable-types
+  (into {}
+        (for [operator '[clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol]]
+          [operator (update (get core/table operator) :arities
+                            #(mapv (fn [arity]
+                                     (assoc arity :deferred-call {:op :naming :operator operator
+                                                                 :fallback (:ret arity)}))
+                                   %))])))
+
 (defn- stable-frequencies? [ctx]
   (and (not (:guards-disabled? ctx))
        (stable-proof-var? (:env ctx) 'clojure.core/frequencies)))
@@ -3816,14 +3839,17 @@
         (if (stable-frequencies? ctx) frequencies-type t/unknown))
       (when (= 'clojure.core/count sym)
         (if (stable-collection-callable? ctx sym) count-callable-type t/unknown))
-      (when-let [type (get collection-callable-types sym)]
+      (when-let [type (or (get collection-callable-types sym) (get naming-callable-types sym))]
         (if (stable-collection-callable? ctx sym) type t/unknown))
       (get core/table sym)))
 
 (defn- lookup-var-type [ctx sym]
   (or (var-type ctx sym)
       (when-let [source (get-in ctx [:env :var-imports sym])]
-        (or (var-type ctx source) (builtin-var-type ctx source)))
+        (let [{:keys [root-may-change? root-rebound?]} (get-in ctx [:env :var-declarations sym])]
+          (if (or root-may-change? (and (:guards-disabled? ctx) root-rebound?))
+            t/unknown
+            (or (var-type ctx source) (builtin-var-type ctx source)))))
       (builtin-var-type ctx sym)
       (when-let [class-name (get core/root-classes sym)]
         (t/platform (t/class-type class-name) class-name))))
@@ -4478,6 +4504,26 @@
               {:op :instance-return :class-name (.getName clazz)
                :positive (inferred-return-type matched (last body) actual) :negative t/nil-t})))))))
 
+(defn- guard-nil-return [ctx param expr]
+  (let [[test absent & alternatives] (args-of expr)
+        [operator subject & extra] (:children test)]
+    (when (and (= :list (:op test)) (empty? extra)
+               (= 'clojure.core/nil? (guard-symbol ctx operator))
+               (empty? (:directives operator)) (not (env/tag-node operator))
+               (empty? (:directives test)) (not (env/tag-node test))
+               (= param (plain-local ctx subject)) (not (env/tag-node subject))
+               (= :nil (:op absent)) (literal-node? absent)
+               (seq alternatives) (even? (count alternatives))
+               (not-any? #(or (:directives %) (= 'recur (:val %)))
+                         (tree-seq (comp seq :children) :children expr)))
+      (when-let [present (first (some-contexts ctx subject))]
+        (let [remaining (assoc expr :children (into [(first (:children expr))] alternatives))
+              actual (quietly present remaining)]
+          (when-not (or (#{:any :unknown} (:t actual)) (t/assumption actual))
+            ;; All non-nil Clojure values are instances of Object.
+            {:op :instance-return :class-name "java.lang.Object"
+             :positive (inferred-return-type present remaining actual) :negative t/nil-t}))))))
+
 (defn- forwarded-instance-return [ctx param expr]
   (let [head (first (:children expr))
         sym (:val head)
@@ -4495,6 +4541,7 @@
 
 (defn- inferred-instance-return [ctx param expr]
   (case (builtin-head ctx expr)
+    cond (guard-nil-return ctx param expr)
     when (guard-instance-return ctx param expr)
     reverse
     (let [[source & extra] (args-of expr)]
@@ -4683,6 +4730,14 @@
 
 (declare ^:private reify-result-type ^:private compiler-value-class)
 
+(defn- compiler-hinted-var-return? [ctx node]
+  (when-not (contains? (:locals ctx) (:val node))
+    (let [full (:sym (resolve-var (assoc ctx :quiet true) (:val node) node))]
+      (or (:class (source-constructor (:env ctx) full))
+          (:hinted-function (env/unique-var-initializer (:env ctx) full))
+          (core/stdlib-tagged? full)
+          (get-in (:env ctx) [:vars full :tagged?])))))
+
 (defn- compiler-knows?
   "Does the Clojure compiler know the class of this expression (so the call is not reflective)?"
   [ctx node]
@@ -4704,15 +4759,10 @@
                    (case (builtin-head ctx node)
                      proxy (proxy-parents ctx node)
                      reify (reify-result-type ctx node)
-                     if (compiler-value-class ctx node)
+                     (if doto) (compiler-value-class ctx node)
                      nil)
                    (java-static? ctx (:val h))
-                   (and (not (contains? (:locals ctx) (:val h)))
-                        (let [full (:sym (resolve-var (assoc ctx :quiet true) (:val h) h))]
-                          (or (:class (source-constructor (:env ctx) full))
-                              (:hinted-function (env/unique-var-initializer (:env ctx) full))
-                              (core/stdlib-tagged? full)
-                              (get-in (:env ctx) [:vars full :tagged?]))))))))))))
+                   (compiler-hinted-var-return? ctx h)))))))))
 
 (def ^:private array-constructors
   {'boolean-array "[Z" 'byte-array "[B" 'char-array "[C" 'short-array "[S"
@@ -4758,6 +4808,11 @@
         (case head
           aclone (when (= 2 (count (:children node)))
                    (clone-compiler-class (compiler-value-class ctx (second (:children node)))))
+          doto (let [receiver (second (:children node))]
+                 (when (and (= :list (:op receiver)) (not (env/tag-node receiver))
+                            (or (= 'new (builtin-head ctx receiver))
+                                (dotted-constructor-symbol (:val (first (:children receiver))))))
+                   (compiler-value-class ctx receiver)))
           new (let [class-node (first (args-of node))]
                 (when (= :sym (:op class-node))
                   (t/resolve-class imports (:val class-node))))
@@ -5222,7 +5277,7 @@
             (let [multiple? (and (::t/written-overloads (meta ftype)) (next ok))
                   result (cond
                            multiple? (written-overload-result ctx at ok arg-types vague?)
-                           (and vague? (next (distinct (map :ret ok)))) t/unknown
+                           (ambiguous-overload-return? vague? ok ar) t/unknown
                            (seq ok) (or (specialize-call-return ctx at ar arg-types) t/unknown)
                            require-match? t/unknown
                            :else (:ret ar))]
@@ -5315,8 +5370,7 @@
   (if (Double/isNaN (double value)) (t/prim :double) (t/lit value)))
 
 (def ^:private unary-callback-refiners
-  {'namespace namespace-member-result
-   'int? fixed-int-result
+  {'int? fixed-int-result
    'identity identity
    'parse-long (partial parsed-string-member parse-long t/lit)
    'parse-double (partial parsed-string-member parse-double parsed-double-type)
@@ -8141,20 +8195,23 @@
   (let [tty (java-receiver-type ctx target)
         env (:env ctx)
         inferred (class-of ctx tty)
+        local-class (when (= :sym (:op target))
+                      (get-in ctx [:compiler-local-classes (:val target)]))
         hinted (if-let [tag (env/tag-node target)]
                  (env/hint-class (:file ctx) tag)
                  (case (:op target)
-                   :sym (or (get-in ctx [:compiler-local-classes (:val target)])
-                            (compiler-var-class ctx (:val target)))
+                   :sym (or local-class (compiler-var-class ctx (:val target)))
                    :vector (compiler-vector-class ctx target)
                    nil))
         member (single-member ctx (t/remove-nil env tty))
         multiple-parents? (anonymous-java-parents? env member)
-        hinted-arity? (when (and multiple-parents? hinted)
+        scoped-hint? (and local-class (= local-class hinted)
+                          (contains? (::compiler-receiver-hints ctx) (:val target)))
+        hinted-arity? (when (and hinted (or multiple-parents? scoped-hint?))
                         (some #(= (count arg-nodes) (count (:params %)))
                               (java/methods-named hinted mname false)))
         direct? (cond
-                  (and multiple-parents? hinted) hinted-arity?
+                  (or scoped-hint? (and multiple-parents? hinted)) hinted-arity?
                   (and hinted (or (= "clojure.lang.PersistentVector" inferred)
                                   (= hinted (::catch-class (meta tty)))))
                   (boolean (seq (java/methods-named hinted mname false)))
@@ -8203,7 +8260,8 @@
           (java-field-read ctx member-node inferred mname false tty))
       (nil? cname)
       (let [arg-types (mapv #(infer ctx %) arg-nodes)]
-        (when (and (#{:unknown :any} (:t unclassified)) (not (compiler-knows? ctx target)))
+        (when (and (#{:unknown :any} (:t unclassified))
+                   (or scoped-hint? (not (compiler-knows? ctx target))))
           (report! ctx node "TSP7020" (str "reflective call: the type of " (parse/unparse target) " is unknown")
                    :severity :warning))
         (if (some #(= :never (:t %)) arg-types) t/never t/unknown))
@@ -8653,9 +8711,6 @@
       (refine-unary-result ctx (first inputs) fallback refine)
       fallback)))
 
-(defmethod special 'namespace [ctx node _]
-  (core-unary-result ctx node namespace-member-result))
-
 (doseq [head '[qualified-keyword? simple-keyword? qualified-symbol? simple-symbol?
                qualified-ident? simple-ident? ident?]]
   (defmethod special head [ctx node _]
@@ -8665,14 +8720,6 @@
        (let [[yes no] (guards/qualification-parts (:env ctx) (t/qualification-target head) member)]
          (cond (= t/never yes) (t/lit false)
                (= t/never no) (t/lit true)))))))
-
-(defmethod special 'name [ctx node _]
-  (core-unary-result
-   ctx node
-   (fn [member]
-     (let [value (:val member)]
-       (when (and (= :lit (:t member)) (or (string? value) (ident? value)))
-         (t/lit (name value)))))))
 
 (defmethod special 'identity [ctx node _]
   (core-unary-result ctx node identity))
@@ -8789,12 +8836,8 @@
 (defn- qualified-name-type [kind qualified?]
   (cond-> (t/prim kind) (some? qualified?) (assoc :qualified? qualified?)))
 
-(defn- named-constructor-result [ctx node kind construct single-result]
-  (let [[inputs fallback] (core-call-result ctx node)
-        env (:env ctx)
-        fallback (if (and (= :keyword kind) (= t/unknown fallback))
-                   (t/union (t/prim :keyword) t/nil-t)
-                   fallback)]
+(defn- named-constructor-result [ctx inputs fallback kind construct single-result]
+  (let [env (:env ctx)]
     (case (count inputs)
       1 (refine-unary-result ctx (first inputs) fallback single-result)
       2 (let [[qualifier local-name] (mapv #(t/resolve-t env (eff ctx %)) inputs)
@@ -8811,34 +8854,40 @@
            (some t/assumption inputs)))
       fallback)))
 
-(defmethod special 'keyword [ctx node _]
-  (named-constructor-result
-   ctx node :keyword keyword
-   (fn [member]
-     (let [value (:val member)]
-       (case (:t member)
-         :lit (if (or (string? value) (ident? value)) (t/lit (keyword value)) t/nil-t)
-         (:nil :map :map-of :coll :atom) t/nil-t
-         :prim (case (:name member)
-                 (:keyword :symbol) (qualified-name-type :keyword (t/name-qualification member))
-                 :string (t/prim :keyword)
-                 :fn nil
-                 t/nil-t)
-         nil)))))
+(defn- keyword-member-result [member]
+  (let [value (:val member)]
+    (case (:t member)
+      :lit (if (or (string? value) (ident? value)) (t/lit (keyword value)) t/nil-t)
+      (:nil :map :map-of :coll :atom) t/nil-t
+      :prim (case (:name member)
+              (:keyword :symbol) (qualified-name-type :keyword (t/name-qualification member))
+              :string (t/prim :keyword)
+              :fn nil
+              t/nil-t)
+      nil)))
 
-(defmethod special 'symbol [ctx node _]
-  (named-constructor-result
-   ctx node :symbol symbol
-   (fn [member]
-     (let [value (:val member)]
-       (cond
-         (and (= :lit (:t member)) (or (string? value) (ident? value))) (t/lit (symbol value))
-         (and (= :prim (:t member)) (#{:keyword :symbol} (:name member)))
-         (qualified-name-type :symbol (t/name-qualification member))
-         (seq (:var-symbols member))
-         (apply t/union (map t/lit (:var-symbols member)))
-         (and (= :class (:t member)) (= "clojure.lang.Var" (:name member)))
-         (qualified-name-type :symbol true))))))
+(defn- symbol-member-result [member]
+  (let [value (:val member)]
+    (cond
+      (and (= :lit (:t member)) (or (string? value) (ident? value))) (t/lit (symbol value))
+      (and (= :prim (:t member)) (#{:keyword :symbol} (:name member)))
+      (qualified-name-type :symbol (t/name-qualification member))
+      (seq (:var-symbols member))
+      (apply t/union (map t/lit (:var-symbols member)))
+      (and (= :class (:t member)) (= "clojure.lang.Var" (:name member)))
+      (qualified-name-type :symbol true))))
+
+(defn- name-member-result [member]
+  (let [value (:val member)]
+    (when (and (= :lit (:t member)) (or (string? value) (ident? value)))
+      (t/lit (name value)))))
+
+(defn- naming-call-result [ctx operator inputs fallback]
+  (case operator
+    clojure.core/name (refine-unary-result ctx (first inputs) fallback name-member-result)
+    clojure.core/namespace (refine-unary-result ctx (first inputs) fallback namespace-member-result)
+    clojure.core/keyword (named-constructor-result ctx inputs fallback :keyword keyword keyword-member-result)
+    clojure.core/symbol (named-constructor-result ctx inputs fallback :symbol symbol symbol-member-result)))
 
 (defmethod special 'do [ctx node _]
   (infer-body (dissoc ctx ::callback-result) (args-of node) (::callback-result ctx) (form-continuation ctx node)))
@@ -9069,14 +9118,26 @@
   (let [[bindings & body] (args-of node)
         pairs (vec (partition 2 (:children bindings)))
         scope (dissoc ctx ::binding-stop)
+        bind-local (fn [c p ty compiler-class]
+                     (cond-> (bind-pattern c p ty)
+                       compiler-class (assoc-in [:compiler-local-classes (:val p)] compiler-class)
+                       compiler-class (update ::compiler-receiver-hints (fnil conj #{}) (:val p))))
         ;; Initializers have let-like scope and are checked exactly once.
-        [initial seeds] (reduce (fn [[c ts] [p init]]
-                                  (let [ty (widen (infer c init))]
-                                    [(bind-pattern (note-binding-stop c ty) p ty) (conj ts ty)]))
+        [initial slots] (reduce (fn [[c slots] [p init]]
+                                  (let [ty (widen (infer c init))
+                                        ;; A reference tag on a local initializer survives recur in the JVM compiler.
+                                        tag (when (and (= :sym (:op p) (:op init))
+                                                       (not (env/tag-node p))
+                                                       (contains? (:locals c) (:val init)))
+                                              (env/tag-node init))
+                                        compiler-class (when (and tag (not (env/primitive-tag? tag)))
+                                                         (env/hint-class (:file c) tag))]
+                                    [(bind-local (note-binding-stop c ty) p ty compiler-class)
+                                     (conj slots [p ty compiler-class])]))
                                 [scope []] pairs)
         bind-loop (fn [ts calls]
-                    (reduce (fn [c [[p _] ty]] (bind-pattern c p ty))
-                            (assoc scope :recur-target {:arity (count ts) :calls calls}) (map vector pairs ts)))
+                    (reduce (fn [c [[p _ compiler-class] ty]] (bind-local c p ty compiler-class))
+                            (assoc scope :recur-target {:arity (count ts) :calls calls}) (map vector slots ts)))
         stopped (::binding-stop initial)
         ;; Join back edges, not just initializers: recur can change a local's
         ;; type. Bound structural growth and keep trial diagnostics/caches local.
@@ -9084,7 +9145,7 @@
                  (binding [*types* nil *diags* (atom [])
                            *trust* (atom {:cast 0 :any 0 :ignore 0})
                            *ignores* (atom []) *rets* (atom @*rets*)]
-                   (loop [ts seeds n 0]
+                   (loop [ts (mapv second slots) n 0]
                      (let [calls (atom [])
                            _ (infer-body (assoc (bind-loop ts calls) :quiet true) body)
                            next-ts (mapv (fn [i ty]
@@ -9835,8 +9896,11 @@
         (let [step (first steps)
               arrow (parse/unparse (first (:children node)))
               display (if (zero? n) shown (str "(" arrow " " shown ")"))
-              in (if some? (t/remove-nil env ty) ty)]
-          (recur (threaded-step ctx step first? prev display in (compiler-knows? ctx prev))
+              in (if some? (t/remove-nil env ty) ty)
+              hinted? (if (and (pos? n) (= :sym (:op prev)))
+                        (compiler-hinted-var-return? ctx prev)
+                        (compiler-knows? ctx prev))]
+          (recur (threaded-step ctx step first? prev display in hinted?)
                  step (rest steps) (or maybe-nil? (t/nilable? env ty))
                  (str shown " " (parse/unparse step)) (inc n)))))))
 
@@ -11691,6 +11755,9 @@
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
+    :naming (if (stable-collection-callable? ctx operator)
+              (naming-call-result ctx operator args (:fallback descriptor))
+              t/unknown)
     :vector-slice (subvec-result ctx node args)
     :entry-position (if (stable-collection-callable? ctx operator)
                       (checked-entry-position ctx node (name operator) (first args) (entry-reader-indices operator))
@@ -15130,30 +15197,85 @@
 (defmethod special 'keep-indexed [ctx node _]
   (check-keep ctx node 'keep-indexed true))
 
+(defn- keyword-predicate-parts [ctx key input]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        ctx (assoc ctx :env env)
+        members (vec (take (inc map-path-budget) (t/members env input)))]
+    (if-let [alternatives (when (and (<= (count members) map-path-budget)
+                                     (every? #(or (= :nil (:t %))
+                                                  (and (#{:map :map-of} (:t %))
+                                                       (not (:platform %))
+                                                       (not (:java-map-classes %))
+                                                       (not (:java-map-content %))))
+                                             members))
+                            (path-alternatives ctx input [key] true))]
+      (mapv (fn [truthy?]
+              (t/with-assumption
+               (apply t/union
+                      (keep (fn [[leaf rebuild]]
+                              (let [part (truth-part env leaf truthy?)]
+                                (when-not (= t/never part) (rebuild part))))
+                            alternatives))
+               (t/assumption input)))
+            [true false])
+      [input input])))
+
+(defn- predicate-conjunction-parts [splits input]
+  (reduce (fn [[passing rejected] split]
+            (if (= t/never passing)
+              (reduced [passing rejected])
+              (let [[yes no] (if split (split passing) [passing passing])]
+                [yes (t/union rejected no)])))
+          [input t/never]
+          splits))
+
 (defn- filter-splitter [ctx f]
-  (let [env (:env ctx)]
-    (if-let [summary (get-in env [:guards (guard-symbol ctx f)])]
-      (when (and (empty? (:directives f)) (not (:projections summary)))
-        #(guards/apply-summary env summary %))
-      (let [descriptor (deferred-callback ctx f)
-            node (or (:node descriptor) f)
-            captured (if descriptor (callback-scope descriptor) ctx)
-            plan (cond
-                   (seq (:directives node)) nil
-                   (= :sym (:op node))
-                   (let [parameter (gensym "guard-value")]
-                     (guards/compile-body (guard-compiler ctx) [parameter]
-                                          [{:op :list :children [node {:op :sym :val parameter}]}]))
-                   (and (inline-callback? captured node)
-                        (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node))))))
-                   (let [[branch :as bodies] (fn-bodies node)]
-                     (when (and (= 1 (count bodies) (count (:fixed branch))) (not (:rest branch))
-                                (= :sym (:op (first (:fixed branch)))))
-                       (let [parameter (:val (first (:fixed branch)))]
-                         (guards/compile-body (guard-compiler captured)
-                                              (cond-> [parameter] (:reader? branch) (conj '%))
-                                              (:body branch))))))]
-        (when (guards/useful? plan) #(guards/split env plan %))))))
+  (let [env (:env ctx)
+        sym (guard-symbol ctx f)
+        combination (first (:children f))]
+    (cond
+      (or (:guards-disabled? ctx) (seq (:directives f)) (env/tag-node f)
+          (and sym (not (stable-proof-var? env sym)))) nil
+
+      (= :kw (:op f))
+      (partial keyword-predicate-parts ctx (:val f))
+
+      (and (= :list (:op f))
+           (= 'clojure.core/every-pred (guard-symbol ctx combination))
+           (empty? (:directives combination)) (not (env/tag-node combination))
+           (stable-proof-var? env 'clojure.core/every-pred)
+           (<= (bounded-count (inc map-path-budget) (tree-seq (comp seq :children) :children f))
+               map-path-budget))
+      (let [predicates (args-of f)]
+        (when (or (<= (count predicates) 3)
+                  (every? #(stable-proof-var? env %) '[clojure.core/list* clojure.core/every?]))
+          (let [splits (mapv #(filter-splitter ctx %) predicates)]
+            (when (some some? splits)
+              (partial predicate-conjunction-parts splits)))))
+
+      :else
+      (if-let [summary (get-in env [:guards sym])]
+        (when-not (:projections summary)
+          #(guards/apply-summary env summary %))
+        (let [descriptor (deferred-callback ctx f)
+              node (or (:node descriptor) f)
+              captured (if descriptor (callback-scope descriptor) ctx)
+              plan (cond
+                     (seq (:directives node)) nil
+                     (= :sym (:op node))
+                     (let [parameter (gensym "guard-value")]
+                       (guards/compile-body (guard-compiler ctx) [parameter]
+                                            [{:op :list :children [node {:op :sym :val parameter}]}]))
+                     (and (inline-callback? captured node)
+                          (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node))))))
+                     (let [[branch :as bodies] (fn-bodies node)]
+                       (when (and (= 1 (count bodies) (count (:fixed branch))) (not (:rest branch))
+                                  (= :sym (:op (first (:fixed branch)))))
+                         (let [parameter (:val (first (:fixed branch)))]
+                           (guards/compile-body (guard-compiler captured)
+                                                (cond-> [parameter] (:reader? branch) (conj '%))
+                                                (:body branch))))))]
+          (when (guards/useful? plan) #(guards/split env plan %)))))))
 
 (defn- apply-predicate [ctx f el narrow?]
   (let [before (when *diags* (count @*diags*))
@@ -17975,19 +18097,27 @@
                  (not (contains? #{#{"int" "long"} #{"double" "float"}} (hash-set expected actual))))
         actual))))
 
-(defn- check-protocol-body [ctx method fixed body params expected receiver]
+(defn- check-protocol-body [ctx method fixed body params expected receiver & [extension-class]]
   (let [types (or (:params expected) (mapv #(env/pattern-type (:env ctx) (:file ctx) %) fixed))
         types (if receiver (assoc types 0 receiver) types)
         compiler-classes (concat (:compiler-params expected) (repeat nil))
-        method-ctx (reduce (fn [c [p ty class-name]]
+        method-ctx (reduce (fn [c [p ty class-name extension-class]]
                              (record! c p ty)
                              (cond
+                               ;; Native extension macros replace the receiver's tag with the target class.
+                               (and extension-class (= :sym (:op p)))
+                               (do (binding-syntax! c p false)
+                                   (-> c
+                                       (bind (:val p) ty :compiler-class extension-class
+                                             :hinted (not (t/primitives extension-class)))
+                                       (update ::compiler-receiver-hints (fnil conj #{}) (:val p))))
                                (and (= ::generated-class class-name) (= :sym (:op p)))
                                (bind c (:val p) ty :hinted true)
                                (and class-name (= :sym (:op p)) (not= "java.lang.Object" class-name))
                                (bind c (:val p) ty :compiler-class class-name :hinted (not (t/primitives class-name)))
                                :else (bind-pattern c p ty)))
-                           (dissoc ctx :recur-target :load-time? ::return-origins) (map vector fixed types compiler-classes))
+                           (dissoc ctx :recur-target :load-time? ::return-origins)
+                           (map vector fixed types compiler-classes (cons extension-class (repeat nil))))
         actual (infer-body method-ctx body)
         result-node (or (last body) params method)]
     (when expected
@@ -18011,7 +18141,7 @@
                                              (update :params #(mapv (fn [type] (solver/substitute type {id receiver})) %))
                                              (update :ret solver/substitute {id receiver}))))))))
 
-(defn- check-protocol-group [ctx protocol methods receiver form-kind]
+(defn- check-protocol-group [ctx protocol methods receiver form-kind & [extension-class]]
   (let [full (qualified-var (:file ctx) (:val protocol))
         declared (get-in ctx [:env :protocols full])]
     (when declared
@@ -18054,7 +18184,7 @@
                                                 {:related origin})))
                       (check-protocol-body
                        (assoc ctx ::return-origins (contract-origin (get-in ctx [:env :vars var :contract]) "method contract"))
-                       method fixed body params contract receiver)))))))
+                       method fixed body params contract receiver extension-class)))))))
         (when-not (#{:extend-protocol :extend} form-kind)
           (doseq [[method {:keys [var arities] :as declaration}] (sort-by key declared)
                   n arities :when (not (contains? @covered [method n]))]
@@ -18278,20 +18408,21 @@
           (check-instance-methods body-ctx declarations nil kind))))
     t/unknown))
 
-(defn- extension-receiver [ctx target]
+(defn- extension-target [ctx target]
   (case (:op target)
-    :nil t/nil-t
-    :sym (some-> (t/resolve-class (get-in ctx [:file :imports]) (:val target)) t/class-type)
+    :nil {:receiver t/nil-t}
+    :sym (when-let [class-name (t/resolve-class (get-in ctx [:file :imports]) (:val target))]
+           {:receiver (jvm-value-type class-name) :class-name class-name})
     nil))
 
 (defmethod special 'extend-type [ctx node _]
   (let [[target & groups] (args-of node)
-        receiver (extension-receiver ctx target)]
+        {:keys [receiver class-name]} (extension-target ctx target)]
     (when (and target (nil? receiver))
       (unchecked-protocol! ctx target :unknown-extension-target "the extend-type receiver class could not be resolved"))
     (doseq [[protocol methods] (method-groups groups #{:sym})]
       (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
-        (check-protocol-group ctx protocol methods receiver :extend-type)
+        (check-protocol-group ctx protocol methods receiver :extend-type class-name)
         (unchecked-protocol! ctx protocol :unresolved-protocol-target
                              (str "protocol " (:val protocol) " could not be resolved")))))
   t/nil-t)
@@ -18301,10 +18432,10 @@
     (when (= :sym (:op protocol))
       (if (get-in ctx [:env :protocols (qualified-var (:file ctx) (:val protocol))])
         (doseq [[target methods] (method-groups groups #{:sym :nil})
-                :let [receiver (extension-receiver ctx target)]]
+                :let [{:keys [receiver class-name]} (extension-target ctx target)]]
           (when (nil? receiver)
             (unchecked-protocol! ctx target :unknown-extension-target "the extend-protocol receiver class could not be resolved"))
-          (check-protocol-group ctx protocol methods receiver :extend-protocol))
+          (check-protocol-group ctx protocol methods receiver :extend-protocol class-name))
         (unchecked-protocol! ctx protocol :unresolved-protocol-target
                              (str "protocol " (:val protocol) " could not be resolved")))))
   t/nil-t)

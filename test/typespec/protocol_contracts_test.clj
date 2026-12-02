@@ -45,6 +45,28 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest native-protocol-interface-is-available-without-loading-source
+  (let [api (parse/parse-string "api.cljc" "(ns source-protocol.api (:require [clojure.spec.alpha :as s]))
+(defprotocol Display-Label (display-label [this]))
+(s/fdef display-label :args (s/cat :this any?) :ret string?)
+(defn display-label? [x]
+  (#?(:clj instance? :cljs implements?) source_protocol.api.Display_Label x))
+(let [value (reify Display-Label (display-label [_] \"label\"))]
+  (subs (if (satisfies? Display-Label value) \"ok\" 42) 0))
+(deftype Fixed [] Display-Label (display-label [_] \"label\"))
+(s/fdef ->Fixed :ret #(instance? source_protocol.api.Display_Label %))")
+        client (parse/parse-string "client.clj" "(ns client (:require [source-protocol.api :as api]))
+(instance? source_protocol.api.Display_Label nil)")
+        {:keys [diagnostics env sigs]} (check/check-files [client api] {})
+        imports (:source-class-imports env)]
+    (is (empty? diagnostics) (pr-str diagnostics))
+    (is (= "source_protocol.api.Display_Label" (get-in imports [:qualified 'source_protocol.api.Display_Label])))
+    (is (nil? (get-in imports [:local 'source-protocol.api 'Display-Label])))
+    (is (nil? (get-in imports [:constructors "source_protocol.api.Display_Label"])))
+    (is (= #{"source_protocol.api.Fixed"} (:source-class-names env)))
+    (is (= "source_protocol.api.Display_Label"
+           (get-in sigs ['source-protocol.api/->Fixed :arities 0 :ret :name])))))
+
 (deftest satisfies-proves-direct-native-class-implementations-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defprotocol Display (render [this]))
@@ -254,6 +276,45 @@
   (render ([this] this) ([this prefix] prefix)))")]
     (is (= ["TSP2322"] (mapv :code (:diagnostics r))) (pr-str (:diagnostics r)))
     (is (re-find #"int\?" (get-in r [:diagnostics 0 :message])))))
+
+(deftest native-extensions-supply-jvm-receiver-hints
+  (let [r (checked "(extend-type String
+  api/Display
+  (render ([^Long this] (.trim this))
+          ([this prefix] (.concat this prefix))))
+(extend-protocol api/Display
+  java.time.Period
+  (render [period] (str (.getYears period))))
+(extend java.time.Period api/Display
+  {:render (fn [period] (str (.getYears period)))})
+(defprotocol Unspecified (years [this]))
+(extend-protocol Unspecified
+  java.time.Period
+  (years [period] (.getYears period)))")]
+    (is (= [[10 "TSP7023"] [14 "TSP430-03"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest native-extension-jvm-hint-survives-receiver-narrowing
+  (let [file "extension-overloads.clj"
+        source "(ns extension-overloads (:require [clojure.spec.alpha :as s]))
+(defprotocol Operations (remove-value [this]) (reserve [this]))
+(s/fdef remove-value :ret boolean?)
+(s/fdef reserve :ret nil?)
+(extend-protocol Operations
+  java.util.Collection
+  (remove-value [values]
+    (if (instance? java.util.ArrayList values)
+      (.remove values (int 0))
+      false))
+  (reserve [values]
+    (when (instance? java.util.ArrayList values)
+      (.ensureCapacity values (int 2)))))"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (= [[13 "TSP7023"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "boolean" (main/type-at result file 9 7)))))
 
 (deftest return-only-protocol-spec-applies-to-each-arity
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

@@ -166,6 +166,169 @@
          (transduce identity (completing (fn [_ x] (if (string? x) (reduced {:done :early}) (inc x))) :done)
                     :seed ["done" :bad]))))
 
+(deftest transduce-preserves-mapped-positions-and-stage-order
+  (let [source "(ns mapped)
+(transduce (map count)
+           (completing (fn [acc n] (if (= n 1) (count acc) (+ acc n))))
+           \"seed\" [\"x\" \"long\"])
+(transduce (comp (drop 1) (map count) (take 2))
+           (completing (fn [acc n] (if (= n 1) (count acc) (+ acc n))))
+           \"seed\" [:skip \"x\" \"long\" \"ignored\"])
+(transduce (comp (drop 1) (map-indexed (fn [i _] i)))
+           (completing (fn [_ i] i)) nil [:skip :keep])
+(transduce (comp (map-indexed (fn [i _] i)) (drop 1))
+           (completing (fn [_ i] i)) nil [:skip :keep])
+(transduce (map count)
+           (completing (fn [acc n] (if (= n 1) \"bad\" (+ acc n)))) 0 [\"x\" \"long\"])
+(transduce (map-indexed (fn [i _] (instance? Long i)))
+           (completing (fn [_ value] value)) false [:a :b])"
+        result (check/check-files [(parse/parse-string "mapped.clj" source)] {:strict true})]
+    (is (= [[13 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["int?" "int?" "0" "1" "true"]
+           (mapv #(main/type-at result "mapped.clj" % 1) [2 5 8 10 14]))))
+  (let [source (parse/parse-string "rebound.clj" "(ns rebound)
+(with-redefs [clojure.core/volatile! (fn [_] (clojure.lang.Volatile. 41))] nil)
+(transduce (map-indexed (fn [i _] i)) (completing (fn [_ i] i)) nil [:a :b])")
+        result (check/check-files [source] {})]
+    (is (= "t/unknown" (main/type-at result "rebound.clj" 3 1))))
+  (is (= 8 (transduce (map count)
+                      (completing (fn [acc n] (if (= n 1) (count acc) (+ acc n))))
+                      "seed" ["x" "long"])))
+  (is (= [0 1]
+         (mapv (fn [xf]
+                 (transduce xf (completing (fn [_ i] i)) nil [:skip :keep]))
+               [(comp (drop 1) (map-indexed (fn [i _] i)))
+                (comp (map-indexed (fn [i _] i)) (drop 1))])))
+  (is (true? (transduce (map-indexed (fn [i _] (instance? Long i)))
+                        (completing (fn [_ value] value)) false [:a :b]))))
+
+(deftest transduce-preserves-filtered-positions-and-stage-order
+  (let [source "(ns filtered)
+(transduce (comp (filter string?) (map count))
+           (completing (fn [acc n] (if (= n 1) (count acc) (+ acc n))))
+           \"seed\" [0 \"x\" :skip \"long\"])
+(transduce (comp (remove keyword?) (map-indexed (fn [i _] i)))
+           (completing (fn [_ i] i)) nil [:skip 10 :skip 20])
+(transduce (comp (map-indexed (fn [i item] [i item])) (filter second))
+           (completing (fn [_ [i _]] i)) nil [false true nil true])
+(transduce (comp (filter string?) (remove nil?) (map count))
+           (completing (fn [_ _] :unreachable) :mark) {:mark :seed} [1 2])
+(defn uncertain {:t/sig '[[int? :-> boolean?] :-> (t/or keyword? int?)]} [pred]
+  (transduce (filter pred) (completing (fn [_ item] item)) :seed [1 2]))
+(transduce (filter (fn [item] (let [_ item] (number? item))))
+           (completing (fn [_ item] item)) :seed [1 :skip 2])
+(transduce (filter (fn [item] (let [_ #_(t/cast int?) item] (number? item))))
+           (completing (fn [_ item] item)) :seed [1 :skip 2])"
+        result (check/check-files [(parse/parse-string "filtered.clj" source)] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["int?" "1" "3" ":seed" "2" "(t/or :seed int? keyword?)"]
+           (mapv #(main/type-at result "filtered.clj" % 1) [2 5 7 9 13 15])))
+    (is (= "(t/or :seed int?)" (main/type-at result "filtered.clj" 12 3)))
+    (is (= 1 (get-in result [:trust :cast]))))
+  (is (= 1 (transduce (comp (remove keyword?) (map-indexed (fn [i _] i)))
+                      (completing (fn [_ i] i)) nil [:skip 10 :skip 20])))
+  (is (= 3 (transduce (comp (map-indexed (fn [i item] [i item])) (filter second))
+                      (completing (fn [_ [i _]] i)) nil [false true nil true]))))
+
+(deftest transduce-preserves-predicate-prefix-boundaries
+  (let [source "(ns prefix)
+(defn uncertain? {:t/sig '[:-> boolean?]} [] (pos? (System/nanoTime)))
+(transduce (comp (take-while (fn [x] (if (keyword? x) (uncertain?) (number? x))))
+                 (map-indexed (fn [i _] i)))
+           (completing (fn [_ i] i)) :empty [10 20 \"stop\" :later 30])
+(transduce (comp (drop-while (fn [x] (if (keyword? x) (uncertain?) (number? x))))
+                 (map-indexed (fn [i _] i)))
+           (completing (fn [_ i] i)) :empty [10 20 \"stop\" :later 30])
+(transduce (take-while number?) (completing (fn [_ x] x)) :empty [10 20])
+(transduce (comp (drop-while number?) (take-while string?))
+           (completing (fn [_ x] x) :mark) {:mark :empty} [10 20])
+(transduce (take-while (fn [x] (if (keyword? x) (uncertain?) (number? x))))
+           (completing (fn [_ _] :step)) :empty [:unknown 30])
+(transduce (comp (drop-while number?) (take 2))
+           (completing (fn [_ x] (count x))) :empty [10 \"first\" 30])"
+        result (check/check-files [(parse/parse-string "prefix.clj" source)] {:strict true})]
+    (is (= [[15 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["1" "2" "20" ":empty" "#{:empty :step}"]
+           (mapv #(main/type-at result "prefix.clj" % 1) [3 6 9 10 12]))))
+  (let [calls (atom [])
+        pred (fn [x] (swap! calls conj x) (number? x))
+        step (completing (fn [acc x] (conj acc x)))
+        items [10 20 "stop" :later 30]]
+    (is (= [10 20] (transduce (take-while pred) step [] items)))
+    (is (= [10 20 "stop"] @calls))
+    (reset! calls [])
+    (is (= ["stop" :later 30] (transduce (drop-while pred) step [] items)))
+    (is (= [10 20 "stop"] @calls)))
+  (let [source (parse/parse-string "wrapped-prefix.clj" "(ns wrapped-prefix)
+(transduce (drop-while number?) (completing (fn [_ _] :step)) (reduced :empty) [10 :rest])")
+        result (check/check-files [source] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= "#{:step :empty}" (main/type-at result "wrapped-prefix.clj" 2 1)))
+    (is (= :empty (transduce (drop-while number?) (completing (fn [_ _] :step)) (reduced :empty)
+                             [10 :rest]))))
+  (let [source (parse/parse-string "rebound-prefix.clj" "(ns rebound-prefix)
+(with-redefs [clojure.core/vreset! (fn [_ value] value)
+              clojure.core/reduced (fn [_] :replacement)] nil)
+(transduce (drop-while number?) (completing (fn [_ x] x)) nil [:first 10])
+(transduce (take-while number?) (completing (fn [_ x] x)) nil [10 :last])")
+        result (check/check-files [source] {})]
+    (is (= ["t/unknown" "t/unknown"]
+           (mapv #(main/type-at result "rebound-prefix.clj" % 1) [4 5])))))
+
+(deftest transduce-checks-prefix-predicates-only-on-visited-items
+  (let [source "(ns visited-prefix)
+(defn uncertain? {:t/sig '[:-> boolean?]} [] (pos? (System/nanoTime)))
+(transduce (take-while (fn [x] (count x) (not= x \"\")))
+           (completing (fn [_ x] x)) :empty [\"go\" \"\" 42])
+(transduce (drop-while (fn [x] (count x) (not= x \"\")))
+           (completing (fn [_ x] x)) :empty [\"go\" \"\" 42])
+(transduce (take-while (fn [x] (count x) (not= x 42)))
+           (completing (fn [_ x] x)) :empty [\"go\" 42 \"unvisited\"])
+(transduce (drop-while (fn [x] (count x) (uncertain?)))
+           (completing (fn [_ x] x)) :empty [\"go\" 42])
+(transduce (filter (fn [x] (count x) (not= x \"\")))
+           (completing (fn [_ x] x)) :empty [\"go\" \"\" 42])"
+        result (check/check-files [(parse/parse-string "visited-prefix.clj" source)] {:strict true})]
+    (is (= [[7 "TSP2345"] [9 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"go\"" "42"]
+           (mapv #(main/type-at result "visited-prefix.clj" % 1) [3 5])))))
+
+(deftest transduce-preserves-positions-through-keep
+  (let [source "(ns kept (:require [clojure.spec.alpha :as s]))
+(transduce (keep (fn [x] (when (string? x) (count x))))
+           (completing (fn [acc n] (if (= n 1) (count acc) (+ acc n))))
+           \"seed\" [false \"x\" nil \"long\"])
+(transduce (keep-indexed (fn [i x] (when (and (instance? Long i) (string? x)) i)))
+           (completing (fn [_ i] i)) :empty [0 \"x\" nil \"y\"])
+(transduce (comp (keep identity) (map-indexed (fn [i _] i)))
+           (completing (fn [_ i] i)) :empty [nil false nil :last])
+(transduce (comp (keep (fn [_] nil)) (keep-indexed (fn [i _] i)))
+           (completing (fn [_ i] i) :mark) {:mark :empty} [false nil])
+(defn uncertain {:t/sig '[[int? :-> (s/nilable int?)] :-> (t/or keyword? int?)]} [f]
+  (transduce (keep f) (completing (fn [_ x] x)) :empty [1 2]))
+(transduce (keep (fn [x] (let [_ #_(t/cast int?) x] (when (int? x) x))))
+           (completing (fn [_ x] x)) :empty [1 :skip 2])"
+        result (check/check-files [(parse/parse-string "kept.clj" source)] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["int?" "3" "1" ":empty" "(t/or :empty int?)"]
+           (mapv #(main/type-at result "kept.clj" % 1) [2 5 7 9 13])))
+    (is (= "(t/or :empty int?)" (main/type-at result "kept.clj" 12 3)))
+    (is (= 1 (get-in result [:trust :cast]))))
+  (let [source (parse/parse-string "rebound-keep.clj" "(ns rebound-keep)
+(with-redefs [clojure.core/volatile! (fn [_] (clojure.lang.Volatile. 41))] nil)
+(transduce (keep-indexed (fn [i _] i)) (completing (fn [_ i] i)) nil [:a :b])")
+        result (check/check-files [source] {})]
+    (is (= "t/unknown" (main/type-at result "rebound-keep.clj" 3 1))))
+  (is (= [1 3]
+         (transduce (keep-indexed (fn [i x] (when (and (instance? Long i) (string? x)) i)))
+                    (completing conj) [] [0 "x" nil "y"])))
+  (is (= [false :last]
+         (transduce (keep identity) (completing conj) [] [nil false nil :last]))))
+
 (deftest local-transducers-preserve-lexical-callbacks-through-aliases
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::name string?)

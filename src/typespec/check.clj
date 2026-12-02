@@ -15491,13 +15491,14 @@
   (and (callback-node? ctx callback)
        (probe ctx #(keep-always-emits? % (apply-indexed-callback % callback (t/lit 0) element)))))
 
+(defn- known-kept-items [ctx items]
+  (when (and items (every? #(or (= t/nil-t %) (keep-always-emits? ctx %)) items))
+    (into [] (remove #{t/nil-t}) items)))
+
 (defn- keep-result-type [ctx {:keys [lower upper]} result items]
-  (let [env (:env ctx)
-        element (t/remove-nil env result)
-        nonnil? #(keep-always-emits? ctx %)
-        selected (when (and items (every? #(or (= t/nil-t %) (nonnil? %)) items))
-                   (into [] (remove #{t/nil-t}) items))
-        lo (cond selected (count selected) (= t/never element) 0 (nonnil? result) lower :else 0)
+  (let [element (t/remove-nil (:env ctx) result)
+        selected (known-kept-items ctx items)
+        lo (cond selected (count selected) (= t/never element) 0 (keep-always-emits? ctx result) lower :else 0)
         hi (cond selected (count selected) (= t/never element) 0 :else upper)]
     (cond-> (lazy-seq-shape (length/with-bounds (coll-of :seq element) lo hi))
       selected (assoc :items selected))))
@@ -17261,6 +17262,11 @@
      {:element t/never :lower 0 :upper 0}
      {:element element :lower lower :upper upper})))
 
+(defn- positional-transducer-output [items assumption]
+  (let [size (count items)]
+    (assoc (transducer-output (t/with-assumption (apply t/union items) assumption) size size)
+           :items items)))
+
 (defn- transducer-bounds [ctx source]
   (let [bounds (for [member (t/members (:env ctx) source)
                      :let [[lower upper] (case (:t member)
@@ -17295,16 +17301,17 @@
                            (*' lower group-lower)
                            (when (and upper group-upper) (*' upper group-upper)))))))
 
+(defn- predicate-truth-possible? [ctx ret part truthy?]
+  (and (not= t/never part)
+       (not= t/never (truth-part (:env ctx) (eff ctx ret) truthy?))))
+
 (defn- predicate-transducer-result [ctx head f input lower]
   (let [[ret yes no] (apply-predicate ctx f input true)
         env (:env ctx)
         truthy? (contains? #{'filter 'take-while} head)
         [pass skip] (if truthy? [yes no] [no yes])
-        possible? (fn [part truth?]
-                    (and (not= t/never part)
-                         (not= t/never (truth-part env (eff ctx ret) truth?))))
         emitted (cond
-                  (not (possible? pass truthy?)) t/never
+                  (not (predicate-truth-possible? ctx ret pass truthy?)) t/never
                   ;; Once dropping ends, later inputs pass without a predicate call.
                   (= 'drop-while head) input
                   :else pass)
@@ -17317,7 +17324,7 @@
                           (not-any? t/assumption [ret pass skip])
                           (every? #(stable-proof-var? env %) dependencies)
                           (or (nil? predicate) (stable-proof-var? env predicate))
-                          (not (possible? skip (not truthy?))))]
+                          (not (predicate-truth-possible? ctx ret skip (not truthy?))))]
     [emitted (if all-emitted? lower 0)]))
 
 (defn- partition-all-transducer-output [ctx head size {:keys [element lower upper] :or {lower 0}}]
@@ -17378,6 +17385,9 @@
                              clojure.core/partitionv-all '[clojure.core/partition-all]
                              clojure.core/random-sample '[clojure.core/filter clojure.core/rand]
                              clojure.core/take '[clojure.core/ensure-reduced]
+                             clojure.core/take-while '[clojure.core/reduced]
+                             clojure.core/drop-while '[clojure.core/volatile! clojure.core/deref clojure.core/vreset!]
+                             (clojure.core/map-indexed clojure.core/keep-indexed) '[clojure.core/volatile!]
                              [])]
           (when (and (= resolved-head operator)
                      (every? #(stable-transducer-root? ctx %) dependencies))
@@ -17425,6 +17435,64 @@
             (let [output (apply-transducer ctx stage (or current {:element t/unknown}))]
               (when current output)))
           input stages))
+
+(defn- probe-used-escape? []
+  (some #(pos? (get @*trust* %)) [:cast :any :ignore]))
+
+(defn- mapped-transducer-items [ctx head f items]
+  (let [indexed? (#{'map-indexed 'keep-indexed} head)
+        keeping? (#{'keep 'keep-indexed} head)
+        callback-var (when keeping? (guard-symbol ctx f))]
+    (when (and (or (nil? callback-var) (stable-transducer-root? ctx callback-var))
+               (or (not (callback-node? ctx f))
+                   (ordered-inline-reducer? ctx f (if indexed? 2 1))))
+      ;; The ordinary callback check owns diagnostics and trust recording.
+      ;; Use the individual calls only to refine the emitted positions.
+      (binding [*ordered-reduction* true]
+        (probe ctx
+               (fn [analysis]
+                 (let [mapped (mapv (fn [index item]
+                                      (if indexed?
+                                        (apply-indexed-callback analysis f (t/lit (long index)) item)
+                                        (apply-fn-node analysis f [item])))
+                                    (range) items)]
+                   (if keeping?
+                     (when-not (or (probe-used-escape?) (some t/assumption (concat items mapped)))
+                       (known-kept-items analysis mapped))
+                     (when-not (some #(#{:never :unknown :any} (:t %)) mapped)
+                       mapped)))))))))
+
+(defn- positional-predicate-decision [ctx f item]
+  (let [[ret yes no] (apply-predicate ctx f item true)
+        truthy? (predicate-truth-possible? ctx ret yes true)
+        falsy? (predicate-truth-possible? ctx ret no false)]
+    (when (and (not= truthy? falsy?) (not (#{:never :unknown :any} (:t ret)))
+               (not-any? t/assumption [item ret yes no])
+               (not (probe-used-escape?)))
+      truthy?)))
+
+(defn- predicate-transducer-plan [ctx head f items]
+  (let [predicate (guard-symbol ctx f)]
+    (when (and (or (nil? predicate) (stable-transducer-root? ctx predicate))
+               (or (not (callback-node? ctx f)) (ordered-inline-reducer? ctx f 1)))
+      ;; Probe only the positions at which the transducer calls its predicate.
+      (binding [*ordered-reduction* true]
+        (probe ctx
+               (fn [analysis]
+                 (loop [index 0, kept []]
+                   (if-some [item (get items index)]
+                     (when-some [truthy? (positional-predicate-decision analysis f item)]
+                       (let [tested-count (inc index)]
+                         (case head
+                           take-while (if truthy?
+                                        (recur tested-count (conj kept item))
+                                        {:emitted kept :tested-count tested-count})
+                           drop-while (if truthy?
+                                        (recur tested-count kept)
+                                        {:emitted (subvec items index) :tested-count tested-count})
+                           (recur tested-count
+                                  (if (= (= 'filter head) truthy?) (conj kept item) kept)))))
+                     {:emitted kept :tested-count index}))))))))
 
 (defn- apply-transducer
   "Infer the emitted element type and its count bounds. Nil denotes an opaque stage."
@@ -17549,10 +17617,11 @@
         (record! ctx xf (t/prim :fn))
         (when-not (= t/never element)
           (assignable! ctx f amount (t/prim :number)))
-        (cond-> (transducer-output (t/with-assumption element (t/assumption amount)) minimum maximum)
-          (and items (some? literal-limit))
-          (assoc :items (let [offset (int (min (count items) literal-limit))]
-                          (if take? (subvec items 0 offset) (subvec items offset))))))
+        (if (and items (some? literal-limit))
+          (let [offset (int (min (count items) literal-limit))
+                sliced (if take? (subvec items 0 offset) (subvec items offset))]
+            (positional-transducer-output sliced (or (t/assumption element) (t/assumption amount))))
+          (transducer-output (t/with-assumption element (t/assumption amount)) minimum maximum)))
 
       (and (#{'map 'map-indexed 'filter 'remove 'take-while 'drop-while
               'keep 'keep-indexed 'mapcat 'partition-by} head) f (empty? more))
@@ -17563,13 +17632,21 @@
             (if (callback-node? ctx f)
               (infer ctx f {:t :fn :arities [{:params params :ret t/unknown}]})
               (infer ctx f))
-            input)
-          (let [[out predicate-minimum]
+            (if (#{'map 'map-indexed 'filter 'remove 'take-while 'drop-while 'keep 'keep-indexed} head)
+              ordered-input input))
+          (let [{:keys [emitted tested-count]}
+                (when (and items (#{'filter 'remove 'take-while 'drop-while} head))
+                  (predicate-transducer-plan ctx head f items))
+                tested-element (if (and tested-count (< tested-count (count items)))
+                                 (t/with-assumption (apply t/union (subvec items 0 tested-count))
+                                                    (t/assumption element))
+                                 element)
+                [out predicate-minimum]
                 (case head
                   (map keep mapcat partition-by) [(apply-fn-node ctx f [element])]
                   (map-indexed keep-indexed) [(apply-indexed-callback ctx f element)]
                   (filter remove take-while drop-while)
-                  (predicate-transducer-result ctx head f element lower))
+                  (predicate-transducer-result ctx head f tested-element lower))
                 output (case head
                          (keep keep-indexed) (t/remove-nil (:env ctx) (eff ctx out))
                          partition-by (length/with-bounds (coll-of :vector element) 1 upper)
@@ -17584,7 +17661,11 @@
                           (or predicate-minimum 0))]
             (if (= 'mapcat head)
               (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out)
-              (transducer-output output minimum upper)))))
+              (if-some [positions (or emitted
+                                      (when (and items (#{'map 'map-indexed 'keep 'keep-indexed} head))
+                                        (mapped-transducer-items ctx head f items)))]
+                (positional-transducer-output positions (t/assumption output))
+                (transducer-output output minimum upper))))))
 
       :else
       (do (infer ctx xf)
@@ -17647,14 +17728,16 @@
       (seq arities) (nil? zero)
       :else false)))
 
-(defn- transducing-result [ctx f initial output]
+(defn- transducing-result [ctx f initial output stopped-initial]
   (let [init-calls (if initial [] [[]])
         init-type (when-not initial (probe ctx #(reduction-function % f init-calls)))
         output (when-not (missing-reduction-initializer? init-type) output)
         seed (or initial (probe ctx #(reduction-result % f init-type [])))
         step-plan (when (and output (not= t/never seed) (not= 0 (:upper output)))
                     (transduce-step-plan ctx f seed output init-calls))
-        completion (when output (or (:completion step-plan) seed))
+        completion (when output
+                     (cond-> (or (:completion step-plan) seed)
+                       (not= t/never stopped-initial) (t/union stopped-initial)))
         call-completion? (and completion (not= t/never completion))
         calls (cond-> init-calls
                 step-plan (conj (:args step-plan))
@@ -17782,11 +17865,13 @@
                       input (cond-> (transducer-source ctx source-node source) items (assoc :items items))
                       output (apply-transducer (assoc ctx :transducer-consumer 'transduce) xf input)
                       emitted (:items output)
-                      ;; An empty stream from take can stop on an already wrapped init.
-                      result (if (and (some? emitted)
-                                      (or (seq emitted) (= t/never (second (ordered-reduction-parts ctx initial)))))
+                      ;; A skipped step can return an already wrapped init unchanged to the source.
+                      stopped-initial (if (and emitted (< (count emitted) (count items)))
+                                        (second (ordered-reduction-parts ctx initial))
+                                        t/never)
+                      result (if (and emitted (= t/never stopped-initial))
                                (ordered-transducing-result ctx f initial emitted)
-                               (transducing-result ctx f initial output))]
+                               (transducing-result ctx f initial output stopped-initial))]
                   (t/with-assumption result
                                      (or (t/assumption source) (t/assumption (:element output))))))))))
 

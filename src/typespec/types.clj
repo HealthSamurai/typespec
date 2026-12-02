@@ -63,7 +63,7 @@
     :java-element-upper-bound :java-map-covariant-slots :java-x509-factory?
     :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list?
     :java-write-non-null-args :java-write-argument-types :java-class-target :java-optional :java-exception
-    :var-symbols :fixed-int?})
+    :var-symbols :fixed-int? ::identifier-namespace ::identifier-name})
 
 (defn strip [type]
   (reduce-kv (fn [shape key _] (if (strip-keys key) (dissoc shape key) shape))
@@ -156,6 +156,10 @@
                                     (vary-meta dissoc ::exact-jvm-class)
                                     (not (:exact-array? x)) (dissoc :exact-array?)
                                     (not (:fixed-int? x)) (dissoc :fixed-int?)
+                                    (not= (::identifier-namespace %) (::identifier-namespace x))
+                                    (dissoc ::identifier-namespace)
+                                    (not= (::identifier-name %) (::identifier-name x))
+                                    (dissoc ::identifier-name)
                                     (not= (:java-boxed-class %) (:java-boxed-class x)) (dissoc :java-boxed-class)
                                     (and (:iterate-seed %) (:iterate-seed x)) (update :iterate-seed union (:iterate-seed x))
                                     (not (:iterate-seed x)) (dissoc :iterate-seed)
@@ -486,7 +490,10 @@
   (if-let [interfaces (get-in env [:source-class-imports :interfaces cname])]
     (and target (or (= target cname) (= target "java.lang.Object")
                     (some #(class-sub? % target) interfaces)))
-    (class-sub? cname target)))
+    (class-sub? (if (and (= cname "char") (not (primitives target)))
+                  "java.lang.Character"
+                  cname)
+                target)))
 
 (defn- class-is-prim? [env cname p]
   (or (and (= :int p) (= :int (class->prim cname)))

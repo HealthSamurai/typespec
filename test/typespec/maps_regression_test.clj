@@ -1,5 +1,6 @@
 (ns typespec.maps-regression-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.set :as set]
+            [clojure.test :refer [deftest is testing]]
             [typespec.check :as check]
             [typespec.main :as main]
             [typespec.parse :as parse]
@@ -176,6 +177,64 @@
         (pr-str issues))
     (is (re-find #"returns \(s/map-of .*string\?" (:message (second issues)))))
   (is (= {:count 3 :other 4} (merge-with + {:count 1} {:count 2 :other 4}))))
+
+(deftest merge-with-as-a-function-value
+  (let [source "(ns totals (:require [clojure.spec.alpha :as s]))
+(s/def ::counts (s/map-of keyword? int?))
+(defn sum-counts {:t/sig '[(s/coll-of ::counts) :-> ::counts]} [maps]
+  (reduce (partial merge-with +) {} maps))
+(defn combine {:t/sig '[::counts ::counts :-> ::counts]} [left right]
+  (let [add-counts (partial clojure.core/merge-with +)]
+    (add-counts left right)))
+(let [add-counts (partial merge-with +)] (:a (add-counts {:a 1} {:a 2})))
+(let [merge-maps merge-with] (:b (merge-maps 42 {:a 1} {:b 2})))
+(let [add-counts (partial merge-with + {:a 1})] (add-counts {:a \"bad\"}))
+((partial merge-with))
+(let [merge-with (fn [_ _] :shadowed)] ((partial merge-with +) {:a 1}))"
+        result (check/check-files [(parse/parse-string "totals.clj" source)] {:strict true})]
+    (is (= [[10 "TSP2345"] [11 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["int?" "2" ":shadowed"]
+           (mapv #(main/type-at result "totals.clj" % 1) [8 9 12]))))
+  (let [source (parse/parse-string "rebound.clj" "(ns rebound)
+(with-redefs [clojure.core/merge-with (fn [& _] :replaced)]
+  (let [combine clojure.core/merge-with] (combine + {:a 1} {:a 2})))")
+        result (check/check-files [source] {})]
+    (is (= "t/unknown" (main/type-at result "rebound.clj" 2 1))))
+  (is (= {:a 3 :b 4} (reduce (partial merge-with +) {} [{:a 1} {:a 2 :b 4}])))
+  (is (= {:a 1 :b 2} ((partial merge-with 42) {:a 1} {:b 2}))))
+
+(deftest merge-with-set-union-as-a-function-value
+  (let [source "(ns labels (:require [clojure.spec.alpha :as s]
+                                       [clojure.set :as set]))
+(s/def ::labels (s/map-of keyword? (s/coll-of keyword? :kind set?)))
+(defn merge-labels {:t/sig '[(s/coll-of ::labels) :-> ::labels]} [maps]
+  (reduce (partial merge-with set/union) {} maps))
+(let [join-sets set/union]
+  (name (first (join-sets #{:left} #{:right}))))
+((partial merge-with set/union) {:tag #{:left}} {:tag 42})"
+        result (check/check-files [(parse/parse-string "labels.clj" source)] {:strict true})]
+    (is (= [[8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= {:tag #{:left :right}}
+         (reduce (partial merge-with set/union) {} [{:tag #{:left}} {:tag #{:right}}]))))
+
+(deftest map-combiners-check-the-positions-of-spread-arguments
+  (let [source "(ns spread (:require [clojure.spec.alpha :as s] [clojure.set :as set]))
+(defn open-union {:t/sig '[(s/coll-of (s/coll-of keyword? :kind set? :count 1) :min-count 2) :-> t/unknown]} [sets]
+  (apply set/union #{:seed} sets))
+(defn open-merge {:t/sig '[(s/coll-of (s/map-of keyword? int?) :min-count 2) :-> t/unknown]} [maps]
+  (apply (partial merge-with +) {:count 1} maps))
+(:count (apply (partial merge-with +) {:count 1} [{:count 2} {:count 3}]))
+(name (first (apply set/union #{:seed} [#{:left} #{:right}])))"
+        result (check/check-files [(parse/parse-string "spread.clj" source)] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["t/unknown" "t/unknown" "int?" "string?"]
+           (mapv (fn [[row col]] (main/type-at result "spread.clj" row col))
+                 [[3 3] [5 3] [6 1] [7 1]]))))
+  (is (= 3 (count (apply set/union #{:seed} [#{:left} #{:right}])))))
 
 (deftest apply-merge-with-checks-its-callback-in-context
   (let [source "(ns totals (:require [clojure.spec.alpha :as s]))
@@ -871,8 +930,41 @@
   (let [m (merge {:name \"entry\"} overlay)]
     (when (not= (:kind m) :ready) (accept m))))")
         issues (:diagnostics (check/check-files [file] {}))]
-    (is (= [[17 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues))
+    (is (= [[17 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest non-nil-lookups-prove-an-unlisted-key-of-an-inferred-open-map
+  (let [file (parse/parse-string "present.clj" "(ns present (:require [clojure.spec.alpha :as s]))
+(s/def ::kind some?)
+(s/fdef accept :args (s/cat :m (s/keys :req-un [::kind])) :ret some?)
+(defn accept [m] (:kind m))
+(defn via-some [overlay]
+  (let [row (merge {:label \"entry\"} overlay)]
+    (if (some? (get row :kind))
+      (accept row)
+      (:kind row))))
+(defn via-truthiness [overlay]
+  (let [row (merge {:label \"entry\"} overlay)]
+    (when (:kind row) (accept row))))
+(defn with-default [overlay]
+  (let [row (merge {:label \"entry\"} overlay)]
+    (when (some? (:kind row :default)) (accept row))))")
+        override (parse/parse-string "override.clj" "(ns override)
+(alter-var-root #'clojure.core/some? (constantly (constantly true)))")
+        result (check/check-files [file] {:strict-nil true})
+        issues (:diagnostics result)
+        overridden (:diagnostics (check/check-files [file override] {:strict-nil true}))]
+    (is (= [[15 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "nil?" (main/type-at result "present.clj" 9 7)))
+    (is (= [[8 "TSP210-01"] [15 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) overridden))
+        (pr-str overridden)))
+  (let [source "(when (some? (:kind row)) row)"
+        closed (assoc (map-type {:label (t/prim :string)} {}) :inferred true :complete-keys? true)
+        indexed {:t :map-of :k (t/prim :string) :v (t/prim :int)}]
+    (is (= t/nil-t (infer-type source {'row closed})))
+    (is (= t/nil-t (infer-type source {'row indexed})))))
 
 (deftest get-in-propagates-java-map-values-through-paths
   (let [api (parse/parse-string "api.clj" "(ns api)

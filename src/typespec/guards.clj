@@ -48,11 +48,11 @@
     (when (and (<= (count nodes) 256) (not-any? unsupported? nodes))
       (letfn [(argument? [scope node]
                 (and (= :sym (:op node)) (= :argument (get scope (:val node)))))
-              (count-argument? [scope node]
+              (argument-call? [scope node operator]
                 (let [[head argument & more] (:children node)]
                   (and (= :list (:op node)) (empty? more)
                        (not (contains? scope (:val head)))
-                       (= 'clojure.core/count (resolve-head node))
+                       (= operator (resolve-head node))
                        (argument? scope argument))))
               (list-empty-on-argument? [scope node]
                 (let [[head argument & more] (:children node)]
@@ -71,7 +71,12 @@
                 (when (literal? literal)
                   (let [value (:val literal)]
                     (or (when (argument? scope expression) [:equal value])
-                        (when (and (integer? value) (count-argument? scope expression)) [:count-equal value])
+                        (when (and (integer? value) (argument-call? scope expression 'clojure.core/count)) [:count-equal value])
+                        (when (and (string? value)
+                                   (or (argument-call? scope expression 'clojure.core/namespace)
+                                       (and (= :sym (:op expression))
+                                            (= [:namespace] (get scope (:val expression))))))
+                          [:namespace-equal value])
                         (when (keyword? value)
                           (when-let [key (argument-key scope expression)]
                             [:key-equal {:key key :value value}]))))))
@@ -124,7 +129,7 @@
                         [:opaque])
                       clojure.core/zero?
                       (if (= 1 (count args))
-                        (cond (count-argument? scope a) [:count-equal 0]
+                        (cond (argument-call? scope a 'clojure.core/count) [:count-equal 0]
                               (argument? scope a) [:numeric-sign 'zero?]
                               :else [:opaque])
                         [:opaque])
@@ -176,7 +181,7 @@
         (tree-seq vector? seq plan)))
 
 (defn useful? [plan]
-  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :blank :equal :count-equal
+  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :namespace-equal :blank :equal :count-equal
                                      :numeric-sign :exact-number :key-equal :class :spec :call :boolean-identity}
                                    (first %)))
                  (tree-seq vector? seq plan))))
@@ -372,6 +377,19 @@
     (qualification-parts env (t/qualification-target 'qualified-ident?) leaf)
     [leaf leaf]))
 
+(defn namespace-equality-parts [value leaf]
+  (cond
+    (= t/never leaf) [leaf leaf]
+    (and (= :lit (:t leaf)) (ident? (:val leaf)))
+    (if (= value (namespace (:val leaf))) [leaf t/never] [t/never leaf])
+    (and (= :prim (:t leaf)) (#{:keyword :symbol} (:name leaf)))
+    (if-some [scope (::t/identifier-namespace leaf)]
+      (if (= value scope) [leaf t/never] [t/never leaf])
+      (if (false? (:qualified? leaf))
+        [t/never leaf]
+        [(assoc leaf :qualified? true ::t/identifier-namespace value) leaf]))
+    :else [leaf leaf]))
+
 (def ^:private char-sequence-type (t/class-type "java.lang.CharSequence"))
 
 (defn blank-parts [leaf]
@@ -556,6 +574,7 @@
     :predicate (predicate-split env leaf (predicates value) value)
     :qualification (qualification-parts env value leaf)
     :namespace (namespace-parts env leaf)
+    :namespace-equal (namespace-equality-parts value leaf)
     :blank (blank-parts leaf)
     :class (class-split env leaf value)
     :equal (literal-split env leaf value)

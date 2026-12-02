@@ -367,6 +367,112 @@
   (is (nil? (str/index-of "abc" "missing")))
   (is (thrown? ClassCastException (str/index-of "abc" (StringBuilder. "a")))))
 
+(deftest string-search-preserves-exact-indices-and-bounds-through-callables
+  (let [file "search.clj"
+        source "(ns search (:require [clojure.string :as str] [clojure.spec.alpha :as s]))
+(str/index-of \"😀ab\" \"ab\")
+(str/index-of \"ab\" \"missing\")
+(str/last-index-of \"abba\" \"a\")
+(let [find-index str/index-of] (apply find-index [\"abba\" \"b\" 2]))
+((partial str/last-index-of \"abba\" \"a\") -1)
+((comp inc str/index-of) \"ab\" \"b\")
+(str/index-of \"ab\" \"\" 4294967297)
+(s/def ::short (s/and string? #(<= 1 (count %) 3)))
+(s/fdef bounded :args (s/cat :text ::short) :ret (s/nilable (s/int-in 0 3)))
+(defn bounded [text]
+  (str/index-of text \"a\"))
+(s/fdef too-long :args (s/cat :text ::short) :ret nil?)
+(defn too-long [text]
+  (str/last-index-of text \"long\"))"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["2" "nil?" "3" "2" "nil?" "int?" "1"]
+           (mapv #(main/type-at result file % 1) (range 2 9)))))
+  (is (= 2 (str/index-of "😀ab" "ab")))
+  (is (= 1 (str/index-of "ab" "" 4294967297))))
+
+(deftest string-search-refinement-respects-replaced-and-shadowed-functions
+  (let [file "rebound-search.clj"
+        source "(ns rebound-search (:require [clojure.string :as str]))
+(alter-var-root #'str/index-of (constantly (constantly 42)))
+(str/index-of \"a\" \"a\")
+(let [last-index-of (fn [& _] :other)] (last-index-of \"a\" \"a\"))
+(str/last-index-of \"ab\" \"b\")"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (= ["t/unknown" ":other" "1"]
+           (mapv #(main/type-at result file % 1) [3 4 5])))))
+
+(deftest substring-guards-prove-a-match-for-the-same-strings
+  (let [file "guarded-search.clj"
+        source "(ns guarded-search (:require [clojure.string :as str]))
+(defn included {:t/sig '[string? string? :-> int?]} [text needle]
+  (if (str/includes? text needle) (str/index-of text needle) -1))
+(defn suffix {:t/sig '[string? :-> int?]} [text]
+  (if (str/ends-with? text \"/\") (str/last-index-of text \"/\") -1))
+(defn prefix {:t/sig '[string? :-> int?]} [text]
+  (let [matches? (str/starts-with? text \"x\")]
+    (if matches? (str/index-of text \"x\") -1)))
+(defn offset {:t/sig '[string? string? :-> any?]} [text needle]
+  (when (str/includes? text needle) (inc (str/index-of text needle 3))))
+(defn shadowed {:t/sig '[string? string? :-> any?]} [text needle]
+  (when (str/includes? text needle)
+    (let [needle (str needle \"x\")] (inc (str/last-index-of text needle)))))
+(defn disjunction {:t/sig '[string? string? boolean? :-> any?]} [text needle flag]
+  (when (or (str/includes? text needle) flag) (inc (str/index-of text needle))))
+(defn mutable [^StringBuilder text]
+  (when (str/includes? text \"x\")
+    (.setLength text 0)
+    (inc (str/index-of text \"x\"))))
+(defn arbitrary {:t/sig '[any? :-> any?]} [text]
+  (when (str/includes? text \"x\") (inc (str/index-of text \"x\"))))
+(defn after-check {:t/sig '[string? string? :-> int?]} [text needle]
+  (when-not (str/includes? text needle) (throw (IllegalArgumentException.)))
+  (str/index-of text needle))"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (= [[10 "TSP2531"] [13 "TSP2531"] [15 "TSP2531"] [19 "TSP2531"] [21 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest substring-guards-respect-rebound-predicates-and-negation
+  (let [file "guard-redefs.clj"
+        source "(ns guard-redefs (:require [clojure.string :as str]))
+(defn predicate-changed {:t/sig '[string? string? :-> any?]} [text needle]
+  (with-redefs [str/includes? (constantly true)]
+    (when (str/includes? text needle) (inc (str/index-of text needle)))))
+(defn negation-changed {:t/sig '[string? string? :-> any?]} [text needle]
+  (with-redefs [clojure.core/not (constantly false)]
+    (if-not (str/starts-with? text needle) nil (inc (str/index-of text needle)))))"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (= [[4 "TSP2531"] [7 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest substring-tests-refine-absence-and-exact-positions
+  (let [file "substring-results.clj"
+        source "(ns substring-results (:require [clojure.string :as str] [clojure.spec.alpha :as s]))
+(defn no-match {:t/sig '[string? string? int? :-> nil?]} [text needle from]
+  (if (str/includes? text needle)
+    nil
+    (str/last-index-of text needle from)))
+(defn prefix-position {:t/sig '[string? :-> #{0}]} [text]
+  (if (str/starts-with? text \"a\") (str/index-of text \"a\") 0))
+(s/def ::text (s/and string? #(= (count %) 4)))
+(s/fdef suffix-position :args (s/cat :text ::text) :ret #{2})
+(defn suffix-position [text]
+  (if (str/ends-with? text \"ab\") (str/last-index-of text \"ab\") 2))
+(defn joined {:t/sig '[string? string? :-> int?]} [text needle]
+  (if (or (str/starts-with? text needle) (str/ends-with? text needle))
+    (str/index-of text needle)
+    -1))
+(defn not-a-suffix {:t/sig '[string? :-> (s/nilable int?)]} [text]
+  (when-not (str/ends-with? text \"a\") (str/index-of text \"a\")))
+(defn after-prefix {:t/sig '[string? :-> any?]} [text]
+  (when (str/starts-with? text \"a\") (inc (str/index-of text \"a\" 1))))"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (= [[19 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "(s/nilable int?)" (main/type-at result file 17 39)))))
+
 (deftest quoted-replacement-converts-non-nil-inputs-to-strings
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
 (s/fdef literal-replacement :args (s/cat :value some?))
@@ -1065,6 +1171,83 @@
     (is (= (repeat 4 "(s/nilable keyword?)")
            (mapv (fn [[row col]] (main/type-at result "keyword-input.clj" row col))
                  [[4 6] [5 6] [6 6] [7 6]])))))
+
+(deftest naming-retains-the-known-part-of-a-constructed-identifier
+  (let [file "identifier-parts.clj"
+        source "(ns identifier-parts)
+(defn scope {:t/sig '[string? :-> #{\"api\"}]} [local]
+  (namespace ((comp symbol (partial keyword \"api\")) local)))
+(defn local-name {:t/sig '[(s/nilable string?) :-> #{\"display/name\"}]} [scope]
+  (name (keyword (symbol scope \"display/name\"))))
+(defn joined {:t/sig '[boolean? string? string? :-> #{\"api\"}]} [flag left right]
+  (namespace (if flag (keyword \"api\" left) (keyword \"api\" right))))
+(defn different {:t/sig '[boolean? string? :-> string?]} [flag local]
+  (namespace (if flag (keyword \"left\" local) (keyword \"right\" local))))
+(defn no-scope {:t/sig '[string? :-> nil?]} [local] (namespace (symbol nil local)))"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= "string?" (main/type-at result file 9 3))))
+  (is (= "display/name" (name (keyword (symbol "api" "display/name")))))
+  (is (= "" (namespace (symbol "" "local")))))
+
+(deftest namespace-equality-refines-the-identifier-and-stable-map-field
+  (let [file "namespace-guard.clj"
+        source "(ns namespace-guard (:require [clojure.spec.alpha :as s]))
+(s/def ::tag keyword?)
+(defn local {:t/sig '[symbol? :-> #{\"api\"}]} [value]
+  (if (= \"api\" (namespace value))
+    (namespace (keyword value))
+    \"api\"))
+(defn projected {:t/sig '[(s/keys :req-un [::tag]) :-> #{\"api\"}]} [row]
+  (if (not= (namespace (:tag row)) \"api\")
+    \"api\"
+    (namespace (:tag row))))
+(defn custom {:t/sig '[clojure.lang.Named :-> #{\"api\"}]} [value]
+  (if (= (namespace value) \"api\") (namespace value) \"api\"))"
+        redefs (parse/parse-string "rebound.clj" "(ns rebound (:require [namespace-guard :as g]))
+(with-redefs [clojure.core/not= (constantly false)] (g/projected {:tag :bare}))")
+        file-data (parse/parse-string file source)
+        checked (fn [files]
+                  (mapv (juxt :file (comp :row :pos) :code)
+                        (:diagnostics (check/check-files files {:strict-nil true}))))]
+    (is (= [[file 12 "TSP2322"]] (checked [file-data])))
+    (is (= [[file 8 "TSP2322"] [file 12 "TSP2322"]] (checked [file-data redefs])))))
+
+(deftest namespace-equality-flows-through-predicates-and-validators
+  (let [rules (parse/parse-string "rules.clj" "(ns naming-rules)
+(defn api-key? {:t/sig '[keyword? :-> boolean?]} [x]
+  (= \"api\" (namespace x)))
+(defn api-symbol? {:t/sig '[symbol? :-> boolean?]} [x]
+  (let [scope (namespace x)] (= scope \"api\")))
+(defn api-only! {:t/sig '[symbol? :-> nil?]} [x]
+  (when-not (= (namespace x) \"api\") (throw (IllegalArgumentException.))))
+(defn shadowed? {:t/sig '[symbol? :-> boolean?]} [x]
+  (let [namespace (constantly \"api\")] (= \"api\" (namespace x))))
+(defn api-if-not? {:t/sig '[symbol? :-> boolean?]} [x]
+  (if-not (= \"api\" (namespace x)) false true))")
+        client (parse/parse-string "client.clj" "(ns client (:require [naming-rules :as rules]))
+(defn as-code {:t/sig '[#{\"api\"} :-> int?]} [_] 1)
+(defn codes {:t/sig '[(s/coll-of keyword? :kind vector?) :-> (s/coll-of int? :kind vector?)]} [xs]
+  (mapv #(as-code (namespace %)) (filter rules/api-key? xs)))
+(defn conditional {:t/sig '[symbol? :-> #{\"api\"}]} [x]
+  (if (rules/api-symbol? x) (namespace x) \"api\"))
+(defn validated {:t/sig '[symbol? :-> #{\"api\"}]} [x]
+  (rules/api-only! x)
+  (namespace x))
+(defn shadowed {:t/sig '[symbol? :-> #{\"api\"}]} [x]
+  (if (rules/shadowed? x) (namespace x) \"api\"))
+(defn inverted {:t/sig '[symbol? :-> #{\"api\"}]} [x]
+  (if (rules/api-if-not? x) (namespace x) \"api\"))
+(defn transduced {:t/sig '[(s/coll-of keyword? :kind vector?) :-> (s/coll-of int? :kind vector?)]} [xs]
+  (into [] (comp (filter rules/api-key?) (map #(as-code (namespace %)))) xs))")
+        override (parse/parse-string "override.clj" "(ns override (:require [client :as c]))
+(with-redefs [clojure.core/not (constantly false)] (c/inverted 'bare))")
+        issues (fn [files]
+                 (mapv (juxt :file (comp :row :pos) :code)
+                       (:diagnostics (check/check-files files {:strict-nil true}))))]
+    (is (= [["client.clj" 11 "TSP2322"]] (issues [client rules])))
+    (is (= [["client.clj" 11 "TSP2322"] ["client.clj" 13 "TSP2322"]]
+           (issues [client rules override])))))
 
 (deftest qualified-ident-covers-keywords-and-symbols-in-specs-and-guards
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

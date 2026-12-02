@@ -219,7 +219,7 @@
 (reductions + [])
 (first (reductions inc [1]))
 (first (reductions 42 (reduced \"done\") :unused))
-(reductions (fn [_ x] (reduced x)) 0 [1 2 3])
+(count (reductions (fn [_ x] (reduced x)) 0 [1 2 3]))
 (reductions inc [])
 (reductions inc 0 [1])
 (reductions 42 0 [1])
@@ -227,7 +227,7 @@
 (reductions +)")]
     (is (= ["(s/coll-of int? :kind seq? :min-count 3 :max-count 3)"
             "(s/coll-of int? :kind seq? :min-count 1 :max-count 1)"
-            "int?" "string?" "(s/coll-of int? :kind seq? :min-count 1 :max-count 2)"]
+            "int?" "string?" "2"]
            (mapv #(at r %) (range 2 7))))
     (is (= [[7 "TSP2554"] [8 "TSP2554"] [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
@@ -235,6 +235,33 @@
   (is (= ["done"] (vec (reductions 42 (reduced "done") :unused))))
   (is (= [0 1] (vec (reductions (fn [_ x] (reduced x)) 0 [1 2 3]))))
   (is (thrown? clojure.lang.ArityException (first (reductions inc [])))))
+
+(deftest reductions-preserves-the-order-of-intermediate-accumulators
+  (let [result (checked "(first (reductions (fn [acc x] (if (string? x) (inc acc) (count acc))) \"abc\" [0 \"finish\"]))
+(nth (reductions (fn [acc x] (if (string? x) (inc acc) (count acc))) \"abc\" [0 \"finish\"]) 1)
+(nth (reductions (fn [acc x] (if (string? x) (inc acc) (count acc))) [\"abc\" 0 \"finish\"]) 2)
+(count (reductions (fn [_ x] (if (string? x) (reduced :done) (inc x))) 0 [\"finish\" :invalid]))
+(last (reductions (fn [_ x] (if (string? x) (reduced :done) (inc x))) 0 [\"finish\" :invalid]))
+(first (reductions (fn [_ _] (throw (Exception.))) :seed [1 2]))
+(defn optional-stop {:t/sig '[boolean? :-> (t/or int? keyword?)]} [stop?]
+  (nth (reductions (fn [acc x] (if (and stop? (= x 1)) (reduced :done) (+ acc x))) 0 [1 2]) 2 :missing))
+(reductions (fn [acc x] (if (string? x) (inc acc) \"bad\")) 0 [1 \"finish\"])
+(first (reductions (fn [acc x] (+ acc x)) [(reduced :done) :bad]))")]
+    (is (= [[10 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"abc\"" "3" "int?" "2" ":done" "keyword?"]
+           (mapv #(at result %) (range 2 8))))
+    (is (= "(t/or int? :missing)" (main/type-at result "length.clj" 9 3)))
+    (is (= ":done" (at result 11))))
+  (doseq [operator '[clojure.core/reductions clojure.core/cons clojure.core/rest]]
+    (let [result (checked (str "(with-redefs [" operator " (fn [& _] :replacement)]\n"
+                               "  (reductions (fn [acc x] acc) :seed [1 2]))"))]
+      (is (= "t/unknown" (at result 2)) (str operator))))
+  (is (= ["abc" 3 4]
+         (vec (reductions (fn [acc x] (if (string? x) (inc acc) (count acc))) ["abc" 0 "finish"]))))
+  (is (= [0 :done]
+         (vec (reductions (fn [_ x] (if (string? x) (reduced :done) (inc x))) 0 ["finish" :invalid]))))
+  (is (= :seed (first (reductions (fn [_ _] (throw (Exception.))) :seed [1 2])))))
 
 (deftest count-returns-known-jvm-lengths-at-contract-boundaries
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))

@@ -150,7 +150,12 @@
      clojure.core/partitionv clojure.core/partitionv-all
      clojure.core/interpose clojure.core/interleave clojure.core/repeat clojure.core/repeatedly clojure.core/range
      clojure.core/group-by clojure.core/frequencies clojure.core/zipmap
-     clojure.core/reduce clojure.core/conj clojure.core/into clojure.core/merge
+     clojure.core/reduce clojure.core/conj clojure.core/into clojure.core/merge clojure.core/merge-with
+     clojure.core/reduce-kv clojure.core.protocols/kv-reduce clojure.core/assoc
+     clojure.core/reductions clojure.core/cons clojure.core/rest
+     clojure.core/transduce clojure.core.protocols/coll-reduce clojure.core/completing clojure.core/identity
+     clojure.core/reduced clojure.core/reduced? clojure.core/ensure-reduced clojure.core/unreduced
+     clojure.core/transient clojure.core/assoc! clojure.core/persistent!
      clojure.core/set clojure.core/concat clojure.core/deref clojure.core/get
      clojure.core/find clojure.core/contains? clojure.core/first clojure.core/second clojure.core/next
      clojure.core/key clojure.core/val
@@ -164,6 +169,8 @@
      clojure.core/take-while clojure.core/drop-while clojure.core/complement
      clojure.core/re-find clojure.core/re-matches
      clojure.core/str clojure.string/join clojure.string/reverse clojure.string/trim
+     clojure.string/index-of clojure.string/last-index-of
+     clojure.string/includes? clojure.string/starts-with? clojure.string/ends-with?
      clojure.core/line-seq clojure.core/comparator clojure.core/min-key clojure.core/max-key
      clojure.core/boolean-array clojure.core/byte-array clojure.core/char-array clojure.core/short-array
      clojure.core/int-array clojure.core/long-array clojure.core/float-array clojure.core/double-array
@@ -626,12 +633,13 @@
 
 (def ^:private core-roots-used-by-inference
   '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
+     clojure.core/get-in
      clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
      clojure.core/min clojure.core/max
      clojure.core/byte clojure.core/short clojure.core/int clojure.core/long
      clojure.core/unchecked-inc clojure.core/unchecked-dec clojure.core/unchecked-negate
      clojure.core/unchecked-add clojure.core/unchecked-subtract clojure.core/unchecked-multiply
-     clojure.core/< clojure.core/<= clojure.core/> clojure.core/>=
+     clojure.core/< clojure.core/<= clojure.core/> clojure.core/>= clojure.core/not=
      clojure.core/bit-and clojure.core/bit-or clojure.core/bit-xor clojure.core/bit-and-not clojure.core/bit-not
      clojure.core/bit-clear clojure.core/bit-set clojure.core/bit-flip clojure.core/bit-test
      clojure.core/bit-shift-left clojure.core/bit-shift-right clojure.core/unsigned-bit-shift-right})

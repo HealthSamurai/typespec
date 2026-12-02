@@ -133,6 +133,39 @@
   (is (= :safe (transduce identity (completing nil) :safe [])))
   (is (thrown? clojure.lang.ArityException (transduce identity (completing (fn [a x] (+ a x))) [1]))))
 
+(deftest transduce-keeps-ordered-inputs-through-completion
+  (let [source "(ns positional)
+(transduce identity (completing (fn [acc x] (if (string? x) (inc acc) (count acc)))
+                                (fn [n] (str (inc n)))) \"abc\" [0 \"finish\"])
+(transduce (comp (drop 1) (take 2))
+           (completing (fn [acc x] (if (string? x) (inc acc) (count acc))))
+           \"abc\" [:skip 0 \"finish\" :skip])
+(transduce identity (completing (fn [_ x] (if (string? x) (reduced {:done :early}) (inc x))) :done)
+           :seed [\"done\" :bad])
+(transduce (take 0) (completing (fn [_ x] (inc x)) (fn [state] (:status state)))
+           {:status :seed} [:bad])
+(transduce identity (completing (fn [acc x] (if (string? x) (inc acc) \"bad\"))) 0 [1 \"finish\"])
+(nth (transduce (dedupe) (completing (fn [acc x] (conj acc x))) [] [1 1]) 1 :missing)
+(transduce identity (completing (fn [_ x] (inc x)) (throw (Exception.))) 0 [:bad])"
+        result (check/check-files [(parse/parse-string "positional.clj" source)] {:strict true})]
+    (is (= [[11 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["string?" "int?" ":early" ":seed" "t/never"]
+           (mapv #(main/type-at result "positional.clj" % 1) [2 4 7 9 13])))
+    (is (re-find #":missing" (main/type-at result "positional.clj" 12 1))))
+  (doseq [operator '[clojure.core/transduce clojure.core/completing clojure.core/identity]]
+    (let [source (str "(ns rebound)\n"
+                      "(with-redefs [" operator " (fn [& _] :replacement)]\n"
+                      "  (transduce identity (completing (fn [acc x] x)) :seed [1 2]))")
+          result (check/check-files [(parse/parse-string "rebound.clj" source)] {})]
+      (is (= "t/unknown" (main/type-at result "rebound.clj" 2 1)) (str operator))))
+  (is (= "5"
+         (transduce identity (completing (fn [acc x] (if (string? x) (inc acc) (count acc)))
+                                           (fn [n] (str (inc n)))) "abc" [0 "finish"])))
+  (is (= :early
+         (transduce identity (completing (fn [_ x] (if (string? x) (reduced {:done :early}) (inc x))) :done)
+                    :seed ["done" :bad]))))
+
 (deftest local-transducers-preserve-lexical-callbacks-through-aliases
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::name string?)
@@ -1872,6 +1905,35 @@
     (is (= ["TSP210-01"] (codes res)) (pr-str (:diagnostics res)))
     (is (= #{:accumulator} (get-in res [:diagnostics 0 :reasons])))))
 
+(deftest reduce-follows-ordered-items-through-inline-reducers
+  (let [source "(ns ordered)
+(reduce (fn [acc item] (if (string? item) (inc acc) (count acc))) \"abc\" [1 \"finish\"])
+(reduce (fn [acc item] (if (string? item) (inc acc) (count acc))) [\"abc\" :step \"finish\"])
+(reduce (fn [acc item] (if (string? item) (reduced :done) (inc item))) 0 [\"finish\" :bad])
+(reduce (fn [acc item] (if (string? item) (inc acc) \"invalid\")) 0 [1 \"finish\"])
+(reduce (fn [acc item] (str #_(t/any \"fixture\") item acc)) \"\" [1 \"finish\"])
+(defn maybe-stop {:t/sig '[[:-> clojure.lang.IDeref] :-> t/unknown]} [step]
+  (reduce (fn [_ item] (if (string? item) :done (step))) :seed [0 \"finish\"]))
+(defn stop-or-throw {:t/sig '[boolean? :-> keyword?]} [stop?]
+  (reduce (fn [acc item]
+            (if (string? item) (throw (Exception.)) (if stop? (reduced :done) acc)))
+          :seed [0 \"finish\"]))
+(reduce (fn [acc item] (if (nil? item) (recur acc \"retry\") :done)) :seed [nil \"finish\"])"
+        result (check/check-files [(parse/parse-string "ordered.clj" source)] {:strict true})]
+    (is (= [[5 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["int?" "int?" ":done" "string?" "t/unknown" ":done" ":done"]
+           (mapv (fn [[row col]] (main/type-at result "ordered.clj" row col))
+                 [[2 1] [3 1] [4 1] [6 1] [8 3] [10 3] [13 1]])))
+    (is (= (t/union (t/lit "abc") (t/lit 3))
+           (some (fn [{:keys [pos type]}]
+                   (when (= [2 14] ((juxt :row :col) pos)) type))
+                 (:types result))))
+    (is (= 1 (get-in result [:trust :any]))))
+  (is (= 4 (reduce (fn [acc item] (if (string? item) (inc acc) (count acc))) "abc" [1 "finish"])))
+  (is (= :done (reduce (fn [_ item] (if (string? item) (reduced :done) (inc item))) 0 ["finish" :bad])))
+  (is (= :early (reduce (fn [_ item] (if (string? item) :done (reduced :early))) :seed [0 "finish"]))))
+
 (deftest reducers-separate-reduced-payloads-from-the-next-accumulator
   (let [api (parse/parse-string
              "numbers.clj"
@@ -1901,10 +1963,48 @@
     (is (= [[9 "TSP2554"] [10 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["clojure.lang.Reduced" "7" "7" "(t/or int? \"done\")"]
+    (is (= ["clojure.lang.Reduced" "7" "7" "\"done\""]
            (mapv #(main/type-at r "callbacks.clj" % 1) [5 6 7 8]))))
   (is (reduced? (reduce (fn [] (reduced 7)) [])))
   (is (= 7 @(reduce (fn [_ _] (reduced (reduced 7))) 0 [1]))))
+
+(deftest reduced-operations-preserve-payloads-through-function-values
+  (let [source "(ns early)
+(unreduced (reduced :payload))
+(:id (unreduced (ensure-reduced {:id 7})))
+(unreduced (ensure-reduced (reduced (reduced 7))))
+(unreduced (unreduced (ensure-reduced (reduced (reduced 7)))))
+((comp unreduced reduced) 7)
+((comp unreduced ensure-reduced name) :demo/hello)
+(reduce (comp ensure-reduced +) 0 [1 2])
+(let [finished? reduced?] (finished? (ensure-reduced nil)))
+(reduced? {:id 7})
+(defn choose {:t/sig '[boolean? :-> int?]} [flag]
+  (let [x (if flag (reduced 7) 8)]
+    (if (reduced? x) (inc (deref x)) (inc x))))
+(defn opaque {:t/sig '[t/unknown :-> t/unknown]} [x]
+  (unreduced (ensure-reduced x)))
+(ensure-reduced)
+(let [unreduced (fn [_] :local)] (unreduced (reduced 7)))"
+        result (check/check-files [(parse/parse-string "early.clj" source)] {:strict true})]
+    (is (= [[16 "TSP2554"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= [":payload" "7" "clojure.lang.Reduced" "7" "7" "\"hello\"" "int?" "true" "false"
+            "t/unknown" ":local"]
+           (mapv (fn [[row col]] (main/type-at result "early.clj" row col))
+                 (concat (map #(vector % 1) (range 2 11)) [[15 3] [17 1]])))))
+  (let [source (parse/parse-string "rebound.clj" "(ns rebound)
+(with-redefs [clojure.core/reduced (constantly :replacement)]
+  (ensure-reduced 7))
+(with-redefs [clojure.core/deref (constantly :replacement)]
+  (unreduced (clojure.lang.Reduced. 7)))
+(with-redefs [clojure.core/reduced? (constantly false)]
+  (let [finished? clojure.core/reduced?] (finished? (clojure.lang.Reduced. 7))))")
+        result (check/check-files [source] {})]
+    (is (= (repeat 3 "t/unknown")
+           (map #(main/type-at result "rebound.clj" % 1) [2 4 6]))))
+  (is (= 1 (reduce (comp ensure-reduced +) 0 [1 2])))
+  (is (= 7 (unreduced (unreduced (ensure-reduced (reduced (reduced 7))))))))
 
 (deftest reduce-reads-map-entries-and-counts-known-keys
   (let [api (parse/parse-string
@@ -2127,6 +2227,36 @@
   (is (= [1 2] (reduce-kv assoc [0 0] [1 2])))
   (is (thrown? IllegalArgumentException (reduce-kv assoc [0] {"bad" 42}))))
 
+(deftest transient-map-accumulators-preserve-their-collection-kind
+  (let [source "(ns builders (:require [clojure.spec.alpha :as s]))
+(defn build {:t/sig '[(s/map-of keyword? int?) :-> map?]} [entries]
+  (persistent! (reduce-kv assoc! (transient {}) entries)))
+(defn copy-entries {:t/sig '[(s/coll-of (s/tuple keyword? int?)) :-> map?]} [entries]
+  (let [put! assoc! seed (transient {})]
+    (persistent! (reduce (fn [acc [key value]] (put! acc key value)) seed entries))))
+(let [make transient finish persistent! original {:a 1}]
+  (finish (assoc! (make original) :b 2)))
+(assoc! {} :a 1)
+(persistent! {})
+(let [transient (fn [_] :local)] (transient {}))
+(transient (sorted-map :a 1))
+(defn finish-unknown {:t/sig '[clojure.lang.ITransientCollection :-> t/unknown]} [source]
+  (persistent! source))"
+        result (check/check-files [(parse/parse-string "builders.clj" source)] {:strict true})]
+    (is (= [[9 "TSP2345"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["map?" "map?" ":local" "t/unknown" "t/unknown"]
+           (mapv (fn [[row col]] (main/type-at result "builders.clj" row col))
+                 [[3 3] [7 1] [11 1] [12 1] [14 3]]))))
+  (let [source (parse/parse-string "rebound.clj" "(ns rebound)
+(with-redefs [clojure.core/assoc! (fn [& _] :replacement)]
+  (let [put! clojure.core/assoc!] (put! (transient {}) :a 1)))")
+        result (check/check-files [source] {})]
+    (is (= "t/unknown" (main/type-at result "rebound.clj" 2 1))))
+  (is (= {:a 1 :b 2} (persistent! (reduce-kv assoc! (transient {:a 1}) {:b 2}))))
+  (is (thrown? ClassCastException (assoc! {} :a 1))))
+
 (deftest reduce-kv-with-assoc-in-preserves-nested-map-shapes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::path (s/tuple symbol? symbol?))
@@ -2209,6 +2339,32 @@
         (pr-str (:diagnostics result)))
     (is (= ["(s/coll-of string? :kind vector? :min-count 1)" "int?" "int?"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7])))))
+
+(deftest reduce-kv-follows-persistent-vector-positions
+  (let [source "(ns indexed (:require [clojure.spec.alpha :as s]))
+(reduce-kv (fn [acc i item] (+ (if (= i 0) (count acc) acc) item)) \"abc\" [2 3])
+(reduce-kv (fn [_ i item] (if (= i 0) (reduced :done) (inc item))) 0 [1 :bad])
+(reduce-kv (fn [acc i item] (if (= i 0) \"bad\" (+ acc item))) 0 [1 2])
+(nth (reduce-kv assoc [] [:first \"last\"]) 0)
+(reduce-kv (fn [_ i _] (instance? Integer i)) false [0 1])
+(defn last-key {:t/sig '[(s/tuple int? int?) :-> int?]} [v]
+  (reduce-kv (fn [_ i _] i) 0 v))"
+        result (check/check-files [(parse/parse-string "indexed.clj" source)] {:strict true})]
+    (is (= [[4 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["int?" ":done" ":first" "true" "int?"]
+           (mapv (fn [[row col]] (main/type-at result "indexed.clj" row col))
+                 [[2 1] [3 1] [5 1] [6 1] [8 3]]))))
+  (doseq [operator '[clojure.core/reduce-kv clojure.core.protocols/kv-reduce clojure.core/assoc]]
+    (let [source (str "(ns rebound)\n"
+                      "(with-redefs [" operator " (fn [& _] :replacement)]\n"
+                      "  (reduce-kv assoc [] [1 2]))")
+          result (check/check-files [(parse/parse-string "rebound.clj" source)] {})]
+      (is (= "t/unknown" (main/type-at result "rebound.clj" 2 1)) (str operator))))
+  (is (= 8 (reduce-kv (fn [acc i item] (+ (if (= i 0) (count acc) acc) item)) "abc" [2 3])))
+  (is (= :done (reduce-kv (fn [_ i item] (if (= i 0) (reduced :done) (inc item))) 0 [1 :bad])))
+  (is (true? (reduce-kv (fn [_ i _] (instance? Integer i)) false [0 1])))
+  (is (= [:first "last"] (reduce-kv assoc [] [:first "last"]))))
 
 (deftest reduce-kv-checks-the-accumulator-only-when-stepping
   (let [result (check-source "(let [m {}] (reduce-kv (fn [acc k] \"unused\") :seed m))

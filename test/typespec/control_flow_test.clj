@@ -1879,6 +1879,80 @@
            (mapv (juxt :file (comp :row :pos) :code) errors))
         (pr-str errors))))
 
+(deftest checked-collection-length-survives-a-normal-return
+  (let [rules (parse/parse-string "length-checks.clj" "(ns length-checks)
+(defn require-pair {:t/sig '[vector? :-> nil?]} [values]
+  (when (< (count values) 2) (throw (IllegalArgumentException.))))
+(defn require-short {:t/sig '[vector? :-> nil?]} [values]
+  (when (<= 4 (count values)) (throw (IllegalArgumentException.))))
+(defn require-text {:t/sig '[map? :-> nil?]} [{:keys [text]}]
+  (when-not (= 3 (count text)) (throw (IllegalArgumentException.))))
+(defn reject-singleton {:t/sig '[vector? :-> nil?]} [values]
+  (when (= (count values) 1) (throw (IllegalArgumentException.))))
+(defn clear-list [^java.util.List values]
+  (when (> 2 (count values)) (throw (IllegalArgumentException.)))
+  (.clear values))")
+        client (parse/parse-string "length-client.clj" "(ns length-client (:require [length-checks :as checks] [clojure.spec.alpha :as s]))
+(s/def ::text string?)
+(defn second-value {:t/sig '[(s/coll-of string? :kind vector?) :-> string?]} [values]
+  (checks/require-pair values)
+  (second values))
+(defn short-size {:t/sig '[vector? :-> (s/int-in 0 4)]} [values]
+  (checks/require-short values)
+  (count values))
+(defn text-size {:t/sig '[(s/keys :req-un [::text]) :-> #{3}]} [request]
+  (checks/require-text request)
+  (count (:text request)))
+(defn nonsingleton-size {:t/sig '[(s/coll-of string? :kind vector? :min-count 1 :max-count 2) :-> #{2}]} [values]
+  (checks/reject-singleton values)
+  (count values))
+(defn caught {:t/sig '[(s/coll-of string? :kind vector?) :-> string?]} [values]
+  (try (checks/require-pair values) (catch IllegalArgumentException _ nil))
+  (second values))
+(defn cleared [^java.util.List values]
+  (checks/clear-list values)
+  (count values))")
+        result (check/check-files [client rules] {:strict-nil true})
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [["length-client.clj" 17 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) errors))
+        (pr-str errors))
+    (is (= "int?" (main/type-at result "length-client.clj" 20 3)))))
+
+(deftest checked-length-constraints-respect-rebound-comparisons
+  (let [rules (parse/parse-string "rules.clj" "(ns rules)
+(defn same-size {:t/sig '[vector? :-> nil?]} [values]
+  (when (not= (count values) 2) (throw (IllegalArgumentException.))))
+(defn enough {:t/sig '[vector? :-> nil?]} [values]
+  (if-not (>= (count values) 2) (throw (IllegalArgumentException.)) nil))
+(defn nested-size {:t/sig '[map? :-> nil?]} [request]
+  (when-not (= 2 (count (get-in request [:values]))) (throw (IllegalArgumentException.))))")
+        client (parse/parse-string "result.clj" "(ns result (:require [rules :as r] [clojure.spec.alpha :as s]))
+(defn exact {:t/sig '[vector? :-> #{2}]} [values]
+  (r/same-size values)
+  (count values))
+(defn second-value {:t/sig '[(s/coll-of string? :kind vector?) :-> string?]} [values]
+  (r/enough values)
+  (second values))
+(s/def ::values vector?)
+(defn nested {:t/sig '[(s/keys :req-un [::values]) :-> #{2}]} [request]
+  (r/nested-size request)
+  (count (:values request)))")
+        override (parse/parse-string "override.clj" "(ns override (:require [result :as r]))
+(with-redefs [clojure.core/not= (constantly false)] (r/exact []))
+(with-redefs [clojure.core/not (constantly false)] (r/second-value []))")
+        getter (parse/parse-string "getter.clj" "(ns getter (:require [result :as r]))
+(with-redefs [clojure.core/get-in (constantly [1 2])] (r/nested {:values []}))")
+        errors (fn [files]
+                 (->> (:diagnostics (check/check-files files {:strict-nil true}))
+                      (filter #(= :error (:severity %)))
+                      (mapv (juxt :file (comp :row :pos) :code))))]
+    (is (empty? (errors [rules client])))
+    (is (= [["result.clj" 4 "TSP2322"] ["result.clj" 7 "TSP2322"]]
+           (errors [rules client override])))
+    (is (= [["result.clj" 11 "TSP2322"]]
+           (errors [rules client getter])))))
+
 (deftest numeric-sign-tests-refine-only-proved-fixed-integers
   (let [result (checked "(ns flow)
 (defn canonical-index {:t/sig '[(s/nilable vector?) int? :-> nat-int?]} [stages stage-number]

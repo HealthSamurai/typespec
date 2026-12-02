@@ -22,6 +22,23 @@
             "\"java.util.concurrent.Callable\"" "true"]
            (mapv #(main/type-at result "default-imports.clj" % 1) (range 2 7))))))
 
+(deftest literal-var-references-retain-their-compiler-class
+  (let [provider (parse/parse-string "provider.clj" "(ns var-provider)
+(declare pending)")
+        file "var-receivers.clj"
+        client (parse/parse-string file "(ns var-receivers (:require [var-provider :as p :refer [pending]]))
+(.hasRoot #'p/pending)
+(.isBound (var p/pending))
+(let [pending :local, root #'pending] (.hasRoot root))
+(let [root (var p/pending)] (.isBound root))
+(defn lookup [] #'p/pending)
+(.hasRoot (lookup))")
+        result (check/check-files [client provider] {})
+        issues (:diagnostics result)]
+    (is (= [[7 "TSP7023"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= (repeat 4 "boolean") (map #(main/type-at result file % 1) (range 2 6))))))
+
 (deftest compatible-expression-hints-preserve-clojure-value-shapes
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::payload (s/tuple int? string?))
@@ -904,3 +921,98 @@
     (is (= [[6 "TSP7020"] [8 "TSP7023"]]
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest loop-retains-compiler-class-of-uniquely-resolved-java-method-results
+  (let [source "(ns loop-java-returns (:import [java.util.regex Matcher]))
+(defn direct [^Class k]
+  (loop [sk (.getSuperclass k)]
+    (if (and sk (not= sk Object))
+      (recur (.getSuperclass sk))
+      sk)))
+(defn reflective [k]
+  (when (instance? Class k)
+    (loop [sk (.getSuperclass k)]
+      (when sk (.getSuperclass sk)))))
+(defn nullable [^Class k]
+  (loop [sk (.getSuperclass k)]
+    (.getName sk)))
+(defn zero-arg-overload [^Matcher matcher]
+  (loop [group (.group matcher)]
+    (when group (.length group))))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "loop-java-returns.clj" source)] {}))]
+    (is (= [[9 "TSP7023"] [10 "TSP7023"] [13 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest loop-methods-check-definitely-incompatible-recur-receivers
+  (let [source "(ns loop-receiver-casts)
+(defn incompatible [^Class cls]
+  (loop [value (.getSuperclass cls) again? true]
+    (if again?
+      (recur \"text\" false)
+      (when (string? value) (.getName value)))))
+(defn possibly-compatible [^Class cls alternative again?]
+  (loop [value (.getSuperclass cls) again? again?]
+    (if again?
+      (recur alternative false)
+      (when value (.getName value)))))
+(defn inherited-object-method [^Class cls]
+  (loop [value (.getSuperclass cls) again? true]
+    (if again?
+      (recur \"text\" false)
+      (when (string? value) (.getClass value)))))"
+        result (check/check-files [(parse/parse-string "loop-receiver-casts.clj" source)] {})
+        issues (:diagnostics result)]
+    (is (= [[6 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest logical-expressions-preserve-a-shared-compiler-receiver-class
+  (let [file "logical-receivers.clj"
+        source "(ns logical-receivers (:import [java.time Period] [java.util Collection ArrayList]))
+(defn inline-call [^Period left ^Period right]
+  (.getDays (or left right)))
+(defn destructured [m]
+  (let [{^Period left :left ^Period right :right} m
+        period (clojure.core/or left nil right)]
+    (when period (.getDays period))))
+(defn conjunction [^Period left ^Period right]
+  (let [period (and left right)]
+    (when period (.getDays period))))
+(defn narrowed [^Collection left ^Collection right]
+  (let [values (or left right) alias values]
+    (when (instance? ArrayList alias)
+      (.remove alias (int 0)))))
+(defn reflective-member [^Collection left ^Collection right]
+  (let [values (or left right)]
+    (when (instance? ArrayList values)
+      (.ensureCapacity values (int 2)))))
+(defn mixed [^Period left ^Object right]
+  (let [period (or left right)]
+    (when (instance? Period period) (.getDays period))))
+(defn shadowed [^Period value or]
+  (let [period (or value value)]
+    (when (instance? Period period) (.getDays period))))
+(defn recur-value [^Period left ^Period right again?]
+  (loop [period (or left right)]
+    (when period
+      (if again? (recur (Period/ofDays 1)) (.getDays period)))))"
+        result (check/check-files [(parse/parse-string file source)] {})
+        issues (:diagnostics result)]
+    (is (= [[18 "TSP7023"] [21 "TSP7023"] [24 "TSP7023"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "boolean" (main/type-at result file 14 7)))))
+
+(deftest primitive-char-values-fit-boxed-character-contracts
+  (let [file "java-chars.clj"
+        source "(ns java-chars)
+(defn convert {:t/sig '[string? :-> Character]} [^String text] (char (.charAt text 0)))
+(defn consume {:t/sig '[Character :-> Character]} [value] value)
+(consume (.charAt \"word\" 0))
+(consume (Character/highSurrogate 65536))
+(consume 65)"
+        result (check/check-files [(parse/parse-string file source)] {:strict-nil true})
+        issues (:diagnostics result)]
+    (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= \w (char (.charAt "word" 0)))))

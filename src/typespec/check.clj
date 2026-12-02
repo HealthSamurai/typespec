@@ -53,6 +53,7 @@
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds subvec-result frequencies-result set-result
+         set-union-result
          fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result)
 
 (defn- static-map-key [node]
@@ -679,9 +680,15 @@
   (let [env (:env ctx)]
     ;; with-redefs names its Vars in source. A binding map can be opaque.
     (and (not (::opaque-root-redefs? ctx)) (stable-proof-var? env sym)
-         (or (not= 'clojure.core/second sym)
-             (and (stable-proof-var? env 'clojure.core/first)
-                  (stable-proof-var? env 'clojure.core/next))))))
+         (case sym
+           clojure.core/second (and (stable-proof-var? env 'clojure.core/first)
+                                    (stable-proof-var? env 'clojure.core/next))
+           clojure.core/reduce-kv (stable-proof-var? env 'clojure.core.protocols/kv-reduce)
+           clojure.core/transduce (stable-proof-var? env 'clojure.core.protocols/coll-reduce)
+           clojure.core/reductions (every? #(stable-proof-var? env %)
+                                           '[clojure.core/cons clojure.core/seq clojure.core/first
+                                             clojure.core/rest clojure.core/list clojure.core/deref])
+           true))))
 
 (defn- sequence-position-var [index]
   (if (zero? index) 'clojure.core/first 'clojure.core/second))
@@ -725,7 +732,15 @@
                      (let [head (guard-symbol ctx (first (:children node)))]
                        (when (case head
                                clojure.core/empty? (stable-empty-test? ctx)
-                               clojure.core/namespace (stable-collection-callable? ctx head)
+                               clojure.core/namespace
+                               (and (stable-collection-callable? ctx head)
+                                    (empty? (:directives node)) (not (env/tag-node node))
+                                    (empty? (:directives (first (:children node))))
+                                    (not (env/tag-node (first (:children node)))))
+                               (clojure.core/some?
+                                clojure.core/= clojure.core/not= clojure.core/not)
+                               (stable-collection-callable? ctx head)
+                               clojure.core/if-not (stable-collection-callable? ctx 'clojure.core/not)
                                clojure.string/blank? (blank-guard? ctx head)
                                true)
                          head))))
@@ -879,7 +894,9 @@
                                      (not (:guards-disabled? ctx))
                                      (stable-proof-var? (:env ctx) 'clojure.core/get))
                             (stable-lookup-step ctx b))
-              map-path (when (and (= 'get-in h) (empty? extra)) (stable-lookup-path ctx b))
+              map-path (when (and (= 'get-in h) (empty? extra) (not (:guards-disabled? ctx))
+                                  (stable-proof-var? (:env ctx) 'clojure.core/get-in))
+                         (stable-lookup-path ctx b))
               nth-step (when (and (= 'nth h) (empty? extra)) (nth-lookup-step ctx b default))
               sequence-index (when (and (#{'first 'second} h) a (nil? b))
                                (positional-callback-index ctx head))
@@ -1036,7 +1053,13 @@
                                         (for [[leaf rebuild] children]
                                           [leaf #(assoc-in m [:req key] (rebuild %))])))
                            optional (fn [m]
-                                      (when-let [field (optional-map-value env m key)]
+                                      (when-let [field (or (optional-map-value env m key)
+                                                          ;; An inferred open row can have an unlisted key.
+                                                          (when (and (empty? more) (:inferred m) (not (:guards-disabled? ctx))
+                                                                     (not (or (:platform m) (:record m)
+                                                                              (:java-map-content m)
+                                                                              (= 0 (:max-count m)))))
+                                                            t/unknown))]
                                         (if (= t/never field)
                                           [[t/nil-t (constantly m)]]
                                           (when-let [present (required (update m :opt dissoc key) field)]
@@ -1436,7 +1459,10 @@
     (case (count paths)
       0 nil
       1 (first paths)
-      (let [locals (apply merge-with t/union (map :locals paths))]
+      (let [locals (apply merge-with t/union (map :locals paths))
+            base (if (or (seq (::substring-facts base)) (seq (::substring-facts (first paths))))
+                   (assoc base ::substring-facts (apply set/intersection (map #(or (::substring-facts %) #{}) paths)))
+                   base)]
         (reduce-kv (fn [c sym {:keys [origin path binding-id]}]
                      (if (every? (fn [branch]
                                    (let [entry (get-in branch [:projections sym])]
@@ -1656,6 +1682,7 @@
                   (env/predicate-combination-test (partial builtin-head ctx) node)
                   (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                      'every? 'not-every?
+                     'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?
                      'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
           (let [args (rest (:children node))]
             {:test node
@@ -1706,15 +1733,32 @@
   (or (regex-call-contexts ctx node)
       (captured-nilable-contexts ctx node regex-test-heads regex-call-contexts)))
 
-(defn- namespace-contexts [ctx node]
+(defn- namespace-member-result [member]
+  (if-some [scope (::t/identifier-namespace member)]
+    (t/lit scope)
+    (when-some [qualified? (t/name-qualification member)]
+      (cond
+        (not qualified?) t/nil-t
+        (= :lit (:t member)) (t/lit (namespace (:val member)))
+        :else (t/prim :string)))))
+
+(defn- namespace-operand [ctx node]
   (let [[head arg & more] (:children node)]
-    (when (and (= 'namespace (builtin-head ctx node)) (not (:guards-disabled? ctx))
+    (when (and arg (empty? more) (= 'namespace (builtin-head ctx node)) (not (:guards-disabled? ctx))
+               (empty? (:directives head)) (not (env/tag-node head))
                (= 'clojure.core/namespace (guard-symbol ctx head))
                (stable-collection-callable? ctx 'clojure.core/namespace))
-      (when (and arg (empty? more))
-        (refine-path ctx arg
-                     #(mapv (fn [ty] (when-not (= t/never ty) ty))
-                            (guards/namespace-parts (:env ctx) %)))))))
+      arg)))
+
+(defn- namespace-contexts [ctx node]
+  (when-let [arg (namespace-operand ctx node)]
+    (refine-path ctx arg #(mapv (fn [ty] (when-not (= t/never ty) ty))
+                               (guards/namespace-parts (:env ctx) %)))))
+
+(defn- namespace-equality-contexts [ctx node value]
+  (when-let [subject (and (string? value) (namespace-operand ctx node))]
+    (refine-path ctx subject #(mapv (fn [ty] (when-not (= t/never ty) ty))
+                                   (guards/namespace-equality-parts value %)))))
 
 (defn- truth-contexts [ctx node]
   (or (find-contexts ctx node)
@@ -1798,6 +1842,16 @@
        (and target (not-any? second parts)) (t/lit true)
        :else (t/prim :boolean))
      (t/assumption input))))
+
+(def ^:private reduced-class (t/class-type "clojure.lang.Reduced"))
+
+(defn- reduced-value-parts [ctx member]
+  (let [env (:env ctx)]
+    ;; Reduced is final and does not implement the collection or callable interfaces.
+    (if (or (#{:map :map-of :coll :atom :fn} (:t member))
+            (and (= :prim (:t member)) (not (t/sub? env reduced-class (t/prim (:name member))))))
+      [t/never member]
+      (guards/split env [:class (:name reduced-class)] member))))
 
 (defn- class-instance-operands [ctx head args]
   (when (and head (not (:guards-disabled? ctx)))
@@ -1885,6 +1939,43 @@
       (or (first (some-contexts ctx (first args))) ctx)
       ctx)))
 
+(defn- string-search-operand [ctx node]
+  (cond
+    (and (= :str (:op node)) (literal-node? node)) [:literal (:val node)]
+    (not (env/tag-node node))
+    (when-let [local (plain-local ctx node)]
+      (let [type (get-in ctx [:locals local])]
+        (when (and (not (t/assumption type))
+                   (guards/proves? (:env ctx) type (t/prim :string)))
+          (when-let [id (get-in ctx [:binding-ids local])] [:local id]))))))
+
+(defn- string-search-operands [ctx node]
+  (when (and (= :list (:op node))
+             (empty? (:directives node)) (not (env/tag-node node)) (not (:guards-disabled? ctx)))
+    (let [[head haystack needle] (:children node)]
+      (when (and (empty? (:directives head)) (not (env/tag-node head)))
+        (when-let [haystack (string-search-operand ctx haystack)]
+          (when-let [needle (string-search-operand ctx needle)]
+            [haystack needle]))))))
+
+(defn- substring-test-contexts [ctx test operator]
+  (when-let [pair (when (and (= 3 (count (:children test)))
+                             (= operator (guard-symbol ctx (first (:children test))))
+                             (stable-collection-callable? ctx operator))
+                    (string-search-operands ctx test))]
+    (let [position (case operator
+                     clojure.string/starts-with? :prefix
+                     clojure.string/ends-with? :suffix
+                     nil)
+          facts (::substring-facts ctx)]
+      [(when-not (contains? facts [pair :absent])
+         (update ctx ::substring-facts (fnil into #{})
+                 (cond-> [[pair :present]] position (conj [pair position]))))
+       (if position
+         (when-not (contains? facts [pair position]) ctx)
+         (when-not (contains? facts [pair :present])
+           (update ctx ::substring-facts (fnil conj #{}) [pair :absent])))])))
+
 (defn- narrow-test [ctx test h]
   (let [env (:env ctx)
         [a b :as args] (vec (rest (:children test)))
@@ -1913,7 +2004,9 @@
              (if (= t/nil-t negative) (clear-absent-bindings fc local) fc)]))
 
       (#{'some? 'nil?} h)
-      (if-let [branches (when (= 1 (count args)) (some-contexts ctx a))]
+      (if-let [branches (when (and (= 1 (count args))
+                                   (or (= 'nil? h) (stable-collection-callable? ctx 'clojure.core/some?)))
+                          (some-contexts ctx a))]
         (if (= 'some? h) branches (vec (rseq branches)))
         [ctx ctx])
 
@@ -1922,11 +2015,24 @@
                                    (guards/boolean-identity-parts env (= 'true? h) %)))
           [ctx ctx])
 
+      (and (= 'reduced? h) (= 1 (count args))
+           (stable-collection-callable? ctx 'clojure.core/reduced?))
+      (or (refine-path ctx a #(mapv (fn [part] (when-not (= t/never part) part))
+                                   (reduced-value-parts ctx %)))
+          [ctx ctx])
+
       (and (= 1 (count args)) (blank-guard? ctx h))
       (or (refine-path ctx a #(mapv (fn [ty] (when-not (= t/never ty) ty)) (guards/blank-parts %)))
           [ctx ctx])
 
-      (and (= 'not h) (= 1 (count args))) (vec (reverse (narrow ctx a)))
+      (and (= 'not h) (= 1 (count args)))
+      (if (stable-collection-callable? ctx 'clojure.core/not)
+        (vec (reverse (narrow ctx a)))
+        [ctx ctx])
+
+      (#{'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?} h)
+      (or (substring-test-contexts ctx test h) [ctx ctx])
+
       (#{'empty? 'seq 'not-empty} h) (or (emptiness-contexts ctx test false) [ctx ctx])
       (and (#{'zero? 'pos? 'neg?} h) (= 1 (count args))
            (not (:guards-disabled? ctx))
@@ -1947,15 +2053,20 @@
             literal-b (equality-literal-type b)
             value-a (:val literal-a)
             value-b (:val literal-b)
+            comparison (guard-symbol ctx (first (:children test)))
+            stable-comparison? (and (= comparison (symbol "clojure.core" (name h)))
+                                    (stable-collection-callable? ctx comparison))
             branches (or (local-nil-equality-contexts ctx a b)
                          (class-equality-contexts ctx a b)
                          (class-equality-contexts ctx b a)
                          (cond (and literal-a literal-b)
                                (if (= value-a value-b) [ctx nil] [nil ctx])
                                literal-b (or (count-equality-contexts ctx a value-b)
+                                             (when stable-comparison? (namespace-equality-contexts ctx a value-b))
                                              (equality-contexts ctx a value-b)
                                              (keyword-tag-contexts ctx a value-b))
                                literal-a (or (count-equality-contexts ctx b value-a)
+                                             (when stable-comparison? (namespace-equality-contexts ctx b value-a))
                                              (equality-contexts ctx b value-a)
                                              (keyword-tag-contexts ctx b value-a)))
                          [ctx ctx])]
@@ -3784,12 +3895,17 @@
   (assoc-in (get core/table 'clojure.core/count) [:arities 0 :deferred-call]
             {:op :count :fallback (get-in core/table ['clojure.core/count :arities 0 :ret])}))
 
-(def ^:private naming-callable-types
+(def ^:private specialized-callable-types
   (into {}
-        (for [operator '[clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol]]
+        (for [[op operators] {:naming '[clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol]
+                              :string-search '[clojure.string/index-of clojure.string/last-index-of]
+                              :transient-map '[clojure.core/transient clojure.core/assoc! clojure.core/persistent!]
+                              :reduced '[clojure.core/reduced clojure.core/reduced?
+                                         clojure.core/ensure-reduced clojure.core/unreduced]}
+              operator operators]
           [operator (update (get core/table operator) :arities
                             #(mapv (fn [arity]
-                                     (assoc arity :deferred-call {:op :naming :operator operator
+                                     (assoc arity :deferred-call {:op op :operator operator
                                                                  :fallback (:ret arity)}))
                                    %))])))
 
@@ -3825,6 +3941,12 @@
    {:t :fn :arities [{:params [] :rest t/any
                       :ret {:t :coll :kind :seq :of t/unknown :jvm-class "clojure.lang.LazySeq"}
                       :deferred-call {:op :concat}}]}
+   'clojure.core/merge-with
+   {:t :fn :arities [{:params [t/unknown] :rest t/unknown :ret t/unknown
+                      :deferred-call {:op :merge-with}}]}
+   'clojure.set/union
+   {:t :fn :arities [{:params [] :rest t/unknown :ret t/unknown
+                      :deferred-call {:op :set-union}}]}
    'clojure.core/range
    (update (get core/table 'clojure.core/range) :arities
            #(mapv (fn [arity] (assoc arity :deferred-call {:op :range :fallback (:ret arity)})) %))
@@ -3839,7 +3961,7 @@
         (if (stable-frequencies? ctx) frequencies-type t/unknown))
       (when (= 'clojure.core/count sym)
         (if (stable-collection-callable? ctx sym) count-callable-type t/unknown))
-      (when-let [type (or (get collection-callable-types sym) (get naming-callable-types sym))]
+      (when-let [type (or (get collection-callable-types sym) (get specialized-callable-types sym))]
         (if (stable-collection-callable? ctx sym) type t/unknown))
       (get core/table sym)))
 
@@ -4730,6 +4852,31 @@
 
 (declare ^:private reify-result-type ^:private compiler-value-class)
 
+(defn- logical-compiler-form? [ctx node]
+  (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node))
+       (#{'clojure.core/and 'clojure.core/or}
+        (guard-symbol ctx (first (:children node))))))
+
+(defn- logical-compiler-class [ctx node]
+  (when (logical-compiler-form? ctx node)
+    ;; The macros expand to nested if expressions. Literal nil arms can
+    ;; share the Java class of the other arm, but unknown arms cannot.
+    (let [operands (remove #(and (= :nil (:op %)) (literal-node? %)) (args-of node))
+          [class-name & others] (map #(compiler-value-class ctx %) operands)]
+      (when (and class-name (not (t/primitives class-name))
+                 (every? #(= class-name %) others))
+        class-name))))
+
+(defn- var-reference-target [[target & more]]
+  (when (and (= :sym (:op target)) (empty? more)) target))
+
+(defn- literal-var-reference? [ctx {:keys [op children] :as node}]
+  (case op
+    :var (some? (var-reference-target children))
+    :list (and (= 'var (:val (first children))) (= 'var (builtin-head ctx node))
+               (some? (var-reference-target (next children))))
+    false))
+
 (defn- compiler-hinted-var-return? [ctx node]
   (when-not (contains? (:locals ctx) (:val node))
     (let [full (:sym (resolve-var (assoc ctx :quiet true) (:val node) node))]
@@ -4744,6 +4891,7 @@
   (boolean
    (or (env/tag-node node)
        (#{:str :num :bool} (:op node))
+       (literal-var-reference? ctx node)
        (and (= :sym (:op node))
             (or (contains? (:hinted ctx) (:val node))
                 (class-symbol-name ctx node)
@@ -4798,14 +4946,18 @@
 (defn- compiler-value-class [ctx node]
   (if-let [tag (env/tag-node node)]
     (env/hint-class (:file ctx) tag)
-    (if (= :sym (:op node))
+    (cond
+      (literal-var-reference? ctx node) "clojure.lang.Var"
+      (= :sym (:op node))
       (or (get-in ctx [:compiler-local-classes (:val node)])
           (when (class-symbol-name ctx node) "java.lang.Class")
           (compiler-static-field-class ctx (:val node))
           (compiler-var-class ctx (:val node)))
+      :else
       (let [head (builtin-head ctx node)
             imports (get-in ctx [:file :imports])]
         (case head
+          (and or) (logical-compiler-class ctx node)
           aclone (when (= 2 (count (:children node)))
                    (clone-compiler-class (compiler-value-class ctx (second (:children node)))))
           doto (let [receiver (second (:children node))]
@@ -4850,6 +5002,21 @@
           (vswap! pending conj transducer)
           transducer))))
 
+(defn- normal-guard-parts [env [operation bound :as plan] member]
+  (case operation
+    (:count-equal :count-less)
+    (let [shape (t/count-shape member)
+          stable? (and (not (or (:platform member) (:java-map-classes member) (:java-map-content member)))
+                       (or (#{:nil :map :map-of} (:t shape))
+                           (and (= :coll (:t shape)) (#{:vector :set} (:kind shape)))
+                           (= :string (:name shape))
+                           (array-component member)))]
+      ;; A callee can mutate a Java collection after checking its size.
+      (if stable?
+        ((if (= :count-equal operation) guards/count-parts guards/count-order-parts) bound member)
+        [member member]))
+    (mapv #(when-not (= t/never %) %) (guards/split env plan member))))
+
 (defn- checked-call-success-context [ctx node]
   (let [env (:env ctx)
         summaries (:normal-guards env)]
@@ -4868,9 +5035,7 @@
                     (let [subject (reduce (fn [form key]
                                             {:op :list :children [{:op :kw :val key} form]})
                                           (nth args index) path)
-                          parts (refine-path ctx subject
-                                             #(mapv (fn [ty] (when-not (= t/never ty) ty))
-                                                    (guards/split (:env ctx) plan %)))]
+                          parts (refine-path ctx subject (partial normal-guard-parts env plan))]
                       (or (get parts branch) ctx)))
                   ctx checks)
           ctx))
@@ -4904,6 +5069,10 @@
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
                   compiler-class (when (and sym (not (env/tag-node p))) (compiler-value-class ctx init))
+                  scoped-class? (and compiler-class
+                                     (or (logical-compiler-form? ctx init)
+                                         (and (not (env/tag-node init))
+                                              (contains? (::compiler-receiver-hints ctx) (plain-local ctx init)))))
                   next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (call-success-context init))
                   ctx' (bind-pattern next-ctx p ty why (stable-path ctx init))]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
@@ -4911,6 +5080,7 @@
                 (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
                 captured (assoc-in [:conditions sym] captured)
                 compiler-class (assoc-in [:compiler-local-classes sym] compiler-class)
+                scoped-class? (update ::compiler-receiver-hints (fnil conj #{}) sym)
                 (and sym (compiler-knows? ctx init)) (update :hinted (fnil conj #{}) sym))))
           ctx (partition 2 (:children bindings))))
 
@@ -5346,13 +5516,6 @@
           (map #(if (= t/never %) t/never (or (refine %) fallback))
                (t/members (:env ctx) (eff ctx input))))
    (t/assumption input)))
-
-(defn- namespace-member-result [member]
-  (when-some [qualified? (t/name-qualification member)]
-    (cond
-      (not qualified?) t/nil-t
-      (= :lit (:t member)) (t/lit (namespace (:val member)))
-      :else (t/prim :string))))
 
 (defn- fixed-int-result [member]
   (let [[yes no] (guards/fixed-integer-parts member)]
@@ -8191,25 +8354,38 @@
       "safe"
       "review")))
 
+(defn- check-scoped-method-receiver! [ctx target receiver class-name]
+  (when-let [^Class owner (t/load-class class-name)]
+    (when (Modifier/isPublic (.getModifiers owner))
+      (let [present (t/remove-nil (:env ctx) receiver)
+            members (t/read-members (:env ctx) present)]
+        (when (and (seq members) (not= t/never present)
+                   (not-any? #(first (class-instance-parts ctx owner nil %)) members))
+          (report! ctx target "TSP2322"
+                   (str (t/show present) " cannot be used as a receiver of " (java/short-name class-name))))))))
+
 (defn- method-call [ctx node target member-node mname arg-nodes field-fallback]
   (let [tty (java-receiver-type ctx target)
         env (:env ctx)
         inferred (class-of ctx tty)
         local-class (when (= :sym (:op target))
                       (get-in ctx [:compiler-local-classes (:val target)]))
+        logical-class (logical-compiler-class ctx target)
         hinted (if-let [tag (env/tag-node target)]
                  (env/hint-class (:file ctx) tag)
                  (case (:op target)
                    :sym (or local-class (compiler-var-class ctx (:val target)))
                    :vector (compiler-vector-class ctx target)
-                   nil))
+                   logical-class))
         member (single-member ctx (t/remove-nil env tty))
         multiple-parents? (anonymous-java-parents? env member)
-        scoped-hint? (and local-class (= local-class hinted)
-                          (contains? (::compiler-receiver-hints ctx) (:val target)))
-        hinted-arity? (when (and hinted (or multiple-parents? scoped-hint?))
-                        (some #(= (count arg-nodes) (count (:params %)))
-                              (java/methods-named hinted mname false)))
+        scoped-hint? (or logical-class
+                         (and local-class (= local-class hinted)
+                              (contains? (::compiler-receiver-hints ctx) (:val target))))
+        hinted-methods (when (and hinted (or multiple-parents? scoped-hint?))
+                         (filter #(= (count arg-nodes) (count (:params %)))
+                                 (java/methods-named hinted mname false)))
+        hinted-arity? (boolean (seq hinted-methods))
         direct? (cond
                   (or scoped-hint? (and multiple-parents? hinted)) hinted-arity?
                   (and hinted (or (= "clojure.lang.PersistentVector" inferred)
@@ -8268,6 +8444,9 @@
       :else
       (do
         (check-nil-receiver! ctx target tty)
+        (when (and scoped-hint? hinted-arity? (not (next hinted-methods)) (= hinted cname)
+                   (some-> ^Class (t/load-class cname) .getModifiers Modifier/isPublic))
+          (check-scoped-method-receiver! ctx target tty (:declaring (first hinted-methods))))
         (when (and (java/has-class? cname) (not direct?))
           (when-let [methods (or overloads (seq (java/methods-named cname mname false)))]
             (if (or multiple-owners? (and generated-parents hinted))
@@ -8557,8 +8736,8 @@
 (defn- var-object-type [sym]
   (assoc (t/class-type "clojure.lang.Var") :var-symbols #{sym}))
 
-(defn- var-reference [ctx [target & more]]
-  (if (and (= :sym (:op target)) (empty? more))
+(defn- var-reference [ctx args]
+  (if-let [target (var-reference-target args)]
     (let [{:keys [sym]} (resolve-var (assoc ctx :var-reference? true) (:val target) target)]
       (record-var-use! ctx sym target :var)
       (var-object-type sym))
@@ -8836,20 +9015,30 @@
 (defn- qualified-name-type [kind qualified?]
   (cond-> (t/prim kind) (some? qualified?) (assoc :qualified? qualified?)))
 
+(defn- converted-identifier [kind member]
+  (merge (qualified-name-type kind (t/name-qualification member))
+         (select-keys member [::t/identifier-namespace ::t/identifier-name])))
+
 (defn- named-constructor-result [ctx inputs fallback kind construct single-result]
   (let [env (:env ctx)]
     (case (count inputs)
       1 (refine-unary-result ctx (first inputs) fallback single-result)
       2 (let [[qualifier local-name] (mapv #(t/resolve-t env (eff ctx %)) inputs)
               value (:val qualifier)
-              exact? (or (= :nil (:t qualifier)) (and (= :lit (:t qualifier)) (string? value)))]
+              simple? (= :nil (:t qualifier))
+              exact-scope? (and (= :lit (:t qualifier)) (string? value))
+              exact-name? (= :lit (:t local-name))
+              string-type (t/prim :string)
+              qualified? (guards/proves? env qualifier string-type)]
           (t/with-assumption
            (cond
              (some #{t/never} [qualifier local-name]) t/never
-             (not (guards/proves? env local-name (t/prim :string))) fallback
-             (and exact? (= :lit (:t local-name))) (t/lit (construct value (:val local-name)))
-             (= :nil (:t qualifier)) (qualified-name-type kind false)
-             (guards/proves? env qualifier (t/prim :string)) (qualified-name-type kind true)
+             (not (guards/proves? env local-name string-type)) fallback
+             (and (or simple? exact-scope?) exact-name?) (t/lit (construct value (:val local-name)))
+             (or simple? qualified? (guards/proves? env qualifier (t/union string-type t/nil-t)))
+             (cond-> (qualified-name-type kind (cond simple? false qualified? true))
+               exact-scope? (assoc ::t/identifier-namespace value)
+               exact-name? (assoc ::t/identifier-name (:val local-name)))
              :else fallback)
            (some t/assumption inputs)))
       fallback)))
@@ -8860,7 +9049,7 @@
       :lit (if (or (string? value) (ident? value)) (t/lit (keyword value)) t/nil-t)
       (:nil :map :map-of :coll :atom) t/nil-t
       :prim (case (:name member)
-              (:keyword :symbol) (qualified-name-type :keyword (t/name-qualification member))
+              (:keyword :symbol) (converted-identifier :keyword member)
               :string (t/prim :keyword)
               :fn nil
               t/nil-t)
@@ -8871,16 +9060,18 @@
     (cond
       (and (= :lit (:t member)) (or (string? value) (ident? value))) (t/lit (symbol value))
       (and (= :prim (:t member)) (#{:keyword :symbol} (:name member)))
-      (qualified-name-type :symbol (t/name-qualification member))
+      (converted-identifier :symbol member)
       (seq (:var-symbols member))
       (apply t/union (map t/lit (:var-symbols member)))
       (and (= :class (:t member)) (= "clojure.lang.Var" (:name member)))
       (qualified-name-type :symbol true))))
 
 (defn- name-member-result [member]
-  (let [value (:val member)]
-    (when (and (= :lit (:t member)) (or (string? value) (ident? value)))
-      (t/lit (name value)))))
+  (if-some [local-name (::t/identifier-name member)]
+    (t/lit local-name)
+    (let [value (:val member)]
+      (when (and (= :lit (:t member)) (or (string? value) (ident? value)))
+        (t/lit (name value))))))
 
 (defn- naming-call-result [ctx operator inputs fallback]
   (case operator
@@ -9114,6 +9305,28 @@
         (finish-callback! ctx callback))
       result)))
 
+(defn- loop-initializer-method-class [ctx node]
+  (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node)))
+    (let [[head receiver & args] (:children node)
+          member (:val head)
+          local (plain-local ctx receiver)]
+      (when (and local (empty? args) (= :sym (:op head)) (simple-symbol? member)
+                 (not (contains? (:locals ctx) member))
+                 (str/starts-with? (name member) ".") (> (count (name member)) 1)
+                 (not (str/starts-with? (name member) ".-"))
+                 (or (compiler-knows? ctx receiver) (contains? (::compiler-receiver-hints ctx) local)))
+        (when-let [^Class owner (t/load-class (compiler-value-class ctx receiver))]
+          (when (Modifier/isPublic (.getModifiers owner))
+            (try
+              (let [[^java.lang.reflect.Method method & others]
+                    (Reflector/getMethods owner 0 (munge (subs (name member) 1)) false)]
+                ;; Use the erased return class of the method selected by the compiler.
+                (when (and method (empty? others) (Modifier/isPublic (.getModifiers (.getDeclaringClass method))))
+                  (let [return-class (.getReturnType method)]
+                    (when-not (.isPrimitive return-class) (.getName return-class)))))
+              (catch LinkageError _ nil)
+              (catch SecurityException _ nil))))))))
+
 (defmethod special 'loop [ctx node _]
   (let [[bindings & body] (args-of node)
         pairs (vec (partition 2 (:children bindings)))
@@ -9125,13 +9338,15 @@
         ;; Initializers have let-like scope and are checked exactly once.
         [initial slots] (reduce (fn [[c slots] [p init]]
                                   (let [ty (widen (infer c init))
-                                        ;; A reference tag on a local initializer survives recur in the JVM compiler.
-                                        tag (when (and (= :sym (:op p) (:op init))
-                                                       (not (env/tag-node p))
-                                                       (contains? (:locals c) (:val init)))
-                                              (env/tag-node init))
-                                        compiler-class (when (and tag (not (env/primitive-tag? tag)))
-                                                         (env/hint-class (:file c) tag))]
+                                        ;; The initializer's compiler class survives recur for reference locals.
+                                        compiler-class (when (and (= :sym (:op p)) (not (env/tag-node p)))
+                                                         (if (and (= :sym (:op init))
+                                                                  (contains? (:locals c) (:val init)))
+                                                           (let [tag (env/tag-node init)]
+                                                             (when (and tag (not (env/primitive-tag? tag)))
+                                                               (env/hint-class (:file c) tag)))
+                                                           (or (logical-compiler-class c init)
+                                                               (loop-initializer-method-class c init))))]
                                     [(bind-local (note-binding-stop c ty) p ty compiler-class)
                                      (conj slots [p ty compiler-class])]))
                                 [scope []] pairs)
@@ -9261,7 +9476,9 @@
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
         [test then else] (args-of node)
-        branches (condition-contexts ctx test)
+        branches (if (and inverted? (not (stable-collection-callable? ctx 'clojure.core/not)))
+                   (if (= t/never (infer ctx test)) [nil nil] [ctx ctx])
+                   (condition-contexts ctx test))
         [tc fc] (if inverted? (reverse branches) branches)]
     (conditional-result ctx node [tc fc]
                         [(if tc (infer-with-expected tc then expected) t/never)
@@ -11753,11 +11970,125 @@
               (if (contains? backward-truth false) (t/lit 0) t/never))
      (or (t/assumption forward) (t/assumption backward) (t/assumption (:type target))))))
 
+(defn- string-search-member [search source needle from fallback]
+  (let [text (:val source)
+        value (:val needle)
+        offset (:val from)]
+    (cond
+      (and (string? text) (string? value) (or (nil? from) (int? offset)))
+      (let [result (if from (search text value offset) (search text value))]
+        (if (nil? result) t/nil-t (t/lit result)))
+
+      (or (string? text) (= :string (:name source)))
+      (if-let [upper (second (string-member-bounds source))]
+        (let [minimum (or (first (string-member-bounds needle)) 0)
+              last-start (-' upper minimum)]
+          (cond
+            (neg? last-start) t/nil-t
+            (zero? last-start) (t/union t/nil-t (t/lit 0))
+            :else (t/union t/nil-t (t/fixed-int-range 0 (inc' last-start)))))
+        fallback)
+
+      :else fallback)))
+
+(defn- string-search-result [ctx operator args fallback]
+  (let [members (mapv #(vec (take 17 (t/members (:env ctx) (eff ctx %)))) args)]
+    (if (<= (reduce * (map count members)) 16)
+      (let [[sources needles offsets] members
+            search (if (= 'clojure.string/index-of operator) str/index-of str/last-index-of)]
+        (apply t/union (for [source sources needle needles from (or offsets [nil])]
+                         (string-search-member search source needle from fallback))))
+      fallback)))
+
+(defn- exact-suffix-index [ctx [haystack needle]]
+  (let [[text-min text-max] (string-argument-bounds ctx haystack)
+        [needle-min needle-max] (string-argument-bounds ctx needle)]
+    (when (and text-max needle-max (= text-min text-max) (= needle-min needle-max))
+      (let [index (-' text-max needle-max)]
+        (when (<= 0 index Integer/MAX_VALUE)
+          (t/lit (long index)))))))
+
+(defn- guarded-string-search-result [ctx node operator args fallback]
+  (let [facts (::substring-facts ctx)
+        pair (when (and (seq facts) (= (inc (count args)) (count (:children node)))
+                        (= operator (guard-symbol ctx (first (:children node)))))
+               (string-search-operands ctx node))
+        without-offset? (= 2 (count args))
+        result (cond
+                 (contains? facts [pair :absent]) t/nil-t
+                 (and without-offset? (= 'clojure.string/index-of operator) (contains? facts [pair :prefix]))
+                 (t/lit 0)
+                 :else
+                 (let [exact (when (and without-offset? (= 'clojure.string/last-index-of operator)
+                                        (contains? facts [pair :suffix]))
+                               (exact-suffix-index ctx args))
+                       inferred (or exact (string-search-result ctx operator args fallback))]
+                   (if (and without-offset? (contains? facts [pair :present]))
+                     (t/remove-nil (:env ctx) inferred)
+                     inferred)))]
+    (t/with-assumption result (some t/assumption args))))
+
+(defn- transient-map-call-result [ctx operator source fallback]
+  (let [env (:env ctx)
+        transient-map (t/class-type "clojure.lang.ITransientMap")
+        result (case operator
+                 clojure.core/transient
+                 (if (every? (fn [member]
+                               (let [class-name (or (:jvm-class member) (:name member))]
+                                 (or (#{"clojure.lang.PersistentArrayMap" "clojure.lang.PersistentHashMap"} class-name)
+                                     (and (nil? class-name) (= :map (:t member))
+                                          (or (:fresh member) (:plain-map? member))))))
+                             (t/members env source))
+                   transient-map fallback)
+                 clojure.core/assoc!
+                 (if (guards/proves? env source transient-map) transient-map fallback)
+                 clojure.core/persistent!
+                 (if (guards/proves? env source transient-map) (t/prim :map) fallback))]
+    (t/with-assumption result (t/assumption source))))
+
+(defn- reduced-payload [ty]
+  (get ty :reduced-value t/unknown))
+
+(defn- wrap-reduced [input]
+  (if (= t/never input)
+    t/never
+    (assoc reduced-class :reduced-value (dissoc input :fresh))))
+
+(defn- reduced-call-result [ctx operator input fallback]
+  (if (= 'clojure.core/reduced operator)
+    (wrap-reduced input)
+    (refine-unary-result
+     ctx input fallback
+     (fn [member]
+       (let [[wrapped plain] (reduced-value-parts ctx member)]
+         (case operator
+           clojure.core/reduced?
+           (cond (= t/never wrapped) (t/lit false)
+                 (= t/never plain) (t/lit true))
+           clojure.core/ensure-reduced
+           (cond (= t/never wrapped) (wrap-reduced plain)
+                 (= t/never plain) wrapped)
+           clojure.core/unreduced
+           (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
+
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
     :naming (if (stable-collection-callable? ctx operator)
               (naming-call-result ctx operator args (:fallback descriptor))
               t/unknown)
+    :string-search (if (stable-collection-callable? ctx operator)
+                     (guarded-string-search-result ctx node operator args (:fallback descriptor))
+                     t/unknown)
+    :transient-map (if (stable-collection-callable? ctx operator)
+                     (transient-map-call-result ctx operator (first args) (:fallback descriptor))
+                     t/unknown)
+    :reduced (if (and (stable-collection-callable? ctx operator)
+                      (case operator
+                        clojure.core/ensure-reduced (stable-collection-callable? ctx 'clojure.core/reduced)
+                        clojure.core/unreduced (stable-collection-callable? ctx 'clojure.core/deref)
+                        true))
+               (reduced-call-result ctx operator (first args) (:fallback descriptor))
+               t/unknown)
     :vector-slice (subvec-result ctx node args)
     :entry-position (if (stable-collection-callable? ctx operator)
                       (checked-entry-position ctx node (name operator) (first args) (entry-reader-indices operator))
@@ -11788,6 +12119,14 @@
                 (cond-> result
                   (::representative-spread? ctx) (dissoc :min-count :max-count)))
               t/unknown)
+    :merge-with (if (and (not (::representative-spread? ctx))
+                         (stable-collection-callable? ctx 'clojure.core/merge-with))
+                  (apply-merge-with ctx node "merge-with" [node] args false)
+                  t/unknown)
+    :set-union (if (and (not (::representative-spread? ctx))
+                        (stable-collection-callable? ctx 'clojure.set/union))
+                 (set-union-result ctx (repeat node) (mapv #(eff ctx %) args))
+                 t/unknown)
     :range (if (stable-collection-callable? ctx 'clojure.core/range)
              (t/with-assumption (or (fixed-range-shape ctx args)
                                     (literal-bounded-range-result ctx args)
@@ -15805,20 +16144,7 @@
     (count (:children (first (:children node))))))
 
 (defn- reduced-type? [ty]
-  (and (= :class (:t ty)) (= "clojure.lang.Reduced" (:name ty))))
-
-(defn- reduced-payload [ty]
-  (get ty :reduced-value t/unknown))
-
-(defmethod special 'reduced [ctx node _]
-  (let [types (mapv #(infer ctx %) (args-of node))]
-    (cond
-      (not= 1 (count types))
-      (do (report! ctx node "TSP2554" "reduced expects one argument") t/unknown)
-
-      (= t/never (first types)) t/never
-
-      :else (assoc (t/class-type "clojure.lang.Reduced") :reduced-value (dissoc (first types) :fresh)))))
+  (and (= :class (:t ty)) (= (:name reduced-class) (:name ty))))
 
 (defn- reducer-var [ctx f]
   (when (and (empty? (:directives f)) (not (env/tag-node f)))
@@ -15830,7 +16156,7 @@
   '{clojure.core/conj conj clojure.core/into into
     clojure.core/assoc assoc clojure.core/assoc-in assoc-in
     clojure.core/concat concat clojure.core/dissoc dissoc
-    clojure.core/merge merge clojure.set/union set-union
+    clojure.core/merge merge
     clojure.set/intersection intersection clojure.set/difference difference})
 
 (def ^:private collection-reducer-type
@@ -15842,7 +16168,9 @@
   (let [expected {:t :fn :arities (mapv #(hash-map :params % :ret t/unknown) calls)}
         ty (cond
              (callback-node? ctx f) (infer ctx f expected)
-             (= 'completing (builtin-head ctx f)) (record! ctx f (completing-type ctx f calls))
+             (and (= 'completing (builtin-head ctx f))
+                  (stable-collection-callable? ctx 'clojure.core/completing))
+             (record! ctx f (completing-type ctx f calls))
              :else (infer ctx f))
         sym (reducer-var ctx f)
         reducer (get collection-reducers sym)]
@@ -15867,6 +16195,15 @@
                                 :collection-reducer (::collection-reducer (meta type))}}
                       {:op :unary-identity :operator 'clojure.core/identity})}))
 
+(defn- completed-reducer-type [step step-type finish finish-type]
+  (if (some #{t/never} [step-type finish-type])
+    t/never
+    (t/with-assumption
+     {:t :fn :arities [(completion-arity 0 step-type step)
+                       (completion-arity 1 finish-type finish)
+                       (completion-arity 2 step-type step)]}
+     (or (t/assumption step-type) (t/assumption finish-type)))))
+
 (defn- completing-type [ctx node calls]
   (let [[step finish :as args] (args-of node)]
     (if-not (<= 1 (count args) 2)
@@ -15876,13 +16213,7 @@
       (let [{completion true reduction false} (group-by #(= 1 (count %)) calls)
             step-type (reduction-function ctx step (vec reduction))
             finish-type (when finish (reduction-function ctx finish (vec completion)))]
-        (if (some #{t/never} [step-type finish-type])
-          t/never
-          (t/with-assumption
-           {:t :fn :arities [(completion-arity 0 step-type step)
-                             (completion-arity 1 finish-type finish)
-                             (completion-arity 2 step-type step)]}
-           (or (t/assumption step-type) (t/assumption finish-type))))))))
+        (completed-reducer-type step step-type finish finish-type)))))
 
 (defmethod special 'completing [ctx node _]
   (completing-type ctx node []))
@@ -15995,7 +16326,6 @@
     assoc (assoc-reducer-step ctx f args)
     assoc-in (assoc-in-reducer-step ctx f args)
     merge (merge-input-types ctx (mapv #(eff ctx %) args) (repeat (count args) f))
-    set-union (set-union-result ctx (repeat (count args) f) (mapv #(eff ctx %) args))
     (intersection difference)
     (set-overlap-result ctx f (::collection-reducer (meta ty)) (repeat (count args) f) args)
     concat (let [type (checked-concat ctx (repeat f) args)]
@@ -16254,6 +16584,87 @@
   (when (and (= :coll (:t type)) (#{:vector :seq :sequential} (:kind type)) (not (:platform type)))
     (:items type)))
 
+(def ^:dynamic ^:private *ordered-reduction* false)
+
+(defn- ordered-inline-reducer? [ctx f arity]
+  (when (and (empty? (:directives f)) (not (env/tag-node f))
+             (or (= :fn-lit (:op f))
+                 (and (#{'fn 'fn*} (builtin-head ctx f))
+                      (not= :sym (:op (second (:children f)))))))
+    (let [[{:keys [fixed rest]} :as branches] (fn-bodies f)]
+      (and (= 1 (count branches)) (= arity (count fixed)) (nil? rest)
+           (not-any? #(#{'recur 'clojure.core/recur} (:val %))
+                     (tree-seq :children :children f))))))
+
+(defn- unchecked-reduce-accumulator! [ctx f operator]
+  (if (= 'clojure.core/reduce-kv operator)
+    (unchecked-hof! ctx f "reduce-kv accumulator is not checked" :accumulator)
+    (report! ctx f "TSP210-01" "reduce accumulator is not checked"
+             :severity (if (:strict (:opts ctx)) :error :warning)
+             :reasons #{:accumulator})))
+
+(defn- ordered-reduction-parts [ctx type]
+  (let [[step stopped] (split-reduced ctx type)
+        ;; A nominal supertype such as IDeref can also contain Reduced.
+        opaque-stop? (some #(not= t/never (first (reduced-value-parts ctx %)))
+                           (t/members (:env ctx) step))]
+    [step (if opaque-stop?
+            (t/union stopped (t/with-assumption t/unknown (t/assumption step)))
+            stopped)]))
+
+(defn- ordered-reduction-step [ctx f acc inputs]
+  (let [args (into [(dissoc acc :fresh)] inputs)
+        type (reduction-function ctx f [args])]
+    (ordered-reduction-parts ctx (reduction-result ctx f type args))))
+
+(defn- reduce-ordered-inputs [ctx operator f seed inputs]
+  (loop [acc seed, remaining (seq inputs), stopped t/never]
+    (if (or (= t/never acc) (nil? remaining))
+      (t/union acc stopped)
+      (let [[step early] (ordered-reduction-step ctx f acc (first remaining))]
+        (when (and (#{'clojure.core/reduce 'clojure.core/reduce-kv} operator)
+                   (= :unknown (:t step)))
+          (unchecked-reduce-accumulator! ctx f operator))
+        (recur step (next remaining) (t/union stopped early))))))
+
+(defn- join-reduction-observations [observations]
+  (vals
+   (reduce (fn [entries {:keys [file pos type context refinements] :as observation}]
+             (update entries [file pos]
+                     (fn [before]
+                       (if before
+                         (cond-> (update before :type t/union type)
+                           (and context (:context before))
+                           (update-in [:context :type] t/union (:type context))
+                           (not= (:refinements before) refinements)
+                           (dissoc :refinements))
+                         observation))))
+           {} observations)))
+
+(defn- observe-ordered-reduction [analysis]
+  (let [observations (when *types* (atom []))
+        result (binding [*ordered-reduction* true *types* observations]
+                 (analysis))]
+    (when observations
+      (swap! *types* into (join-reduction-observations @observations)))
+    result))
+
+(defn- ordered-reduction-eligible? [ctx operator members]
+  (and (not *ordered-reduction*) (not (next members))
+       (not (:guards-disabled? ctx))
+       (stable-collection-callable? ctx operator)))
+
+(defn- positional-inline-reduction [ctx f initial members]
+  (when (ordered-reduction-eligible? ctx 'clojure.core/reduce members)
+    (let [items (ordered-reduction-items (first members))
+          remaining (if initial (seq items) (next items))]
+      (when (and (next remaining) (<= (count items) 8)
+                 (next (distinct (map widen remaining)))
+                 (ordered-inline-reducer? ctx f 2))
+        (observe-ordered-reduction
+         #(reduce-ordered-inputs ctx 'clojure.core/reduce f
+                                 (or initial (first items)) (map vector remaining)))))))
+
 (defn- positional-vector-reduction [ctx f initial members]
   (let [env (:env ctx)
         reducer (reducer-var ctx f)
@@ -16282,7 +16693,8 @@
 
 (defn- reduce-over-sequence [ctx f initial collection source]
   (let [members (t/members (:env ctx) source)]
-    (if-let [exact (positional-vector-reduction ctx f initial members)]
+    (if-let [exact (or (positional-vector-reduction ctx f initial members)
+                       (positional-inline-reduction ctx f initial members))]
       (t/with-assumption exact (or (t/assumption source) (t/assumption exact)))
       (let [seq-source (t/with-assumption (apply t/union (map #(or (map-entry-sequence %) %) members))
                                           (t/assumption source))
@@ -16307,9 +16719,7 @@
         (when (or (and step? (or (nil? invariant) (= :unknown (:t step)))
                        (or (empty? (:arities ty)) (seq (matching-arities ty 2))))
                   (and empty-call? (not (or (= :all (:t ty)) (seq (:arities ty))))))
-          (report! ctx f "TSP210-01" "reduce accumulator is not checked"
-                   :severity (if (:strict (:opts ctx)) :error :warning)
-                   :reasons #{:accumulator}))
+          (unchecked-reduce-accumulator! ctx f 'clojure.core/reduce))
         (t/with-assumption
          (cond
            (not step?) base
@@ -16330,6 +16740,40 @@
           (some #{t/never} [initial source]) (do (infer ctx f) t/never)
           (report-invalid-sequence-args! ctx 'reduce [c] [source]) (do (infer ctx f) t/unknown)
           :else (reduce-over-sequence ctx f initial c source))))))
+
+(defn- ordered-accumulator-sequence [items]
+  (t/with-assumption (assoc (t/tuple (mapv #(dissoc % :fresh) items)) :kind :seq)
+                     (some t/assumption items)))
+
+(defn- reductions-ordered-items [ctx f seed items]
+  (let [[start stopped] (ordered-reduction-parts ctx seed)]
+    (when (= t/never start) (infer-unused-callback ctx f))
+    (loop [prefix (if (= t/never start) [] [start])
+           remaining (seq items)
+           results (cond-> [] (not= t/never stopped) (conj (ordered-accumulator-sequence [stopped])))]
+      (cond
+        (empty? prefix) (apply t/union results)
+        (empty? remaining) (apply t/union (ordered-accumulator-sequence prefix) results)
+        :else
+        (let [[step early] (ordered-reduction-step ctx f (peek prefix) [(first remaining)])
+              results (cond-> results
+                        (not= t/never early) (conj (ordered-accumulator-sequence (conj prefix early))))]
+          (cond
+            (not= t/never step) (recur (conj prefix step) (next remaining) results)
+            (not= t/never early) (apply t/union results)
+            ;; The prefix can be read even if forcing the next step throws.
+            :else (apply t/union
+                         (length/with-bounds (coll-of :seq (apply t/union prefix)) (count prefix) nil)
+                         results)))))))
+
+(defn- positional-reductions [ctx f initial source]
+  (let [members (t/members (:env ctx) source)]
+    (when (ordered-reduction-eligible? ctx 'clojure.core/reductions members)
+      (let [items (ordered-reduction-items (first members))
+            remaining (if initial (seq items) (next items))]
+        (when (and remaining (<= (count items) 8) (ordered-inline-reducer? ctx f 2))
+          (observe-ordered-reduction
+           #(reductions-ordered-items ctx f (or initial (first items)) remaining)))))))
 
 (defn- reductions-sequence [ctx f initial source]
   (let [env (:env ctx)
@@ -16379,7 +16823,8 @@
           (report-invalid-sequence-args! ctx 'reductions [coll] [source])
           (do (infer ctx f) t/unknown)
           :else
-          (t/with-assumption (reductions-sequence ctx f initial source)
+          (t/with-assumption (or (positional-reductions ctx f initial source)
+                                 (reductions-sequence ctx f initial source))
                              (or (t/assumption initial) (t/assumption source))))))))
 
 (defn- kv-reduction-input [member]
@@ -16579,6 +17024,20 @@
         (and (seq members) (every? :map-entry? members))
         {:bounds bounds :key (positional-type ctx element 0) :value (positional-type ctx element 1)}))))
 
+(defn- positional-kv-reduction [ctx f initial members]
+  (when (ordered-reduction-eligible? ctx 'clojure.core/reduce-kv members)
+    (let [member (first members)
+          items (when (= "clojure.lang.PersistentVector" (:jvm-class member))
+                  (ordered-reduction-items member))]
+      (when (and (seq items) (<= (count items) 8)
+                 (or (ordered-inline-reducer? ctx f 3)
+                     (and (= 'clojure.core/assoc (reducer-var ctx f))
+                          (stable-collection-callable? ctx 'clojure.core/assoc))))
+        ;; PersistentVector.kvreduce boxes indexes as Integer.
+        (observe-ordered-reduction
+         #(reduce-ordered-inputs ctx 'clojure.core/reduce-kv f initial
+                                 (map-indexed (fn [index value] [(t/lit (int index)) value]) items)))))))
+
 (defmethod special 'reduce-kv [ctx node _]
   (let [[f init c :as args] (args-of node)]
     (if (not= 3 (count args))
@@ -16612,24 +17071,26 @@
           (do (infer ctx f) initial)
 
           :else
-          (let [may-be-empty? (some #(zero? (first (:bounds %))) entries)
-                repeat? (some #(let [maximum (second (:bounds %))] (or (nil? maximum) (> maximum 1))) active)
-                inputs (mapv (fn [part]
-                               (t/with-assumption (apply t/union (map part active)) (t/assumption ct)))
-                             [:key :value])
-                start (reduction-start ctx f (widen (dissoc initial :fresh)))
-                invariant (if repeat? (reduction-accumulator ctx f start inputs false) start)
-                step-args (into [(or invariant start)] inputs)
-                ty (reduction-function ctx f [step-args])
-                [step stopped] (reduction-step ctx f ty step-args)
-                result (t/union step stopped)]
-            (when (and (or (nil? invariant) (= :unknown (:t step)))
-                       (or (empty? (:arities ty)) (seq (matching-arities ty 3))))
-              (unchecked-hof! ctx f "reduce-kv accumulator is not checked" :accumulator))
-            (cond
-              (nil? invariant) t/unknown
-              may-be-empty? (t/union initial result)
-              :else result)))))))
+          (if-let [exact (positional-kv-reduction ctx f initial members)]
+            (t/with-assumption exact (t/assumption ct))
+            (let [may-be-empty? (some #(zero? (first (:bounds %))) entries)
+                  repeat? (some #(let [maximum (second (:bounds %))] (or (nil? maximum) (> maximum 1))) active)
+                  inputs (mapv (fn [part]
+                                 (t/with-assumption (apply t/union (map part active)) (t/assumption ct)))
+                               [:key :value])
+                  start (reduction-start ctx f (widen (dissoc initial :fresh)))
+                  invariant (if repeat? (reduction-accumulator ctx f start inputs false) start)
+                  step-args (into [(or invariant start)] inputs)
+                  ty (reduction-function ctx f [step-args])
+                  [step stopped] (reduction-step ctx f ty step-args)
+                  result (t/union step stopped)]
+              (when (and (or (nil? invariant) (= :unknown (:t step)))
+                         (or (empty? (:arities ty)) (seq (matching-arities ty 3))))
+                (unchecked-reduce-accumulator! ctx f 'clojure.core/reduce-kv))
+              (cond
+                (nil? invariant) t/unknown
+                may-be-empty? (t/union initial result)
+                :else result))))))))
 
 (defn- append-to-vectors [ctx target vectors source]
   (let [{:keys [lower upper element]} (sequence-summary ctx source)]
@@ -16916,6 +17377,7 @@
                              clojure.core/mapcat '[clojure.core/comp clojure.core/map clojure.core/cat]
                              clojure.core/partitionv-all '[clojure.core/partition-all]
                              clojure.core/random-sample '[clojure.core/filter clojure.core/rand]
+                             clojure.core/take '[clojure.core/ensure-reduced]
                              [])]
           (when (and (= resolved-head operator)
                      (every? #(stable-transducer-root? ctx %) dependencies))
@@ -16966,12 +17428,14 @@
 
 (defn- apply-transducer
   "Infer the emitted element type and its count bounds. Nil denotes an opaque stage."
-  [ctx xf {:keys [element lower upper] :or {lower 0} :as input}]
+  [ctx xf {:keys [element lower upper items] :or {lower 0} :as ordered-input}]
   (let [budget (or (:transducer-alias-budget ctx) (volatile! map-path-budget))
         ctx (assoc ctx :transducer-alias-budget budget)
         [f & more :as args] (args-of xf)
         head (transducer-head ctx xf)
-        captured (local-transducer ctx xf)]
+        captured (local-transducer ctx xf)
+        ;; Only stages with an exact positional rule can carry the items forward.
+        input (dissoc ordered-input :items)]
     (cond
       captured
       (do (infer ctx xf)
@@ -16983,12 +17447,12 @@
                             (:guards-disabled? ctx) (assoc :guards-disabled? true)
                             (::opaque-root-redefs? ctx) (assoc ::opaque-root-redefs? true))]
               (when-not (:quiet ctx) (vreset! (:used? captured) true))
-              (apply-transducer capture (:node captured) input))))
+              (apply-transducer capture (:node captured) ordered-input))))
 
       (and (= 'clojure.core/identity (guard-symbol ctx xf))
            (empty? (:directives xf)) (not (env/tag-node xf))
            (stable-transducer-root? ctx 'clojure.core/identity))
-      (do (infer ctx xf) input)
+      (do (infer ctx xf) ordered-input)
 
       (and (= 'clojure.core/cat (guard-symbol ctx xf))
            (= 'cat (t/core-name (:file ctx) (:val xf)))
@@ -16998,7 +17462,7 @@
           (flatten-transducer-output ctx xf "cat cannot reduce input " input element))
 
       (and (= 'comp head) (or (seq args) (stable-transducer-root? ctx 'clojure.core/identity)))
-      (let [out (apply-transducer-stages ctx args input)]
+      (let [out (apply-transducer-stages ctx args ordered-input)]
         (record! ctx xf (t/prim :fn))
         out)
 
@@ -17067,9 +17531,10 @@
 
       (and (#{'take 'drop} head) f (empty? more))
       (let [amount (infer ctx f)
+            literal-limit (literal-transducer-limit f)
             [minimum-limit maximum-limit]
-            (if-some [limit (literal-transducer-limit f)]
-              [limit limit]
+            (if (some? literal-limit)
+              [literal-limit literal-limit]
               (when-not (:guards-disabled? ctx)
                 (some->> (fixed-integer-bounds ctx amount true) (mapv #(max 0 %)))))
             take? (= 'take head)
@@ -17084,7 +17549,10 @@
         (record! ctx xf (t/prim :fn))
         (when-not (= t/never element)
           (assignable! ctx f amount (t/prim :number)))
-        (transducer-output (t/with-assumption element (t/assumption amount)) minimum maximum))
+        (cond-> (transducer-output (t/with-assumption element (t/assumption amount)) minimum maximum)
+          (and items (some? literal-limit))
+          (assoc :items (let [offset (int (min (count items) literal-limit))]
+                          (if take? (subvec items 0 offset) (subvec items offset))))))
 
       (and (#{'map 'map-indexed 'filter 'remove 'take-while 'drop-while
               'keep 'keep-indexed 'mapcat 'partition-by} head) f (empty? more))
@@ -17124,6 +17592,42 @@
                                      ": transducer input and output types not checked")
                           :unsupported-function)
           nil))))
+
+(defn- ordered-transduce-items [ctx f initial source]
+  (when (and initial (= 'completing (builtin-head ctx f))
+             (stable-collection-callable? ctx 'clojure.core/completing))
+    (let [[step finish :as args] (args-of f)
+          members (t/members (:env ctx) source)]
+      (when (and (<= 1 (count args) 2)
+                 (ordered-reduction-eligible? ctx 'clojure.core/transduce members)
+                 (ordered-inline-reducer? ctx step 2)
+                 (if finish
+                   (or (not (callback-node? ctx finish)) (ordered-inline-reducer? ctx finish 1))
+                   (stable-transducer-root? ctx 'clojure.core/identity)))
+        (when-let [items (ordered-reduction-items (first members))]
+          (when (<= (count items) 8) (vec items)))))))
+
+(defn- ordered-transducing-result [ctx f initial items]
+  (let [[step finish] (args-of f)
+        contextual-finish? (and finish (callback-node? ctx finish))
+        eager-finish (when (and finish (not contextual-finish?))
+                       (reduction-function ctx finish []))
+        acc (if (= t/never eager-finish)
+              t/never
+              (observe-ordered-reduction
+               #(reduce-ordered-inputs ctx 'clojure.core/transduce step initial (map vector items))))
+        step-type (if (or (= t/never eager-finish) (empty? items))
+                    (infer-unused-callback ctx step)
+                    {:t :fn :arities [(callback-branch-shape ctx (first (fn-bodies step)))]})
+        finish-type (if contextual-finish?
+                      (if (= t/never acc)
+                        (infer-unused-callback ctx finish)
+                        (reduction-function ctx finish [[acc]]))
+                      eager-finish)
+        reducer (record! ctx f (completed-reducer-type step step-type finish finish-type))]
+    (if (some #{t/never} [acc reducer])
+      t/never
+      (reduction-result ctx f reducer [acc]))))
 
 (defn- transduce-step-plan [ctx f seed {:keys [element lower upper]} init-calls]
   (let [start (reduction-start ctx f (widen (dissoc seed :fresh)))
@@ -17274,9 +17778,16 @@
           (some #{t/never} [initial source]) (do (infer ctx xf) (infer ctx f) t/never)
           (report-invalid-sequence-args! ctx 'transduce [source-node] [source])
           (do (infer ctx xf) (infer ctx f) t/unknown)
-          :else (let [input (transducer-source ctx source-node source)
-                      output (apply-transducer (assoc ctx :transducer-consumer 'transduce) xf input)]
-                  (t/with-assumption (transducing-result ctx f initial output)
+          :else (let [items (ordered-transduce-items ctx f initial source)
+                      input (cond-> (transducer-source ctx source-node source) items (assoc :items items))
+                      output (apply-transducer (assoc ctx :transducer-consumer 'transduce) xf input)
+                      emitted (:items output)
+                      ;; An empty stream from take can stop on an already wrapped init.
+                      result (if (and (some? emitted)
+                                      (or (seq emitted) (= t/never (second (ordered-reduction-parts ctx initial)))))
+                               (ordered-transducing-result ctx f initial emitted)
+                               (transducing-result ctx f initial output))]
+                  (t/with-assumption result
                                      (or (t/assumption source) (t/assumption (:element output))))))))))
 
 (defn- into-transformed-map [ctx target {:keys [node element lower]}]
@@ -18593,7 +19104,9 @@
   (let [head (stable-proof-head ctx form)
         conditional? (#{'clojure.core/if 'clojure.core/if-not} head)
         inverted? (#{'clojure.core/if-not 'clojure.core/when-not} head)]
-    (when (or conditional? (#{'clojure.core/when 'clojure.core/when-not} head))
+    (when (and (or conditional? (#{'clojure.core/when 'clojure.core/when-not} head))
+               (or (not= 'clojure.core/if-not head)
+                   (stable-proof-var? (:env ctx) 'clojure.core/not)))
       (let [[_ test then else & extra] (:children form)
             throws? #(and (= 'clojure.core/throw (stable-proof-head ctx %))
                           (= 2 (count (:children %))))]
@@ -18604,18 +19117,46 @@
 
 (defn- normal-argument-projection [ctx argument-paths node]
   (when-let [{:keys [local path]} (stable-path ctx node)]
-    (when (and (every? keyword? path)
-               (every? #(stable-proof-var? (:env ctx) %) ['clojure.core/get 'clojure.core/get-in]))
+    (when (every? keyword? path)
       (when-let [source (get argument-paths local)]
         (update source :path into path)))))
 
+(defn- normal-count-test [ctx head left right]
+  (when (#{'clojure.core/= 'clojure.core/not= 'clojure.core/< 'clojure.core/<=
+           'clojure.core/> 'clojure.core/>=} head)
+    (let [operator (symbol (name head))
+          [measured bound operator] (if (= 'clojure.core/count (stable-proof-head ctx left))
+                                      [left right operator]
+                                      [right left (get '{< > <= >= > < >= <=} operator operator)])
+          [subject & extra] (args-of measured)
+          size (:val bound)]
+      (when (and (= 'clojure.core/count (stable-proof-head ctx measured))
+                 subject (empty? extra) (literal-node? bound) (integer? size))
+        [subject
+         (if (#{'= 'not=} operator)
+           [:count-equal size]
+           [:count-less (if (#{'<= '>} operator) (inc' size) size)])
+         (#{'not= '>= '>} operator)]))))
+
+(defn- normal-namespace-test [ctx head left right]
+  (when (#{'clojure.core/= 'clojure.core/not=} head)
+    (let [[literal expression] (if (= :str (:op left)) [left right] [right left])]
+      (when (and (literal-node? literal) (= :str (:op literal)))
+        (when-let [subject (namespace-operand ctx expression)]
+          [subject [:namespace-equal (:val literal)] (= 'clojure.core/not= head)])))))
+
 (defn- normal-guard-check [ctx argument-paths form]
   (when-let [[test branch] (explicit-exit-test ctx form)]
-    (let [[_ subject & extra] (:children test)
-          plan (guards/unary-type-test (stable-proof-head ctx test))]
-      (when (and plan subject (empty? extra))
+    (let [[left right & extra] (args-of test)
+          head (stable-proof-head ctx test)
+          [subject plan invert?] (when (and left (empty? extra))
+                                  (if right
+                                    (or (normal-count-test ctx head left right)
+                                        (normal-namespace-test ctx head left right))
+                                    [left (guards/unary-type-test head)]))]
+      (when plan
         (when-let [source (normal-argument-projection ctx argument-paths subject)]
-          (assoc source :plan plan :branch branch))))))
+          (assoc source :plan plan :branch (if invert? (- 1 branch) branch)))))))
 
 (defn- normal-parameter-paths [pattern]
   (case (:op pattern)

@@ -144,12 +144,16 @@
         {::check/lint-as-diagnostics
          [(macro-contracts/lint-as-diagnostic path :warning "cannot read clj-kondo lint-as configuration" :unreadable-lint-as)]}))))
 
-(defn- read-check-input [file override incremental? capture-sources? recover?]
+(defn- read-check-input [file override previous {:keys [hash? capture-sources? recover?]}]
   (try
-    (if (or incremental? capture-sources?)
-      (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))]
-        (cond-> {:file file :source (parse/parse-string file text)}
-          incremental? (assoc :hash (if override (baseline/fingerprint text) sha256))
+    (if (or hash? capture-sources?)
+      (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))
+            hash (when hash? (if override (baseline/fingerprint text) sha256))
+            source (if (and previous (= hash (:hash previous)))
+                     (:source previous)
+                     (parse/parse-string file text))]
+        (cond-> {:file file :source source}
+          hash? (assoc :hash hash)
           capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))
       {:file file :source (parse/parse-file file)})
     (catch clojure.lang.ExceptionInfo e
@@ -162,7 +166,10 @@
           (throw e))))))
 
 (defn- check-project [root paths cfg snapshot?]
-  (let [cfg (cond-> cfg (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
+  (let [parsed-sources (::parsed-sources cfg)
+        previous (some-> parsed-sources deref)
+        cfg (cond-> (dissoc cfg ::parsed-sources)
+              (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         paths (or (seq paths) (:paths cfg) ["src"])
         roots (mapv #(io/file root %) paths)
         sources (source-files roots)
@@ -170,14 +177,20 @@
         capture-sources? (::capture-sources cfg)
         incremental? (and (true? (:incremental cfg)) (::check/diagnostics-only cfg)
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
-        recover? (not (or snapshot? (::edit-context cfg)))
+        read-opts {:hash? (or incremental? (some? parsed-sources))
+                   :capture-sources? capture-sources?
+                   :recover? (not (or snapshot? (::edit-context cfg)))}
         {:keys [inputs files contracts cache reader-diagnostics]}
         (incremental/with-module-fingerprint
          (and incremental? (not (effects/active? [] cfg)))
          (fn [module-prefetch]
            (let [inputs (when-not coverage-files
                           (mapv #(read-check-input % (get (::source-overrides cfg) %)
-                                                  incremental? capture-sources? recover?) sources))
+                                                  (get previous %) read-opts) sources))
+                 _ (when parsed-sources
+                     (reset! parsed-sources
+                             (into {} (keep (fn [{:keys [file hash source]}]
+                                              (when source [file {:hash hash :source source}]))) inputs)))
                  reader-diagnostics (into [] (keep :diagnostic) inputs)
                  files (into [] (keep :source) (or coverage-files inputs))
                  contracts (load-project-contracts root cfg files)
@@ -634,10 +647,11 @@
       "check" (let [status (check-and-print root more opts copts)]
                 (shutdown-agents)
                 (System/exit status))
-      "watch" (try
-                (watch/watch! (watch-targets root more) #(watch-check root more opts copts))
-                (catch InterruptedException _ nil)
-                (finally (shutdown-agents)))
+      "watch" (let [watch-opts (assoc copts ::parsed-sources (atom {}))]
+                (try
+                  (watch/watch! (watch-targets root more) #(watch-check root more opts watch-opts))
+                  (catch InterruptedException _ nil)
+                  (finally (shutdown-agents))))
       "baseline" (let [status (try
                                 (prn (run-baseline root more copts))
                                 0

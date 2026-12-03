@@ -449,8 +449,9 @@ typespec coverage src --json         # per-expression observations and type path
 
 `watch` checks once at startup and again after changes to source files,
 sidecars, configured extern files, or project configuration. In JSON mode
-each check is one line. Both `check` and `watch` report source syntax errors
-with their file and position and continue checking the remaining files.
+each check is one line. `watch` reuses parsed sources while their bytes stay
+unchanged. Both `check` and `watch` report source syntax errors with their
+file and position and continue checking the remaining files.
 Other read failures produce an `error` string in `watch`.
 
 `contracts-diff` checks public callable contracts and named `s/or` tags

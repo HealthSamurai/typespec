@@ -129,10 +129,14 @@
         issues (filter #(= 4 (get-in % [:pos :row])) (:diagnostics (check-source source)))
         quoted (str/replace source
                             "(let [register s/def-impl] (register ::value 'keyword? keyword?))"
-                            "(quote s/def-impl)")]
+                            "(quote s/def-impl)")
+        renamed (-> source
+                    (str/replace ":as s]" ":as s :refer [def-impl] :rename {def-impl register-spec!}]")
+                    (str/replace "register s/def-impl" "register register-spec!"))]
     (is (= ["TSP260-02" "TSP210-01"] (mapv :code issues)) (pr-str issues))
     (is (= #{:computed-spec-key} (:reasons (first issues))))
     (is (= 3 (get-in (first issues) [:related 0 :pos :row])))
+    (is (= ["TSP260-02" "TSP210-01"] (mapv :code (:diagnostics (check-source renamed)))))
     (is (empty? (:diagnostics (check-source quoted))))))
 
 (def ^:private api

@@ -1842,30 +1842,45 @@
                   :when entry]
               (assoc entry :name name :body (nth (:children form) 2) :pfile file))))
 
-(defn- registry-sites [files]
-  (let [registrar 'clojure.spec.alpha/def-impl
-        children (fn [file node]
-                   (let [operator (head file node)]
-                     (cond
-                       (or (= 'quote operator) (#{:quote :opaque} (:op node))) nil
-                       (= registrar operator) (rest (:children node))
-                       :else (:children node))))]
-    (for [file files
-          :let [children (partial children file)]
-          form (:forms file)
-          node (tree-seq (comp seq children) children form)
-          :let [operator (head file node)
-                registrar-value? (and (= :sym (:op node)) (= registrar (resolve-sym file (:val node))))]
-          :when (or registrar-value? (= registrar operator) (= 'clojure.spec.alpha/def operator))
-          :let [[_ name] (:children node)
-                value (or (:val name) (:val (parse/quoted-node name)))
-                runtime? (or registrar-value? (= registrar operator) (not= node form))
-                key (cond
-                      (qualified-keyword? value) value
-                      (or registrar-value? (= registrar operator)) ::computed-spec-key)]
-          :when key]
-      {:key key :runtime? runtime? :file (:file file) :pos (:pos node)
+(def ^:private spec-registrar 'clojure.spec.alpha/def-impl)
+
+(defn- registry-name [file {:keys [op val]}]
+  (when (and (= :sym op) (symbol? val)
+             (or (#{"def" "def-impl" "quote"} (name val)) (contains? (:refers file) val)))
+    (resolve-sym file val)))
+
+(defn- registry-site [file form node dynamic?]
+  (let [[_ name] (:children node)
+        value (or (:val name) (:val (parse/quoted-node name)))
+        key (cond (qualified-keyword? value) value dynamic? ::computed-spec-key)]
+    (when key
+      {:key key :runtime? (or dynamic? (not= node form)) :file (:file file) :pos (:pos node)
        :reason (if (= ::computed-spec-key key) :computed-spec-key :redefined-spec)})))
+
+(defn- collect-registry-sites [sites file form]
+  (loop [pending (list (list form)), sites sites]
+    (if-let [nodes (first pending)]
+      (let [node (first nodes)
+            op (:op node)
+            children (:children node)
+            operator (when (= :list op) (registry-name file (first children)))
+            registrar-call? (= spec-registrar operator)
+            registrar-value? (and (= :sym op) (= spec-registrar (registry-name file node)))
+            site (when (or registrar-call? registrar-value? (= 'clojure.spec.alpha/def operator))
+                   (registry-site file form node (or registrar-call? registrar-value?)))
+            descendants (cond
+                          (or (#{'quote 'clojure.core/quote} operator) (#{:quote :opaque} op)) nil
+                          registrar-call? (next children)
+                          :else (seq children))
+            siblings (next nodes)
+            pending (cond-> (next pending) siblings (conj siblings) descendants (conj descendants))]
+        (recur pending (cond-> sites site (conj site))))
+      sites)))
+
+(defn- registry-sites [files]
+  (reduce (fn [sites file]
+            (reduce (fn [acc form] (collect-registry-sites acc file form)) sites (:forms file)))
+          [] files))
 
 (defn runtime-spec-mutation [env spec]
   (let [mutations (:spec-mutations env)]
@@ -2331,7 +2346,7 @@
         fdefs (into {} (filter (fn [[_ d]] (or (:type d) (:conflicted? d)))) reconciled-fdefs)
         opaque-fdefs (into {} (keep (fn [[sym d]] (when (:opaque-args? d) [sym (select-keys d [:file :pos])]))) reconciled-fdefs)
         spec-gaps (into (vec (:spec-gaps acc)) (mapcat :contract-gaps) (mapcat val parsed-specs))
-        registrations (vec (registry-sites files))
+        registrations (registry-sites files)
         spec-mutations (into {} (map (juxt :key identity))
                              (sort-by source-position (filter :runtime? registrations)))
         {:keys [multimethod-declarations multimethod-registrations]} (collect-multimethods files)

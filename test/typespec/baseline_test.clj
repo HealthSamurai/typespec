@@ -1,6 +1,7 @@
 (ns typespec.baseline-test
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
+            [typespec.baseline :as baseline]
             [typespec.check :as check]
             [typespec.incremental :as incremental]
             [typespec.main :as main]))
@@ -22,6 +23,28 @@
       (finally
         (doseq [file (reverse (file-seq root))]
           (io/delete-file file))))))
+
+(deftest checker-version-distinguishes-resource-bytes
+  (let [path (java.nio.file.Files/createTempFile "typespec-checker-resource" ".clj"
+                                                  (make-array java.nio.file.attribute.FileAttribute 0))
+        replacement (atom (.toURL (.toUri path)))
+        resource io/resource
+        version @#'baseline/compute-checker-version
+        write! (fn [value]
+                 (java.nio.file.Files/write path (byte-array [(unchecked-byte value)])
+                                            (make-array java.nio.file.OpenOption 0)))]
+    (try
+      (with-redefs [io/resource (fn [name]
+                                  (if (= "typespec/check.clj" name) @replacement (resource name)))]
+        (write! 0xFF)
+        (let [before (version)]
+          (is (= before (version)))
+          (write! 0xFE)
+          (let [changed (version)]
+            (is (not= before changed))
+            (reset! replacement nil)
+            (is (not= changed (version))))))
+      (finally (java.nio.file.Files/deleteIfExists path)))))
 
 (deftest incremental-check-reuses-independent-components-and-preserves-diagnostics
   (let [root (.toFile (java.nio.file.Files/createTempDirectory

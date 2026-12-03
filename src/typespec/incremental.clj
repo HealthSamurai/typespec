@@ -9,20 +9,11 @@
            [java.nio.charset StandardCharsets]
            [java.nio.file FileVisitOption Files LinkOption OpenOption Path StandardCopyOption]
            [java.nio.file.attribute FileAttribute]
-           [java.security MessageDigest]
-           [java.util HexFormat]
            [java.util.jar JarFile]))
 
 (defn- file-digest [file]
-  (let [digest (MessageDigest/getInstance "SHA-256")
-        buffer (byte-array 65536)]
-    (with-open [stream (io/input-stream file)]
-      (loop []
-        (let [n (.read stream buffer)]
-          (when (pos? n)
-            (.update digest buffer 0 n)
-            (recur)))))
-    (.formatHex (HexFormat/of) (.digest digest))))
+  (with-open [stream (io/input-stream file)]
+    (baseline/stream-fingerprint stream)))
 
 (defn- classpath-inputs []
   (mapv (fn [name]

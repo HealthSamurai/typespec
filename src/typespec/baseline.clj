@@ -5,25 +5,49 @@
             [clojure.set :as set]
             [clojure.walk :as walk]
             [typespec.contract-diff :as contracts]
-            [typespec.core-types :as core]))
+            [typespec.core-types :as core])
+  (:import [java.io InputStream]
+           [java.nio.charset StandardCharsets]
+           [java.security MessageDigest]
+           [java.util HexFormat]))
 
 (def ^:private version 1)
 
 (defn fingerprint [data]
-  (let [digest (java.security.MessageDigest/getInstance "SHA-256")
+  (let [digest (MessageDigest/getInstance "SHA-256")
         text (binding [*print-length* nil *print-level* nil *print-meta* false] (pr-str data))]
-    (.formatHex (java.util.HexFormat/of)
-                (.digest digest (.getBytes ^String text java.nio.charset.StandardCharsets/UTF_8)))))
+    (.formatHex (HexFormat/of) (.digest digest (.getBytes ^String text StandardCharsets/UTF_8)))))
+
+(defn stream-fingerprint
+  "Hashes the remaining bytes of an open stream. The caller closes it."
+  [^InputStream stream]
+  (let [digest (MessageDigest/getInstance "SHA-256")
+        buffer (byte-array 65536)]
+    (loop []
+      (let [size (.read stream buffer)]
+        (if (neg? size)
+          (.formatHex (HexFormat/of) (.digest digest))
+          (do (.update digest buffer 0 size)
+              (recur)))))))
+
+(defn- checker-resource-fingerprint [name]
+  (when-let [resource (io/resource (str "typespec/" name))]
+    (with-open [stream (io/input-stream resource)]
+      (stream-fingerprint stream))))
+
+(defn- compute-checker-version []
+  (fingerprint
+   [(mapv checker-resource-fingerprint
+          ["baseline.clj" "check.clj" "contract_diff.clj" "contract_exports.clj" "contract_sources.clj"
+           "core_types.clj" "coverage.clj" "destructuring.clj" "env.clj" "associated.clj" "edits.clj"
+           "effects.clj" "externs.clj" "guards.clj" "incremental.clj" "java.clj" "length.clj"
+           "literals.clj" "macro_contracts.clj" "main.clj" "parse.clj" "project_contracts.clj"
+           "recursive_types.clj" "refinements.clj" "schema_provider.clj" "solver.clj" "spec_conform.clj"
+           "stdlib-metadata.edn" "strict_namespaces.clj" "type_operators.clj" "types.clj"])
+    (into (sorted-map) core/externs)]))
 
 (def ^:private checker-fingerprint
-  (delay
-    (fingerprint
-     [(mapv #(some-> (io/resource (str "typespec/" %)) slurp)
-            ["baseline.clj" "check.clj" "contract_diff.clj" "contract_exports.clj" "contract_sources.clj" "core_types.clj" "coverage.clj" "destructuring.clj" "env.clj"
-             "associated.clj" "edits.clj" "effects.clj" "externs.clj" "guards.clj" "incremental.clj" "java.clj" "length.clj" "literals.clj" "macro_contracts.clj"
-             "main.clj" "parse.clj" "project_contracts.clj" "recursive_types.clj" "refinements.clj" "schema_provider.clj" "solver.clj"
-             "spec_conform.clj" "stdlib-metadata.edn" "strict_namespaces.clj" "type_operators.clj" "types.clj"])
-      (into (sorted-map) core/externs)])))
+  (delay (compute-checker-version)))
 
 (defn checker-version [] @checker-fingerprint)
 

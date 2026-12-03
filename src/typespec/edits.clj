@@ -23,40 +23,50 @@
 (defn read-source [file]
   (source-snapshot (Files/readAllBytes (.toPath (io/file file)))))
 
-(defn- lines [^String text]
+(defn- lines [^String text limit]
   (let [matcher (re-matcher #"\r\n|\n|\r" text)]
     (loop [start 0 out []]
       (if (.find matcher)
-        (recur (.end matcher) (conj out [start (.start matcher)]))
+        (let [out (conj out [start (.start matcher)])]
+          (if (= limit (count out)) out (recur (.end matcher) out)))
         (conj out [start (.length text)])))))
 
-(defn- offset [^String text positions [row col]]
+(defn- offset [^String text positions [row col] clamp-column?]
   (when-let [[start end] (when (and (pos-int? row) (pos-int? col)) (get positions (dec row)))]
-    (let [index (+ start (dec col))]
+    (let [requested (+ start (dec col))
+          index (if clamp-column? (min end requested) requested)]
       (when (and (<= index end)
                  (not (and (< 0 index (.length text))
                            (Character/isHighSurrogate (.charAt text (dec index)))
                            (Character/isLowSurrogate (.charAt text index)))))
         index))))
 
+(defn- edit-span [source positions {:keys [range text]} clamp-column?]
+  (let [start (offset source positions (:start range) clamp-column?)
+        end (offset source positions (:end range) clamp-column?)]
+    (when-not (and start end (<= start end) (string? text))
+      (throw (ex-info "edit range is outside the source snapshot" {})))
+    [start end text]))
+
+(defn- replace-span [source [start end replacement]]
+  (str (subs source 0 start) replacement (subs source end)))
+
+(defn apply-text-change
+  "Apply one editor range using one-based UTF-16 positions. Columns past the end
+  of a line denote the end of the line."
+  [source {:keys [range] :as edit}]
+  (let [limit (max (first (:start range)) (first (:end range)))]
+    (replace-span source (edit-span source (lines source limit) edit true))))
+
 (defn apply-edits [source edits]
-  (let [positions (lines source)
-        spans (sort-by first
-                       (mapv (fn [{:keys [range text]}]
-                               (let [start (offset source positions (:start range))
-                                     end (offset source positions (:end range))]
-                                 (when-not (and start end (<= start end) (string? text))
-                                   (throw (ex-info "edit range is outside the source snapshot" {})))
-                                 [start end text]))
-                             edits))]
+  (let [positions (lines source nil)
+        spans (sort-by first (mapv #(edit-span source positions % false) edits))]
     (when (or (empty? spans)
               (some (fn [[[start end] [next-start]]]
                       (or (= start next-start) (> end next-start)))
                     (partition 2 1 spans)))
       (throw (ex-info "edit ranges overlap or are empty" {})))
-    (reduce (fn [text [start end replacement]]
-              (str (subs text 0 start) replacement (subs text end)))
-            source (reverse spans))))
+    (reduce replace-span source (reverse spans))))
 
 (defn publish! [root file expected-sha ^String replacement]
   (let [root (.toPath (.getCanonicalFile (io/file root)))

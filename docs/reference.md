@@ -500,9 +500,9 @@ returns an `error` string and the session continues.
 `typespec lsp [paths] [--root dir]` starts a Language Server Protocol
 server over standard input and output. Configure the editor to launch
 `java -jar /path/to/typespec.jar lsp`. It uses one workspace root, tracks
-open `.clj` and `.cljc` documents, and provides hover, go to definition,
-and document diagnostics on request. Positions use UTF-16. The editor's
-workspace root is used unless `--root` is supplied.
+range changes in open `.clj` and `.cljc` documents, and provides hover,
+go to definition, and document diagnostics on request. Positions use UTF-16.
+The editor's workspace root is used unless `--root` is supplied.
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 `contracts-diff` checks public callable contracts and named `s/or` tags

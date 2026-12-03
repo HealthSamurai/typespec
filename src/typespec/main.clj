@@ -176,7 +176,7 @@
   (try
     (if (or hash? capture-sources? (= file partial-file))
       (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))
-            hash (when hash? (if override (edits/text-sha text) sha256))
+            hash (when hash? (or sha256 (edits/text-sha text)))
             parsed (cond
                      (and previous (= hash (:hash previous))) {:file file :source (:source previous)}
                      (= file partial-file) (parse-partial-input file text)

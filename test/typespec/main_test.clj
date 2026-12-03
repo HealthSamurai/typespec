@@ -279,8 +279,11 @@
         provider-uri (uri provider)
         client-uri (uri client)
         saved "(ns lsp.api)\n(defn title {:t/sig '[:-> string?]} [] \"text\")"
-        edited "(ns lsp.api)\n\n(defn title {:t/sig '[:-> int?]} [] 3)"
-        changed "(ns lsp.api)\n\n(defn title {:t/sig '[:-> keyword?]} [] :name)"
+        declaration "(defn title {:t/sig '[:-> int?]} [] (do \"🐈\" 3))"
+        edited (str "(ns lsp.api)\r\n\r\n" declaration)
+        updated-declaration (str/replace declaration "int?" "keyword?")
+        type-column (.indexOf ^String declaration "int?")
+        value-column (.indexOf ^String updated-declaration "3")
         line "(do \"🐈\" (inc (a/title)))"
         cursor (.indexOf ^String line "a/title")
         buffer (str "(ns lsp.client (:require [lsp.api :as a]))\n" line)
@@ -288,9 +291,14 @@
         request (fn [id method params] {:id id :method method :params params})
         open (fn [uri text] {:method "textDocument/didOpen"
                              :params {:textDocument {:uri uri :version 1 :text text}}})
-        change (fn [version text]
+        change (fn [version & contents]
                  {:method "textDocument/didChange" :params {:textDocument {:uri provider-uri :version version}
-                                                            :contentChanges [{:text text}]}})
+                                                            :contentChanges (vec contents)}})
+        splice (fn [line start end text]
+                 {:range {:start {:line line :character start}
+                          :end {:line line :character end}}
+                  :text text})
+        split-surrogate (inc (.indexOf ^String declaration "🐈"))
         messages [(request "before" "textDocument/hover" point)
                   (request "init" "initialize" {:workspaceFolders [{:uri (uri root) :name "project"}]})
                   (open provider-uri edited)
@@ -298,8 +306,11 @@
                   (request "hover" "textDocument/hover" point)
                   (request "definition" "textDocument/definition" point)
                   (request "clean" "textDocument/diagnostic" {:textDocument {:uri client-uri}})
-                  (change 3 changed)
-                  (change 2 edited)
+                  (change 3 (splice 1 80 80 "; a new line\r\n")
+                          (splice 3 type-column (+ type-column 4) "keyword?")
+                          (splice 3 value-column (inc value-column) ":name"))
+                  (change 4 {:text edited} (splice 2 split-surrogate split-surrogate "invalid"))
+                  (change 2 {:text edited})
                   (request "dirty" "textDocument/diagnostic" {:textDocument {:uri client-uri}})
                   (request "changed" "textDocument/hover" point)
                   {:method "textDocument/didClose" :params {:textDocument {:uri provider-uri}}}
@@ -325,6 +336,7 @@
         (is (= -32700 (get-in turns [nil :error :code])))
         (is (= -32002 (get-in turns ["before" :error :code])))
         (is (= "utf-16" (get-in turns ["init" :result :capabilities :positionEncoding])))
+        (is (= 2 (get-in turns ["init" :result :capabilities :textDocumentSync :change])))
         (is (= "int?" (get-in turns ["hover" :result :contents :value])))
         (is (= (dec cursor) (get-in turns ["hover" :result :range :start :character])))
         (is (= (uri (.getCanonicalFile provider)) (get-in turns ["definition" :result 0 :uri])))

@@ -96,7 +96,7 @@
 
 (def ^:private capabilities
   {:positionEncoding "utf-16"
-   :textDocumentSync {:openClose true :change 1}
+   :textDocumentSync {:openClose true :change 2}
    :hoverProvider true
    :definitionProvider true
    :diagnosticProvider {:interFileDependencies true :workspaceDiagnostics false}})
@@ -112,20 +112,37 @@
       (throw (ex-info "workspace root must be a directory" {::error-code -32602})))
     (.getCanonicalPath file)))
 
+(defn- source-position [{:strs [line character]}]
+  (when-not (and (nat-int? line) (nat-int? character)
+                 (<= line Integer/MAX_VALUE) (<= character Integer/MAX_VALUE))
+    (throw (ex-info "position requires a nonnegative line and character" {::error-code -32602})))
+  [(inc line) (inc character)])
+
+(defn- change-text [source {:strs [text range] :as change}]
+  (when-not (string? text)
+    (throw (ex-info "document change requires text" {::error-code -32602})))
+  (if (contains? change "range")
+    (edits/apply-text-change source {:range {:start (source-position (get range "start"))
+                                            :end (source-position (get range "end"))}
+                                     :text text})
+    text))
+
 (defn- open-document [state method params]
   (let [{:strs [uri version text]} (get params "textDocument")
         path (file-path uri)
         current (get-in state [:documents path])
-        changes (get params "contentChanges")
-        replacement (if (= method "textDocument/didOpen")
-                      text
-                      (when (and current (vector? changes) (seq changes)
-                                 (every? #(and (string? (get % "text")) (not (contains? % "range"))) changes))
-                        (get (peek changes) "text")))]
-    (if (and path (re-find #"\.cljc?$" path) (integer? version) (string? replacement)
+        changes (get params "contentChanges")]
+    (if (and path (re-find #"\.cljc?$" path) (integer? version)
              (or (nil? current) (> version (:version current))))
-      (assoc-in state [:documents path]
-                {:version version :snapshot (edits/source-snapshot (.getBytes ^String replacement StandardCharsets/UTF_8))})
+      (let [replacement (if (= method "textDocument/didOpen")
+                          text
+                          (when (and current (vector? changes) (seq changes))
+                            (reduce change-text (:text current) changes)))]
+        (if (string? replacement)
+          (assoc-in state [:documents path]
+                    {:version version :text replacement
+                     :snapshot (delay (edits/source-snapshot (.getBytes ^String replacement StandardCharsets/UTF_8)))})
+          state))
       state)))
 
 (defn- notification [state method params]
@@ -141,7 +158,7 @@
         _ (when-not (string? uri)
             (throw (ex-info "textDocument requires a URI" {::error-code -32602})))
         path (file-path uri)
-        buffers (update-vals documents :snapshot)]
+        buffers (update-vals documents #(deref (:snapshot %)))]
     (case method
       "textDocument/diagnostic"
       (let [selected? (memoize #(= path (some-> (source-path root %) str)))]
@@ -153,11 +170,9 @@
                   [])})
 
       ("textDocument/hover" "textDocument/definition")
-      (let [{:strs [line character]} (get params "position")]
-        (when-not (and (nat-int? line) (nat-int? character))
-          (throw (ex-info "position requires a nonnegative line and character" {::error-code -32602})))
+      (let [[line col] (source-position (get params "position"))]
         (when path
-          (let [{:keys [type range definitions]} (inspect root buffers path (inc line) (inc character))]
+          (let [{:keys [type range definitions]} (inspect root buffers path line col)]
             (if (= method "textDocument/definition")
               (not-empty (into [] (keep (partial location root)) definitions))
               (when type

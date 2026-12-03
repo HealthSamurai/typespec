@@ -152,25 +152,30 @@
         capture-sources? (::capture-sources cfg)
         incremental? (and (true? (:incremental cfg)) (::check/diagnostics-only cfg)
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
-        snapshots (when (or incremental? capture-sources?)
-                    (mapv (fn [file]
-                            (let [override (get (::source-overrides cfg) file)
-                                  {:keys [text sha256 lossless?]} (or override (edits/read-source file))]
-                              (cond-> {:file file :source (parse/parse-string file text)}
-                                incremental? (assoc :hash (if override (baseline/fingerprint text) sha256))
-                                capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?))))
-                          sources))
-        files (cond coverage-files (into [] (keep :source) coverage-files)
-                    snapshots (mapv :source snapshots)
-                    :else (mapv parse/parse-file sources))
+        {:keys [snapshots files contracts cache]}
+        (incremental/with-module-fingerprint
+         (and incremental? (not (effects/active? [] cfg)))
+         (fn [module-prefetch]
+           (let [snapshots (when (or incremental? capture-sources?)
+                             (mapv (fn [file]
+                                     (let [override (get (::source-overrides cfg) file)
+                                           {:keys [text sha256 lossless?]} (or override (edits/read-source file))]
+                                       (cond-> {:file file :source (parse/parse-string file text)}
+                                         incremental? (assoc :hash (if override (baseline/fingerprint text) sha256))
+                                         capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?))))
+                                   sources))
+                 files (cond coverage-files (into [] (keep :source) coverage-files)
+                             snapshots (mapv :source snapshots)
+                             :else (mapv parse/parse-file sources))
+                 contracts (load-project-contracts root cfg files)
+                 cache (when (and incremental? (not (effects/active? files cfg)))
+                         (incremental/open-cache root ".typespec/check-cache.edn" snapshots
+                                                 (dissoc cfg ::capture-sources) contracts module-prefetch))]
+             {:snapshots snapshots :files files :contracts contracts :cache cache})))
         rel (project-relative root)
         source-inputs (when capture-sources?
                         (into {} (map (fn [input] [(rel (:file input)) (dissoc input :source :hash)])) snapshots))
-        contracts (load-project-contracts root cfg files)
         context (when (::edit-context cfg) (edit-context root paths cfg contracts))
-        cache (when (and incremental? (not (effects/active? files cfg)))
-                (incremental/open-cache root ".typespec/check-cache.edn" snapshots
-                                        (dissoc cfg ::capture-sources) contracts))
         checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                            cache (assoc ::check/body-cache
                                                         (select-keys cache [:keys :previous :previous-guard-results]))

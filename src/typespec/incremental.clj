@@ -9,11 +9,42 @@
            [java.nio.charset StandardCharsets]
            [java.nio.file FileVisitOption Files LinkOption OpenOption Path StandardCopyOption]
            [java.nio.file.attribute FileAttribute]
+           [java.util.concurrent Callable ExecutionException FutureTask]
            [java.util.jar JarFile]))
 
 (defn- file-digest [file]
   (with-open [stream (io/input-stream file)]
     (baseline/stream-fingerprint stream)))
+
+(defn- cache-classloader? []
+  (identical? (.getContextClassLoader (Thread/currentThread)) (ClassLoader/getSystemClassLoader)))
+
+(defn- module-to-prefetch [enabled?]
+  (when (and enabled? (cache-classloader?) (> (.availableProcessors (Runtime/getRuntime)) 1))
+    (let [home (System/getProperty "java.home")
+          file (io/file home "lib" "modules")]
+      (when (.isFile file) [home file]))))
+
+(defn with-module-fingerprint
+  "Runs source preparation while hashing the JDK image and cancels unused work on exit."
+  [enabled? prepare]
+  (if-let [[home file] (module-to-prefetch enabled?)]
+    (let [task (FutureTask. ^Callable (fn [] (file-digest file)))]
+      (doto (Thread. task "typespec-jdk-fingerprint")
+        (.setDaemon true)
+        .start)
+      (try
+        (prepare {:home home :task task})
+        (finally (.cancel task true))))
+    (prepare nil)))
+
+(defn- module-fingerprint [home prefetch]
+  (if (and prefetch (= home (:home prefetch)))
+    (try
+      (.get ^FutureTask (:task prefetch))
+      (catch ExecutionException e (throw (.getCause e))))
+    (let [file (io/file home "lib" "modules")]
+      (when (.isFile file) (file-digest file)))))
 
 (defn- classpath-inputs []
   (mapv (fn [name]
@@ -147,45 +178,46 @@
           cached)))
     (catch Exception _ nil)))
 
-(defn open-cache [root path snapshots opts contracts]
-  (when (and (string? path) (seq path)
-             (identical? (.getContextClassLoader (Thread/currentThread)) (ClassLoader/getSystemClassLoader)))
-    (try
-      (let [requested (io/file path)
-            file (.getCanonicalFile (if (.isAbsolute requested) requested (io/file root path)))
-            root-path (.toPath (.getCanonicalFile (io/file root)))
-            runtime-home (System/getProperty "java.home")
-            modules (io/file runtime-home "lib" "modules")
-            contract-input (fn [entries]
-                             (into (sorted-map)
-                                   (map (fn [[name entry]]
-                                          [name (assoc (select-keys entry [:source :file :pos :extern/path
-                                                                          :extern/bundle :schema-origins :complete?])
-                                                       :type (binding [*print-meta* true]
-                                                               (pr-str (t/stable-binder-ids (:type entry)))))]))
-                                   entries))
-            policy (baseline/fingerprint [(baseline/checker-version) opts
-                                          (System/getProperty "java.runtime.version")
-                                          runtime-home
-                                          (when (.isFile modules) (file-digest modules))
-                                          (classpath-inputs)
-                                          (contract-input (:vars contracts))
-                                          (contract-input (:specs contracts))
-                                          (contract-input (:schema-specs contracts))
-                                          (:diagnostics contracts)])]
-        (when (.startsWith (.toPath file) root-path)
-          (let [{:keys [entries guard-results] :as cached} (read-cache file policy)
-                ;; Dependency groups can change when any file is added, deleted, or edited.
-                ;; Guard validation can likewise depend on any source contract.
-                source-key (baseline/fingerprint (mapv (juxt :file :hash) snapshots))
-                same-snapshot? (= source-key (:source-key cached))]
-            {:file file :policy policy
-             :keys (or (when same-snapshot? (cached-dependency-keys snapshots entries))
-                       (dependency-keys snapshots opts))
-             :source-key source-key :previous entries
-             :previous-guard-results (when same-snapshot? guard-results)})))
-      (catch java.io.IOException _ nil)
-      (catch UncheckedIOException _ nil))))
+(defn open-cache
+  ([root path snapshots opts contracts]
+   (open-cache root path snapshots opts contracts nil))
+  ([root path snapshots opts contracts module-prefetch]
+   (when (and (string? path) (seq path) (cache-classloader?))
+     (try
+       (let [requested (io/file path)
+             file (.getCanonicalFile (if (.isAbsolute requested) requested (io/file root path)))
+             root-path (.toPath (.getCanonicalFile (io/file root)))
+             runtime-home (System/getProperty "java.home")
+             contract-input (fn [entries]
+                              (into (sorted-map)
+                                    (map (fn [[name entry]]
+                                           [name (assoc (select-keys entry [:source :file :pos :extern/path
+                                                                           :extern/bundle :schema-origins :complete?])
+                                                        :type (binding [*print-meta* true]
+                                                                (pr-str (t/stable-binder-ids (:type entry)))))]))
+                                    entries))
+             classpath (classpath-inputs)
+             policy (baseline/fingerprint [(baseline/checker-version) opts
+                                           (System/getProperty "java.runtime.version")
+                                           runtime-home (module-fingerprint runtime-home module-prefetch)
+                                           classpath
+                                           (contract-input (:vars contracts))
+                                           (contract-input (:specs contracts))
+                                           (contract-input (:schema-specs contracts))
+                                           (:diagnostics contracts)])]
+         (when (.startsWith (.toPath file) root-path)
+           (let [{:keys [entries guard-results] :as cached} (read-cache file policy)
+                 ;; Dependency groups can change when any file is added, deleted, or edited.
+                 ;; Guard validation can likewise depend on any source contract.
+                 source-key (baseline/fingerprint (mapv (juxt :file :hash) snapshots))
+                 same-snapshot? (= source-key (:source-key cached))]
+             {:file file :policy policy
+              :keys (or (when same-snapshot? (cached-dependency-keys snapshots entries))
+                        (dependency-keys snapshots opts))
+              :source-key source-key :previous entries
+              :previous-guard-results (when same-snapshot? guard-results)})))
+       (catch java.io.IOException _ nil)
+       (catch UncheckedIOException _ nil)))))
 
 (defn publish-cache! [{:keys [file policy source-key previous previous-guard-results]}
                       {:keys [entries guard-results]}]

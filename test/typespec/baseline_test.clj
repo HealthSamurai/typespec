@@ -46,6 +46,29 @@
             (is (not= changed (version))))))
       (finally (java.nio.file.Files/deleteIfExists path)))))
 
+(deftest module-prefetch-is-cancelled-when-source-preparation-fails
+  (let [started (promise)
+        release (promise)
+        interrupted (promise)
+        parse-error (ex-info "reader error" {})]
+    (try
+      (with-redefs-fn {#'incremental/module-to-prefetch (constantly ["java-home" :modules])
+                       #'incremental/file-digest (fn [file]
+                                                   (deliver started file)
+                                                   (try @release
+                                                        (catch InterruptedException _
+                                                          (deliver interrupted true))))}
+        (fn []
+          (let [error (try
+                        (incremental/with-module-fingerprint
+                         true (fn [_]
+                                (is (= :modules (deref started 5000 nil)))
+                                (throw parse-error)))
+                        (catch Exception e e))]
+            (is (identical? parse-error error)))
+          (is (true? (deref interrupted 5000 false)))))
+      (finally (deliver release nil)))))
+
 (deftest incremental-check-reuses-independent-components-and-preserves-diagnostics
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental" (make-array java.nio.file.attribute.FileAttribute 0)))

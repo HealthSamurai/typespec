@@ -13,13 +13,15 @@
 (defn text-sha [^String text]
   (sha256 (.getBytes text StandardCharsets/UTF_8)))
 
-(defn read-source [file]
-  (let [bytes (Files/readAllBytes (.toPath (io/file file)))
-        text (String. bytes StandardCharsets/UTF_8)]
+(defn source-snapshot [^bytes bytes]
+  (let [text (String. bytes StandardCharsets/UTF_8)]
     {:text text :sha256 (sha256 bytes)
      ;; A decoded replacement character can also occur literally in valid UTF-8.
      :lossless? (or (neg? (.indexOf text (int \uFFFD)))
                     (Arrays/equals bytes (.getBytes text StandardCharsets/UTF_8)))}))
+
+(defn read-source [file]
+  (source-snapshot (Files/readAllBytes (.toPath (io/file file)))))
 
 (defn- lines [^String text]
   (let [matcher (re-matcher #"\r\n|\n|\r" text)]

@@ -171,15 +171,27 @@
                                     :pos {:row row :col col :end-row row :end-col col}}})
           (throw e))))))
 
+(defn- find-source-path [sources path]
+  (or (some #{path} sources)
+      (let [canonical (.getCanonicalPath (io/file path))]
+        (or (some #{canonical} sources)
+            (some #(when (= canonical (.getCanonicalPath (io/file %))) %) sources)))))
+
 (defn- check-project [root paths cfg snapshot?]
-  (let [parsed-sources (::parsed-sources cfg)
+  (let [buffer (::source-buffer cfg)
+        parsed-sources (::parsed-sources cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources)
+        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffer)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
         sources (source-files roots)
+        buffer-path (when buffer (str (local-file root (:file buffer))))
+        existing-path (when buffer-path (find-source-path sources buffer-path))
+        buffer-file (or existing-path buffer-path)
+        sources (if (and buffer-file (nil? existing-path)) (sort (cons buffer-file sources)) sources)
+        overrides (cond-> (::source-overrides cfg) buffer-file (assoc buffer-file (:snapshot buffer)))
         coverage-files (when (::check/coverage cfg) (mapv parse-coverage-file sources))
-        capture-sources? (::capture-sources cfg)
+        capture-sources? (or (::capture-sources cfg) (some? buffer))
         incremental? (and (true? (:incremental cfg)) (::check/diagnostics-only cfg)
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
         read-opts {:hash? (or incremental? (some? parsed-sources))
@@ -190,7 +202,7 @@
          (and incremental? (not (effects/active? [] cfg)))
          (fn [module-prefetch]
            (let [inputs (when-not coverage-files
-                          (mapv #(read-check-input % (get (::source-overrides cfg) %)
+                          (mapv #(read-check-input % (get overrides %)
                                                   (get previous %) read-opts) sources))
                  _ (when parsed-sources
                      (reset! parsed-sources
@@ -239,6 +251,7 @@
                 (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
                 (assoc :files (+ (count files) (count reader-diagnostics))))
       source-inputs (assoc ::source-inputs source-inputs)
+      buffer-file (assoc ::buffer-file (rel buffer-file))
       context (assoc ::edit-context context)
       (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))
       (:coverage res) (update :coverage #(assoc (relative-coverage rel %)
@@ -572,6 +585,7 @@
           "--" [opts (into rest-args (rest args))]
           ("--help" "-h") (recur (rest args) (assoc opts :help true) rest-args)
           "--json" (recur (rest args) (assoc opts :json true) rest-args)
+          "--stdin" (recur (rest args) (assoc opts :stdin true) rest-args)
           "--apply" (recur (rest args) (assoc opts :apply? true) rest-args)
           "--sha256" (recur (drop 2 args) (assoc opts :sha256 (option-value args)) rest-args)
           "--strict" (recur (rest args) (assoc opts :strict true) rest-args)
@@ -662,7 +676,36 @@
   (when-let [missing (first (remove #(.exists ^java.io.File (local-file root %)) paths))]
     (throw (ex-info (str "source path does not exist: " missing) {::usage-error true}))))
 
+(defn- type-at-cli [root [position & paths] opts copts]
+  (let [[_ file row col] (re-matches #"(.+):(\d+):(\d+)" (or position ""))
+        row (some-> row parse-long)
+        col (some-> col parse-long)
+        position? (and file (pos-int? row) (pos-int? col))
+        snapshot (when (:stdin opts)
+                   (when-not position?
+                     (throw (ex-info "type-at --stdin requires FILE:LINE:COL" {::usage-error true})))
+                   (edits/source-snapshot (.readAllBytes System/in)))
+        result (when position?
+                 (run-check root paths
+                            (cond-> copts
+                              (:json opts) (assoc ::capture-sources true ::check/capture-refinements true)
+                              snapshot (assoc :baseline nil ::source-buffer {:file file :snapshot snapshot}))))
+        buffer-file (::buffer-file result)
+        info (when position?
+               (if buffer-file
+                 (type-info-at result buffer-file row col)
+                 (or (type-info-at result file row col)
+                     (type-info-at result ((project-relative root) (.getCanonicalPath (local-file root file)))
+                                   row col))))]
+    (if (:json opts)
+      (let [fallback (cond-> {:file (or buffer-file file) :type nil}
+                       snapshot (assoc :file_sha (:sha256 snapshot)))]
+        (println (json/write-str (assoc (or info fallback) :version 1))))
+      (println (or (:type info) "no expression here")))))
+
 (defn- dispatch-command [opts cmd more]
+  (when (and (:stdin opts) (not= "type-at" cmd))
+    (throw (ex-info "--stdin is supported by type-at" {::usage-error true})))
   (let [root (.getCanonicalPath (io/file (:root opts ".")))
         copts (select-keys opts [:strict :strict-nil :suppress-warnings :incremental :effects])]
     (case cmd
@@ -737,17 +780,7 @@
                              status (contracts-diff-cli base-root root paths opts)]
                          (shutdown-agents)
                          (System/exit status))
-      "type-at" (let [[_ file row col] (re-matches #"(.+):(\d+):(\d+)" (or (first more) ""))
-                      info (when (and file (pos-int? (parse-long row)) (pos-int? (parse-long col)))
-                             (let [res (run-check root (rest more) (cond-> copts
-                                                                   (:json opts) (assoc ::capture-sources true
-                                                                                       ::check/capture-refinements true)))]
-                               (or (type-info-at res file (parse-long row) (parse-long col))
-                                   (type-info-at res ((project-relative root) (.getCanonicalPath (local-file root file)))
-                                                 (parse-long row) (parse-long col)))))]
-                  (if (:json opts)
-                    (println (json/write-str (assoc (or info {:file file :type nil}) :version 1)))
-                    (println (or (:type info) "no expression here"))))
+      "type-at" (type-at-cli root more opts copts)
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
@@ -761,7 +794,7 @@
   (println "       typespec emit <ns> [paths] [--root dir]")
   (println "       typespec fix <id> [paths] [--sha256 HEX] [--apply] [--json] [--root dir]")
   (println "       typespec sig <ns> [--root dir]")
-  (println "       typespec type-at <file>:<line>:<col> [paths] [--json] [--root dir]"))
+  (println "       typespec type-at <file>:<line>:<col> [paths] [--stdin] [--json] [--root dir]"))
 
 (defn -main [& args]
   (try

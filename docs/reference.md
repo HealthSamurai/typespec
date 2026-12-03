@@ -441,6 +441,7 @@ typespec contracts src --json        # public signatures, specs, and source uses
 typespec contracts-diff ../base src --json # check public contracts against a baseline checkout
 typespec sig app.patients            # inferred and declared ns signatures
 typespec type-at src/app/p.clj:14:9 --json # expression type, range, and source hash
+typespec type-at src/app/p.clj:14:9 --stdin --json < editor-buffer.clj
 typespec fix DIAGNOSTIC_ID --json    # preview a safe fix
 typespec fix DIAGNOSTIC_ID --apply --sha256 SOURCE_SHA --json
 typespec coverage --trust            # proven types, gaps, budget
@@ -459,6 +460,10 @@ each check is one line. `watch` reuses parsed sources while their bytes stay
 unchanged. Both `check` and `watch` report source syntax errors with their
 file and position and continue checking the remaining files.
 Other read failures produce an `error` string in `watch`.
+
+With `type-at --stdin`, the location's file is read from a UTF-8 buffer.
+The checker resolves types against the rest of the project, including for a
+file that has yet to be saved. `file_sha` identifies the supplied bytes.
 
 `contracts-diff` checks public callable contracts and named `s/or` tags
 between two source roots. A breaking change exits with status 1.

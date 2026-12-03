@@ -29,6 +29,7 @@ origin: Typespec
 
 ```sh
 typespec type-at src/example.clj:4:41 --json
+typespec type-at src/example.clj:4:41 --stdin --json < editor-buffer.clj
 typespec fix ID --json
 typespec fix ID --apply --sha256 SHA --json
 ```
@@ -38,6 +39,8 @@ typespec fix ID --apply --sha256 SHA --json
 диапазона исключён, колонки считаются в единицах UTF-16. Если
 выражение отсутствует, поле `type` равно `null`. CLI без `--json`
 печатает тип или сообщение `no expression here`.
+С `--stdin` checker читает несохранённый буфер в UTF-8 и использует
+остальные файлы проекта для вывода типов. SHA-256 относится к байтам буфера.
 
 В тестируемой карточке блок `text type-at` фиксирует выведенные типы
 строками `строка:колонка  тип`. Координаты относятся к блоку `clojure example`.

@@ -101,6 +101,12 @@ clojure -M:test                           # compares the output with the expecte
 
 The [demo](demo/README.md) lists every mistake, what it does at run time today, and what Typespec says. Eight of the 23 fail silently at run time: the code returns a wrong value and nothing is thrown.
 
+Run `clojure -M:bench` to measure checker changes on a generated 60-file
+project. The benchmark reports JSON with timings for a regular check, an
+empty incremental cache, a cache hit, and an edit that affects two files.
+All timings use one JVM after warmup. Pass a sample count such as
+`clojure -M:bench 11` to collect more measurements.
+
 To hide unknown-type warnings during adoption, put this rule in your project's `typespec.edn`.
 
 ```clojure

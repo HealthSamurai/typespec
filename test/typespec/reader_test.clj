@@ -44,6 +44,21 @@
            (select-keys missing [:op :missing-directive-target])))
     (is (= (get-in missing [:directives 0 :pos]) (:pos missing)))))
 
+(deftest namespace-prefix-lists-resolve-aliased-and-referred-libraries
+  (let [source "(ns prefix-lists (:require (clojure [string :as text])
+                                           [clojure [set :refer [union] :rename {union combine}]]
+                                           (workspace [record :as-alias r])))
+                [::text/key #::r{:key 1}]
+                (text/trim 42)"
+        file (parse/parse-string "prefix_lists.clj" source)
+        diagnostics (:diagnostics (check/check-files [file] {}))]
+    (is (= '{text clojure.string r workspace.record} (:aliases file)))
+    (is (= '{combine clojure.set/union} (:refers file)))
+    (is (= [:clojure.string/key {:workspace.record/key 1}]
+           (parse/node->data (get-in file [:forms 1]))))
+    (is (= [[5 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest spliced-namespace-clauses-and-calls-use-cross-file-contracts
   (let [api (parse/parse-string
              "api.cljc"

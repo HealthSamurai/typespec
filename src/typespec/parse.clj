@@ -142,22 +142,36 @@
 (defn convert [x opts]
   (convert-node x (n/tag x) opts))
 
+(defn- vector-libspec? [form]
+  (and (vector? form) (or (nil? (second form)) (keyword? (second form)))))
+
+(defn- expand-libspec [form]
+  (cond
+    (vector-libspec? form) [form]
+    (and (sequential? form) (simple-symbol? (first form)))
+    (let [[prefix & children] form]
+      (keep (fn [child]
+              (when (vector-libspec? child)
+                (let [lib (first child)]
+                  (when (and (simple-symbol? lib) (not (pos? (.indexOf ^String (name lib) "."))))
+                    (assoc child 0 (symbol (str prefix "." lib)))))))
+            children))))
+
 (defn- parse-ns-form [form]
   (let [[_ nm & more] form
         clauses (filter seq? more)
-        libspecs (for [c clauses :when (= :require (first c)) s (rest c)] s)
+        libspecs (for [c clauses :when (= :require (first c)) s (rest c) spec (expand-libspec s)] spec)
+        libraries (mapv (fn [[lib & opts]] [lib (apply hash-map opts)]) libspecs)
         imports (for [c clauses :when (= :import (first c)) s (rest c)] s)
         core-clause (some #(when (= :refer-clojure (first %)) (rest %)) clauses)]
     {:ns nm
      :refer-clojure (apply hash-map core-clause)
-     :aliases (into {} (for [s libspecs :when (vector? s)
-                             :let [[lib & opts] s o (apply hash-map opts)]
-                             a [(:as o) (:as-alias o)] :when a]
+     :aliases (into {} (for [[lib opts] libraries
+                             a [(:as opts) (:as-alias opts)] :when a]
                          [a lib]))
-     :refers (into {} (for [s libspecs :when (vector? s)
-                            :let [[lib & opts] s o (apply hash-map opts)]
-                            r (when (sequential? (:refer o)) (:refer o))]
-                        [(get (:rename o) r r) (symbol (str lib) (str r))]))
+     :refers (into {} (for [[lib opts] libraries
+                            r (when (sequential? (:refer opts)) (:refer opts))]
+                        [(get (:rename opts) r r) (symbol (str lib) (str r))]))
      :imports (into {} (for [s imports
                              [short full] (if (symbol? s)
                                             [[(symbol (last (.split (str s) "\\."))) (str s)]]

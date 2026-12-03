@@ -104,6 +104,7 @@ The [demo](demo/README.md) lists every mistake, what it does at run time today, 
 Run `clojure -M:bench` to measure checker changes on a generated 60-file
 project. The benchmark reports JSON with timings for a regular check, an
 empty incremental cache, a cache hit, and an edit that affects two files.
+It also measures editor hover for a saved file and an unsaved buffer.
 All timings use one JVM after warmup. Pass a sample count such as
 `clojure -M:bench 11` to collect more measurements.
 

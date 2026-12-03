@@ -1452,21 +1452,36 @@
                                   tags)))))))
               (:req source))))))
 
+(defn- subtype-of-member? [env source targets]
+  (loop [remaining (seq targets)]
+    (when remaining
+      (or (sub1? env source (first remaining)) (recur (next remaining))))))
+
+(def ^:private atomic-type-tags #{:any :class :lit :never :nil :prim :some :unknown})
+
 (defn- ordinary-sub? [env s t]
   (if (> *depth* 12)
     (inconclusive! :depth)
     (binding [*depth* (inc *depth*)]
-      (let [tt (members env t)]
-        (every? (fn [s1]
-                  (or (and (= :sequential (:kind s1)) (every? (set tt) (:types seqable-type)))
-                      (some #(sub1? env s1 %) tt)
-                      (tagged-map-sub? env s1 tt)
-                      ;; A structural value can be covered by several alternatives
-                      ;; even when it is not contained in any one of them.
-                      (when (and *contract-subtyping* (#{:map :coll} (:t s1))
-                                 (< 1 (count (filter #(= (:t s1) (:t %)) tt))))
-                        (inconclusive! :structural-union))))
-                (members env s))))))
+      (if (and (atomic-type-tags (:t s)) (atomic-type-tags (:t t))
+               (not= :sequential (:kind s))
+               (not (and (:strict-nil env) (or (:platform s) (:platform t)))))
+        (boolean (sub1? env s t))
+        (let [targets (members env t)]
+          (loop [sources (seq (members env s))]
+            (if sources
+              (let [source (first sources)]
+                (if (or (and (= :sequential (:kind source)) (every? (set targets) (:types seqable-type)))
+                        (subtype-of-member? env source targets)
+                        (tagged-map-sub? env source targets)
+                        ;; A structural value can be covered by several alternatives
+                        ;; even when it is not contained in any one of them.
+                        (when (and *contract-subtyping* (#{:map :coll} (:t source))
+                                   (< 1 (count (filter #(= (:t source) (:t %)) targets))))
+                          (inconclusive! :structural-union)))
+                  (recur (next sources))
+                  false))
+              true)))))))
 
 (defn sub?
   "Proven compatibility within the supported subset, with explicit any as a bypass.

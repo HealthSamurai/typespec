@@ -9,6 +9,38 @@
 (defn codes [source & [opts]]
   (mapv :code (:diagnostics (result source opts))))
 
+(deftest private-source-vars-reject-direct-access-and-allow-var-references
+  (let [provider (parse/parse-string
+                  "src/library/secret.clj"
+                  "(ns library.secret)
+                   (def ^{:private true} data 41)
+                   (defn- hidden {:t/sig '[int? :-> int?]} [x] (inc x))
+                   (defn marked {:private true :t/sig '[int? :-> int?]} [x] (inc x))
+                   (declare ^:private missing)
+                   (defn call-here [] (hidden data))
+                   (def ^:private restored 1)
+                   (def restored 2)
+                   (defn- visible {:private false} [x] x)")
+        consumer (parse/parse-string
+                  "src/consumer.clj"
+                  "(ns consumer (:require [library.secret :as secret]))
+                   (secret/hidden \"bad argument\")
+                   secret/data
+                   (secret/marked 41)
+                   secret/missing
+                   (#'secret/hidden 41)
+                   @(var secret/data)
+                   (secret/visible 42)
+                   secret/restored")
+        diagnostics (:diagnostics (check/check-files [provider consumer] {}))]
+    (is (= ["TSP2305" "TSP2305" "TSP2305" "TSP2305"] (mapv :code diagnostics)))
+    (is (= ["Var library.secret/hidden is private" "Var library.secret/data is private"
+            "Var library.secret/marked is private" "Var library.secret/missing is private"]
+           (mapv :message diagnostics)))
+    (is (= [2 3 4 5] (mapv (comp :row :pos) diagnostics)))
+    (is (= [3 2 4 5] (mapv #(get-in % [:related 0 :pos :row]) diagnostics)))
+    (is (every? #(= "src/library/secret.clj" (get-in % [:related 0 :file])) diagnostics))))
+
 (deftest diagnostic-identity
   (let [files (mapv #(parse/parse-string % "(ns sample)\n(inc \"bad\")\n(inc \"bad\")")
                     ["a/same.clj" "b/same.clj"])

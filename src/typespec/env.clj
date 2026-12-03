@@ -46,6 +46,12 @@
             (attr-get data k)))
         (:meta node)))
 
+(defn- private-definition? [target attr final-attr default-private?]
+  (if-let [value (or (attr-get final-attr :private) (attr-get attr :private)
+                     (when-not default-private? (metadata-attribute target :private)))]
+    (boolean (parse/node->data value))
+    default-private?))
+
 (defn raw-tag-node
   "The effective :tag metadata entry, with outer metadata taking precedence."
   [node]
@@ -100,18 +106,20 @@
                  :when (and (= :list (:op form)) (= :vector (:op (first (:children form)))))]
              (arity (:children form)))))))
 
-(defn defn-parts [node]
-  (let [[h nm & more] (:children node)
-        [doc more] (if (= :str (:op (first more))) [(first more) (rest more)] [nil more])
+(defn- function-attributes [more]
+  (let [more (if (= :str (:op (first more))) (rest more) more)
         [attr more] (if (= :map (:op (first more))) [(first more) (rest more)] [nil more])
-        final-attr (when (and (= :list (:op (first more))) (= :map (:op (last more)))) (last more))
+        final-attr (when (and (= :list (:op (first more))) (= :map (:op (last more)))) (last more))]
+    [attr final-attr more]))
+
+(defn defn-parts [node]
+  (let [[h nm & declarations] (:children node)
+        [attr final-attr more] (function-attributes declarations)
         attr-tag (or (attr-get final-attr :tag) (attr-get attr :tag))
-        private-default? (boolean (#{'defn- 'clojure.core/defn-} (:val h)))
-        privacy (or (attr-get final-attr :private) (attr-get attr :private)
-                    (when-not private-default? (metadata-attribute nm :private)))]
+        private-default? (boolean (#{'defn- 'clojure.core/defn-} (:val h)))]
     {:name (cond-> nm attr-tag
              (update :meta #(cons {:op :map :children [{:op :kw :val :tag} attr-tag]} %)))
-     :private? (if privacy (boolean (parse/node->data privacy)) private-default?)
+     :private? (private-definition? nm attr final-attr private-default?)
      :attr attr
      :final-attr final-attr
      :arities (function-arities more)}))
@@ -737,6 +745,19 @@
                       :set "java.util.Set")})
         conversion))))
 
+(defn- record-var-visibility [by-name file operator form]
+  (let [[_ target & more] (:children form)
+        targets (if (= 'declare operator) (rest (:children form)) [target])
+        [attr final-attr] (when (#{'defn 'defn- 'defmulti} operator) (function-attributes more))]
+    (reduce (fn [entries target]
+              (if-let [name (var-name file target)]
+                (if (private-definition? target attr final-attr (= 'defn- operator))
+                  (assoc-in entries [name :private-declaration] {:file (:file file) :pos (:pos target)})
+                  (cond-> entries
+                    (get-in entries [name :private-declaration]) (update name dissoc :private-declaration)))
+                entries))
+            by-name targets)))
+
 (defn- var-declarations [files macros]
   (letfn [(collect [by-name file form at-load?]
             (let [[head-node target] (:children form)
@@ -811,7 +832,10 @@
                                       conditional-function? (update sym merge {:tracks-root? true :conditional-function? true})
                                       init? (update-in [sym :initializers] (fnil conj [])
                                                        initializer)))
-                                  by-name names)]
+                                  by-name names)
+                  by-name (cond-> by-name
+                            (and (or at-load? function-init?) (#{'def 'defonce 'declare 'defn 'defn- 'defmulti} operator))
+                            (record-var-visibility file operator form))]
               (reduce (fn [acc child]
                         (collect acc file child
                                  (and at-load?
@@ -1638,7 +1662,7 @@
       :else (conj names sym))))
 
 (defn- private-var-meta? [target]
-  (some-> (metadata-attribute target :private) parse/node->data boolean))
+  (private-definition? target nil nil false))
 
 (defn- public-source-names [file]
   (reduce (fn [names form]

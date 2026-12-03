@@ -3989,14 +3989,21 @@
   (let [file (:file ctx) env (:env ctx)
         r (env/resolve-sym file sym)]
     (if-let [n (some-> (namespace r) symbol)]
-      (let [ty (lookup-var-type ctx r)
+      (let [private-site (when (and (not= n (:ns file)) (not (:var-reference? ctx))
+                                    (contains? (:nss env) n))
+                           (get-in env [:var-declarations r :private-declaration]))
+            ty (when-not private-site (lookup-var-type ctx r))
             names (or (core/stdlib-publics n) (get-in env [:ns-defs n]))]
-        (when (and names (not ty) (not (contains? names (symbol (name r)))))
+        (cond
+          private-site (report! ctx node "TSP2305" (str "Var " r " is private")
+                                :related [(assoc private-site :message "private declaration")])
+          (and names (not ty) (not (contains? names (symbol (name r)))))
           (if (core/stdlib-private? r)
             (when-not (or (:var-reference? ctx) (= n (:ns file)))
               (report! ctx node "TSP2305" (str "Var " r " is private")))
             (report! ctx node "TSP2305" (str n " has no var " (name r) (hint-suffix (symbol (name r)) names)))))
-        {:sym r :type ty :known-ns? (boolean names)})
+        (cond-> {:sym r :type ty :known-ns? (boolean names)}
+          private-site (assoc :private? true)))
       (let [local (symbol (str (:ns file)) (name r))]
         (if (or (contains? (:var-declarations env) local) (get-in env [:vars local])
                 (contains? (:var-imports env) local) (contains? (:macros env) local))
@@ -4040,7 +4047,7 @@
       (when (= :extern (get-in ctx [:env :vars full :source])) (coverage/trusted! ctx :extern))
       (when (and (= :call kind) (= :trusted (get-in ctx [:env :guards full :mode])))
         (coverage/trusted! ctx :trusted-guard)))
-    (if (and tracks-root? (not (root-initialized? ctx full initializers node)))
+    (if (and (not (:private? resolved)) tracks-root? (not (root-initialized? ctx full initializers node)))
       (do (when-not (contains? (:possible-bindings ctx) sym)
             (report-unbound-var! ctx node full))
           (assoc resolved :type t/unknown))

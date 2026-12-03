@@ -578,7 +578,7 @@ Numbers match TypeScript only where the meaning matches.
 | Code | Meaning |
 |---|---|
 | `TSP2304` | no type for a qualified key |
-| `TSP2305` | the namespace has no such var |
+| `TSP2305` | the Var does not exist in the namespace or is private |
 | `TSP231-01` | invalid or unresolved generic upper bound |
 | `TSP232-01` | invalid associated type, receiver, slot, or method declaration |
 | `TSP2322` | value is not assignable to the declared type (also: hint contradicts the type) |

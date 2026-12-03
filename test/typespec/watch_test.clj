@@ -64,6 +64,38 @@
         (Files/deleteIfExists linked)
         (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file true))))))
 
+(deftest polling-snapshots-track-source-and-project-inputs
+  (let [attrs (make-array FileAttribute 0)
+        root (Files/createTempDirectory "typespec-polling-inputs" attrs)
+        source (.resolve root "src")
+        file (.resolve source "entry.clj")
+        config (.resolve root "typespec.edn")
+        stamp (partial #'watch/path-stamp (contains? (.supportedFileAttributeViews (FileSystems/getDefault)) "unix"))
+        inputs {:sources [(.toFile source)] :files [(.toFile config)]}
+        snapshot #(#'watch/polling-snapshot inputs stamp)]
+    (try
+      (let [missing (snapshot)]
+        (is (= {source nil} (:directories missing)))
+        (is (= {config nil} (:files missing)))
+        (Files/createDirectory source attrs)
+        (is (#'watch/stamps-changed? (:directories missing) stamp)))
+      (spit (.toFile file) "(ns entry)")
+      (let [initial (snapshot)]
+        (spit (.toFile (.resolve source "notes.edn")) "{:hi 1}")
+        (is (= (:files initial) (:files (snapshot))))
+        (spit (.toFile file) "(ns entry)\n(inc :x)")
+        (is (#'watch/stamps-changed? (:files initial) stamp)))
+      (let [before (snapshot)
+            nested (.resolve source "nested")
+            new-file (.resolve nested "source.cljc")]
+        (Files/createDirectory nested attrs)
+        (spit (.toFile new-file) "(ns nested.source)")
+        (is (contains? (:files (snapshot)) new-file))
+        (is (= (:files before) (dissoc (:files (snapshot)) new-file)))
+        (spit (.toFile config) "{:paths [\"src\"]}")
+        (is (#'watch/stamps-changed? (:files before) stamp)))
+      (finally (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file true))))))
+
 (deftest watch-rebinds-replaced-directory-targets
   (let [attrs (make-array FileAttribute 0)
         no-link-options (make-array LinkOption 0)

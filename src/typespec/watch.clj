@@ -14,18 +14,28 @@
                                       StandardWatchEventKinds/ENTRY_MODIFY
                                       StandardWatchEventKinds/ENTRY_DELETE]))
 (def ^:private settle-nanos (* 75 1000000))
+(def ^:private active-poll-nanos (* 125 1000000))
+(def ^:private idle-poll-nanos (* 500 1000000))
+(def ^:private active-poll-window-nanos (* 2 1000000000))
+(def ^:private maximum-poll-nanos (* 2 1000000000))
+
+(defn- absolute-path [file]
+  (.normalize (.toAbsolutePath (.toPath (io/file file)))))
 
 (defn- watch-paths [files]
   (into #{}
         (mapcat (fn [file]
                   (let [^File file (io/file file)
-                        path (.normalize (.toAbsolutePath (.toPath file)))]
+                        path (absolute-path file)]
                     (try [path (.toPath (.getCanonicalFile file))]
                          (catch IOException _ [path])))))
         files))
 
 (defn- directory? [^Path path]
   (Files/isDirectory path default-link-options))
+
+(defn- source-input? [^Path path]
+  (re-find #"\.(cljc?|types\.edn)$" (str (.getFileName path))))
 
 (defn- containing-directory [^Path path]
   (loop [candidate (.getParent path)]
@@ -83,7 +93,7 @@
         (or (some (fn [^Path input] (.startsWith input path)) files)
             (some (fn [^Path source] (.startsWith source path)) sources)
             (and (some (fn [^Path source] (.startsWith path source)) sources)
-                 (or (re-find #"\.(cljc?|types\.edn)$" (str (.getFileName path)))
+                 (or (source-input? path)
                      (contains? watched path)
                      (and (= StandardWatchEventKinds/ENTRY_CREATE kind) (directory? path)))))))))
 
@@ -107,14 +117,78 @@
         (settle! watcher)
         (recur)))))
 
+(defn- polling-paths [{:keys [sources files]}]
+  (let [sources (map absolute-path sources)]
+    (reduce (fn [paths source]
+              (source-tree/reduce-paths source
+                                        (fn [paths path directory?]
+                                          (cond directory? (update paths :directories conj path)
+                                                (source-input? path) (update paths :files conj path)
+                                                :else paths))
+                                        paths))
+            {:directories (set sources) :files (into #{} (map absolute-path) files)}
+            sources)))
+
+(defn- path-stamp [unix? ^Path path]
+  (try
+    (if unix?
+      (Files/readAttributes path "unix:fileKey,lastModifiedTime,size,ctime" default-link-options)
+      (let [^BasicFileAttributes attrs (Files/readAttributes path BasicFileAttributes default-link-options)]
+        [(.fileKey attrs) (.lastModifiedTime attrs) (.size attrs)]))
+    (catch IOException _ nil)))
+
+(defn- polling-snapshot [inputs stamp]
+  (update-vals (polling-paths inputs) #(into {} (map (fn [path] [path (stamp path)])) %)))
+
+(defn- stamps-changed? [stamps stamp]
+  (some (fn [[^Path path before]]
+          (if before
+            (not= before (stamp path))
+            (and (Files/exists path default-link-options) (some? (stamp path)))))
+        stamps))
+
+(defn- wait-for-poll-change! [inputs initial stamp]
+  (let [last-check (System/nanoTime)]
+    (loop [snapshot initial delay active-poll-nanos]
+      (.sleep TimeUnit/NANOSECONDS delay)
+      (let [started (System/nanoTime)
+            changed? (stamps-changed? (:files snapshot) stamp)
+            ;; Directory changes can introduce new sources. Refresh the index to
+            ;; check whether a tracked file changed, ignoring unrelated entries.
+            next (if (and (not changed?) (stamps-changed? (:directories snapshot) stamp))
+                   (polling-snapshot inputs stamp)
+                   snapshot)]
+        (if (or changed? (not= (:files snapshot) (:files next)))
+          (.sleep TimeUnit/NANOSECONDS settle-nanos)
+          (let [now (System/nanoTime)
+                active? (< (- now last-check) active-poll-window-nanos)
+                floor (if active? active-poll-nanos idle-poll-nanos)
+                scan-delay (* (if active? 8 16) (- now started))]
+            (recur next (min maximum-poll-nanos (max floor scan-delay)))))))))
+
+(defn- watch-polling! [filesystem target-inputs check!]
+  (let [stamp (partial path-stamp (contains? (.supportedFileAttributeViews ^java.nio.file.FileSystem filesystem) "unix"))]
+    (loop []
+      (let [inputs (target-inputs)
+            snapshot (polling-snapshot inputs stamp)]
+        (check!)
+        (wait-for-poll-change! inputs snapshot stamp)
+        (recur)))))
+
+(defn- watch-native! [watcher target-inputs check!]
+  (loop [watched nil]
+    (let [{:keys [sources files]} (target-inputs)
+          targets {:sources (watch-paths sources) :files (watch-paths files)}
+          watched (refresh-watches! watcher watched targets)]
+      (check!)
+      (wait-for-change! watcher targets watched)
+      (recur watched))))
+
 (defn watch!
   "Calls check! initially and after relevant changes. Targets are refreshed before each check."
   [target-inputs check!]
-  (with-open [watcher (.newWatchService (FileSystems/getDefault))]
-    (loop [watched nil]
-      (let [{:keys [sources files]} (target-inputs)
-            targets {:sources (watch-paths sources) :files (watch-paths files)}
-            watched (refresh-watches! watcher watched targets)]
-        (check!)
-        (wait-for-change! watcher targets watched)
-        (recur watched)))))
+  (let [filesystem (FileSystems/getDefault)]
+    (with-open [watcher (.newWatchService filesystem)]
+      (if (= "PollingWatchService" (.getSimpleName (class watcher)))
+        (watch-polling! filesystem target-inputs check!)
+        (watch-native! watcher target-inputs check!)))))

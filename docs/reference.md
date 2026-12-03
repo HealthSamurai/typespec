@@ -464,6 +464,8 @@ each check is one line. `watch` reuses parsed sources while their bytes stay
 unchanged. Both `check` and `watch` report source syntax errors with their
 file and position and continue checking the remaining files.
 Other read failures produce an `error` string in `watch`.
+With OpenJDK's polling WatchService, `watch` adapts the polling interval to
+the time needed to scan project inputs and slows down during idle periods.
 
 With `type-at --stdin`, the location's file is read from a UTF-8 buffer.
 The checker resolves types against the rest of the project, including for a

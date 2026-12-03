@@ -117,6 +117,20 @@
       (is (= "error" (get-in json [:suppressed 0 :diagnostic :severity])))
       (is (= [3 7] (get-in json [:suppressed 0 :directive :range :start]))))))
 
+(deftest ignores-apply-only-in-their-own-file
+  (let [prefix "#_(t/ignore TSP2345 \"first file only\") "
+        form "(inc \"bad\")"
+        files [(parse/parse-string "src/a.clj" (str "(ns a)\n" prefix form))
+               (parse/parse-string "src/b.clj" (str "(ns b)\n" (apply str (repeat (count prefix) \space)) form))]
+        {:keys [diagnostics ignore-audit]} (check/check-files files {:audit-ignores true})
+        [visible] diagnostics
+        [{:keys [diagnostic directive]}] (:suppressed ignore-audit)]
+    (is (= ["src/b.clj"] (mapv :file diagnostics)))
+    (is (= "TSP2345" (:code visible) (:code diagnostic)))
+    (is (= (:pos visible) (:pos diagnostic)))
+    (is (= "src/a.clj" (:file diagnostic) (:file directive)))
+    (is (= 1 (:used ignore-audit)))))
+
 (deftest nil-to-string-lint-uses-resolved-calls-and-current-types
   (let [api (parse/parse-string "src/api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::nullable (s/nilable string?))

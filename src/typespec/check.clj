@@ -20471,7 +20471,7 @@
               (not (or problem blocked?)) (update :valid conj entry)))))
     {:count 0 :valid [] :invalid []}
     (for [f files form (:forms f)
-          node (tree-seq #(seq (directive-children f %)) #(directive-children f %) form)
+          node (tree-seq (comp seq :children) #(directive-children f %) form)
           d (:directives node)
           :when (= 't/ignore (:val (first (:children d))))]
       [(:file f) node d])))
@@ -20482,6 +20482,17 @@
          (not (neg? (compare (start pos) (start outer))))
          (neg? (compare (start pos) (end outer)))
          (not (pos? (compare (end pos) (end outer)))))))
+
+(defn- match-ignores [diagnostics ignores forbidden]
+  (let [ignores-by-file (group-by :file ignores)]
+    (mapv (fn [{:keys [file code pos] :as diagnostic}]
+            [diagnostic (when-not (contains? forbidden code)
+                          (some (fn [ignore]
+                                  (when (and (or (nil? (:code ignore)) (= code (:code ignore)))
+                                             (inside? pos (:pos ignore)))
+                                    ignore))
+                                (get ignores-by-file file)))])
+          (distinct diagnostics))))
 
 (defn- diag-id [d]
   (let [identity [(:code d) (str (:file d))
@@ -20623,11 +20634,7 @@
             ;; Inner ranges win; equal ranges retain source directive order.
             ignores (sort-by (fn [i] [(- (or (:row (:pos i)) 0)) (- (or (:col (:pos i)) 0))
                                      (:end-row (:pos i)) (:end-col (:pos i))]) valid)
-            hit (fn [d] (when-not (contains? forbidden (:code d))
-                          (first (filter #(and (= (:file %) (:file d))
-                                               (or (nil? (:code %)) (= (:code %) (:code d)))
-                                               (inside? (:pos d) (:pos %))) ignores))))
-            matches (mapv (juxt identity hit) (distinct (concat @*diags* diagnostics)))
+            matches (match-ignores (concat @*diags* diagnostics) ignores forbidden)
             used (into #{} (keep second) matches)
             unmatched (keep (fn [[diagnostic directive]] (when-not directive diagnostic)) matches)
             unused (for [i ignores :when (not (used i))]

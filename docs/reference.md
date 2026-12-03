@@ -487,12 +487,15 @@ stdin to stop the session.
 {"id":1,"command":"check"}
 {"id":2,"command":"type-at","file":"src/app/p.clj","line":14,"column":9}
 {"id":3,"command":"check","file":"src/app/p.clj","text":"(ns app.p)\n(inc :wrong)"}
+{"id":4,"command":"check","buffers":{"src/app/p.clj":"(ns app.p)","src/app/view.clj":"(ns app.view (:require [app.p]))"}}
 ```
 
-Both commands accept one unsaved buffer as `file` and `text`. Buffer requests
-use the supplied text in memory and leave the project's baseline and disk cache
-untouched. Requests without `text` read saved files. An invalid request returns
-an `error` string and the session continues.
+Both commands accept unsaved source text. Send one buffer as `file` and
+`text`, or use `buffers` to map several project paths to their current text.
+For `type-at`, `file` identifies the source under the cursor. A buffer
+request checks the supplied files together with the project's saved sources.
+It skips baseline comparison and disk cache publication. An invalid request
+returns an `error` string and the session continues.
 
 `contracts-diff` checks public callable contracts and named `s/or` tags
 between two source roots. A breaking change exits with status 1.

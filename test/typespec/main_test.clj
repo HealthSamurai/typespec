@@ -91,13 +91,13 @@
         saved "(ns sample)\n(inc 1)\n"
         buffer "(ns sample (:require [overlay.api :as api]))\n(api/title)\n"
         snapshot (edits/source-snapshot (.getBytes buffer StandardCharsets/UTF_8))
-        overlay (fn [file] (main/run-check root nil {::main/source-buffer {:file file :snapshot snapshot}}))]
+        overlay (fn [file] (main/run-check root nil {::main/source-buffers {file snapshot}}))]
     (try
       (io/make-parents api)
       (spit api "(ns overlay.api)\n(defn title {:t/sig '[:-> string?]} [] \"é\")")
       (spit existing saved)
       (let [replaced (overlay "./src/entry.clj")
-            info (main/type-info-at replaced (::main/buffer-file replaced) 2 1)]
+            info (main/type-info-at replaced "src/entry.clj" 2 1)]
         (is (= 2 (:files replaced)))
         (is (= {:file "src/entry.clj" :type "string?" :file_sha (:sha256 snapshot)}
                (select-keys info [:file :type :file_sha])))
@@ -220,4 +220,49 @@
         (is (not (.exists (io/file root ".typespec/check-cache.edn"))))
         (is (nil? (:partial complete)))
         (is (= (edits/text-sha repaired) (:file_sha complete))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest editor-requests-can-overlay-multiple-source-files
+  (let [root (.toFile (Files/createTempDirectory "typespec-editor-buffers" (make-array FileAttribute 0)))
+        provider "src/api.clj"
+        client "src/client.clj"
+        saved "(ns buffers.api)\n(defn title {:t/sig '[:-> string?]} [] \"text\")"
+        changed "(ns buffers.api)\n\n(defn title {:t/sig '[:-> int?]} [] 3)"
+        unsaved "(ns buffers.client (:require [buffers.api :as api]))\n(inc (api/title))"
+        buffers {provider changed client unsaved}
+        query {:command "type-at" :file "./src/client.clj" :line 2 :column 7}
+        input (str/join "\n" (map json/write-str
+                                   [(assoc query :buffers buffers)
+                                    {:command "check" :buffers buffers}
+                                    {:command "check" :buffers {provider changed "./src/api.clj" saved}}
+                                    {:command "check" :buffers [client unsaved]}
+                                    (assoc query :text unsaved)
+                                    (assoc query :line 90 :buffers buffers)
+                                    (assoc query :line 90 :file "./src/api.clj")]))]
+    (try
+      (io/make-parents (io/file root provider))
+      (spit (io/file root provider) saved)
+      (spit (io/file root "typespec.edn") "{:baseline \"unused.edn\" :incremental true}")
+      (let [output (with-out-str (with-in-str input (#'main/serve! root nil {})))
+            [hover check duplicate invalid single empty-buffer empty-saved]
+            (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))]
+        (is (= "int?" (:type hover)))
+        (is (= [3 7] (get-in hover [:definitions 0 :range :start])))
+        (is (= provider (get-in hover [:definitions 0 :file])))
+        (is (= client (:file hover)))
+        (is (= (edits/text-sha unsaved) (:file_sha hover)))
+        (is (empty? (:diagnostics check)))
+        (is (nil? (:baseline check)))
+        (is (nil? (:incremental check)))
+        (is (re-find #"multiple buffers for source file" (:error duplicate)))
+        (is (= "buffers must be an object mapping file names to text" (:error invalid)))
+        (is (= "string?" (:type single)))
+        (is (= [2 7] (get-in single [:definitions 0 :range :start])))
+        (is (= {:file client :type nil :file_sha (edits/text-sha unsaved)}
+               (select-keys empty-buffer [:file :type :file_sha])))
+        (is (= {:file "./src/api.clj" :type nil}
+               (select-keys empty-saved [:file :type :file_sha])))
+        (is (= saved (slurp (io/file root provider))))
+        (is (not (.exists (io/file root client))))
+        (is (not (.exists (io/file root ".typespec/check-cache.edn")))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))

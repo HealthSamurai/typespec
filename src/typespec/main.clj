@@ -203,27 +203,35 @@
             (when (.exists file)
               (some #(when (= canonical (.getCanonicalPath (io/file %))) %) sources))))))
 
+(defn- resolve-source-buffers [root sources buffers]
+  (reduce-kv (fn [overrides name snapshot]
+               (let [path (local-file root name)
+                     source (or (find-source-path sources (str path)) (str (.normalize (.toPath path))))]
+                 (when (contains? overrides source)
+                   (throw (ex-info (str "multiple buffers for source file " name) {})))
+                 (assoc overrides source snapshot)))
+             {} buffers))
+
 (defn- check-project [root paths cfg snapshot-mode]
   (let [snapshot? (some? snapshot-mode)
-        buffer (::source-buffer cfg)
+        buffers (::source-buffers cfg)
         location (::type-location cfg)
         parsed-sources (::parsed-sources cfg)
         decoded-cache (::decoded-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffer ::type-location ::decoded-cache)
+        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location ::decoded-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
         sources (source-files roots)
-        buffer-path (when buffer (str (local-file root (:file buffer))))
-        existing-path (when buffer-path (find-source-path sources buffer-path))
-        buffer-file (or existing-path buffer-path)
-        sources (if (and buffer-file (nil? existing-path)) (sort (cons buffer-file sources)) sources)
+        buffer-snapshots (when (seq buffers) (resolve-source-buffers root sources buffers))
+        sources (if buffer-snapshots (sort (into (set sources) (keys buffer-snapshots))) sources)
         type-file (when location
-                    (let [path (str (local-file root (:file location)))]
-                      (if (= path buffer-path) buffer-file (find-source-path sources path))))
-        overrides (cond-> (::source-overrides cfg) buffer-file (assoc buffer-file (:snapshot buffer)))
+                    (let [path (local-file root (:file location))]
+                      (or (find-source-path sources (str path))
+                          (some #{(str (.normalize (.toPath path)))} sources))))
+        overrides (merge (::source-overrides cfg) buffer-snapshots)
         coverage-files (when (::check/coverage cfg) (mapv parse-coverage-file sources))
-        capture-sources? (or (::capture-sources cfg) (some? buffer))
+        capture-sources? (or (::capture-sources cfg) (some? buffer-snapshots))
         incremental? (and (true? (:incremental cfg)) (::check/diagnostics-only cfg)
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
         read-opts {:hash? (or incremental? (some? parsed-sources))
@@ -287,8 +295,8 @@
                 (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
                 (assoc :files (count (or inputs files))))
       source-inputs (assoc ::source-inputs source-inputs)
-      buffer-file (assoc ::buffer-file (rel buffer-file))
       type-file (assoc ::type-file (rel type-file))
+      (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
       (and location (seq reader-diagnostics)) (assoc ::partial-source true)
       (seq (::check/definitions res)) (update ::check/definitions #(mapv (fn [entry] (update entry :file rel)) %))
       context (assoc ::edit-context context)
@@ -326,7 +334,8 @@
 (defn run-check
   "Checks source files under `paths`, resolving relative paths from `root`. Options override typespec.edn."
   [root paths opts]
-  (let [cfg (merge (load-config root) opts)
+  (let [cfg (cond-> (merge (load-config root) opts)
+              (seq (::source-buffers opts)) (assoc :baseline nil :incremental false))
         path (:baseline cfg)
         checked (check-project root paths cfg (when (some? path) :compare))]
     (cond-> (dissoc checked ::snapshot)
@@ -720,18 +729,15 @@
   (when-let [missing (first (remove #(.exists ^java.io.File (local-file root %)) paths))]
     (throw (ex-info (str "source path does not exist: " missing) {::usage-error true}))))
 
-(defn- with-source-buffer [opts file snapshot]
-  (cond-> opts
-    snapshot (assoc :baseline nil :incremental false ::source-buffer {:file file :snapshot snapshot})))
-
 (defn- type-at-report [root paths opts file row col]
   (let [result (when (and file (pos-int? row) (pos-int? col))
                  (run-check root paths (assoc opts ::type-location {:file file :row row :col col})))
-        buffer-file (::buffer-file result)
-        info (when-let [type-file (::type-file result)] (type-info-at result type-file row col))
+        type-file (::type-file result)
+        info (when type-file (type-info-at result type-file row col))
         definitions (::check/definitions result)
-        sha (get-in opts [::source-buffer :snapshot :sha256])
-        fallback (cond-> {:file (or buffer-file file) :type nil} sha (assoc :file_sha sha))]
+        sha (::buffer-sha result)
+        fallback (cond-> {:file file :type nil}
+                   sha (assoc :file type-file :file_sha sha))]
     (cond-> (assoc (or info fallback) :version 1)
       (::partial-source result) (assoc :partial true)
       (seq definitions) (assoc :definitions
@@ -748,7 +754,8 @@
                    (when-not (and file (pos-int? row) (pos-int? col))
                      (throw (ex-info "type-at --stdin requires FILE:LINE:COL" {::usage-error true})))
                    (edits/source-snapshot (.readAllBytes System/in)))
-        copts (cond-> (with-source-buffer copts file snapshot)
+        copts (cond-> copts
+                snapshot (assoc ::source-buffers {file snapshot})
                 (:json opts) (assoc ::capture-sources true ::check/capture-refinements true
                                     ::check/capture-definitions true))
         report (type-at-report root paths copts file row col)]
@@ -756,17 +763,33 @@
       (println (json/write-str report))
       (println (or (:type report) "no expression here")))))
 
+(defn- request-buffers [request]
+  (let [{:strs [buffers file text]} request
+        snapshot (fn [name content]
+                   (when-not (and (string? name) (not (str/blank? name)) (string? content))
+                     (throw (ex-info "buffers require nonempty file names and string contents" {})))
+                   (edits/source-snapshot (.getBytes ^String content StandardCharsets/UTF_8)))
+        snapshots (when (contains? request "buffers")
+                    (when-not (map? buffers)
+                      (throw (ex-info "buffers must be an object mapping file names to text" {})))
+                    (into {} (map (fn [[name content]] [name (snapshot name content)])) buffers))]
+    (if (contains? request "text")
+      (do
+        (when-not (and (string? file) (not (str/blank? file)) (string? text))
+          (throw (ex-info "text requires a file and a string buffer" {})))
+        (when (contains? snapshots file)
+          (throw (ex-info (str "multiple buffers for source file " file) {})))
+        (assoc snapshots file (snapshot file text)))
+      snapshots)))
+
 (defn- serve-request [root paths copts request]
-  (let [{:strs [command file line column text]} request
+  (let [{:strs [command file line column]} request
         file? (and (string? file) (not (str/blank? file)))
-        snapshot (when (contains? request "text")
-                   (when-not (and file? (string? text))
-                     (throw (ex-info "text requires a file and a string buffer" {})))
-                   (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8)))
-        opts (with-source-buffer copts file snapshot)]
+        buffers (request-buffers request)
+        opts (cond-> copts (seq buffers) (assoc ::source-buffers buffers))]
     (case command
       "check" (do
-                (when (and (contains? request "file") (nil? snapshot))
+                (when (and (contains? request "file") (not (contains? request "text")))
                   (throw (ex-info "check requires text when a file is supplied" {})))
                 (check-report (run-check root paths (assoc opts ::check/diagnostics-only true))))
       "type-at" (do

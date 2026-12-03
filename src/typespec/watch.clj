@@ -1,13 +1,13 @@
 (ns typespec.watch
   "Watch project inputs and run a check after a batch of file changes."
-  (:require [clojure.java.io :as io])
-  (:import [java.io File IOException UncheckedIOException]
-           [java.nio.file FileSystems FileVisitOption Files LinkOption NoSuchFileException Path
+  (:require [clojure.java.io :as io]
+            [typespec.source-tree :as source-tree])
+  (:import [java.io File IOException]
+           [java.nio.file FileSystems Files LinkOption NoSuchFileException Path
             StandardWatchEventKinds WatchEvent WatchKey WatchService]
            [java.util.concurrent TimeUnit]))
 
 (def ^:private default-link-options (make-array LinkOption 0))
-(def ^:private follow-links (into-array FileVisitOption [FileVisitOption/FOLLOW_LINKS]))
 (def ^:private watch-kinds (into-array java.nio.file.WatchEvent$Kind
                                      [StandardWatchEventKinds/ENTRY_CREATE
                                       StandardWatchEventKinds/ENTRY_MODIFY
@@ -32,17 +32,9 @@
       (if (directory? candidate) candidate (recur (.getParent candidate))))))
 
 (defn- source-directories [^Path path]
-  (if (directory? path)
-    (try
-      (with-open [walk (Files/walk path follow-links)]
-        (into [] (filter directory?) (iterator-seq (.iterator walk))))
-      ;; A directory can disappear between discovery and registration.
-      (catch NoSuchFileException _ [(containing-directory path)])
-      (catch UncheckedIOException e
-        (if (instance? NoSuchFileException (.getCause e))
-          [(containing-directory path)]
-          (throw e))))
-    [(containing-directory path)]))
+  (let [directories (source-tree/reduce-paths path (fn [dirs entry directory?]
+                                                     (cond-> dirs directory? (conj entry))) [])]
+    (or (seq directories) [(containing-directory path)])))
 
 (defn- refresh-watches! [^WatchService watcher previous {:keys [sources files]}]
   (let [directories (into #{} (remove nil?)

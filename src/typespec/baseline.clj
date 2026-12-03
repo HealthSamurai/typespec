@@ -53,7 +53,7 @@
            "core_types.clj" "coverage.clj" "destructuring.clj" "env.clj" "associated.clj" "edits.clj"
            "effects.clj" "externs.clj" "guards.clj" "incremental.clj" "java.clj" "length.clj"
            "literals.clj" "macro_contracts.clj" "main.clj" "parse.clj" "project_contracts.clj"
-           "recursive_types.clj" "refinements.clj" "schema_provider.clj" "solver.clj" "spec_conform.clj"
+           "recursive_types.clj" "refinements.clj" "schema_provider.clj" "solver.clj" "source_tree.clj" "spec_conform.clj"
            "stdlib-metadata.edn" "strict_namespaces.clj" "type_operators.clj" "types.clj"])
     (into (sorted-map) core/externs)]))
 

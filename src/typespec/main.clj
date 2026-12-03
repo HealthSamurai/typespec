@@ -18,14 +18,18 @@
             [typespec.contract-exports :as contract-exports]
             [typespec.schema-provider :as schema]
             [typespec.project-contracts :as project-contracts]
+            [typespec.source-tree :as source-tree]
             [typespec.watch :as watch])
+  (:import [java.nio.file Path])
   (:gen-class))
 
 (defn source-files [paths]
-  (->> paths
-       (mapcat #(file-seq (io/file %)))
-       (filter #(and (.isFile ^java.io.File %) (re-find #"\.cljc?$" (.getName ^java.io.File %))))
-       (map str) sort))
+  (let [add-source (fn [files ^Path path directory?]
+                     (if (and (not directory?) (re-find #"\.cljc?$" (str (.getFileName path))))
+                       (conj files (str path))
+                       files))]
+    (sort (reduce (fn [files path] (source-tree/reduce-paths (.toPath (io/file path)) add-source files))
+                  [] paths))))
 
 (defn- config-snapshot [root]
   (let [file (io/file root "typespec.edn")]

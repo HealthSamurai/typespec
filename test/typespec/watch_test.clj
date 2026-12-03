@@ -39,6 +39,30 @@
       (is (true? (#'watch/changed-input? targets watched root (event StandardWatchEventKinds/OVERFLOW nil))))
       (finally (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file true))))))
 
+(deftest source-discovery-skips-only-the-cyclic-directory
+  (let [attrs (make-array FileAttribute 0)
+        root (Files/createTempDirectory "typespec-source-links" attrs)
+        source (.resolve root "src")
+        nested (.resolve source "nested")
+        external (.resolve root "external")
+        back (.resolve nested "back")
+        linked (.resolve source "linked")]
+    (try
+      (when (.supportsFileAttributeView (Files/getFileStore root) "posix")
+        (Files/createDirectories nested attrs)
+        (Files/createDirectory external attrs)
+        (Files/createSymbolicLink back source attrs)
+        (Files/createSymbolicLink linked external attrs)
+        (spit (.toFile (.resolve nested "entry.clj")) "(ns nested.entry)")
+        (spit (.toFile (.resolve external "other.cljc")) "(ns other)")
+        (is (= (mapv str [(.resolve linked "other.cljc") (.resolve nested "entry.clj")])
+               (main/source-files [(.toFile source)])))
+        (is (= #{source nested linked} (set (#'watch/source-directories source)))))
+      (finally
+        (Files/deleteIfExists back)
+        (Files/deleteIfExists linked)
+        (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file true))))))
+
 (deftest watch-retains-only-current-parsed-sources
   (let [root (.toFile (Files/createTempDirectory "typespec-watch-parses" (make-array FileAttribute 0)))
         a (io/file root "src/a.clj")

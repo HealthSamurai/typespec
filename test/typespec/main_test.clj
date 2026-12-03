@@ -1,8 +1,11 @@
 (ns typespec.main-test
-  (:require [clojure.java.io :as io]
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [typespec.edits :as edits]
-            [typespec.main :as main])
+            [typespec.main :as main]
+            [typespec.parse :as parse])
   (:import [java.nio.charset StandardCharsets]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
@@ -40,6 +43,45 @@
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"project root is not a directory"
                             (#'main/validate-check-paths! file [])))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest serve-reports-each-request-and-reuses-unchanged-asts
+  (let [root (.toFile (Files/createTempDirectory "typespec-editor-session" (make-array FileAttribute 0)))
+        entry (io/file root "src/entry.clj")
+        saved "(ns entry)\n(inc 1)"
+        buffer "(ns entry)\n(do (inc :x) (str :label))"
+        type-request {:command "type-at" :file "src/entry.clj" :line 2 :column 1}
+        input (str/join "\n" [(json/write-str {:id 1 :command "check"})
+                              (json/write-str (assoc type-request :id 2 :text buffer))
+                              (json/write-str {:id 3 :command "check" :file "src/entry.clj" :text buffer})
+                              "{\"id\":4,\"command\":\"check\"} {}"
+                              (json/write-str (assoc type-request :id 5 :column 0))
+                              (json/write-str (assoc type-request :id "disk"))])
+        calls (atom [])
+        parse-source parse/parse-string]
+    (try
+      (io/make-parents entry)
+      (spit entry saved)
+      (spit (io/file root "src/other.clj") "(ns other)\n(inc 2)")
+      (let [output (with-redefs [parse/parse-string (fn [file text]
+                                                     (swap! calls conj [file text])
+                                                     (parse-source file text))]
+                     (with-out-str (with-in-str input (#'main/serve! root nil {}))))
+            [initial hover edited malformed bad-position disk :as responses]
+            (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))]
+        (is (= [1 2 3 nil 5 "disk"] (mapv :id responses)))
+        (is (every? #(= 1 (:version %)) responses))
+        (is (empty? (:diagnostics initial)))
+        (is (= "[:string {:min 6, :max 6}]" (:type hover)))
+        (is (= (edits/text-sha buffer) (:file_sha hover)))
+        (is (= ["TSP2345"] (mapv :code (:diagnostics edited))))
+        (is (= "expected one JSON request object" (:error malformed)))
+        (is (= "type-at requires file, line, and column" (:error bad-position)))
+        (is (= "int?" (:type disk)))
+        (is (= [saved buffer saved] (mapv second (filter #(= (str entry) (first %)) @calls))))
+        (is (= 4 (count @calls)))
+        (is (= saved (slurp entry)))
+        (is (not (.exists (io/file root ".typespec/check-cache.edn")))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
 (deftest type-at-can-check-an-unsaved-source-snapshot
   (let [root (.toFile (Files/createTempDirectory "typespec-source-buffer" (make-array FileAttribute 0)))

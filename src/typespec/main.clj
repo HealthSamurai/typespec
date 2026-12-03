@@ -1,5 +1,5 @@
 (ns typespec.main
-  "Command line: check, watch, sig, type-at."
+  "Command line and editor integration."
   (:require [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -20,7 +20,8 @@
             [typespec.project-contracts :as project-contracts]
             [typespec.source-tree :as source-tree]
             [typespec.watch :as watch])
-  (:import [java.nio.file Path])
+  (:import [java.nio.charset StandardCharsets]
+           [java.nio.file Path])
   (:gen-class))
 
 (defn source-files [paths]
@@ -154,7 +155,7 @@
   (try
     (if (or hash? capture-sources?)
       (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))
-            hash (when hash? (if override (baseline/fingerprint text) sha256))
+            hash (when hash? (if override (edits/text-sha text) sha256))
             source (if (and previous (= hash (:hash previous)))
                      (:source previous)
                      (parse/parse-string file text))]
@@ -173,9 +174,11 @@
 
 (defn- find-source-path [sources path]
   (or (some #{path} sources)
-      (let [canonical (.getCanonicalPath (io/file path))]
+      (let [file (io/file path)
+            canonical (.getCanonicalPath file)]
         (or (some #{canonical} sources)
-            (some #(when (= canonical (.getCanonicalPath (io/file %))) %) sources)))))
+            (when (.exists file)
+              (some #(when (= canonical (.getCanonicalPath (io/file %))) %) sources))))))
 
 (defn- check-project [root paths cfg snapshot?]
   (let [buffer (::source-buffer cfg)
@@ -600,6 +603,12 @@
             (throw (ex-info (str "unknown option " a) {::usage-error true}))
             (recur (rest args) opts (conj rest-args a))))))))
 
+(defn- check-report [res]
+  (cond-> (merge {:version 1 :diagnostics (mapv diag->json (:diagnostics res)) :trust (:trust res)}
+                 (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
+    (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
+    (:baseline res) (assoc :baseline (baseline->json (:baseline res)))))
+
 (defn- check-and-print [root paths opts copts]
   (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true)
                                     (:json opts) (assoc ::capture-sources true)))
@@ -610,11 +619,7 @@
         failed-scope? (some #(#{:failed :incomplete} (:status %)) scopes)
         errors (count (filter #(= :error (:severity %)) ds))]
     (if (:json opts)
-      (println (json/write-str
-                (cond-> (merge {:version 1 :diagnostics (mapv diag->json ds) :trust (:trust res)}
-                               (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
-                  audit (assoc :ignore-audit (ignore-audit->json audit))
-                  gate (assoc :baseline (baseline->json gate)))))
+      (println (json/write-str (check-report res)))
       (do (run! #(println (format-diagnostic %)) ds)
           (println)
           (let [{:keys [cast any ignore guard]} (:trust res)]
@@ -676,32 +681,75 @@
   (when-let [missing (first (remove #(.exists ^java.io.File (local-file root %)) paths))]
     (throw (ex-info (str "source path does not exist: " missing) {::usage-error true}))))
 
-(defn- type-at-cli [root [position & paths] opts copts]
-  (let [[_ file row col] (re-matches #"(.+):(\d+):(\d+)" (or position ""))
-        row (some-> row parse-long)
-        col (some-> col parse-long)
-        position? (and file (pos-int? row) (pos-int? col))
-        snapshot (when (:stdin opts)
-                   (when-not position?
-                     (throw (ex-info "type-at --stdin requires FILE:LINE:COL" {::usage-error true})))
-                   (edits/source-snapshot (.readAllBytes System/in)))
-        result (when position?
-                 (run-check root paths
-                            (cond-> copts
-                              (:json opts) (assoc ::capture-sources true ::check/capture-refinements true)
-                              snapshot (assoc :baseline nil ::source-buffer {:file file :snapshot snapshot}))))
+(defn- with-source-buffer [opts file snapshot]
+  (cond-> opts
+    snapshot (assoc :baseline nil :incremental false ::source-buffer {:file file :snapshot snapshot})))
+
+(defn- type-at-report [root paths opts file row col]
+  (let [result (when (and file (pos-int? row) (pos-int? col)) (run-check root paths opts))
         buffer-file (::buffer-file result)
-        info (when position?
+        info (when result
                (if buffer-file
                  (type-info-at result buffer-file row col)
                  (or (type-info-at result file row col)
                      (type-info-at result ((project-relative root) (.getCanonicalPath (local-file root file)))
-                                   row col))))]
+                                   row col))))
+        sha (get-in opts [::source-buffer :snapshot :sha256])
+        fallback (cond-> {:file (or buffer-file file) :type nil} sha (assoc :file_sha sha))]
+    (assoc (or info fallback) :version 1)))
+
+(defn- type-at-cli [root [position & paths] opts copts]
+  (let [[_ file row col] (re-matches #"(.+):(\d+):(\d+)" (or position ""))
+        row (some-> row parse-long)
+        col (some-> col parse-long)
+        snapshot (when (:stdin opts)
+                   (when-not (and file (pos-int? row) (pos-int? col))
+                     (throw (ex-info "type-at --stdin requires FILE:LINE:COL" {::usage-error true})))
+                   (edits/source-snapshot (.readAllBytes System/in)))
+        copts (cond-> (with-source-buffer copts file snapshot)
+                (:json opts) (assoc ::capture-sources true ::check/capture-refinements true))
+        report (type-at-report root paths copts file row col)]
     (if (:json opts)
-      (let [fallback (cond-> {:file (or buffer-file file) :type nil}
-                       snapshot (assoc :file_sha (:sha256 snapshot)))]
-        (println (json/write-str (assoc (or info fallback) :version 1))))
-      (println (or (:type info) "no expression here")))))
+      (println (json/write-str report))
+      (println (or (:type report) "no expression here")))))
+
+(defn- serve-request [root paths copts request]
+  (let [{:strs [command file line column text]} request
+        file? (and (string? file) (not (str/blank? file)))
+        snapshot (when (contains? request "text")
+                   (when-not (and file? (string? text))
+                     (throw (ex-info "text requires a file and a string buffer" {})))
+                   (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8)))
+        opts (with-source-buffer copts file snapshot)]
+    (case command
+      "check" (do
+                (when (and (contains? request "file") (nil? snapshot))
+                  (throw (ex-info "check requires text when a file is supplied" {})))
+                (check-report (run-check root paths (assoc opts ::check/diagnostics-only true))))
+      "type-at" (do
+                    (when-not (and file? (pos-int? line) (pos-int? column))
+                      (throw (ex-info "type-at requires file, line, and column" {})))
+                    (type-at-report root paths (assoc opts ::check/capture-refinements true) file line column))
+      (throw (ex-info "expected command check or type-at" {})))))
+
+(defn- serve-response [root paths copts line]
+  (let [request (try (json/read-str line :extra-data-fn json/on-extra-throw)
+                     (catch Exception _ nil))
+        id (get request "id")]
+    (assoc (try
+             (when-not (map? request)
+               (throw (ex-info "expected one JSON request object" {})))
+             (serve-request root paths copts request)
+             (catch InterruptedException e (throw e))
+             (catch Exception e
+               {:version 1 :error (or (ex-message e) (.getSimpleName (class e)))}))
+           :id id)))
+
+(defn- serve! [root paths copts]
+  (let [opts (assoc copts ::parsed-sources (atom {}) ::capture-sources true)]
+    (doseq [line (line-seq (io/reader *in*))]
+      (println (json/write-str (serve-response root paths opts line)))
+      (flush))))
 
 (defn- dispatch-command [opts cmd more]
   (when (and (:stdin opts) (not= "type-at" cmd))
@@ -719,6 +767,9 @@
                   (watch/watch! (watch-targets root more) #(watch-check root more opts watch-opts))
                   (catch InterruptedException _ nil)
                   (finally (shutdown-agents))))
+      "serve" (try
+                (serve! root more copts)
+                (finally (shutdown-agents)))
       "baseline" (let [status (try
                                 (prn (run-baseline root more copts))
                                 0
@@ -786,6 +837,7 @@
 (defn- print-usage []
   (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
+  (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec baseline [paths] [--root dir] > baseline.edn")
   (println "       typespec coverage [paths] [--json] [--trust] [--root dir]")
   (println "       typespec schema generate|verify [paths] [--root dir] [--json]")

@@ -465,6 +465,22 @@ With `type-at --stdin`, the location's file is read from a UTF-8 buffer.
 The checker resolves types against the rest of the project, including for a
 file that has yet to be saved. `file_sha` identifies the supplied bytes.
 
+`typespec serve [paths] [--root dir]` keeps a checker process open for editors.
+Send one JSON object per line and read one response per request. Each response
+adds the request's `id` to the corresponding command's JSON payload. Close
+stdin to stop the session.
+
+```json
+{"id":1,"command":"check"}
+{"id":2,"command":"type-at","file":"src/app/p.clj","line":14,"column":9}
+{"id":3,"command":"check","file":"src/app/p.clj","text":"(ns app.p)\n(inc :wrong)"}
+```
+
+Both commands accept one unsaved buffer as `file` and `text`. Buffer requests
+use the supplied text in memory and leave the project's baseline and disk cache
+untouched. Requests without `text` read saved files. An invalid request returns
+an `error` string and the session continues.
+
 `contracts-diff` checks public callable contracts and named `s/or` tags
 between two source roots. A breaking change exits with status 1.
 Inconclusive comparisons are reported in `changes`. The report includes

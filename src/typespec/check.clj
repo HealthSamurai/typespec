@@ -20462,39 +20462,50 @@
                        (or (opaque-declarations head) (#{'quote 'set! 'var} head)))))
     (:children node)))
 
+(defn- collect-ignore [acc file node directive forbidden]
+  (let [args (rest (:children directive))
+        broad? (and (= 1 (count args)) (= :str (:op (first args))))
+        code-node (when-not broad? (first args))
+        code (when (= :sym (:op code-node)) (str (:val code-node)))
+        reason (if broad? (first args) (second args))
+        problem (cond
+                  (:missing-directive-target node) "t/ignore has no following form"
+                  (not (or broad? (= 2 (count args)))) "t/ignore requires [CODE] and a nonblank string reason"
+                  (or (not= :str (:op reason)) (str/blank? (:val reason))) "t/ignore requires a nonblank string reason"
+                  (and (not broad?) (not (known-diagnostic-codes code))) (str "unknown t/ignore code: " (parse/unparse code-node)))
+        blocked? (contains? forbidden code)
+        entry {:file file :pos (:pos node) :at (:pos directive) :code code :reason (:val reason)}
+        diagnostic {:severity :error :file file :pos (:pos directive)}]
+    (-> (update acc :count inc)
+        (cond->
+          problem (update :invalid conj (assoc diagnostic :code "TSP830-01" :message problem))
+          (and (not problem) blocked?)
+          (update :invalid conj (assoc diagnostic :code "TSP830-02"
+                                       :message (str code " cannot be suppressed with t/ignore")))
+          (not (or problem blocked?)) (update :valid conj entry)))))
+
+(defn- collect-file-ignores [initial file forbidden]
+  (loop [pending (when-let [forms (seq (:forms file))] (list forms))
+         acc initial]
+    (if-let [nodes (first pending)]
+      (let [node (first nodes)
+            siblings (next nodes)
+            children (when (seq (:children node)) (seq (directive-children file node)))
+            acc (if-let [directives (seq (:directives node))]
+                  (reduce (fn [found directive]
+                            (if (= 't/ignore (:val (first (:children directive))))
+                              (collect-ignore found (:file file) node directive forbidden)
+                              found))
+                          acc directives)
+                  acc)]
+        (recur (cond-> (next pending) siblings (conj siblings) children (conj children)) acc))
+      acc)))
+
 (defn- collect-ignores
   "Collect once from source AST, excluding data and opaque declaration contents.
   Invalid directives never enter matching and cannot themselves be ignored."
   [files forbidden]
-  (reduce
-    (fn [acc [file node d]]
-      (let [args (rest (:children d))
-            broad? (and (= 1 (count args)) (= :str (:op (first args))))
-            code-node (when-not broad? (first args))
-            code (when (= :sym (:op code-node)) (str (:val code-node)))
-            reason (if broad? (first args) (second args))
-            problem (cond
-                      (:missing-directive-target node) "t/ignore has no following form"
-                      (not (or broad? (= 2 (count args)))) "t/ignore requires [CODE] and a nonblank string reason"
-                      (or (not= :str (:op reason)) (str/blank? (:val reason))) "t/ignore requires a nonblank string reason"
-                      (and (not broad?) (not (known-diagnostic-codes code))) (str "unknown t/ignore code: " (parse/unparse code-node)))
-            blocked? (contains? forbidden code)
-            entry {:file file :pos (:pos node) :at (:pos d) :code code :reason (:val reason)}
-            diagnostic {:severity :error :file file :pos (:pos d)}]
-        (-> acc
-            (update :count inc)
-            (cond->
-              problem (update :invalid conj (assoc diagnostic :code "TSP830-01" :message problem))
-              (and (not problem) blocked?)
-              (update :invalid conj (assoc diagnostic :code "TSP830-02"
-                                           :message (str code " cannot be suppressed with t/ignore")))
-              (not (or problem blocked?)) (update :valid conj entry)))))
-    {:count 0 :valid [] :invalid []}
-    (for [f files form (:forms f)
-          node (tree-seq (comp seq :children) #(directive-children f %) form)
-          d (:directives node)
-          :when (= 't/ignore (:val (first (:children d))))]
-      [(:file f) node d])))
+  (reduce #(collect-file-ignores %1 %2 forbidden) {:count 0 :valid [] :invalid []} files))
 
 (defn- inside? [pos outer]
   (let [start (juxt :row :col) end (juxt :end-row :end-col)]

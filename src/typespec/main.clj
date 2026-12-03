@@ -182,9 +182,10 @@
 
 (defn- check-project [root paths cfg snapshot?]
   (let [buffer (::source-buffer cfg)
+        location (::type-location cfg)
         parsed-sources (::parsed-sources cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffer)
+        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffer ::type-location)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
         sources (source-files roots)
@@ -192,6 +193,9 @@
         existing-path (when buffer-path (find-source-path sources buffer-path))
         buffer-file (or existing-path buffer-path)
         sources (if (and buffer-file (nil? existing-path)) (sort (cons buffer-file sources)) sources)
+        type-file (when location
+                    (let [path (str (local-file root (:file location)))]
+                      (if (= path buffer-path) buffer-file (find-source-path sources path))))
         overrides (cond-> (::source-overrides cfg) buffer-file (assoc buffer-file (:snapshot buffer)))
         coverage-files (when (::check/coverage cfg) (mapv parse-coverage-file sources))
         capture-sources? (or (::capture-sources cfg) (some? buffer))
@@ -226,6 +230,7 @@
                                         (when source [(rel file) (dissoc input :source :hash)]))) inputs))
         context (when (::edit-context cfg) (edit-context root policy-paths cfg contracts))
         checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
+                                           location (assoc ::check/type-query (assoc location :file type-file))
                                            cache (assoc ::check/body-cache
                                                         (select-keys cache [:keys :previous :previous-guard-results]))
                                            (seq reader-diagnostics) (assoc ::check/reader-diagnostics reader-diagnostics)
@@ -255,6 +260,7 @@
                 (assoc :files (+ (count files) (count reader-diagnostics))))
       source-inputs (assoc ::source-inputs source-inputs)
       buffer-file (assoc ::buffer-file (rel buffer-file))
+      type-file (assoc ::type-file (rel type-file))
       context (assoc ::edit-context context)
       (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))
       (:coverage res) (update :coverage #(assoc (relative-coverage rel %)
@@ -520,9 +526,7 @@
 
 (defn type-info-at [res file row col]
   (let [hits (filter (fn [{f :file p :pos}]
-                       (and (= f file)
-                            (<= (compare [(:row p) (:col p)] [row col]) 0)
-                            (pos? (compare [(:end-row p) (:end-col p)] [row col]))))
+                       (and (= f file) (check/position-covers? p row col)))
                      (:types res))
         size (fn [{p :pos}] [(- (:end-row p) (:row p)) (- (:end-col p) (:col p))])]
     (when-let [{:keys [type pos ns refinements]} (first (sort-by size hits))]
@@ -686,14 +690,10 @@
     snapshot (assoc :baseline nil :incremental false ::source-buffer {:file file :snapshot snapshot})))
 
 (defn- type-at-report [root paths opts file row col]
-  (let [result (when (and file (pos-int? row) (pos-int? col)) (run-check root paths opts))
+  (let [result (when (and file (pos-int? row) (pos-int? col))
+                 (run-check root paths (assoc opts ::type-location {:file file :row row :col col})))
         buffer-file (::buffer-file result)
-        info (when result
-               (if buffer-file
-                 (type-info-at result buffer-file row col)
-                 (or (type-info-at result file row col)
-                     (type-info-at result ((project-relative root) (.getCanonicalPath (local-file root file)))
-                                   row col))))
+        info (when-let [type-file (::type-file result)] (type-info-at result type-file row col))
         sha (get-in opts [::source-buffer :snapshot :sha256])
         fallback (cond-> {:file (or buffer-file file) :type nil} sha (assoc :file_sha sha))]
     (assoc (or info fallback) :version 1)))

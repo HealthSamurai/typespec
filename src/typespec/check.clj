@@ -3819,6 +3819,13 @@
 
 (defn- args-of [node] (vec (rest (:children node))))
 
+(defn position-covers?
+  "Whether a one-based source position lies in the half-open range."
+  [pos row col]
+  (let [point [row col]]
+    (and (<= (compare [(:row pos) (:col pos)] point) 0)
+         (pos? (compare [(:end-row pos) (:end-col pos)] point)))))
+
 (defn- record! [ctx node ty]
   (when coverage/*state* (coverage/visit! ctx node ty))
   (when (and *types* (:pos node) (not (:synthetic node)))
@@ -20617,6 +20624,7 @@
                          :nss (set (map :ns files)))
         guard-env (assoc guard-env :normal-guards (compile-normal-guards guard-env))
         effects? (effects/active? files opts)
+        type-query (::type-query opts)
         cache (when-not effects? (::body-cache opts))
         guard-result (compile-guards guard-env opts cache)
         env (assoc guard-env :guards (:guards guard-result))
@@ -20642,14 +20650,18 @@
               *rets* (atom {})]
       (check-multimethod-snapshots! env opts)
       (doseq [f files]
-        (let [file-opts (cond-> opts
+        (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
+              file-opts (cond-> opts
                           (contains? (:strict-ns scope) (:ns f)) (assoc :strict true ::strict-scope true)
-                          (contains? (:transitive-ns scope) (:ns f)) (assoc ::transitive-strict true))]
+                          (contains? (:transitive-ns scope) (:ns f)) (assoc ::transitive-strict true)
+                          (not observe?) (dissoc ::capture-refinements))]
           (if-let [dependency-key (get-in cache [:keys (:file f)])]
             (let [key {:dependency-key dependency-key :catalog catalog
                        :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}]
               (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
-            (check-source-file! f env file-opts))))
+            (if observe?
+              (check-source-file! f env file-opts)
+              (binding [*types* nil] (check-source-file! f env file-opts))))))
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
             _ (when effect-result (swap! *diags* into (:diagnostics effect-result)))
             forbidden (into #{} (map str) (:forbid-ignore opts))
@@ -20679,11 +20691,16 @@
                          :ignore ignore-count)
             ds (->> visible
                     (map #(assoc % :id (diag-id %)))
-                    (sort-by (juxt :file #(:row (:pos %)) #(:col (:pos %)) :code)))]
-        (cond-> {:diagnostics (vec ds) :types (if (::diagnostics-only opts) [] @*types*) :trust trust :env env
+                    (sort-by (juxt :file #(:row (:pos %)) #(:col (:pos %)) :code)))
+            observations (cond
+                           (::diagnostics-only opts) []
+                           type-query (let [{:keys [file row col]} type-query]
+                                        (filterv #(and (= file (:file %)) (position-covers? (:pos %) row col)) @*types*))
+                           :else @*types*)]
+        (cond-> {:diagnostics (vec ds) :types observations :trust trust :env env
                  :uses (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) :var :kind) (when *var-uses* @*var-uses*)))
                  :spec-uses (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) :spec) (when *spec-uses* @*spec-uses*)))
-                 :sigs (if (::diagnostics-only opts)
+                 :sigs (if (or (::diagnostics-only opts) type-query)
                          {}
                          (into {} (for [sym (keys (:vars env))]
                                     [sym (var-type {:env env :opts opts} sym)])))}

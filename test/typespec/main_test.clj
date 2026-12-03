@@ -3,6 +3,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [typespec.check :as check]
             [typespec.edits :as edits]
             [typespec.main :as main]
             [typespec.parse :as parse])
@@ -105,4 +106,26 @@
         (is (= 3 (:files added)))
         (is (= "string?" (main/type-at added "src/new.clj" 2 1)))
         (is (not (.exists (io/file root "src/new.clj")))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest type-at-only-collects-observations-covering-the-query
+  (let [root (.toFile (Files/createTempDirectory "typespec-type-query" (make-array FileAttribute 0)))
+        file (io/file root "src/entry.clj")
+        opts {::check/capture-refinements true ::main/capture-sources true}
+        location {:file "./src/entry.clj" :row 4 :col 12}]
+    (try
+      (io/make-parents file)
+      (spit file "(ns entry)\n(defn size [x]\n  (if (string? x)\n    (count x)\n    0))\n")
+      (spit (io/file root "src/other.clj") "(ns other)\n(inc :wrong)")
+      (let [full (main/run-check root nil opts)
+            selected (main/run-check root nil (assoc opts ::main/type-location location))
+            expected (main/type-info-at full "src/entry.clj" 4 12)]
+        (is (= "string?" (:type expected)))
+        (is (seq (:refinements expected)))
+        (is (= expected (main/type-info-at selected (::main/type-file selected) 4 12)))
+        (is (= (:diagnostics full) (:diagnostics selected)))
+        (is (< 0 (count (:types selected)) (count (:types full))))
+        (is (every? #(and (= "src/entry.clj" (:file %)) (check/position-covers? (:pos %) 4 12))
+                    (:types selected)))
+        (is (empty? (:sigs selected))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))

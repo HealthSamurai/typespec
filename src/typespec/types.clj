@@ -119,7 +119,7 @@
       (or (:java-write-argument-types left) (:java-write-argument-types right) (not= before after))
       (assoc :java-write-argument-types (merge-with into before after)))))
 
-(declare ^:private join-java-map-content)
+(declare union ^:private join-java-map-content)
 
 (defn- join-array-length [result left right]
   (let [bounds (fn [array]
@@ -135,7 +135,7 @@
       (assoc result :array-length lower)
       (length/with-bounds result lower upper))))
 
-(defn union [& ts]
+(defn- normalize-union [ts]
   (let [[flat nullable?]
         (loop [xs (seq ts) seen {} out [] nullable? false]
           (if (seq xs)
@@ -260,6 +260,17 @@
       (assoc :platform true)
       (some #(-> % meta ::unchecked-contract) ts)
       (vary-meta assoc ::unchecked-contract true))))
+
+(defn union
+  ([] never)
+  ([type]
+   (case (:t type)
+     (:any :never :unknown :union) (normalize-union [type])
+     (let [unchecked (::unchecked-contract (meta type))]
+       (if (and unchecked (not (true? unchecked)))
+         (vary-meta type assoc ::unchecked-contract true)
+         type))))
+  ([type & more] (normalize-union (cons type more))))
 
 (defn- join-java-map-content [left right]
   (let [before (:entries left)

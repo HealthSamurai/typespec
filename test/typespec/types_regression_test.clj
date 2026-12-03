@@ -32,6 +32,18 @@
   (is (false? (t/sub? {} {:t :coll :of t/unknown} {:t :coll :of string-t})))
   (is (false? (t/sub? {} (t/union t/unknown string-t) string-t))))
 
+(deftest singleton-union-keeps-facts-and-normalizes-its-type
+  (let [assumed (t/with-assumption (assoc string-t :platform true) :hint)
+        unknown (assoc (t/unknown-from :missing-extern) :upper-bound string-t :non-nil? true :platform true)
+        normalized (t/union unknown)]
+    (is (= assumed (t/union assumed)))
+    (is (= :hint (t/assumption (t/union assumed))))
+    (is (= (dissoc unknown :platform) normalized))
+    (is (= #{:missing-extern} (t/unknown-origins normalized)))
+    (is (= (assoc int-t :platform true)
+           (t/union {:t :union :types [t/never int-t int-t] :platform true}))))
+  (is (= t/never (t/union))))
+
 (deftest bottom-requires-evidence-even-with-a-type-escape
   (let [tracked {::t/track-bypasses? true}
         explicit (t/with-assumption t/any :any)]

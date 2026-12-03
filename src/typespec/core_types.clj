@@ -120,6 +120,7 @@
   (load-stdlib-metadata (clojure.lang.RT/baseLoader)))
 
 (def ^:private stdlib-metadata (:namespaces stdlib-catalogue))
+(def ^:private stdlib-public-names (update-vals stdlib-metadata (comp set keys)))
 
 (defn stdlib-tagged?
   "Does a supported standard public var have a return type hint in the pinned
@@ -143,8 +144,7 @@
   "Public names in the pinned standard namespace catalogue, or nil if unsupported.
   No dependency loading or live namespace introspection occurs."
   [ns-sym]
-  (when-let [vars (get stdlib-metadata ns-sym)]
-    (set (keys vars))))
+  (get stdlib-public-names ns-sym))
 
 (defn stdlib-private?
   "Checks the pinned catalogue for a qualified private Var name."

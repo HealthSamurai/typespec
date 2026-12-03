@@ -27,6 +27,16 @@
         (doseq [file (reverse (file-seq root))]
           (io/delete-file file))))))
 
+(deftest stable-edn-overrides-ambient-print-options
+  (let [data (with-meta {:contract/arguments [1 2 3] :contract/return [4 5 6]} {:contract/source :written})
+        limited (fn [include-meta?]
+                  (binding [*print-length* 1 *print-level* 1 *print-meta* (not include-meta?)
+                            *print-readably* false *print-dup* true *print-namespace-maps* false]
+                    (baseline/edn-string data include-meta?)))]
+    (is (= (baseline/edn-string data) (limited false)))
+    (is (= (baseline/edn-string data true) (limited true)))
+    (is (= (meta data) (meta (edn/read-string (limited true)))))))
+
 (deftest checker-version-distinguishes-resource-bytes
   (let [path (java.nio.file.Files/createTempFile "typespec-checker-resource" ".clj"
                                                   (make-array java.nio.file.attribute.FileAttribute 0))
@@ -343,7 +353,7 @@
       (write-file root "src/client.clj" "(ns client (:require [external :as e]))\n(e/numeric \"wrong\")")
       (write-file root "typespec.edn" "{:externs [\"external.edn\"]}")
       (write-file root "external.edn" "{external/numeric (t/all [(a :< number?)] [a :-> a])}")
-      (let [cold (run opts)
+      (let [cold (binding [*print-length* 1 *print-level* 2 *print-namespace-maps* false] (run opts))
             warm (run opts)
             snapshot (main/run-baseline root nil {})]
         (is (= {:checked 1 :reused 0} (:incremental cold)))

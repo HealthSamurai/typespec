@@ -226,8 +226,7 @@
                                     (map (fn [[name entry]]
                                            [name (assoc (select-keys entry [:source :file :pos :extern/path
                                                                            :extern/bundle :schema-origins :complete?])
-                                                        :type (binding [*print-meta* true]
-                                                                (pr-str (t/stable-binder-ids (:type entry)))))]))
+                                                        :type (baseline/edn-string (t/stable-binder-ids (:type entry)) true))]))
                                     entries))
              classpath (classpath-inputs)
              policy (baseline/fingerprint [(baseline/checker-version) opts

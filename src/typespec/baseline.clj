@@ -20,10 +20,16 @@
     (.update digest bytes (int offset) (int size))
     (.formatHex (HexFormat/of) (.digest digest))))
 
-(defn edn-string [data]
-  (binding [*print-length* nil *print-level* nil *print-meta* false
-            *print-readably* true *print-dup* false]
-    (pr-str data)))
+(defn edn-string
+  "Print complete EDN with fixed print options."
+  ([data] (edn-string data false))
+  ([data include-meta?]
+   (if (and (nil? *print-length*) (nil? *print-level*) (= include-meta? *print-meta*)
+            *print-readably* (not *print-dup*) *print-namespace-maps*)
+     (pr-str data)
+     (binding [*print-length* nil *print-level* nil *print-meta* include-meta?
+               *print-readably* true *print-dup* false *print-namespace-maps* true]
+       (pr-str data)))))
 
 (defn fingerprint [data]
   (let [bytes (.getBytes ^String (edn-string data) StandardCharsets/UTF_8)]

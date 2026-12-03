@@ -20597,9 +20597,9 @@
 
 (defn- check-files-with-class-resolutions
   [files opts]
-  (let [source-files files
+  (let [source-files (env/expand-wildcard-refers files)
         validations (when (set? (:validated-specs opts)) (:validated-specs opts))
-        files (cond->> files
+        files (cond->> source-files
                 (true? (:brands opts)) (mapv #(assoc % :brands true))
                 (seq validations) (mapv #(assoc % :validated-specs validations)))
         instance-selectors (get opts :malli-instance-selectors #{})

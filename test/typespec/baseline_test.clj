@@ -227,6 +227,25 @@
         (is (empty? (:diagnostics changed))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
+(deftest incremental-check-follows-wildcard-prefix-requires
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental-wildcard" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true :incremental true}
+        provider (fn [pred]
+                   (write-file root "src/library/tool.clj"
+                               (str "(ns library.tool)\n(defn run {:t/sig '[" pred " :-> " pred "]} [x] x)")))
+        check #(main/run-check root nil opts)]
+    (try
+      (provider "string?")
+      (write-file root "src/client.clj" "(ns client (:require (library [tool :refer :all])))\n(run 42)")
+      (write-file root "src/independent.clj" "(ns independent)\n(inc 0)")
+      (is (= ["TSP2345"] (mapv :code (:diagnostics (check)))))
+      (provider "int?")
+      (let [changed (check)]
+        (is (= {:checked 2 :reused 1} (:incremental changed)))
+        (is (empty? (:diagnostics changed))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
 (deftest incremental-guard-validation-depends-on-the-project-snapshot
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental-guards" (make-array java.nio.file.attribute.FileAttribute 0)))

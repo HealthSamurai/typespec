@@ -26,14 +26,25 @@
   (when (= :list (:op node))
     (let [h (first (:children node))]
       (when (= :sym (:op h))
-        (let [s (resolve-sym file (:val h))]
-          (if (= "clojure.core" (namespace s)) (symbol (name s)) s))))))
+        (let [raw (:val h)
+              resolved (resolve-sym file raw)]
+          (cond
+            (= "clojure.core" (namespace resolved)) (symbol (name resolved))
+            (and (not (identical? raw resolved)) (special-symbol? raw)) raw
+            :else resolved))))))
 
 (defn- array-descriptor-node? [node]
   (and (= :str (:op node)) (.startsWith ^String (:val node) "[")))
 
 (defn attr-get [attr k]
   (some (fn [[kn vn]] (when (= k (:val kn)) vn)) (partition 2 (:children attr))))
+
+(defn- metadata-attribute [node k]
+  (some (fn [data]
+          (if (and (= :kw (:op data)) (= k (:val data)))
+            {:op :bool :val true}
+            (attr-get data k)))
+        (:meta node)))
 
 (defn raw-tag-node
   "The effective :tag metadata entry, with outer metadata taking precedence."
@@ -94,11 +105,13 @@
         [doc more] (if (= :str (:op (first more))) [(first more) (rest more)] [nil more])
         [attr more] (if (= :map (:op (first more))) [(first more) (rest more)] [nil more])
         final-attr (when (and (= :list (:op (first more))) (= :map (:op (last more)))) (last more))
-        attr-tag (or (attr-get final-attr :tag) (attr-get attr :tag))]
+        attr-tag (or (attr-get final-attr :tag) (attr-get attr :tag))
+        private-default? (boolean (#{'defn- 'clojure.core/defn-} (:val h)))
+        privacy (or (attr-get final-attr :private) (attr-get attr :private)
+                    (when-not private-default? (metadata-attribute nm :private)))]
     {:name (cond-> nm attr-tag
              (update :meta #(cons {:op :map :children [{:op :kw :val :tag} attr-tag]} %)))
-     :private? (boolean (or (#{'defn- 'clojure.core/defn-} (:val h))
-                            (some #(= :private (:val %)) (:meta nm))))
+     :private? (if privacy (boolean (parse/node->data privacy)) private-default?)
      :attr attr
      :final-attr final-attr
      :arities (function-arities more)}))
@@ -1617,6 +1630,65 @@
                                                           {:params (mapv #(or (hint-type file %) t/unknown) fixed)
                                                            :ret (or (hint-type file params) t/unknown)}]))))]))))
 
+(defn- add-public-name [names target private?]
+  (let [sym (:val target)]
+    (cond
+      (not (simple-symbol? sym)) names
+      private? (disj names sym)
+      :else (conj names sym))))
+
+(defn- private-var-meta? [target]
+  (some-> (metadata-attribute target :private) parse/node->data boolean))
+
+(defn- public-source-names [file]
+  (reduce (fn [names form]
+            (let [[head-node target & more] (:children form)
+                  raw (:val head-node)
+                  resolved (head file form)
+                  operator (or (when (= 'def raw) 'def) (t/core-name file raw)
+                               (when (qualified-symbol? resolved) resolved))]
+              (case operator
+                (def defonce) (add-public-name names target (private-var-meta? target))
+                (defn defn- defmacro defmulti)
+                (let [declaration (if (= 'defn- operator) (assoc-in form [:children 0 :val] operator) form)]
+                  (add-public-name names target (:private? (defn-parts declaration))))
+                declare (reduce #(add-public-name %1 %2 (private-var-meta? %2)) names (rest (:children form)))
+                (cond
+                  (protocol-declaration? operator)
+                  (into (add-public-name names target (private-var-meta? target)) (keys (protocol-methods file more)))
+                  :else (if-let [kind (factory-kind operator)]
+                          (into names (map (comp symbol name first)) (positional-factories file form kind))
+                          names)))))
+          #{} (filter #(= :list (:op %)) (grouped-declaration-forms file))))
+
+(defn- wildcard-bindings [refer-all project-publics]
+  (let [bindings (mapcat (fn [[lib opts]]
+                           (parse/referred-bindings lib opts (or (get project-publics lib) (core/stdlib-publics lib))))
+                         refer-all)]
+    (into {} (filter (comp symbol? val))
+          (reduce (fn [refs [local target]]
+                    (update refs local #(if (or (nil? %) (= % target)) target ::ambiguous)))
+                  {} bindings))))
+
+(defn expand-wildcard-refers
+  "Resolve wildcard refers using public names visible in source or the pinned catalogue."
+  [files]
+  (if-not (some :refer-all files)
+    files
+    (let [requested (into #{} (comp (mapcat :refer-all) (map first)) files)
+          publics (reduce (fn [names file]
+                            (if (contains? requested (:ns file))
+                              (update names (:ns file) (fnil into #{}) (public-source-names file))
+                              names))
+                          {} files)]
+      (mapv (fn [file]
+              (if-let [refer-all (:refer-all file)]
+                (-> file
+                    (assoc :refers (merge (wildcard-bindings refer-all publics) (:refers file)))
+                    (dissoc :refer-all))
+                file))
+            files))))
+
 (defn- check-native-protocol! [diags opts file name forms]
   (loop [[form & more] forms, seen {}, gaps []]
     (if form
@@ -2289,7 +2361,7 @@
   ([files contracts] (build files contracts {}))
   ([files contracts opts]
   (let [diags (atom [])
-        files (mapv index-load-time-declarations files)
+        files (mapv index-load-time-declarations (expand-wildcard-refers files))
         macro-definitions (group-by first (for [file files {:keys [form locals]} (::macro-declarations file)
                                                 :let [sym (var-name file (second (:children form)))]
                                                 :when sym]

@@ -107,6 +107,10 @@ In `s/fdef` and `s/fspec`, finite `s/alt` branches describe alternative argument
 
 Keys from other namespaces are written with an alias; `(:require [app.patient :as-alias patient])` gives the alias without loading the namespace.
 
+Namespace `:refer :all` and `:use` resolve public Vars visible in project
+sources and the standard library catalogue. The checker applies `:only`,
+`:exclude`, and `:rename` filters according to the namespace clause.
+
 Typespec uses recognized `:pre` conditions to infer unannotated inputs and refine values in the function body. An explicit parameter contract governs calls. A condition that cannot accept any value of the declared type produces `TSP114-02` with the declaration location in JSON. Enable `:levels {TSP114-03 :warning}` to report conditions whose full constraints are outside static analysis. The application compiler's `*assert*` setting controls execution of those assertions. [Preconditions](../features/F114-preconditions.md)
 
 Why not `^{:t ...}` on parameters? Metadata on a map-shaped parameter is lost during `fn` expansion, while unquoted metadata in an attr-map is evaluated. One quoted signature per function means one place, with no exceptions.

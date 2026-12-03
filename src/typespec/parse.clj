@@ -160,36 +160,57 @@
 
 (defn- expand-libspec [form]
   (cond
+    (simple-symbol? form) [[form]]
     (vector-libspec? form) [form]
     (and (sequential? form) (simple-symbol? (first form)))
     (let [[prefix & children] form]
       (keep (fn [child]
-              (when (vector-libspec? child)
-                (let [lib (first child)]
-                  (when (and (simple-symbol? lib) (not (pos? (.indexOf ^String (name lib) "."))))
-                    (assoc child 0 (symbol (str prefix "." lib)))))))
+              (let [child (if (simple-symbol? child) [child] child)]
+                (when (vector-libspec? child)
+                  (let [lib (first child)]
+                    (when (and (simple-symbol? lib) (not (pos? (.indexOf ^String (name lib) "."))))
+                      (assoc child 0 (symbol (str prefix "." lib))))))))
             children))))
+
+(defn referred-bindings [lib {:keys [exclude rename]} names]
+  (let [excluded (set (when (coll? exclude) exclude))]
+    (keep (fn [name]
+            (let [local (or (get rename name) name)]
+              (when (and (simple-symbol? name) (simple-symbol? local) (not (excluded name)))
+                [local (symbol (str lib) (str name))])))
+          names)))
 
 (defn- parse-ns-form [form]
   (let [[_ nm & more] form
         clauses (filter seq? more)
-        libspecs (for [c clauses :when (= :require (first c)) s (rest c) spec (expand-libspec s)] spec)
-        libraries (mapv (fn [[lib & opts]] [lib (apply hash-map opts)]) libspecs)
+        libspecs (for [[clause & specs] clauses :when (#{:require :use} clause)
+                       s specs spec (expand-libspec s)]
+                   [clause spec])
+        libraries (mapv (fn [[clause [lib & opts]]]
+                          (let [opts (apply hash-map opts)
+                                refer (or (:refer opts) (when (= :use clause) (or (:only opts) :all)))]
+                            [lib opts refer]))
+                        libspecs)
+        wildcard (into [] (keep (fn [[lib opts refer]]
+                                  (when (and (simple-symbol? lib) (= :all refer))
+                                    [lib (select-keys opts [:exclude :rename])]))
+                                libraries))
         imports (for [c clauses :when (= :import (first c)) s (rest c)] s)
         core-clause (some #(when (= :refer-clojure (first %)) (rest %)) clauses)]
-    {:ns nm
-     :refer-clojure (apply hash-map core-clause)
-     :aliases (into {} (for [[lib opts] libraries
-                             a [(:as opts) (:as-alias opts)] :when a]
-                         [a lib]))
-     :refers (into {} (for [[lib opts] libraries
-                            r (when (sequential? (:refer opts)) (:refer opts))]
-                        [(get (:rename opts) r r) (symbol (str lib) (str r))]))
-     :imports (into {} (for [s imports
-                             [short full] (if (symbol? s)
-                                            [[(symbol (last (.split (str s) "\\."))) (str s)]]
-                                            (for [c (rest s)] [c (str (first s) "." c)]))]
-                         [short full]))}))
+    (cond-> {:ns nm
+             :refer-clojure (apply hash-map core-clause)
+             :aliases (into {} (for [[lib opts] libraries
+                                     a [(:as opts) (:as-alias opts)] :when a]
+                                 [a lib]))
+             :refers (into {} (mapcat (fn [[lib opts refer]]
+                                       (when (sequential? refer) (referred-bindings lib opts refer))))
+                           libraries)
+             :imports (into {} (for [s imports
+                                     [short full] (if (symbol? s)
+                                                    [[(symbol (last (.split (str s) "\\."))) (str s)]]
+                                                    (for [c (rest s)] [c (str (first s) "." c)]))]
+                                 [short full]))}
+      (seq wildcard) (assoc :refer-all wildcard))))
 
 (defn parse-string
   "Returns {:file :ns :aliases :refers :imports :forms}."

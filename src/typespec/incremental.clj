@@ -130,6 +130,7 @@
   (let [aliases (:aliases file)
         tokens (into #{} (filter visible)
                      (concat [(:ns file)] (vals aliases)
+                             (map first (:refer-all file))
                              (keep #(some-> (namespace %) symbol) (vals (:refers file)))
                              (map (comp class-prefix str) (vals (:imports file)))))]
     (reduce-syntax (fn [tokens {:keys [op val]}]

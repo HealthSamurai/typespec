@@ -1,6 +1,7 @@
 (ns typespec.reader-test
   (:require [clojure.test :refer [deftest is]]
             [typespec.check :as check]
+            [typespec.env :as env]
             [typespec.parse :as parse]))
 
 (deftest tagged-literals-stay-opaque
@@ -74,6 +75,47 @@
            (parse/node->data (get-in file [:forms 1]))))
     (is (= [[5 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
+
+(deftest wildcard-and-use-refers-follow-public-names-and-filters
+  (let [library (parse/parse-string
+                 "tools.clj"
+                 "(ns library.tools)
+                  (defn greet {:t/sig '[string? :-> string?]} [x] x)
+                  (defn- hidden [x] x)
+                  (defn ^{:private true} marked [x] x)
+                  (defn local {:private true} [x] x)
+                  (defn ignored [x] x)
+                  (defrecord Value [item])")
+        consumer (parse/parse-string
+                  "consumer.clj"
+                  "(ns consumer (:require (library [tools :refer :all :rename {greet hello} :exclude [ignored]])))
+                   (hello 42)
+                   (->Value :item)")
+        stdlib (parse/parse-string
+                "stdlib.clj"
+                "(ns stdlib (:require [clojure.string :refer :all :exclude [upper-case] :rename {trim clear}]))
+                 (clear 42)")
+        legacy (parse/parse-string
+                "legacy.clj"
+                "(ns legacy (:use [clojure.string :only [trimr upper-case] :exclude [upper-case] :rename {trimr right}]))
+                 (right 42)")
+        spec (parse/parse-string
+              "spec_wildcard.clj"
+              "(ns spec-wildcard (:require [clojure.spec.alpha :refer :all]))
+               (def value \"text\")
+               (inc value)")
+        files [library consumer stdlib legacy spec]
+        [_ client standard selected spec-file] (env/expand-wildcard-refers files)]
+    (is (= '{hello library.tools/greet ->Value library.tools/->Value map->Value library.tools/map->Value}
+           (:refers client)))
+    (is (= 'clojure.string/trim (get-in standard [:refers 'clear])))
+    (is (not-any? (:refers standard) '[trim upper-case]))
+    (is (= '{right clojure.string/trimr} (:refers selected)))
+    (is (= 'clojure.spec.alpha/def (get-in spec-file [:refers 'def])))
+    (is (= 'def (env/head spec-file (get-in spec-file [:forms 1]))))
+    (is (= [["consumer.clj" "TSP2345"] ["legacy.clj" "TSP2345"]
+            ["spec_wildcard.clj" "TSP2345"] ["stdlib.clj" "TSP2345"]]
+           (mapv (juxt :file :code) (:diagnostics (check/check-files files {})))))))
 
 (deftest spliced-namespace-clauses-and-calls-use-cross-file-contracts
   (let [api (parse/parse-string

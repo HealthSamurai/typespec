@@ -3,8 +3,9 @@
   (:require [clojure.java.io :as io]
             [typespec.source-tree :as source-tree])
   (:import [java.io File IOException]
-           [java.nio.file FileSystems Files LinkOption NoSuchFileException Path
-            StandardWatchEventKinds WatchEvent WatchKey WatchService]
+           [java.nio.file FileSystems Files LinkOption NoSuchFileException NotDirectoryException
+            Path StandardWatchEventKinds WatchEvent WatchKey WatchService]
+           [java.nio.file.attribute BasicFileAttributes]
            [java.util.concurrent TimeUnit]))
 
 (def ^:private default-link-options (make-array LinkOption 0))
@@ -36,17 +37,43 @@
                                                      (cond-> dirs directory? (conj entry))) [])]
     (or (seq directories) [(containing-directory path)])))
 
-(defn- refresh-watches! [^WatchService watcher previous {:keys [sources files]}]
+(defn- directory-aliases [directories]
+  (reduce (fn [aliases ^Path path]
+            (try
+              (update aliases (.toRealPath path default-link-options) (fnil conj []) path)
+              (catch NoSuchFileException _ aliases)
+              (catch NotDirectoryException _ aliases)))
+          {} directories))
+
+(defn- register-directory [^WatchService watcher ^Path directory {:keys [file-key ^WatchKey key]}]
+  (try
+    (let [^BasicFileAttributes attrs (Files/readAttributes directory BasicFileAttributes default-link-options)
+          current-id (.fileKey attrs)]
+      {:file-key current-id
+       :key (if (and (some? current-id) (= file-key current-id) key (.isValid key))
+              key
+              (.register directory watcher watch-kinds))})
+    (catch NoSuchFileException _ nil)
+    (catch NotDirectoryException _ nil)))
+
+(defn- refresh-watches! [watcher previous {:keys [sources files]}]
   (let [directories (into #{} (remove nil?)
-                          (concat (mapcat source-directories sources) (map containing-directory files)))]
-    (doseq [[directory ^WatchKey key] previous :when (not (contains? directories directory))]
+                          (concat (mapcat source-directories sources)
+                                  (map containing-directory (concat sources files))))
+        ;; Register real directories, then route events through every logical path
+        ;; under which the directory was discovered.
+        aliases (directory-aliases directories)
+        registrations (into {} (keep (fn [directory]
+                                       (when-let [entry (register-directory watcher directory
+                                                                            (get-in previous [:registrations directory]))]
+                                         [directory entry])))
+                            (keys aliases))
+        aliases-by-key (reduce-kv (fn [by-key directory {:keys [key]}]
+                                   (update by-key key (fnil into []) (get aliases directory)))
+                                 {} registrations)]
+    (doseq [^WatchKey key (remove aliases-by-key (keys (:aliases-by-key previous)))]
       (.cancel key))
-    (into {} (keep (fn [^Path directory]
-                     (let [^WatchKey old (get previous directory)]
-                       (try
-                         [directory (if (and old (.isValid old)) old (.register directory watcher watch-kinds))]
-                         (catch NoSuchFileException _ nil)))))
-          directories)))
+    {:registrations registrations :aliases-by-key aliases-by-key :paths directories}))
 
 (defn- changed-input? [{:keys [sources files]} watched ^Path directory ^WatchEvent event]
   (let [kind (.kind event)]
@@ -57,8 +84,8 @@
             (some (fn [^Path source] (.startsWith source path)) sources)
             (and (some (fn [^Path source] (.startsWith path source)) sources)
                  (or (re-find #"\.(cljc?|types\.edn)$" (str (.getFileName path)))
-                     (and (= StandardWatchEventKinds/ENTRY_CREATE kind) (directory? path))
-                     (and (= StandardWatchEventKinds/ENTRY_DELETE kind) (contains? watched path)))))))))
+                     (contains? watched path)
+                     (and (= StandardWatchEventKinds/ENTRY_CREATE kind) (directory? path)))))))))
 
 (defn- settle! [^WatchService watcher]
   (let [deadline (+ (System/nanoTime) settle-nanos)]
@@ -70,13 +97,13 @@
             (.reset key)
             (recur)))))))
 
-(defn- wait-for-change! [^WatchService watcher targets watched]
+(defn- wait-for-change! [^WatchService watcher targets {:keys [aliases-by-key paths]}]
   (loop []
     (let [^WatchKey key (.take watcher)
-          directory (.watchable key)
-          changed? (some #(changed-input? targets watched directory %) (.pollEvents key))
+          aliases (get aliases-by-key key)
+          changed? (some (fn [event] (some #(changed-input? targets paths % event) aliases)) (.pollEvents key))
           valid? (.reset key)]
-      (if (or changed? (not valid?))
+      (if (and aliases (or changed? (not valid?)))
         (settle! watcher)
         (recur)))))
 
@@ -84,7 +111,7 @@
   "Calls check! initially and after relevant changes. Targets are refreshed before each check."
   [target-inputs check!]
   (with-open [watcher (.newWatchService (FileSystems/getDefault))]
-    (loop [watched {}]
+    (loop [watched nil]
       (let [{:keys [sources files]} (target-inputs)
             targets {:sources (watch-paths sources) :files (watch-paths files)}
             watched (refresh-watches! watcher watched targets)]

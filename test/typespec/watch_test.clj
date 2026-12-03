@@ -5,7 +5,7 @@
             [typespec.main :as main]
             [typespec.parse :as parse]
             [typespec.watch :as watch])
-  (:import [java.nio.file Files LinkOption Path StandardWatchEventKinds WatchEvent]
+  (:import [java.nio.file CopyOption FileSystems Files LinkOption Path StandardWatchEventKinds WatchEvent WatchKey]
            [java.nio.file.attribute FileAttribute]))
 
 (defn- event [event-kind event-path]
@@ -33,6 +33,7 @@
       (is (relevant? modify (.resolve root "externs.edn")))
       (is (relevant? StandardWatchEventKinds/ENTRY_CREATE new-directory))
       (is (relevant? StandardWatchEventKinds/ENTRY_DELETE removed-directory))
+      (is (relevant? StandardWatchEventKinds/ENTRY_CREATE removed-directory))
       (is (not (relevant? modify (.resolve source "unrelated.edn"))))
       (is (not (relevant? modify (.resolve root ".typespec/check-cache.edn"))))
       (is (not (relevant? modify (.resolve root "outside.clj"))))
@@ -61,6 +62,47 @@
       (finally
         (Files/deleteIfExists back)
         (Files/deleteIfExists linked)
+        (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file true))))))
+
+(deftest watch-rebinds-replaced-directory-targets
+  (let [attrs (make-array FileAttribute 0)
+        no-link-options (make-array LinkOption 0)
+        root (Files/createTempDirectory "typespec-watch-rebind" attrs)
+        source (.resolve root "src")
+        first-target (.resolve root "first")
+        second-target (.resolve root "second")
+        link (.resolve source "linked")
+        other-link (.resolve source "another")
+        key-for (fn [watched ^Path dir]
+                  (get-in watched [:registrations (.toRealPath dir no-link-options) :key]))]
+    (try
+      (when (.supportsFileAttributeView (Files/getFileStore root) "posix")
+        (doseq [directory [source first-target second-target]] (Files/createDirectory directory attrs))
+        (Files/createSymbolicLink link first-target attrs)
+        (Files/createSymbolicLink other-link first-target attrs)
+        (with-open [watcher (.newWatchService (FileSystems/getDefault))]
+          (let [refresh #(#'watch/refresh-watches! watcher % {:sources [source] :files []})
+                initial (refresh nil)
+                ^WatchKey old (key-for initial first-target)]
+            (is (= #{link other-link} (set (get-in initial [:aliases-by-key old]))))
+            (Files/delete link)
+            (Files/createSymbolicLink link second-target attrs)
+            (let [retargeted (refresh initial)
+                  new-key (key-for retargeted second-target)]
+              (is (identical? old (key-for retargeted first-target)))
+              (is (= [other-link] (get-in retargeted [:aliases-by-key old])))
+              (is (= [link] (get-in retargeted [:aliases-by-key new-key])))
+              (Files/delete other-link)
+              (Files/move second-target (.resolve root "backup") (make-array CopyOption 0))
+              (Files/createDirectory second-target attrs)
+              (let [replaced (refresh retargeted)
+                    replacement-key (key-for replaced second-target)]
+                (is (not (.isValid old)))
+                (is (not= new-key replacement-key))
+                (is (= [link] (get-in replaced [:aliases-by-key replacement-key]))))))))
+      (finally
+        (Files/deleteIfExists link)
+        (Files/deleteIfExists other-link)
         (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file true))))))
 
 (deftest watch-retains-only-current-parsed-sources

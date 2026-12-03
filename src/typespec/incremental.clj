@@ -69,11 +69,25 @@
         (str/split (System/getProperty "java.class.path")
                    (re-pattern (java.util.regex.Pattern/quote java.io.File/pathSeparator)))))
 
-(defn- children [node] (concat (:meta node) (:directives node) (:children node)))
-
-(defn- syntax-nodes [file]
-  (mapcat #(tree-seq (fn [node] (or (:meta node) (:directives node) (:children node))) children %)
-          (:forms file)))
+(defn- reduce-syntax [visit initial file]
+  (loop [pending (when-let [forms (seq (:forms file))] (list forms))
+         result initial]
+    (if-let [nodes (first pending)]
+      (let [node (first nodes)
+            result (visit result node)]
+        (if (reduced? result)
+          result
+          (let [siblings (next nodes)
+                children (seq (:children node))
+                directives (seq (:directives node))
+                metadata (seq (:meta node))]
+            (recur (cond-> (next pending)
+                     siblings (conj siblings)
+                     children (conj children)
+                     directives (conj directives)
+                     metadata (conj metadata))
+                   result))))
+      result)))
 
 (def ^:private global-form-names
   #{"defmacro" "defprotocol" "definterface" "deftype" "defrecord" "reify" "proxy" "defmulti" "defmethod"
@@ -92,18 +106,17 @@
   "Finds source and spec namespaces. Returns nil when all files must share a group."
   [files opts]
   (when-not (global-dependencies? files opts)
-    (reduce (fn [visible {:keys [op val children]}]
-              (case op
-                :opaque (reduced nil)
-                :sym (if (and (symbol? val) (global-form-names (name val))) (reduced nil) visible)
-                :list (let [[head key] children]
-                        (if (and (qualified-keyword? (:val key))
-                                 (symbol? (:val head)) (= "def" (name (:val head))))
-                          (conj visible (symbol (namespace (:val key))))
-                          visible))
-                visible))
-            (into #{} (map :ns) files)
-            (eduction (mapcat syntax-nodes) files))))
+    (let [visit (fn [visible {:keys [op val children]}]
+                  (case op
+                    :opaque (reduced nil)
+                    :sym (if (and (symbol? val) (global-form-names (name val))) (reduced nil) visible)
+                    :list (let [[head key] children]
+                            (if (and (qualified-keyword? (:val key))
+                                     (symbol? (:val head)) (= "def" (name (:val head))))
+                              (conj visible (symbol (namespace (:val key))))
+                              visible))
+                    visible))]
+      (reduce #(reduce-syntax visit %1 %2) (into #{} (map :ns) files) files))))
 
 (defn- class-prefix [^String text]
   (when (and text (not (neg? (.indexOf text (int \.)))))
@@ -119,18 +132,18 @@
                      (concat [(:ns file)] (vals aliases)
                              (keep #(some-> (namespace %) symbol) (vals (:refers file)))
                              (map (comp class-prefix str) (vals (:imports file)))))]
-    (reduce (fn [tokens {:keys [op val]}]
-              (if (and (#{:sym :kw} op) (ident? val))
-                (let [qualifier (namespace val)
-                      qualified (when qualifier (symbol qualifier))]
-                  (cond-> tokens
-                    qualified (add-visible visible qualified)
-                    qualified (add-visible visible (get aliases qualified))
-                    (and (= :sym op) (nil? qualifier)) (add-visible visible val)
-                    (= :sym op) (add-visible visible (class-prefix (if qualifier (str val) (name val))))
-                    (and (= :sym op) qualifier) (add-visible visible (class-prefix qualifier))))
-                tokens))
-            tokens (syntax-nodes file))))
+    (reduce-syntax (fn [tokens {:keys [op val]}]
+                     (if (and (#{:sym :kw} op) (ident? val))
+                       (let [qualifier (namespace val)
+                             qualified (when qualifier (symbol qualifier))]
+                         (cond-> tokens
+                           qualified (add-visible visible qualified)
+                           qualified (add-visible visible (get aliases qualified))
+                           (and (= :sym op) (nil? qualifier)) (add-visible visible val)
+                           (= :sym op) (add-visible visible (class-prefix (if qualifier (str val) (name val))))
+                           (and (= :sym op) qualifier) (add-visible visible (class-prefix qualifier))))
+                       tokens))
+                   tokens file)))
 
 (defn- component [start tokens neighbors]
   (loop [pending [start] files #{} seen #{}]

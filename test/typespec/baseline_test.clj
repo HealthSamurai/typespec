@@ -215,13 +215,14 @@
       (register "string?")
       (write-file root "src/consumer.clj"
                   "(ns consumer)\n(defn label {:t/sig '[:-> :shared/label]} [] 42)")
+      (write-file root "src/directive.clj" "(ns directive)\n(inc #_(t/cast :shared/label) 42)")
       (write-file root "src/unrelated.clj" "(ns unrelated)\n(inc 1)")
       (let [cold (run opts)]
-        (is (= {:checked 3 :reused 0} (:incremental cold)))
-        (is (= ["src/consumer.clj"] (mapv :file (:diagnostics cold)))))
+        (is (= {:checked 4 :reused 0} (:incremental cold)))
+        (is (= ["src/consumer.clj" "src/directive.clj"] (mapv :file (:diagnostics cold)))))
       (register "int?")
       (let [changed (run opts)]
-        (is (= {:checked 2 :reused 1} (:incremental changed)))
+        (is (= {:checked 3 :reused 1} (:incremental changed)))
         (is (= (:diagnostics (run (dissoc opts :incremental))) (:diagnostics changed)))
         (is (empty? (:diagnostics changed))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))

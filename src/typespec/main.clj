@@ -151,6 +151,11 @@
         {::check/lint-as-diagnostics
          [(macro-contracts/lint-as-diagnostic path :warning "cannot read clj-kondo lint-as configuration" :unreadable-lint-as)]}))))
 
+(defn- source-input-diagnostic [file code reason message {:keys [row col]}]
+  (let [row (or row 1) col (or col 1)]
+    {:file file :diagnostic {:file file :code code :severity :error :message message :reasons #{reason}
+                             :pos {:row row :col col :end-row row :end-col col}}}))
+
 (defn- read-check-input [file override previous {:keys [hash? capture-sources? recover?]}]
   (try
     (if (or hash? capture-sources?)
@@ -164,13 +169,18 @@
           capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))
       {:file file :source (parse/parse-file file)})
     (catch clojure.lang.ExceptionInfo e
-      (let [{:keys [msg row col] :as data} (ex-data e)]
+      (let [{:keys [msg] :as data} (ex-data e)]
         (if (and recover? (::parse/reader-error data))
-          (let [row (or row 1) col (or col 1)]
-            {:file file :diagnostic {:file file :code "TSP9005" :severity :error
-                                    :message (or msg (ex-message e)) :reasons #{:parse-error}
-                                    :pos {:row row :col col :end-row row :end-col col}}})
-          (throw e))))))
+          (source-input-diagnostic file "TSP9005" :parse-error (or msg (ex-message e)) data)
+          (throw e))))
+    (catch java.io.IOException e
+      (if recover?
+        (let [message (cond
+                        (instance? java.nio.file.NoSuchFileException e) "source file no longer exists"
+                        (instance? java.nio.file.AccessDeniedException e) "permission denied reading source file"
+                        :else (str "cannot read source file" (when-let [detail (ex-message e)] (str " (" detail ")"))))]
+          (source-input-diagnostic file "TSP9006" :unreadable-file message nil))
+        (throw e)))))
 
 (defn- find-source-path [sources path]
   (or (some #{path} sources)
@@ -180,8 +190,9 @@
             (when (.exists file)
               (some #(when (= canonical (.getCanonicalPath (io/file %))) %) sources))))))
 
-(defn- check-project [root paths cfg snapshot?]
-  (let [buffer (::source-buffer cfg)
+(defn- check-project [root paths cfg snapshot-mode]
+  (let [snapshot? (some? snapshot-mode)
+        buffer (::source-buffer cfg)
         location (::type-location cfg)
         parsed-sources (::parsed-sources cfg)
         decoded-cache (::decoded-cache cfg)
@@ -204,7 +215,7 @@
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
         read-opts {:hash? (or incremental? (some? parsed-sources))
                    :capture-sources? capture-sources?
-                   :recover? (not (or snapshot? (::edit-context cfg)))}
+                   :recover? (not (or (= :required snapshot-mode) (::edit-context cfg)))}
         {:keys [inputs files contracts cache reader-diagnostics]}
         (incremental/with-module-fingerprint
          (and incremental? (not (effects/active? [] cfg)))
@@ -225,7 +236,8 @@
              {:inputs inputs :files files :contracts contracts :cache cache
               :reader-diagnostics reader-diagnostics})))
         rel (project-relative root)
-        policy-paths (when (or snapshot? (::edit-context cfg)) (mapv rel roots))
+        complete-snapshot? (and snapshot? (empty? reader-diagnostics))
+        policy-paths (when (or complete-snapshot? (::edit-context cfg)) (mapv rel roots))
         source-inputs (when capture-sources?
                         (into {} (keep (fn [{:keys [file source] :as input}]
                                         (when source [(rel file) (dissoc input :source :hash)]))) inputs))
@@ -235,7 +247,7 @@
                                            cache (assoc ::check/body-cache
                                                         (select-keys cache [:keys :previous :previous-guard-results]))
                                            (seq reader-diagnostics) (assoc ::check/reader-diagnostics reader-diagnostics)
-                                           snapshot? (assoc ::check/capture-trust-sites true)
+                                           complete-snapshot? (assoc ::check/capture-trust-sites true)
                                            coverage-files (assoc ::check/coverage-gaps
                                                                  (concat (keep :gap coverage-files)
                                                                          (for [path roots :when (not (.exists path))]
@@ -276,7 +288,7 @@
                    (mapv #(-> % (update :diagnostic (partial relative-diagnostic rel)) (update-in [:directive :file] rel))
                          entries)))
       (:track-uses cfg) (assoc :contracts (project-contracts/index res rel))
-      snapshot? (as-> checked
+      complete-snapshot? (as-> checked
                     (let [policy (assoc (baseline-policy root policy-paths cfg contracts)
                                         :strict-namespaces (mapv #(select-keys % [:namespace :mode]) (:strict-namespaces checked)))]
                       (-> checked
@@ -285,28 +297,30 @@
 
 (defn run-baseline [root paths opts]
   (let [cfg (assoc (merge (load-config root) opts) ::check/diagnostics-only true)
-        checked (check-project root paths cfg true)]
+        checked (check-project root paths cfg :required)]
     (when (zero? (:files checked))
       (throw (ex-info "cannot snapshot a project without source files" {})))
     (::snapshot checked)))
 
 (defn run-coverage [root paths opts]
   (:coverage (check-project root paths (assoc (merge (load-config root) opts)
-                                             ::check/coverage true ::check/diagnostics-only true) false)))
+                                             ::check/coverage true ::check/diagnostics-only true) nil)))
 
 (defn run-check
   "Checks source files under `paths`, resolving relative paths from `root`. Options override typespec.edn."
   [root paths opts]
   (let [cfg (merge (load-config root) opts)
         path (:baseline cfg)
-        checked (check-project root paths cfg (some? path))]
+        checked (check-project root paths cfg (when (some? path) :compare))]
     (cond-> (dissoc checked ::snapshot)
       (some? path)
       (assoc :baseline
-             (try
-               (baseline/compare-snapshots (baseline/read-snapshot (io/file root path)) (::snapshot checked))
-               (catch Exception e
-                 (baseline/incompatible (str "cannot use baseline " path ": " (.getMessage e)))))))))
+             (if-let [snapshot (::snapshot checked)]
+               (try
+                 (baseline/compare-snapshots (baseline/read-snapshot (io/file root path)) snapshot)
+                 (catch Exception e
+                   (baseline/incompatible (str "cannot use baseline " path ": " (.getMessage e)))))
+               (baseline/incompatible "baseline comparison requires complete source inputs"))))))
 
 (defn- diagnostic-frequencies [result]
   (frequencies (map #(select-keys % [:file :code :severity :message :reasons])
@@ -347,7 +361,7 @@
             cfg (merge config (dissoc opts :apply? :sha256)
                        {::capture-sources true ::edit-context true ::check/diagnostics-only true
                         :incremental false :audit-ignores true})
-            before (check-project root paths cfg false)
+            before (check-project root paths cfg nil)
             diagnostic (first (filter #(= id (:id %)) (:diagnostics before)))
             file (:file diagnostic)
             target (get (::source-inputs before) file)
@@ -372,7 +386,7 @@
                                          (assoc cfg ::source-overrides
                                                 (assoc overrides (:file target)
                                                        (assoc target :text replacement :sha256 (edits/text-sha replacement))))
-                                         false)]
+                                         nil)]
                 (cond
                   (or (not= (::edit-context before) (::edit-context after))
                       (not= (get-in before [::edit-context :files])
@@ -388,7 +402,7 @@
 
 (defn run-emit [root paths namespace opts]
   (let [cfg (merge (load-config root) opts {:baseline nil :levels {} :suppress-warnings {} :audit-ignores true})
-        checked (check-project root paths (assoc cfg ::check/diagnostics-only true) false)
+        checked (check-project root paths (assoc cfg ::check/diagnostics-only true) nil)
         diagnostics (concat (:diagnostics checked) (map :diagnostic (get-in checked [:ignore-audit :suppressed])))
         blocking (filterv #(or (= :error (:severity %))
                                (#{"TSP210-01" "TSP7031" "TSP9002"} (:code %))) diagnostics)

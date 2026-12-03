@@ -461,9 +461,10 @@ status 2 if the project root or an explicitly supplied source path is missing.
 `watch` checks once at startup and again after changes to source files,
 sidecars, configured extern files, or project configuration. In JSON mode
 each check is one line. `watch` reuses parsed sources while their bytes stay
-unchanged. Both `check` and `watch` report source syntax errors with their
-file and position and continue checking the remaining files.
-Other read failures produce an `error` string in `watch`.
+unchanged. Both `check` and `watch` report source syntax errors as `TSP9005`
+and unreadable sources as `TSP9006`, then check the remaining files. A baseline
+comparison requires a complete source scan. Configuration read failures
+produce an `error` string in `watch`.
 With OpenJDK's polling WatchService, `watch` adapts the polling interval to
 the time needed to scan project inputs and slows down during idle periods.
 
@@ -634,3 +635,4 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP9001` | form is not a type |
 | `TSP9002` | warning: a spec the checker cannot read (a custom predicate), treated as `t/unknown` |
 | `TSP9005` | source syntax error |
+| `TSP9006` | unreadable source file |

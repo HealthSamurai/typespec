@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [typespec.baseline :as baseline]
             [typespec.check :as check]
+            [typespec.edits :as edits]
             [typespec.incremental :as incremental]
             [typespec.main :as main]))
 
@@ -171,13 +172,47 @@
       (is (thrown? clojure.lang.ExceptionInfo (main/run-baseline root nil {})))
       (write-file root "src/broken.clj" repaired)
       (is (= {:checked 2 :reused 0} (:incremental (run))))
+      (write-file root "baseline.edn" (pr-str (main/run-baseline root nil {})))
       (let [saved (slurp cache)]
         (write-file root "src/broken.clj" broken)
         (is (nil? (:incremental (run))))
+        (let [compared (main/run-check root nil (assoc opts :baseline "baseline.edn"))]
+          (is (= ["TSP9005" "TSP2345"] (mapv :code (:diagnostics compared))))
+          (is (= :incompatible (get-in compared [:baseline :status]))))
         (is (= saved (slurp cache))))
       (write-file root "src/broken.clj" repaired)
       (is (= {:checked 0 :reused 2} (:incremental (run))))
+      (is (= :passed (get-in (main/run-check root nil (assoc opts :baseline "baseline.edn")) [:baseline :status])))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest unreadable-source-keeps-other-diagnostics-and-preserves-the-cache
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-unreadable-source" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true ::main/capture-sources true :incremental true}
+        file (str (io/file root "src/disappeared.clj"))
+        cache (io/file root ".typespec/check-cache.edn")
+        read-source edits/read-source
+        run #(main/run-check root nil opts)]
+    (try
+      (write-file root "src/disappeared.clj" "(ns disappeared)\n(inc 1)")
+      (write-file root "src/valid.clj" "(ns valid)\n(inc :x)")
+      (is (= {:checked 2 :reused 0} (:incremental (run))))
+      (let [saved (slurp cache)]
+        (with-redefs [edits/read-source (fn [path]
+                                         (if (= file (str path))
+                                           (throw (java.nio.file.NoSuchFileException. file))
+                                           (read-source path)))]
+          (let [{:keys [diagnostics files incremental] :as partial} (run)]
+            (is (= 2 files))
+            (is (= [["src/disappeared.clj" "TSP9006"] ["src/valid.clj" "TSP2345"]]
+                   (mapv (juxt :file :code) diagnostics)))
+            (is (= #{:unreadable-file} (:reasons (first diagnostics))))
+            (is (= #{"src/valid.clj"} (set (keys (::main/source-inputs partial)))))
+            (is (nil? incremental)))
+          (is (thrown? java.nio.file.NoSuchFileException (main/run-baseline root nil opts))))
+        (is (= saved (slurp cache)))
+        (is (= {:checked 0 :reused 2} (:incremental (run)))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
 
 (deftest incremental-check-detects-byte-changes-that-decode-to-the-same-text
   (let [root (.toFile (java.nio.file.Files/createTempDirectory

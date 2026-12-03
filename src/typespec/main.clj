@@ -13,6 +13,7 @@
             [typespec.env :as env]
             [typespec.externs :as externs]
             [typespec.incremental :as incremental]
+            [typespec.lsp :as lsp]
             [typespec.macro-contracts :as macro-contracts]
             [typespec.contract-diff :as contract-diff]
             [typespec.contract-exports :as contract-exports]
@@ -819,6 +820,19 @@
       (println (json/write-str (serve-response root paths opts line)))
       (flush))))
 
+(defn- lsp! [root paths copts explicit-root? input output]
+  (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))]
+    (lsp/serve! input output
+                {:default-root root :root (when explicit-root? root)
+                 :diagnostics (fn [root buffers]
+                                (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true)]
+                                  (mapv diag->json (:diagnostics (run-check root paths opts)))))
+                 :inspect (fn [root buffers file line column]
+                            (type-at-report root paths
+                                            (assoc session ::source-buffers buffers
+                                                   ::check/capture-definitions true)
+                                            file line column))})))
+
 (defn- dispatch-command [opts cmd more]
   (when (and (:stdin opts) (not= "type-at" cmd))
     (throw (ex-info "--stdin is supported by type-at" {::usage-error true})))
@@ -838,6 +852,13 @@
       "serve" (try
                 (serve! root more copts)
                 (finally (shutdown-agents)))
+      "lsp" (let [status (try
+                           (lsp! root more copts (contains? opts :root) System/in System/out)
+                           (catch Exception e
+                             (binding [*out* *err*] (println (or (ex-message e) "LSP connection failed")))
+                             1)
+                           (finally (shutdown-agents)))]
+              (System/exit status))
       "baseline" (let [status (try
                                 (prn (run-baseline root more copts))
                                 0
@@ -906,6 +927,7 @@
   (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
+  (println "       typespec lsp [paths] [--root dir]")
   (println "       typespec baseline [paths] [--root dir] > baseline.edn")
   (println "       typespec coverage [paths] [--json] [--trust] [--root dir]")
   (println "       typespec schema generate|verify [paths] [--root dir] [--json]")

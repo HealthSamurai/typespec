@@ -7,7 +7,8 @@
             [typespec.edits :as edits]
             [typespec.main :as main]
             [typespec.parse :as parse])
-  (:import [java.nio.charset StandardCharsets]
+  (:import [java.io ByteArrayInputStream ByteArrayOutputStream]
+           [java.nio.charset StandardCharsets]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
@@ -266,3 +267,75 @@
         (is (not (.exists (io/file root client))))
         (is (not (.exists (io/file root ".typespec/check-cache.edn")))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(defn- lsp-frame [^String text]
+  (str "Content-Length: " (alength (.getBytes text StandardCharsets/UTF_8)) "\r\n\r\n" text))
+
+(deftest language-server-uses-open-documents-and-utf16-positions
+  (let [root (.toFile (Files/createTempDirectory "typespec lsp project " (make-array FileAttribute 0)))
+        provider (io/file root "src/api.clj")
+        client (io/file root "src/client.clj")
+        uri #(str (.toUri (.toPath (io/file %))))
+        provider-uri (uri provider)
+        client-uri (uri client)
+        saved "(ns lsp.api)\n(defn title {:t/sig '[:-> string?]} [] \"text\")"
+        edited "(ns lsp.api)\n\n(defn title {:t/sig '[:-> int?]} [] 3)"
+        changed "(ns lsp.api)\n\n(defn title {:t/sig '[:-> keyword?]} [] :name)"
+        line "(do \"🐈\" (inc (a/title)))"
+        cursor (.indexOf ^String line "a/title")
+        buffer (str "(ns lsp.client (:require [lsp.api :as a]))\n" line)
+        point {:textDocument {:uri client-uri} :position {:line 1 :character cursor}}
+        request (fn [id method params] {:id id :method method :params params})
+        open (fn [uri text] {:method "textDocument/didOpen"
+                             :params {:textDocument {:uri uri :version 1 :text text}}})
+        change (fn [version text]
+                 {:method "textDocument/didChange" :params {:textDocument {:uri provider-uri :version version}
+                                                            :contentChanges [{:text text}]}})
+        messages [(request "before" "textDocument/hover" point)
+                  (request "init" "initialize" {:workspaceFolders [{:uri (uri root) :name "project"}]})
+                  (open provider-uri edited)
+                  (open client-uri buffer)
+                  (request "hover" "textDocument/hover" point)
+                  (request "definition" "textDocument/definition" point)
+                  (request "clean" "textDocument/diagnostic" {:textDocument {:uri client-uri}})
+                  (change 3 changed)
+                  (change 2 edited)
+                  (request "dirty" "textDocument/diagnostic" {:textDocument {:uri client-uri}})
+                  (request "changed" "textDocument/hover" point)
+                  {:method "textDocument/didClose" :params {:textDocument {:uri provider-uri}}}
+                  (request "saved" "textDocument/hover" point)
+                  (request "unknown" "typespec/unsupported" nil)
+                  (request "shutdown" "shutdown" nil)
+                  (request "after" "textDocument/hover" point)
+                  {:method "exit"}]
+        wire (apply str (lsp-frame "{")
+                    (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0") :escape-unicode false)) messages))
+        input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+        output (ByteArrayOutputStream.)]
+    (try
+      (io/make-parents provider)
+      (spit provider saved)
+      (is (= 0 (#'main/lsp! (.getParent root) nil {} false input output)))
+      (let [parts (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n"))
+            replies (mapv #(json/read-str % :key-fn keyword) parts)
+            turns (into {} (map (juxt :id identity)) replies)]
+        (is (= [nil "before" "init" "hover" "definition" "clean" "dirty" "changed"
+                "saved" "unknown" "shutdown" "after"]
+               (mapv :id replies)))
+        (is (= -32700 (get-in turns [nil :error :code])))
+        (is (= -32002 (get-in turns ["before" :error :code])))
+        (is (= "utf-16" (get-in turns ["init" :result :capabilities :positionEncoding])))
+        (is (= "int?" (get-in turns ["hover" :result :contents :value])))
+        (is (= (dec cursor) (get-in turns ["hover" :result :range :start :character])))
+        (is (= (uri (.getCanonicalFile provider)) (get-in turns ["definition" :result 0 :uri])))
+        (is (= {:line 2 :character 6} (get-in turns ["definition" :result 0 :range :start])))
+        (is (= {:kind "full" :items []} (get-in turns ["clean" :result])))
+        (is (= ["TSP2345"] (mapv :code (get-in turns ["dirty" :result :items]))))
+        (is (= "keyword?" (get-in turns ["changed" :result :contents :value])))
+        (is (= "string?" (get-in turns ["saved" :result :contents :value])))
+        (is (= -32601 (get-in turns ["unknown" :error :code])))
+        (is (nil? (get-in turns ["shutdown" :result])))
+        (is (= -32600 (get-in turns ["after" :error :code])))
+        (is (= saved (slurp provider)))
+        (is (not (.exists client))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))

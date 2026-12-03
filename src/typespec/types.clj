@@ -1471,13 +1471,19 @@
 (def ^:private atomic-type-tags #{:any :class :lit :never :nil :prim :some :unknown})
 
 (defn- ordinary-sub? [env s t]
-  (if (> *depth* 12)
-    (inconclusive! :depth)
-    (binding [*depth* (inc *depth*)]
-      (if (and (atomic-type-tags (:t s)) (atomic-type-tags (:t t))
-               (not= :sequential (:kind s))
-               (not (and (:strict-nil env) (or (:platform s) (:platform t)))))
-        (boolean (sub1? env s t))
+  (let [source-tag (:t s) target-tag (:t t)]
+    (cond
+      (> *depth* 12) (inconclusive! :depth)
+      (and (atomic-type-tags source-tag) (atomic-type-tags target-tag)
+           (not= :sequential (:kind s))
+           (not (and (:strict-nil env) (or (:platform s) (:platform t)))))
+      ;; Only these atomic comparisons can recur through sub? or sub-result.
+      (if (or (and (= :unknown source-tag) (:upper-bound s))
+              (and (#{:unknown :any} target-tag) (:non-nil? t)))
+        (binding [*depth* (inc *depth*)] (boolean (sub1? env s t)))
+        (boolean (sub1? env s t)))
+      :else
+      (binding [*depth* (inc *depth*)]
         (let [targets (members env t)]
           (loop [sources (seq (members env s))]
             (if sources

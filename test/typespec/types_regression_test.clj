@@ -73,7 +73,13 @@
   (is (= {:status :inconclusive :reasons #{:unknown}}
          (t/sub-result {} t/unknown string-t)))
   (is (= :mismatch (:status (t/sub-result {} int-t string-t))))
-  (is (= :proved (:status (t/sub-result {} int-t number-t)))))
+  (is (= :proved (:status (t/sub-result {} int-t number-t))))
+  (binding [t/*depth* 12]
+    (is (= :proved (:status (t/sub-result {} int-t number-t))))
+    (is (= {:status :inconclusive :reasons #{:depth}}
+           (t/sub-result {} int-t (assoc t/unknown :non-nil? true))))
+    (is (= {:status :inconclusive :reasons #{:unknown}}
+           (t/sub-result {} (assoc t/unknown :upper-bound int-t) number-t)))))
 
 (deftest function-variance
   (is (true? (t/sub? {} (ft (ar [number-t] int-t)) (ft (ar [int-t] number-t)))))

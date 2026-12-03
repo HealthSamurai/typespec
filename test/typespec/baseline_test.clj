@@ -120,6 +120,24 @@
         (doseq [file (reverse (file-seq root))]
           (io/delete-file file true))))))
 
+(deftest check-flags-override-project-incremental-configuration
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental-flag" (make-array java.nio.file.attribute.FileAttribute 0)))
+        run (fn [& flags]
+              (let [[opts [_ & paths]] (#'main/parse-args (into ["check"] flags))]
+                (main/run-check root paths (assoc opts ::check/diagnostics-only true))))]
+    (try
+      (write-file root "typespec.edn" "{:incremental true}")
+      (write-file root "src/api.clj" "(ns api)\n(inc 1)")
+      (let [cold (run)
+            disabled (run "--incremental" "--no-incremental")
+            reenabled (run "--no-incremental" "--incremental")]
+        (is (= {:checked 1 :reused 0} (:incremental cold)))
+        (is (nil? (:incremental disabled)))
+        (is (= {:checked 0 :reused 1} (:incremental reenabled)))
+        (is (apply = (map :diagnostics [cold disabled reenabled]))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
 (deftest incremental-check-detects-byte-changes-that-decode-to-the-same-text
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental-utf8" (make-array java.nio.file.attribute.FileAttribute 0)))

@@ -335,7 +335,7 @@ Java declarations need no externs: the bytecode on the classpath is the `.d.ts`.
 
 ## 5. Third-party libraries — externs
 
-`typespec check --incremental` stores checked body results in `.typespec/check-cache.edn` and rechecks dependent groups after source or declaration changes. [F720](../features/F720-module-interfaces.md)
+`typespec check --incremental` stores checked body results in `.typespec/check-cache.edn` and rechecks dependent groups after source or declaration changes. Use `typespec check --no-incremental` for a full check when the project enables incremental checking in `typespec.edn`. [F720](../features/F720-module-interfaces.md)
 
 `typespec emit <ns>` checks the project and writes a versioned EDN bundle with public signatures and their transitive named types. Files and JAR resources can load the bundle through the usual extern configuration. [F710](../features/F710-externs-and-exports.md)
 

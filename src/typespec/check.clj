@@ -590,20 +590,25 @@
 
 ;; ---- locals and narrowing ----
 
-(defn- bind [ctx sym ty & {:keys [why hinted param compiler-class]}]
-  (-> ctx
-      (assoc-in [:locals sym] ty)
-      (update :why #(if why (assoc % sym why) (dissoc % sym)))
-      (update :hinted #(if hinted (conj (or % #{}) sym) (disj (or % #{}) sym)))
-      (update :compiler-local-classes #(if compiler-class (assoc % sym compiler-class) (dissoc % sym)))
-      (update ::compiler-receiver-hints disj sym)
-      (update :params #(if param (conj (or % #{}) sym) (disj (or % #{}) sym)))
-      (assoc-in [:binding-ids sym] (Object.))
-      (update :projections dissoc sym)
-      (update :local-transducers dissoc sym)
-      (update :conditions dissoc sym)
-      (update :contextual-params dissoc sym)
-      (update :missing-of dissoc sym)))
+(defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration]}]
+  (cond-> (-> ctx
+              (assoc-in [:locals sym] ty)
+              (update :why #(if why (assoc % sym why) (dissoc % sym)))
+              (update :hinted #(if hinted (conj (or % #{}) sym) (disj (or % #{}) sym)))
+              (update :compiler-local-classes #(if compiler-class (assoc % sym compiler-class) (dissoc % sym)))
+              (update ::compiler-receiver-hints disj sym)
+              (update :params #(if param (conj (or % #{}) sym) (disj (or % #{}) sym)))
+              (assoc-in [:binding-ids sym] (Object.))
+              (update :projections dissoc sym)
+              (update :local-transducers dissoc sym)
+              (update :conditions dissoc sym)
+              (update :contextual-params dissoc sym)
+              (update :missing-of dissoc sym))
+    (and *definitions* (= (get-in ctx [:file :file]) (get-in ctx [:opts ::type-query :file])))
+    (update ::binding-sites (fn [sites]
+                             (if (and (:pos declaration) (not (:synthetic declaration)))
+                               (assoc sites sym (:pos declaration))
+                               (dissoc sites sym))))))
 
 (defn- plain-local [ctx node]
   (when (and (= :sym (:op node)) (empty? (:directives node))
@@ -2577,11 +2582,12 @@
         pairs (partition 2 (:children pattern))
         special (into {} (for [[k v] pairs :when (and (= :kw (:op k)) (nil? (namespace (:val k))))] [(:val k) v]))
         defaults (into {} (for [[k v] (partition 2 (:children (:or special)))] [(:val k) v]))
-        missing-sym (some-> (:missing special) :val)
+        missing-node (:missing special)
+        missing-sym (:val missing-node)
         ;; Destructuring evaluates its input once. Its whole value and plain
         ;; field bindings share this identity, even without :as.
         [ctx origin path] (track-path ctx (or projection {:path [] :type ty}))
-        ctx (cond-> ctx missing-sym (bind missing-sym (t/union (t/prim :map) t/nil-t)))
+        ctx (cond-> ctx missing-sym (bind missing-sym (t/union (t/prim :map) t/nil-t) :declaration missing-node))
         ctx (if-let [alias (:as special)]
               (bind-pattern ctx alias ty nil {:origin origin :path path})
               ctx)
@@ -2607,9 +2613,9 @@
                     ctx (:children v))
 
                    (and (= :kw (:op k)) (#{:as :or :missing} (:val k))) ctx
-                   (and (= :kw (:op k)) (#{:select :excess :all} (:val k))) (bind ctx (:val v) t/unknown)
+                   (and (= :kw (:op k)) (#{:select :excess :all} (:val k))) (bind ctx (:val v) t/unknown :declaration v)
                    (and (= :kw (:op k)) (#{:strs! :syms!} (:val k)))
-                   (reduce #(bind %1 (:val %2) t/unknown) ctx (filter #(= :sym (:op %)) (:children v)))
+                   (reduce #(bind %1 (:val %2) t/unknown :declaration %2) ctx (filter #(= :sym (:op %)) (:children v)))
 
                    :else
                    (bind-map-selector ctx binding v ty outer-why project defaults))))
@@ -2658,7 +2664,8 @@
 (defn- alpha-destructure-map [ctx pattern input outer-why projection]
   (let [source (destructuring-map-input ctx pattern input)
         fields (destructuring/alpha-bindings pattern)
-        missing (some-> (env/attr-get pattern :missing) :val)
+        missing-node (env/attr-get pattern :missing)
+        missing (:val missing-node)
         handles-missing (or missing (::inherited-missing? ctx))
         ctx (dissoc ctx ::inherited-missing?)
         summaries (into {} (keep (fn [key] (when-let [node (env/attr-get pattern key)] [key node]))) [:select :excess :all])
@@ -2674,7 +2681,8 @@
         ctx (cond-> ctx missing
               (bind missing (if flat?
                               (absent-keys-type ctx source (map (comp first :literal) (filter :required? fields)))
-                              (t/union (t/prim :map) t/nil-t))))
+                              (t/union (t/prim :map) t/nil-t))
+                    :declaration missing-node))
         default-key (fn [{:keys [binding literal]}] (or (get defaults (:val binding)) (when literal (get defaults (first literal)))))
         ctx (reduce (fn [ctx {:keys [binding at selector literal required?] :as field}]
                       (let [key (first literal)
@@ -3173,7 +3181,7 @@
                           :why (when (or (not use-hint?)
                                          (and why (t/nilable? (dissoc env :strict-nil) ty)))
                                  why)
-                          :hinted (boolean h) :compiler-class compiler-class)
+                          :hinted (boolean h) :compiler-class compiler-class :declaration pattern)
               origin (remember-projection (:val pattern) origin path)))
      :map (if (= :alpha11 (destructuring/dialect (get-in ctx [:opts :clojure])))
             (alpha-destructure-map ctx pattern ty why projection)
@@ -3835,6 +3843,13 @@
 (defn- add-definition! [kind name {:keys [file pos]}]
   (when (and file pos)
     (swap! *definitions* conj {:kind kind :name name :file file :pos pos})))
+
+(defn- record-local-definition! [ctx node]
+  (when (and *definitions* (= :sym (:op node)))
+    (let [sym (:val node)]
+      (when-let [pos (get-in ctx [::binding-sites sym])]
+        (when (definition-requested? ctx node)
+          (add-definition! :local sym {:file (get-in ctx [:file :file]) :pos pos}))))))
 
 (defn- record-key-definition! [ctx node]
   (when (and *definitions* (qualified-keyword? (:val node)) (definition-requested? ctx node))
@@ -5359,7 +5374,8 @@
                (if self-type
                  (bind analysis name
                        (cond-> self-type
-                         siblings (vary-meta assoc ::contextual-self-call (partial check-sibling (conj active i)))))
+                         siblings (vary-meta assoc ::contextual-self-call (partial check-sibling (conj active i))))
+                       :declaration name-node)
                  analysis)
                (nth bodies i) contracts))
             (check-sibling [active caller arg-types]
@@ -9354,7 +9370,7 @@
                                       [name callback])))))
                         (:children bindings))
         analysis (reduce (fn [c [name callback]]
-                           (bind c (:val name) (callback-local-type callback)))
+                           (bind c (:val name) (callback-local-type callback) :declaration name))
                          ctx callbacks)]
     (vreset! scope (dissoc analysis :pending-callbacks))
     (let [result (infer-body analysis body expected)]
@@ -10113,7 +10129,7 @@
               type (or actual (when name (t/class-type name)) t/unknown)
               body-ctx (if binding?
                          (bind ctx (:val local) (cond-> type narrowed? (vary-meta assoc ::catch-class name))
-                               :hinted true :compiler-class (when narrowed? name))
+                               :hinted true :compiler-class (when narrowed? name) :declaration local)
                          ctx)
               value (infer-body body-ctx body)]
           (recur more
@@ -10209,7 +10225,7 @@
   (let [[bindings & body] (args-of node)
         [s n] (:children bindings)]
     (infer ctx n)
-    (infer-body (bind ctx (:val s) (t/prim :int)) body)
+    (infer-body (bind ctx (:val s) (t/prim :int) :declaration s) body)
     t/nil-t))
 
 (defn- close-receiver-class [ctx member init]
@@ -10290,7 +10306,8 @@
 
 (defmethod special 'as-> [ctx node _]
   (let [[x nm & forms] (args-of node)]
-    (reduce (fn [ty f] (infer (bind ctx (:val nm) (dissoc ty :fresh)) f)) (infer ctx x) forms)))
+    (reduce (fn [ty f] (infer (bind ctx (:val nm) (dissoc ty :fresh) :declaration nm) f))
+            (infer ctx x) forms)))
 
 (defn- conditional-thread [ctx node first?]
   (let [[x & clauses] (args-of node)
@@ -18871,7 +18888,7 @@
                            (cond (:sidecar? shared) "sidecar" (= :extern (:source shared)) "extern" :else "s/fdef")))
         malli-return (::macros/malli-method-return-type node)
         ctx (cond-> (dissoc ctx :recur-target :load-time?)
-              local-name (bind (:val local-name) t/unknown))]
+              local-name (bind (:val local-name) t/unknown :declaration local-name))]
     (when sym (record-var-use! ctx sym target :implementation))
     (doseq [{:keys [params body]} arities
             :let [{:keys [fixed rest]} (env/split-params params)
@@ -18958,12 +18975,13 @@
                                (do (binding-syntax! c p false)
                                    (-> c
                                        (bind (:val p) ty :compiler-class extension-class
-                                             :hinted (not (t/primitives extension-class)))
+                                             :hinted (not (t/primitives extension-class)) :declaration p)
                                        (update ::compiler-receiver-hints (fnil conj #{}) (:val p))))
                                (and (= ::generated-class class-name) (= :sym (:op p)))
-                               (bind c (:val p) ty :hinted true)
+                               (bind c (:val p) ty :hinted true :declaration p)
                                (and class-name (= :sym (:op p)) (not= "java.lang.Object" class-name))
-                               (bind c (:val p) ty :compiler-class class-name :hinted (not (t/primitives class-name)))
+                               (bind c (:val p) ty :compiler-class class-name
+                                     :hinted (not (t/primitives class-name)) :declaration p)
                                :else (bind-pattern c p ty)))
                            (dissoc ctx :recur-target :load-time? ::return-origins)
                            (map vector fixed types compiler-classes (cons extension-class (repeat nil))))
@@ -19245,7 +19263,7 @@
               (bind c (:val field)
                     (if primitive? (java-implementation-input class-name) t/unknown)
                     :compiler-class class-name
-                    :hinted (and class-name (not primitive?)))))
+                    :hinted (and class-name (not primitive?)) :declaration field)))
           ctx (:children fields)))
 
 (doseq [[head kind] {'defrecord :record 'deftype :deftype}]
@@ -20210,13 +20228,15 @@
             ft (t/resolve-t (:env ctx) (eff ctx (infer ctx h (some-> types direct-callback-context))))]
         (call-typed-value ctx node h ft args types))
       (contains? (:locals ctx) (:val h))
-      (if-let [callback (deferred-callback ctx h)]
-        (let [types (mapv #(infer ctx %) args)]
-          (if (some #{t/never} types)
-            t/never
-            (let [ft (force-callback ctx callback (direct-callback-context types))]
-              (apply-type ctx ft types node (str (:val h))))))
-        (call-typed-value ctx node h (get-in ctx [:locals (:val h)]) args nil))
+      (do
+        (record-local-definition! ctx h)
+        (if-let [callback (deferred-callback ctx h)]
+          (let [types (mapv #(infer ctx %) args)]
+            (if (some #{t/never} types)
+              t/never
+              (let [ft (force-callback ctx callback (direct-callback-context types))]
+                (apply-type ctx ft types node (str (:val h))))))
+          (call-typed-value ctx node h (get-in ctx [:locals (:val h)]) args nil)))
       :else
       (let [sym (:val h) n (name sym) source-head (env/head file node)
             resolved (env/resolve-sym file sym)
@@ -20426,6 +20446,7 @@
     t/unknown))
 
 (defn- infer-expression [ctx node callback-arity]
+  (record-local-definition! ctx node)
   (let [dirs (:directives node)
         find-d (fn [h] (first (filter #(= h (directive-head %)) dirs)))
         literal-dirs (literal-directives ctx node)

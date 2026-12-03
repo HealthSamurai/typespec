@@ -145,14 +145,49 @@
       (let [output (with-out-str (with-in-str input (#'main/serve! root nil {})))
             [var-hover spec-hover local-hover unsaved-hover] (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))
             [var-site] (:definitions var-hover)
-            [spec-site] (:definitions spec-hover)]
+            [spec-site] (:definitions spec-hover)
+            [local-site] (:definitions local-hover)]
         (is (= {:kind "var" :name "nav.provider/value" :file "src/provider.clj"}
                (select-keys var-site [:kind :name :file])))
         (is (= [3 7] (get-in var-site [:range :start])))
         (is (= {:kind "spec" :name ":nav.provider/title" :file "src/provider.clj"}
                (select-keys spec-site [:kind :name :file])))
         (is (= 2 (first (get-in spec-site [:range :start]))))
-        (is (nil? (:definitions local-hover)))
+        (is (= {:kind "local" :name "value" :file "src/consumer.clj"
+                :range {:start [4 7] :end [4 12] :base 1}}
+               local-site))
         (is (= [var-site] (:definitions unsaved-hover)))
         (is (not (.exists (io/file root "src/unsaved.clj")))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest editor-hover-follows-lexical-scope
+  (let [root (.toFile (Files/createTempDirectory "typespec-hover-locals" (make-array FileAttribute 0)))
+        file "src/locals.clj"
+        source (str/join "\n" ["(ns nav.locals)"
+                               "(defn f [item]"
+                               "  (let [{:keys [entry]} item"
+                               "        use-entry (fn helper [entry]"
+                               "                    (if entry (helper nil) entry))]"
+                               "    (use-entry entry)"
+                               "    (try item (catch Exception item item))))"
+                               "(let [item 1] 'item)"])
+        links [[3 25 "item" [2 10] [2 14]]
+               [5 25 "entry" [4 31] [4 36]]
+               [5 32 "helper" [4 23] [4 29]]
+               [6 6 "use-entry" [4 9] [4 18]]
+               [6 16 "entry" [3 17] [3 22]]
+               [7 37 "item" [7 32] [7 36]]
+               [8 16]]
+        input (str/join "\n" (for [[line column] links]
+                               (json/write-str {:command "type-at" :file file :line line
+                                                :column column :text source})))]
+    (try
+      (let [output (with-out-str (with-in-str input (#'main/serve! root nil {})))
+            responses (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))]
+        (is (= (count links) (count responses)))
+        (doseq [[[_ _ name start end] response] (map vector links responses)]
+          (is (nil? (:error response)))
+          (is (= (when name [{:kind "local" :name name :file file
+                              :range {:start start :end end :base 1}}])
+                 (:definitions response)))))
+      (finally (io/delete-file root true)))))

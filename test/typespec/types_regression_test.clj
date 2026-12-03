@@ -9,6 +9,16 @@
 (defn ft [& ars] {:t :fn :arities (vec ars)})
 (defn rest-ar [ps rest-t ret] (assoc (ar ps ret) :rest rest-t))
 
+(deftest core-name-respects-source-namespace-rules
+  (let [ctx {:refer-clojure '{:only [inc dec] :exclude [dec] :rename {inc bump}}
+             :refers '{qualified clojure.core/map}
+             :aliases '{core clojure.core library other.core}}]
+    (is (= '[inc nil nil nil map map map nil]
+           (mapv #(t/core-name ctx %) '[bump inc dec map qualified clojure.core/map core/map library/map])))
+    (is (= '[inc nil] (mapv #(t/core-name {} %) '[inc other.core/inc])))
+    (is (nil? (t/core-name {:locals {'inc t/unknown}} 'inc)))
+    (is (nil? (t/core-name {:defined-symbols '#{inc}} 'inc)))))
+
 (deftest safe-unknown
   (is (false? (t/sub? {} t/unknown string-t)))
   (is (true? (t/sub? {} string-t t/unknown)))

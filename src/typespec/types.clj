@@ -1826,19 +1826,20 @@
   (when (and (symbol? head)
              (not (contains? (:locals ctx) head))
              (not (contains? (:defined-symbols ctx) head)))
-    (let [sym (get (:refers ctx) head head)
-          n (namespace sym)
-          {:keys [only exclude rename] :as refers} (:refer-clojure ctx)
-          original (when-not n
-                     (or (some (fn [[from to]] (when (= sym to) from)) rename)
-                         (when-not (contains? rename sym) sym)))]
-      (cond
-        (and n (= 'clojure.core (get (:aliases ctx) (symbol n) (symbol n))))
-        (symbol (name sym))
-
-        (and original (not (some #{original} exclude))
-             (or (not (contains? refers :only)) (some #{original} only)))
-        original))))
+    (let [sym (get (:refers ctx) head head)]
+      (if-let [n (namespace sym)]
+        (let [qualifier (symbol n)]
+          (when (= 'clojure.core (get (:aliases ctx) qualifier qualifier))
+            (symbol (name sym))))
+        (let [refers (:refer-clojure ctx)]
+          (if (empty? refers)
+            sym
+            (let [{:keys [only exclude rename]} refers
+                  original (or (some (fn [[from to]] (when (= sym to) from)) rename)
+                               (when-not (contains? rename sym) sym))]
+              (when (and original (not (some #{original} exclude))
+                         (or (not (contains? refers :only)) (some #{original} only)))
+                original))))))))
 
 (defn- literal-set-member? [value]
   (or (nil? value) (string? value) (keyword? value) (number? value) (boolean? value)))

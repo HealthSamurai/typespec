@@ -447,6 +447,10 @@ typespec coverage --trust            # proven types, gaps, budget
 typespec coverage src --json         # per-expression observations and type paths
 ```
 
+Use `typespec --help` to list commands. Unknown commands, unknown flags,
+and flags with missing values exit with status 2. With `--json`, the error
+message is in `error`. Put `--` before paths that start with `-`.
+
 `watch` checks once at startup and again after changes to source files,
 sidecars, configured extern files, or project configuration. In JSON mode
 each check is one line. `watch` reuses parsed sources while their bytes stay

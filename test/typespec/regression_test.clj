@@ -40,6 +40,7 @@
     typespec.generic-extern-test
     typespec.generic-maps-test
     typespec.macro-contracts-test
+    typespec.main-test
     typespec.reader-test
     typespec.watch-test
     typespec.review-fixes-test

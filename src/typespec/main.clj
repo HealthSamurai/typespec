@@ -554,15 +554,25 @@
           (some #(= :breaking (:status %)) (:changes report)) 1
           :else 0)))
 
+(defn- option? [arg]
+  (and (str/starts-with? arg "-") (not= "-" arg)))
+
+(defn- option-value [[flag value]]
+  (when (or (nil? value) (option? value))
+    (throw (ex-info (str flag " requires a value") {::usage-error true})))
+  value)
+
 (defn- parse-args [args]
   (loop [args args opts {} rest-args []]
     (if (empty? args)
       [opts rest-args]
       (let [a (first args)]
         (case a
+          "--" [opts (into rest-args (rest args))]
+          ("--help" "-h") (recur (rest args) (assoc opts :help true) rest-args)
           "--json" (recur (rest args) (assoc opts :json true) rest-args)
           "--apply" (recur (rest args) (assoc opts :apply? true) rest-args)
-          "--sha256" (recur (drop 2 args) (assoc opts :sha256 (second args)) rest-args)
+          "--sha256" (recur (drop 2 args) (assoc opts :sha256 (option-value args)) rest-args)
           "--strict" (recur (rest args) (assoc opts :strict true) rest-args)
           "--strict-nil" (recur (rest args) (assoc opts :strict-nil true) rest-args)
           "--incremental" (recur (rest args) (assoc opts :incremental true) rest-args)
@@ -570,8 +580,10 @@
           "--effects" (recur (rest args) (assoc opts :effects true) rest-args)
           "--trust" (recur (rest args) (assoc opts :coverage-trust true) rest-args)
           "--show-suppressed-warnings" (recur (rest args) (assoc opts :suppress-warnings {}) rest-args)
-          "--root" (recur (drop 2 args) (assoc opts :root (second args)) rest-args)
-          (recur (rest args) opts (conj rest-args a)))))))
+          "--root" (recur (drop 2 args) (assoc opts :root (option-value args)) rest-args)
+          (if (option? a)
+            (throw (ex-info (str "unknown option " a) {::usage-error true}))
+            (recur (rest args) opts (conj rest-args a))))))))
 
 (defn- check-and-print [root paths opts copts]
   (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true)
@@ -643,9 +655,8 @@
           (binding [*out* *err*] (println message))))))
   (flush))
 
-(defn -main [& args]
-  (let [[opts [cmd & more]] (parse-args args)
-        root (.getCanonicalPath (io/file (:root opts ".")))
+(defn- dispatch-command [opts cmd more]
+  (let [root (.getCanonicalPath (io/file (:root opts ".")))
         copts (select-keys opts [:strict :strict-nil :suppress-warnings :incremental :effects])]
     (case cmd
       "check" (let [status (check-and-print root more opts copts)]
@@ -728,14 +739,35 @@
                   (if (:json opts)
                     (println (json/write-str (assoc (or info {:file file :type nil}) :version 1)))
                     (println (or (:type info) "no expression here"))))
-      (do (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
-          (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
-          (println "       typespec baseline [paths] [--root dir] > baseline.edn")
-          (println "       typespec coverage [paths] [--json] [--trust] [--root dir]")
-          (println "       typespec schema generate|verify [paths] [--root dir] [--json]")
-          (println "       typespec contracts [paths] [--json] [--root dir]")
-          (println "       typespec contracts-diff <baseline-root> [paths] [--json] [--root current-root]")
-          (println "       typespec emit <ns> [paths] [--root dir]")
-          (println "       typespec fix <id> [paths] [--sha256 HEX] [--apply] [--json] [--root dir]")
-          (println "       typespec sig <ns> [--root dir]")
-          (println "       typespec type-at <file>:<line>:<col> [paths] [--json] [--root dir]")))))
+      (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
+
+(defn- print-usage []
+  (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
+  (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
+  (println "       typespec baseline [paths] [--root dir] > baseline.edn")
+  (println "       typespec coverage [paths] [--json] [--trust] [--root dir]")
+  (println "       typespec schema generate|verify [paths] [--root dir] [--json]")
+  (println "       typespec contracts [paths] [--json] [--root dir]")
+  (println "       typespec contracts-diff <baseline-root> [paths] [--json] [--root current-root]")
+  (println "       typespec emit <ns> [paths] [--root dir]")
+  (println "       typespec fix <id> [paths] [--sha256 HEX] [--apply] [--json] [--root dir]")
+  (println "       typespec sig <ns> [--root dir]")
+  (println "       typespec type-at <file>:<line>:<col> [paths] [--json] [--root dir]"))
+
+(defn -main [& args]
+  (try
+    (let [[opts [cmd & more]] (parse-args args)]
+      (if (or (:help opts) (nil? cmd) (= "help" cmd))
+        (print-usage)
+        (dispatch-command opts cmd more)))
+    (catch clojure.lang.ExceptionInfo e
+      (if (::usage-error (ex-data e))
+        (do
+          (if (some #{"--json"} (take-while #(not= "--" %) args))
+            (println (json/write-str {:version 1 :error (ex-message e)}))
+            (binding [*out* *err*]
+              (println (ex-message e))
+              (println "Run typespec --help for usage.")))
+          (shutdown-agents)
+          (System/exit 2))
+        (throw e)))))

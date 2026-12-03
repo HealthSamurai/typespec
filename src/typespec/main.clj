@@ -274,6 +274,7 @@
       source-inputs (assoc ::source-inputs source-inputs)
       buffer-file (assoc ::buffer-file (rel buffer-file))
       type-file (assoc ::type-file (rel type-file))
+      (seq (::check/definitions res)) (update ::check/definitions #(mapv (fn [entry] (update entry :file rel)) %))
       context (assoc ::edit-context context)
       (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))
       (:coverage res) (update :coverage #(assoc (relative-coverage rel %)
@@ -712,9 +713,15 @@
                  (run-check root paths (assoc opts ::type-location {:file file :row row :col col})))
         buffer-file (::buffer-file result)
         info (when-let [type-file (::type-file result)] (type-info-at result type-file row col))
+        definitions (::check/definitions result)
         sha (get-in opts [::source-buffer :snapshot :sha256])
         fallback (cond-> {:file (or buffer-file file) :type nil} sha (assoc :file_sha sha))]
-    (assoc (or info fallback) :version 1)))
+    (cond-> (assoc (or info fallback) :version 1)
+      (seq definitions) (assoc :definitions
+                               (mapv (fn [{:keys [kind name file pos]}]
+                                       {:kind kind :name (str name) :file file
+                                        :range (assoc (position->range pos) :base 1)})
+                                     definitions)))))
 
 (defn- type-at-cli [root [position & paths] opts copts]
   (let [[_ file row col] (re-matches #"(.+):(\d+):(\d+)" (or position ""))
@@ -725,7 +732,8 @@
                      (throw (ex-info "type-at --stdin requires FILE:LINE:COL" {::usage-error true})))
                    (edits/source-snapshot (.readAllBytes System/in)))
         copts (cond-> (with-source-buffer copts file snapshot)
-                (:json opts) (assoc ::capture-sources true ::check/capture-refinements true))
+                (:json opts) (assoc ::capture-sources true ::check/capture-refinements true
+                                    ::check/capture-definitions true))
         report (type-at-report root paths copts file row col)]
     (if (:json opts)
       (println (json/write-str report))
@@ -747,7 +755,9 @@
       "type-at" (do
                     (when-not (and file? (pos-int? line) (pos-int? column))
                       (throw (ex-info "type-at requires file, line, and column" {})))
-                    (type-at-report root paths (assoc opts ::check/capture-refinements true) file line column))
+                    (type-at-report root paths (assoc opts ::check/capture-refinements true
+                                                          ::check/capture-definitions true)
+                                    file line column))
       (throw (ex-info "expected command check or type-at" {})))))
 
 (defn- serve-response [root paths copts line]

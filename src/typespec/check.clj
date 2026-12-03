@@ -31,6 +31,7 @@
 
 (def ^:dynamic *diags* nil)
 (def ^:dynamic *types* nil)
+(def ^:dynamic ^:private *definitions* nil)
 (def ^:dynamic *var-uses* nil)
 (def ^:dynamic *spec-uses* nil)
 (def ^:dynamic *ignores* nil)
@@ -3826,8 +3827,23 @@
     (and (<= (compare [(:row pos) (:col pos)] point) 0)
          (pos? (compare [(:end-row pos) (:end-col pos)] point)))))
 
+(defn- definition-requested? [ctx node]
+  (when (and *definitions* (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
+    (let [{:keys [file row col]} (get-in ctx [:opts ::type-query])]
+      (and (= file (get-in ctx [:file :file])) (position-covers? (:pos node) row col)))))
+
+(defn- add-definition! [kind name {:keys [file pos]}]
+  (when (and file pos)
+    (swap! *definitions* conj {:kind kind :name name :file file :pos pos})))
+
+(defn- record-key-definition! [ctx node]
+  (when (and *definitions* (qualified-keyword? (:val node)) (definition-requested? ctx node))
+    (let [key (:val node)]
+      (add-definition! :spec key (get-in ctx [:env :specs key])))))
+
 (defn- record! [ctx node ty]
   (when coverage/*state* (coverage/visit! ctx node ty))
+  (when (and *definitions* (= :kw (:op node))) (record-key-definition! ctx node))
   (when (and *types* (:pos node) (not (:synthetic node)))
     (let [parameter (when (= :sym (:op node)) (get-in ctx [:contextual-params (:val node)]))
           evidence (when (get-in ctx [:opts ::capture-refinements])
@@ -4024,6 +4040,15 @@
         (seq initializers))))
 
 (defn- record-var-use! [ctx sym node kind]
+  (when (definition-requested? ctx node)
+    (let [env (:env ctx)
+          target (get-in env [:var-imports sym] sym)
+          entry (get-in env [:vars target])
+          name-pos (get-in entry [:parts :name :pos])]
+      (if (and (:file entry) (:pos entry))
+        (add-definition! :var target (cond-> entry name-pos (assoc :pos name-pos)))
+        (doseq [site (get-in env [:var-declarations target :initializers])]
+          (add-definition! :var target site)))))
   (when (and *var-uses* (not (:quiet ctx)) (not (:synthetic node)) (:pos node)
              (or (= :var kind) (not (contains? (:possible-bindings ctx) (:val node)))))
     (when-let [entry (get-in ctx [:env :vars sym])]
@@ -20170,7 +20195,8 @@
       (::macros/malli-schema-declaration node) t/unknown
       (nil? h) {:t :coll :kind :seq :of t/never :jvm-class "clojure.lang.IPersistentList"}
       (= :kw (:op h))
-      (let [[source default :as inputs] (mapv #(infer ctx %) args)]
+      (let [_ (record-key-definition! ctx h)
+            [source default :as inputs] (mapv #(infer ctx %) args)]
         (cond
           (not (#{1 2} (count inputs))) (apply-arity! ctx node (parse/unparse h) [1 2] (count inputs))
           (some #(= :never (:t %)) inputs) t/never
@@ -20647,6 +20673,7 @@
     (binding [*diags* (atom (vec (map #(merge {:severity :error} %)
                                       (concat env-diags (:diagnostics guard-result) (:issues scope)))))
               *types* (when (or effects? (not (::diagnostics-only opts))) (atom []))
+              *definitions* (when (and type-query (::capture-definitions opts)) (atom #{}))
               *var-uses* (when (:track-uses opts) (atom #{}))
               *spec-uses* (when (:track-uses opts) (atom #{}))
               *ignores* (atom [])
@@ -20669,7 +20696,7 @@
               (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
             (if observe?
               (check-source-file! f env file-opts)
-              (binding [*types* nil] (check-source-file! f env file-opts))))))
+              (binding [*types* nil *definitions* nil] (check-source-file! f env file-opts))))))
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
             _ (when effect-result (swap! *diags* into (:diagnostics effect-result)))
             forbidden (into #{} (map str) (:forbid-ignore opts))
@@ -20712,6 +20739,9 @@
                          {}
                          (into {} (for [sym (keys (:vars env))]
                                     [sym (var-type {:env env :opts opts} sym)])))}
+          *definitions* (assoc ::definitions
+                               (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) (comp str :name))
+                                             @*definitions*)))
           (pos? suppressed) (assoc :suppressed-warnings suppressed)
           effect-result (assoc :effects (:report effect-result))
           (seq scopes) (assoc :strict-namespaces scopes)

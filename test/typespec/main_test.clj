@@ -129,3 +129,30 @@
                     (:types selected)))
         (is (empty? (:sigs selected))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest editor-hover-links-var-and-spec-declarations
+  (let [root (.toFile (Files/createTempDirectory "typespec-hover-definitions" (make-array FileAttribute 0)))
+        provider (io/file root "src/provider.clj")
+        consumer (io/file root "src/consumer.clj")
+        caller "(ns nav.consumer (:require [nav.provider :as p]))\n(p/value)\n(:nav.provider/title {:nav.provider/title \"text\"})\n(let [value \"local\"] value)"
+        query (fn [line column] {:command "type-at" :file "src/consumer.clj" :line line :column column})
+        input (str/join "\n" (map json/write-str [(query 2 2) (query 3 2) (query 4 22)
+                                                   (assoc (query 2 2) :file "src/unsaved.clj" :text caller)]))]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns nav.provider (:require [clojure.spec.alpha :as s]))\n(s/def :nav.provider/title string?)\n(defn value {:t/sig '[:-> string?]} [] \"text\")")
+      (spit consumer caller)
+      (let [output (with-out-str (with-in-str input (#'main/serve! root nil {})))
+            [var-hover spec-hover local-hover unsaved-hover] (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))
+            [var-site] (:definitions var-hover)
+            [spec-site] (:definitions spec-hover)]
+        (is (= {:kind "var" :name "nav.provider/value" :file "src/provider.clj"}
+               (select-keys var-site [:kind :name :file])))
+        (is (= [3 7] (get-in var-site [:range :start])))
+        (is (= {:kind "spec" :name ":nav.provider/title" :file "src/provider.clj"}
+               (select-keys spec-site [:kind :name :file])))
+        (is (= 2 (first (get-in spec-site [:range :start]))))
+        (is (nil? (:definitions local-hover)))
+        (is (= [var-site] (:definitions unsaved-hover)))
+        (is (not (.exists (io/file root "src/unsaved.clj")))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))

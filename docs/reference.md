@@ -471,6 +471,8 @@ the time needed to scan project inputs and slows down during idle periods.
 With `type-at --stdin`, the location's file is read from a UTF-8 buffer.
 The checker resolves types against the rest of the project, including for a
 file that has yet to be saved. `file_sha` identifies the supplied bytes.
+For a Var or named Spec with a known declaration at the cursor, `type-at`
+JSON includes `definitions` with the declaration names, files, and ranges.
 
 `typespec serve [paths] [--root dir]` keeps a checker process open for editors.
 Send one JSON object per line and read one response per request. Each response

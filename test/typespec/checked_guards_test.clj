@@ -14,6 +14,18 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest guard-compilation-bounds-the-complete-body
+  (let [compiler {:resolve-head #(when (= :list (:op %)) (:val (first (:children %))))
+                  :macro? (constantly false)}
+        arg 'value
+        goal (first (:forms (parse/parse-string "guard.clj" "(clojure.core/string? value)")))
+        dynamic (first (:forms (parse/parse-string "guard.clj" "(do (clojure.core/with-redefs [] nil))")))
+        pure {:op :nil}
+        compile #(guards/compile-body compiler [arg] %)]
+    (is (= [:predicate 'clojure.core/string?] (compile (conj (vec (repeat 253 pure)) goal))))
+    (is (nil? (compile (conj (vec (repeat 254 pure)) goal))))
+    (is (nil? (compile [dynamic goal])))))
+
 (deftest membership-on-an-opaque-projection-keeps-both-branches
   (let [result (check-source "(defn read-setting [setting]
   (if (contains? #{:ready :waiting} (:state setting))

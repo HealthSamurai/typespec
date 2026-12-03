@@ -35,17 +35,27 @@
     (= 'clojure.core/nil? head) [:nil true]
     (predicates head) [:predicate head]))
 
+(defn- supported-body? [body unsupported?]
+  (loop [pending (list (seq body)) remaining 256]
+    (if-let [nodes (first pending)]
+      (let [node (first nodes)]
+        (when (and (pos? remaining) (not (unsupported? node)))
+          (let [siblings (next nodes)
+                children (seq (:children node))]
+            (recur (cond-> (next pending) siblings (conj siblings) children (conj children))
+                   (dec remaining)))))
+      true)))
+
 (defn- compile-body-in-scope
   "The resolver returns the actual var symbol for a head, without loading it.
   Scope entries either identify the original parameter or hold a saved condition recipe."
   [{:keys [resolve-head class-name macro? callable? membership-values java-list-empty-call?]} initial-scope body]
-  (let [nodes (vec (take 257 (mapcat #(tree-seq (comp seq :children) :children %) body)))
-        unsupported? (fn [node]
-                       (let [head (resolve-head node)]
-                         (or (some #(#{'t/cast 't/any} (:val (first (:children %)))) (:directives node))
-                             (dynamic-heads head)
-                             (and (macro? head) (not (flow-heads head))))))]
-    (when (and (<= (count nodes) 256) (not-any? unsupported? nodes))
+  (let [unsupported? (fn [node]
+                       (or (some #(#{'t/cast 't/any} (:val (first (:children %)))) (:directives node))
+                           (let [head (resolve-head node)]
+                             (or (dynamic-heads head)
+                                 (and (macro? head) (not (flow-heads head)))))))]
+    (when (supported-body? body unsupported?)
       (letfn [(argument? [scope node]
                 (and (= :sym (:op node)) (= :argument (get scope (:val node)))))
               (argument-call? [scope node operator]

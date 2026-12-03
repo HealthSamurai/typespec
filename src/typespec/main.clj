@@ -29,7 +29,7 @@
                        (conj files (str path))
                        files))]
     (sort (reduce (fn [files path] (source-tree/reduce-paths (.toPath (io/file path)) add-source files))
-                  [] paths))))
+                  #{} paths))))
 
 (defn- config-snapshot [root]
   (let [file (io/file root "typespec.edn")]
@@ -101,6 +101,9 @@
 (defn- local-file [root name]
   (let [path (io/file name)] (if (.isAbsolute path) path (io/file root name))))
 
+(defn- source-roots [root paths cfg]
+  (mapv #(local-file root %) (or (seq paths) (:paths cfg) ["src"])))
+
 (defn- file-digests [files]
   (into (sorted-map)
         (map (fn [file] [(str file) (when (.isFile (io/file file)) (:sha256 (edits/read-source file)))]))
@@ -123,8 +126,7 @@
     (let [cfg (load-config root)
           artifact (schema/compile-project root (:schema-provider cfg))
           generated (schema/declaration-contracts artifact)
-          paths (or (seq paths) (:paths cfg) ["src"])
-          files (mapv parse/parse-file (source-files (map #(io/file root %) paths)))
+          files (mapv parse/parse-file (source-files (source-roots root paths cfg)))
           contracts (assoc (externs/load-contracts root cfg files) :schema-specs generated)
           [_ environment-issues] (env/build files contracts)
           issues (into [] (comp (filter #(= "TSP150-03" (:code %)))
@@ -174,8 +176,7 @@
         previous (some-> parsed-sources deref)
         cfg (cond-> (dissoc cfg ::parsed-sources)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
-        paths (or (seq paths) (:paths cfg) ["src"])
-        roots (mapv #(io/file root %) paths)
+        roots (source-roots root paths cfg)
         sources (source-files roots)
         coverage-files (when (::check/coverage cfg) (mapv parse-coverage-file sources))
         capture-sources? (::capture-sources cfg)
@@ -204,10 +205,11 @@
              {:inputs inputs :files files :contracts contracts :cache cache
               :reader-diagnostics reader-diagnostics})))
         rel (project-relative root)
+        policy-paths (when (or snapshot? (::edit-context cfg)) (mapv rel roots))
         source-inputs (when capture-sources?
                         (into {} (keep (fn [{:keys [file source] :as input}]
                                         (when source [(rel file) (dissoc input :source :hash)]))) inputs))
-        context (when (::edit-context cfg) (edit-context root paths cfg contracts))
+        context (when (::edit-context cfg) (edit-context root policy-paths cfg contracts))
         checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                            cache (assoc ::check/body-cache
                                                         (select-keys cache [:keys :previous :previous-guard-results]))
@@ -252,7 +254,7 @@
                          entries)))
       (:track-uses cfg) (assoc :contracts (project-contracts/index res rel))
       snapshot? (as-> checked
-                    (let [policy (assoc (baseline-policy root paths cfg contracts)
+                    (let [policy (assoc (baseline-policy root policy-paths cfg contracts)
                                         :strict-namespaces (mapv #(select-keys % [:namespace :mode]) (:strict-namespaces checked)))]
                       (-> checked
                           (assoc ::snapshot (baseline/snapshot files rel policy checked))
@@ -270,7 +272,7 @@
                                              ::check/coverage true ::check/diagnostics-only true) false)))
 
 (defn run-check
-  "Checks every source file under `paths` (relative to `root`). Options override typespec.edn."
+  "Checks source files under `paths`, resolving relative paths from `root`. Options override typespec.edn."
   [root paths opts]
   (let [cfg (merge (load-config root) opts)
         path (:baseline cfg)
@@ -309,9 +311,8 @@
          (every? (fn [[diagnostic n]] (<= n (get old-counts diagnostic 0))) new-counts))))
 
 (defn- same-source-inputs? [root paths cfg result]
-  (let [paths (or (seq paths) (:paths cfg) ["src"])
-        inputs (vals (::source-inputs result))]
-    (and (= (set (source-files (map #(io/file root %) paths))) (set (map :file inputs)))
+  (let [inputs (vals (::source-inputs result))]
+    (and (= (set (source-files (source-roots root paths cfg))) (set (map :file inputs)))
          (every? (fn [{:keys [file sha256]}] (= sha256 (:sha256 (edits/read-source file)))) inputs))))
 
 (defn run-fix
@@ -626,7 +627,7 @@
       :else 0)))
 
 (defn- watched-inputs [root paths cfg]
-  (let [sources (mapv #(io/file root %) (or (seq paths) (:paths cfg) ["src"]))
+  (let [sources (source-roots root paths cfg)
         externs (when (vector? (:externs cfg)) (filter string? (:externs cfg)))
         files (mapv #(local-file root %) (concat ["typespec.edn" "deps.edn" ".clj-kondo/config.edn"] externs))]
     {:sources sources
@@ -655,13 +656,21 @@
           (binding [*out* *err*] (println message))))))
   (flush))
 
+(defn- validate-check-paths! [root paths]
+  (when-not (.isDirectory (io/file root))
+    (throw (ex-info (str "project root is not a directory: " root) {::usage-error true})))
+  (when-let [missing (first (remove #(.exists ^java.io.File (local-file root %)) paths))]
+    (throw (ex-info (str "source path does not exist: " missing) {::usage-error true}))))
+
 (defn- dispatch-command [opts cmd more]
   (let [root (.getCanonicalPath (io/file (:root opts ".")))
         copts (select-keys opts [:strict :strict-nil :suppress-warnings :incremental :effects])]
     (case cmd
-      "check" (let [status (check-and-print root more opts copts)]
-                (shutdown-agents)
-                (System/exit status))
+      "check" (do
+                (validate-check-paths! root more)
+                (let [status (check-and-print root more opts copts)]
+                  (shutdown-agents)
+                  (System/exit status)))
       "watch" (let [watch-opts (assoc copts ::parsed-sources (atom {}))]
                 (try
                   (watch/watch! (watch-targets root more) #(watch-check root more opts watch-opts))

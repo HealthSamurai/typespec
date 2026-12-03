@@ -450,6 +450,8 @@ typespec coverage src --json         # per-expression observations and type path
 Use `typespec --help` to list commands. Unknown commands, unknown flags,
 and flags with missing values exit with status 2. With `--json`, the error
 message is in `error`. Put `--` before paths that start with `-`.
+Source paths can be absolute or relative to `--root`. `check` exits with
+status 2 if the project root or an explicitly supplied source path is missing.
 
 `watch` checks once at startup and again after changes to source files,
 sidecars, configured extern files, or project configuration. In JSON mode

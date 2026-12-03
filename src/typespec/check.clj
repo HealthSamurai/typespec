@@ -17424,6 +17424,17 @@
   '[clojure.core/cat clojure.core/reduce clojure.core/preserving-reduced clojure.core/reduced
     clojure.core.protocols/coll-reduce])
 
+(defn- cat-transducer? [ctx node]
+  (and (= 'clojure.core/cat (guard-symbol ctx node))
+       (= 'cat (t/core-name (:file ctx) (:val node)))
+       (empty? (:directives node)) (not (env/tag-node node))
+       (every? #(stable-transducer-root? ctx %) cat-transducer-dependencies)))
+
+(defn- identity-transducer? [ctx node]
+  (and (= 'clojure.core/identity (guard-symbol ctx node))
+       (empty? (:directives node)) (not (env/tag-node node))
+       (stable-transducer-root? ctx 'clojure.core/identity)))
+
 (defn- transducer-head [ctx node]
   (let [callee (first (:children node))
         operator (guard-symbol ctx callee)]
@@ -17598,15 +17609,10 @@
             (do (when-not (:quiet ctx) (vreset! (:used? captured) true))
                 (apply-transducer (transducer-capture-context ctx captured) (:node captured) ordered-input))))
 
-      (and (= 'clojure.core/identity (guard-symbol ctx xf))
-           (empty? (:directives xf)) (not (env/tag-node xf))
-           (stable-transducer-root? ctx 'clojure.core/identity))
+      (identity-transducer? ctx xf)
       (do (infer ctx xf) ordered-input)
 
-      (and (= 'clojure.core/cat (guard-symbol ctx xf))
-           (= 'cat (t/core-name (:file ctx) (:val xf)))
-           (empty? (:directives xf)) (not (env/tag-node xf))
-           (every? #(stable-transducer-root? ctx %) cat-transducer-dependencies))
+      (cat-transducer? ctx xf)
       (do (record! ctx xf (t/prim :fn))
           (flatten-transducer-output ctx xf "cat cannot reduce input " input element (or items source-items)))
 
@@ -17897,7 +17903,7 @@
     (let [budget (or (:transducer-alias-budget ctx) (volatile! map-path-budget))
           context (assoc ctx :transducer-consumer 'sequence :transducer-unwrapped-initial? true
                              :transducer-alias-budget budget)]
-      (loop [analysis context, stage xf, following [], wrappers [], aliases []]
+      (loop [analysis context, stage xf, following [], wrappers [], aliases [], identities []]
         (let [captured (local-transducer analysis stage)
               head (transducer-head analysis stage)
               [first-arg & remaining :as args] (args-of stage)
@@ -17905,18 +17911,28 @@
           (cond
             (and captured (< (count aliases) @budget))
             (recur (transducer-capture-context analysis captured) (:node captured) following wrappers
-                   (conj aliases [analysis stage (:used? captured)]))
+                   (conj aliases [analysis stage (:used? captured)]) identities)
 
             (and (= 1 (count args)) (or (= 'map head) flatten?))
             {:ctx analysis :stage stage :callback first-arg :following following
-             :wrappers wrappers :aliases aliases :flatten? flatten?}
+             :wrappers wrappers :aliases aliases :identities identities :flatten? flatten?}
 
             (and multiple-sources? (= 'comp head) first-arg (< (count wrappers) map-path-budget))
             (recur analysis first-arg (concat (map #(vector analysis %) remaining) following)
-                   (conj wrappers [analysis stage]) aliases)
+                   (conj wrappers [analysis stage]) aliases identities)
 
-            (and multiple-sources? head (not= 'comp head) (known-transducer-form? analysis stage))
-            {:ctx analysis :stage stage :following following :wrappers wrappers :single-source-head head}))))))
+            (and multiple-sources?
+                 (or (identity-transducer? analysis stage)
+                     (and (= 'comp head) (empty? args) (stable-transducer-root? analysis 'clojure.core/identity))))
+            (if-let [[site next-stage] (first following)]
+              (recur site next-stage (next following) wrappers aliases (conj identities [analysis stage]))
+              {:ctx analysis :stage stage :following following :wrappers wrappers :single-source-head 'identity})
+
+            (and multiple-sources?
+                 (or (and head (not= 'comp head) (known-transducer-form? analysis stage))
+                     (cat-transducer? analysis stage)))
+            {:ctx analysis :stage stage :following following :wrappers wrappers
+             :single-source-head (or head 'cat)}))))))
 
 (defn- sequence-map-output [ctx callback sources inputs lower upper]
   (let [invoke (cond
@@ -17945,13 +17961,14 @@
       (positional-transducer-output (observe-ordered-reduction #(mapv (partial invoke ctx) rows)) nil)
       (transducer-output (invoke ctx inputs) lower upper))))
 
-(defn- sequence-mapped-sources [ctx {analysis :ctx :keys [stage callback following wrappers aliases flatten?]} types]
+(defn- sequence-mapped-sources [ctx {analysis :ctx :keys [stage callback following wrappers aliases identities flatten?]} types]
   (let [parts (mapv #(mapping-source-summary ctx %) types)
         [lower upper] (shortest-sequence-bounds parts)
         _ (doseq [[site alias used?] aliases]
             (infer site alias)
             (vswap! (:transducer-alias-budget site) dec)
             (when-not (:quiet site) (vreset! used? true)))
+        _ (doseq [[site identity] identities] (infer site identity))
         mapped (if (= 0 upper)
                  (do (infer-unused-callback analysis callback) (transducer-output t/never 0))
                  (sequence-map-output analysis callback types (mapv :element parts) lower upper))
@@ -17981,12 +17998,15 @@
         single-source-head
         (do
           (transducer-construction ctx xf)
-          (when-not (some #(= 0 (:upper (mapping-source-summary ctx %))) types)
-            (report! ctx (second sources) "TSP2554"
-                     (str "sequence passes " (count sources) " inputs, but " single-source-head " accepts one")
-                     :related [{:file (:file (:file analysis)) :pos (:pos stage)
-                                :message "leading transducer"}]))
-          (coll-of :seq t/unknown))
+          (if (some #(= 0 (:upper (mapping-source-summary ctx %))) types)
+            (if (every? (fn [[site node]] (known-transducer-form? site node)) following)
+              (list-value-type ctx [])
+              (coll-of :seq t/unknown))
+            (do (report! ctx (second sources) "TSP2554"
+                         (str "sequence passes " (count sources) " inputs, but " single-source-head " accepts one")
+                         :related [{:file (:file (:file analysis)) :pos (:pos stage)
+                                    :message "leading transducer"}])
+                (coll-of :seq t/unknown))))
 
         :else (sequence-mapped-sources ctx plan types)))
     (let [xf-type (if (known-transducer-form? ctx xf)

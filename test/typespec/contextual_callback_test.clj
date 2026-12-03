@@ -1482,6 +1482,41 @@
   (is (thrown? clojure.lang.ArityException (sequence (filter string?) ["first"] ["extra"])))
   (is (empty? (sequence (drop 1) [] [2]))))
 
+(deftest sequence-checks-cat-arity-and-preserves-known-empty-results
+  (let [source (parse/parse-string "zipped-cat.clj" "(ns zipped-cat)
+(sequence cat [[1]] [2])
+(sequence (comp cat (map str)) [[1]] [2])
+(count (sequence cat [[1]] []))
+(count (sequence (drop 1) [] [2]))
+(count (sequence (comp cat (fn [rf] (fn [acc] (rf (rf acc :end))))) [] [2]))")
+        result (check/check-files [source] {})
+        diagnostics (:diagnostics result)]
+    (is (= [[2 "TSP2554"] [3 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (every? #(= "sequence passes 2 inputs, but cat accepts one" (:message %)) diagnostics))
+    (is (= [11 17] (mapv #(get-in % [:related 0 :pos :col]) diagnostics)))
+    (is (= ["0" "0" "int?"] (mapv #(main/type-at result "zipped-cat.clj" % 1) [4 5 6]))))
+  (is (thrown? clojure.lang.ArityException (sequence cat [[1]] [2])))
+  (is (empty? (sequence cat [[1]] [])))
+  (is (= [:end] (vec (sequence (comp cat (fn [rf] (fn [acc] (rf (rf acc :end))))) [] [2])))))
+
+(deftest sequence-passes-all-sources-through-leading-identity-steps
+  (let [source (parse/parse-string "neutral-steps.clj" "(ns neutral-steps)
+(first (sequence (comp identity (map (fn [_ x] x))) [1] [\"text\"]))
+(second (sequence (comp identity (comp (comp) (map (fn [_ x] x))) (take 2)) [:a :b :c] [\"skip\" \"ok\" \"extra\"]))
+(first (let [expand (mapcat vector)] (sequence (comp (comp) identity expand) [:kept] [1])))
+(sequence identity [1] [2])
+(count (sequence (comp identity (comp)) [1] []))")
+        result (check/check-files [source] {})]
+    (is (= [[5 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"text\"" "\"ok\"" ":kept" "0"]
+           (mapv #(main/type-at result "neutral-steps.clj" % 1) [2 3 4 6]))))
+  (is (= [[1 "text"]] (vec (sequence (comp identity (comp) (map vector)) [1] ["text"]))))
+  (is (thrown? clojure.lang.ArityException (sequence (comp identity (comp)) [1] [2]))))
+
 (deftest sequence-resolves-local-transducers-in-their-definition-scopes
   (let [source (parse/parse-string "zipped-aliases.clj" "(ns zipped-aliases)
 (count (let [f + xf (map f) alias xf f str]

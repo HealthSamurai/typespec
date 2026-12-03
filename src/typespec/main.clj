@@ -1,5 +1,5 @@
 (ns typespec.main
-  "Command line: check, sig, type-at."
+  "Command line: check, watch, sig, type-at."
   (:require [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -17,7 +17,8 @@
             [typespec.contract-diff :as contract-diff]
             [typespec.contract-exports :as contract-exports]
             [typespec.schema-provider :as schema]
-            [typespec.project-contracts :as project-contracts])
+            [typespec.project-contracts :as project-contracts]
+            [typespec.watch :as watch])
   (:gen-class))
 
 (defn source-files [paths]
@@ -540,50 +541,88 @@
           "--root" (recur (drop 2 args) (assoc opts :root (second args)) rest-args)
           (recur (rest args) opts (conj rest-args a)))))))
 
+(defn- check-and-print [root paths opts copts]
+  (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true)
+                                    (:json opts) (assoc ::capture-sources true)))
+        ds (:diagnostics res)
+        audit (:ignore-audit res)
+        gate (:baseline res)
+        scopes (:strict-namespaces res)
+        failed-scope? (some #(#{:failed :incomplete} (:status %)) scopes)
+        errors (count (filter #(= :error (:severity %)) ds))]
+    (if (:json opts)
+      (println (json/write-str
+                (cond-> (merge {:version 1 :diagnostics (mapv diag->json ds) :trust (:trust res)}
+                               (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
+                  audit (assoc :ignore-audit (ignore-audit->json audit))
+                  gate (assoc :baseline (baseline->json gate)))))
+      (do (run! #(println (format-diagnostic %)) ds)
+          (println)
+          (let [{:keys [cast any ignore guard]} (:trust res)]
+            (println (str (format "%d error(s), %d warning(s) in %d file(s). Trust: %d cast, %d any, %d ignore."
+                                  errors (- (count ds) errors) (:files res) cast any ignore)
+                          (when guard (format " %d trusted guard(s)." guard))
+                          (when-let [suppressed (:suppressed-warnings res)]
+                            (format " %d warning(s) suppressed." suppressed))
+                          (when audit
+                            (format " %d diagnostic(s) suppressed by %d t/ignore directive(s)."
+                                    (count (:suppressed audit)) (:used audit))))))
+          (doseq [{:keys [namespace mode status]} scopes]
+            (println (format "Strict namespace %s (%s): %s" namespace (name mode) (name status))))
+          (when-let [{:keys [checked reused]} (:incremental res)]
+            (println (format "Incremental check: checked %d file(s), reused %d." checked reused)))
+          (when-let [effects (:effects res)]
+            (println (format "Effect summaries for %d function(s)." (count (:functions effects)))))
+          (when gate (print-baseline gate))))
+    (cond
+      (= :incompatible (:status gate)) 2
+      (or failed-scope? (= :failed (:status gate))) 1
+      (= :passed (:status gate)) 0
+      (pos? errors) 1
+      :else 0)))
+
+(defn- watched-inputs [root paths cfg]
+  (let [sources (mapv #(io/file root %) (or (seq paths) (:paths cfg) ["src"]))
+        externs (when (vector? (:externs cfg)) (filter string? (:externs cfg)))
+        files (mapv #(local-file root %) (concat ["typespec.edn" "deps.edn" ".clj-kondo/config.edn"] externs))]
+    {:sources sources
+     :files (into files (keep (fn [file]
+                               (let [path (str file)]
+                                 (when (re-find #"\.cljc?$" path)
+                                   (io/file (str/replace path #"\.cljc?$" ".types.edn"))))))
+                  sources)}))
+
+(defn- watch-targets [root paths]
+  (let [previous (volatile! (watched-inputs root paths {}))]
+    (fn []
+      (try
+        (vreset! previous (watched-inputs root paths (load-config root)))
+        ;; Keep watching the configuration while it is being edited.
+        (catch Exception _ @previous)))))
+
+(defn- watch-check [root paths opts copts]
+  (try
+    (check-and-print root paths opts copts)
+    (catch InterruptedException e (throw e))
+    (catch Exception e
+      (let [message (or (ex-message e) (.getSimpleName (class e)))]
+        (if (:json opts)
+          (println (json/write-str {:version 1 :error message}))
+          (binding [*out* *err*] (println message))))))
+  (flush))
+
 (defn -main [& args]
   (let [[opts [cmd & more]] (parse-args args)
         root (.getCanonicalPath (io/file (:root opts ".")))
         copts (select-keys opts [:strict :strict-nil :suppress-warnings :incremental :effects])]
     (case cmd
-      "check" (let [res (run-check root more (cond-> (assoc copts ::check/diagnostics-only true)
-                                              (:json opts) (assoc ::capture-sources true)))
-                    ds (:diagnostics res)
-                    audit (:ignore-audit res)
-                    gate (:baseline res)
-                    scopes (:strict-namespaces res)
-                    failed-scope? (some #(#{:failed :incomplete} (:status %)) scopes)
-                    errors (count (filter #(= :error (:severity %)) ds))]
-                (if (:json opts)
-                  (println (json/write-str
-                            (cond-> (merge {:version 1 :diagnostics (mapv diag->json ds) :trust (:trust res)}
-                                           (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
-                              audit (assoc :ignore-audit (ignore-audit->json audit))
-                              gate (assoc :baseline (baseline->json gate)))))
-                  (do (run! #(println (format-diagnostic %)) ds)
-                      (println)
-                      (let [{:keys [cast any ignore guard]} (:trust res)]
-                        (println (str (format "%d error(s), %d warning(s) in %d file(s). Trust: %d cast, %d any, %d ignore."
-                                              errors (- (count ds) errors) (:files res) cast any ignore)
-                                              (when guard (format " %d trusted guard(s)." guard))
-                                              (when-let [suppressed (:suppressed-warnings res)]
-                                                       (format " %d warning(s) suppressed." suppressed))
-                                                     (when audit
-                                                       (format " %d diagnostic(s) suppressed by %d t/ignore directive(s)."
-                                                               (count (:suppressed audit)) (:used audit))))))
-                      (doseq [{:keys [namespace mode status]} scopes]
-                        (println (format "Strict namespace %s (%s): %s" namespace (name mode) (name status))))
-                      (when-let [{:keys [checked reused]} (:incremental res)]
-                        (println (format "Incremental check: checked %d file(s), reused %d." checked reused)))
-                      (when-let [effects (:effects res)]
-                        (println (format "Effect summaries for %d function(s)." (count (:functions effects)))))
-                      (when gate (print-baseline gate))))
+      "check" (let [status (check-and-print root more opts copts)]
                 (shutdown-agents)
-                (System/exit (cond
-                               (= :incompatible (:status gate)) 2
-                               (or failed-scope? (= :failed (:status gate))) 1
-                               (= :passed (:status gate)) 0
-                               (pos? errors) 1
-                               :else 0)))
+                (System/exit status))
+      "watch" (try
+                (watch/watch! (watch-targets root more) #(watch-check root more opts copts))
+                (catch InterruptedException _ nil)
+                (finally (shutdown-agents)))
       "baseline" (let [status (try
                                 (prn (run-baseline root more copts))
                                 0
@@ -657,6 +696,7 @@
                     (println (json/write-str (assoc (or info {:file file :type nil}) :version 1)))
                     (println (or (:type info) "no expression here"))))
       (do (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
+          (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
           (println "       typespec baseline [paths] [--root dir] > baseline.edn")
           (println "       typespec coverage [paths] [--json] [--trust] [--root dir]")
           (println "       typespec schema generate|verify [paths] [--root dir] [--json]")

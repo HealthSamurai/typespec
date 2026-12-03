@@ -436,6 +436,7 @@ its EDN to stdout for explicit review and capture.
 ```bash
 typespec check src --json            # errors
 typespec check src --effects --json  # immediate and latent effects
+typespec watch src --incremental --json # one check report per batch of saved changes
 typespec contracts src --json        # public signatures, specs, and source uses
 typespec contracts-diff ../base src --json # check public contracts against a baseline checkout
 typespec sig app.patients            # inferred and declared ns signatures
@@ -445,6 +446,11 @@ typespec fix DIAGNOSTIC_ID --apply --sha256 SOURCE_SHA --json
 typespec coverage --trust            # proven types, gaps, budget
 typespec coverage src --json         # per-expression observations and type paths
 ```
+
+`watch` checks once at startup and again after changes to source files,
+sidecars, configured extern files, or project configuration. In JSON mode
+each check is one line. A read failure produces an `error` string and
+watching resumes so the next save can repair the input.
 
 `contracts-diff` checks public callable contracts and named `s/or` tags
 between two source roots. A breaking change exits with status 1.

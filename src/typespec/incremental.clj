@@ -1,5 +1,5 @@
 (ns typespec.incremental
-  "A diagnostics-only body cache with conservative source components."
+  "A diagnostics-only cache for body checks and guard validation."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -50,51 +50,65 @@
 (defn- children [node] (concat (:meta node) (:directives node) (:children node)))
 
 (defn- syntax-nodes [file]
-  (mapcat #(tree-seq (comp seq children) children %) (:forms file)))
+  (mapcat #(tree-seq (fn [node] (or (:meta node) (:directives node) (:children node))) children %)
+          (:forms file)))
 
-(def ^:private global-forms
-  '#{defmacro defprotocol definterface deftype defrecord reify proxy defmulti defmethod
-     extend extend-type extend-protocol import-vars eval load load-file load-string require
-     resolve ns-resolve requiring-resolve alter-var-root with-redefs with-redefs-fn
-     in-ns create-ns intern use refer alias def-impl})
+(def ^:private global-form-names
+  #{"defmacro" "defprotocol" "definterface" "deftype" "defrecord" "reify" "proxy" "defmulti" "defmethod"
+    "extend" "extend-type" "extend-protocol" "import-vars" "eval" "load" "load-file" "load-string" "require"
+    "resolve" "ns-resolve" "requiring-resolve" "alter-var-root" "with-redefs" "with-redefs-fn"
+    "in-ns" "create-ns" "intern" "use" "refer" "alias" "def-impl"})
 
-(defn- grouped-globally? [files opts]
+(defn- global-dependencies? [files opts]
   (or (some #(let [value (get opts %)] (if (coll? value) (seq value) value))
             [:macro-contracts :lint-as :guards :validated-specs :associated-types :externs :extern-resources])
       (:schema-provider opts)
       (:clj-kondo-lint-as opts)
-      (some #(str/starts-with? (str (:ns %)) "clojure.") files)
-      (some #(some (fn [{:keys [op val]}]
-                     (or (= :opaque op)
-                         (and (= :sym op) (symbol? val) (global-forms (symbol (name val))))))
-                   (syntax-nodes %))
-            files)))
+      (some #(str/starts-with? (str (:ns %)) "clojure.") files)))
 
-(defn- class-prefix [text]
-  (when-let [[_ namespace] (re-matches #"(.+)\.[A-Z][^./]*\.?$" (str text))]
-    (symbol (str/replace namespace "_" "-"))))
+(defn- visible-namespaces
+  "Finds source and spec namespaces. Returns nil when all files must share a group."
+  [files opts]
+  (when-not (global-dependencies? files opts)
+    (reduce (fn [visible {:keys [op val children]}]
+              (case op
+                :opaque (reduced nil)
+                :sym (if (and (symbol? val) (global-form-names (name val))) (reduced nil) visible)
+                :list (let [[head key] children]
+                        (if (and (qualified-keyword? (:val key))
+                                 (symbol? (:val head)) (= "def" (name (:val head))))
+                          (conj visible (symbol (namespace (:val key))))
+                          visible))
+                visible))
+            (into #{} (map :ns) files)
+            (eduction (mapcat syntax-nodes) files))))
 
-(defn- namespace-tokens [file]
+(defn- class-prefix [^String text]
+  (when (and text (not (neg? (.indexOf text (int \.)))))
+    (when-let [[_ namespace] (re-matches #"(.+)\.[A-Z][^./]*\.?$" text)]
+      (symbol (str/replace namespace "_" "-")))))
+
+(defn- add-visible [tokens visible candidate]
+  (if (visible candidate) (conj tokens candidate) tokens))
+
+(defn- namespace-tokens [file visible]
   (let [aliases (:aliases file)
-        mentions (mapcat (fn [{:keys [op val]}]
-                           (when (and (#{:sym :kw} op) (ident? val))
-                             (let [qualified (some-> (namespace val) symbol)]
-                               (cond-> (if qualified [qualified (get aliases qualified qualified)] [])
-                                 (= :sym op) (conj (when (simple-symbol? val) val)
-                                                     (class-prefix val) (class-prefix qualified))))))
-                         (syntax-nodes file))]
-    (into #{(:ns file)}
-          (remove nil?)
-          (concat (vals aliases) (map (comp #(when % (symbol %)) namespace) (vals (:refers file)))
-                  (map class-prefix (vals (:imports file))) mentions))))
-
-(defn- spec-namespace-tokens [file]
-  (keep (fn [{:keys [op children]}]
-          (let [[head key] children]
-            (when (and (= :list op) (symbol? (:val head)) (= "def" (name (:val head)))
-                       (qualified-keyword? (:val key)))
-              (symbol (namespace (:val key))))))
-        (syntax-nodes file)))
+        tokens (into #{} (filter visible)
+                     (concat [(:ns file)] (vals aliases)
+                             (keep #(some-> (namespace %) symbol) (vals (:refers file)))
+                             (map (comp class-prefix str) (vals (:imports file)))))]
+    (reduce (fn [tokens {:keys [op val]}]
+              (if (and (#{:sym :kw} op) (ident? val))
+                (let [qualifier (namespace val)
+                      qualified (when qualifier (symbol qualifier))]
+                  (cond-> tokens
+                    qualified (add-visible visible qualified)
+                    qualified (add-visible visible (get aliases qualified))
+                    (and (= :sym op) (nil? qualifier)) (add-visible visible val)
+                    (= :sym op) (add-visible visible (class-prefix (if qualifier (str val) (name val))))
+                    (and (= :sym op) qualifier) (add-visible visible (class-prefix qualifier))))
+                tokens))
+            tokens (syntax-nodes file))))
 
 (defn- component [start tokens neighbors]
   (loop [pending [start] files #{} seen #{}]
@@ -107,31 +121,39 @@
 (defn- dependency-keys [snapshots opts]
   (let [hashes (into (sorted-map) (map (juxt :file :hash)) snapshots)
         files (mapv :source snapshots)]
-    (if (grouped-globally? files opts)
-      (zipmap (keys hashes) (repeat (baseline/fingerprint hashes)))
-      (let [visible (into (set (map :ns files)) (mapcat spec-namespace-tokens) files)
-            tokens (into {} (map #(vector (:file %) (filterv visible (namespace-tokens %)))) files)
+    (if-let [visible (visible-namespaces files opts)]
+      (let [tokens (into {} (map #(vector (:file %) (namespace-tokens % visible))) files)
             neighbors (reduce-kv (fn [index file names]
                                    (reduce #(update %1 %2 (fnil conj []) file) index names))
                                  {} tokens)]
         (loop [remaining (keys hashes) done {}]
-          (if-let [file (first (drop-while #(contains? done %) remaining))]
-            (let [group (component file tokens neighbors)
+          (if-let [remaining (seq (drop-while #(contains? done %) remaining))]
+            (let [group (component (first remaining) tokens neighbors)
                   key (baseline/fingerprint (mapv #(vector % (get hashes %)) (sort group)))]
-              (recur (next (drop-while #(contains? done %) remaining)) (into done (map #(vector % key)) group)))
-            done))))))
+              (recur (next remaining) (into done (map #(vector % key)) group)))
+            done)))
+      (zipmap (keys hashes) (repeat (baseline/fingerprint hashes))))))
 
-(defn- entries-fingerprint [entries]
-  ;; EDN preserves the entries, but reads a large sorted map as a hash map.
-  (baseline/fingerprint (into (sorted-map) entries)))
+(defn- cached-dependency-keys [snapshots entries]
+  (reduce (fn [keys {:keys [file]}]
+            (let [dependency-key (get-in entries [file :key :dependency-key])]
+              (if (string? dependency-key)
+                (assoc keys file dependency-key)
+                (reduced nil))))
+          {} snapshots))
 
-(defn- cached-entries [file policy]
+(defn- contents-fingerprint [source-key entries guard-results]
+  ;; EDN reads a large sorted map as a hash map.
+  (baseline/fingerprint [source-key (into (sorted-map) entries) (into (sorted-map) guard-results)]))
+
+(defn- read-cache [file policy]
   (try
     (when (and (.isFile file) (< (.length file) (* 64 1024 1024)))
-      (let [{:keys [version fingerprint entries sha256]} (edn/read-string (slurp file))]
-        (when (and (= 1 version) (= policy fingerprint) (map? entries)
-                   (= sha256 (entries-fingerprint entries)))
-          entries)))
+      (let [{:keys [version fingerprint source-key entries guard-results sha256] :as cached}
+            (edn/read-string (slurp file))]
+        (when (and (= 3 version) (= policy fingerprint) (string? source-key) (map? entries) (map? guard-results)
+                   (= sha256 (contents-fingerprint source-key entries guard-results)))
+          cached)))
     (catch Exception _ nil)))
 
 (defn open-cache [root path snapshots opts contracts]
@@ -161,20 +183,31 @@
                                           (contract-input (:schema-specs contracts))
                                           (:diagnostics contracts)])]
         (when (.startsWith (.toPath file) root-path)
-          {:file file :policy policy :keys (dependency-keys snapshots opts)
-           :previous (cached-entries file policy)}))
+          (let [{:keys [entries guard-results] :as cached} (read-cache file policy)
+                ;; Dependency groups can change when any file is added, deleted, or edited.
+                ;; Guard validation can likewise depend on any source contract.
+                source-key (baseline/fingerprint (mapv (juxt :file :hash) snapshots))
+                same-snapshot? (= source-key (:source-key cached))]
+            {:file file :policy policy
+             :keys (or (when same-snapshot? (cached-dependency-keys snapshots entries))
+                       (dependency-keys snapshots opts))
+             :source-key source-key :previous entries
+             :previous-guard-results (when same-snapshot? guard-results)})))
       (catch java.io.IOException _ nil)
       (catch UncheckedIOException _ nil))))
 
-(defn publish-cache! [{:keys [file policy]} entries]
-  (try
-    (io/make-parents file)
-    (let [path (.toPath file)
-          temporary (Files/createTempFile (.getParent path) ".typespec-check-" ".edn" (make-array FileAttribute 0))
-          data {:version 1 :fingerprint policy :entries entries :sha256 (entries-fingerprint entries)}]
-      (try
-        (Files/writeString temporary (str (pr-str data) "\n") StandardCharsets/UTF_8 (make-array OpenOption 0))
-        (Files/move temporary path (into-array StandardCopyOption [StandardCopyOption/ATOMIC_MOVE
-                                                                  StandardCopyOption/REPLACE_EXISTING]))
-        (finally (Files/deleteIfExists temporary))))
-    (catch java.io.IOException _ nil)))
+(defn publish-cache! [{:keys [file policy source-key previous previous-guard-results]}
+                      {:keys [entries guard-results]}]
+  (when-not (and (= entries previous) (= guard-results previous-guard-results))
+    (try
+      (io/make-parents file)
+      (let [path (.toPath file)
+            data {:version 3 :fingerprint policy :source-key source-key :entries entries :guard-results guard-results
+                  :sha256 (contents-fingerprint source-key entries guard-results)}
+            temporary (Files/createTempFile (.getParent path) ".typespec-check-" ".edn" (make-array FileAttribute 0))]
+        (try
+          (Files/writeString temporary (str (pr-str data) "\n") StandardCharsets/UTF_8 (make-array OpenOption 0))
+          (Files/move temporary path (into-array StandardCopyOption [StandardCopyOption/ATOMIC_MOVE
+                                                                    StandardCopyOption/REPLACE_EXISTING]))
+          (finally (Files/deleteIfExists temporary))))
+      (catch java.io.IOException _ nil))))

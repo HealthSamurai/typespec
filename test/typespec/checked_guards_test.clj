@@ -596,6 +596,24 @@
     (is (= ["truthy"] (:reasons (main/diag->json shape))))
     (is (= {:cast 0 :any 0 :ignore 0 :guard 1} (:trust result)))))
 
+(deftest checked-guard-bodies-require-checked-facts
+  (let [result (check-source
+                "(defn assumed? {:t/guard 'string?} [x] (string? x))
+                 (defn verified? [x] (string? x))
+                 (defn with-assumption? {:t/sig '[(t/or int? string?) :-> boolean?]
+                                         :t/guard '{:type string? :mode :checked}}
+                   [x]
+                   (when (assumed? x) (str/trim x))
+                   (string? x))
+                 (defn with-evidence? {:t/sig '[(t/or int? string?) :-> boolean?]
+                                       :t/guard '{:type string? :mode :checked}}
+                   [x]
+                   (when (verified? x) (str/trim x))
+                   (string? x))")]
+    (is (= ["TSP250-03"] (codes result)) (pr-str (:diagnostics result)))
+    (is (= #{:body-errors} (get-in result [:diagnostics 0 :reasons])))
+    (is (= :checked (get-in result [:env :guards 'guards/with-evidence? :mode])))))
+
 (deftest unsupported-bodies-cannot-make-checked-claims
   (let [result (check-source
                 "(defmacro always [& _] true)

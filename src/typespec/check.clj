@@ -5532,8 +5532,14 @@
 (defn- parsed-double-type [value]
   (if (Double/isNaN (double value)) (t/prim :double) (t/lit value)))
 
+(defn- integer-literal-result [predicate {:keys [t val platform]}]
+  (when (and (= :lit t) (not platform) (integer? val))
+    (t/lit (predicate val))))
+
 (def ^:private unary-callback-refiners
   {'int? fixed-int-result
+   'even? (partial integer-literal-result even?)
+   'odd? (partial integer-literal-result odd?)
    'identity identity
    'parse-long (partial parsed-string-member parse-long t/lit)
    'parse-double (partial parsed-string-member parse-double parsed-double-type)
@@ -5550,7 +5556,15 @@
             head))))))
 
 (defn- core-callback-refiner [ctx node]
-  (some-> (core-callback-head ctx node unary-callback-refiners) unary-callback-refiners))
+  (when-let [head (core-callback-head ctx node unary-callback-refiners)]
+    (let [dependencies (case head
+                         even? '[clojure.core/integer?]
+                         odd? '[clojure.core/even? clojure.core/integer? clojure.core/not]
+                         [])]
+      (when (or (empty? dependencies)
+                (and (not (:guards-disabled? ctx))
+                     (every? #(stable-collection-callable? ctx %) dependencies)))
+        (unary-callback-refiners head)))))
 
 (defn- refine-callback-result [ctx node inputs result]
   (if-let [refine (when (= 1 (count inputs)) (core-callback-refiner ctx node))]
@@ -8886,7 +8900,7 @@
 
 (defn- core-unary-result [ctx node refine]
   (let [[inputs fallback] (core-call-result ctx node)]
-    (if (= 1 (count inputs))
+    (if (and refine (= 1 (count inputs)))
       (refine-unary-result ctx (first inputs) fallback refine)
       fallback)))
 
@@ -9011,6 +9025,10 @@
 (doseq [head '[int? parse-long parse-double parse-boolean parse-uuid]]
   (defmethod special head [ctx node _]
     (core-unary-result ctx node (unary-callback-refiners head))))
+
+(doseq [head '[even? odd?]]
+  (defmethod special head [ctx node _]
+    (core-unary-result ctx node (core-callback-refiner ctx (first (:children node))))))
 
 (defn- qualified-name-type [kind qualified?]
   (cond-> (t/prim kind) (some? qualified?) (assoc :qualified? qualified?)))
@@ -13910,6 +13928,15 @@
                    [(conj seen value) (conj result item)])))
              [#{} []] items))))
 
+(def ^:private dedupe-sentinel :clojure.core/none)
+
+(defn- dedupe-positions [items]
+  (when (and items (every? #(#{:lit :nil} (:t %)) items))
+    (second
+     (reduce (fn [[prior result] item]
+               [(:val item) (cond-> result (not= prior (:val item)) (conj item))])
+             [dedupe-sentinel []] items))))
+
 (defn- unique-sequence [ctx source kind]
   (t/with-assumption
    (apply t/union
@@ -13966,15 +13993,9 @@
               (for [member (t/members (:env ctx) (eff ctx source))
                     :let [member (or (map-entry-sequence member) member)
                           [lo hi] (sequence-member-bounds member)
-                          items (:items member)
-                          sentinel :clojure.core/none
-                          selected (when (and items (every? #(#{:lit :nil} (:t %)) items))
-                                     (second (reduce (fn [[prior result] item]
-                                                       [(:val item) (cond-> result
-                                                                      (not= prior (:val item)) (conj item))])
-                                                     [sentinel []] items)))
+                          selected (dedupe-positions (:items member))
                           element (member-element member)
-                          excludes-sentinel? (= :mismatch (:status (t/sub-result (:env ctx) (t/lit sentinel) element)))]]
+                          excludes-sentinel? (= :mismatch (:status (t/sub-result (:env ctx) (t/lit dedupe-sentinel) element)))]]
                 (if (= t/never member)
                   t/never
                   (cond-> (length/with-bounds
@@ -17121,7 +17142,7 @@
               :else (append-to-vectors ctx target vectors (or (map-entry-sequence member) member)))))
    (or (t/assumption target) (t/assumption source))))
 
-(defn- conj-map-value [ctx node target entry]
+(defn- conj-map-value [ctx node target entry & [operation]]
   (let [env (:env ctx)
         target (source-record-shape env target)
         [key value] (:items entry)
@@ -17142,20 +17163,20 @@
                      (assoc-key-type ctx shape key value value-node value)))
                  target (:req entry))
       (:record target)
-      (let [domain (conj-map-input ctx node "conj" entry)]
+      (let [domain (conj-map-input ctx node (or operation "conj") entry)]
         (if (= t/never domain)
           t/never
           (assoc-unresolved-key ctx target (get domain :k t/unknown) (get domain :v t/unknown))))
       :else (if-let [domain (map-conj-domain target)]
-              (conj-map-step ctx node domain [entry])
+              (conj-map-step ctx node domain [entry] operation)
               t/unknown))))
 
-(defn- conj-map-values [ctx target nodes types]
+(defn- conj-map-values [ctx target nodes types & [operation]]
   (let [env (:env ctx)]
     (reduce (fn [target [node entry]]
               (if-let [pairs (bounded-combinations [[(t/members env target) (t/members env entry)]])]
                 (t/with-assumption
-                 (apply t/union (map (fn [[target entry]] (conj-map-value ctx node target entry)) pairs))
+                 (apply t/union (map (fn [[target entry]] (conj-map-value ctx node target entry operation)) pairs))
                  (or (t/assumption target) (t/assumption entry)))
                 t/unknown))
             target (map vector nodes types))))
@@ -17277,29 +17298,43 @@
         upper (when (every? (comp some? second) bounds) (apply max 0 (map second bounds)))]
     [(if (:platform source) 0 (apply min (map first bounds))) upper]))
 
-(defn- transducer-source [ctx node source]
-  (let [[lower upper] (transducer-bounds ctx source)]
-    (transducer-output (transducer-element ctx source)
-                       lower
-                       (or upper (list-expression-length ctx node)))))
+(def ^:private transducer-position-limit 8)
 
-(defn- literal-transducer-limit [node]
-  (let [n (:val node)]
-    (when (and (literal-node? node) (number? n))
-      (cond
-        (not (pos? n)) 0
-        (<= n 1) 1
-        (integer? n) n))))
+(defn- transducer-source-items [ctx source]
+  (when (and (not (:guards-disabled? ctx)) (not (:platform source)) (not (t/assumption source)))
+    (ordered-reduction-items (single-member ctx source))))
 
-(defn- flatten-transducer-output [ctx node message {:keys [lower upper] :or {lower 0}} group]
-  (let [group (eff ctx group)]
+(defn- transducer-source [ctx node source & [track-source-items?]]
+  (let [[lower upper] (transducer-bounds ctx source)
+        items (when track-source-items? (transducer-source-items ctx source))]
+    (cond-> (transducer-output (transducer-element ctx source) lower (or upper (list-expression-length ctx node)))
+      (and items (<= (count items) transducer-position-limit)) (assoc :source-items (vec items)))))
+
+(defn- flattened-transducer-items [ctx groups]
+  (reduce (fn [items group]
+            (let [group (t/resolve-t (:env ctx) (eff ctx group))
+                  part (if (= t/nil-t group) [] (ordered-reduction-items group))]
+              (if (and part (<= (+ (count items) (count part)) transducer-position-limit))
+                (into items part)
+                (reduced nil))))
+          [] groups))
+
+(defn- flatten-transducer-output [ctx node message {:keys [lower upper] :or {lower 0}} group groups]
+  (let [groups (when (and (:transducer-unwrapped-initial? ctx) (not (t/assumption group))
+                          (not-any? t/assumption groups)) groups)
+        group (eff ctx (if groups (apply t/union groups) group))]
     (if-let [bad (unsupported-sequence-member ctx group)]
       (do (report! ctx node "TSP2345" (str message (t/show bad)))
           (transducer-output t/unknown nil))
-      (let [[group-lower group-upper] (transducer-bounds ctx group)]
-        (transducer-output (transducer-element ctx group)
-                           (*' lower group-lower)
-                           (when (and upper group-upper) (*' upper group-upper)))))))
+      (if-let [items (when groups (flattened-transducer-items ctx groups))]
+        (positional-transducer-output items (t/assumption group))
+        (let [[minimum maximum] (if groups
+                                  (let [bounds (mapv #(transducer-bounds ctx (eff ctx %)) groups)]
+                                    [(apply +' (map first bounds))
+                                     (when (every? second bounds) (apply +' (map second bounds)))])
+                                  (let [[group-lower group-upper] (transducer-bounds ctx group)]
+                                    [(*' lower group-lower) (when (and upper group-upper) (*' upper group-upper))]))]
+          (transducer-output (transducer-element ctx group) minimum maximum))))))
 
 (defn- predicate-truth-possible? [ctx ret part truthy?]
   (and (not= t/never part)
@@ -17327,7 +17362,15 @@
                           (not (predicate-truth-possible? ctx ret skip (not truthy?))))]
     [emitted (if all-emitted? lower 0)]))
 
-(defn- partition-all-transducer-output [ctx head size {:keys [element lower upper] :or {lower 0}}]
+(defn- partition-group-minimum [lower upper capacity]
+  (let [lower (max 1 lower)]
+    (cond
+      (zero? capacity) lower
+      (and upper (= (partition-count lower capacity) (partition-count upper capacity)))
+      (inc (rem (dec lower) capacity))
+      :else 1)))
+
+(defn- partition-all-transducer-output [ctx head size {:keys [element lower upper items] :or {lower 0}}]
   (let [amount (infer ctx size)
         env (:env ctx)
         value (:val (t/resolve-t env (eff ctx amount)))
@@ -17337,9 +17380,11 @@
                      (catch ArithmeticException _ nil)
                      (catch IllegalArgumentException _ nil)))
         [capacity-lower capacity-upper]
-        (when (and (not (number? value)) (not (:guards-disabled? ctx))
-                   (stable-proof-var? env 'clojure.core/partition-all))
-          (fixed-integer-bounds ctx amount true))]
+        (if (some? capacity)
+          [capacity capacity]
+          (when (and (not (:guards-disabled? ctx))
+                     (stable-proof-var? env 'clojure.core/partition-all))
+            (fixed-integer-bounds ctx amount true)))]
     (assignable! ctx size amount (t/prim :number))
     (cond
       (and (number? value) (or (nil? capacity) (neg? capacity)))
@@ -17349,28 +17394,35 @@
       (or (= t/never amount) (= t/never element)) (transducer-output t/never 0)
 
       (and capacity-lower (<= 0 capacity-lower capacity-upper Integer/MAX_VALUE))
-      (let [zero-possible? (zero? capacity-lower)
+      (let [exact-capacity? (= capacity-lower capacity-upper)
+            assumption (or (t/assumption amount) (t/assumption element))
+            unwrapped-initial? (:transducer-unwrapped-initial? ctx)
+            positions (when (and items exact-capacity? (not assumption) unwrapped-initial?)
+                        (let [width (if (zero? capacity-lower) (max 1 (count items)) capacity-lower)]
+                          (some->> (fixed-vector-partitions items width width) (mapv t/tuple))))
+            zero-possible? (zero? capacity-lower)
             group-upper (if zero-possible? upper (min capacity-upper (or upper capacity-upper)))
+            ;; A caller's already wrapped init can stop the source while a group is buffered.
+            group-lower (if (and unwrapped-initial?
+                                 (or exact-capacity? (and upper (<= upper capacity-lower))))
+                          (partition-group-minimum lower upper capacity-lower)
+                          1)
             groups-lower (if zero-possible? (min 1 lower) (partition-count lower capacity-upper))
             groups-upper (if (zero? capacity-upper) 1 (partition-count upper (max 1 capacity-lower)))
-            group (length/with-bounds (coll-of :vector element) 1 group-upper)]
-        (transducer-output (t/with-assumption group (or (t/assumption amount) (t/assumption element)))
-                           groups-lower groups-upper))
+            group (length/with-bounds (coll-of :vector element) group-lower group-upper)]
+        (if positions
+          (positional-transducer-output positions assumption)
+          (transducer-output (t/with-assumption group assumption) groups-lower groups-upper)))
 
       :else
-      (let [positive-capacity (when (and capacity (pos? capacity)) capacity)
-            group-upper (if (and positive-capacity upper)
-                          (min positive-capacity upper)
-                          (or positive-capacity upper))
-            groups-upper (cond
-                           (nil? capacity) upper
-                           (zero? capacity) 1
-                           :else (partition-count upper capacity))]
-        (transducer-output (length/with-bounds (coll-of :vector element) 1 group-upper)
-                           groups-upper)))))
+      (transducer-output (length/with-bounds (coll-of :vector element) 1 upper) upper))))
 
 (defn- stable-transducer-root? [ctx sym]
   (and sym (not (:guards-disabled? ctx)) (stable-proof-var? (:env ctx) sym)))
+
+(def ^:private cat-transducer-dependencies
+  '[clojure.core/cat clojure.core/reduce clojure.core/preserving-reduced clojure.core/reduced
+    clojure.core.protocols/coll-reduce])
 
 (defn- transducer-head [ctx node]
   (let [callee (first (:children node))
@@ -17381,10 +17433,16 @@
         (let [resolved-head (if (namespace head) head (symbol "clojure.core" (name head)))
               dependencies (case operator
                              clojure.core/remove '[clojure.core/filter clojure.core/complement]
-                             clojure.core/mapcat '[clojure.core/comp clojure.core/map clojure.core/cat]
-                             clojure.core/partitionv-all '[clojure.core/partition-all]
+                             clojure.core/mapcat (into '[clojure.core/comp clojure.core/map] cat-transducer-dependencies)
+                             clojure.core/partition-all '[clojure.core/vec clojure.core/unreduced]
+                             clojure.core/partitionv-all '[clojure.core/partition-all clojure.core/vec clojure.core/unreduced]
+                             clojure.core/partition-by '[clojure.core/vec clojure.core/unreduced
+                                                         clojure.core/volatile! clojure.core/deref clojure.core/vreset!]
                              clojure.core/random-sample '[clojure.core/filter clojure.core/rand]
-                             clojure.core/take '[clojure.core/ensure-reduced]
+                             clojure.core/distinct '[clojure.core/volatile! clojure.core/deref clojure.core/contains? clojure.core/conj]
+                             (clojure.core/dedupe clojure.core/interpose) '[clojure.core/volatile! clojure.core/deref clojure.core/vreset!]
+                             clojure.core/take '[clojure.core/ensure-reduced clojure.core/volatile!]
+                             (clojure.core/drop clojure.core/take-nth) '[clojure.core/volatile!]
                              clojure.core/take-while '[clojure.core/reduced]
                              clojure.core/drop-while '[clojure.core/volatile! clojure.core/deref clojure.core/vreset!]
                              (clojure.core/map-indexed clojure.core/keep-indexed) '[clojure.core/volatile!]
@@ -17429,38 +17487,66 @@
 
 (declare apply-transducer)
 
-(defn- apply-transducer-stages [ctx stages input]
-  (reduce (fn [current stage]
-            ;; An opaque stage can change completion. Still check following forms.
-            (let [output (apply-transducer ctx stage (or current {:element t/unknown}))]
-              (when current output)))
-          input stages))
+(defn- apply-transducer-stages
+  ([ctx stages input] (apply-transducer-stages (map #(vector ctx %) stages) input))
+  ([stages input]
+   (reduce (fn [current [ctx stage]]
+             ;; An opaque stage can change completion. Still check following forms.
+             (let [output (apply-transducer ctx stage (or current {:element t/unknown}))]
+               (when current output)))
+           input stages)))
+
+(defn- transducer-capture-context [ctx captured]
+  (cond-> (assoc (:ctx captured) :transducer-alias-budget (:transducer-alias-budget ctx)
+                                 :transducer-consumer (get ctx :transducer-consumer 'into)
+                                 :transducer-unwrapped-initial? (:transducer-unwrapped-initial? ctx))
+    (:quiet ctx) (assoc :quiet true)
+    (:guards-disabled? ctx) (assoc :guards-disabled? true)
+    (::opaque-root-redefs? ctx) (assoc ::opaque-root-redefs? true)))
 
 (defn- probe-used-escape? []
   (some #(pos? (get @*trust* %)) [:cast :any :ignore]))
 
+(defn- transducer-callback-items [ctx f indexed? items]
+  (if indexed?
+    (mapv (fn [index item] (apply-indexed-callback ctx f (t/lit (long index)) item))
+          (range) items)
+    (mapv #(apply-fn-node ctx f [%]) items)))
+
 (defn- mapped-transducer-items [ctx head f items]
   (let [indexed? (#{'map-indexed 'keep-indexed} head)
         keeping? (#{'keep 'keep-indexed} head)
-        callback-var (when keeping? (guard-symbol ctx f))]
+        selecting? (or keeping? (#{'mapcat 'partition-by} head))
+        callback-var (when selecting? (guard-symbol ctx f))]
     (when (and (or (nil? callback-var) (stable-transducer-root? ctx callback-var))
                (or (not (callback-node? ctx f))
                    (ordered-inline-reducer? ctx f (if indexed? 2 1))))
-      ;; The ordinary callback check owns diagnostics and trust recording.
-      ;; Use the individual calls only to refine the emitted positions.
       (binding [*ordered-reduction* true]
         (probe ctx
                (fn [analysis]
-                 (let [mapped (mapv (fn [index item]
-                                      (if indexed?
-                                        (apply-indexed-callback analysis f (t/lit (long index)) item)
-                                        (apply-fn-node analysis f [item])))
-                                    (range) items)]
-                   (if keeping?
-                     (when-not (or (probe-used-escape?) (some t/assumption (concat items mapped)))
-                       (known-kept-items analysis mapped))
-                     (when-not (some #(#{:never :unknown :any} (:t %)) mapped)
-                       mapped)))))))))
+                 (let [mapped (transducer-callback-items analysis f indexed? items)]
+                   (when-not (and selecting?
+                                  (or (probe-used-escape?) (some t/assumption (concat items mapped))))
+                     (if keeping?
+                       (known-kept-items analysis mapped)
+                       (when-not (some #(#{:never :unknown :any} (:t %)) mapped)
+                         mapped))))))))))
+
+(defn- exact-transducer-literal? [{:keys [t val platform] :as type}]
+  (and (#{:lit :nil} t) (not platform) (not (t/assumption type))
+       (not (and (number? val) (Double/isNaN (double val))))))
+
+(defn- partition-by-transducer-items [items keys]
+  (when (and keys (every? exact-transducer-literal? keys))
+    (let [sentinel :clojure.core/none]
+      (loop [entries (seq (map vector items keys)), prior sentinel, group [], groups []]
+        (if-let [[item key] (first entries)]
+          (let [value (:val key)]
+            ;; partition-by uses the sentinel as the previous key, including after f returns it.
+            (if (or (identical? prior sentinel) (= prior value))
+              (recur (next entries) value (conj group item) groups)
+              (recur (next entries) value [item] (conj groups (t/tuple group)))))
+          (cond-> groups (seq group) (conj (t/tuple group))))))))
 
 (defn- positional-predicate-decision [ctx f item]
   (let [[ret yes no] (apply-predicate ctx f item true)
@@ -17496,26 +17582,21 @@
 
 (defn- apply-transducer
   "Infer the emitted element type and its count bounds. Nil denotes an opaque stage."
-  [ctx xf {:keys [element lower upper items] :or {lower 0} :as ordered-input}]
+  [ctx xf {:keys [element lower upper items source-items] :or {lower 0} :as ordered-input}]
   (let [budget (or (:transducer-alias-budget ctx) (volatile! map-path-budget))
         ctx (assoc ctx :transducer-alias-budget budget)
         [f & more :as args] (args-of xf)
         head (transducer-head ctx xf)
         captured (local-transducer ctx xf)
-        ;; Only stages with an exact positional rule can carry the items forward.
-        input (dissoc ordered-input :items)]
+        ;; Stages can use the source shape. Only exact stages propagate ordered items.
+        input (dissoc ordered-input :items :source-items)]
     (cond
       captured
       (do (infer ctx xf)
           (if (neg? (vswap! budget dec))
             (do (unchecked-hof! ctx xf "transducer alias expansion budget exhausted" :analysis-budget) nil)
-            (let [capture (cond-> (assoc (:ctx captured) :transducer-alias-budget budget
-                                        :transducer-consumer (get ctx :transducer-consumer 'into))
-                            (:quiet ctx) (assoc :quiet true)
-                            (:guards-disabled? ctx) (assoc :guards-disabled? true)
-                            (::opaque-root-redefs? ctx) (assoc ::opaque-root-redefs? true))]
-              (when-not (:quiet ctx) (vreset! (:used? captured) true))
-              (apply-transducer capture (:node captured) ordered-input))))
+            (do (when-not (:quiet ctx) (vreset! (:used? captured) true))
+                (apply-transducer (transducer-capture-context ctx captured) (:node captured) ordered-input))))
 
       (and (= 'clojure.core/identity (guard-symbol ctx xf))
            (empty? (:directives xf)) (not (env/tag-node xf))
@@ -17525,24 +17606,27 @@
       (and (= 'clojure.core/cat (guard-symbol ctx xf))
            (= 'cat (t/core-name (:file ctx) (:val xf)))
            (empty? (:directives xf)) (not (env/tag-node xf))
-           (stable-transducer-root? ctx 'clojure.core/cat))
+           (every? #(stable-transducer-root? ctx %) cat-transducer-dependencies))
       (do (record! ctx xf (t/prim :fn))
-          (flatten-transducer-output ctx xf "cat cannot reduce input " input element))
+          (flatten-transducer-output ctx xf "cat cannot reduce input " input element (or items source-items)))
 
       (and (= 'comp head) (or (seq args) (stable-transducer-root? ctx 'clojure.core/identity)))
       (let [out (apply-transducer-stages ctx args ordered-input)]
         (record! ctx xf (t/prim :fn))
         out)
 
-      (and (= 'distinct head) (empty? args))
-      (do (record! ctx xf (t/prim :fn))
-          (assoc input :lower (min 1 lower)))
-
-      (and (= 'dedupe head) (empty? args))
-      (let [sentinel (t/lit :clojure.core/none)
-            excludes-sentinel? (= :mismatch (:status (t/sub-result (:env ctx) sentinel element)))]
+      (and (#{'distinct 'dedupe} head) (empty? args))
+      (let [source (or items source-items)
+            distinct? (= 'distinct head)
+            selected (when (and (:transducer-unwrapped-initial? ctx) source (not (t/assumption element))
+                                (every? exact-transducer-literal? source))
+                       ((if distinct? distinct-positions dedupe-positions) source))]
         (record! ctx xf (t/prim :fn))
-        (assoc input :lower (if excludes-sentinel? (min 1 lower) 0)))
+        (if selected
+          (positional-transducer-output selected nil)
+          (let [excludes-sentinel? (or distinct?
+                                       (= :mismatch (:status (t/sub-result (:env ctx) (t/lit dedupe-sentinel) element))))]
+            (assoc input :lower (if excludes-sentinel? (min 1 lower) 0)))))
 
       (and (= 'medley.core/distinct-by head) f (empty? more)
            (not (contains? (get-in ctx [:env :ns-defs 'medley.core]) 'distinct-by)))
@@ -17551,16 +17635,21 @@
           (assoc input :lower (min 1 lower)))
 
       (and (#{'partition-all 'partitionv-all} head) f (empty? more))
-      (let [output (partition-all-transducer-output ctx head f input)]
+      (let [output (partition-all-transducer-output ctx head f ordered-input)]
         (record! ctx xf (t/prim :fn))
         output)
 
       (and (= 'interpose head) f (empty? more))
-      (let [separator (eff ctx (infer ctx f))]
+      (let [separator (eff ctx (infer ctx f))
+            source (or items source-items)]
         (record! ctx xf (t/prim :fn))
-        (transducer-output (interposed-element element separator upper)
-                           (interposed-length lower)
-                           (interposed-length upper)))
+        (if (and (:transducer-unwrapped-initial? ctx) source (not= t/never separator)
+                 (<= (interposed-length (count source)) transducer-position-limit))
+          (positional-transducer-output (vec (interpose (dissoc separator :fresh) source))
+                                        (or (t/assumption separator) (t/assumption element)))
+          (transducer-output (interposed-element element separator upper)
+                             (interposed-length lower)
+                             (interposed-length upper))))
 
       (and (= 'random-sample head) f (empty? more))
       (let [p (eff ctx (infer ctx f))]
@@ -17570,11 +17659,12 @@
           (assignable! ctx f p (t/prim :number)))
         (case (random-sample-mode ctx p)
           :none (transducer-output t/never 0)
-          :all input
+          :all (if (t/assumption p) input ordered-input)
           (assoc input :lower 0)))
 
       (and (= 'take-nth head) f (empty? more))
       (let [amount (eff ctx (infer ctx f))
+            positions (or items source-items)
             raw (:val (t/resolve-t (:env ctx) amount))
             step (when (and (integer? raw) (not (zero? raw))) (abs (bigint raw)))
             bounds (when (and (nil? raw) (not (:guards-disabled? ctx)))
@@ -17593,16 +17683,20 @@
             (report! ctx f "TSP2345" "take-nth transducer step cannot be zero")
             (= :mismatch (:status (t/sub-result (:env ctx) amount (t/prim :number))))
             (assignable! ctx f amount (t/prim :number))))
-        (transducer-output (t/with-assumption element (t/assumption amount))
-                           (or (partition-count lower maximum-step) 0)
-                           (or (partition-count upper (or step minimum-step)) upper)))
+        (if (and positions step)
+          (positional-transducer-output (into [] (take-nth step) positions)
+                                        (or (t/assumption element) (t/assumption amount)))
+          (transducer-output (t/with-assumption element (t/assumption amount))
+                             (or (partition-count lower maximum-step) 0)
+                             (or (partition-count upper (or step minimum-step)) upper))))
 
       (and (#{'take 'drop} head) f (empty? more))
       (let [amount (infer ctx f)
-            literal-limit (literal-transducer-limit f)
+            positions (or items source-items)
+            limit (ceiling-sequence-limit ctx (eff ctx amount))
             [minimum-limit maximum-limit]
-            (if (some? literal-limit)
-              [literal-limit literal-limit]
+            (if (some? limit)
+              [limit limit]
               (when-not (:guards-disabled? ctx)
                 (some->> (fixed-integer-bounds ctx amount true) (mapv #(max 0 %)))))
             take? (= 'take head)
@@ -17617,9 +17711,9 @@
         (record! ctx xf (t/prim :fn))
         (when-not (= t/never element)
           (assignable! ctx f amount (t/prim :number)))
-        (if (and items (some? literal-limit))
-          (let [offset (int (min (count items) literal-limit))
-                sliced (if take? (subvec items 0 offset) (subvec items offset))]
+        (if (and positions (some? minimum-limit) (= minimum-limit maximum-limit))
+          (let [offset (int (min (count positions) minimum-limit))
+                sliced (if take? (subvec positions 0 offset) (subvec positions offset))]
             (positional-transducer-output sliced (or (t/assumption element) (t/assumption amount))))
           (transducer-output (t/with-assumption element (t/assumption amount)) minimum maximum)))
 
@@ -17637,6 +17731,14 @@
           (let [{:keys [emitted tested-count]}
                 (when (and items (#{'filter 'remove 'take-while 'drop-while} head))
                   (predicate-transducer-plan ctx head f items))
+                source (or items source-items)
+                mapped (case head
+                         (map map-indexed keep keep-indexed)
+                         (when items (mapped-transducer-items ctx head f items))
+                         (mapcat partition-by)
+                         (when (and (:transducer-unwrapped-initial? ctx) source (not (t/assumption element)))
+                           (mapped-transducer-items ctx head f source))
+                         nil)
                 tested-element (if (and tested-count (< tested-count (count items)))
                                  (t/with-assumption (apply t/union (subvec items 0 tested-count))
                                                     (t/assumption element))
@@ -17644,12 +17746,19 @@
                 [out predicate-minimum]
                 (case head
                   (map keep mapcat partition-by) [(apply-fn-node ctx f [element])]
-                  (map-indexed keep-indexed) [(apply-indexed-callback ctx f element)]
+                  (map-indexed keep-indexed)
+                  [(if (and items (ordered-inline-reducer? ctx f 2))
+                     (observe-ordered-reduction
+                      #(apply t/union (transducer-callback-items ctx f true items)))
+                     (apply-indexed-callback ctx f element))]
                   (filter remove take-while drop-while)
                   (predicate-transducer-result ctx head f tested-element lower))
+                constant-key? (and (= 'partition-by head) (:transducer-unwrapped-initial? ctx)
+                                   (not (t/assumption element)) (exact-transducer-literal? (eff ctx out)))
                 output (case head
                          (keep keep-indexed) (t/remove-nil (:env ctx) (eff ctx out))
-                         partition-by (length/with-bounds (coll-of :vector element) 1 upper)
+                         partition-by (length/with-bounds (coll-of :vector element)
+                                                          (if constant-key? (max 1 lower) 1) upper)
                          out)
                 minimum (case head
                           (map map-indexed) lower
@@ -17660,12 +17769,12 @@
                                              :else 0)
                           (or predicate-minimum 0))]
             (if (= 'mapcat head)
-              (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out)
-              (if-some [positions (or emitted
-                                      (when (and items (#{'map 'map-indexed 'keep 'keep-indexed} head))
-                                        (mapped-transducer-items ctx head f items)))]
+              (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out mapped)
+              (if-some [positions (if (= 'partition-by head)
+                                    (partition-by-transducer-items source mapped)
+                                    (or emitted mapped))]
                 (positional-transducer-output positions (t/assumption output))
-                (transducer-output output minimum upper))))))
+                (transducer-output output minimum (if constant-key? 1 upper)))))))
 
       :else
       (do (infer ctx xf)
@@ -17686,7 +17795,7 @@
                    (or (not (callback-node? ctx finish)) (ordered-inline-reducer? ctx finish 1))
                    (stable-transducer-root? ctx 'clojure.core/identity)))
         (when-let [items (ordered-reduction-items (first members))]
-          (when (<= (count items) 8) (vec items)))))))
+          (when (<= (count items) transducer-position-limit) (vec items)))))))
 
 (defn- ordered-transducing-result [ctx f initial items]
   (let [[step finish] (args-of f)
@@ -17773,48 +17882,113 @@
                 :else (sequence-tail ctx member 0 false))))
      (t/assumption source))))
 
-(defn- transduced-sequence [ctx source {:keys [element lower upper] :or {lower 0}}]
+(defn- transduced-sequence [ctx source {:keys [element lower upper items source-items] :or {lower 0}}]
   (t/with-assumption
    (cond
      (= 0 upper) (list-value-type ctx [])
      :else (cond-> (length/with-bounds (coll-of :seq (or element t/unknown)) lower upper)
+             (or items source-items) (assoc :items (or items source-items))
              (pos? lower) lazy-seq-shape))
    (or (t/assumption source) (t/assumption element))))
 
-(defn- sequence-map-callback [ctx xf]
-  (let [args (args-of xf)]
-    (when (and (= 1 (count args)) (= 'map (transducer-head ctx xf))
-               (not (:guards-disabled? ctx))
-               (stable-proof-var? (:env ctx) 'clojure.core/map))
-      (first args))))
+(defn- sequence-map-plan [ctx xf multiple-sources?]
+  (when (or (not multiple-sources?)
+            (every? #(stable-transducer-root? ctx %) '[clojure.core/apply clojure.core/cons]))
+    (let [budget (or (:transducer-alias-budget ctx) (volatile! map-path-budget))
+          context (assoc ctx :transducer-consumer 'sequence :transducer-unwrapped-initial? true
+                             :transducer-alias-budget budget)]
+      (loop [analysis context, stage xf, following [], wrappers [], aliases []]
+        (let [captured (local-transducer analysis stage)
+              head (transducer-head analysis stage)
+              [first-arg & remaining :as args] (args-of stage)
+              flatten? (and multiple-sources? (= 'mapcat head))]
+          (cond
+            (and captured (< (count aliases) @budget))
+            (recur (transducer-capture-context analysis captured) (:node captured) following wrappers
+                   (conj aliases [analysis stage (:used? captured)]))
 
-(defn- sequence-mapped-sources [ctx xf callback types]
+            (and (= 1 (count args)) (or (= 'map head) flatten?))
+            {:ctx analysis :stage stage :callback first-arg :following following
+             :wrappers wrappers :aliases aliases :flatten? flatten?}
+
+            (and multiple-sources? (= 'comp head) first-arg (< (count wrappers) map-path-budget))
+            (recur analysis first-arg (concat (map #(vector analysis %) remaining) following)
+                   (conj wrappers [analysis stage]) aliases)
+
+            (and multiple-sources? head (not= 'comp head) (known-transducer-form? analysis stage))
+            {:ctx analysis :stage stage :following following :wrappers wrappers :single-source-head head}))))))
+
+(defn- sequence-map-output [ctx callback sources inputs lower upper]
+  (let [invoke (cond
+                 (core-callback-head ctx callback #{'vector})
+                 (fn [analysis args] (infer analysis callback) (constructed-vector analysis args))
+                 (#{:kw :set} (:op callback))
+                 (fn [analysis args]
+                   (invoke-spread-callback analysis callback (infer analysis callback) args))
+                 :else (fn [analysis args] (apply-fn-node analysis callback args)))
+        callable (guard-symbol ctx callback)
+        rows (when (and upper (<= 1 upper transducer-position-limit) (not *ordered-reduction*)
+                        (or (nil? callable) (stable-transducer-root? ctx callable))
+                        (or (not (callback-node? ctx callback))
+                            (ordered-inline-reducer? ctx callback (count sources))))
+               (let [positions (mapv #(transducer-source-items ctx %) sources)]
+                 (when (every? some? positions) (apply mapv vector positions))))
+        precise? (when (and (seq rows) (not-any? t/assumption (mapcat identity rows)))
+                   (binding [*ordered-reduction* true]
+                     (probe ctx
+                            (fn [analysis]
+                              (let [mapped (mapv #(invoke analysis %) rows)]
+                                (and (not (probe-used-escape?))
+                                     (not-any? #(or (t/assumption %) (#{:never :unknown :any} (:t %)))
+                                               mapped)))))))]
+    (if precise?
+      (positional-transducer-output (observe-ordered-reduction #(mapv (partial invoke ctx) rows)) nil)
+      (transducer-output (invoke ctx inputs) lower upper))))
+
+(defn- sequence-mapped-sources [ctx {analysis :ctx :keys [stage callback following wrappers aliases flatten?]} types]
   (let [parts (mapv #(mapping-source-summary ctx %) types)
-        [lower upper] (shortest-sequence-bounds parts)]
-    (if (= 0 upper)
-      (let [callback-type (infer-unused-callback ctx callback)
-            xf-type (if (= t/never callback-type) t/never (t/prim :fn))]
-        (record! ctx xf xf-type)
-        (if (= t/never xf-type)
-          t/never
-          (t/with-assumption (list-value-type ctx []) (some t/assumption types))))
-      (let [inputs (mapv :element parts)
-            element (if (#{:kw :set} (:op callback))
-                      (invoke-spread-callback ctx callback (infer ctx callback) inputs)
-                      (apply-fn-node ctx callback inputs))]
-        (record! ctx xf (t/prim :fn))
-        (if (and (pos? lower) (= t/never element))
-          t/never
-          (t/with-assumption (transduced-sequence ctx nil (transducer-output element lower upper))
-                             (or (some t/assumption types) (t/assumption element))))))))
+        [lower upper] (shortest-sequence-bounds parts)
+        _ (doseq [[site alias used?] aliases]
+            (infer site alias)
+            (vswap! (:transducer-alias-budget site) dec)
+            (when-not (:quiet site) (vreset! used? true)))
+        mapped (if (= 0 upper)
+                 (do (infer-unused-callback analysis callback) (transducer-output t/never 0))
+                 (sequence-map-output analysis callback types (mapv :element parts) lower upper))
+        input (if flatten?
+                (flatten-transducer-output analysis callback "mapcat cannot reduce callback result "
+                                           mapped (:element mapped) (:items mapped))
+                mapped)
+        output (apply-transducer-stages following input)]
+    (record! analysis stage (t/prim :fn))
+    (doseq [[site wrapper] wrappers] (record! site wrapper (t/prim :fn)))
+    (if (and output (pos? lower) (= t/never (:element mapped)))
+      t/never
+      (t/with-assumption (transduced-sequence ctx nil output)
+                         (or (some t/assumption types) (t/assumption (:element mapped)))))))
 
-(defn- sequence-transformed-input [ctx xf callback sources types]
-  (if callback
-    (cond
-      (and (not (callback-node? ctx callback)) (nonreturning-transducer-construction? ctx xf)) t/never
-      (report-invalid-sequence-args! ctx 'sequence sources types)
-      (do (transducer-construction ctx xf) t/unknown)
-      :else (sequence-mapped-sources ctx xf callback types))
+(defn- sequence-transformed-input [ctx xf plan sources types]
+  (if plan
+    (let [{analysis :ctx :keys [stage callback following wrappers single-source-head]} plan]
+      (cond
+        (or (and (not (callback-node? analysis callback)) (nonreturning-transducer-construction? analysis stage))
+            (some (fn [[site node]] (nonreturning-transducer-construction? site node)) following))
+        (do (doseq [[site wrapper] wrappers] (record! site wrapper t/never)) t/never)
+
+        (report-invalid-sequence-args! ctx 'sequence sources types)
+        (do (transducer-construction ctx xf) t/unknown)
+
+        single-source-head
+        (do
+          (transducer-construction ctx xf)
+          (when-not (some #(= 0 (:upper (mapping-source-summary ctx %))) types)
+            (report! ctx (second sources) "TSP2554"
+                     (str "sequence passes " (count sources) " inputs, but " single-source-head " accepts one")
+                     :related [{:file (:file (:file analysis)) :pos (:pos stage)
+                                :message "leading transducer"}]))
+          (coll-of :seq t/unknown))
+
+        :else (sequence-mapped-sources ctx plan types)))
     (let [xf-type (if (known-transducer-form? ctx xf)
                     (transducer-construction ctx xf)
                     (infer ctx xf))]
@@ -17832,17 +18006,18 @@
             t/unknown
             (sequence-coercion ctx source)))
       (let [types (mapv #(t/allow-platform-nil (infer ctx %)) sources)
-            callback (sequence-map-callback ctx first-arg)]
+            plan (sequence-map-plan ctx first-arg (next sources))]
         (cond
           (some #{t/never} types) (do (infer ctx first-arg) t/never)
-          (or callback (next sources)) (sequence-transformed-input ctx first-arg callback sources types)
+          (or plan (next sources)) (sequence-transformed-input ctx first-arg plan sources types)
           (nonreturning-transducer-construction? ctx first-arg) t/never
           (report-invalid-sequence-args! ctx 'sequence sources types)
           (do (infer ctx first-arg) t/unknown)
           :else
           (let [source (first types)
-                input (transducer-source ctx (first sources) source)
-                output (apply-transducer (assoc ctx :transducer-consumer 'sequence) first-arg input)]
+                input (transducer-source ctx (first sources) source true)
+                output (apply-transducer (assoc ctx :transducer-consumer 'sequence :transducer-unwrapped-initial? true)
+                                         first-arg input)]
             (transduced-sequence ctx source output)))))))
 
 (defmethod special 'transduce [ctx node _]
@@ -17862,12 +18037,16 @@
           (report-invalid-sequence-args! ctx 'transduce [source-node] [source])
           (do (infer ctx xf) (infer ctx f) t/unknown)
           :else (let [items (ordered-transduce-items ctx f initial source)
+                      initial-stop (when initial (second (ordered-reduction-parts ctx initial)))
+                      unwrapped-initial? (and (= t/never initial-stop) (not (t/assumption initial)))
                       input (cond-> (transducer-source ctx source-node source) items (assoc :items items))
-                      output (apply-transducer (assoc ctx :transducer-consumer 'transduce) xf input)
+                      output (apply-transducer (assoc ctx :transducer-consumer 'transduce
+                                                         :transducer-unwrapped-initial? unwrapped-initial?)
+                                               xf input)
                       emitted (:items output)
                       ;; A skipped step can return an already wrapped init unchanged to the source.
                       stopped-initial (if (and emitted (< (count emitted) (count items)))
-                                        (second (ordered-reduction-parts ctx initial))
+                                        initial-stop
                                         t/never)
                       result (if (and emitted (= t/never stopped-initial))
                                (ordered-transducing-result ctx f initial emitted)
@@ -17875,21 +18054,26 @@
                   (t/with-assumption result
                                      (or (t/assumption source) (t/assumption (:element output))))))))))
 
-(defn- into-transformed-map [ctx target {:keys [node element lower]}]
-  (if (:record target)
-    (into-record-elements ctx node target element lower)
-    (let [domain (map-conj-domain target)
-          result (conj-map-step ctx node domain [(eff ctx element)] "into")]
-      (cond
-        (= t/never result) (if (pos? lower) t/never (dissoc target :fresh))
-        (and (= :map-of (:t result)) (or (= :map-of (:t target)) (= t/never (:k domain))))
-        (t/with-assumption result (or (t/assumption target) (t/assumption element)))
-        :else (t/prim :map)))))
+(defn- into-transformed-map [ctx target {:keys [node element lower items source-items]}]
+  (if-let [positions (or items source-items)]
+    (t/with-assumption (conj-map-values ctx target (repeat node) (map #(eff ctx %) positions) "into")
+                       (or (t/assumption target) (t/assumption element)))
+    (if (:record target)
+      (into-record-elements ctx node target element lower)
+      (let [domain (map-conj-domain target)
+            result (conj-map-step ctx node domain [(eff ctx element)] "into")]
+        (cond
+          (= t/never result) (if (pos? lower) t/never (dissoc target :fresh))
+          (and (= :map-of (:t result)) (or (= :map-of (:t target)) (= t/never (:k domain))))
+          (t/with-assumption result (or (t/assumption target) (t/assumption element)))
+          :else (t/prim :map))))))
 
-(defn- into-transformed [ctx target out & [{:keys [node lower upper] :or {lower 0} :as output}]]
+(defn- into-transformed [ctx target out & [{:keys [node lower upper items source-items] :or {lower 0} :as output}]]
   (if (= t/never out)
     (dissoc target :fresh)
-    (let [out (widen (dissoc out :fresh))]
+    (let [assumption (or (t/assumption out) (t/assumption target))
+          out (widen (dissoc out :fresh))
+          positions (or items source-items)]
       (apply t/union
              (for [member (t/members (:env ctx) target)
                    :let [m (source-record-shape (:env ctx) member)]]
@@ -17902,13 +18086,18 @@
                                            :vector (+' target-min lower)
                                            :set (max target-min (min 1 lower))
                                            target-min)]
-                             (length/with-bounds result minimum
-                                                 (when (and target-max upper) (+' target-max upper))))
+                             (cond-> (length/with-bounds result minimum
+                                                        (when (and target-max upper) (+' target-max upper)))
+                               (and (= :vector (:kind m)) (:items m) positions)
+                               (-> (assoc :items (into (:items m) positions))
+                                   (t/with-assumption assumption))))
                            result))
                  (:map :map-of) (if node (into-transformed-map ctx m output) (t/prim :map))
-                 :nil (t/union t/nil-t
-                               (cond-> (coll-of :seq out)
-                                 output (length/with-bounds 1 upper)))
+                 :nil (let [result (cond-> (coll-of :seq out)
+                                     output (length/with-bounds (max 1 lower) upper)
+                                     (seq positions) (-> (assoc :items (vec (rseq positions)))
+                                                         (t/with-assumption assumption)))]
+                        (cond-> result (zero? lower) (t/union t/nil-t)))
                  :prim (cond
                          (and node (= :map (:name m))) (into-transformed-map ctx m output)
                          (#{:vector :set :seq :map :coll} (:name m)) m
@@ -17970,7 +18159,11 @@
             (let [source (infer ctx from)]
               (if (= t/never source)
                 (do (infer-transducer-construction ctx second-arg) t/never)
-                (let [output (some-> (apply-transducer ctx second-arg (transducer-source ctx from (eff ctx source)))
+                (let [unwrapped-initial? (and (not (t/assumption target))
+                                              (= t/never (second (ordered-reduction-parts ctx target))))
+                      context (assoc ctx :transducer-consumer 'into :transducer-unwrapped-initial? unwrapped-initial?)
+                      input (transducer-source ctx from (eff ctx source) unwrapped-initial?)
+                      output (some-> (apply-transducer context second-arg input)
                                      (assoc :node second-arg))
                       out (get output :element t/unknown)]
                   (when-let [bad (unsupported-sequence-member ctx source)]
@@ -17995,7 +18188,8 @@
         source (if source-node (eff ctx (infer ctx source-node)) t/nil-t)]
     (if (or (some #(nonreturning-transducer-construction? ctx %) stages) (= t/never source))
       t/never
-      (let [context (assoc ctx :transducer-consumer 'eduction :transducer-alias-budget (volatile! map-path-budget))
+      (let [context (assoc ctx :transducer-consumer 'eduction :transducer-unwrapped-initial? false
+                               :transducer-alias-budget (volatile! map-path-budget))
             operators (cond-> '[clojure.core/comp clojure.core/apply clojure.core/last clojure.core/butlast]
                         (empty? stages) (conj 'clojure.core/identity))
             {:keys [element lower upper] :or {element t/unknown lower 0}}
@@ -19358,27 +19552,39 @@
               :unary? (and unary? (or simple? (some? plan))) :stable? stable? :domain domain :plan plan
               :arity (count inputs) :projections (not-empty projections)}]))))
 
-(defn- compile-guards [env opts]
+(defn- guard-body-valid? [ctx definition opts checked-summaries]
+  (binding [*diags* (atom []) *types* nil *ignores* (atom []) *rets* (atom {})
+            *trust* (atom {:cast 0 :any 0 :ignore 0})]
+    (check-defn (-> ctx (assoc :opts (assoc opts :strict false)) (assoc-in [:env :guards] checked-summaries)) definition)
+    (not-any? #(= :error (:severity %)) @*diags*)))
+
+(defn- compile-guards [env opts cache]
   (let [candidates (into {} (keep #(guard-candidate env %)) (:vars env))
         solved (atom {})
         summaries (atom {})
-        diagnostics (atom [])]
+        checked-summaries (volatile! {})
+        diagnostics (atom [])
+        validation-results (when cache (volatile! (sorted-map)))]
     (letfn [(finish [sym result]
               (swap! solved assoc sym result)
               result)
-            (record-projections [sym arity projections]
-              (swap! summaries assoc sym {:mode :checked :arity arity :projections projections})
+            (record-checked [sym summary]
+              (swap! summaries assoc sym summary)
+              (vswap! checked-summaries assoc sym summary)
               (finish sym :checked))
+            (record-projections [sym arity projections]
+              (record-checked sym {:mode :checked :arity arity :projections projections}))
             (reject! [candidate code message reason]
               (when-let [node (get-in candidate [:claim :node])]
                 (swap! diagnostics conj {:code code :severity :error :file (get-in candidate [:entry :file])
                                          :pos (:pos node) :message message :reasons #{reason}})))
-            (body-valid? [{:keys [ctx definition]}]
-              (binding [*diags* (atom []) *types* nil *ignores* (atom []) *rets* (atom {})
-                        *trust* (atom {:cast 0 :any 0 :ignore 0})]
-                (let [checked (into {} (filter #(= :checked (:mode (val %)))) @summaries)]
-                  (check-defn (-> ctx (assoc :opts (assoc opts :strict false)) (assoc-in [:env :guards] checked)) definition)
-                  (not-any? #(= :error (:severity %)) @*diags*))))
+            (body-valid? [sym {:keys [ctx definition]}]
+              (let [previous (get (:previous-guard-results cache) sym)
+                    valid? (if (boolean? previous)
+                             previous
+                             (guard-body-valid? ctx definition opts @checked-summaries))]
+                (when validation-results (vswap! validation-results assoc sym valid?))
+                valid?))
             (visit [sym path]
               (cond
                 (path sym) :recursive
@@ -19409,7 +19615,7 @@
                                    (or dependency-error :unsupported-body))
                           (finish sym (or dependency-error :unsupported)))
 
-                      (not (body-valid? candidate))
+                      (not (body-valid? sym candidate))
                       (let [leading (into (sorted-map)
                                           (keep (fn [[i projection]]
                                                   (when-let [prefix (guards/leading-truth-projection projection)]
@@ -19436,12 +19642,12 @@
                               (finish sym :invalid))
 
                           :else
-                          (do (swap! summaries assoc sym (cond-> {:mode :checked :domain domain :plan plan
-                                                                 :truthy yes :falsy no}
-                                                          claim (assoc :target target)))
-                              (finish sym :checked)))))))))]
+                          (record-checked sym (cond-> {:mode :checked :domain domain :plan plan
+                                                      :truthy yes :falsy no}
+                                               claim (assoc :target target))))))))))]
       (run! #(visit % #{}) (sort (keys candidates)))
-      {:guards @summaries :diagnostics @diagnostics})))
+      (cond-> {:guards @summaries :diagnostics @diagnostics}
+        validation-results (assoc :validation-results @validation-results)))))
 
 ;; ---- infer ----
 
@@ -20370,12 +20576,13 @@
                          :strict-nil (boolean (:strict-nil opts))
                          :nss (set (map :ns files)))
         guard-env (assoc guard-env :normal-guards (compile-normal-guards guard-env))
-        guard-result (compile-guards guard-env opts)
-        env (assoc guard-env :guards (:guards guard-result))
-        scope (strict-namespaces/scopes files env)
         effects? (effects/active? files opts)
         cache (when-not effects? (::body-cache opts))
-        cache-result (when cache (volatile! {:reused 0 :entries (sorted-map)}))
+        guard-result (compile-guards guard-env opts cache)
+        env (assoc guard-env :guards (:guards guard-result))
+        scope (strict-namespaces/scopes files env)
+        cache-result (when cache (volatile! {:reused 0 :entries (sorted-map)
+                                             :guard-results (:validation-results guard-result)}))
         catalog (when cache
                   (baseline/fingerprint
                    [(sort (keys (:specs env)))
@@ -20399,7 +20606,8 @@
                           (contains? (:strict-ns scope) (:ns f)) (assoc :strict true ::strict-scope true)
                           (contains? (:transitive-ns scope) (:ns f)) (assoc ::transitive-strict true))]
           (if-let [dependency-key (get-in cache [:keys (:file f)])]
-            (let [key [dependency-key catalog (select-keys file-opts [:strict ::strict-scope ::transitive-strict])]]
+            (let [key {:dependency-key dependency-key :catalog catalog
+                       :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}]
               (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
             (check-source-file! f env file-opts))))
       (let [effect-result (when effects? (effects/check-project env opts @*types*))

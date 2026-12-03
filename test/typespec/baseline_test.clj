@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [typespec.check :as check]
+            [typespec.incremental :as incremental]
             [typespec.main :as main]))
 
 (defn- write-file [root path contents]
@@ -38,7 +39,9 @@
       (dotimes [i 9]
         (write-file root (str "src/unrelated" i ".clj") (str "(ns unrelated" i ")\n(inc 1)")))
       (let [cold (run opts)
-            warm (run opts)]
+            warm (with-redefs-fn {#'incremental/dependency-keys
+                                   (fn [& _] (throw (ex-info "rebuilt dependencies for unchanged sources" {})))}
+                   #(run opts))]
         (is (= {:checked 12 :reused 0} (:incremental cold)))
         (is (= {:checked 0 :reused 12} (:incremental warm)))
         (is (= (checked cold) (checked warm)))
@@ -50,6 +53,11 @@
         (is (= {:checked 2 :reused 10} (:incremental changed)))
         (is (= (checked full) (checked changed)))
         (is (empty? (:diagnostics changed))))
+      (write-file root "src/client.clj" "(ns client)\n(inc 42)")
+      (let [changed (run opts)
+            full (run (dissoc opts :incremental))]
+        (is (= {:checked 2 :reused 10} (:incremental changed)))
+        (is (= (checked full) (checked changed))))
       (write-file root ".typespec/check-cache.edn" "{:damaged")
       (is (= {:checked 12 :reused 0} (:incremental (run opts))))
       (write-file root "src/client.clj" "(ns client (:require [api :as a] [external :as e]))\n(e/parse 42)")
@@ -65,6 +73,106 @@
       (finally
         (doseq [file (reverse (file-seq root))]
           (io/delete-file file true))))))
+
+(deftest incremental-check-detects-byte-changes-that-decode-to-the-same-text
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental-utf8" (make-array java.nio.file.attribute.FileAttribute 0)))
+        file (io/file root "src/api.clj")
+        path (.toPath file)
+        prefix "(ns api)\n(inc 1)\n;; "
+        opts {::check/diagnostics-only true ::main/capture-sources true :incremental true}
+        run #(main/run-check root nil opts)
+        input #(get-in % [::main/source-inputs "src/api.clj"])
+        write-invalid! (fn [invalid-byte]
+                         (with-open [output (io/output-stream file)]
+                           (.write output (.getBytes prefix java.nio.charset.StandardCharsets/UTF_8))
+                           (.write output (int invalid-byte))))]
+    (try
+      (io/make-parents file)
+      (spit file (str prefix \uFFFD) :encoding "UTF-8")
+      (let [valid (run)]
+        (write-invalid! 0xFF)
+        (let [invalid (run)
+              original-time (java.nio.file.Files/getLastModifiedTime path (make-array java.nio.file.LinkOption 0))]
+          (write-invalid! 0xFE)
+          (java.nio.file.Files/setLastModifiedTime path original-time)
+          (let [changed (run)
+                checks [valid invalid changed]
+                inputs (mapv input checks)]
+            (is (every? #(= {:checked 1 :reused 0} (:incremental %)) checks))
+            (is (every? #(empty? (:diagnostics %)) checks))
+            (is (apply = (map :text inputs)))
+            (is (= [true false false] (mapv :lossless? inputs)))
+            (is (= 3 (count (distinct (map :sha256 inputs))))))))
+      (finally (doseq [f (reverse (file-seq root))] (io/delete-file f true))))))
+
+(deftest incremental-check-follows-specs-registered-in-another-namespace
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental-specs" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true :incremental true}
+        run #(main/run-check root nil %)
+        register (fn [pred]
+                   (write-file root "src/registry.clj"
+                               (str "(ns registry (:require [clojure.spec.alpha :as s]))\n"
+                                    "(s/def :shared/label " pred ")")))]
+    (try
+      (register "string?")
+      (write-file root "src/consumer.clj"
+                  "(ns consumer)\n(defn label {:t/sig '[:-> :shared/label]} [] 42)")
+      (write-file root "src/unrelated.clj" "(ns unrelated)\n(inc 1)")
+      (let [cold (run opts)]
+        (is (= {:checked 3 :reused 0} (:incremental cold)))
+        (is (= ["src/consumer.clj"] (mapv :file (:diagnostics cold)))))
+      (register "int?")
+      (let [changed (run opts)]
+        (is (= {:checked 2 :reused 1} (:incremental changed)))
+        (is (= (:diagnostics (run (dissoc opts :incremental))) (:diagnostics changed)))
+        (is (empty? (:diagnostics changed))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest incremental-guard-validation-depends-on-the-project-snapshot
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental-guards" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true :incremental true}
+        run #(main/run-check root nil %)
+        provider (io/file root "src/provider.clj")
+        calls (atom [])
+        validate-guard @#'check/guard-body-valid?]
+    (try
+      (write-file root "src/provider.clj" "(ns provider)\n(defn accepts {:t/sig '[int? :-> int?]} [x] x)")
+      (write-file root "src/consumer.clj"
+                  "(ns consumer (:require [provider :as p]))
+                   (defn text? {:t/guard '{:type string? :mode :checked}} [x]
+                     (p/accepts 1)
+                     (string? x))")
+      (with-redefs-fn {#'check/guard-body-valid?
+                       (fn [ctx definition options summaries]
+                         (swap! calls conj (get-in ctx [:file :ns]))
+                         (validate-guard ctx definition options summaries))}
+        (fn []
+          (let [cold (run opts)
+                cache-path (.toPath (io/file root ".typespec/check-cache.edn"))
+                old-time (java.nio.file.attribute.FileTime/fromMillis 1000000000)]
+            (is (empty? (:diagnostics cold)))
+            (is (some #{'consumer} @calls))
+            (java.nio.file.Files/setLastModifiedTime cache-path old-time)
+            (reset! calls [])
+            (is (= (:diagnostics cold) (:diagnostics (run opts))))
+            (is (empty? @calls))
+            (is (= old-time (java.nio.file.Files/getLastModifiedTime
+                              cache-path (make-array java.nio.file.LinkOption 0)))))
+          (let [path (.toPath provider)
+                original-time (java.nio.file.Files/getLastModifiedTime path (make-array java.nio.file.LinkOption 0))]
+            (spit provider "(ns provider)\n(defn accepts {:t/sig '[map? :-> map?]} [x] x)")
+            (java.nio.file.Files/setLastModifiedTime path original-time))
+          (let [changed (run opts)]
+            (is (some #{'consumer} @calls))
+            (is (some #(= "TSP250-03" (:code %)) (:diagnostics changed)))
+            (is (= (:diagnostics (run (dissoc opts :incremental))) (:diagnostics changed)))
+            (reset! calls [])
+            (is (= (:diagnostics changed) (:diagnostics (run opts))))
+            (is (empty? @calls)))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
 (deftest generic-externs-have-stable-cache-and-baseline-fingerprints
   (let [root (.toFile (java.nio.file.Files/createTempDirectory

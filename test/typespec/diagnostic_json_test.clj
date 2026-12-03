@@ -8,6 +8,22 @@
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
+(deftest text-diagnostics-show-related-declarations
+  (let [specs (parse/parse-string "src/demo/contracts.clj"
+                                 "(ns demo.contracts (:require [clojure.spec.alpha :as s]))\n(s/def ::age int?)")
+        client (parse/parse-string "src/demo/client.clj"
+                                  "(ns demo.client (:require [demo.contracts :as c]))\n(assoc {} ::c/age \"old\")")
+        [diagnostic :as diagnostics] (:diagnostics (check/check-files [client specs] {}))
+        primary (main/format-diag diagnostic)]
+    (is (= ["TSP2322"] (mapv :code diagnostics)) (pr-str diagnostics))
+    (is (= [primary "  note  src/demo/contracts.clj:2:8  key contract"]
+           (str/split-lines (main/format-diagnostic diagnostic))))
+    (is (= primary (main/format-diagnostic (dissoc diagnostic :related))))
+    (is (= [primary "  note  schema.json (JSON pointer #/$defs/Age)  declaration"]
+           (str/split-lines
+            (main/format-diagnostic (assoc diagnostic :related [{:file "schema.json" :schema-pointer "/$defs/Age"
+                                                                 :message "declaration"}])))))))
+
 (deftest editor-queries-pin-safe-edits-to-the-checked-source
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-editor-" (make-array java.nio.file.attribute.FileAttribute 0)))

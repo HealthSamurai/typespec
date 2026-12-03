@@ -166,6 +166,156 @@
          (transduce identity (completing (fn [_ x] (if (string? x) (reduced {:done :early}) (inc x))) :done)
                     :seed ["done" :bad]))))
 
+(deftest transduce-keeps-positions-for-exact-offsets-and-strides
+  (let [source "(ns offsets (:require [clojure.spec.alpha :as s]))
+(transduce (take 1.5) (completing (fn [_ x] x)) :empty [:first :second :third])
+(transduce (drop 3/2) (completing (fn [_ x] (inc x))) :empty [:skip \"skip\" 10])
+(transduce (take-nth -2) (completing (fn [_ x] (inc x))) :empty [1 :skip 2 :skip])
+(transduce (comp (take-nth 2) (map-indexed (fn [i _] i)))
+           (completing (fn [_ i] i)) :empty [:a :b :c :d :e])
+(let [n 1.5] (transduce (take n) (completing (fn [_ x] x)) :empty [:a :b :c]))
+(defn tail {:t/sig '[(s/int-in 2 3) :-> int?]} [n]
+  (transduce (drop n) (completing (fn [_ x] (inc x))) 0 [:skip \"skip\" 10]))"
+        result (check/check-files [(parse/parse-string "offsets.clj" source)] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= [":second" "int?" "int?" "2" ":b"]
+           (mapv #(main/type-at result "offsets.clj" % 1) [2 3 4 5 7]))))
+  (is (= [[:first :second] [:third] [:first :third]]
+         (mapv #(into [] % [:first :second :third]) [(take 1.5) (drop 3/2) (take-nth -2)]))))
+
+(deftest transduce-preserves-partition-positions-through-completion
+  (let [source "(ns grouped)
+(transduce (partition-all 2)
+           (completing (fn [acc [item]] (if (keyword? item) (inc acc) (count acc))))
+           \"seed\" [1 :inside :tail])
+(let [groups (partitionv-all 2)]
+  (transduce (comp (drop 1) groups (map first))
+             (completing (fn [_ x] x)) :empty [:skip :first 1 \"last\"]))
+(transduce (partition-all 0)
+           (completing (fn [_ group] (second group))) :empty [nil false])
+(transduce (partition-all 2)
+           (completing (fn [_ group] (count group))) 0 [1 2 3])
+(transduce (partition-all 2)
+           (completing (fn [_ group] (count group))) (reduced 0) [1 2])
+(transduce (comp (partition-all 2) (take 1))
+           (completing (fn [_ group] (reduced {:status (second group)})) :status)
+           :empty [1 :done :unreached])
+(transduce (comp (partition-all 2) (map second)) + 0 [1 2 3 4])"
+        result (check/check-files [(parse/parse-string "grouped.clj" source)] {:strict true :strict-nil true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["int?" "\"last\"" "false" "1" "(s/int-in 1 3)" ":done"]
+           (mapv #(main/type-at result "grouped.clj" % 1) [2 5 8 10 12 14]))))
+  (is (= 5 (transduce (partition-all 2)
+                      (completing (fn [acc [item]] (if (keyword? item) (inc acc) (count acc))))
+                      "seed" [1 :inside :tail])))
+  (is (= [[:first 1] ["last"]]
+         (transduce (comp (drop 1) (partitionv-all 2)) (completing conj) [] [:skip :first 1 "last"])))
+  (is (= 1 (transduce (partition-all 2) (completing (fn [_ group] (count group))) (reduced 0) [1 2]))))
+
+(deftest transduce-preserves-flattened-positions-and-early-termination
+  (let [source "(ns flattened)
+(transduce cat
+           (completing (fn [acc x] (if (string? x) (count acc) (+ acc x))))
+           \"seed\" [[\"first\" 2] nil '(3)])
+(transduce (comp (partitionv-all 2) cat (drop 1))
+           (completing (fn [_ x] x)) :empty [:skip 1 \"last\"])
+(transduce (mapcat (fn [x] (when (string? x) [x])))
+           (completing (fn [_ x] x)) :empty [1 \"a\" nil \"b\"])
+(transduce cat (completing (fn [_ x] (if (string? x) (reduced x) (inc x))))
+           :empty [[\"stop\" :unvisited] [:also-unvisited]])"
+        result (check/check-files [(parse/parse-string "flattened.clj" source)] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["int?" "\"last\"" "\"b\"" "\"stop\""]
+           (mapv #(main/type-at result "flattened.clj" % 1) [2 5 7 9]))))
+  (is (= 9 (transduce cat
+                      (completing (fn [acc x] (if (string? x) (count acc) (+ acc x))))
+                      "seed" [["first" 2] nil '(3)])))
+  (is (= "stop" (transduce cat (completing (fn [_ x] (if (string? x) (reduced x) (inc x))))
+                           :empty [["stop" :unvisited] [:also-unvisited]])))
+  (let [source (parse/parse-string "rebound-cat.clj" "(ns rebound-cat)
+(with-redefs [clojure.core/reduce (fn [& _] :replaced)] nil)
+(transduce cat (completing (fn [_ x] x)) :seed [[1 2]])
+(transduce (mapcat identity) (completing (fn [_ x] x)) :seed [[1 2]])")
+        result (check/check-files [source] {})]
+    (is (= ["t/unknown" "t/unknown"]
+           (mapv #(main/type-at result "rebound-cat.clj" % 1) [3 4])))))
+
+(deftest transduce-keeps-positions-through-duplicate-removal-and-interpose
+  (let [source "(ns selected)
+(transduce (distinct) (completing (fn [_ x] x)) :empty [:a :b :a])
+(transduce (dedupe) (completing (fn [_ x] x)) :empty [:a :b :b :a])
+(transduce (dedupe) (completing (fn [_ x] x)) :empty [:clojure.core/none :clojure.core/none])
+(transduce (comp (interpose :separator) (drop 1) (take 1))
+           (completing (fn [_ x] x)) :empty [:a :b :c])
+(transduce (interpose :stop)
+           (completing (fn [_ x] (if (= x :stop) (reduced x) (inc x))))
+           nil [1 \"unvisited\"])
+(transduce (comp (distinct) (interpose nil) (drop 1) (take 1))
+           (completing (fn [_ x] x)) :empty [false false :tail])"
+        result (check/check-files [(parse/parse-string "selected.clj" source)] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= [":b" ":a" ":empty" ":separator" ":stop" "nil?"]
+           (mapv #(main/type-at result "selected.clj" % 1) [2 3 4 5 7 10]))))
+  (is (= :stop (transduce (interpose :stop)
+                          (completing (fn [_ x] (if (= x :stop) (reduced x) (inc x))))
+                          nil [1 "unvisited"])))
+  (let [source (parse/parse-string "rebound-stream.clj" "(ns rebound-stream)
+(with-redefs [clojure.core/vreset! (fn [_ value] value)
+              clojure.core/contains? (constantly true)] nil)
+(transduce (interpose :separator) (completing (fn [_ x] x)) :seed [:a :b])
+(transduce (dedupe) (completing (fn [_ x] x)) :seed [:a :a :b])
+(transduce (distinct) (completing (fn [_ x] x)) :seed [:a :a :b])")
+        result (check/check-files [source] {})]
+    (is (= ["t/unknown" "t/unknown" "t/unknown"]
+           (mapv #(main/type-at result "rebound-stream.clj" % 1) [4 5 6])))))
+
+(deftest duplicate-removing-transducers-prove-exact-counts
+  (let [result (check-source "(count (into [] (distinct) [1 1N 1.0]))
+(count (into [] (distinct) [:a :b :a :b]))
+(count (sequence (dedupe) [nil nil false false nil]))
+(count (into [] (dedupe) [:clojure.core/none :clojure.core/none false :clojure.core/none :clojure.core/none]))
+(count (into [] (dedupe) [:clojure.core/none :clojure.core/none]))")]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["2" "2" "3" "2" "0"]
+           (mapv #(main/type-at result "callbacks.clj" % 1) (range 5 10)))))
+  (is (= [1 1.0] (into [] (distinct) [1 1N 1.0])))
+  (is (= [nil false nil] (vec (sequence (dedupe) [nil nil false false nil]))))
+  (is (= [] (into (reduced []) (dedupe) [:clojure.core/none :next]))))
+
+(deftest transducer-consumers-retain-known-result-positions
+  (let [result (check-source "(nth (into [0] cat [[:key] [\"ready\"]]) 2)
+(second (sequence (interpose :separator) [42 \"last\"]))
+(let [[_ label] (sequence cat [[:key] [\"ready\"]])] (str/upper-case label))
+(defn row {:t/sig '[:-> (s/tuple keyword? string?)]} [] (into [] cat [[:key] [\"ready\"]]))
+(first (into nil cat [[1] [2]]))
+(nth (into [] (comp (take 2) (random-sample 1)) [false \"keep\" :skip]) 1)
+(first (sequence (drop 1) [:skip false]))
+(second (sequence (take-nth 2) [0 :skip :keep]))
+(nth (into [] identity [:a \"last\"]) 1)
+(nth (into [] (take 2) [1 \"ready\" :skip]) 2 :absent)"
+                             {:strict-nil true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["\"ready\"" ":separator" "2" "\"keep\"" "false" ":keep" "\"last\"" ":absent"]
+           (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 9 10 11 12 13 14]))))
+  (is (= [0 :key "ready"] (into [0] cat [[:key] ["ready"]])))
+  (is (= '(2 1) (into nil cat [[1] [2]])))
+  (is (= :separator (second (sequence (interpose :separator) [42 "last"])))))
+
+(deftest into-applies-known-map-entries-in-output-order
+  (let [result (check-source "(:label (into {:label 7 :unchanged true} cat [[[:label 42] [:label \"last\"]]]))
+(:unchanged (into {:label 7 :unchanged true} cat [[[:label \"last\"]]]))
+(:a (into {} cat [[[:a 1] nil] [[:b true]]]))
+(:b (into {} (take 2) [[:a 1] [:b false] [:b :skip]]))
+(into {} (take 1) [[:bad]])"
+                             {:strict-nil true})]
+    (is (= [[9 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"last\"" "true" "1" "false"]
+           (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 8]))))
+  (is (= {:label "last" :unchanged true}
+         (into {:label 7 :unchanged true} cat [[[:label 42] [:label "last"]]])))
+  (is (= {:a 1 :b true} (into {} cat [[[:a 1] nil] [[:b true]]]))))
+
 (deftest transduce-preserves-mapped-positions-and-stage-order
   (let [source "(ns mapped)
 (transduce (map count)
@@ -230,6 +380,28 @@
                       (completing (fn [_ i] i)) nil [:skip 10 :skip 20])))
   (is (= 3 (transduce (comp (map-indexed (fn [i item] [i item])) (filter second))
                       (completing (fn [_ [i _]] i)) nil [false true nil true]))))
+
+(deftest transduce-checks-indexed-callbacks-with-matching-items
+  (let [source "(ns indexed)
+(transduce (map-indexed (fn [i x] (if (zero? i) (count x) (inc x))))
+           (completing (fn [_ x] x)) :empty [\"name\" 42])
+(transduce (keep-indexed (fn [i x] (when (zero? i) (count x))))
+           (completing (fn [_ x] x)) :empty [\"name\" 42])
+(transduce (comp (drop 1) (map-indexed (fn [i x] (if (zero? i) (count x) (inc x)))))
+           (completing (fn [_ x] x)) :empty [:skip \"name\" 42])
+(transduce (map-indexed (fn [i x] (if (zero? i) (count x) (inc x))))
+           (completing (fn [_ x] x)) :empty [\"name\" :bad])
+(defn maybe-keep {:t/sig '[[int? :-> boolean?] :-> (t/or #{:empty} int?)]} [pred]
+  (transduce (keep-indexed (fn [i x] (when (and (zero? i) (pred i)) (count x))))
+             (completing (fn [_ x] x)) :empty [\"name\" 42]))"
+        result (check/check-files [(parse/parse-string "indexed.clj" source)] {:strict true})]
+    (is (= [[8 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["int?" "4" "int?"] (mapv #(main/type-at result "indexed.clj" % 1) [2 4 6]))))
+  (is (= [4 43] (transduce (map-indexed (fn [i x] (if (zero? i) (count x) (inc x))))
+                          (completing conj) [] ["name" 42])))
+  (is (= [4] (transduce (keep-indexed (fn [i x] (when (zero? i) (count x))))
+                       (completing conj) [] ["name" 42]))))
 
 (deftest transduce-preserves-predicate-prefix-boundaries
   (let [source "(ns prefix)
@@ -656,7 +828,7 @@
            (mapv (juxt (comp :row :pos) :code :message) ds))
         (pr-str ds))
     (is (= ["(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
-            "(s/coll-of java.lang.Character :kind vector?)"
+            "(s/coll-of java.lang.Character :kind vector? :min-count 3 :max-count 3)"
             "(s/coll-of keyword? :kind vector?)"
             "nil?"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 7 8 9])))))
@@ -720,12 +892,26 @@
     (is (= [[9 "TSP2345"] [10 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= "cat cannot reduce input int?" (:message (first ds))))
-    (is (= ["(s/coll-of int? :kind vector? :max-count 6)"
+    (is (= "cat cannot reduce input 42" (:message (first ds))))
+    (is (= ["(s/coll-of int? :kind vector? :min-count 3 :max-count 3)"
             "(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
-            "(s/coll-of java.lang.Character :kind vector?)"
+            "(s/coll-of java.lang.Character :kind vector? :min-count 3 :max-count 3)"
             "nil?"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 8])))))
+
+(deftest flat-transducers-add-bounds-for-individual-groups
+  (let [result (check-source "(count (sequence cat [[1] nil [2 3]]))
+(count (into [] cat [[1 2 3 4 5 6 7 8 9] nil [10]]))
+(count (into [] cat [\"abc\" nil [1 2]]))
+(count (into [] (mapcat (fn [x] (when (string? x) [x x]))) [\"a\" 7 \"b\"]))
+(defn flatten-bounded {:t/sig '[(s/tuple (s/nilable (s/tuple int?)) (s/tuple int? int?))
+                               :-> (s/coll-of int? :kind vector? :min-count 2 :max-count 3)]} [groups]
+  (into [] cat groups))")]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["3" "10" "5" "4"]
+           (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 8]))))
+  (is (= 4 (count (into [] (mapcat (fn [x] (when (string? x) [x x]))) ["a" 7 "b"]))))
+  (is (= 5 (count (into [] cat ["abc" nil [1 2]])))))
 
 (deftest into-cat-preserves-types-from-a-callback-in-another-namespace
   (let [api (parse/parse-string
@@ -760,7 +946,7 @@
     (is (= ["(s/coll-of string? :kind vector? :min-count 2 :max-count 2)"
             "nil?"
             "nil?"
-            "(s/coll-of int? :kind vector? :max-count 3)"
+            "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of keyword? :kind vector?)"
             "(s/coll-of t/never :kind vector?)"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 8 11 12])))))
@@ -907,11 +1093,11 @@
     (is (= [[12 "TSP2345"] [13 "TSP2345"] [14 "TSP2345"] [15 "TSP330-02"] [16 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :max-count 2)"
-            "(s/coll-of int? :kind vector? :max-count 1)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 3) :kind vector? :max-count 1)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 1) :kind vector? :max-count 3)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 3) :kind vector? :max-count 1)"
+    (is (= ["(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :min-count 2 :max-count 2)"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 3 :max-count 3) :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 1) :kind vector? :min-count 3 :max-count 3)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 3 :max-count 3) :kind vector? :min-count 1 :max-count 1)"
             "nil?"
             "nil?"]
            (mapv #(main/type-at result "callbacks.clj" % 1) (range 5 12))))))
@@ -993,10 +1179,29 @@
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
     (is (= ["(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 3) :kind vector? :min-count 1 :max-count 3)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :min-count 1 :max-count 2)"
+            "(s/coll-of (t/or (s/coll-of 1 :kind vector?) (s/coll-of 2 :kind vector?)) :kind vector? :min-count 2 :max-count 2)"
+            "(s/coll-of (s/coll-of #{1 2} :kind vector?) :kind vector? :min-count 1 :max-count 1)"
             "nil?"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 10])))))
+
+(deftest partition-by-transducers-keep-groups-when-keys-are-known
+  (let [source "(ns keyed-groups)
+(count (into [] (partition-by {1 nil 2 false}) [1 1 2 2 1]))
+(second (first (sequence (partition-by (fn [_] nil)) [:a \"last\"])))
+(second (second (into [] (partition-by identity) [:a :clojure.core/none :b :b :a])))
+(transduce (partition-by identity)
+           (completing (fn [_ group] (if (string? (first group)) (reduced (count group)) (inc (first group)))))
+           0 [\"word\" \"word\" :unvisited :later])
+(transduce (partition-by identity) (completing (fn [_ group] (count group))) (reduced 0) [1 1 2 2])
+(count (into [] (partition-by odd?) [1 3 2 4 5]))
+(second (first (into [] (partition-by even?) [0 2 3])))"
+        result (check/check-files [(parse/parse-string "keyed-groups.clj" source)] {:strict true :strict-nil true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["3" "\"last\"" ":b" "2" "(s/int-in 1 5)" "3" "2"]
+           (mapv #(main/type-at result "keyed-groups.clj" % 1) [2 3 4 5 8 9 10]))))
+  (is (= [[:a] [:clojure.core/none :b :b] [:a]]
+         (into [] (partition-by identity) [:a :clojure.core/none :b :b :a])))
+  (is (= 1 (transduce (partition-by identity) (completing (fn [_ group] (count group))) (reduced 0) [1 1 2 2]))))
 
 (deftest into-partition-by-checks-the-key-contract-from-another-namespace
   (let [api (parse/parse-string
@@ -1049,9 +1254,9 @@
                         {:strict-nil true})
         ds (:diagnostics r)]
     (is (= [[9 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))
-    (is (= ["(s/coll-of (s/nilable boolean?) :kind vector? :min-count 1 :max-count 5)"
-            "(s/coll-of (s/nilable boolean?) :kind vector? :min-count 1 :max-count 5)"
-            "(s/coll-of int? :kind vector? :min-count 1 :max-count 4)"
+    (is (= ["(s/coll-of (s/nilable boolean?) :kind vector? :min-count 2 :max-count 2)"
+            "(s/coll-of (s/nilable boolean?) :kind vector? :min-count 3 :max-count 3)"
+            "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
             "nil?"]
            (mapv #(main/type-at r "callbacks.clj" % 1) (range 5 9))))))
 
@@ -1062,7 +1267,7 @@
 (count (sequence (distinct) [:clojure.core/none]))" {:strict-nil true})
         start (inc (count (str/split-lines spec-source)))]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= ["(s/int-in 0 2)" "(s/int-in 0 2)" "1" "1"]
+    (is (= ["0" "(s/int-in 0 2)" "1" "1"]
            (mapv #(main/type-at result "callbacks.clj" % 1) (range start (+ start 4))))))
   (is (empty? (sequence (dedupe) [:clojure.core/none])))
   (is (empty? (vec (eduction (dedupe) [:clojure.core/none]))))
@@ -1207,7 +1412,7 @@
 (defn opaque [xf xs] (sequence xf xs))")
         result (check/check-files [source] {})
         diagnostics (:diagnostics result)]
-    (is (= ["2" ":b" "0" "string?" "1" "0" "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
+    (is (= ["2" ":b" "0" "[:string {:min 2, :max 2}]" "1" "0" "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
             "t/never" "t/never" "t/never" "t/never"]
            (mapv #(main/type-at result "sequences.clj" % 1) (range 2 13))))
     (is (= [[13 "TSP2554"] [14 "TSP2345"] [15 "TSP2345"] [16 "TSP2345"] [17 "TSP210-01"]]
@@ -1231,11 +1436,110 @@
 (sequence (map (throw (Exception.))) [] [1])")
         result (check/check-files [source] {})]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= ["2" "string?" "0" "(s/coll-of t/unknown :kind seq?)" "t/never" "t/never"]
+    (is (= ["2" "\"fallback\"" "0" "(s/coll-of int? :kind seq? :min-count 1 :max-count 1)" "t/never" "t/never"]
            (mapv #(main/type-at result "sequences.clj" % 1) (range 2 8)))))
   (is (= ["fallback"] (vec (sequence (map :missing) [{:available 1}] ["fallback"]))))
   (is (empty? (sequence (map (fn [_] :unused)) [] [1])))
   (is (thrown? Exception (sequence (map (fn [_ _] (throw (Exception.)))) [1] [2]))))
+
+(deftest sequence-composes-a-leading-map-over-several-sources
+  (let [source (parse/parse-string "zipped.clj" "(ns zipped)
+(second (sequence (comp (map (fn [flag value] (when flag value))) (remove nil?))
+                  [true false true] [1 :skip \"last\" :unused]))
+(first (sequence (comp (comp (map (fn [tag value] [tag value])) (filter second)) (map first) (take 1))
+                 [:skip :keep :later] [nil true false]))
+(nth (sequence (comp (map +) (take 10)) [1 2] [3]) 1 :end)
+(count (sequence (comp (map +) (map inc)) [1 \"outside\"] [2]))
+(count (sequence (comp (map (fn [_] :unused)) (filter string?)) [] [2]))
+(sequence (comp (map +) (take (throw (Exception.)))) [] [1])
+(sequence (comp (map (fn [_ _] (throw (Exception.)))) (take 0)) [1] [2])
+(sequence (comp (map +) (take 1)) [1] 42)")
+        result (check/check-files [source] {:strict true})]
+    (is (= [[11 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"last\"" ":keep" ":end" "1" "0" "t/never" "t/never"]
+           (mapv #(main/type-at result "zipped.clj" % 1) [2 4 6 7 8 9 10]))))
+  (is (= [1 "last"] (vec (sequence (comp (map (fn [flag value] (when flag value))) (remove nil?))
+                                     [true false true] [1 :skip "last" :unused]))))
+  (is (thrown? Exception
+               (sequence (comp (map (fn [_ _] (throw (Exception.)))) (take 0)) [1] [2]))))
+
+(deftest sequence-reports-the-leading-step-that-cannot-accept-several-inputs
+  (let [source (parse/parse-string "zipped-arity.clj" "(ns zipped-arity)
+(sequence (filter string?) [\"first\"] [\"extra\"])
+(let [xf (comp (take 1) (map +))]
+  (sequence xf [1] [2]))
+(sequence (drop 1) [] [2])
+(sequence (mapcat vector) [1] [2])")
+        result (check/check-files [source] {})
+        diagnostics (:diagnostics result)]
+    (is (= [[2 "TSP2554"] [4 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (= [[2 "leading transducer"] [3 "leading transducer"]]
+           (mapv (fn [diagnostic] ((juxt (comp :row :pos) :message) (first (:related diagnostic))))
+                 diagnostics))))
+  (is (thrown? clojure.lang.ArityException (sequence (filter string?) ["first"] ["extra"])))
+  (is (empty? (sequence (drop 1) [] [2]))))
+
+(deftest sequence-resolves-local-transducers-in-their-definition-scopes
+  (let [source (parse/parse-string "zipped-aliases.clj" "(ns zipped-aliases)
+(count (let [f + xf (map f) alias xf f str]
+         (sequence (comp alias (map inc)) [1 \"outside\"] [2])))
+(first (let [mapper (map (fn [_ value] value)) offset (drop 1)
+             pipeline (comp mapper offset) alias pipeline offset (drop 0)]
+         (sequence (comp alias (take 1)) [:first :second] [\"skip\" \"kept\"])))
+(second (let [expand (mapcat vector)] (sequence expand [:a :outside] [\"ready\"])))
+(count (let [unreached (map (fn [_ _] (inc \"unused\")))] (sequence unreached [] [1])))
+(let [xf (map +)] (let [xf (fn [rf] rf)] (sequence xf [1] [2])))
+(let [xf (map (fn [_] (throw (Exception.))))] (sequence xf [1]))")
+        result (check/check-files [source] {:strict true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["1" "\"kept\"" "\"ready\"" "0" "(s/coll-of t/unknown :kind seq?)" "t/never"]
+           (mapv #(main/type-at result "zipped-aliases.clj" % 1) [2 4 7 8 9 10]))))
+  (let [source (parse/parse-string "zipped-invalid.clj" "(ns zipped-invalid)
+(let [xf (map (fn [x y] (+ x y))) alias xf]
+  (sequence alias [1] [\"bad\"]))")
+        result (check/check-files [source] {:strict true})]
+    (is (= [[2 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= ["kept"]
+         (let [mapper (map (fn [_ value] value)) offset (drop 1)
+               pipeline (comp mapper offset) alias pipeline offset (drop 0)]
+           (vec (sequence (comp alias (take 1)) [:first :second] ["skip" "kept"]))))))
+
+(deftest sequence-flattens-mapped-rows-over-several-sources
+  (let [source (parse/parse-string "zipped-groups.clj" "(ns zipped-groups)
+(count (sequence (mapcat vector) [:a :b :outside] [\"ready\" false]))
+(second (sequence (mapcat vector) [:a :outside] [\"ready\"]))
+(last (sequence (comp (mapcat (fn [flag value] (when flag [value value]))) (take 3))
+                [true false true] [1 :skip \"last\" :outside]))
+(sequence (mapcat (fn [_ _] 42)) [1] [2])")
+        result (check/check-files [source] {:strict true})]
+    (is (= [[6 "TSP2345" "mapcat cannot reduce callback result 42"]]
+           (mapv (juxt (comp :row :pos) :code :message) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["4" "\"ready\"" "\"last\""]
+           (mapv #(main/type-at result "zipped-groups.clj" % 1) [2 3 4]))))
+  (is (= [:a "ready" :b false]
+         (vec (sequence (mapcat vector) [:a :b :outside] ["ready" false])))))
+
+(deftest sequence-checks-mapped-callbacks-on-aligned-positions
+  (let [source (parse/parse-string "mapped-rows.clj" "(ns mapped-rows)
+(first (sequence (map identity) [\"first\" 7]))
+(second (sequence (map (fn [_ value] value)) [:a :b] [1 \"last\" :unused]))
+(nth (sequence (map (fn [_ value] value)) [:a :b] [1 \"last\" :unused]) 2 :end)
+(second (sequence (map (fn [flag value] (if flag (inc value) (count value))))
+                  [false true] [\"name\" 42]))
+(sequence (map (fn [flag value] (if flag (inc value) (count value))))
+          [false true] [\"name\" :invalid])")
+        result (check/check-files [source] {:strict true})]
+    (is (= [[7 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= ["\"first\"" "\"last\"" ":end" "int?"]
+           (mapv #(main/type-at result "mapped-rows.clj" % 1) [2 3 4 5]))))
+  (is (= [4 43] (vec (sequence (map (fn [flag value] (if flag (inc value) (count value))))
+                               [false true] ["name" 42 :unused])))))
 
 (deftest sequence-checks-nonreturning-single-source-mappers
   (let [source (parse/parse-string "never_sequences.clj" "(ns never-sequences)

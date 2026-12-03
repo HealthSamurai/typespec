@@ -30,6 +30,20 @@
            (mapv (juxt (comp :row :pos) (comp :col :pos) :code)
                  (:diagnostics (check/check-files [file] {})))))))
 
+(deftest directives-follow-the-first-form-of-a-reader-splice
+  (let [source "[#_(t/ignore \"outer\") #?@(:cljs [:absent]) #?@(:clj [])
+                 #?@(:clj [#_(t/cast int?) 1 2])]
+                [#_(t/ignore \"missing\") #?@(:clj [])]"
+        {[spliced trailing] :forms} (parse/parse-string "directives.cljc" source)
+        [first-form second-form] (:children spliced)
+        missing (first (:children trailing))]
+    (is (= [1 2] (mapv :val (:children spliced))))
+    (is (= '[t/ignore t/cast] (mapv #(-> % :children first :val) (:directives first-form))))
+    (is (empty? (:directives second-form)))
+    (is (= {:op :opaque :missing-directive-target true}
+           (select-keys missing [:op :missing-directive-target])))
+    (is (= (get-in missing [:directives 0 :pos]) (:pos missing)))))
+
 (deftest spliced-namespace-clauses-and-calls-use-cross-file-contracts
   (let [api (parse/parse-string
              "api.cljc"

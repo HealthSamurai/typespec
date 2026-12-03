@@ -5,7 +5,7 @@
            [java.nio.file Files LinkOption OpenOption StandardCopyOption]
            [java.nio.file.attribute FileAttribute]
            [java.security MessageDigest]
-           [java.util HexFormat]))
+           [java.util Arrays HexFormat]))
 
 (defn- sha256 [^bytes bytes]
   (.formatHex (HexFormat/of) (.digest (MessageDigest/getInstance "SHA-256") bytes)))
@@ -15,9 +15,11 @@
 
 (defn read-source [file]
   (let [bytes (Files/readAllBytes (.toPath (io/file file)))
-        text (String. bytes StandardCharsets/UTF_8)
-        sha (sha256 bytes)]
-    {:text text :sha256 sha :lossless? (= sha (text-sha text))}))
+        text (String. bytes StandardCharsets/UTF_8)]
+    {:text text :sha256 (sha256 bytes)
+     ;; A decoded replacement character can also occur literally in valid UTF-8.
+     :lossless? (or (neg? (.indexOf text (int \uFFFD)))
+                    (Arrays/equals bytes (.getBytes text StandardCharsets/UTF_8)))}))
 
 (defn- lines [^String text]
   (let [matcher (re-matcher #"\r\n|\n|\r" text)]

@@ -149,20 +149,22 @@
         roots (mapv #(io/file root %) paths)
         sources (source-files roots)
         coverage-files (when (::check/coverage cfg) (mapv parse-coverage-file sources))
+        capture-sources? (::capture-sources cfg)
         incremental? (and (true? (:incremental cfg)) (::check/diagnostics-only cfg)
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
-        snapshots (when (or incremental? (::capture-sources cfg))
+        snapshots (when (or incremental? capture-sources?)
                     (mapv (fn [file]
-                            (let [{:keys [text sha256 lossless?]}
-                                  (or (get (::source-overrides cfg) file) (edits/read-source file))]
-                              {:file file :text text :sha256 sha256 :lossless? lossless?
-                               :hash (baseline/fingerprint text) :source (parse/parse-string file text)}))
+                            (let [override (get (::source-overrides cfg) file)
+                                  {:keys [text sha256 lossless?]} (or override (edits/read-source file))]
+                              (cond-> {:file file :source (parse/parse-string file text)}
+                                incremental? (assoc :hash (if override (baseline/fingerprint text) sha256))
+                                capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?))))
                           sources))
         files (cond coverage-files (into [] (keep :source) coverage-files)
                     snapshots (mapv :source snapshots)
                     :else (mapv parse/parse-file sources))
         rel (project-relative root)
-        source-inputs (when (::capture-sources cfg)
+        source-inputs (when capture-sources?
                         (into {} (map (fn [input] [(rel (:file input)) (dissoc input :source :hash)])) snapshots))
         contracts (load-project-contracts root cfg files)
         context (when (::edit-context cfg) (edit-context root paths cfg contracts))
@@ -170,16 +172,17 @@
                 (incremental/open-cache root ".typespec/check-cache.edn" snapshots
                                         (dissoc cfg ::capture-sources) contracts))
         checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
-                                           cache (assoc ::check/body-cache (select-keys cache [:keys :previous]))
+                                           cache (assoc ::check/body-cache
+                                                        (select-keys cache [:keys :previous :previous-guard-results]))
                                            snapshot? (assoc ::check/capture-trust-sites true)
                                            coverage-files (assoc ::check/coverage-gaps
                                                                  (concat (keep :gap coverage-files)
                                                                          (for [path roots :when (not (.exists path))]
                                                                            {:file (str path) :reason :missing-path})))))
-        {:keys [reused entries]} (::check/body-cache checked)
+        {:keys [reused] :as cache-result} (when cache (::check/body-cache checked))
         res (cond-> (dissoc checked ::check/body-cache)
-              cache (assoc :incremental {:checked (- (count files) reused) :reused reused}))]
-    (when cache (incremental/publish-cache! cache entries))
+              cache-result (assoc :incremental {:checked (- (count files) reused) :reused reused}))]
+    (when cache-result (incremental/publish-cache! cache cache-result))
     (cond-> (-> res
                 (update :diagnostics
                         (partial mapv
@@ -342,6 +345,15 @@
   (format "%s:%d:%d  %s  %s%s" (:file d) (:row (:pos d)) (:col (:pos d)) (:code d) (:message d)
           (str (when (some? (:schema-pointer d)) (str " (JSON pointer #" (:schema-pointer d) ")"))
                (when (= :warning (:severity d)) "  [warning]"))))
+
+(defn format-diagnostic [diagnostic]
+  (str/join "\n"
+            (cons (format-diag diagnostic)
+                  (for [{:keys [file pos message schema-pointer]} (:related diagnostic)]
+                    (str "  note  " (or file (:file diagnostic))
+                         (when (and (:row pos) (:col pos)) (str ":" (:row pos) ":" (:col pos)))
+                         (when (some? schema-pointer) (str " (JSON pointer #" schema-pointer ")"))
+                         (when (seq message) (str "  " message)))))))
 
 (defn- position->range [pos]
   {:start [(:row pos) (:col pos)] :end [(:end-row pos) (:end-col pos)]})
@@ -541,7 +553,7 @@
                                            (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
                               audit (assoc :ignore-audit (ignore-audit->json audit))
                               gate (assoc :baseline (baseline->json gate)))))
-                  (do (run! #(println (format-diag %)) ds)
+                  (do (run! #(println (format-diagnostic %)) ds)
                       (println)
                       (let [{:keys [cast any ignore guard]} (:trust res)]
                         (println (str (format "%d error(s), %d warning(s) in %d file(s). Trust: %d cast, %d any, %d ignore."

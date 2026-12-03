@@ -17,30 +17,34 @@
        (= :sym (:op (first (:children d))))
        (contains? directive-heads (:val (first (:children d))))))
 
-(declare convert node->data)
+(declare convert convert-node node->data)
+
+(defn- append-form [out pending form]
+  (conj out (cond-> form (seq pending) (update :directives #(into pending %)))))
 
 (defn- convert-seq
   "Converts sibling nodes. A `#_(t/...)` form is not dropped: it becomes a directive on the next form."
   [nodes opts]
-  (loop [[x & more :as xs] (seq nodes), pending [], out []]
-    (if (empty? xs)
-      (cond-> out
-        (seq pending) (conj {:op :opaque :pos (:pos (first pending))
-                            :directives pending :missing-directive-target true}))
-      (let [tag (n/tag x)]
+  (loop [xs (seq nodes), pending [], out []]
+    (if xs
+      (let [x (first xs) more (next xs) tag (n/tag x)]
         (cond
           (skip-tags tag) (recur more pending out)
           (= :uneval tag) (let [c (first (remove #(skip-tags (n/tag %)) (n/children x)))
                                 d (when c (convert c opts))]
                             (recur more (cond-> pending (directive? d) (conj d)) out))
-          :else (let [c (convert x opts)
-                      [form & following] (if (= :splice (:op c)) (:children c) [c])]
-                  (if form
-                    (recur more []
-                           (into (conj out (cond-> form
-                                             (seq pending) (update :directives #(into pending %))))
-                                 following))
-                    (recur more pending out))))))))
+          :else (let [form (convert-node x tag opts)]
+                  (cond
+                    (= :splice (:op form))
+                    (let [[first-form & following] (:children form)]
+                      (if first-form
+                        (recur more [] (into (append-form out pending first-form) following))
+                        (recur more pending out)))
+                    form (recur more [] (append-form out pending form))
+                    :else (recur more pending out)))))
+      (cond-> out
+        (seq pending) (conj {:op :opaque :pos (:pos (first pending))
+                            :directives pending :missing-directive-target true})))))
 
 (defn- reader-macro [x opts]
   (let [[tok form] (remove #(skip-tags (n/tag %)) (n/children x))
@@ -99,8 +103,8 @@
     {:op :map :pos (npos x)
      :children (mapv #(if (even? %1) (qualify-map-key scope %2) %2) (range) children)}))
 
-(defn convert [x opts]
-  (let [tag (n/tag x) pos (npos x)]
+(defn- convert-node [x tag opts]
+  (let [pos (npos x)]
     (case tag
       (:token :multi-line)
       (let [v (n/sexpr x opts)]
@@ -134,6 +138,9 @@
       :namespaced-map (namespaced-map x opts)
       :reader-macro (reader-macro x opts)
       {:op :opaque :pos pos})))
+
+(defn convert [x opts]
+  (convert-node x (n/tag x) opts))
 
 (defn- parse-ns-form [form]
   (let [[_ nm & more] form

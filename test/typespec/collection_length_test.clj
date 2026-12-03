@@ -504,6 +504,21 @@
   (is (empty? (into [] (random-sample -1) [1 2])))
   (is (thrown? ClassCastException (first (random-sample :bad [1])))))
 
+(deftest parity-predicates-check-integers-and-preserve-literal-results
+  (let [r (checked "(odd? 18446744073709551617N)
+(even? -2)
+(even? 1.0)
+(odd? 2.5)
+(into [] (partition-by odd?) [2.0])")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["true" "true"] (mapv #(at r %) [2 3]))))
+  (let [r (checked "(with-redefs [clojure.core/even? (constantly true)]
+  (odd? 1))")]
+    (is (= "boolean?" (main/type-at r "length.clj" 3 3))))
+  (is (odd? 18446744073709551617N)))
+
 (deftest distinct-predicate-checks-arity-and-known-repeats
   (let [r (checked "(distinct? nil)
 (distinct? :x :y \"word\")
@@ -1258,9 +1273,9 @@
 (s/fdef groups :args (s/cat :capacity int?) :ret (s/coll-of ::short :kind vector? :max-count 2))
 (defn groups [capacity] (into [] (partition-all capacity) [10 20]))")]
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
-    (is (= ["(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :max-count 1)"
+    (is (= ["(s/coll-of (s/coll-of int? :kind vector? :min-count 2 :max-count 2) :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of t/never :kind vector?)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :max-count 1)"]
+            "(s/coll-of (s/coll-of #{10 20} :kind vector?) :kind vector? :min-count 1 :max-count 1)"]
            (mapv #(at r %) [2 3 4])))))
 
 (deftest partition-all-transducers-refine-bounded-capacities
@@ -1277,12 +1292,30 @@
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
     (is (= ["(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 10) :kind vector? :min-count 2 :max-count 13)"
             "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 5) :kind vector? :min-count 1 :max-count 5)"
-            "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 5) :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of (s/coll-of int? :kind vector? :min-count 5 :max-count 5) :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of t/never :kind vector?)"
             "(s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 5) :kind vector? :max-count 5)"]
            (mapv #(main/type-at r "length.clj" % 3) [3 5 7 9 11]))))
   (is (= [[[1 2 3 4 5]] [[1 2] [3 4] [5]]]
          (mapv #(into [] (partitionv-all %) [1 2 3 4 5]) [0 2]))))
+
+(deftest partition-all-transducers-bound-the-shortest-group
+  (let [r (checked "(into [] (comp (partition-all 2) (map second) (map inc)) [1 2 3 4])
+(inc (second (first (sequence (partitionv-all 2) [1 2 3 4]))))
+(defn complete-groups {:t/sig '[(s/coll-of int? :kind vector? :min-count 8 :max-count 9) :-> (s/coll-of int? :kind vector?)]} [items]
+  (into [] (comp (partition-all 3) (map second)) items))
+(defn possibly-short {:t/sig '[(s/coll-of int? :kind vector? :min-count 8 :max-count 10) :-> (s/coll-of int? :kind vector?)]} [items]
+  (into [] (comp (partition-all 3) (map second)) items))
+(into [] (comp (partition-all 0) (map second) (map inc)) [1 2 3])
+(into (reduced []) (comp (partition-all 2) (map second) (map inc)) [1 2])")]
+    (is (= [[7 "TSP2322"] [9 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["(s/coll-of int? :kind vector? :min-count 2 :max-count 2)" "int?"
+            "(s/coll-of int? :kind vector? :min-count 1 :max-count 1)"]
+           (mapv #(at r %) [2 3 8]))))
+  (is (= [2 3] (mapv #(apply min (map count (into [] (partition-all 3) (range %)))) [8 9])))
+  (is (= 1 (apply min (map count (into [] (partition-all 3) (range 10))))))
+  (is (= [[1]] (into (reduced []) (partition-all 2) [1 2]))))
 
 (deftest partition-all-transducers-use-counts-from-another-namespace
   (let [api (parse/parse-string
@@ -1360,8 +1393,8 @@
     (is (= ["(s/coll-of keyword? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of string? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of boolean? :kind vector? :min-count 1 :max-count 1)"
-            "(s/coll-of (s/nilable int?) :kind vector? :max-count 2)"
-            "(s/coll-of int? :kind vector? :max-count 2)"]
+            "(s/coll-of (s/nilable int?) :kind vector? :min-count 2 :max-count 2)"
+            "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"]
            (mapv #(at r %) (range 2 7))))))
 
 (deftest positional-callbacks-use-specs-from-another-namespace
@@ -1811,15 +1844,19 @@
 (s/def ::result (s/coll-of int? :kind seq? :min-count 1 :max-count 3))
 (s/fdef prepend :args (s/cat :items ::input) :ret ::result)
 (defn prepend [items] (into items (take 1) [10 20]))
-(into [0] identity [10 20])")
+(into [0] identity [10 20])
+(defn maybe-prepend {:t/sig '[[int? :-> boolean?] :-> any?]} [keep?]
+  (into nil (filter keep?) [10 20]))")
         ds (:diagnostics r)]
     (is (= [[8 "TSP330-02"] [9 "TSP330-02"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
     (is (= "(s/coll-of int? :kind vector? :min-count 3 :max-count 3)" (at r 14)))
+    (is (= "(s/nilable (s/coll-of int? :kind seq? :min-count 1 :max-count 2))"
+           (main/type-at r "length.clj" 16 3)))
     (is (= ["(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of (t/or 0 int?) :kind set? :min-count 1 :max-count 3)"
-            "(s/nilable (s/coll-of int? :kind seq? :min-count 1 :max-count 2))"
+            "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
             "nil?"
             "(s/coll-of int? :kind vector? :min-count 3 :max-count 3)"
             "0"]
@@ -2307,7 +2344,7 @@
 (into [] (take-nth 0) [1])
 (into [] (take-nth 0) [])")]
     (is (= ["\"word\"" "(s/coll-of int? :kind seq? :min-count 3 :max-count 3)"
-            "string?" "nil?" "(s/coll-of int? :kind vector? :max-count 3)"]
+            "string?" "nil?" "(s/coll-of int? :kind vector? :min-count 3 :max-count 3)"]
            (mapv #(at r %) (range 2 7))))
     (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"] [10 "TSP2554"] [11 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
@@ -2419,7 +2456,9 @@
 (defn small-groups {:t/sig '[::items :-> (s/coll-of (s/coll-of int? :kind vector? :min-count 1 :max-count 2) :kind vector? :min-count 1 :max-count 2)]} [items]
   (into [] (comp (take 2) (partition-by odd?)) items))
 (count (into [] (interpose :separator) [:a :b :c]))
-(count (into [] (partition-by odd?) []))")]
+(count (into [] (partition-by odd?) []))
+(defn one-group {:t/sig '[::items :-> (s/coll-of ::items :kind vector? :count 1)]} [items]
+  (into [] (partition-by (constantly nil)) items))")]
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
     (is (= ["5" "0"] (mapv #(at r %) [10 11]))))
   (is (= [1 0 3 0 2] (into [] (interpose 0) [1 3 2])))

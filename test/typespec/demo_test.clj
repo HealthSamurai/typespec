@@ -50,9 +50,24 @@
 (def schema-re #"(?s)```json schema\n(.*?)```")
 (def output-re #"(?s)```text output\n(.*?)```")
 (def sig-re #"(?s)```text sig\n(.*?)```")
+(def type-at-re #"(?s)```text type-at\n(.*?)```")
+
+(defn- card-types [result assertions]
+  (apply str
+         (for [line (remove str/blank? (str/split-lines assertions))]
+           (let [[_ row col] (re-matches #"(\d+):(\d+)[ \t]+.+" (str/trim line))
+                 row (some-> row parse-long)
+                 col (some-> col parse-long)]
+             (when-not (and row col (pos? row) (pos? col))
+               (throw (ex-info (str "invalid type-at assertion: " line) {:assertion line})))
+             (let [type (main/type-at result "src/example.clj" row col)]
+               (when-not type
+                 (throw (ex-info (str "no inferred type at " row ":" col " in the example")
+                                 {:row row :col col})))
+               (str row ":" col "  " type "\n"))))))
 
 (defn card-run
-  "Runs the checker on the example of a card. Returns {:output text :sig text}."
+  "Runs a card's example and renders its diagnostic, signature and type-at snapshots."
   [text]
   (let [m (card-meta text)
         root (.toFile (java.nio.file.Files/createTempDirectory
@@ -79,7 +94,8 @@
         {:output (if (seq (:diagnostics res))
                    (str (str/join "\n" (map line (:diagnostics res))) "\n")
                    "(no diagnostics)\n")
-         :sig (str (str/join "\n" (main/sig-lines res 'example)) "\n")})
+         :sig (str (str/join "\n" (main/sig-lines res 'example)) "\n")
+         :type-at (when-let [[_ assertions] (re-find type-at-re text)] (card-types res assertions))})
       (finally
         (doseq [file (reverse (file-seq root))] (io/delete-file file))))))
 
@@ -107,18 +123,22 @@
     (doseq [^java.io.File f (card-files)
             :let [text (slurp f)]
             :when (and (re-find example-re text) (re-find output-re text))]
-      (let [{:keys [output sig]} (card-run text)
+      (let [{:keys [output sig type-at]} (card-run text)
             fix (fn [text re tag body]
                   (if (re-find re text)
                     (str/replace-first text re (java.util.regex.Matcher/quoteReplacement (str "```text " tag "\n" body "```")))
                     text))
-            want (-> text (fix output-re "output" output) (fix sig-re "sig" sig))]
+            want (-> text (fix output-re "output" output) (fix sig-re "sig" sig)
+                     (fix type-at-re "type-at" type-at))]
         (cond
           update? (when (not= want text) (spit f want) (println "updated" (.getName f)))
           (= want text) nil
           :else (do (swap! failed inc)
                     (println "FAILED " (.getName f) "- the checker says:")
-                    (print output)))))
+                    (print output)
+                    (when (and type-at (not= type-at (second (re-find type-at-re text))))
+                      (println "Types at source positions")
+                      (print type-at))))))
     (let [idx (io/file "features" "README.md")]
       (cond
         update? (spit idx (cards-index))

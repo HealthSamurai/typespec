@@ -44,6 +44,22 @@
            (select-keys missing [:op :missing-directive-target])))
     (is (= (get-in missing [:directives 0 :pos]) (:pos missing)))))
 
+(deftest map-literals-require-key-value-pairs-after-reader-conditionals
+  (doseq [form ["{:key}" "#:data{:key}" "{:key #?(:cljs 1)}" "{#?@(:clj [:key 1 :other])}"]]
+    (is (thrown? RuntimeException (read-string {:read-cond :allow} form)))
+    (let [error (try
+                  (parse/parse-string "invalid.cljc" (str "(ns invalid)\n" form))
+                  nil
+                  (catch clojure.lang.ExceptionInfo e e))]
+      (is (re-find #"even number of forms" (or (ex-message error) "")))
+      (is (= {:row 2 :col 1 ::parse/reader-error true}
+             (select-keys (ex-data error) [:row :col ::parse/reader-error])))))
+  (let [source "[#:data{:key #?(:clj 1)} {#_(t/ignore TSP2345 \"missing target\")}]"
+        file (parse/parse-string "valid.cljc" source)]
+    (is (= [{:data/key 1} {}] (read-string {:read-cond :allow} source)))
+    (is (= {:data/key 1} (parse/node->data (get-in file [:forms 0 :children 0]))))
+    (is (= ["TSP830-01"] (mapv :code (:diagnostics (check/check-files [file] {})))))))
+
 (deftest namespace-prefix-lists-resolve-aliased-and-referred-libraries
   (let [source "(ns prefix-lists (:require (clojure [string :as text])
                                            [clojure [set :refer [union] :rename {union combine}]]

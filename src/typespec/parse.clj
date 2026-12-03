@@ -90,17 +90,29 @@
       (assoc node :val (constructor qualifier (name val))))
     node))
 
+(defn- check-map-arity [children pos namespaced?]
+  (let [form-count (reduce (fn [n child] (if (:missing-directive-target child) n (inc n))) 0 children)]
+    (when (odd? form-count)
+      (throw (ex-info (if namespaced?
+                        "Namespaced map literal must contain an even number of forms"
+                        "Map literal must contain an even number of forms")
+                      (assoc pos ::reader-error true)))))
+  children)
+
 (defn- namespaced-map [x opts]
   (let [nodes (n/children x)
         scope (str (n/sexpr (first nodes) opts))
         ;; Reader conditionals and discarded forms can change which forms
         ;; are keys. Apply the map namespace after resolving those forms.
-        children (convert-seq (map #(if (or (n/keyword-node? %) (n/symbol-node? %))
-                                     (n/map-context-clear %)
-                                     %)
-                                   (n/children (last nodes)))
-                              opts)]
-    {:op :map :pos (npos x)
+        pos (npos x)
+        children (check-map-arity
+                  (convert-seq (map #(if (or (n/keyword-node? %) (n/symbol-node? %))
+                                      (n/map-context-clear %)
+                                      %)
+                                    (n/children (last nodes)))
+                               opts)
+                  pos true)]
+    {:op :map :pos pos
      :children (mapv #(if (even? %1) (qualify-map-key scope %2) %2) (range) children)}))
 
 (defn- convert-node [x tag opts]
@@ -116,7 +128,8 @@
               (char? v)    {:op :char :val v :pos pos}
               (boolean? v) {:op :bool :val v :pos pos}
               :else        {:op :opaque :pos pos}))
-      (:list :vector :map :set) {:op tag :children (convert-seq (n/children x) opts) :pos pos}
+      :map {:op :map :children (check-map-arity (convert-seq (n/children x) opts) pos false) :pos pos}
+      (:list :vector :set) {:op tag :children (convert-seq (n/children x) opts) :pos pos}
       (:meta :meta*) (let [[m t] (convert-seq (n/children x) opts)
                            m (update m :pos merge (select-keys pos [:row :col]))] ; include the ^
                        (when t (update t :meta #(into [m] %))))

@@ -185,19 +185,25 @@
 (defn- checksum-line [bytes offset size]
   (str checksum-prefix (baseline/fingerprint-bytes bytes offset size) "\n"))
 
-(defn- verified-cache-data [^java.io.File file]
+(defn- verified-cache-data [^java.io.File file decoded-cache]
   (let [bytes (Files/readAllBytes (.toPath file))
         size (- (alength bytes) header-size)]
     (when (pos? size)
       (let [header (String. bytes 0 (int header-size) StandardCharsets/US_ASCII)]
         (when (and (str/starts-with? header checksum-prefix)
                    (= header (checksum-line bytes header-size size)))
-          (edn/read-string (String. bytes (int header-size) (int size) StandardCharsets/UTF_8)))))))
+          (let [previous (some-> decoded-cache deref)]
+            (if (= header (:header previous))
+              (:data previous)
+              (let [data (edn/read-string (String. bytes (int header-size) (int size) StandardCharsets/UTF_8))]
+                (when decoded-cache (reset! decoded-cache {:header header :data data}))
+                data))))))))
 
-(defn- read-cache [^java.io.File file policy]
+(defn- read-cache [^java.io.File file policy decoded-cache]
   (try
     (when (and (.isFile file) (< (.length file) (* 64 1024 1024)))
-      (let [{:keys [version fingerprint source-key entries guard-results] :as cached} (verified-cache-data file)]
+      (let [{:keys [version fingerprint source-key entries guard-results] :as cached}
+            (verified-cache-data file decoded-cache)]
         (when (and (= cache-version version) (= policy fingerprint) (string? source-key)
                    (map? entries) (map? guard-results))
           cached)))
@@ -207,6 +213,8 @@
   ([root path snapshots opts contracts]
    (open-cache root path snapshots opts contracts nil))
   ([root path snapshots opts contracts module-prefetch]
+   (open-cache root path snapshots opts contracts module-prefetch nil))
+  ([root path snapshots opts contracts module-prefetch decoded-cache]
    (when (and (string? path) (seq path) (cache-classloader?))
      (try
        (let [requested (io/file path)
@@ -231,7 +239,7 @@
                                            (contract-input (:schema-specs contracts))
                                            (:diagnostics contracts)])]
          (when (.startsWith (.toPath file) root-path)
-           (let [{:keys [entries guard-results] :as cached} (read-cache file policy)
+           (let [{:keys [entries guard-results] :as cached} (read-cache file policy decoded-cache)
                  ;; Dependency groups can change when any file is added, deleted, or edited.
                  ;; Guard validation can likewise depend on any source contract.
                  source-key (baseline/fingerprint (mapv (juxt :file :hash) snapshots))

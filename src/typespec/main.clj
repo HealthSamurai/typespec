@@ -184,8 +184,9 @@
   (let [buffer (::source-buffer cfg)
         location (::type-location cfg)
         parsed-sources (::parsed-sources cfg)
+        decoded-cache (::decoded-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffer ::type-location)
+        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffer ::type-location ::decoded-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
         sources (source-files roots)
@@ -220,7 +221,7 @@
                  contracts (load-project-contracts root cfg files)
                  cache (when (and incremental? (empty? reader-diagnostics) (not (effects/active? files cfg)))
                          (incremental/open-cache root ".typespec/check-cache.edn" inputs
-                                                 (dissoc cfg ::capture-sources) contracts module-prefetch))]
+                                                 (dissoc cfg ::capture-sources) contracts module-prefetch decoded-cache))]
              {:inputs inputs :files files :contracts contracts :cache cache
               :reader-diagnostics reader-diagnostics})))
         rel (project-relative root)
@@ -668,6 +669,9 @@
         ;; Keep watching the configuration while it is being edited.
         (catch Exception _ @previous)))))
 
+(defn- session-opts [opts]
+  (assoc opts ::parsed-sources (atom {}) ::decoded-cache (atom nil)))
+
 (defn- watch-check [root paths opts copts]
   (try
     (check-and-print root paths opts copts)
@@ -746,7 +750,7 @@
            :id id)))
 
 (defn- serve! [root paths copts]
-  (let [opts (assoc copts ::parsed-sources (atom {}) ::capture-sources true)]
+  (let [opts (session-opts (assoc copts ::capture-sources true))]
     (doseq [line (line-seq (io/reader *in*))]
       (println (json/write-str (serve-response root paths opts line)))
       (flush))))
@@ -762,7 +766,7 @@
                 (let [status (check-and-print root more opts copts)]
                   (shutdown-agents)
                   (System/exit status)))
-      "watch" (let [watch-opts (assoc copts ::parsed-sources (atom {}))]
+      "watch" (let [watch-opts (session-opts copts)]
                 (try
                   (watch/watch! (watch-targets root more) #(watch-check root more opts watch-opts))
                   (catch InterruptedException _ nil)

@@ -1,5 +1,7 @@
 (ns typespec.baseline-test
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [typespec.baseline :as baseline]
             [typespec.check :as check]
@@ -72,7 +74,7 @@
 (deftest incremental-check-reuses-independent-components-and-preserves-diagnostics
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental" (make-array java.nio.file.attribute.FileAttribute 0)))
-        opts {::check/diagnostics-only true :incremental true :audit-ignores true}
+        opts {::check/diagnostics-only true :incremental true :audit-ignores true ::main/decoded-cache (atom nil)}
         run #(main/run-check (str root) nil %)
         checked #(select-keys % [:diagnostics :trust :ignore-audit])]
     (try
@@ -87,10 +89,17 @@
       (let [cold (binding [*print-length* 2 *print-level* 2] (run opts))
             warm (with-redefs-fn {#'incremental/dependency-keys
                                    (fn [& _] (throw (ex-info "rebuilt dependencies for unchanged sources" {})))}
-                   #(run opts))]
+                   #(run opts))
+            read-edn edn/read-string
+            same-session (with-redefs [edn/read-string (fn [text & args]
+                                                        (when (and (str/starts-with? text "{:version")
+                                                                   (str/includes? text ":guard-results"))
+                                                          (throw (ex-info "decoded an unchanged cache" {})))
+                                                        (apply read-edn text args))]
+                           (run opts))]
         (is (= {:checked 12 :reused 0} (:incremental cold)))
-        (is (= {:checked 0 :reused 12} (:incremental warm)))
-        (is (= (checked cold) (checked warm)))
+        (is (= {:checked 0 :reused 12} (:incremental warm) (:incremental same-session)))
+        (is (= (checked cold) (checked warm) (checked same-session)))
         (is (= ["TSP2345"] (mapv :code (:diagnostics warm))))
         (is (= {:any 1 :cast 0 :ignore 1} (:trust warm))))
       ;; Even a change that leaves the EDN readable invalidates the stored checksum.

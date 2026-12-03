@@ -13,10 +13,21 @@
 
 (def ^:private version 1)
 
+(defn fingerprint-bytes
+  "Hashes a range of bytes with SHA-256."
+  [^bytes bytes offset size]
+  (let [digest (MessageDigest/getInstance "SHA-256")]
+    (.update digest bytes (int offset) (int size))
+    (.formatHex (HexFormat/of) (.digest digest))))
+
+(defn edn-string [data]
+  (binding [*print-length* nil *print-level* nil *print-meta* false
+            *print-readably* true *print-dup* false]
+    (pr-str data)))
+
 (defn fingerprint [data]
-  (let [digest (MessageDigest/getInstance "SHA-256")
-        text (binding [*print-length* nil *print-level* nil *print-meta* false] (pr-str data))]
-    (.formatHex (HexFormat/of) (.digest digest (.getBytes ^String text StandardCharsets/UTF_8)))))
+  (let [bytes (.getBytes ^String (edn-string data) StandardCharsets/UTF_8)]
+    (fingerprint-bytes bytes 0 (alength bytes))))
 
 (defn stream-fingerprint
   "Hashes the remaining bytes of an open stream. The caller closes it."

@@ -20517,11 +20517,9 @@
 (defn- diag-id [d]
   (let [identity [(:code d) (str (:file d))
                   (mapv #(get (:pos d) %) [:row :col :end-row :end-col])
-                  (:message d)]
-        digest (.digest (java.security.MessageDigest/getInstance "SHA-256")
-                        (.getBytes (pr-str identity) java.nio.charset.StandardCharsets/UTF_8))]
+                  (:message d)]]
     ;; 128 bits of SHA-256: stable across runs, with practical collision resistance.
-    (.formatHex (java.util.HexFormat/of) digest 0 16)))
+    (subs (baseline/fingerprint identity) 0 32)))
 
 (defn- ignore-audit [total used matches]
   {:directives total

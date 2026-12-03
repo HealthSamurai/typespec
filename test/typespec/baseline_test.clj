@@ -84,7 +84,7 @@
       ;; Reading this many entries back changes the EDN map's representation.
       (dotimes [i 9]
         (write-file root (str "src/unrelated" i ".clj") (str "(ns unrelated" i ")\n(inc 1)")))
-      (let [cold (run opts)
+      (let [cold (binding [*print-length* 2 *print-level* 2] (run opts))
             warm (with-redefs-fn {#'incremental/dependency-keys
                                    (fn [& _] (throw (ex-info "rebuilt dependencies for unchanged sources" {})))}
                    #(run opts))]
@@ -93,6 +93,9 @@
         (is (= (checked cold) (checked warm)))
         (is (= ["TSP2345"] (mapv :code (:diagnostics warm))))
         (is (= {:any 1 :cast 0 :ignore 1} (:trust warm))))
+      ;; Even a change that leaves the EDN readable invalidates the stored checksum.
+      (spit (io/file root ".typespec/check-cache.edn") "\n" :append true)
+      (is (= {:checked 12 :reused 0} (:incremental (run opts))))
       (write-file root "src/api.clj" "(ns api)\n(defn accept {:t/sig '[int? :-> int?]} [x] x)")
       (let [changed (run opts)
             full (run (dissoc opts :incremental))]

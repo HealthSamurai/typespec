@@ -164,17 +164,28 @@
                 (reduced nil))))
           {} snapshots))
 
-(defn- contents-fingerprint [source-key entries guard-results]
-  ;; EDN reads a large sorted map as a hash map.
-  (baseline/fingerprint [source-key (into (sorted-map) entries) (into (sorted-map) guard-results)]))
+(def ^:private cache-version 4)
+(def ^:private checksum-prefix ";; sha256 ")
+(def ^:private header-size (+ (count checksum-prefix) 64 1))
 
-(defn- read-cache [file policy]
+(defn- checksum-line [bytes offset size]
+  (str checksum-prefix (baseline/fingerprint-bytes bytes offset size) "\n"))
+
+(defn- verified-cache-data [^java.io.File file]
+  (let [bytes (Files/readAllBytes (.toPath file))
+        size (- (alength bytes) header-size)]
+    (when (pos? size)
+      (let [header (String. bytes 0 (int header-size) StandardCharsets/US_ASCII)]
+        (when (and (str/starts-with? header checksum-prefix)
+                   (= header (checksum-line bytes header-size size)))
+          (edn/read-string (String. bytes (int header-size) (int size) StandardCharsets/UTF_8)))))))
+
+(defn- read-cache [^java.io.File file policy]
   (try
     (when (and (.isFile file) (< (.length file) (* 64 1024 1024)))
-      (let [{:keys [version fingerprint source-key entries guard-results sha256] :as cached}
-            (edn/read-string (slurp file))]
-        (when (and (= 3 version) (= policy fingerprint) (string? source-key) (map? entries) (map? guard-results)
-                   (= sha256 (contents-fingerprint source-key entries guard-results)))
+      (let [{:keys [version fingerprint source-key entries guard-results] :as cached} (verified-cache-data file)]
+        (when (and (= cache-version version) (= policy fingerprint) (string? source-key)
+                   (map? entries) (map? guard-results))
           cached)))
     (catch Exception _ nil)))
 
@@ -225,11 +236,16 @@
     (try
       (io/make-parents file)
       (let [path (.toPath file)
-            data {:version 3 :fingerprint policy :source-key source-key :entries entries :guard-results guard-results
-                  :sha256 (contents-fingerprint source-key entries guard-results)}
+            data {:version cache-version :fingerprint policy :source-key source-key
+                  :entries entries :guard-results guard-results}
+            text (str (baseline/edn-string data) "\n")
+            bytes (.getBytes ^String text StandardCharsets/UTF_8)
+            header (.getBytes ^String (checksum-line bytes 0 (alength bytes)) StandardCharsets/US_ASCII)
             temporary (Files/createTempFile (.getParent path) ".typespec-check-" ".edn" (make-array FileAttribute 0))]
         (try
-          (Files/writeString temporary (str (pr-str data) "\n") StandardCharsets/UTF_8 (make-array OpenOption 0))
+          (with-open [stream (Files/newOutputStream temporary (make-array OpenOption 0))]
+            (.write stream header)
+            (.write stream bytes))
           (Files/move temporary path (into-array StandardCopyOption [StandardCopyOption/ATOMIC_MOVE
                                                                     StandardCopyOption/REPLACE_EXISTING]))
           (finally (Files/deleteIfExists temporary))))

@@ -144,6 +144,23 @@
         {::check/lint-as-diagnostics
          [(macro-contracts/lint-as-diagnostic path :warning "cannot read clj-kondo lint-as configuration" :unreadable-lint-as)]}))))
 
+(defn- read-check-input [file override incremental? capture-sources? recover?]
+  (try
+    (if (or incremental? capture-sources?)
+      (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))]
+        (cond-> {:file file :source (parse/parse-string file text)}
+          incremental? (assoc :hash (if override (baseline/fingerprint text) sha256))
+          capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))
+      {:file file :source (parse/parse-file file)})
+    (catch clojure.lang.ExceptionInfo e
+      (let [{:keys [msg row col] :as data} (ex-data e)]
+        (if (and recover? (::parse/reader-error data))
+          (let [row (or row 1) col (or col 1)]
+            {:file file :diagnostic {:file file :code "TSP9005" :severity :error
+                                    :message (or msg (ex-message e)) :reasons #{:parse-error}
+                                    :pos {:row row :col col :end-row row :end-col col}}})
+          (throw e))))))
+
 (defn- check-project [root paths cfg snapshot?]
   (let [cfg (cond-> cfg (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         paths (or (seq paths) (:paths cfg) ["src"])
@@ -153,33 +170,31 @@
         capture-sources? (::capture-sources cfg)
         incremental? (and (true? (:incremental cfg)) (::check/diagnostics-only cfg)
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
-        {:keys [snapshots files contracts cache]}
+        recover? (not (or snapshot? (::edit-context cfg)))
+        {:keys [inputs files contracts cache reader-diagnostics]}
         (incremental/with-module-fingerprint
          (and incremental? (not (effects/active? [] cfg)))
          (fn [module-prefetch]
-           (let [snapshots (when (or incremental? capture-sources?)
-                             (mapv (fn [file]
-                                     (let [override (get (::source-overrides cfg) file)
-                                           {:keys [text sha256 lossless?]} (or override (edits/read-source file))]
-                                       (cond-> {:file file :source (parse/parse-string file text)}
-                                         incremental? (assoc :hash (if override (baseline/fingerprint text) sha256))
-                                         capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?))))
-                                   sources))
-                 files (cond coverage-files (into [] (keep :source) coverage-files)
-                             snapshots (mapv :source snapshots)
-                             :else (mapv parse/parse-file sources))
+           (let [inputs (when-not coverage-files
+                          (mapv #(read-check-input % (get (::source-overrides cfg) %)
+                                                  incremental? capture-sources? recover?) sources))
+                 reader-diagnostics (into [] (keep :diagnostic) inputs)
+                 files (into [] (keep :source) (or coverage-files inputs))
                  contracts (load-project-contracts root cfg files)
-                 cache (when (and incremental? (not (effects/active? files cfg)))
-                         (incremental/open-cache root ".typespec/check-cache.edn" snapshots
+                 cache (when (and incremental? (empty? reader-diagnostics) (not (effects/active? files cfg)))
+                         (incremental/open-cache root ".typespec/check-cache.edn" inputs
                                                  (dissoc cfg ::capture-sources) contracts module-prefetch))]
-             {:snapshots snapshots :files files :contracts contracts :cache cache})))
+             {:inputs inputs :files files :contracts contracts :cache cache
+              :reader-diagnostics reader-diagnostics})))
         rel (project-relative root)
         source-inputs (when capture-sources?
-                        (into {} (map (fn [input] [(rel (:file input)) (dissoc input :source :hash)])) snapshots))
+                        (into {} (keep (fn [{:keys [file source] :as input}]
+                                        (when source [(rel file) (dissoc input :source :hash)]))) inputs))
         context (when (::edit-context cfg) (edit-context root paths cfg contracts))
         checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                            cache (assoc ::check/body-cache
                                                         (select-keys cache [:keys :previous :previous-guard-results]))
+                                           (seq reader-diagnostics) (assoc ::check/reader-diagnostics reader-diagnostics)
                                            snapshot? (assoc ::check/capture-trust-sites true)
                                            coverage-files (assoc ::check/coverage-gaps
                                                                  (concat (keep :gap coverage-files)
@@ -203,7 +218,7 @@
                                        ts)))
                 (update :uses (fn [uses] (mapv #(update % :file rel) uses)))
                 (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
-                (assoc :files (count files)))
+                (assoc :files (+ (count files) (count reader-diagnostics))))
       source-inputs (assoc ::source-inputs source-inputs)
       context (assoc ::edit-context context)
       (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))

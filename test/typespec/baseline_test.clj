@@ -141,6 +141,35 @@
         (is (apply = (map :diagnostics [cold disabled reenabled]))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
+(deftest a-reader-error-keeps-other-diagnostics-and-preserves-the-cache
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-reader-errors" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true ::main/capture-sources true :incremental true}
+        run #(main/run-check root nil opts)
+        cache (io/file root ".typespec/check-cache.edn")
+        broken "(ns broken)\n(inc"
+        repaired "(ns broken)\n(inc 1)"]
+    (try
+      (write-file root "src/broken.clj" broken)
+      (write-file root "src/valid.clj" "(ns valid)\n(inc \"bad\")")
+      (let [{:keys [diagnostics files incremental]} (run)]
+        (is (= 2 files))
+        (is (nil? incremental))
+        (is (= [["src/broken.clj" "TSP9005"] ["src/valid.clj" "TSP2345"]]
+               (mapv (juxt :file :code) diagnostics)))
+        (is (= {:row 2 :col 5 :end-row 2 :end-col 5} (:pos (first diagnostics))))
+        (is (not (.exists cache))))
+      (is (thrown? clojure.lang.ExceptionInfo (main/run-baseline root nil {})))
+      (write-file root "src/broken.clj" repaired)
+      (is (= {:checked 2 :reused 0} (:incremental (run))))
+      (let [saved (slurp cache)]
+        (write-file root "src/broken.clj" broken)
+        (is (nil? (:incremental (run))))
+        (is (= saved (slurp cache))))
+      (write-file root "src/broken.clj" repaired)
+      (is (= {:checked 0 :reused 2} (:incremental (run))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
 (deftest incremental-check-detects-byte-changes-that-decode-to-the-same-text
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental-utf8" (make-array java.nio.file.attribute.FileAttribute 0)))

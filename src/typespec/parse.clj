@@ -181,7 +181,9 @@
 (defn parse-string
   "Returns {:file :ns :aliases :refers :imports :forms}."
   [file src]
-  (let [root (p/parse-string-all src)
+  (let [root (try (p/parse-string-all src)
+                  (catch clojure.lang.ExceptionInfo e
+                    (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e))))
         dummy {:auto-resolve (fn [a] (if (= :current a) 'user a))}
         ns-node (first (filter #(and (= :list (n/tag %))
                                      (= 'ns (try (n/sexpr (first (n/children %))) (catch Exception _ nil))))

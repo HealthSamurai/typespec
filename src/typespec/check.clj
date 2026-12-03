@@ -20449,7 +20449,7 @@
     "TSP2531" "TSP2554" "TSP2578" "TSP2678" "TSP2741" "TSP2790" "TSP2791"
     "TSP7010" "TSP7020" "TSP7021" "TSP7022" "TSP7023" "TSP7025" "TSP7031" "TSP7032" "TSP721-01" "TSP722-01"
     "TSP730-01" "TSP730-02" "TSP730-03"
-    "TSP8001" "TSP820-01" "TSP830-01" "TSP830-02" "TSP9001" "TSP9002" "TSP9003" "TSP9004" "TSP210-01" "TSP260-02"})
+    "TSP8001" "TSP820-01" "TSP830-01" "TSP830-02" "TSP9001" "TSP9002" "TSP9003" "TSP9004" "TSP9005" "TSP210-01" "TSP260-02"})
 
 (defn- directive-children
   "Directive scope follows source code, not quoted data or opaque declarations.
@@ -20594,7 +20594,7 @@
         compiled (macros/compile-contracts (get opts :macro-contracts {}) env0 built-in?)
         lint-as (macros/compile-lint-as (:lint-as opts) (::imported-lint-as opts)
                                         env0 (:contracts compiled) built-in?)
-        env-diags (concat env-diags (:diagnostics compiled) (::lint-as-diagnostics opts) (:diagnostics lint-as)
+        env-diags (concat (::reader-diagnostics opts) env-diags (:diagnostics compiled) (::lint-as-diagnostics opts) (:diagnostics lint-as)
                           (when-not valid-selectors?
                             [{:code "TSP9004" :file "typespec.edn" :pos externs/position
                               :message ":malli-instance-selectors must be a set of qualified symbols"}]))

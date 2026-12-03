@@ -156,23 +156,36 @@
     {:file file :diagnostic {:file file :code code :severity :error :message message :reasons #{reason}
                              :pos {:row row :col col :end-row row :end-col col}}}))
 
-(defn- read-check-input [file override previous {:keys [hash? capture-sources? recover?]}]
+(defn- reader-input-failure [file exception]
+  (let [{:keys [msg] :as data} (ex-data exception)]
+    (when (::parse/reader-error data)
+      (source-input-diagnostic file "TSP9005" :parse-error (or msg (ex-message exception)) data))))
+
+(defn- parse-partial-input [file text]
   (try
-    (if (or hash? capture-sources?)
+    {:file file :source (parse/parse-string file text)}
+    (catch clojure.lang.ExceptionInfo e
+      (if-let [issue (reader-input-failure file e)]
+        (if-let [prefix (parse/recover-prefix file text (ex-data e))]
+          (assoc issue :source prefix)
+          issue)
+        (throw e)))))
+
+(defn- read-check-input [file override previous {:keys [hash? capture-sources? recover? partial-file]}]
+  (try
+    (if (or hash? capture-sources? (= file partial-file))
       (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))
             hash (when hash? (if override (edits/text-sha text) sha256))
-            source (if (and previous (= hash (:hash previous)))
-                     (:source previous)
-                     (parse/parse-string file text))]
-        (cond-> {:file file :source source}
+            parsed (cond
+                     (and previous (= hash (:hash previous))) {:file file :source (:source previous)}
+                     (= file partial-file) (parse-partial-input file text)
+                     :else {:file file :source (parse/parse-string file text)})]
+        (cond-> parsed
           hash? (assoc :hash hash)
           capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))
       {:file file :source (parse/parse-file file)})
     (catch clojure.lang.ExceptionInfo e
-      (let [{:keys [msg] :as data} (ex-data e)]
-        (if (and recover? (::parse/reader-error data))
-          (source-input-diagnostic file "TSP9005" :parse-error (or msg (ex-message e)) data)
-          (throw e))))
+      (or (and recover? (reader-input-failure file e)) (throw e)))
     (catch java.io.IOException e
       (if recover?
         (let [message (cond
@@ -215,6 +228,7 @@
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
         read-opts {:hash? (or incremental? (some? parsed-sources))
                    :capture-sources? capture-sources?
+                   :partial-file type-file
                    :recover? (not (or (= :required snapshot-mode) (::edit-context cfg)))}
         {:keys [inputs files contracts cache reader-diagnostics]}
         (incremental/with-module-fingerprint
@@ -225,8 +239,9 @@
                                                   (get previous %) read-opts) sources))
                  _ (when parsed-sources
                      (reset! parsed-sources
-                             (into {} (keep (fn [{:keys [file hash source]}]
-                                              (when source [file {:hash hash :source source}]))) inputs)))
+                             (into {} (keep (fn [{:keys [file hash source diagnostic]}]
+                                              (when (and source (nil? diagnostic))
+                                                [file {:hash hash :source source}]))) inputs)))
                  reader-diagnostics (into [] (keep :diagnostic) inputs)
                  files (into [] (keep :source) (or coverage-files inputs))
                  contracts (load-project-contracts root cfg files)
@@ -240,7 +255,7 @@
         policy-paths (when (or complete-snapshot? (::edit-context cfg)) (mapv rel roots))
         source-inputs (when capture-sources?
                         (into {} (keep (fn [{:keys [file source] :as input}]
-                                        (when source [(rel file) (dissoc input :source :hash)]))) inputs))
+                                        (when source [(rel file) (dissoc input :source :hash :diagnostic)]))) inputs))
         context (when (::edit-context cfg) (edit-context root policy-paths cfg contracts))
         checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                            location (assoc ::check/type-query (assoc location :file type-file))
@@ -270,10 +285,11 @@
                                        ts)))
                 (update :uses (fn [uses] (mapv #(update % :file rel) uses)))
                 (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
-                (assoc :files (+ (count files) (count reader-diagnostics))))
+                (assoc :files (count (or inputs files))))
       source-inputs (assoc ::source-inputs source-inputs)
       buffer-file (assoc ::buffer-file (rel buffer-file))
       type-file (assoc ::type-file (rel type-file))
+      (and location (seq reader-diagnostics)) (assoc ::partial-source true)
       (seq (::check/definitions res)) (update ::check/definitions #(mapv (fn [entry] (update entry :file rel)) %))
       context (assoc ::edit-context context)
       (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))
@@ -717,6 +733,7 @@
         sha (get-in opts [::source-buffer :snapshot :sha256])
         fallback (cond-> {:file (or buffer-file file) :type nil} sha (assoc :file_sha sha))]
     (cond-> (assoc (or info fallback) :version 1)
+      (::partial-source result) (assoc :partial true)
       (seq definitions) (assoc :definitions
                                (mapv (fn [{:keys [kind name file pos]}]
                                        {:kind kind :name (str name) :file file

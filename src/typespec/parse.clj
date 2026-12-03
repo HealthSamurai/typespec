@@ -2,7 +2,8 @@
   "Reads Clojure source into a small AST with positions. Nothing is loaded or evaluated."
   (:require [clojure.string :as str]
             [rewrite-clj.parser :as p]
-            [rewrite-clj.node :as n]))
+            [rewrite-clj.node :as n]
+            [rewrite-clj.reader :as reader]))
 
 (def ^:private skip-tags #{:whitespace :newline :comma :comment})
 
@@ -212,23 +213,18 @@
                                  [short full]))}
       (seq wildcard) (assoc :refer-all wildcard))))
 
-(defn parse-string
-  "Returns {:file :ns :aliases :refers :imports :forms}."
-  [file src]
-  (let [root (try (p/parse-string-all src)
-                  (catch clojure.lang.ExceptionInfo e
-                    (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e))))
-        dummy {:auto-resolve (fn [a] (if (= :current a) 'user a))}
+(defn- source-nodes [file nodes]
+  (let [dummy {:auto-resolve (fn [a] (if (= :current a) 'user a))}
         ns-node (first (filter #(and (= :list (n/tag %))
                                      (= 'ns (try (n/sexpr (first (n/children %))) (catch Exception _ nil))))
-                               (n/children root)))
+                               nodes))
         info (if ns-node
                (parse-ns-form (node->data (convert ns-node dummy)))
                {:ns 'user :aliases {} :refers {} :imports {}})
         ;; Like ns imports, literal top-level imports are collected file-wide;
         ;; source-order rebinding is not modeled. Do not evaluate forms
         ;; (in particular, never require the namespace being checked).
-        import-specs (for [node (n/children root)
+        import-specs (for [node nodes
                            :when (= :list (n/tag node))
                            :let [head (some (fn [child]
                                               (let [tag (n/tag child)]
@@ -249,7 +245,41 @@
         info (update info :imports merge
                      (:imports (parse-ns-form (list 'ns (:ns info) (cons :import literal-imports)))))
         opts {:auto-resolve (fn [a] (if (= :current a) (:ns info) (get (:aliases info) a a)))}]
-    (assoc info :file file :forms (convert-seq (n/children root) opts))))
+    (assoc info :file file :forms (convert-seq nodes opts))))
+
+(defn parse-string
+  "Returns {:file :ns :aliases :refers :imports :forms}."
+  [file src]
+  (let [root (try (p/parse-string-all src)
+                  (catch clojure.lang.ExceptionInfo e
+                    (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e))))]
+    (source-nodes file (n/children root))))
+
+(defn- ends-before? [node position]
+  (let [{:keys [end-row end-col]} (meta node)]
+    (not (pos? (compare [end-row end-col] position)))))
+
+(defn recover-prefix
+  "Read complete top-level forms before a reader error while retaining source positions."
+  [file src {:keys [row col]}]
+  (when (and (pos-int? row) (pos-int? col))
+    (let [input (reader/string-reader src)
+          position [row col]
+          nodes (loop [nodes []]
+                  (let [node (try (p/parse input) (catch clojure.lang.ExceptionInfo _ nil))]
+                    (if (and node (ends-before? node position))
+                      (recur (conj nodes node))
+                      nodes)))]
+      (loop [nodes nodes]
+        (when (seq nodes)
+          (let [parsed (try (source-nodes file nodes)
+                            (catch clojure.lang.ExceptionInfo e
+                              (let [{:keys [row col] :as error} (ex-data e)]
+                                (when (and (::reader-error error) (pos-int? row) (pos-int? col))
+                                  (into [] (take-while #(ends-before? % [row col])) nodes)))))]
+            (if (vector? parsed)
+              (when (< (count parsed) (count nodes)) (recur parsed))
+              parsed)))))))
 
 (defn parse-file [file] (parse-string (str file) (slurp file)))
 

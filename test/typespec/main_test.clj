@@ -191,3 +191,33 @@
                               :range {:start start :end end :base 1}}])
                  (:definitions response)))))
       (finally (io/delete-file root true)))))
+
+(deftest editor-hover-uses-complete-forms-before-a-reader-error
+  (let [root (.toFile (Files/createTempDirectory "typespec-hover-reader-error" (make-array FileAttribute 0)))
+        file "src/editor.clj"
+        saved "(ns editor)\n(inc 1)\n(inc"
+        unsaved "\n(ns editor)\n(str :x)\n{:incomplete}\n(inc"
+        repaired "(ns editor)\n(inc 1)\n(str :repaired)"
+        query {"command" "type-at" "file" file "line" 2 "column" 1}
+        input (str/join "\n" (map json/write-str
+                                   [query
+                                    (assoc query "line" 3 "text" unsaved)
+                                    (assoc query "line" 4 "text" unsaved)
+                                    {"command" "check"}
+                                    (assoc query "line" 3 "text" repaired)]))]
+    (try
+      (io/make-parents (io/file root file))
+      (spit (io/file root file) saved)
+      (let [output (with-out-str (with-in-str input (#'main/serve! root nil {:incremental true})))
+            [disk buffer incomplete check complete]
+            (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))]
+        (is (= ["int?" "[:string {:min 2, :max 2}]" nil]
+               (mapv :type [disk buffer incomplete])))
+        (is (every? :partial [disk buffer incomplete]))
+        (is (= (edits/text-sha unsaved) (:file_sha buffer) (:file_sha incomplete)))
+        (is (= ["TSP9005"] (mapv :code (:diagnostics check))))
+        (is (= 1 (:files (main/run-check root nil {::main/type-location {:file file :row 2 :col 1}}))))
+        (is (not (.exists (io/file root ".typespec/check-cache.edn"))))
+        (is (nil? (:partial complete)))
+        (is (= (edits/text-sha repaired) (:file_sha complete))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))

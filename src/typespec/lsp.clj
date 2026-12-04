@@ -216,12 +216,17 @@
       ("textDocument/hover" "textDocument/definition")
       (let [[line col] (source-position (get params "position"))]
         (when path
-          (let [{:keys [type range definitions]} (inspect root (document-snapshots documents) path line col)]
+          (let [{:keys [type range definitions callable]} (inspect root (document-snapshots documents) path line col)]
             (if (= method "textDocument/definition")
               (not-empty (into [] (keep (partial location root)) definitions))
-              (when type
-                (let [range (document-range range)]
-                  (cond-> {:contents {:kind "plaintext" :value type}}
+              (when (or type callable)
+                (let [range (document-range (or (:range callable) range))
+                      value (if callable
+                              (str (:name callable) " " (:type callable)
+                                   (when (and type (not= type (:type callable)))
+                                     (str "\n\nExpression type  " type)))
+                              type)]
+                  (cond-> {:contents {:kind "plaintext" :value value}}
                     range (assoc :range range)))))))))))
 
 (defn- message-result [state opts message]

@@ -52,7 +52,8 @@
         deps (io/file root "deps.edn")]
     {:paths (vec (sort (distinct paths)))
      :config (dissoc cfg :paths :baseline :audit-ignores :track-uses :incremental
-                     ::check/diagnostics-only ::check/capture-refinements ::capture-sources ::source-overrides ::edit-context)
+                     ::check/diagnostics-only ::check/capture-refinements ::check/capture-definitions
+                     ::check/capture-callables ::capture-sources ::source-overrides ::edit-context)
      :deps (when (.isFile deps) (baseline/fingerprint (slurp deps)))
      :externs (baseline/fingerprint (cond-> [(entries (:vars externs)) (entries (:specs externs))]
                                      (seq (:schema-specs externs)) (conj (entries (:schema-specs externs)))))}))
@@ -778,12 +779,17 @@
                                                   ::type-location {:file file :row row :col col})))
         type-file (::type-file result)
         info (when type-file (type-info-at result type-file row col))
+        callable (::check/callable result)
         definitions (::check/definitions result)
         sha (::buffer-sha result)
         fallback (cond-> {:file file :type nil}
                    sha (assoc :file type-file :file_sha sha))]
     (cond-> (assoc (or info fallback) :version 1)
       (::partial-source result) (assoc :partial true)
+      callable (assoc :callable
+                      (binding [t/*cur-ns* (:ns callable)]
+                        {:name (str (:name callable)) :type (t/show (:type callable))
+                         :range (assoc (position->range (:pos callable)) :base 1)}))
       (seq definitions) (assoc :definitions
                                (mapv (fn [{:keys [kind name file pos]}]
                                        {:kind kind :name (str name) :file file
@@ -801,7 +807,7 @@
         copts (cond-> copts
                 snapshot (assoc ::source-buffers {file snapshot})
                 (:json opts) (assoc ::capture-sources true ::check/capture-refinements true
-                                    ::check/capture-definitions true))
+                                    ::check/capture-definitions true ::check/capture-callables true))
         report (type-at-report root paths copts file row col)]
     (if (:json opts)
       (println (json/write-str report))
@@ -840,7 +846,8 @@
                     (when-not (and file? (pos-int? line) (pos-int? column))
                       (throw (ex-info "type-at requires file, line, and column" {})))
                     (type-at-report root paths (assoc opts ::check/capture-refinements true
-                                                          ::check/capture-definitions true)
+                                                          ::check/capture-definitions true
+                                                          ::check/capture-callables true)
                                     file line column))
       (throw (ex-info "expected command check or type-at" {})))))
 
@@ -874,7 +881,8 @@
                  :inspect (fn [root buffers file line column]
                             (type-at-report root paths
                                             (assoc session ::source-buffers buffers
-                                                   ::check/capture-definitions true)
+                                                   ::check/capture-definitions true
+                                                   ::check/capture-callables true)
                                             file line column))})))
 
 (defn- dispatch-command [opts cmd more]

@@ -32,6 +32,7 @@
 (def ^:dynamic *diags* nil)
 (def ^:dynamic *types* nil)
 (def ^:dynamic ^:private *definitions* nil)
+(def ^:dynamic ^:private *callables* nil)
 (def ^:dynamic *var-uses* nil)
 (def ^:dynamic *spec-uses* nil)
 (def ^:dynamic *ignores* nil)
@@ -3883,10 +3884,16 @@
                 descendants (when inside? (seq children))]
             (recur (cond-> (next pending) siblings (conj siblings) descendants (conj descendants)))))))))
 
-(defn- definition-requested? [ctx node]
-  (when (and *definitions* (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
+(defn- selected-editor-node? [ctx node]
+  (when (and (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
     (let [{:keys [file row col]} (get-in ctx [:opts ::type-query])]
       (and (= file (get-in ctx [:file :file])) (position-covers? (:pos node) row col)))))
+
+(defn- record-callable! [ctx node sym type]
+  (when (and (selected-editor-node? ctx node)
+             (seq (:arities (if (= :all (:t type)) (:body type) type))))
+    (vswap! *callables* conj {:name (get-in ctx [:env :var-imports sym] sym) :type type
+                              :pos (:pos node) :ns (get-in ctx [:file :ns])})))
 
 (defn- add-definition! [kind name {:keys [file pos]}]
   (when (and file pos)
@@ -3896,7 +3903,7 @@
   (when (= :sym (:op node))
     (let [sym (:val node)]
       (when-let [pos (get-in ctx [::binding-sites sym])]
-        (when (definition-requested? ctx node)
+        (when (selected-editor-node? ctx node)
           (add-definition! :local sym {:file (get-in ctx [:file :file]) :pos pos}))))))
 
 (defn- record! [ctx node ty]
@@ -4097,7 +4104,7 @@
         (seq initializers))))
 
 (defn- record-var-use! [ctx sym node kind]
-  (when (definition-requested? ctx node)
+  (when (and *definitions* (selected-editor-node? ctx node))
     (let [env (:env ctx)
           target (get-in env [:var-imports sym] sym)
           entry (get-in env [:vars target])
@@ -20276,8 +20283,11 @@
             (if (some #{t/never} types)
               t/never
               (let [ft (force-callback ctx callback (direct-callback-context types))]
+                (when *callables* (record-callable! ctx h (:val h) ft))
                 (apply-type ctx ft types node (str (:val h))))))
-          (call-typed-value ctx node h (get-in ctx [:locals (:val h)]) args nil)))
+          (let [type (get-in ctx [:locals (:val h)])]
+            (when *callables* (record-callable! ctx h (:val h) type))
+            (call-typed-value ctx node h type args nil))))
       :else
       (let [sym (:val h) n (name sym) source-head (env/head file node)
             resolved (env/resolve-sym file sym)
@@ -20346,7 +20356,9 @@
                     (and has-rule? (env/sequence-shape-vars core-sym)
                          (not (stable-collection-callable? ctx core-sym)))
                     (if (some #{t/never} (mapv #(infer ctx %) args)) t/never t/unknown)
-                    has-rule? (special ctx node head)
+                    has-rule? (do (when (and *callables* (selected-editor-node? ctx h) (not (core/stdlib-macro? core-sym)))
+                                    (record-callable! ctx h core-sym (builtin-var-type ctx core-sym)))
+                                  (special ctx node head))
                     import-forwarder? (special ctx node 'potemkin/import-vars)
                     spec-contract (check-spec-macro ctx node contract-sym spec-contract args)
                     let-result-binding (check-let-result-macro ctx node let-result-binding args)
@@ -20377,7 +20389,8 @@
           :else
           (let [{full :sym :keys [type known-ns?]} (read-var ctx sym h :call)]
             (if type
-              (call-typed-value ctx node h type args nil)
+              (do (when *callables* (record-callable! ctx h full type))
+                  (call-typed-value ctx node h type args nil))
               (let [reason (cond known-ns? :missing-contract
                                  (qualified-symbol? resolved) :missing-extern
                                  (= (namespace full) (str (:ns file))) :unresolved-call
@@ -20737,6 +20750,7 @@
                                       (concat env-diags (:diagnostics guard-result) (:issues scope)))))
               *types* (when (or effects? (not (::diagnostics-only opts))) (atom []))
               *definitions* (when (and type-query (::capture-definitions opts)) (atom #{}))
+              *callables* (when (and type-query (::capture-callables opts)) (volatile! #{}))
               *var-uses* (when (:track-uses opts) (atom #{}))
               *spec-uses* (when (:track-uses opts) (atom #{}))
               *ignores* (atom [])
@@ -20765,7 +20779,7 @@
               (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
             (if observe?
               (check-source-file! f env file-opts)
-              (binding [*types* nil *definitions* nil] (check-source-file! f env file-opts))))))
+              (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts))))))
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
             _ (when effect-result (swap! *diags* into (:diagnostics effect-result)))
             forbidden (into #{} (map str) (:forbid-ignore opts))
@@ -20811,6 +20825,7 @@
           *definitions* (assoc ::definitions
                                (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) (comp str :name))
                                              @*definitions*)))
+          (and *callables* (= 1 (count @*callables*))) (assoc ::callable (first @*callables*))
           (pos? suppressed) (assoc :suppressed-warnings suppressed)
           effect-result (assoc :effects (:report effect-result))
           (seq scopes) (assoc :strict-namespaces scopes)

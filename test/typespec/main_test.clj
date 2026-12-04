@@ -301,6 +301,9 @@
             [hover check duplicate invalid single empty-buffer empty-saved]
             (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))]
         (is (= "int?" (:type hover)))
+        (is (= {:name "buffers.api/title" :type "[:-> int?]"
+                :range {:start [2 7] :end [2 16] :base 1}}
+               (:callable hover)))
         (is (= [3 7] (get-in hover [:definitions 0 :range :start])))
         (is (= provider (get-in hover [:definitions 0 :file])))
         (is (= client (:file hover)))
@@ -319,6 +322,29 @@
         (is (= saved (slurp (io/file root provider))))
         (is (not (.exists (io/file root client))))
         (is (not (.exists (io/file root ".typespec/check-cache.edn")))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest editor-reports-callable-signatures-at-call-heads
+  (let [root (.toFile (Files/createTempDirectory "typespec-callable" (make-array FileAttribute 0)))
+        file (io/file root "src/sample.clj")
+        opts (#'main/session-opts {::check/capture-callables true})
+        query #(#'main/type-at-report root [] opts "src/sample.clj" %1 %2)]
+    (try
+      (io/make-parents file)
+      (spit file (str "(ns sample)\n"
+                      "(defn id {:t/sig '(t/all [a] [a :-> a])} [x] x)\n"
+                      "(id \"draft\")\n"
+                      "(let [f (fn [^String x] (str x))] (f \"draft\"))\n"
+                      "(inc 41)"))
+      (let [{:keys [type callable]} (query 3 2)]
+        (is (= "\"draft\"" type))
+        (is (= {:name "sample/id" :type "(t/all [a] [a :-> a])"
+                :range {:start [3 2] :end [3 4] :base 1}}
+               callable))
+        (is (nil? (:callable (query 3 4))))
+        (is (nil? (:callable (query 3 6))))
+        (is (= ["f" "[String :-> string?]"] ((juxt :name :type) (:callable (query 4 36)))))
+        (is (= "clojure.core/inc" (get-in (query 5 2) [:callable :name]))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
 
 (defn- lsp-frame [^String text]
@@ -357,6 +383,7 @@
                   (open provider-uri edited)
                   (open client-uri buffer)
                   (request "hover" "textDocument/hover" point)
+                  (request "expression" "textDocument/hover" (update-in point [:position :character] dec))
                   (request "definition" "textDocument/definition" point)
                   (request "clean" "textDocument/diagnostic" {:textDocument {:uri client-uri}})
                   (change 3 (splice 1 80 80 "; a new line\r\n")
@@ -383,21 +410,23 @@
       (let [parts (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n"))
             replies (mapv #(json/read-str % :key-fn keyword) parts)
             turns (into {} (map (juxt :id identity)) replies)]
-        (is (= [nil "before" "init" "hover" "definition" "clean" "dirty" "changed"
+        (is (= [nil "before" "init" "hover" "expression" "definition" "clean" "dirty" "changed"
                 "saved" "unknown" "shutdown" "after"]
                (mapv :id replies)))
         (is (= -32700 (get-in turns [nil :error :code])))
         (is (= -32002 (get-in turns ["before" :error :code])))
         (is (= "utf-16" (get-in turns ["init" :result :capabilities :positionEncoding])))
         (is (= 2 (get-in turns ["init" :result :capabilities :textDocumentSync :change])))
-        (is (= "int?" (get-in turns ["hover" :result :contents :value])))
-        (is (= (dec cursor) (get-in turns ["hover" :result :range :start :character])))
+        (is (= "lsp.api/title [:-> int?]\n\nExpression type  int?" (get-in turns ["hover" :result :contents :value])))
+        (is (= cursor (get-in turns ["hover" :result :range :start :character])))
+        (is (= (+ cursor (count "a/title")) (get-in turns ["hover" :result :range :end :character])))
+        (is (= "int?" (get-in turns ["expression" :result :contents :value])))
         (is (= (uri (.getCanonicalFile provider)) (get-in turns ["definition" :result 0 :uri])))
         (is (= {:line 2 :character 6} (get-in turns ["definition" :result 0 :range :start])))
         (is (= {:kind "full" :items []} (get-in turns ["clean" :result])))
         (is (= ["TSP2345"] (mapv :code (get-in turns ["dirty" :result :items]))))
-        (is (= "keyword?" (get-in turns ["changed" :result :contents :value])))
-        (is (= "string?" (get-in turns ["saved" :result :contents :value])))
+        (is (= "lsp.api/title [:-> keyword?]\n\nExpression type  keyword?" (get-in turns ["changed" :result :contents :value])))
+        (is (= "lsp.api/title [:-> string?]\n\nExpression type  string?" (get-in turns ["saved" :result :contents :value])))
         (is (= -32601 (get-in turns ["unknown" :error :code])))
         (is (nil? (get-in turns ["shutdown" :result])))
         (is (= -32600 (get-in turns ["after" :error :code])))

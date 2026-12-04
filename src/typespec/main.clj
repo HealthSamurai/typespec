@@ -870,6 +870,49 @@
       (println (json/write-str (serve-response root paths opts line)))
       (flush))))
 
+(defn- outline-entry [kind form name-node]
+  (when (and (:pos form) (:pos name-node)
+             ((if (= :constant kind) qualified-keyword? symbol?) (:val name-node)))
+    {:name (str (:val name-node)) :kind kind :range (position->range (:pos form))
+     :selection-range (position->range (:pos name-node))}))
+
+(defn- outline-form [file {:keys [op children] :as form}]
+  (when (= :list op)
+    (let [[head name-node & body] children
+          raw (:val head)
+          resolved (env/head file form)
+          operator (or (when (#{'ns 'def} raw) raw) (t/core-name file raw)
+                       (when (qualified-symbol? resolved) resolved))
+          kind (case operator
+                 ns :namespace
+                 (def defonce) :variable
+                 (defn defn- defmacro defmulti) :function
+                 defmethod :method
+                 (defrecord deftype) :class
+                 (defprotocol definterface) :interface
+                 clojure.spec.alpha/def :constant
+                 nil)]
+      (when kind
+        (when-let [entry (outline-entry kind form name-node)]
+          (let [members (case kind
+                          :interface (keep (fn [method]
+                                             (when (= :list (:op method))
+                                               (outline-entry :method method (first (:children method))))) body)
+                          :class (let [fields (first body)]
+                                   (when (= :vector (:op fields))
+                                     (keep #(outline-entry :field % %) (:children fields))))
+                          nil)]
+            (cond-> entry (seq members) (assoc :children (vec members)))))))))
+
+(defn- document-outline [session path buffer]
+  (when (re-find #"\.cljc?$" path)
+    (let [cached (::parsed-sources session)
+          {:keys [source hash diagnostic]} (read-check-input path buffer (get @cached path)
+                                                              {:hash? true :partial-file path :recover? true})]
+      (when (and source (nil? diagnostic))
+        (swap! cached assoc path {:source source :hash hash}))
+      (into [] (keep #(outline-form source %)) (:forms source)))))
+
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))]
     (lsp/serve! input output
@@ -878,6 +921,7 @@
                                 (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true)]
                                   (mapv diag->json (:diagnostics (run-check root paths opts)))))
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
+                 :symbols (partial document-outline session)
                  :inspect (fn [root buffers file line column]
                             (type-at-report root paths
                                             (assoc session ::source-buffers buffers

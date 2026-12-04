@@ -351,6 +351,54 @@
 (defn- lsp-frame [^String text]
   (str "Content-Length: " (alength (.getBytes text StandardCharsets/UTF_8)) "\r\n\r\n" text))
 
+(deftest language-server-outlines-the-current-document
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-symbols" (make-array FileAttribute 0))))
+        file (io/file root "src/sample.cljc")
+        uri (str (.toUri (.toPath file)))
+        declarations "(def banner \"🐈\") (defn title [] \"new\")"
+        buffer (str "(ns sample (:require [clojure.spec.alpha :as s]))\n" declarations "\n"
+                    "(defprotocol Tag (label [x]))\n"
+                    "(defrecord Entry [id ^String tag])\n"
+                    "(s/def ::title string?)\n"
+                    "#?(:cljs (defn hidden []) :clj (defn chosen [] 1))\n[")
+        point {:textDocument {:uri uri}}
+        ask (fn [hierarchical?]
+              (let [messages [{:method "initialize" :id 1
+                               :params {:capabilities {:textDocument {:documentSymbol {:hierarchicalDocumentSymbolSupport hierarchical?}}}}}
+                              {:method "textDocument/didOpen"
+                               :params {:textDocument {:uri uri :version 1 :text buffer}}}
+                              {:method "textDocument/documentSymbol" :id 2 :params point}
+                              {:method "textDocument/didClose" :params point}
+                              {:method "textDocument/documentSymbol" :id 3 :params point}
+                              {:method "shutdown" :id 4} {:method "exit"}]
+                    wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0"))) messages))
+                    input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+                    output (ByteArrayOutputStream.)]
+                (with-redefs [check/check-files (fn [& _] (throw (ex-info "outline checked the project" {})))]
+                  (is (= 0 (#'main/lsp! (str root) [] {} true input output))))
+                (mapv #(json/read-str % :key-fn keyword)
+                      (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))))]
+    (try
+      (io/make-parents file)
+      (spit file "(ns sample)\n(defn saved [] {})")
+      (let [[init symbols saved] (ask true)
+            entries (:result symbols)
+            [title protocol record] (drop 2 entries)
+            [_ flat] (ask false)]
+        (is (true? (get-in init [:result :capabilities :documentSymbolProvider])))
+        (is (= ["sample" "banner" "title" "Tag" "Entry" ":sample/title" "chosen"] (mapv :name entries)))
+        (is (= [3 13 12 11 5 14 12] (mapv :kind entries)))
+        (is (= {:line 1 :character (.indexOf ^String declarations "title")} (get-in title [:selectionRange :start])))
+        (is (= ["label"] (mapv :name (:children protocol))))
+        (is (= ["id" "tag"] (mapv :name (:children record))))
+        (is (= ["sample" "saved"] (mapv :name (:result saved))))
+        (is (= ["sample" "banner" "title" "Tag" "label" "Entry" "id" "tag" ":sample/title" "chosen"]
+               (mapv :name (:result flat))))
+        (is (= {:name "label" :kind 6 :containerName "Tag"
+                :location {:uri uri :range (get-in protocol [:children 0 :selectionRange])}}
+               (get-in flat [:result 4]))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
 (deftest language-server-uses-open-documents-and-utf16-positions
   (let [root (.toFile (Files/createTempDirectory "typespec lsp project " (make-array FileAttribute 0)))
         provider (io/file root "src/api.clj")

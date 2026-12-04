@@ -101,6 +101,7 @@
    :textDocumentSync {:openClose true :change 2}
    :hoverProvider true
    :definitionProvider true
+   :documentSymbolProvider true
    :diagnosticProvider {:interFileDependencies true :workspaceDiagnostics false}})
 
 (defn- supports-quickfix? [params]
@@ -241,11 +242,31 @@
                 state)]
     [state result]))
 
-(defn- document-result [{:keys [root documents]} {:keys [inspect]} method params]
+(def ^:private symbol-kinds
+  {:namespace 3 :class 5 :method 6 :field 8 :interface 11 :function 12 :variable 13 :constant 14})
+
+(defn- document-symbol [{:keys [name kind range selection-range children]}]
+  (cond-> {:name name :kind (symbol-kinds kind) :range (document-range range)
+           :selectionRange (document-range selection-range)}
+    (seq children) (assoc :children (mapv document-symbol children))))
+
+(defn- symbol-information [uri container {:keys [name kind selection-range children]}]
+  (cons (cond-> {:name name :kind (symbol-kinds kind)
+                 :location {:uri uri :range (document-range selection-range)}}
+          container (assoc :containerName container))
+        (mapcat #(symbol-information uri name %) children)))
+
+(defn- document-result [{:keys [root documents hierarchical-symbols?]} {:keys [inspect symbols]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
       "textDocument/codeAction" (quickfixes uri (get documents path) (get params "context"))
+
+      "textDocument/documentSymbol"
+      (let [entries (when path (symbols path (some-> documents (get path) :snapshot deref)))]
+        (if hierarchical-symbols?
+          (mapv document-symbol entries)
+          (into [] (mapcat #(symbol-information uri nil %)) entries)))
 
       ("textDocument/hover" "textDocument/definition")
       (let [[line col] (source-position (get params "position"))]
@@ -287,10 +308,12 @@
 
         (= "initialize" method)
         (if (= :new (:phase state))
-          (let [quickfix? (supports-quickfix? params)
-                related? (true? (get-in params ["capabilities" "textDocument" "diagnostic" "relatedDocumentSupport"]))]
+          (let [client (get-in params ["capabilities" "textDocument"])
+                quickfix? (supports-quickfix? params)
+                related? (true? (get-in client ["diagnostic" "relatedDocumentSupport"]))
+                hierarchical? (true? (get-in client ["documentSymbol" "hierarchicalDocumentSymbolSupport"]))]
             [(assoc state :phase :ready :root (initialize-root opts params)
-                          :quickfix? quickfix? :related-diagnostics? related?)
+                          :quickfix? quickfix? :related-diagnostics? related? :hierarchical-symbols? hierarchical?)
              (response id {:capabilities (cond-> capabilities
                                            quickfix? (assoc :codeActionProvider {:codeActionKinds ["quickfix"]
                                                                                 :resolveProvider true}))
@@ -303,7 +326,7 @@
         (let [[next-state report] (document-diagnostics state (:diagnostics opts) params)]
           [next-state (response id report)])
 
-        (or (#{"textDocument/hover" "textDocument/definition"} method)
+        (or (#{"textDocument/hover" "textDocument/definition" "textDocument/documentSymbol"} method)
             (and (:quickfix? state) (= "textDocument/codeAction" method)))
         [state (response id (document-result state opts method params))]
 

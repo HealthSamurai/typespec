@@ -335,6 +335,32 @@
         (is (empty? (:diagnostics changed))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
+(deftest incremental-check-follows-automatic-sidecar-references
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental-sidecar" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true :incremental true}
+        run #(main/run-check root nil %)
+        register (fn [pred]
+                   (write-file root "src/registry.clj"
+                               (str "(ns registry (:require [clojure.spec.alpha :as s]))\n"
+                                    "(s/def ::label " pred ")")))]
+    (try
+      (register "string?")
+      (write-file root "src/api.clj" "(ns api)\n(defn label [x] x)")
+      (write-file root "src/api.types.edn" "{api/label [:registry/label :-> :registry/label]}")
+      (write-file root "src/client.clj" "(ns client (:require [api :as a]))\n(a/label \"draft\")")
+      (is (empty? (:diagnostics (run opts))))
+      (is (= {:checked 0 :reused 3} (:incremental (run opts))))
+      (register "int?")
+      (let [changed (run opts)
+            full (run (dissoc opts :incremental))
+            warm (run opts)]
+        (is (= {:checked 3 :reused 0} (:incremental changed)))
+        (is (= {:checked 0 :reused 3} (:incremental warm)))
+        (is (= (:diagnostics full) (:diagnostics changed) (:diagnostics warm)))
+        (is (= [["src/client.clj" "TSP2345"]] (mapv (juxt :file :code) (:diagnostics changed)))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
 (deftest incremental-guard-validation-depends-on-the-project-snapshot
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental-guards" (make-array java.nio.file.attribute.FileAttribute 0)))

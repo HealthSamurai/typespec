@@ -98,6 +98,9 @@
 (defn- global-dependencies? [files opts]
   (or (some #(let [value (get opts %)] (if (coll? value) (seq value) value))
             [:macro-contracts :lint-as :guards :validated-specs :associated-types :externs :extern-resources])
+      ;; Automatically loaded sidecars can refer to source Specs without any
+      ;; corresponding namespace token in the source files.
+      (some #(seq (get-in opts [:extern-contracts %])) [:vars :specs :schema-specs])
       (:schema-provider opts)
       (:clj-kondo-lint-as opts)
       (some #(str/starts-with? (str (:ns %)) "clojure.") files)))
@@ -204,7 +207,7 @@
                 (reduced nil))))
           {} snapshots))
 
-(def ^:private cache-version 4)
+(def ^:private cache-version 5)
 (def ^:private checksum-prefix ";; sha256 ")
 (def ^:private header-size (+ (count checksum-prefix) 64 1))
 
@@ -273,7 +276,7 @@
                  same-snapshot? (= source-key (:source-key cached))]
              {:file file :policy policy
               :keys (or (when same-snapshot? (cached-dependency-keys snapshots entries))
-                        (dependency-keys snapshots opts scan-cache))
+                        (dependency-keys snapshots (assoc opts :extern-contracts contracts) scan-cache))
               :source-key source-key :previous entries
               :previous-guard-results (when same-snapshot? guard-results)})))
        (catch java.io.IOException _ nil)

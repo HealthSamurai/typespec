@@ -361,3 +361,68 @@
         (is (= saved (slurp provider)))
         (is (not (.exists client))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest language-server-resolves-a-versioned-quickfix
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-fix" (make-array FileAttribute 0))))
+        file (io/file root "src/editor.clj")
+        uri (str (.toUri (.toPath file)))
+        saved "(ns editor)\n1"
+        body "(ns editor)\r\n(defn label [f] (when (instance? java.io.File f) (do \"Имя 😀\" (.getName f))))\r\n"
+        snapshot (edits/source-snapshot (.getBytes body StandardCharsets/UTF_8))
+        client {:workspace {:workspaceEdit {:documentChanges true}}
+                :textDocument {:diagnostic {:dataSupport true}
+                               :codeAction {:codeActionLiteralSupport {:codeActionKind {:valueSet ["quickfix"]}}
+                                            :dataSupport true :resolveSupport {:properties ["edit"]}}}}
+        document {:uri uri}]
+    (try
+      (io/make-parents file)
+      (spit file saved)
+      (spit (io/file root "typespec.edn") "{:incremental true}")
+      (let [check (main/run-check root nil {::main/source-buffers {(str file) snapshot}})
+            diagnostic (first (filter edits/safe-fix (:diagnostics check)))
+            fix (edits/safe-fix diagnostic)
+            sha (:sha256 snapshot)
+            tagged {:source "typespec"
+                    :data {:id (:id diagnostic) :sha256 sha :title (:title fix)}}
+            candidate {:title (:title fix) :kind "quickfix" :diagnostics [tagged]
+                       :data {:uri uri :version 3 :id (:id diagnostic) :sha256 sha}}
+            request (fn [id method params] {:id id :method method :params params})
+            region {:start {:line 1 :character 0} :end {:line 2 :character 0}}
+            messages [(request "init" "initialize" {:capabilities client})
+                      {:method "textDocument/didOpen"
+                       :params {:textDocument (assoc document :version 3 :text body)}}
+                      (request "issues" "textDocument/diagnostic" {:textDocument document})
+                      (request "actions" "textDocument/codeAction"
+                               {:textDocument document :range region :context {:diagnostics [tagged]}})
+                      (request "filter" "textDocument/codeAction"
+                               {:textDocument document :range region
+                                :context {:diagnostics [tagged] :only ["refactor"]}})
+                      (request "fix" "codeAction/resolve" candidate)
+                      {:method "textDocument/didChange"
+                       :params {:textDocument (assoc document :version 4)
+                                :contentChanges [{:text (str body "\r\n")}]}}
+                      (request "stale" "codeAction/resolve" candidate)
+                      (request "shutdown" "shutdown" nil)
+                      {:method "exit"}]
+            wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0") :escape-unicode false)) messages))
+            input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+            output (ByteArrayOutputStream.)]
+        (is (some? fix))
+        (is (= 0 (#'main/lsp! (str root) nil {} true input output)))
+        (let [parts (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n"))
+              replies (into {} (map (fn [part] (let [reply (json/read-str part :key-fn keyword)] [(:id reply) reply]))) parts)
+              action (get-in replies ["fix" :result :edit :documentChanges 0])
+              edit (first (:edits action))
+              point (fn [{:keys [line character]}] [(inc line) (inc character)])]
+          (is (= {:codeActionKinds ["quickfix"] :resolveProvider true}
+                 (get-in replies ["init" :result :capabilities :codeActionProvider])))
+          (is (= (:data tagged) (get-in replies ["issues" :result :items 0 :data])))
+          (is (= [candidate] (get-in replies ["actions" :result])))
+          (is (= [] (get-in replies ["filter" :result])))
+          (is (= (assoc document :version 3) (:textDocument action)))
+          (is (= (first (:edits fix))
+                 {:range (update-vals (:range edit) point) :text (:newText edit)}))
+          (is (= -32801 (get-in replies ["stale" :error :code])))
+          (is (= saved (slurp file)))
+          (is (not (.exists (io/file root ".typespec/check-cache.edn"))))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))

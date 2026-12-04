@@ -13,6 +13,10 @@
 (defn text-sha [^String text]
   (sha256 (.getBytes text StandardCharsets/UTF_8)))
 
+(defn safe-fix [diagnostic]
+  (let [[fix & others] (filter #(= "safe" (:risk %)) (:fixes diagnostic))]
+    (when (and fix (empty? others)) fix)))
+
 (defn source-snapshot [^bytes bytes]
   (let [text (String. bytes StandardCharsets/UTF_8)]
     {:text text :sha256 (sha256 bytes)

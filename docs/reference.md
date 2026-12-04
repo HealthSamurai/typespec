@@ -509,6 +509,13 @@ go to definition, and document diagnostics on request. Positions use UTF-16.
 The editor's workspace root is used unless `--root` is supplied.
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
+The server offers a quick fix when the client supports diagnostic data,
+code action resolution, and versioned workspace edits. Selecting the fix
+rechecks the current project in memory. The editor receives the verified
+edit with the version of the open document. To enable versioned edits in
+Neovim, set `capabilities.workspace.workspaceEdit.documentChanges = true`
+in the Typespec client configuration.
+
 `contracts-diff` checks public callable contracts and named `s/or` tags
 between two source roots. A breaking change exits with status 1.
 Inconclusive comparisons are reported in `changes`. The report includes

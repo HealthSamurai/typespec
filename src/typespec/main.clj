@@ -377,10 +377,19 @@
          (< (get new-counts target 0) (get old-counts target 0))
          (every? (fn [[diagnostic n]] (<= n (get old-counts diagnostic 0))) new-counts))))
 
-(defn- same-source-inputs? [root paths cfg result]
-  (let [inputs (vals (::source-inputs result))]
-    (and (= (set (source-files (source-roots root paths cfg))) (set (map :file inputs)))
-         (every? (fn [{:keys [file sha256]}] (= sha256 (:sha256 (edits/read-source file)))) inputs))))
+(defn- same-source-inputs? [root paths cfg result & [buffers]]
+  (let [sources (source-files (source-roots root paths cfg))
+        overrides (when (seq buffers) (resolve-source-buffers root sources buffers))
+        inputs (vals (::source-inputs result))]
+    (and (= (into (set sources) (keys overrides)) (set (map :file inputs)))
+         (every? (fn [{:keys [file sha256]}]
+                   (= sha256 (:sha256 (or (get overrides file) (edits/read-source file)))))
+                 inputs))))
+
+(defn- same-edit-context? [before after]
+  (let [{:keys [files] :as context} (::edit-context before)]
+    (and (= context (::edit-context after))
+         (= files (file-digests (keys files))))))
 
 (defn run-fix
   "Preview one checker-generated edit, or recheck and apply it against an explicit source SHA-256."
@@ -395,19 +404,18 @@
             diagnostic (first (filter #(= id (:id %)) (:diagnostics before)))
             file (:file diagnostic)
             target (get (::source-inputs before) file)
-            fixes (filterv #(= "safe" (:risk %)) (:fixes diagnostic))
+            fix (edits/safe-fix diagnostic)
             fields {:file file :file_sha (:sha256 target)}]
         (cond
           (not= config-sha (get-in before [::edit-context :files (str (io/file root "typespec.edn"))]))
           (out :stale fields)
           (nil? diagnostic) (out :not-found {:message "diagnostic id is absent from the current check"})
-          (not= 1 (count fixes)) (out :review (assoc fields :message "diagnostic has no unique safe fix"))
+          (nil? fix) (out :review (assoc fields :message "diagnostic has no unique safe fix"))
           (not (:lossless? target)) (out :rejected (assoc fields :message "fix requires lossless UTF-8 source"))
           (and apply? (nil? sha256)) (out :rejected (assoc fields :message "applying a fix requires --sha256"))
           (and sha256 (not= sha256 (:sha256 target))) (out :stale fields)
           :else
-          (let [fix (first fixes)
-                fields (assoc fields :fix fix)]
+          (let [fields (assoc fields :fix fix)]
             (if-not apply?
               (out :preview fields)
               (let [replacement (edits/apply-edits (:text target) (:edits fix))
@@ -418,9 +426,7 @@
                                                        (assoc target :text replacement :sha256 (edits/text-sha replacement))))
                                          nil)]
                 (cond
-                  (or (not= (::edit-context before) (::edit-context after))
-                      (not= (get-in before [::edit-context :files])
-                            (file-digests (keys (get-in before [::edit-context :files]))))
+                  (or (not (same-edit-context? before after))
                       (not (same-source-inputs? root paths cfg before)))
                   (out :stale fields)
                   (not (verified-edit? before after diagnostic))
@@ -429,6 +435,29 @@
                   (out (edits/publish! root (:file target) sha256 replacement) fields)))))))
       (catch Exception e
         (out :rejected {:message (or (ex-message e) (.getSimpleName (class e)))})))))
+
+(defn- editor-fix [root paths opts buffers file id sha]
+  (let [{config :data config-sha :sha256} (config-snapshot root)
+        cfg (merge config opts
+                   {:baseline nil :incremental false :audit-ignores true ::source-buffers buffers
+                    ::capture-sources true ::edit-context true ::check/diagnostics-only true})
+        before (check-project root paths cfg nil)
+        diagnostic (first (filter #(= id (:id %)) (:diagnostics before)))
+        target (get-in before [::source-inputs (:file diagnostic)])
+        fix (edits/safe-fix diagnostic)]
+    (when (and fix (:lossless? target) (= sha (:sha256 target))
+               (= file (.getCanonicalPath (io/file (:file target))))
+               (= config-sha (get-in before [::edit-context :files (str (io/file root "typespec.edn"))])))
+      (let [replacement (edits/apply-edits (:text target) (:edits fix))
+            snapshots (into {} (map (juxt :file identity)) (vals (::source-inputs before)))
+            edited (assoc target :text replacement :sha256 (edits/text-sha replacement))
+            after (check-project root paths
+                                 (assoc cfg ::source-buffers (assoc snapshots (:file target) edited))
+                                 nil)]
+        (when (and (same-edit-context? before after)
+                   (same-source-inputs? root paths cfg before buffers)
+                   (verified-edit? before after diagnostic))
+          fix)))))
 
 (defn run-emit [root paths namespace opts]
   (let [cfg (merge (load-config root) opts {:baseline nil :levels {} :suppress-warnings {} :audit-ignores true})
@@ -831,6 +860,7 @@
                  :diagnostics (fn [root buffers]
                                 (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true)]
                                   (mapv diag->json (:diagnostics (run-check root paths opts)))))
+                 :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :inspect (fn [root buffers file line column]
                             (type-at-report root paths
                                             (assoc session ::source-buffers buffers

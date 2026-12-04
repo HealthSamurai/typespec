@@ -85,14 +85,16 @@
     (when-let [range (document-range range)]
       {:uri (str (.toUri path)) :range range})))
 
-(defn- diagnostic [root {:keys [range severity code message related]}]
+(defn- diagnostic [root quickfix? {:keys [id file_sha range severity code message related] :as entry}]
   (when-let [range (document-range range)]
     (let [notes (into [] (keep (fn [note]
                                  (when-let [site (location root note)]
-                                   {:location site :message (or (:message note) "")}))) related)]
+                                   {:location site :message (or (:message note) "")}))) related)
+          fix (when (and quickfix? file_sha) (edits/safe-fix entry))]
       (cond-> {:range range :severity (get {"error" 1 "warning" 2 "info" 3 "hint" 4} severity 1)
                :source "typespec" :code code :message message}
-        (seq notes) (assoc :relatedInformation notes)))))
+        (seq notes) (assoc :relatedInformation notes)
+        fix (assoc :data {:id id :sha256 file_sha :title (:title fix)})))))
 
 (def ^:private capabilities
   {:positionEncoding "utf-16"
@@ -100,6 +102,15 @@
    :hoverProvider true
    :definitionProvider true
    :diagnosticProvider {:interFileDependencies true :workspaceDiagnostics false}})
+
+(defn- supports-quickfix? [params]
+  (let [client (get params "capabilities")
+        action (get-in client ["textDocument" "codeAction"])]
+    (and (true? (get-in client ["workspace" "workspaceEdit" "documentChanges"]))
+         (true? (get-in client ["textDocument" "diagnostic" "dataSupport"]))
+         (map? (get action "codeActionLiteralSupport"))
+         (true? (get action "dataSupport"))
+         (boolean (some #{"edit"} (get-in action ["resolveSupport" "properties"]))))))
 
 (defn- initialize-root [{:keys [root default-root]} params]
   (let [directory (or root
@@ -153,26 +164,59 @@
       state)
     state))
 
-(defn- document-result [{:keys [root documents]} {:keys [inspect diagnostics]} method params]
+(defn- document-snapshots [documents]
+  (update-vals documents #(deref (:snapshot %))))
+
+(defn- quickfixes [uri {:keys [version snapshot]} context]
+  (let [only (get context "only")
+        sha (some-> snapshot deref :sha256)]
+    (if (and sha (or (nil? only) (some #{"" "quickfix"} only)))
+      (into []
+            (comp (keep (fn [diagnostic]
+                          (let [{:strs [id sha256 title]} (get diagnostic "data")]
+                            (when (and (= "typespec" (get diagnostic "source"))
+                                       (= sha sha256) (string? id) (string? title))
+                              {:title title :kind "quickfix" :diagnostics [diagnostic]
+                               :data {:uri uri :version version :id id :sha256 sha}}))))
+                  (distinct))
+            (get context "diagnostics"))
+      [])))
+
+(defn- resolve-quickfix [{:keys [root documents]} verify-fix action]
+  (let [{:strs [uri version id sha256]} (get action "data")
+        path (file-path uri)
+        current (get documents path)]
+    (if-let [fix (when (and current (= version (:version current)) (string? id)
+                            (= sha256 (:sha256 @(:snapshot current))))
+                   (verify-fix root (document-snapshots documents) path id sha256))]
+      (assoc action "edit"
+             {:documentChanges [{:textDocument {:uri uri :version version}
+                                 :edits (mapv (fn [{:keys [range text]}]
+                                                {:range (document-range range) :newText text})
+                                              (:edits fix))}]})
+      (throw (ex-info "document or fix no longer matches the diagnostic" {::error-code -32801})))))
+
+(defn- document-result [{:keys [root documents quickfix?]} {:keys [inspect diagnostics]} method params]
   (let [uri (get-in params ["textDocument" "uri"])
         _ (when-not (string? uri)
             (throw (ex-info "textDocument requires a URI" {::error-code -32602})))
-        path (file-path uri)
-        buffers (update-vals documents #(deref (:snapshot %)))]
+        path (file-path uri)]
     (case method
+      "textDocument/codeAction" (quickfixes uri (get documents path) (get params "context"))
+
       "textDocument/diagnostic"
       (let [selected? (memoize #(= path (some-> (source-path root %) str)))]
         {:kind "full"
          :items (if path
                   (into [] (comp (filter #(selected? (:file %)))
-                                 (keep (partial diagnostic root)))
-                        (diagnostics root buffers))
+                                 (keep (partial diagnostic root quickfix?)))
+                        (diagnostics root (document-snapshots documents)))
                   [])})
 
       ("textDocument/hover" "textDocument/definition")
       (let [[line col] (source-position (get params "position"))]
         (when path
-          (let [{:keys [type range definitions]} (inspect root buffers path line col)]
+          (let [{:keys [type range definitions]} (inspect root (document-snapshots documents) path line col)]
             (if (= method "textDocument/definition")
               (not-empty (into [] (keep (partial location root)) definitions))
               (when type
@@ -204,14 +248,22 @@
 
         (= "initialize" method)
         (if (= :new (:phase state))
-          [(assoc state :phase :ready :root (initialize-root opts params))
-           (response id {:capabilities capabilities :serverInfo {:name "typespec"}})]
+          (let [quickfix? (supports-quickfix? params)]
+            [(assoc state :phase :ready :root (initialize-root opts params) :quickfix? quickfix?)
+             (response id {:capabilities (cond-> capabilities
+                                           quickfix? (assoc :codeActionProvider {:codeActionKinds ["quickfix"]
+                                                                                :resolveProvider true}))
+                           :serverInfo {:name "typespec"}})])
           [state (error-response id -32600 "server is already initialized")])
 
         (= "shutdown" method) [(assoc state :phase :shutdown) (response id nil)]
 
-        (#{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition"} method)
+        (or (#{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition"} method)
+            (and (:quickfix? state) (= "textDocument/codeAction" method)))
         [state (response id (document-result state opts method params))]
+
+        (and (:quickfix? state) (= "codeAction/resolve" method))
+        [state (response id (resolve-quickfix state (:verify-fix opts) params))]
 
         :else [state (error-response id -32601 "method not found")])
       (catch Exception e

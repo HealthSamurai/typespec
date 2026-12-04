@@ -989,7 +989,8 @@
                 {:default-root root :root (when explicit-root? root)
                  :diagnostics (fn [root buffers]
                                 (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true)]
-                                  (mapv diag->json (:diagnostics (run-check root paths opts)))))
+                                  (:diagnostics (run-check root paths opts))))
+                 :diagnostic-data diag->json
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
                  :references (fn [root buffers file row column include-declaration?]

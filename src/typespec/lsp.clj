@@ -217,7 +217,8 @@
       (throw (ex-info "textDocument requires a URI" {::error-code -32602})))
     uri))
 
-(defn- diagnostic-reports [{:keys [root documents quickfix?]} diagnostics]
+(defn- diagnostic-reports [{:keys [root documents quickfix?]}
+                           {:keys [diagnostics diagnostic-data] :or {diagnostic-data identity}}]
   (let [groups (delay
                  (let [resolve-path (memoize #(some-> (source-path root %) str))]
                    (group-by #(resolve-path (:file %)) (diagnostics root (document-snapshots documents)))))]
@@ -226,14 +227,14 @@
        (if path
          (into [] (keep (fn [entry]
                           (cancellation/checkpoint!)
-                          (diagnostic root quickfix? entry))) (get @groups path))
+                          (diagnostic root quickfix? (diagnostic-data entry)))) (get @groups path))
          [])))))
 
 (defn- document-diagnostics [{:keys [documents related-diagnostics? diagnostic-ids] :as state}
-                             {:keys [diagnostics diagnostic-report]} params]
+                             {:keys [diagnostic-report] :as opts} params]
   (let [path (file-path (document-uri params))
         related-docs (when (and path related-diagnostics?) (dissoc documents path))
-        report-for (or diagnostic-report (diagnostic-reports state diagnostics))
+        report-for (or diagnostic-report (diagnostic-reports state opts))
         primary (report-for path)
         related-reports (into {} (map (fn [file] [file (report-for file)])) (keys related-docs))
         changed (into (sorted-map)
@@ -441,7 +442,7 @@
         opts (if (next batch)
                ;; Adjacent pulls observe one project snapshot. Notifications
                ;; and other requests are processed between batches.
-               (assoc opts :diagnostic-report (memoize (diagnostic-reports state (:diagnostics opts))))
+               (assoc opts :diagnostic-report (memoize (diagnostic-reports state opts)))
                opts)]
     ;; A shared diagnostic check continues as long as one pull needs its result.
     (binding [cancellation/*requested?* canceled?]

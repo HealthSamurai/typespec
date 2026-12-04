@@ -557,10 +557,13 @@
                :message "reflective call" :range {:start [2 1] :end [2 17]}
                :fixes [{:title "Add hint" :risk "safe" :edits []}]}
         project (atom [issue])
+        prepared (atom [])
+        opts {:diagnostics (fn [& _] @project)
+              :diagnostic-data (fn [entry] (swap! prepared conj (:file entry)) entry)}
         pull (fn [previous-id]
                (let [request {"jsonrpc" "2.0" "method" "textDocument/diagnostic" "id" 1
                               "params" {"textDocument" {"uri" uri} "previousResultId" previous-id}}]
-                 (:result (second (#'lsp/message-result state {:diagnostics (fn [& _] @project)} request)))))]
+                 (:result (second (#'lsp/message-result state opts request)))))]
     (let [{:keys [kind resultId items]} (pull nil)]
       (is (= "full" kind))
       (is (= ["TSP7023"] (mapv :code items)))
@@ -568,6 +571,7 @@
       (is (= {:kind "unchanged" :resultId resultId} (pull resultId)))
       (swap! project conj (assoc issue :file "src/unrelated.clj"))
       (is (= {:kind "unchanged" :resultId resultId} (pull resultId)))
+      (is (= (repeat 3 "src/client.clj") @prepared))
       (swap! project assoc 0 (assoc issue :file_sha "after"))
       (let [changed (pull resultId)]
         (is (= "full" (:kind changed)))

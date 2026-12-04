@@ -964,6 +964,7 @@
 (defn- editor-references [root paths opts file row col include-declaration?]
   (let [result (run-check root paths
                           (assoc opts :baseline nil :incremental false
+                                      ::editor-query true
                                       ::type-location {:file file :row row :col col}
                                       ::check/diagnostics-only true ::check/capture-references true
                                       ::check/include-reference-declaration include-declaration?))]

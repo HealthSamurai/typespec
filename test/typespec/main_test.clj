@@ -646,6 +646,35 @@
                (get replies "shadow"))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
+(deftest editor-references-check-only-the-connected-sources
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-ref-component" (make-array FileAttribute 0))))
+        provider (io/file root "src/provider.clj")
+        client (io/file root "src/client.clj")
+        other (io/file root "src/other.clj")
+        visit @#'check/check-source-file!
+        visited (atom [])
+        session (#'main/session-opts {})
+        query (fn []
+                (reset! visited [])
+                (with-redefs-fn {#'check/check-source-file! (fn [file & args]
+                                                             (swap! visited conj (.getName (io/file (:file file))))
+                                                             (apply visit file args))}
+                  #(let [sites (#'main/editor-references root [] session (str provider) 2 7 true)]
+                     [sites @visited])))]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns provider)\n(defn label [] 0)")
+      (spit client "(ns client)\n(require '[provider :as p])\n(p/label)")
+      (spit other "(ns other)\n(inc 9)")
+      (let [[sites body-files] (query)]
+        (is (= ["src/client.clj" "src/provider.clj"] (mapv :file sites)))
+        (is (= ["client.clj" "provider.clj"] body-files))
+        (is (= [sites ["client.clj" "other.clj" "provider.clj"]]
+               (with-redefs [incremental/focused-component (constantly nil)] (query))))
+        (spit other "(ns other)\n(defmacro runtime-form [x] x)")
+        (is (= [sites ["client.clj" "other.clj" "provider.clj"]] (query))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest language-server-batches-pulls-until-the-next-buffer-change
   (let [root (.getCanonicalPath (io/file "."))
         path (.getCanonicalPath (io/file root "src/batched.clj"))

@@ -91,6 +91,59 @@
       (assoc node :val (constructor qualifier (name val))))
     node))
 
+(def ^:private unknown-reader-value (Object.))
+(def ^:private reader-nan (Double/valueOf Double/NaN))
+
+(declare ^:private reader-value)
+
+(defn- reader-children [children]
+  (reduce (fn [values child]
+            (if (:missing-directive-target child)
+              values
+              (let [value (reader-value child)]
+                (if (identical? unknown-reader-value value)
+                  (reduced unknown-reader-value)
+                  (conj values value)))))
+          [] children))
+
+(defn- reader-value [{:keys [op val children]}]
+  (case op
+    (:sym :kw :str :char :bool) val
+    :num (if (and (double? val) (Double/isNaN (double val))) reader-nan val)
+    :nil nil
+    (:list :vector :map :set :quote :var)
+    (let [values (reader-children children)]
+      (if (identical? unknown-reader-value values)
+        unknown-reader-value
+        (case op
+          :list (apply list values)
+          :vector values
+          :map (apply array-map values)
+          :set (set values)
+          :quote (list 'quote (first values))
+          :var (list 'var (first values)))))
+    ;; Tagged data, regex identity and reader-generated symbols cannot be
+    ;; compared by their printed forms.
+    unknown-reader-value))
+
+(defn- check-literal-duplicates [children map? scope]
+  (when (> (count children) (if map? 2 1))
+    (let [members (if map?
+                    (comp (remove :missing-directive-target)
+                          (take-nth 2)
+                          (if scope (map (partial qualify-map-key scope)) identity))
+                    identity)
+          remember (fn [seen node]
+                     (let [value (reader-value node)]
+                       (cond
+                         (identical? unknown-reader-value value) seen
+                         (contains? seen value)
+                         (throw (ex-info (str "Duplicate " (if map? "map key" "set member") ": " (pr-str value))
+                                         (assoc (:pos node) ::reader-error true)))
+                         :else (conj seen value))))]
+      (transduce members (completing remember) #{} children)))
+  children)
+
 (defn- check-map-arity [children pos namespaced?]
   (let [form-count (reduce (fn [n child] (if (:missing-directive-target child) n (inc n))) 0 children)]
     (when (odd? form-count)
@@ -112,7 +165,8 @@
                                       %)
                                     (n/children (last nodes)))
                                opts)
-                  pos true)]
+                  pos true)
+        children (check-literal-duplicates children true scope)]
     {:op :map :pos pos
      :children (mapv #(if (even? %1) (qualify-map-key scope %2) %2) (range) children)}))
 
@@ -129,8 +183,10 @@
               (char? v)    {:op :char :val v :pos pos}
               (boolean? v) {:op :bool :val v :pos pos}
               :else        {:op :opaque :pos pos}))
-      :map {:op :map :children (check-map-arity (convert-seq (n/children x) opts) pos false) :pos pos}
-      (:list :vector :set) {:op tag :children (convert-seq (n/children x) opts) :pos pos}
+      :map (let [children (check-map-arity (convert-seq (n/children x) opts) pos false)]
+             {:op :map :children (check-literal-duplicates children true nil) :pos pos})
+      :set {:op :set :children (check-literal-duplicates (convert-seq (n/children x) opts) false nil) :pos pos}
+      (:list :vector) {:op tag :children (convert-seq (n/children x) opts) :pos pos}
       (:meta :meta*) (let [[m t] (convert-seq (n/children x) opts)
                            m (update m :pos merge (select-keys pos [:row :col]))] ; include the ^
                        (when t (update t :meta #(into [m] %))))

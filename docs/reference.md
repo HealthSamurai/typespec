@@ -462,9 +462,10 @@ status 2 if the project root or an explicitly supplied source path is missing.
 sidecars, configured extern files, or project configuration. In JSON mode
 each check is one line. `watch` reuses parsed sources while their bytes stay
 unchanged. Both `check` and `watch` report source syntax errors as `TSP9005`
-and unreadable sources as `TSP9006`, then check the remaining files. A baseline
-comparison requires a complete source scan. Configuration read failures
-produce an `error` string in `watch`.
+and unreadable sources as `TSP9006`, then check the remaining files. A syntax
+error can point to a duplicate map key or set member. A baseline comparison
+requires a complete source scan. Configuration read failures produce an
+`error` string in `watch`.
 With OpenJDK's polling WatchService, `watch` adapts the polling interval to
 the time needed to scan project inputs and slows down during idle periods.
 

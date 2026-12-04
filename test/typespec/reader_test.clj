@@ -61,6 +61,34 @@
     (is (= {:data/key 1} (parse/node->data (get-in file [:forms 0 :children 0]))))
     (is (= ["TSP830-01"] (mapv :code (:diagnostics (check/check-files [file] {})))))))
 
+(deftest repeated-literal-map-keys-and-set-members-fail-at-the-duplicate
+  (doseq [[form duplicate] [["{:a 1 :a 2}" ":a"]
+                            ["#:data{:a 1 :data/a 2}" ":data/a"]
+                            ["{#?@(:clj [:a 1]) :a 2}" ":a"]
+                            ["{x 1 x 2}" "x"]
+                            ["{[1] :first (1) :second}" "(1)"]
+                            ["{1 :first 1N :second}" "1N"]
+                            ["{0.0 :first -0.0 :second}" "-0.0"]
+                            ["#{nil nil}" "nil"]
+                            ["#{##NaN ##NaN}" "##NaN"]
+                            ["#{#?@(:clj [1]) 1}" "1"]]]
+    (is (thrown? RuntimeException (read-string {:read-cond :allow} form)))
+    (let [error (try
+                  (parse/parse-string "duplicate.cljc" (str "(ns duplicate)\n" form))
+                  nil
+                  (catch clojure.lang.ExceptionInfo e e))]
+      (is (re-find #"Duplicate (map key|set member)" (or (ex-message error) "")) form)
+      (is (= {:row 2 :col (inc (.lastIndexOf ^String form ^String duplicate)) ::parse/reader-error true}
+             (select-keys (ex-data error) [:row :col ::parse/reader-error]))
+          form)))
+  (let [source "[{1 :integer 1.0 :float} #{#\"same\" #\"same\"} #{#foreign/tag :a #foreign/tag :a}
+                {#?@(:clj [:a 1 #_(t/ignore TSP2345 \"trailing\")]) :b :a}]"
+        children (-> (parse/parse-string "valid.cljc" source) :forms first :children)]
+    (is (= [:map :set :set :map] (mapv :op children)))
+    (is (= 4 (count (:children (first children)))))
+    (is (= [:regex :regex] (mapv :op (:children (nth children 1)))))
+    (is (= [:opaque :opaque] (mapv :op (:children (nth children 2)))))))
+
 (deftest namespace-prefix-lists-resolve-aliased-and-referred-libraries
   (let [source "(ns prefix-lists (:require (clojure [string :as text])
                                            [clojure [set :refer [union] :rename {union combine}]]

@@ -352,6 +352,10 @@ Java declarations need no externs: the bytecode on the classpath is the `.d.ts`.
 
 `typespec check --incremental` stores checked body results in `.typespec/check-cache.edn` and rechecks dependent groups after source or declaration changes. Loaded sidecars and extern contracts can link namespaces outside the source graph, so a source edit in these projects rechecks all bodies. An unchanged snapshot can still reuse the cached checks. Use `typespec check --no-incremental` for a full check when the project enables incremental checking in `typespec.edn`. [F720](../features/F720-module-interfaces.md)
 
+`typespec check --sarif > typespec.sarif` writes diagnostics in SARIF 2.1.0
+for code scanning. The report includes rules, repository-relative source
+locations, and related locations. The command uses the usual check exit codes.
+
 `typespec emit <ns>` checks the project and writes a versioned EDN bundle with public signatures and their transitive named types. Files and JAR resources can load the bundle through the usual extern configuration. [F710](../features/F710-externs-and-exports.md)
 
 Use `:extern-pins` to require an expected SHA-256 and optionally a target Clojure version for a bundle. Argument diagnostics can link to the extern declaration, and the contract index identifies trusted externs. Enable `TSP711-02` to report missing third-party declarations. [F711](../features/F711-external-declarations.md)

@@ -9,7 +9,8 @@
             [typespec.incremental :as incremental]
             [typespec.lsp :as lsp]
             [typespec.main :as main]
-            [typespec.parse :as parse])
+            [typespec.parse :as parse]
+            [typespec.sarif :as sarif])
   (:import [java.io ByteArrayInputStream ByteArrayOutputStream]
            [java.nio.charset StandardCharsets]
            [java.nio.file Files]
@@ -61,6 +62,37 @@
         (is (not (.exists (io/file root "src/draft.cljc")))))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"check --stdin requires a .clj or .cljc file name"
                             (run [] "")))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
+(deftest check-exports-sarif-with-repository-relative-locations
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-sarif" (make-array FileAttribute 0))))
+        file (io/file root "src/space #.clj")
+        status (volatile! nil)]
+    (try
+      (io/make-parents file)
+      (spit file "(ns check-sarif)\n[\"😀\" (inc :wrong)]\n")
+      (let [output (with-out-str (vreset! status (#'main/check-cli root [] {:sarif true} {} nil)))
+            report (json/read-str output :key-fn keyword)
+            [run] (:runs report)
+            [result] (:results run)
+            location (-> result :locations first :physicalLocation)
+            [external] (:results (first (:runs (sarif/report root 1 [{:code "TSP2345" :severity :warning
+                                                                   :message "warning" :file "classpath:plugin/x.edn"
+                                                                   :related [{:file "src/space #.clj" :message "related"
+                                                                              :pos {:row 2 :col 2}}]}]))))]
+        (is (= "2.1.0" (:version report)))
+        (is (= 1 @status))
+        (is (= [{:executionSuccessful true :exitCode 1}] (:invocations run)))
+        (is (= ["TSP2345"] (mapv :id (get-in run [:tool :driver :rules]))))
+        (is (= "utf16CodeUnits" (:columnKind run)))
+        (is (= "error" (:level result)))
+        (is (= {:uri "src/space%20%23.clj" :uriBaseId "%SRCROOT%"} (:artifactLocation location)))
+        (is (= {:startLine 2 :startColumn 12 :endColumn 18 :endLine 2} (:region location)))
+        (is (= "warning" (:level external)))
+        (is (= "classpath:plugin/x.edn" (get-in external [:locations 0 :physicalLocation :artifactLocation :uri])))
+        (is (= {:id 1 :message {:text "related"}
+                :physicalLocation {:artifactLocation (:artifactLocation location) :region {:startLine 2 :startColumn 2}}}
+               (first (:relatedLocations external)))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
 (deftest source-paths-resolve-consistently-across-commands

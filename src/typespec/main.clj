@@ -9,6 +9,7 @@
             [typespec.edits :as edits]
             [typespec.effects :as effects]
             [typespec.parse :as parse]
+            [typespec.sarif :as sarif]
             [typespec.types :as t]
             [typespec.check :as check]
             [typespec.env :as env]
@@ -686,6 +687,7 @@
           "--" [opts (into rest-args (rest args))]
           ("--help" "-h") (recur (rest args) (assoc opts :help true) rest-args)
           "--json" (recur (rest args) (assoc opts :json true) rest-args)
+          "--sarif" (recur (rest args) (assoc opts :sarif true) rest-args)
           "--stdin" (recur (rest args) (assoc opts :stdin true) rest-args)
           "--apply" (recur (rest args) (assoc opts :apply? true) rest-args)
           "--sha256" (recur (drop 2 args) (assoc opts :sha256 (option-value args)) rest-args)
@@ -715,9 +717,17 @@
         gate (:baseline res)
         scopes (:strict-namespaces res)
         failed-scope? (some #(#{:failed :incomplete} (:status %)) scopes)
-        errors (count (filter #(= :error (:severity %)) ds))]
-    (if (:json opts)
-      (println (json/write-str (check-report res)))
+        errors (count (filter #(= :error (:severity %)) ds))
+        status (cond
+                 (= :incompatible (:status gate)) 2
+                 (or failed-scope? (= :failed (:status gate))) 1
+                 (= :passed (:status gate)) 0
+                 (pos? errors) 1
+                 :else 0)]
+    (cond
+      (:json opts) (println (json/write-str (check-report res)))
+      (:sarif opts) (println (json/write-str (sarif/report root status ds)))
+      :else
       (do (run! #(println (format-diagnostic %)) ds)
           (println)
           (let [{:keys [cast any ignore guard]} (:trust res)]
@@ -736,12 +746,7 @@
           (when-let [effects (:effects res)]
             (println (format "Effect summaries for %d function(s)." (count (:functions effects)))))
           (when gate (print-baseline gate))))
-    (cond
-      (= :incompatible (:status gate)) 2
-      (or failed-scope? (= :failed (:status gate))) 1
-      (= :passed (:status gate)) 0
-      (pos? errors) 1
-      :else 0)))
+    status))
 
 (defn- watched-inputs [root paths cfg]
   (let [sources (source-roots root paths cfg)
@@ -1005,6 +1010,11 @@
                                             file line column))})))
 
 (defn- dispatch-command [opts cmd more]
+  (when (:sarif opts)
+    (when-not (= "check" cmd)
+      (throw (ex-info "--sarif is supported by check" {::usage-error true})))
+    (when (:json opts)
+      (throw (ex-info "check accepts one of --json and --sarif" {::usage-error true}))))
   (when (and (:stdin opts) (not (#{"check" "type-at"} cmd)))
     (throw (ex-info "--stdin is supported by check and type-at" {::usage-error true})))
   (let [root (.getCanonicalPath (io/file (:root opts ".")))
@@ -1093,8 +1103,8 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
-  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json] [--root dir]")
+  (println "usage: typespec check [paths] [--json|--sarif] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

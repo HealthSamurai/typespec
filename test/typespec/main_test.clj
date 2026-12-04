@@ -13,7 +13,7 @@
            [java.nio.charset StandardCharsets]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
-           [java.util.concurrent LinkedBlockingQueue]))
+           [java.util.concurrent ConcurrentHashMap LinkedBlockingQueue]))
 
 (deftest cli-rejects-invalid-option-input
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unknown option --strcit"
@@ -599,6 +599,7 @@
                                      "params" {"textDocument" {"uri" uri "version" version}
                                                "contentChanges" [{"text" text}]}}})
         pending (LinkedBlockingQueue.)
+        outstanding (ConcurrentHashMap.)
         output (ByteArrayOutputStream.)
         snapshots (atom [])
         opts {:diagnostics (fn [_ buffers]
@@ -613,17 +614,43 @@
                                   :snapshot (delay {:text "before"})}}}]
     (doseq [entry [(request 2) (update-document 2 "after") (request 3) (request 4)]] (.add pending entry))
     (let [batch (#'lsp/diagnostic-batch state (request 1) pending)
-          [state] (#'lsp/respond-batch! state opts batch output)
-          [changed] (#'lsp/respond-batch! state opts [(.poll pending)] output)
+          [state] (#'lsp/respond-batch! state opts batch output outstanding)
+          [changed] (#'lsp/respond-batch! state opts [(.poll pending)] output outstanding)
           remaining (#'lsp/diagnostic-batch changed (.poll pending) pending)]
       (is (= [(request 1) (request 2)] batch))
       (is (= [(request 3) (request 4)] remaining))
-      (#'lsp/respond-batch! changed opts remaining output)
+      (#'lsp/respond-batch! changed opts remaining output outstanding)
       (is (= ["before" "after"] @snapshots))
       (let [replies (mapv #(json/read-str % :key-fn keyword)
                           (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))]
         (is (= [1 2 3 4] (mapv :id replies)))
         (is (= [1 1 0 0] (mapv #(count (get-in % [:result :items])) replies)))))))
+
+(deftest language-server-cancels-queued-and-running-requests
+  (let [outstanding (ConcurrentHashMap.)
+        path (.getCanonicalPath (io/file "src/canceled.clj"))
+        uri (str (.toUri (.toPath (io/file path))))
+        state {:phase :ready :root "." :documents {}}
+        hover {:message {"jsonrpc" "2.0" "method" "textDocument/hover" "id" 10
+                         "params" {"textDocument" {"uri" uri} "position" {"line" 0 "character" 0}}}}
+        cancel {:message {"jsonrpc" "2.0" "method" "$/cancelRequest" "params" {"id" 10}}}
+        register #(#'lsp/track-request outstanding %)
+        queued (register hover)
+        calls (atom 0)
+        run (fn [request inspect]
+              (second (#'lsp/process-item state {:inspect inspect} outstanding request)))]
+    (register cancel)
+    (is (= -32800 (get-in (run queued (fn [& _] (swap! calls inc))) [:error :code])))
+    (is (zero? @calls))
+    (is (.isEmpty outstanding))
+    (let [running (register hover)
+          result (run running (fn [& _] (swap! calls inc) (register cancel) {:type "string?"}))]
+      (is (= -32800 (get-in result [:error :code])))
+      (is (= 1 @calls))
+      (is (.isEmpty outstanding)))
+    (register cancel)
+    (is (= "string?" (get-in (run (register hover) (constantly {:type "string?"})) [:result :contents :value])))
+    (is (.isEmpty outstanding))))
 
 (deftest language-server-resolves-a-versioned-quickfix
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-fix" (make-array FileAttribute 0))))

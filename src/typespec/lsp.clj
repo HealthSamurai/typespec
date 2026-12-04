@@ -9,7 +9,8 @@
            [java.nio ByteBuffer]
            [java.nio.charset StandardCharsets]
            [java.nio.file Path Paths]
-           [java.util.concurrent LinkedBlockingQueue]))
+           [java.util.concurrent ConcurrentHashMap LinkedBlockingQueue]
+           [java.util.concurrent.atomic AtomicBoolean]))
 
 (defn- read-header-line [^InputStream input]
   (let [line (ByteArrayOutputStream.)]
@@ -51,6 +52,9 @@
 
 (defn- error-response [id code message]
   {:jsonrpc "2.0" :id id :error {:code code :message message}})
+
+(defn- request-id? [id]
+  (or (string? id) (integer? id)))
 
 (defn- decode-message [{:keys [bytes encoding]}]
   (when-not (or (nil? encoding) (#{"utf-8" "utf8"} encoding))
@@ -300,7 +304,7 @@
 (defn- message-result [state opts message]
   (let [{:strs [id jsonrpc method params]} message
         request? (and (map? message) (contains? message "id"))
-        valid-id? (or (string? id) (integer? id))]
+        valid-id? (request-id? id)]
     (try
       (cond
         (or (not= "2.0" jsonrpc) (not (string? method)) (and request? (not valid-id?)))
@@ -354,7 +358,27 @@
         [state (when request? (error-response id (get (ex-data e) ::error-code -32603)
                                               (or (ex-message e) "internal error")))]))))
 
-(defn- read-messages! [input ^LinkedBlockingQueue pending]
+(def ^:private cancellable-methods
+  #{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition" "textDocument/documentSymbol"
+    "workspace/symbol" "textDocument/codeAction" "codeAction/resolve"})
+
+(defn- track-request [^ConcurrentHashMap outstanding {:keys [message] :as item}]
+  (let [{:strs [jsonrpc id method params]} message]
+    (cond
+      (not= "2.0" jsonrpc) item
+      (and (cancellable-methods method) (request-id? id))
+      (let [canceled (AtomicBoolean.)]
+        (.put outstanding id canceled)
+        (assoc item :canceled canceled))
+      (and (= "$/cancelRequest" method) (not (contains? message "id")))
+      (let [target (get params "id")]
+        (when (request-id? target)
+          (when-let [^AtomicBoolean canceled (.get outstanding target)]
+            (.set canceled true)))
+        item)
+      :else item)))
+
+(defn- read-messages! [input ^LinkedBlockingQueue pending outstanding]
   (try
     (loop []
       (if-let [frame (read-frame input)]
@@ -362,7 +386,7 @@
               (try {:message (decode-message frame)}
                    (catch Exception e
                      {:reply (error-response nil -32700 (or (ex-message e) "invalid JSON"))}))]
-          (.put pending item)
+          (.put pending (track-request outstanding item))
           (when-not (and (= "2.0" (get message "jsonrpc")) (= "exit" (get message "method"))
                          (not (contains? message "id")))
             (recur)))
@@ -373,7 +397,7 @@
 (defn- diagnostic-request? [{:keys [message]}]
   (let [{:strs [jsonrpc method id params]} message]
     (and (= "2.0" jsonrpc) (= "textDocument/diagnostic" method)
-         (or (string? id) (integer? id)) (map? params))))
+         (request-id? id) (map? params))))
 
 (def ^:private pending-limit 16)
 
@@ -385,15 +409,26 @@
         batch))
     [first-item]))
 
-(defn- respond-batch! [state opts batch output]
+(defn- process-item [state opts ^ConcurrentHashMap outstanding {:keys [message reply canceled]}]
+  (if reply
+    [state reply]
+    (let [id (get message "id")
+          ^AtomicBoolean active-cancel (when (= :ready (:phase state)) canceled)
+          result (when-not (and active-cancel (.get active-cancel)) (message-result state opts message))]
+      (when canceled (.remove outstanding id canceled))
+      (if (and active-cancel (.get active-cancel))
+        [state (error-response id -32800 "request canceled")]
+        result))))
+
+(defn- respond-batch! [state opts batch output outstanding]
   (let [opts (if (next batch)
                ;; Adjacent pulls observe one project snapshot. Notifications
                ;; and other requests are processed between batches.
                (let [report (delay ((:diagnostics opts) (:root state) (document-snapshots (:documents state))))]
                  (assoc opts :diagnostics (fn [_root _buffers] @report)))
                opts)]
-    (reduce (fn [[state] {:keys [message reply]}]
-              (let [[next-state response exit-status] (if reply [state reply] (message-result state opts message))]
+    (reduce (fn [[state] item]
+              (let [[next-state response exit-status] (process-item state opts outstanding item)]
                 (when response (write-frame! output response))
                 (if (some? exit-status) (reduced [next-state exit-status]) [next-state])))
             [state] batch)))
@@ -403,7 +438,8 @@
   [input output opts]
   (let [input (BufferedInputStream. input)
         pending (LinkedBlockingQueue. pending-limit)
-        reader (doto (Thread. ^Runnable #(read-messages! input pending) "typespec-lsp-input")
+        outstanding (ConcurrentHashMap.)
+        reader (doto (Thread. ^Runnable #(read-messages! input pending outstanding) "typespec-lsp-input")
                  (.setDaemon true)
                  (.start))]
     (try
@@ -412,6 +448,7 @@
           (cond
             failure (throw failure)
             closed? 0
-            :else (let [[next-state exit-status] (respond-batch! state opts (diagnostic-batch state item pending) output)]
+            :else (let [[next-state exit-status] (respond-batch! state opts (diagnostic-batch state item pending)
+                                                                output outstanding)]
                     (if (some? exit-status) exit-status (recur next-state))))))
       (finally (.interrupt reader)))))

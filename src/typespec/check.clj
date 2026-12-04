@@ -32,6 +32,7 @@
 
 (def ^:dynamic *diags* nil)
 (def ^:dynamic *types* nil)
+(def ^:dynamic ^:private *observed-position* nil)
 (def ^:dynamic ^:private *definitions* nil)
 (def ^:dynamic ^:private *reference-sites* nil)
 (def ^:dynamic ^:private *callables* nil)
@@ -3960,7 +3961,10 @@
 
 (defn- record! [ctx node ty]
   (when coverage/*state* (coverage/visit! ctx node ty))
-  (when (and *types* (:pos node) (not (:synthetic node)))
+  (when (and *types* (:pos node) (not (:synthetic node))
+             (or (nil? *observed-position*)
+                 (let [{:keys [file row col]} *observed-position*]
+                   (and (= file (get-in ctx [:file :file])) (position-covers? (:pos node) row col)))))
     (let [parameter (when (= :sym (:op node)) (get-in ctx [:contextual-params (:val node)]))
           evidence (when (get-in ctx [:opts ::capture-refinements])
                      (refinements/evidence ctx (evidence-subject ctx (stable-path ctx node))))]
@@ -16899,7 +16903,8 @@
 
 (defn- observe-ordered-reduction [analysis]
   (let [observations (when *types* (atom []))
-        result (binding [*ordered-reduction* true *types* observations]
+        ;; Join all iterations in their usual order before selecting the report's observations.
+        result (binding [*ordered-reduction* true *types* observations *observed-position* nil]
                  (analysis))]
     (when observations
       (swap! *types* into (join-reduction-observations @observations)))
@@ -20820,10 +20825,14 @@
 (defn- check-source-file! [file env opts]
   (binding [t/*cur-ns* (:ns file)]
     (let [ctx {:env env :file (env/with-source-class-imports file (:source-class-imports env))
-               :opts opts :locals {} :load-time? true}]
-      (doseq [form (:forms file)]
+               :opts opts :locals {} :load-time? true}
+          {:keys [row col] :as position} *observed-position*
+          ;; Branch evidence belongs to the top-level form the cursor is in.
+          without-evidence (when (and position (::capture-refinements opts))
+                             (update ctx :opts dissoc ::capture-refinements))]
+      (doseq [{:keys [pos] :as form} (:forms file)]
         (cancellation/checkpoint!)
-        (infer ctx form)))))
+        (infer (if (and without-evidence pos (not (position-covers? pos row col))) without-evidence ctx) form)))))
 
 (defn- check-with-cache! [file env opts key previous cache]
   (if (and (= key (:key previous)) (vector? (:diagnostics previous)) (map? (:escapes previous)))
@@ -20896,6 +20905,7 @@
     (binding [*diags* (atom (vec (map #(merge {:severity :error} %)
                                       (concat env-diags (:diagnostics guard-result) (:issues scope)))))
               *types* (when (or effects? (not (::diagnostics-only opts))) (atom []))
+              *observed-position* (when-not effects? type-query)
               *definitions* (when (and type-query (::capture-definitions opts)) (atom #{}))
               *reference-sites* (when (and type-query (:file type-query) (::capture-references opts) (not spec-references?))
                                   (volatile! {:targets #{} :uses {}}))

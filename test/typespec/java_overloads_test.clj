@@ -220,9 +220,10 @@
 (let [values (mapv inc [1 2])] (.indexOf ^PersistentVector values 2))
 (a/index (list 1 2))
 (inc (first (mapv str [1])))
-(subs (first (filterv string? [\"x\" 1])) 0)")
+(subs (first (filterv string? [\"x\" 1])) 0)
+(defn maybe-text [x] (subs (first (filterv string? [x 1])) 0))")
         issues (:diagnostics (check/check-files [client api] {}))]
-    (is (= [["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"] ["client.clj" 11 "TSP2531"]]
+    (is (= [["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2345"] ["client.clj" 12 "TSP2531"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 

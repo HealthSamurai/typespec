@@ -707,9 +707,9 @@
     (is (= [[8 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))
     (is (= ["(s/coll-of boolean? :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of keyword? :kind vector?)"
-            "(s/coll-of string? :kind vector? :max-count 2)"
+            "(s/coll-of [:string {:min 2, :max 2}] :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of keyword? :kind vector?)"
-            "(s/coll-of string? :kind vector? :max-count 2)"]
+            "(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7 9 10])))))
 
 (deftest into-keep-transducers-use-specs-from-another-namespace
@@ -2351,7 +2351,7 @@
 (defn labels [xs] (map-indexed (fn [i [label n]] (str (+ i n) (str/upper-case label))) xs))")]
     (is (empty? (codes result)) (pr-str (:diagnostics result)))
     (is (= ["(s/coll-of string? :kind seq? :min-count 1 :max-count 1)"
-            "(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
+            "(s/coll-of [:string {:min 4, :max 4}] :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "string?"

@@ -14,6 +14,22 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest literal-guard-atoms-agree-with-the-general-plan
+  (doseq [plan [[:predicate 'clojure.core/string?] [:predicate 'clojure.core/int?]
+                [:nil true] [:nil false]]
+          value [nil false 0 1N "text" :word]]
+    (let [type (if (nil? value) t/nil-t (t/lit value))]
+      (is (= (guards/split {} [:or [plan]] type) (guards/split {} plan type))))))
+
+(deftest equality-rejects-no-values-in-an-exact-integer-range
+  (let [last-long (bigint Long/MAX_VALUE)
+        singleton (t/fixed-int-range last-long (inc' last-long))
+        interval (t/fixed-int-range (dec' last-long) (inc' last-long))]
+    (is (= [Long/MAX_VALUE t/never]
+           ((juxt (comp :val first) second) (guards/split {} [:equal last-long] singleton))))
+    (is (= interval (second (guards/split {} [:equal last-long] interval))))
+    (is (= [t/never singleton] (guards/split {} [:equal (inc' last-long)] singleton)))))
+
 (deftest guard-compilation-bounds-the-complete-body
   (let [compiler {:resolve-head #(when (= :list (:op %)) (:val (first (:children %))))
                   :macro? (constantly false)}

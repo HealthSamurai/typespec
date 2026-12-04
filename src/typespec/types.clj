@@ -121,6 +121,9 @@
 
 (declare union ^:private join-java-map-content)
 
+(defn- join-equal-members [left right]
+  (if (identical? left right) left (union left right)))
+
 (defn- join-array-length [result left right]
   (let [bounds (fn [array]
                  (if-some [size (:array-length array)]
@@ -146,10 +149,22 @@
                 :union (recur (concat (:types x) more) seen out (or nullable? (:platform x)))
                 :never (recur more seen out nullable?)
                 (if-let [i (get seen shape)]
-                  ;; Preserve platform nil risk and retain facts shared by both paths.
+                  ;; Equal values can have different JVM types, including inside a collection.
                   (recur more seen
                          (update out i
                                  #(cond-> %
+                                    (and (:items x) (not (identical? (:items %) (:items x))))
+                                    (update :items (fn [items] (mapv join-equal-members items (:items x))))
+                                    (and (= :coll (:t x)) (not (identical? (:of %) (:of x))))
+                                    (update :of join-equal-members (:of x))
+                                    (and (= :map (:t x)) (not (identical? (:req %) (:req x))))
+                                    (update :req (fn [keys] (merge-with join-equal-members keys (:req x))))
+                                    (and (= :map (:t x)) (not (identical? (:opt %) (:opt x))))
+                                    (update :opt (fn [keys] (merge-with join-equal-members keys (:opt x))))
+                                    (and (= :map-of (:t x)) (not (identical? (:k %) (:k x))))
+                                    (update :k join-equal-members (:k x))
+                                    (and (= :map-of (:t x)) (not (identical? (:v %) (:v x))))
+                                    (update :v join-equal-members (:v x))
                                     (:platform x) (assoc :platform true)
                                     (not (:generic-failure x)) (dissoc :generic-failure)
                                     (and (::exact-jvm-class (meta %)) (not (::exact-jvm-class (meta x))))

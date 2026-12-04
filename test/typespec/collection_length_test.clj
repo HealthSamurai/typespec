@@ -1223,8 +1223,8 @@
     (is (= [[6 "TSP330-02"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"] [13 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["int?"
-            "(s/coll-of (s/coll-of int? :kind seq? :min-count 1 :max-count 3) :kind seq? :min-count 3 :max-count 3)"
+    (is (= ["1"
+            "(s/coll-of (t/or (s/coll-of #{1 2 3} :kind seq?) (s/coll-of #{3 4 5} :kind seq?) (s/coll-of 5 :kind seq?)) :kind seq? :min-count 3 :max-count 3)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of (s/coll-of t/never :kind seq? :max-count 0) :kind seq? :min-count 1)"]
            (mapv #(at r %) [5 7 8 9])))))
@@ -1375,17 +1375,28 @@
 (partition-by identity 42)
 (partition-by)
 (partition-by identity [1] :extra)
-(partition-by {1 nil 2 false} [1 1 2])")
+(partition-by {1 nil 2 false} [1 1 2])
+(count (partition-by identity [:clojure.core/none :next :next]))
+(count (into [] (partition-by identity) [:clojure.core/none :next :next]))
+(nth (partition-by odd? [1 3 2]) 2)
+(get (second (second (partition-by :group [{:group :a} {:group :b} {:group :b :value 1}]))) :value)
+(count (partition-by nil? [nil false nil]))
+(first (second (partition-by some? [nil false nil])))")
         ds (:diagnostics r)]
-    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"] [9 "TSP2554"]]
+    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"] [9 "TSP2554"] [13 "TSP330-02"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of (s/coll-of int? :kind seq? :min-count 1 :max-count 3) :kind seq? :min-count 1 :max-count 3)"
-            "int?"
+    (is (= ["(s/coll-of (t/or (s/coll-of #{1 3} :kind seq?) (s/coll-of 2 :kind seq?)) :kind seq?)"
+            "42"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
-            "(s/coll-of (s/coll-of int? :kind seq? :min-count 1 :max-count 3) :kind seq? :min-count 1 :max-count 3)"]
-           (mapv #(at r %) [2 3 4 5 10])))))
+            "(s/coll-of (t/or (s/coll-of 1 :kind seq?) (s/coll-of 2 :kind seq?)) :kind seq?)"
+            "2" "1"]
+           (mapv #(at r %) [2 3 4 5 10 11 12])))
+    (is (= ["1" "3" "false"] (mapv #(at r %) [14 15 16]))))
+  (let [items [:clojure.core/none :next :next]]
+    (is (= [[:clojure.core/none] [:next :next]] (mapv vec (partition-by identity items))))
+    (is (= [items] (into [] (partition-by identity) items)))))
 
 (deftest partition-by-preserves-spec-bounds-from-another-namespace
   (let [api (parse/parse-string
@@ -1791,7 +1802,7 @@
     (is (= [[5 "TSP2345"] [6 "TSP2554"] [14 "TSP2322"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["(s/coll-of int? :kind vector? :max-count 3)"
+    (is (= ["(s/coll-of #{2 3} :kind vector? :min-count 2 :max-count 2)"
             "(s/coll-of t/never :kind vector? :max-count 0)"
             "(s/coll-of t/never :kind vector? :max-count 0)"]
            (mapv #(at r %) [2 3 4])))))
@@ -1830,12 +1841,33 @@
     (is (= [[8 "TSP2345"] [9 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["(s/coll-of int? :kind seq? :max-count 3)"
-            "(s/coll-of int? :kind seq? :max-count 3)"
+    (is (= ["(s/coll-of #{2 3} :kind seq? :min-count 2 :max-count 2)"
+            "(s/coll-of #{2 3} :kind seq? :min-count 2 :max-count 2)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "t/unknown" "t/unknown"]
            (mapv #(at r %) (range 2 8))))))
+
+(deftest filtering-keeps-order-and-bounds-for-possible-results
+  (let [r (checked "(count (filterv some? [nil 2 false 3]))
+(second (remove nil? [nil false nil \"last\"]))
+(nth (filter string? [1 \"only\"]) 1)
+(count (filter (constantly false) [1 2 3]))
+(defn first-match {:t/sig '[(s/tuple (t/or #{:skip} #{\"maybe\"}) #{\"always\"} int?) :-> #{\"maybe\" \"always\"}]} [items]
+  (first (filterv string? items)))
+(defn many-options {:t/sig '[(s/tuple (s/nilable string?) (s/nilable string?) (s/nilable string?) (s/nilable string?) string? int?)
+                            :-> (s/coll-of string? :kind seq? :min-count 1 :max-count 5)]} [items]
+  (filter string? items))
+(filterv (fn [x] (pos? x)) [0 \"still tested\"])
+(filterv (throw (Exception.)) [])")]
+    (is (= [[4 "TSP330-02"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["3" "\"last\"" "0" "t/never"] (mapv #(at r %) [2 3 5 12]))))
+  (is (= [2 false 3] (filterv some? [nil 2 false 3])))
+  (is (= [false "last"] (vec (remove nil? [nil false nil "last"]))))
+  (is (= ["always" "maybe"]
+         (mapv #(first (filterv string? [% "always" 2])) [:skip "maybe"]))))
 
 (deftest into-vectors-adds-length-bounds
   (let [r (checked "(into [] [1 2])
@@ -2198,6 +2230,55 @@
   (is (= [7 "new"] (update [7] 4294967297N (fn [previous] (when (nil? previous) "new")))))
   (is (thrown? IndexOutOfBoundsException (update [7] 2 (constantly "out of range")))))
 
+(deftest partition-checks-complete-sequence-groups-and-reachable-padding
+  (let [r (checked "(defn accepts-seq {:t/sig '[(s/coll-of int? :kind seq?) :-> nil?]} [xs] nil)
+(accepts-seq (first (partition 2 [1 2 :extra])))
+(inc (second (first (partition 2 [1 \"bad\" :tail]))))
+(nth (partition 2 [1]) 0)
+(count (partition 2 1 [1 2 3]))
+(subs (second (last (partition 2 1 [\"end\"] [1 2 :tail]))) 0)
+(inc (second (last (partition 2 1 [\"end\"] [1 2 :tail]))))
+(partition 2 42)
+(partition 2)
+(first (partition 2 2 42 [7 \"complete\"]))
+(first (partition 2 2 42 [7]))
+(nth (first (partition 0 1 [1 2])) 0)
+(count (first (partition 3 3 nil [1])))
+(defn bounded {:t/sig '[(s/int-in 2 4) :-> (s/nilable string?)]} [width]
+  (first (nth (partition width 1 [1 \"ready\" :tail]) 1 nil)))")]
+    (is (= [[4 "TSP2345"] [5 "TSP330-02"] [8 "TSP2345"] [9 "TSP2345"] [10 "TSP2554"]
+            [12 "TSP2345"] [13 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["2" "1"] (mapv #(at r %) [6 14]))))
+  (is (= [[1 2] [2 :tail] [:tail "end"]] (mapv vec (partition 2 1 ["end"] [1 2 :tail]))))
+  (is (instance? clojure.lang.LazySeq (first (partition 2 [1 2 :extra]))))
+  (is (thrown? IllegalArgumentException (second (first (partition 2 2 42 [7]))))))
+
+(deftest partition-family-checks-fixed-apply-tails-and-respects-rebinding
+  (let [r (checked "(second (first (apply partition [2 [1 \"ready\" :extra]])))
+(first (second (apply partition-all 2 1 [[1 \"ready\" :extra]])))
+(first (second (apply partitionv 2 [1 [1 \"ready\" :extra]])))
+(nth (first (apply partitionv-all 2 [[1 \"ready\" :extra]])) 1)
+(inc (second (first (apply partition [2 [1 \"bad\"]]))))
+(apply partition [2])
+(apply partition [2 42])
+(let [groups partition] (second (first (groups 2 [1 \"aliased\"]))))
+(let [groups partition-all] (last (first (apply groups [2 [1 \"aliased\"]]))))
+(let [groups partitionv] (inc (second (first (groups 2 [1 \"bad\"])))))")
+        rebound (checked "(partition 2 [1 2 3])
+(apply partition [2 [1 2 3]])
+(with-redefs [partition (fn [& _] :changed)] (partition 2 []))
+(let [partition (fn [_ _] :local)] (partition 2 []))")]
+    (is (= ["\"ready\"" "\"ready\"" "\"ready\"" "\"ready\"" "\"aliased\"" "\"aliased\""]
+           (mapv #(at r %) [2 3 4 5 9 10])))
+    (is (= [[6 "TSP2345"] [7 "TSP2554"] [8 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= [[3 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics rebound)))
+        (pr-str (:diagnostics rebound)))
+    (is (= ["t/unknown" "t/unknown" ":local"] (mapv #(at rebound %) [2 3 5])))))
+
 (deftest partitionv-padding-preserves-positions-and-requires-seq-only-when-used
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef padded :args (s/cat :items (s/tuple int?)))
@@ -2556,13 +2637,104 @@
 (keep-indexed (fn [_ x] (inc x)) [\"wrong\"])
 (keep-indexed identity 42)
 (keep-indexed)")]
-    (is (= ["(s/coll-of int? :kind seq? :min-count 2 :max-count 2)" "boolean?"
-            "nil?" "string?" "nil?"]
+    (is (= ["(s/coll-of int? :kind seq? :min-count 2 :max-count 2)" "false"
+            "nil?" "\"word\"" "nil?"]
            (mapv #(at r %) (range 2 7))))
     (is (= [[7 "TSP2554"] [8 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= [false "word"] (vec (keep-indexed (fn [i x] (case i 0 nil 1 false x)) [0 1 "word"]))))
   (is (thrown? clojure.lang.ArityException (first (keep-indexed inc [1])))))
+
+(deftest lazy-mapping-keeps-short-tuple-positions
+  (let [r (checked "(second (map-indexed (fn [i x] (if (zero? i) (inc x) x)) [1 \"tail\"]))
+(first (keep (fn [x] (when (string? x) x)) [nil 1 \"tail\"]))
+(first (keep :name [{:id 1} {:name \"ok\"}]))
+(second (keep-indexed (fn [i x] (case i 0 nil 1 false x)) [0 1 \"word\"]))
+(count (keep-indexed (fn [i x] (case i 0 nil 1 false x)) [0 1 \"word\"]))
+(let [flag (boolean (System/getProperty \"typespec-fixture\"))]
+  (count (keep-indexed (fn [i x] (case i 0 nil 1 (when flag x) x)) [0 false :tail])))
+(first (map-indexed (fn [i _] i) [0 1 2 3 4 5 6 7 8]))
+(map-indexed (throw (Exception.)) [])
+(nth (keep :name [{:id 1} {:name \"ok\"}]) 1)
+(map-indexed (fn [i x] (if (zero? i) x (inc x))) [1 \"bad\"])
+(keep-indexed (fn [i x] (case i 0 x 1 x 2 :unreachable x)) [1 2])
+(second (into [] (keep-indexed (fn [i x] (case i 0 nil 1 false x))) [0 1 \"word\"]))
+(second (sequence (map-indexed (fn [i x] (if (zero? i) (inc x) x))) [1 \"tail\"]))
+(s/def ::name string?)
+(defn count-names {:t/sig '[(s/keys :opt-un [::name]) :-> (s/int-in 1 3)]} [m]
+  (count (keep :name [m {:id 1} {:name \"ok\"}])))")]
+    (is (= ["\"tail\"" "\"tail\"" "\"ok\"" "\"word\"" "2" "#{1 2}"
+            "int?" "t/never" "\"word\"" "\"tail\""]
+           (mapv #(at r %) [2 3 4 5 6 7 9 10 14 15])))
+    (is (= [[11 "TSP330-02"] [12 "TSP2345"] [13 "TSP2678"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest keep-retains-positions-around-optional-results
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (keep (fn [x] (if (= x :maybe) (when p x) x)) [:head :maybe 9])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (keep (fn [x] (if (= x :maybe) (when p x) x)) [:head :maybe 9])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (nth (keep (fn [x] (if (= x :maybe) (when p x) x)) [:head :maybe 9]) 2 :absent))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (keep-indexed (fn [i x] (case i 0 (when p x) 1 nil x)) [false 42 :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (last (sequence (keep-indexed (fn [i x] (case i 0 (when p x) 1 nil x))) [false 42 :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (into [] (keep-indexed (fn [i x] (case i 0 (when p x) 1 nil x))) [false 42 :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (count (into [] (keep-indexed (fn [i x] (case i 0 x 1 nil (when p x)))) [:head :drop :a :b :c :d])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep-indexed (fn [i x] (case i 0 (when p x) 1 nil x))) (drop 2)) [false 42 :end])))
+(s/def ::value (s/nilable string?))
+(defn first-identity {:t/sig '[(s/tuple #{:head} ::value #{:end}) :-> #{:head}]} [xs]
+  (first (keep identity xs)))
+(defn first-lookup {:t/sig '[(s/keys :opt-un [::value]) :-> #{:head}]} [m]
+  (first (keep :value [{:value :head} m {:value :end}])))
+(defn first-lookup-xf {:t/sig '[(s/keys :opt-un [::value]) :-> #{:head}]} [m]
+  (first (sequence (keep :value) [{:value :head} m {:value :end}])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (into [] (keep (fn [x] (if (= x :maybe) (when p x) x))) [:head :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (nth (keep-indexed (fn [i x] (case i 0 (when p x) 1 nil x)) [false 42 :end]) 1))")]
+    (is (= [[28 "TSP330-02" "index 1 may be out of bounds for length 1"]]
+           (mapv (juxt (comp :row :pos) :code :message) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= [":head" "#{9 :maybe}" "#{:absent 9}" "(s/nilable :end)"
+            ":end" "#{:end false}" "(s/int-in 1 6)" "nil?" ":head" ":end"]
+           (mapv #(at r %) (concat (range 2 17 2) [25 27]))))))
+
+(deftest slicing-transducers-retain-alternative-layouts
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (drop 1)) [:head :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (last (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (drop 1) (take 2)) [:head :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\")) k (take-nth -2)]
+  (second (sequence (comp (keep-indexed (fn [i x] (case i 1 (when p x) x))) k) [:head false :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (take 1) (map-indexed (fn [i _] i))) [:head :maybe :end])))
+(defn bounded-drop {:t/sig '[(s/int-in 1 3) boolean? :-> #{:maybe :tail :end}]} [n p]
+  (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (drop n)) [:head :maybe :tail :end])))
+(defn bounded-nth {:t/sig '[(s/int-in 2 4) boolean? :-> #{:two :three :four}]} [n p]
+  (second (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (take-nth n)) [:head :maybe :two :three :four])))
+(defn clamped-take {:t/sig '[(s/int-in 2000000000 2000000002) boolean? :-> #{:head}]} [n p]
+  (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (take n)) [:head :maybe :end])))
+(defn bounded-by-budget {:t/sig '[(s/int-in 1 6) boolean? :-> (s/int-in 1 6)]} [n p]
+  (count (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (take n)) [:head :maybe :c :d :e])))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["#{:end :maybe}" ":end" "(s/nilable :end)" "0"]
+           (mapv #(at r %) [2 4 6 8])))))
+
+(deftest sliced-layouts-preserve-jvm-number-alternatives
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (instance? Long (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p 1N) 1))) (take 1)) [:maybe :tail]))))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (instance? Long (first (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p [1N]) [1]))) (take 1)) [:maybe :tail])))))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (instance? Long (:value (first (into [] (comp (keep (fn [x] (if (= x :maybe) (when p {:value 1N}) {:value 1}))) (take 1)) [:maybe :tail])))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["boolean?" "boolean?" "boolean?"] (mapv #(at r %) [2 4 6])))))
 
 (deftest dedupe-removes-only-consecutive-repeats
   (let [r (checked "(second (dedupe [\"a\" \"a\" \"b\" \"a\"]))
@@ -2720,6 +2892,92 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
     (is (= ["2" "\"keep\"" "nil?" "\"first\""] (mapv #(at r %) (range 2 6))))))
+
+(deftest while-operations-keep-types-at-each-possible-cut
+  (let [r (checked "(s/def ::items (s/tuple (t/or int? string?) #{2} #{\"tail\"}))
+(defn number-head {:t/sig '[::items :-> number?]} [items]
+  (first (drop-while string? items)))
+(defn wrong-head {:t/sig '[::items :-> string?]} [items]
+  (first (drop-while string? items)))
+(defn suffix-second {:t/sig '[::items :-> #{2 \"tail\"}]} [items]
+  (second (second (split-with string? items))))
+(defn suffix-size {:t/sig '[::items :-> #{2 3}]} [items]
+  (count (second (split-with string? items))))
+(defn prefix-second {:t/sig '[(s/tuple (t/or int? string?) #{\"kept\"} int?) :-> (s/nilable #{\"kept\"})]} [items]
+  (second (take-while string? items)))")
+        rebound (checked "(with-redefs [split-with (fn [_ _] :changed)]
+  (split-with string? [1 2]))")]
+    (is (= [[6 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= "(t/or int? 2)" (main/type-at r "length.clj" 4 3)))
+    (is (= "t/unknown" (main/type-at rebound "length.clj" 3 3))))
+  (is (= [[nil [1 2 "tail"]] ["start" [2 "tail"]]]
+         (mapv (fn [items]
+                 [(first (take-while string? items)) (vec (drop-while string? items))])
+               [[1 2 "tail"] ["start" 2 "tail"]])))
+  (let [calls (atom 0)
+        pred (every-pred string? (fn [_] (odd? (swap! calls inc))))
+        [prefix suffix] (split-with pred ["word" 1])]
+    (is (= ["word"] (vec prefix)))
+    (is (= ["word" 1] (vec suffix)))))
+
+(deftest while-operations-check-predicate-arguments-through-the-first-rejection
+  (let [r (checked "(defn one? {:t/sig '[int? :-> boolean?]
+                            :t/guard '{:type #{1} :mode :checked :two-sided true}} [x]
+  (= 1 x))
+(first (take-while one? [1 0 \"untested\"]))
+(second (drop-while one? [1 0 \"untested\"]))
+(first (second (split-with one? [1 0 \"untested\"])))
+(take-while one? [1 \"tested\" 0])
+(defn uncertain {:t/sig '[(s/tuple int? int? string?) :-> any?]} [items]
+  (drop-while one? items))
+(defn either-cut {:t/sig '[(t/or (s/tuple (s/int-in 0 1) string?)
+                                 (s/tuple (s/int-in -1 0) keyword?)) :-> any?]} [items]
+  (split-with one? items))
+(defn may-reach-tail {:t/sig '[(t/or (s/tuple (s/int-in 0 1) string?)
+                                      (s/tuple (s/int-in 1 2) keyword?)) :-> any?]} [items]
+  (take-while one? items))")]
+    (is (= [[8 "TSP2345"] [10 "TSP2345"] [16 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["1" "\"untested\"" "0"] (mapv #(at r %) [5 6 7]))))
+  (let [one? (fn [x]
+               (when-not (int? x) (throw (IllegalArgumentException. "integer required")))
+               (= 1 x))]
+    (is (= [1] (vec (take-while one? [1 0 "untested"]))))
+    (is (= [0 "untested"] (vec (drop-while one? [1 0 "untested"]))))
+    (is (= [[1] [0 "untested"]] (mapv vec (split-with one? [1 0 "untested"]))))
+    (is (thrown? IllegalArgumentException (doall (take-while one? [1 "tested" 0]))))))
+
+(deftest some-and-every-predicates-stop-on-their-respective-branches
+  (let [r (checked "(defn one? {:t/sig '[int? :-> boolean?]
+                            :t/guard '{:type #{1} :mode :checked :two-sided true}} [x]
+  (= 1 x))
+(some one? [0 1 \"untested\"])
+(every? one? [1 0 \"untested\"])
+(not-any? one? [0 1 \"untested\"])
+(not-every? one? [1 0 \"untested\"])
+(some one? [0 \"tested\" 1])
+(every? one? [1 \"tested\" 0])
+(defn maybe-some {:t/sig '[(s/nilable (s/tuple (s/int-in 1 2) string?)) :-> (s/nilable true?)]} [items]
+  (some one? items))
+(defn maybe-every {:t/sig '[(s/nilable (s/tuple (s/int-in 0 1) string?)) :-> boolean?]} [items]
+  (every? one? items))")]
+    (is (= [[9 "TSP2345"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["true" "false" "false" "true"] (mapv #(at r %) (range 5 9))))
+    (is (= ["(s/nilable true)" "boolean?"]
+           (mapv #(main/type-at r "length.clj" % 3) [12 14]))))
+  (let [one? (fn [x]
+               (when-not (int? x) (throw (IllegalArgumentException. "integer required")))
+               (= x 1))]
+    (is (= [true false false true]
+           [(some one? [0 1 "untested"])
+            (every? one? [1 0 "untested"])
+            (not-any? one? [0 1 "untested"])
+            (not-every? one? [1 0 "untested"])]))))
 
 (deftest literal-strings-preserve-bounds-under-sequence-operations
   (let [r (checked "(first \"ab\")
@@ -4849,7 +5107,9 @@
 (s/fdef grow :args (s/cat :xs (s/coll-of int? :kind vector? :max-count 1)) :ret any?)
 (defn grow [xs] (capped (conj xs 2)))
 (s/fdef filtered :args (s/cat :xs (s/coll-of string? :kind vector? :min-count 1)) :ret string?)
-(defn filtered [xs] (str/upper-case (first (filter identity xs))))")]
+(defn filtered [xs] (str/upper-case (first (filter identity xs))))
+(s/fdef possibly-empty :args (s/cat :xs (s/coll-of string? :kind vector? :min-count 1)) :ret string?)
+(defn possibly-empty [xs] (str/upper-case (first (filter #(= % \"\") xs))))")]
     (is (= ["TSP2345" "TSP330-01" "TSP2531"] (codes r)) (pr-str (:diagnostics r)))))
 
 (deftest nth-selects-finite-indices-from-spec-and-control-flow

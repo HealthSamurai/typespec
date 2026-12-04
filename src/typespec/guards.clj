@@ -451,7 +451,10 @@
     (cond
       (#{:lit :nil} (:t leaf)) (if (= value (:val leaf)) [leaf t/never] [t/never leaf])
       (and (= :boolean (:name leaf)) (boolean? value)) [target (t/lit (not value))]
-      integer-match [integer-match leaf]
+      integer-match [integer-match (if (and (not= t/never integer-match)
+                                            (= (:int-range leaf) [value (inc' value)]))
+                                     t/never
+                                     leaf)]
       (and (= :prim (:t leaf)) (not (t/sub? env target leaf))) [t/never leaf]
       :else [target leaf])))
 
@@ -597,9 +600,7 @@
               [(if (proves? env leaf expected) leaf expected) leaf]
               [leaf leaf]))))
 
-(defn split
-  "Return [truthy-type falsy-type]. Exhausting the budget retains the input on both paths."
-  [env plan input]
+(defn- split-plan [env plan input]
   (let [budget (volatile! 256)]
     (letfn [(position-parts [member index plan active]
               (if-let [items (when (= :coll (:t member)) (:items member))]
@@ -649,6 +650,14 @@
                                         members)]
                         [(apply t/union (map first parts)) (apply t/union (map second parts))]))))))]
       (run plan input #{}))))
+
+(defn split
+  "Return [truthy-type falsy-type]. Exhausting the budget retains the input on both paths."
+  [env plan input]
+  (if (and (#{:lit :nil} (:t input)) (not (:platform input))
+           (#{:predicate :nil} (first plan)))
+    (mapv t/union (atoms env plan input))
+    (split-plan env plan input)))
 
 (defn apply-summary [env {:keys [mode plan domain target]} input]
   (if (or (= t/unknown domain) (proves? env input domain))

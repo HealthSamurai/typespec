@@ -40,6 +40,7 @@
 (def ^:dynamic *spec-uses* nil)
 (def ^:dynamic *ignores* nil)
 (def ^:dynamic *trust* nil)
+(def ^:dynamic ^:private *positional-cases* nil)
 (def ^:dynamic *rets* nil)
 
 (def ^:private map-path-budget 256)
@@ -479,6 +480,21 @@
                                     (keys (:req (first em)))))]
           [k (and (contains? (:opt source) k) (not= t/never (get-in source [:opt k])))])))))
 
+(defn- compatible-collection-kind? [source target]
+  (and (= :coll (:t source) (:t target))
+       (or (nil? (:kind target)) (= (:kind source) (:kind target))
+           (and (= :sequential (:kind target)) (#{:seq :vector :sequential} (:kind source))))))
+
+(defn- collection-union-length-problem [members target]
+  (when (and (:items target)
+             (every? :items members)
+             (every? #(compatible-collection-kind? % target) members)
+             (some #(not (length/subset? % target)) members))
+    (let [bounds (map length/bounds members)
+          lower (apply min (map first bounds))
+          upper (when (every? second bounds) (apply max (map second bounds)))]
+      ["TSP330-01" (length-message (length/with-bounds {} lower upper) target)])))
+
 (defn- collection-problem [ctx actual expected]
   (let [env (:env ctx)
         am (t/members env actual)
@@ -492,8 +508,11 @@
         a (:items source)
         e (:items target)
         packed? (and (= :sequential (:kind target)) (#{:seq :vector :sequential} (:kind source)))]
-    (when (= 1 (count am) (count em))
+    (when (= 1 (count em))
       (cond
+        (next am) (when-not (some? (:counted-max (first em)))
+                    (collection-union-length-problem am target))
+
         (and a e (or packed? (= :vector (:kind source) (:kind target))))
         (let [label (if packed? "sequence" "vector")]
           (if (not= (count a) (count e))
@@ -505,8 +524,7 @@
                                                        " is not assignable to " (show-ref ctx target))])))
                                 a))))
 
-        (and (= :coll (:t source) (:t target))
-             (or packed? (nil? (:kind target)) (= (:kind source) (:kind target)))
+        (and (compatible-collection-kind? source target)
              (or (length/constrained? target) (and e (length/constrained? source)))
              (not (length/subset? source target)))
         ["TSP330-01" (length-message source target)]
@@ -4062,8 +4080,25 @@
   {:t :fn :arities [{:params [map-entry-input-type] :ret t/unknown
                      :deferred-call {:op :entry-position :operator operator}}]})
 
+(def ^:private partition-heads '#{partition partitionv partition-all partitionv-all})
+
+(defn- partition-all-head? [head]
+  (contains? '#{partition-all partitionv-all} head))
+
+(def ^:private partition-callable-types
+  (let [n (t/prim :number)
+        source t/seqable-type]
+    (into {} (for [head partition-heads
+                   :let [operator (symbol "clojure.core" (name head))
+                         groups (if (partition-all-head? head) [n] [n n t/any source])]]
+               [operator {:t :fn :arities (mapv (fn [params]
+                                                 {:params params :ret t/unknown
+                                                  :deferred-call {:op :partition :operator operator}})
+                                               [[n source] [n n source] groups])}]))))
+
 (def ^:private collection-callable-types
-  {'clojure.core/get
+  (into partition-callable-types
+   {'clojure.core/get
    {:t :fn :arities [{:params [t/any t/any] :ret t/unknown :deferred-call {:op :get}}
                      {:params [t/any t/any t/any] :ret t/unknown :deferred-call {:op :get}}]}
    'clojure.core/seq
@@ -4094,7 +4129,7 @@
    (update (get core/table 'clojure.core/range) :arities
            #(mapv (fn [arity] (assoc arity :deferred-call {:op :range :fallback (:ret arity)})) %))
    'clojure.core/key (entry-reader-type 'clojure.core/key)
-   'clojure.core/val (entry-reader-type 'clojure.core/val)})
+   'clojure.core/val (entry-reader-type 'clojure.core/val)}))
 
 (defn- builtin-var-type [ctx sym]
   (or (get arithmetic-operator-types sym)
@@ -5394,21 +5429,23 @@
   (check-tag-resolution! ctx params :return)
   (let [env (:env ctx)
         file (:file ctx)
+        contracts (seq contracts)
+        single (when-not (next contracts) (first contracts))
         kwargs (when (= :map (:op rest)) (env/pattern-type env file rest))
-        ptypes (mapv (fn [i p]
-                       (if (seq contracts)
-                         (apply t/union (map #(nth (:params %) i) contracts))
-                         (env/pattern-type env file p)))
-                     (range) fixed)
-        c (reduce (fn [c [i p ty]]
-                    (let [bound (cond-> (dissoc (bind-pattern (assoc c ::declared-hint? (empty? contracts)) p ty)
-                                                ::declared-hint?)
-                                  (and (seq contracts) (= :sym (:op p)))
-                                  (assoc-in [:contextual-params (:val p)] {:source :callback :parameter (inc i) :type ty}))]
-                      (when (seq contracts)
-                        (record! bound p (get-in bound [:locals (:val p)] ty)))
-                      bound))
-                  (dissoc ctx ::binding-stop) (map vector (range) fixed ptypes))
+        ptypes (cond
+                 (and single (= (count fixed) (count (:params single)))) (mapv t/union (:params single))
+                 contracts (mapv (fn [i] (apply t/union (map #(nth (:params %) i) contracts))) (range (count fixed)))
+                 :else (mapv #(env/pattern-type env file %) fixed))
+        c (reduce-kv (fn [c i p]
+                       (let [ty (nth ptypes i)
+                             bound (cond-> (dissoc (bind-pattern (assoc c ::declared-hint? (nil? contracts)) p ty)
+                                                   ::declared-hint?)
+                                     (and contracts (= :sym (:op p)))
+                                     (assoc-in [:contextual-params (:val p)] {:source :callback :parameter (inc i) :type ty}))]
+                         (when contracts
+                           (record! bound p (get-in bound [:locals (:val p)] ty)))
+                         bound))
+                     (dissoc ctx ::binding-stop) fixed)
         c (cond-> c (and reader? (seq ptypes)) (bind '% (first ptypes)))
         rest-of (when (and rest (not kwargs))
                   (if (seq contracts)
@@ -5426,8 +5463,8 @@
             c)
         return-hint (env/hint-type file params)
         expected-result (or return-hint
-                            (when (seq contracts)
-                              (callback-signature ctx (apply t/union (map :ret contracts)))))
+                            (when (and contracts (not (identical? t/unknown (:ret single))))
+                              (callback-signature ctx (if single (t/union (:ret single)) (apply t/union (map :ret contracts))))))
         {:keys [forms pre tests]} (env/function-conditions params body)
         facts (when (seq tests)
                 (env/pre-facts env (assoc file :locals (set (keys (:locals ctx)))) params body))
@@ -5475,9 +5512,8 @@
     ;; also use other arities implemented by the function.
     (if expected (vary-meta expected assoc ::recursive-callback-shape shape) shape)))
 
-(defn- infer-callback [ctx node expected & [{:keys [bodies checked-branches finishing?]}]]
-  (let [bodies (or bodies (fn-bodies node))
-        shapes (mapv (fn [i {:keys [fixed rest]}]
+(defn- infer-dispatched-callback [ctx node expected bodies {:keys [checked-branches finishing?]}]
+  (let [shapes (mapv (fn [i {:keys [fixed rest]}]
                        {:i i :params (vec (repeat (count fixed) t/unknown)) :rest (when rest t/unknown)})
                      (range) bodies)
         positional? (not-any? #(= :map (:op (:rest %))) bodies)
@@ -5536,6 +5572,20 @@
           (and positional? (= 1 (count targets) (count shapes)) (nil? (first plans)) (not (:rest (first targets))))
           (vary-meta assoc ::callback-arity-error
                      [(count (:params (first targets))) (count (:params (first shapes)))]))))))
+
+(defn- infer-callback [ctx node expected & [options]]
+  (let [bodies (or (:bodies options) (fn-bodies node))
+        targets (:arities expected)
+        target (first targets)
+        branch (first bodies)]
+    (if (and (::actual-call (meta expected)) (nil? options)
+             (= 1 (count bodies) (count targets))
+             (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node)))))
+             (nil? (:rest branch)) (nil? (:rest target))
+             (= (count (:fixed branch)) (count (:params target))))
+      (let [arity (infer-fn-branch (dissoc ctx :recur-target :load-time?) branch [target])]
+        (with-meta {:t :fn :arities [arity]} {::t/dispatch true ::t/native-closure true}))
+      (infer-dispatched-callback ctx node expected bodies options))))
 
 (defn- infer-fn [ctx node arg-types]
   (infer-callback ctx node (when arg-types (direct-callback-context (vec arg-types) false))))
@@ -5600,49 +5650,59 @@
   (when (and (= :fn t) (empty? arities) ret (not= :unknown (:t ret)))
     ret))
 
+(defn- callback-argument-mismatch [ctx {:keys [params rest]} args without-nil?]
+  (let [env (:env ctx)]
+    (loop [remaining (seq args), fixed (seq params)]
+      (when remaining
+        (let [actual (first remaining)
+              expected (if fixed (first fixed) rest)]
+          (if (and expected (let [effective (eff ctx actual)]
+                              (not (t/sub? env (if without-nil? (t/remove-nil env effective) effective) expected))))
+            [actual expected]
+            (recur (next remaining) (next fixed))))))))
+
 (defn- apply-type
   "Result of calling a function type with these argument types; mismatches are reported at `at`."
   [ctx ftype arg-types at label & [require-match?]]
   (if (= :all (:t ftype))
-    (call-generic ctx at label ftype nil arg-types)
+    (call-generic ctx at (or label (parse/unparse at)) ftype nil arg-types)
     (if-let [fits (seq (matching-arities ftype (count arg-types)))]
-    (let [bad (fn [ar] (first (for [[a p] (map vector arg-types (concat (:params ar) (repeat (:rest ar))))
-                                    :when (and p (not (t/sub? (:env ctx) (eff ctx a) p)))]
-                                [a p])))
-          env (:env ctx)
-          vague? (some #(#{:unknown :any} (:t (t/resolve-t env %))) arg-types)
-          ok (remove bad fits)
-          bad-non-nil (fn [ar] (first (for [[a p] (map vector arg-types (concat (:params ar) (repeat (:rest ar))))
-                                            :when (and p (not (t/sub? env (t/remove-nil env (eff ctx a)) p)))]
-                                        a)))
-          nil-ok (remove bad-non-nil fits)
-          ar (or (if vague? (last ok) (first ok)) (first nil-ok) (last fits))]
-      (or (when-not (seq ok) (split-unary-overload ctx at ftype fits (repeat at) arg-types))
-          (do
-            (when-let [[a p] (bad ar)]
-              (if (seq nil-ok)
-                (report! ctx at "TSP2531" (str label " takes " (show-ref ctx p) ", but may get nil: " (show-ref ctx a)))
-                (let [result (t/sub-result env (eff ctx a) p)]
-                  (if (= :inconclusive (:status result))
-                    (let [[code msg extra] (incomplete-problem ctx a p result)]
-                      (apply report! ctx at code msg (mapcat identity extra)))
-                    (report! ctx at "TSP2345" (str label " takes " (show-ref ctx p) ", but gets " (show-ref ctx a)))))))
-            (let [multiple? (and (::t/written-overloads (meta ftype)) (next ok))
-                  result (cond
-                           multiple? (written-overload-result ctx at ok arg-types vague?)
-                           (ambiguous-overload-return? vague? ok ar) t/unknown
-                           (seq ok) (or (specialize-call-return ctx at ar arg-types) t/unknown)
-                           require-match? t/unknown
-                           :else (:ret ar))]
-              (if (and (never-type? env result)
-                       (or (empty? ok)
-                           (not-every? #(call-arguments-proved? ctx % at (repeat at) arg-types)
-                                       (if multiple? ok [ar]))))
-                (t/unknown-from :unproved-never)
-                result)))))
-    (if (seq (:arities ftype))
-      (do (report! ctx at "TSP2554" (str label " is called with " (count arg-types) " argument(s)")) t/unknown)
-      (or (return-type-without-arity ftype) t/unknown)))))
+      (let [env (:env ctx)
+            matches (if (next fits)
+                      (seq (remove #(callback-argument-mismatch ctx % arg-types false) fits))
+                      (when-not (callback-argument-mismatch ctx (first fits) arg-types false) fits))]
+        (if matches
+          (let [vague? (and (next matches) (some #(#{:unknown :any} (:t (t/resolve-t env %))) arg-types))
+                arity (if vague? (last matches) (first matches))
+                multiple? (and (::t/written-overloads (meta ftype)) (next matches))
+                result (cond
+                         multiple? (written-overload-result ctx at matches arg-types vague?)
+                         (ambiguous-overload-return? vague? matches arity) t/unknown
+                         :else (or (specialize-call-return ctx at arity arg-types) t/unknown))]
+            (if (and (never-type? env result)
+                     (if multiple?
+                       (not-every? #(call-arguments-proved? ctx % at (repeat at) arg-types) matches)
+                       (not (call-arguments-proved? ctx arity at (repeat at) arg-types))))
+              (t/unknown-from :unproved-never)
+              result))
+          (or (split-unary-overload ctx at ftype fits (repeat at) arg-types)
+              (let [nil-match (first (remove #(callback-argument-mismatch ctx % arg-types true) fits))
+                    arity (or nil-match (last fits))]
+                (when-let [[actual expected] (callback-argument-mismatch ctx arity arg-types false)]
+                  (if nil-match
+                    (report! ctx at "TSP2531" (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
+                                                  ", but may get nil: " (show-ref ctx actual)))
+                    (let [checked (t/sub-result env (eff ctx actual) expected)]
+                      (if (= :inconclusive (:status checked))
+                        (let [[code msg extra] (incomplete-problem ctx actual expected checked)]
+                          (apply report! ctx at code msg (mapcat identity extra)))
+                        (report! ctx at "TSP2345" (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
+                                                      ", but gets " (show-ref ctx actual)))))))
+                (if require-match? t/unknown (uncertain-call-return ctx (:ret arity)))))))
+      (if (seq (:arities ftype))
+        (do (report! ctx at "TSP2554" (str (or label (parse/unparse at)) " is called with " (count arg-types) " argument(s)"))
+            t/unknown)
+        (or (return-type-without-arity ftype) t/unknown)))))
 
 (defn- checked-sequence-position [ctx node label input index]
   (let [input (eff ctx input)]
@@ -5719,10 +5779,16 @@
   (when (and (= :lit t) (not platform) (integer? val))
     (t/lit (predicate val))))
 
+(defn- literal-nil-test [matches-nil? {:keys [t platform]}]
+  (when (and (#{:nil :lit} t) (not platform))
+    (t/lit (= matches-nil? (= :nil t)))))
+
 (def ^:private unary-callback-refiners
   {'int? fixed-int-result
    'even? (partial integer-literal-result even?)
    'odd? (partial integer-literal-result odd?)
+   'nil? (partial literal-nil-test true)
+   'some? (partial literal-nil-test false)
    'identity identity
    'parse-long (partial parsed-string-member parse-long t/lit)
    'parse-double (partial parsed-string-member parse-double parsed-double-type)
@@ -5787,11 +5853,13 @@
             t/unknown)
 
         :else
-        (let [label (parse/unparse fnode)
-              result (or (assoc-callback-result ctx fnode arg-types)
-                         (callable-data-result ctx fnode fnode label ty
-                                               (repeat (count arg-types) fnode) arg-types)
-                         (apply-type ctx ty arg-types fnode label require-match?))]
+        (let [result (or (assoc-callback-result ctx fnode arg-types)
+                         (if (and (= :fn (:t ty)) (::t/native-closure (meta ty)))
+                           (apply-type ctx ty arg-types fnode nil require-match?)
+                           (let [label (parse/unparse fnode)]
+                             (or (callable-data-result ctx fnode fnode label ty
+                                                       (repeat (count arg-types) fnode) arg-types)
+                                 (apply-type ctx ty arg-types fnode label require-match?)))))]
           (refine-callback-result ctx fnode arg-types result))))))
 
 (defn- function-shape [ctx ty]
@@ -9833,6 +9901,23 @@
                             (or (count-equality-contexts active test size) [active active]))
                           false))
 
+(defn- report-impossible-case-labels! [ctx type labels members]
+  (doseq [label labels :when (not (some #(= (:val label) (:val %)) members))]
+    (report! ctx label "TSP2678" (str (pr-str (:val label)) " is not a possible value of " (show-ref ctx type)
+                                    (hint-suffix (:val label) (map :val members))))))
+
+(defn- check-case-labels! [ctx node type labels members closed?]
+  (if *positional-cases*
+    (when-not (:quiet ctx)
+      ;; A label is impossible only if none of the callback invocations can reach it.
+      (vswap! *positional-cases* update [(:file (:file ctx)) (:pos node)]
+              (fn [previous]
+                (cond
+                  (or (not closed?) (= ::open previous)) ::open
+                  previous (-> previous (update :type t/union type) (update :members into members))
+                  :else {:ctx ctx :type type :labels labels :members (vec members)}))))
+    (when closed? (report-impossible-case-labels! ctx type labels members))))
+
 (defmethod special 'case [ctx node _]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -9865,13 +9950,10 @@
                                              (some #(contains? labels (:val %)) members) base)]
                           (infer-with-expected branch-ctx branch expected)
                           t/never))]
-    (when closed?
-      (doseq [l labels :when (not (some #(= (:val l) (:val %)) members))]
-        (report! ctx l "TSP2678" (str (pr-str (:val l)) " is not a possible value of " (show-ref ctx tty)
-                                      (hint-suffix (:val l) (map :val members)))))
-      (when (and (not default?) (seq missing))
-        (report! ctx node "TSP8001" (str "case is not exhaustive: " (str/join ", " (map #(pr-str (:val %)) missing))
-                                        (if (next missing) " are" " is") " not handled"))))
+    (check-case-labels! ctx node tty labels members closed?)
+    (when (and closed? (not default?) (seq missing))
+      (report! ctx node "TSP8001" (str "case is not exhaustive: " (str/join ", " (map #(pr-str (:val %)) missing))
+                                      (if (next missing) " are" " is") " not handled")))
     (apply t/union
            (concat
             (for [[c branch] pairs
@@ -12273,6 +12355,8 @@
            clojure.core/unreduced
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
+(declare ^:private partition-call)
+
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
     :naming (if (stable-collection-callable? ctx operator)
@@ -12338,6 +12422,9 @@
     :count (if (stable-collection-callable? ctx 'clojure.core/count)
              (or (checked-count ctx (first args)) (:fallback descriptor))
              t/unknown)
+    :partition (if (stable-collection-callable? ctx operator)
+                 (partition-call ctx node (symbol (name operator)) (vec (repeat (count args) node)) args)
+                 t/unknown)
     :unary-identity (if (or (:guards-disabled? ctx)
                             (get-in ctx [:env :var-declarations operator :root-may-change?]))
                       t/unknown
@@ -12587,6 +12674,11 @@
 
 (declare ^:private set-overlap-result)
 
+(def ^:private apply-constructors
+  (into '#{vector list str hash-map array-map hash-set merge merge-with dissoc assoc assoc-in get-in conj update
+           update-in concat map juxt sorted-map sorted-map-by}
+        partition-heads))
+
 (defn- set-overlap-head [ctx node]
   (when (and (empty? (:directives node)) (not (env/tag-node node)))
     (let [sym (guard-symbol ctx node)
@@ -12604,11 +12696,9 @@
           t/unknown)
       (let [prefix (vec (butlast args))
             tail (last args)
-            constructor (core-callback-head ctx f #{'vector 'list 'str 'hash-map 'array-map 'hash-set
-                                                    'merge 'merge-with 'dissoc 'assoc 'assoc-in 'get-in 'conj 'update 'update-in 'concat
-                                                    'map 'juxt 'sorted-map 'sorted-map-by})
-            constructor (when (or (not= 'concat constructor)
-                                  (stable-collection-callable? ctx 'clojure.core/concat))
+            constructor (core-callback-head ctx f apply-constructors)
+            constructor (when (or (not (or (= 'concat constructor) (partition-heads constructor)))
+                                  (stable-collection-callable? ctx (symbol "clojure.core" (name constructor))))
                           constructor)
             {:keys [callback-node index in-tail?]} (apply-contextual-callback ctx constructor prefix tail)
             infer-arg #(if (identical? callback-node %) (t/prim :fn) (infer ctx %))
@@ -12675,6 +12765,7 @@
                           (= 'sorted-map-by constructor) (sorted-map-by-result ctx node label (first nodes) types true)
                           (= 'merge constructor) (merge-input-types ctx types nodes)
                           (= 'concat constructor) (checked-concat ctx nodes types)
+                          (partition-heads constructor) (partition-call ctx node constructor nodes types)
                           (= 'map constructor) (apply-map-sequences ctx node label nodes types contextual-callback?)
                           (= 'juxt constructor)
                           (if (seq types)
@@ -14667,12 +14758,16 @@
             (apply t/union (map #(take-nth-member % step positive?) members))))
          (or (t/assumption n) (t/assumption source)))))))
 
-(defn- fixed-vector-partitions [items size step]
+(defn- fixed-partitions [items size step]
   (when (and items (some? size) step (pos? step))
     (let [count-items (count items)
           width (min count-items (max 0 size))]
       (when (<= (* (max 1 width) (partition-count count-items step)) map-path-budget)
         (mapv #(subvec items (int %) (int (min count-items (+' % width)))) (range 0 count-items step))))))
+
+(defn- partition-chunk [kind items]
+  (let [chunk (assoc (t/tuple items) :kind kind)]
+    (if (= :seq kind) (lazy-seq-shape chunk) chunk)))
 
 (defn- partition-all-type [chunk-kind ctx source size step _ [[_ size-upper] [step-lower step-upper]]]
   (let [width (or size size-upper)]
@@ -14685,9 +14780,8 @@
                         [lo hi] (if entries (length/intersect [bounds (length/bounds entries)]) bounds)
                         minimum (or (partition-count lo (or step-upper step)) (min 1 lo))
                         maximum (partition-count hi (or step-lower step))
-                        positions (when (= :vector chunk-kind)
-                                    (some->> (fixed-vector-partitions (:items member) size step)
-                                             (mapv t/tuple)))
+                        positions (some->> (fixed-partitions (:items member) size step)
+                                           (mapv (partial partition-chunk chunk-kind)))
                         chunk (cond
                                 (= 0 hi) t/never
                                 positions (apply t/union positions)
@@ -14706,7 +14800,7 @@
     (or (= 0 length) (and length size (< length size))) 0
     (and length size) (partition-count (inc' (-' length (max 1 size))) step)))
 
-(defn- partition-vector-count [length size step padded?]
+(defn- complete-partition-count [length size step padded?]
   (let [full (full-partition-count length size step)]
     (cond
       (not padded?) full
@@ -14715,18 +14809,18 @@
       (or (zero? full) (< (*' full step) length)) (inc' full)
       :else full)))
 
-(defn- padded-vector-chunk [ctx items size pad]
+(defn- padded-partition-chunk [kind ctx items size pad]
   (let [needed (max 0 (-' size (count items)))]
     (apply t/union
            (for [extra (t/members (:env ctx) (limited-sequence ctx false pad needed))
                  :let [[lo hi] (length/bounds extra)]]
-             (cond
-               (= 0 hi) (t/tuple items)
-               (:items extra) (t/tuple (into items (:items extra)))
-               :else (length/with-bounds (coll-of :vector (apply t/union (:of extra) items))
-                                         (+' (count items) lo) (some-> hi (+' (count items)))))))))
+             (if (or (= 0 hi) (:items extra))
+               (partition-chunk kind (into items (:items extra)))
+               (let [chunk (length/with-bounds (coll-of kind (apply t/union (:of extra) items))
+                                               (+' (count items) lo) (some-> hi (+' (count items))))]
+                 (if (= :seq kind) (lazy-seq-shape chunk) chunk)))))))
 
-(defn- partition-vector-type [ctx source size step padding [[width-lower width-upper] [step-lower step-upper]]]
+(defn- complete-partition-type [head kind ctx source size step padding [[width-lower width-upper] [step-lower step-upper]]]
   (let [{pad :type pad-node :node} padding
         bad-pad (when padding (unsupported-sequence-member ctx pad))]
     (t/with-assumption
@@ -14737,35 +14831,35 @@
                     [lo hi] (if width-lower
                               (length/intersect [(sequence-member-bounds type) member-bounds])
                               member-bounds)
-                    minimum (or (partition-vector-count lo (or size width-upper) (or step step-upper) padding)
+                    minimum (or (complete-partition-count lo (or size width-upper) (or step step-upper) padding)
                                 (if (and (pos? lo) (or padding (and size (<= 0 size lo)))) 1 0))
-                    maximum (partition-vector-count hi (or size width-lower) (or step step-lower) padding)
+                    maximum (complete-partition-count hi (or size width-lower) (or step step-lower) padding)
                     full-count (full-partition-count hi size step)
                     exact-count? (and (= lo hi) maximum full-count)
                     pad-possible? (and padding (or (not exact-count?) (> maximum full-count)))
                     bad-padding? (and bad-pad exact-count? pad-possible? size (pos? size))
-                    positions (when-let [groups (fixed-vector-partitions (:items member) size step)]
-                                (let [[full partial] (split-with #(= size (count %)) groups)]
-                                  (cond-> (mapv t/tuple full)
-                                    (and padding (seq partial))
+                    positions (when-let [groups (fixed-partitions (:items member) size step)]
+                                (let [[full incomplete] (split-with #(= size (count %)) groups)]
+                                  (cond-> (mapv (partial partition-chunk kind) full)
+                                    (and padding (seq incomplete))
                                     (conj (if bad-padding?
                                             t/unknown
-                                            (padded-vector-chunk ctx (first partial) size pad))))))
+                                            (padded-partition-chunk kind ctx (first incomplete) size pad))))))
                     width (some-> size (max 0))
                     element (cond-> (member-element member)
                               pad-possible? (t/union (elem-type ctx pad)))
                     chunk (cond
                             (= 0 maximum) t/never
                             positions (apply t/union positions)
-                            (= 0 width) (length/with-bounds (coll-of :vector t/never) 0 0)
-                            width (length/with-bounds (coll-of :vector element)
+                            (= 0 width) (length/with-bounds (coll-of kind t/never) 0 0)
+                            width (length/with-bounds (coll-of kind element)
                                                       (if pad-possible? 1 width) width)
-                            width-lower (length/with-bounds (coll-of :vector element) width-lower
+                            width-lower (length/with-bounds (coll-of kind element) width-lower
                                                             (min width-upper (or hi width-upper)))
-                            :else (coll-of :vector element))]
+                            :else (coll-of kind element))]
                 (when bad-padding?
-                  (report! ctx pad-node "TSP2345" (str "partitionv cannot sequence padding " (t/show bad-pad))))
-                (cond-> (length/with-bounds (coll-of :seq chunk) minimum maximum)
+                  (report! ctx pad-node "TSP2345" (str head " cannot sequence padding " (t/show bad-pad))))
+                (cond-> (length/with-bounds (coll-of :seq (if (= :seq kind) (lazy-seq-shape chunk) chunk)) minimum maximum)
                   positions (assoc :items positions)))))
      (or (t/assumption source) (t/assumption pad)))))
 
@@ -14791,9 +14885,8 @@
         (apply t/union (map (fn [[n stride]] (partition-type ctx source n stride nil nil)) pairs)))
       (partition-type ctx source nil nil nil bounds))))
 
-(defn- check-partitions [ctx node head transducer? partition-type]
-  (let [[n step-or-coll & _ :as args] (args-of node)
-        types (mapv #(infer ctx %) args)
+(defn- checked-partitions [ctx node head transducer? partition-type args types]
+  (let [[n step-or-coll] args
         arity (count args)]
     (cond
       (not ((if transducer? #{1 2 3} #{2 3 4}) arity))
@@ -14829,14 +14922,16 @@
                  (partition-type ctx source size step padding nil))
                (some t/assumption types)))))))))
 
-(defmethod special 'partition-all [ctx node _]
-  (lazy-seq-shape (check-partitions ctx node 'partition-all true (partial partition-all-type :seq))))
+(defn- partition-call [ctx node head args types]
+  (let [kind (if (#{'partition 'partition-all} head) :seq :vector)
+        transducer? (partition-all-head? head)
+        result (if transducer? (partial partition-all-type kind) (partial complete-partition-type head kind))]
+    (lazy-seq-shape (checked-partitions ctx node head transducer? result args types))))
 
-(defmethod special 'partitionv-all [ctx node _]
-  (lazy-seq-shape (check-partitions ctx node 'partitionv-all true (partial partition-all-type :vector))))
-
-(defmethod special 'partitionv [ctx node _]
-  (lazy-seq-shape (check-partitions ctx node 'partitionv false partition-vector-type)))
+(doseq [head partition-heads]
+  (defmethod special head [ctx node _]
+    (let [args (args-of node)]
+      (partition-call ctx node head args (mapv #(infer ctx %) args)))))
 
 (defn- interposed-length [size]
   (when (some? size)
@@ -15256,6 +15351,18 @@
      (t/assumption source))
     t/unknown))
 
+(declare ^:private mapped-transducer-items ^:private exact-runtime-literal?)
+
+(defn- positional-partition-by [ctx f source]
+  (let [items (:items (t/resolve-t (:env ctx) source))]
+    (when (and (seq items) (<= (count items) map-path-budget))
+      (when-let [keys (mapped-transducer-items ctx 'partition-by f items)]
+        (when (every? exact-runtime-literal? keys)
+          (let [groups (partition-by (comp :val second) (map vector items keys))]
+            (mapv (fn [group]
+                    (assoc (t/tuple (mapv first group)) :kind :seq :jvm-class "clojure.lang.Cons"))
+                  groups)))))))
+
 (defmethod special 'partition-by [ctx node _]
   (let [[f coll :as args] (args-of node)]
     (case (count args)
@@ -15271,9 +15378,13 @@
                   group (if (= 0 upper)
                           (do (infer ctx f) t/never)
                           (do (apply-fn-node ctx f [element])
-                              (length/with-bounds (coll-of :seq element) 1 upper)))]
+                              (length/with-bounds (coll-of :seq element) 1 upper)))
+                  groups (when (pos? lower) (positional-partition-by ctx f source))
+                  shape (if groups
+                          (assoc (t/tuple groups) :kind :seq)
+                          (length/with-bounds (coll-of :seq group) (min 1 lower) upper))]
               (t/with-assumption
-               (length/with-bounds (coll-of :seq group) (min 1 lower) upper)
+               (lazy-seq-shape shape)
                (t/assumption source)))))
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "partition-by expects 1 or 2 arguments")
@@ -15639,6 +15750,8 @@
                          t/unknown)
      (apply-fn-node ctx callback [index element]))))
 
+(declare ^:private positional-mapping)
+
 (defmethod special 'map-indexed [ctx node _]
   (let [[f coll :as args] (args-of node)]
     (case (count args)
@@ -15651,12 +15764,16 @@
                         (report! ctx coll "TSP2345" (str "map-indexed cannot sequence " (t/show invalid)))
                         t/unknown)
             :else (let [{:keys [lower upper element]} (mapping-source-summary ctx source)
-                        result (if (= 0 upper)
-                                 (do (infer ctx f) t/never)
-                                 (apply-indexed-callback ctx f element))]
-                    (t/with-assumption
-                     (lazy-seq-shape (length/with-bounds (coll-of :seq result) lower upper))
-                     (t/assumption source)))))
+                        {:keys [result positions]}
+                        (when-not (= 0 upper) (positional-mapping ctx f source true))
+                        result (or result (if (= 0 upper) (infer ctx f) (apply-indexed-callback ctx f element)))]
+                    (if (and (= 0 upper) (= t/never result))
+                      t/never
+                      (t/with-assumption
+                       (cond-> (lazy-seq-shape (length/with-bounds (coll-of :seq (if (= 0 upper) t/never result))
+                                                                 lower upper))
+                         positions (assoc :items positions))
+                       (or (t/assumption source) (t/assumption result)))))))
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "map-indexed expects 1 or 2 arguments")
           t/unknown))))
@@ -15700,13 +15817,45 @@
   (when (and items (every? #(or (= t/nil-t %) (keep-always-emits? ctx %)) items))
     (into [] (remove #{t/nil-t}) items)))
 
+(declare ^:private filtered-layout)
+
+(defn- selection-layouts [possible]
+  (reduce (fn [layouts [kept rejected]]
+            (let [with-item (mapv #(conj % kept) layouts)]
+              (if (= t/never rejected) with-item (into layouts with-item))))
+          [[]] possible))
+
+(defn- optional-kept-items [ctx items]
+  (let [env (assoc (:env ctx) :strict-nil true)
+        parts (keep (fn [item]
+                      (if (keep-always-emits? ctx item)
+                        [item t/never]
+                        (let [kept (t/non-nil-leaf (t/remove-nil env item))]
+                          (when-not (= t/never kept) [kept t/nil-t]))))
+                    items)]
+    (selection-layouts parts)))
+
+(defn- keep-position-summary [ctx items]
+  (let [possible (filterv #(not= t/nil-t %) items)
+        lower (count (filter #(keep-always-emits? ctx %) possible))
+        upper (count possible)]
+    (cond-> {:lower lower :upper upper}
+      (= lower upper) (assoc :items possible)
+      (and (<= upper 8) (<= 1 (- upper lower) 3) (not-any? t/assumption possible))
+      (assoc :layouts (optional-kept-items ctx possible)))))
+
 (defn- keep-result-type [ctx {:keys [lower upper]} result items]
   (let [element (t/remove-nil (:env ctx) result)
-        selected (known-kept-items ctx items)
-        lo (cond selected (count selected) (= t/never element) 0 (keep-always-emits? ctx result) lower :else 0)
-        hi (cond selected (count selected) (= t/never element) 0 :else upper)]
-    (cond-> (lazy-seq-shape (length/with-bounds (coll-of :seq element) lo hi))
-      selected (assoc :items selected))))
+        positioned (when items (keep-position-summary ctx items))
+        lo (cond positioned (:lower positioned)
+                 (= t/never element) 0
+                 (keep-always-emits? ctx result) lower
+                 :else 0)
+        hi (cond positioned (:upper positioned) (= t/never element) 0 :else upper)]
+    (if-let [layouts (:layouts positioned)]
+      (apply t/union (map (partial filtered-layout :seq) layouts))
+      (cond-> (lazy-seq-shape (length/with-bounds (coll-of :seq element) lo hi))
+        (:items positioned) (assoc :items (:items positioned))))))
 
 (defn- check-keep [ctx node head indexed?]
   (let [[f coll :as args] (args-of node)]
@@ -15721,16 +15870,20 @@
             (let [normalized (apply t/union (map #(or (map-entry-sequence %) %) (t/members (:env ctx) source)))
                   {:keys [element upper] :as shape} (sequence-summary ctx normalized)
                   identity? (and (not indexed?) (= 'clojure.core/identity (guard-symbol ctx f))
+                                 (stable-collection-callable? ctx 'clojure.core/identity)
                                  (empty? (:directives f)) (not (env/tag-node f)))
-                  result (cond
-                           (= 0 upper) (infer ctx f)
-                           identity? (do (infer ctx f) element)
-                           indexed? (apply-indexed-callback ctx f element)
-                           :else (apply-fn-node ctx f [element]))]
+                  {:keys [result positions]}
+                  (when-not (or identity? (= 0 upper)) (positional-mapping ctx f source indexed?))
+                  result (or result (cond
+                                      (= 0 upper) (infer ctx f)
+                                      identity? (do (infer ctx f) element)
+                                      indexed? (apply-indexed-callback ctx f element)
+                                      :else (apply-fn-node ctx f [element])))]
               (if (and (= 0 upper) (= t/never result))
                 t/never
                 (t/with-assumption (keep-result-type ctx shape (if (= 0 upper) t/nil-t (eff ctx result))
-                                                     (when identity? (:items normalized)))
+                                                     (if identity? (when-not (:platform normalized) (:items normalized))
+                                                         positions))
                                    (or (t/assumption source) (t/assumption result)))))))
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" (str head " expects 1 or 2 arguments"))
@@ -15822,14 +15975,74 @@
                                                 (:body branch))))))]
           (when (guards/useful? plan) #(guards/split env plan %)))))))
 
-(defn- apply-predicate [ctx f el narrow?]
-  (let [before (when *diags* (count @*diags*))
-        ret (apply-fn-node ctx f [el])
-        split (when (and narrow? (not (:guards-disabled? ctx))
-                         (or (nil? before) (= before (count @*diags*))))
-                (filter-splitter ctx f))
-        [yes no] (if split (split el) [el el])]
-    [ret yes no split]))
+(defn- apply-predicate
+  ([ctx f el narrow?] (apply-predicate ctx f el narrow? nil))
+  ([ctx f el narrow? prepared-split]
+   (let [before (when *diags* (count @*diags*))
+         ret (apply-fn-node ctx f [el])
+         split (when (and narrow? (not (:guards-disabled? ctx))
+                          (or (nil? before) (= before (count @*diags*))))
+                 (or prepared-split (filter-splitter ctx f)))
+         [yes no] (if split (split el) [el el])]
+     [ret yes no split])))
+
+(defn- fixed-source-layouts [members]
+  (when (some :items members)
+    (let [layouts (mapv (fn [member]
+                          (or (:items member)
+                              (when (= 0 (second (sequence-member-bounds member))) [])))
+                        members)]
+      (when (and (every? some? layouts) (<= (reduce + (map count layouts)) map-path-budget))
+        layouts))))
+
+(defn- filtered-collection [kind element lower upper]
+  (assoc (length/with-bounds {:t :coll :kind kind :of (dissoc element :fresh)} lower upper)
+         :jvm-class (if (= :vector kind) "clojure.lang.PersistentVector" "clojure.lang.LazySeq")))
+
+(defn- filtered-layout [kind items]
+  (let [size (count items)]
+    (assoc (filtered-collection kind (apply t/union items) size size) :items items)))
+
+(defn- filtered-position-types [kind split keep-truthy? budget items]
+  (let [parts (mapv (fn [item]
+                      (let [[yes no] (split (t/allow-platform-nil item))]
+                        (if keep-truthy? [yes no] [no yes])))
+                    items)]
+    (when-not (or (some t/assumption items) (some t/assumption (mapcat identity parts)))
+      (let [possible (filter #(not= t/never (first %)) parts)
+            required (filter #(= t/never (second %)) possible)
+            lower (count required)
+            upper (count possible)
+            optional (- upper lower)]
+        (if (and (<= optional 3) (<= (bit-shift-left 1 optional) budget))
+          (apply t/union (map (partial filtered-layout kind) (selection-layouts possible)))
+          (filtered-collection kind (apply t/union (map first possible)) lower upper))))))
+
+(defn- filtered-result [ctx kind source keep-truthy? members {:keys [element lower upper]} f]
+  (if (= 0 upper)
+    (if (= t/never (infer ctx f)) t/never (filtered-collection kind t/never 0 0))
+    (let [before (when *diags* (count @*diags*))
+          [ret yes no split] (apply-predicate ctx f element true)
+          ret (t/allow-platform-nil ret)
+          [kept rejected] (if keep-truthy? [yes no] [no yes])
+          checked-result? (and (not (:guards-disabled? ctx)) (not= t/never ret) (not (t/assumption ret))
+                               (or (nil? before) (= before (count @*diags*))))
+          empty? (or (= t/never kept)
+                     (and checked-result? (= t/never (truth-part (:env ctx) ret keep-truthy?))))
+          all? (and checked-result? (not (t/assumption rejected))
+                    (or (= t/never rejected) (= t/never (truth-part (:env ctx) ret (not keep-truthy?)))))
+          layouts (when (and (not empty?) (or all? split) (not-any? :platform members))
+                    (fixed-source-layouts members))
+          positioned (when (and (seq layouts) (<= (count layouts) 8))
+                       (if all?
+                         (mapv (partial filtered-layout kind) layouts)
+                         (mapv (partial filtered-position-types kind split keep-truthy? (quot 8 (count layouts))) layouts)))]
+      (t/with-assumption
+       (cond
+         empty? (filtered-collection kind t/never 0 0)
+         (and positioned (every? some? positioned)) (apply t/union positioned)
+         :else (filtered-collection kind kept (if all? lower 0) upper))
+       (or (t/assumption source) (t/assumption ret))))))
 
 (doseq [[head kind] {'filter :seq 'remove :seq 'filterv :vector}]
   (defmethod special head [ctx node _]
@@ -15852,22 +16065,10 @@
               (do (infer ctx f)
                   (report! ctx coll "TSP2345" (str head " cannot sequence " (t/show invalid)))
                   t/unknown)
-              (let [element-type (if (:guards-disabled? ctx)
-                                   elem-type
-                                   (fn [context member]
-                                     (elem-type context (or (map-entry-sequence member) member))))
-                    {:keys [element upper]} (sequence-summary ctx source element-type)
-                    selected (if (= 0 upper)
-                               (do (infer ctx f) t/never)
-                               (let [[_ yes no] (apply-predicate ctx f element true)]
-                                 (if (= 'remove head) no yes)))
-                    maximum (if (= t/never selected) 0 upper)]
-                (t/with-assumption
-                 (assoc (length/with-bounds {:t :coll :kind kind :of (dissoc selected :fresh)} 0 maximum)
-                        :jvm-class (if (= :vector kind)
-                                     "clojure.lang.PersistentVector"
-                                     "clojure.lang.LazySeq"))
-                 (t/assumption source))))))))))
+              (let [normalize (if (:guards-disabled? ctx) identity #(or (map-entry-sequence %) %))
+                    members (map normalize (t/members (:env ctx) source))
+                    summary (sequence-summary ctx source (fn [context member] (elem-type context (normalize member))))]
+                (filtered-result ctx kind source (not= 'remove head) members summary f)))))))))
 
 (defmethod special 'clojure.set/select [ctx node _]
   (let [[f coll :as args] (args-of node)]
@@ -16091,6 +16292,43 @@
           :else [0 hi]))
       :else [0 hi])))
 
+(defn- positional-while-cuts [{:keys [items platform]} {:keys [split can-pass? can-fail?]}]
+  (when (and (seq items) (not platform) split can-pass? can-fail? (<= (count items) map-path-budget))
+    (loop [index 0, prefix [], cuts []]
+      (when (< (count cuts) 8)
+        (if-some [item (get items index)]
+          (let [[accepted rejected] (split (t/allow-platform-nil item))
+                cuts (if (= t/never rejected)
+                       cuts
+                       (conj cuts [prefix (assoc (subvec items index) 0 rejected)]))]
+            (if (= t/never accepted)
+              cuts
+              (recur (inc index) (conj prefix accepted) cuts)))
+          (conj cuts [prefix []]))))))
+
+(defn- predicate-cutoff [split stop-on-truthy? items]
+  (reduce-kv (fn [_ index item]
+               (let [[yes no] (split (t/allow-platform-nil item))
+                     [proceed stop] (if stop-on-truthy? [no yes] [yes no])]
+                 (when (and (= t/never proceed) (not= t/never stop)
+                            (not-any? t/assumption [item stop]))
+                   ;; The predicate also sees the item that stops the scan.
+                   (reduced (inc index)))))
+             nil items))
+
+(defn- short-circuit-predicate-input [ctx f members element stop-on-truthy?]
+  (let [layouts (fixed-source-layouts members)]
+    (if-let [split (when (some #(> (count %) 1) layouts)
+                     (filter-splitter ctx f))]
+      (let [cutoffs (mapv (partial predicate-cutoff split stop-on-truthy?) layouts)
+            prefixes (mapv (fn [items end] (if end (subvec items 0 end) items)) layouts cutoffs)
+            reachable (if (= layouts prefixes)
+                        element
+                        (t/with-assumption (apply t/union (mapcat identity prefixes)) (t/assumption element)))]
+        {:reachable reachable :split split
+         :stops? (and (not (t/assumption element)) (not-any? :platform members) (every? some? cutoffs))})
+      {:reachable element})))
+
 (defn- check-while-sequence [ctx node head transducer? transform]
   (let [[f source :as args] (args-of node)]
     (cond
@@ -16106,23 +16344,34 @@
                 {:keys [element upper]} (sequence-summary ctx normalized)]
             (if (= 0 upper)
               (if (= t/never (infer ctx f)) t/never
-                  (t/with-assumption (transform normalized {:can-pass? false :can-fail? false})
+                  (t/with-assumption (transform normalized {:can-pass? false :can-fail? false} nil)
                                      (t/assumption ty)))
-              (let [[ret yes no split] (apply-predicate ctx f element true)
+              (let [{:keys [reachable split]} (short-circuit-predicate-input ctx f members element false)
+                    [ret yes no split] (apply-predicate ctx f reachable true split)
                     ret (eff ctx ret)
                     can-pass? (and (not= t/never yes) (not= t/never (truth-part (:env ctx) ret true)))
                     can-fail? (and (not= t/never no) (not= t/never (truth-part (:env ctx) ret false)))
                     predicate {:can-pass? can-pass? :can-fail? can-fail? :split split :yes yes}]
-                (t/with-assumption (apply t/union (map #(transform % predicate) members))
-                                   (or (t/assumption ty) (t/assumption ret))))))))
+                (t/with-assumption
+                 (apply t/union
+                        (for [member members]
+                          (transform member predicate (positional-while-cuts member predicate))))
+                 (or (t/assumption ty) (t/assumption ret))))))))
       :else
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" (str head (if transducer? " expects 1 or 2 arguments" " expects two arguments")))
           t/unknown))))
 
-(defn- take-while-type [member {:keys [yes] :as predicate}]
-  (if (= t/never member)
-    t/never
+(defn- while-prefix-type [items]
+  (let [size (count items)]
+    (cond-> (length/with-bounds (coll-of :seq (apply t/union items)) size size)
+      (seq items) (assoc :items items))))
+
+(defn- take-while-type [member {:keys [yes] :as predicate} cuts]
+  (cond
+    (= t/never member) t/never
+    cuts (apply t/union (map (comp while-prefix-type first) cuts))
+    :else
     (let [[lo hi] (leading-run-bounds member predicate)
           items (when (and (:items member) (= lo hi) (pos? hi)) (subvec (:items member) 0 (int lo)))
           element (cond (= 0 hi) t/never
@@ -16131,10 +16380,15 @@
       (cond-> (length/with-bounds (coll-of :seq element) lo hi)
         items (assoc :items items)))))
 
-(defn- drop-while-type [ctx member {:keys [can-fail?] :as predicate}]
+(defn- drop-while-type [ctx member {:keys [can-fail?] :as predicate} cuts]
   (cond
     (= t/never member) t/never
     (not can-fail?) (length/with-bounds (coll-of :seq t/never) 0 0)
+    cuts (apply t/union (map (fn [[_ tail]]
+                              (if (seq tail)
+                                (assoc (t/tuple tail) :kind :seq)
+                                (length/with-bounds (coll-of :seq t/never) 0 0)))
+                            cuts))
     :else
     (let [[skip-min skip-max] (leading-run-bounds member predicate)]
       (if (= skip-min skip-max)
@@ -16154,11 +16408,12 @@
 (defmethod special 'split-with [ctx node _]
   (check-while-sequence
    ctx node 'split-with false
-   (fn [member predicate]
-     (t/tuple [(lazy-seq-shape (take-while-type member predicate))
-               (lazy-seq-shape (drop-while-type ctx member predicate))]))))
+   (fn [member predicate cuts]
+     ;; Each lazy half calls the predicate independently.
+     (t/tuple [(lazy-seq-shape (take-while-type member predicate cuts))
+               (lazy-seq-shape (drop-while-type ctx member predicate cuts))]))))
 
-(defn- check-collection-callback [ctx node head narrow? finish]
+(defn- check-collection-callback [ctx node head stop-on-truthy? finish]
   (let [[f source :as args] (args-of node)]
     (if (not= 2 (count args))
       (do (run! #(infer ctx %) args)
@@ -16169,39 +16424,44 @@
           (= t/never ty) (do (infer ctx f) t/never)
           (report-invalid-sequence-args! ctx head [source] [ty]) (do (infer ctx f) t/unknown)
           :else
-          (let [normalized (apply t/union
-                                  (map #(or (map-entry-sequence %) %) (t/members (:env ctx) ty)))
+          (let [members (map #(or (map-entry-sequence %) %) (t/members (:env ctx) ty))
+                normalized (apply t/union members)
                 {:keys [upper element] :as shape} (sequence-summary ctx normalized)]
             (if (= 0 upper)
               (if (= t/never (infer ctx f)) t/never
                   (t/with-assumption (finish (assoc shape :ret t/never)) (t/assumption ty)))
-              (let [[ret yes no] (apply-predicate ctx f element narrow?)
-                    result (finish (assoc shape :ret (eff ctx ret) :yes yes :no no))]
+              (let [short-circuit? (some? stop-on-truthy?)
+                    {:keys [reachable split stops?] :or {reachable element}}
+                    (when short-circuit? (short-circuit-predicate-input ctx f members element stop-on-truthy?))
+                    [ret yes no confirmed-split] (apply-predicate ctx f reachable short-circuit? split)
+                    result (finish (cond-> (assoc shape :ret (eff ctx ret) :yes yes :no no)
+                                     (and confirmed-split stops?) (assoc :stops? true)))]
                 (t/with-assumption result (or (t/assumption ty) (t/assumption ret)))))))))))
 
-(defn- some-result [env {:keys [lower ret yes no]}]
+(defn- some-result [env {:keys [lower ret yes no stops?]}]
   (let [value (if (= t/never yes) t/never (truth-part env ret true))]
-    (if (and (pos? lower)
-             (or (= t/never no) (= t/never (truth-part env ret false))))
+    (if (or stops? (and (pos? lower)
+                        (or (= t/never no) (= t/never (truth-part env ret false)))))
       value
       (t/union value t/nil-t))))
 
 (defmethod special 'some [ctx node _]
   (check-collection-callback ctx node 'some true (partial some-result (:env ctx))))
 
-(defn- every-result [env {:keys [lower ret yes no]}]
+(defn- every-result [env {:keys [lower ret yes no stops?]}]
   (cond
     (= t/never ret) (if (pos? lower) t/never (t/lit true))
+    stops? (t/lit false)
     (or (= t/never no) (= t/never (truth-part env ret false))) (t/lit true)
     (and (pos? lower) (or (= t/never yes) (= t/never (truth-part env ret true)))) (t/lit false)
     :else (t/prim :boolean)))
 
 (defmethod special 'every? [ctx node _]
-  (check-collection-callback ctx node 'every? true (partial every-result (:env ctx))))
+  (check-collection-callback ctx node 'every? false (partial every-result (:env ctx))))
 
 (defmethod special 'not-every? [ctx node _]
   (check-collection-callback
-   ctx node 'not-every? true
+   ctx node 'not-every? false
    (fn [shape]
      (let [result (every-result (:env ctx) shape)]
        (if (= :lit (:t result)) (t/lit (not (:val result))) result)))))
@@ -16214,13 +16474,14 @@
        (let [found (some-result env shape)]
          (cond
            (= t/never found) t/never
+           (:stops? shape) (t/lit false)
            (= t/nil-t found) (t/lit true)
            (or (#{:unknown :any} (:t found)) (t/nilable? env found)) (t/prim :boolean)
            :else (t/lit false)))))))
 
 (defmethod special 'run! [ctx node _]
   (check-collection-callback
-   ctx node 'run! false
+   ctx node 'run! nil
    (fn [{:keys [lower ret]}]
      (if (and (pos? lower) (= t/never ret)) t/never t/nil-t))))
 
@@ -16241,7 +16502,7 @@
 
 (defmethod special 'group-by [ctx node _]
   (check-collection-callback
-   ctx node 'group-by false
+   ctx node 'group-by nil
    (fn [{:keys [element lower upper ret]}]
      (if (= t/never ret)
        (if (pos? lower) t/never empty-map-shape)
@@ -17527,6 +17788,45 @@
     (assoc (transducer-output (t/with-assumption (apply t/union items) assumption) size size)
            :items items)))
 
+(def ^:private transducer-position-limit 8)
+
+(defn- transducer-layout-output [layouts assumption]
+  (let [unique (reduce (fn [known layout]
+                         ;; Equal literal values can still have different JVM representations.
+                         (if (some #(and (= (count %) (count layout))
+                                         (every? true? (map identical? % layout)))
+                                   known)
+                           known
+                           (conj known layout)))
+                       [] layouts)]
+    (if (next unique)
+      (let [sizes (map count unique)
+            element (t/with-assumption (apply t/union (mapcat identity unique)) assumption)]
+        (assoc (transducer-output element (apply min sizes) (apply max sizes)) :layouts unique))
+      (positional-transducer-output (first unique) assumption))))
+
+(defn- slice-transducer-items [take? items limit]
+  (let [offset (int (min (count items) limit))]
+    (if take? (subvec items 0 offset) (subvec items offset))))
+
+(defn- stride-transducer-items [items step]
+  (into [] (take-nth (max 1 step)) items))
+
+(defn- bounded-transducer-output [items layouts lower upper select assumption]
+  (when (some? upper)
+    (if (and items (= lower upper))
+      (positional-transducer-output (select items lower) assumption)
+      (when-let [inputs (or layouts (when items [items]))]
+        ;; Counts and strides at or above a layout's size select the same positions.
+        (let [cuts (mapv (fn [layout]
+                           (let [size (count layout)] [(int (min size lower)) (int (min size upper))]))
+                         inputs)]
+          (when (<= (reduce + (map (fn [[lo hi]] (inc (- hi lo))) cuts)) transducer-position-limit)
+            (transducer-layout-output
+             (for [[layout [lo hi]] (map vector inputs cuts), offset (range lo (inc hi))]
+               (select layout offset))
+             assumption)))))))
+
 (defn- transducer-bounds [ctx source]
   (let [bounds (for [member (t/members (:env ctx) source)
                      :let [[lower upper] (case (:t member)
@@ -17536,8 +17836,6 @@
                  [(if (:platform member) 0 lower) upper])
         upper (when (every? (comp some? second) bounds) (apply max 0 (map second bounds)))]
     [(if (:platform source) 0 (apply min (map first bounds))) upper]))
-
-(def ^:private transducer-position-limit 8)
 
 (defn- transducer-source-items [ctx source]
   (when (and (not (:guards-disabled? ctx)) (not (:platform source)) (not (t/assumption source)))
@@ -17638,7 +17936,7 @@
             unwrapped-initial? (:transducer-unwrapped-initial? ctx)
             positions (when (and items exact-capacity? (not assumption) unwrapped-initial?)
                         (let [width (if (zero? capacity-lower) (max 1 (count items)) capacity-lower)]
-                          (some->> (fixed-vector-partitions items width width) (mapv t/tuple))))
+                          (some->> (fixed-partitions items width width) (mapv t/tuple))))
             zero-possible? (zero? capacity-lower)
             group-upper (if zero-possible? upper (min capacity-upper (or upper capacity-upper)))
             ;; A caller's already wrapped init can stop the source while a group is buffered.
@@ -17763,6 +18061,50 @@
           (range) items)
     (mapv #(apply-fn-node ctx f [%]) items)))
 
+(defn- mapping-summary [ctx mapped precise?]
+  (let [results (mapv #(eff ctx %) mapped)]
+    {:result (apply t/union results)
+     :positions (when (and precise? (not-any? #(or (= t/never %) (t/assumption %)) results))
+                  results)}))
+
+(defn- check-mapped-items [ctx f indexed? items]
+  (let [cases (volatile! {})
+        before-trust @*trust*
+        before-diags (count @*diags*)
+        mapped (binding [*positional-cases* cases]
+                 (observe-ordered-reduction #(transducer-callback-items ctx f indexed? items)))]
+    (doseq [{:keys [ctx type labels members]} (filter map? (vals @cases))]
+      (report-impossible-case-labels! ctx type labels (distinct members)))
+    (mapping-summary ctx mapped (and (= before-diags (count @*diags*))
+                                    (= before-trust @*trust*)
+                                    (not-any? t/assumption items)))))
+
+(defn- keyword-mapping [ctx f indexed? items]
+  (when (and (= :kw (:op f)) (empty? (:directives f)) (not (env/tag-node f)))
+    (let [mapped (if indexed?
+                   items
+                   (let [lookups (mapv #(lookup-key ctx % (:val f)) items)]
+                     (when (every? #(#{:req :opt :nil :absent} (:status %)) lookups)
+                       (map (fn [{:keys [status type]}]
+                              (case status
+                                :req type
+                                :opt (t/union type t/nil-t)
+                                t/nil-t))
+                            lookups))))]
+      (when mapped
+        (infer ctx f)
+        (mapping-summary ctx mapped (not-any? t/assumption items))))))
+
+(defn- positional-mapping [ctx f source indexed?]
+  (when (and (#{:kw :fn-lit :list} (:op f)) (not *ordered-reduction*))
+    (let [items (transducer-source-items ctx source)]
+      (when (and (seq items) (<= (count items) transducer-position-limit)
+                 (not-any? t/assumption items))
+        (if (= :kw (:op f))
+          (keyword-mapping ctx f indexed? items)
+          (when (ordered-inline-reducer? ctx f (if indexed? 2 1))
+            (check-mapped-items ctx f indexed? items)))))))
+
 (defn- mapped-transducer-items [ctx head f items]
   (let [indexed? (#{'map-indexed 'keep-indexed} head)
         keeping? (#{'keep 'keep-indexed} head)
@@ -17782,12 +18124,12 @@
                        (when-not (some #(#{:never :unknown :any} (:t %)) mapped)
                          mapped))))))))))
 
-(defn- exact-transducer-literal? [{:keys [t val platform] :as type}]
+(defn- exact-runtime-literal? [{:keys [t val platform] :as type}]
   (and (#{:lit :nil} t) (not platform) (not (t/assumption type))
        (not (and (number? val) (Double/isNaN (double val))))))
 
 (defn- partition-by-transducer-items [items keys]
-  (when (and keys (every? exact-transducer-literal? keys))
+  (when (and keys (every? exact-runtime-literal? keys))
     (let [sentinel :clojure.core/none]
       (loop [entries (seq (map vector items keys)), prior sentinel, group [], groups []]
         (if-let [[item key] (first entries)]
@@ -17832,14 +18174,14 @@
 
 (defn- apply-transducer
   "Infer the emitted element type and its count bounds. Nil denotes an opaque stage."
-  [ctx xf {:keys [element lower upper items source-items] :or {lower 0} :as ordered-input}]
+  [ctx xf {:keys [element lower upper items source-items layouts] :or {lower 0} :as ordered-input}]
   (let [budget (or (:transducer-alias-budget ctx) (volatile! map-path-budget))
         ctx (assoc ctx :transducer-alias-budget budget)
         [f & more :as args] (args-of xf)
         head (transducer-head ctx xf)
         captured (local-transducer ctx xf)
-        ;; Stages can use the source shape. Only exact stages propagate ordered items.
-        input (dissoc ordered-input :items :source-items)]
+        ;; Stages carry positional layouts only when they compute their ordered outputs.
+        input (dissoc ordered-input :items :source-items :layouts)]
     (cond
       captured
       (do (infer ctx xf)
@@ -17864,7 +18206,7 @@
       (let [source (or items source-items)
             distinct? (= 'distinct head)
             selected (when (and (:transducer-unwrapped-initial? ctx) source (not (t/assumption element))
-                                (every? exact-transducer-literal? source))
+                                (every? exact-runtime-literal? source))
                        ((if distinct? distinct-positions dedupe-positions) source))]
         (record! ctx xf (t/prim :fn))
         (if selected
@@ -17910,6 +18252,7 @@
       (and (= 'take-nth head) f (empty? more))
       (let [amount (eff ctx (infer ctx f))
             positions (or items source-items)
+            assumption (or (t/assumption element) (t/assumption amount))
             raw (:val (t/resolve-t (:env ctx) amount))
             step (when (and (integer? raw) (not (zero? raw))) (abs (bigint raw)))
             bounds (when (and (nil? raw) (not (:guards-disabled? ctx)))
@@ -17928,12 +18271,12 @@
             (report! ctx f "TSP2345" "take-nth transducer step cannot be zero")
             (= :mismatch (:status (t/sub-result (:env ctx) amount (t/prim :number))))
             (assignable! ctx f amount (t/prim :number))))
-        (if (and positions step)
-          (positional-transducer-output (into [] (take-nth step) positions)
-                                        (or (t/assumption element) (t/assumption amount)))
-          (transducer-output (t/with-assumption element (t/assumption amount))
-                             (or (partition-count lower maximum-step) 0)
-                             (or (partition-count upper (or step minimum-step)) upper))))
+        (or (when (or positions layouts)
+              (bounded-transducer-output positions layouts (or step minimum-step) (or step maximum-step)
+                                         stride-transducer-items assumption))
+            (transducer-output (t/with-assumption element (t/assumption amount))
+                               (or (partition-count lower maximum-step) 0)
+                               (or (partition-count upper (or step minimum-step)) upper))))
 
       (and (#{'take 'drop} head) f (empty? more))
       (let [amount (infer ctx f)
@@ -17956,15 +18299,16 @@
         (record! ctx xf (t/prim :fn))
         (when-not (= t/never element)
           (assignable! ctx f amount (t/prim :number)))
-        (if (and positions (some? minimum-limit) (= minimum-limit maximum-limit))
-          (let [offset (int (min (count positions) minimum-limit))
-                sliced (if take? (subvec positions 0 offset) (subvec positions offset))]
-            (positional-transducer-output sliced (or (t/assumption element) (t/assumption amount))))
-          (transducer-output (t/with-assumption element (t/assumption amount)) minimum maximum)))
+        (or (when (or positions layouts)
+              (bounded-transducer-output positions layouts minimum-limit maximum-limit
+                                         (partial slice-transducer-items take?)
+                                         (or (t/assumption element) (t/assumption amount))))
+            (transducer-output (t/with-assumption element (t/assumption amount)) minimum maximum)))
 
       (and (#{'map 'map-indexed 'filter 'remove 'take-while 'drop-while
               'keep 'keep-indexed 'mapcat 'partition-by} head) f (empty? more))
-      (let [indexed? (#{'map-indexed 'keep-indexed} head)]
+      (let [indexed? (#{'map-indexed 'keep-indexed} head)
+            keeping? (#{'keep 'keep-indexed} head)]
         (record! ctx xf (t/prim :fn))
         (if (= t/never element)
           (let [params (if indexed? [(t/prim :int) element] [element])]
@@ -17977,9 +18321,29 @@
                 (when (and items (#{'filter 'remove 'take-while 'drop-while} head))
                   (predicate-transducer-plan ctx head f items))
                 source (or items source-items)
+                positional? (and (or indexed? (and keeping? (#{'into 'sequence} (:transducer-consumer ctx))))
+                                 source (not *ordered-reduction*))
+                inline? (and positional? (ordered-inline-reducer? ctx f (if indexed? 2 1)))
+                mapping-items (when positional?
+                                (or items (when (and (:transducer-unwrapped-initial? ctx)
+                                                     (or inline? (= :kw (:op f))))
+                                            source-items)))
+                checked-mapping (when mapping-items
+                                  (if inline?
+                                    (check-mapped-items ctx f indexed? mapping-items)
+                                    (keyword-mapping ctx f indexed? mapping-items)))
+                kept (when-let [positions (and keeping? (:positions checked-mapping))]
+                       (keep-position-summary ctx positions))
                 mapped (case head
-                         (map map-indexed keep keep-indexed)
-                         (when items (mapped-transducer-items ctx head f items))
+                         map (when items (mapped-transducer-items ctx head f items))
+                         (map-indexed keep keep-indexed)
+                         (if checked-mapping
+                           (if keeping?
+                             (:items kept)
+                             (let [positions (:positions checked-mapping)]
+                               (when-not (some #(#{:unknown :any} (:t %)) positions) positions)))
+                           (when-let [positions (if indexed? mapping-items items)]
+                             (mapped-transducer-items ctx head f positions)))
                          (mapcat partition-by)
                          (when (and (:transducer-unwrapped-initial? ctx) source (not (t/assumption element)))
                            (mapped-transducer-items ctx head f source))
@@ -17990,16 +18354,13 @@
                                  element)
                 [out predicate-minimum]
                 (case head
-                  (map keep mapcat partition-by) [(apply-fn-node ctx f [element])]
+                  (map keep mapcat partition-by) [(or (:result checked-mapping) (apply-fn-node ctx f [element]))]
                   (map-indexed keep-indexed)
-                  [(if (and items (ordered-inline-reducer? ctx f 2))
-                     (observe-ordered-reduction
-                      #(apply t/union (transducer-callback-items ctx f true items)))
-                     (apply-indexed-callback ctx f element))]
+                  [(or (:result checked-mapping) (apply-indexed-callback ctx f element))]
                   (filter remove take-while drop-while)
                   (predicate-transducer-result ctx head f tested-element lower))
                 constant-key? (and (= 'partition-by head) (:transducer-unwrapped-initial? ctx)
-                                   (not (t/assumption element)) (exact-transducer-literal? (eff ctx out)))
+                                   (not (t/assumption element)) (exact-runtime-literal? (eff ctx out)))
                 output (case head
                          (keep keep-indexed) (t/remove-nil (:env ctx) (eff ctx out))
                          partition-by (length/with-bounds (coll-of :vector element)
@@ -18008,10 +18369,11 @@
                 minimum (case head
                           (map map-indexed) lower
                           partition-by (min 1 lower)
-                          keep (if (keep-always-emits? ctx out) lower 0)
-                          keep-indexed (cond (keep-always-emits? ctx out) lower
-                                             (and (pos? lower) (keep-first-element? ctx f element)) 1
-                                             :else 0)
+                          (keep keep-indexed)
+                          (cond kept (:lower kept)
+                                (keep-always-emits? ctx out) lower
+                                (and indexed? (pos? lower) (keep-first-element? ctx f element)) 1
+                                :else 0)
                           (or predicate-minimum 0))]
             (if (= 'mapcat head)
               (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out mapped)
@@ -18019,7 +18381,8 @@
                                     (partition-by-transducer-items source mapped)
                                     (or emitted mapped))]
                 (positional-transducer-output positions (t/assumption output))
-                (transducer-output output minimum (if constant-key? 1 upper)))))))
+                (cond-> (transducer-output output minimum (if constant-key? 1 (get kept :upper upper)))
+                  (:layouts kept) (assoc :layouts (:layouts kept))))))))
 
       :else
       (do (infer ctx xf)
@@ -18127,10 +18490,11 @@
                 :else (sequence-tail ctx member 0 false))))
      (t/assumption source))))
 
-(defn- transduced-sequence [ctx source {:keys [element lower upper items source-items] :or {lower 0}}]
+(defn- transduced-sequence [ctx source {:keys [element lower upper items source-items layouts] :or {lower 0}}]
   (t/with-assumption
    (cond
      (= 0 upper) (list-value-type ctx [])
+     layouts (apply t/union (map #(if (seq %) (filtered-layout :seq %) (list-value-type ctx [])) layouts))
      :else (cond-> (length/with-bounds (coll-of :seq (or element t/unknown)) lower upper)
              (or items source-items) (assoc :items (or items source-items))
              (pos? lower) lazy-seq-shape))
@@ -18427,7 +18791,13 @@
                       out (get output :element t/unknown)]
                   (when-let [bad (unsupported-sequence-member ctx source)]
                     (report! ctx from "TSP2345" (str "into cannot reduce " (t/show bad))))
-                  (into-transformed ctx target out output))))))
+                  (if-let [layouts (:layouts output)]
+                    (apply t/union
+                           (map (fn [items]
+                                  (let [branch (positional-transducer-output items (t/assumption out))]
+                                    (into-transformed ctx target (:element branch) (assoc branch :node second-arg))))
+                                layouts))
+                    (into-transformed ctx target out output)))))))
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "into expects zero to three arguments")
           t/unknown))))

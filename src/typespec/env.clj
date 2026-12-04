@@ -182,7 +182,7 @@
 (def sequence-shape-vars
   '#{clojure.core/take clojure.core/drop clojure.core/nthrest clojure.core/nthnext
      clojure.core/take-last clojure.core/drop-last clojure.core/split-at clojure.core/splitv-at
-     clojure.core/take-nth clojure.core/partition-all clojure.core/partition-by
+     clojure.core/take-nth clojure.core/partition clojure.core/partition-all clojure.core/partition-by
      clojure.core/partitionv clojure.core/partitionv-all
      clojure.core/interpose clojure.core/interleave clojure.core/repeat clojure.core/repeatedly clojure.core/range
      clojure.core/group-by clojure.core/frequencies clojure.core/zipmap
@@ -202,8 +202,8 @@
      clojure.core/distinct clojure.core/dedupe clojure.core/map-indexed clojure.core/cat
      clojure.core/keep clojure.core/keep-indexed clojure.core/mapcat clojure.core/random-sample clojure.core/rand
      clojure.core/filter clojure.core/filterv clojure.core/remove clojure.core/every-pred
-     clojure.core/list* clojure.core/every? clojure.core/not-every?
-     clojure.core/take-while clojure.core/drop-while clojure.core/complement
+     clojure.core/list* clojure.core/every? clojure.core/not-every? clojure.core/some clojure.core/not-any?
+     clojure.core/take-while clojure.core/drop-while clojure.core/split-with clojure.core/complement
      clojure.core/re-find clojure.core/re-matches
      clojure.core/str clojure.string/join clojure.string/reverse clojure.string/trim
      clojure.string/index-of clojure.string/last-index-of

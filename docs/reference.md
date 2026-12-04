@@ -511,6 +511,8 @@ server over standard input and output. Configure the editor to launch
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, and document diagnostics on request. Positions use UTF-16.
 The editor's workspace root is used unless `--root` is supplied.
+Editors can send the previous diagnostic result ID to receive a short reply
+when the document's diagnostics are unchanged.
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 The server offers a quick fix when the client supports diagnostic data,

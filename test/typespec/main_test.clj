@@ -6,6 +6,7 @@
             [typespec.check :as check]
             [typespec.edits :as edits]
             [typespec.incremental :as incremental]
+            [typespec.lsp :as lsp]
             [typespec.main :as main]
             [typespec.parse :as parse])
   (:import [java.io ByteArrayInputStream ByteArrayOutputStream]
@@ -423,7 +424,8 @@
         (is (= "int?" (get-in turns ["expression" :result :contents :value])))
         (is (= (uri (.getCanonicalFile provider)) (get-in turns ["definition" :result 0 :uri])))
         (is (= {:line 2 :character 6} (get-in turns ["definition" :result 0 :range :start])))
-        (is (= {:kind "full" :items []} (get-in turns ["clean" :result])))
+        (is (= {:kind "full" :items []} (select-keys (get-in turns ["clean" :result]) [:kind :items])))
+        (is (string? (get-in turns ["clean" :result :resultId])))
         (is (= ["TSP2345"] (mapv :code (get-in turns ["dirty" :result :items]))))
         (is (= "lsp.api/title [:-> keyword?]\n\nExpression type  keyword?" (get-in turns ["changed" :result :contents :value])))
         (is (= "lsp.api/title [:-> string?]\n\nExpression type  string?" (get-in turns ["saved" :result :contents :value])))
@@ -433,6 +435,35 @@
         (is (= saved (slurp provider)))
         (is (not (.exists client))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest language-server-reuses-unchanged-document-diagnostic-reports
+  (let [root (.getCanonicalPath (io/file "."))
+        uri (str (.toUri (.toPath (io/file root "src/client.clj"))))
+        state {:phase :ready :root root :documents {} :quickfix? true}
+        issue {:code "TSP7023" :severity "warning" :id "fix-id" :file "src/client.clj" :file_sha "before"
+               :message "reflective call" :range {:start [2 1] :end [2 17]}
+               :fixes [{:title "Add hint" :risk "safe" :edits []}]}
+        project (atom [issue])
+        pull (fn [previous-id]
+               (let [request {"jsonrpc" "2.0" "method" "textDocument/diagnostic" "id" 1
+                              "params" {"textDocument" {"uri" uri} "previousResultId" previous-id}}]
+                 (:result (second (#'lsp/message-result state {:diagnostics (fn [& _] @project)} request)))))]
+    (let [{:keys [kind resultId items]} (pull nil)]
+      (is (= "full" kind))
+      (is (= ["TSP7023"] (mapv :code items)))
+      (is (string? resultId))
+      (is (= {:kind "unchanged" :resultId resultId} (pull resultId)))
+      (swap! project conj (assoc issue :file "src/unrelated.clj"))
+      (is (= {:kind "unchanged" :resultId resultId} (pull resultId)))
+      (swap! project assoc 0 (assoc issue :file_sha "after"))
+      (let [changed (pull resultId)]
+        (is (= "full" (:kind changed)))
+        (is (not= resultId (:resultId changed)))
+        (is (= "after" (get-in changed [:items 0 :data :sha256])))
+        (reset! project [])
+        (let [cleared (pull (:resultId changed))]
+          (is (= {:kind "full" :items []} (dissoc cleared :resultId)))
+          (is (= {:kind "unchanged" :resultId (:resultId cleared)} (pull (:resultId cleared)))))))))
 
 (deftest language-server-resolves-a-versioned-quickfix
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-fix" (make-array FileAttribute 0))))

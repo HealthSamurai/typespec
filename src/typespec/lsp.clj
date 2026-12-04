@@ -196,6 +196,13 @@
                                               (:edits fix))}]})
       (throw (ex-info "document or fix no longer matches the diagnostic" {::error-code -32801})))))
 
+(defn- diagnostic-report [items previous-id]
+  ;; Include client-visible details such as quick-fix source hashes.
+  (let [result-id (if (empty? items) "empty" (edits/text-sha (json/write-str items)))]
+    (if (= previous-id result-id)
+      {:kind "unchanged" :resultId result-id}
+      {:kind "full" :resultId result-id :items items})))
+
 (defn- document-result [{:keys [root documents quickfix?]} {:keys [inspect diagnostics]} method params]
   (let [uri (get-in params ["textDocument" "uri"])
         _ (when-not (string? uri)
@@ -205,13 +212,13 @@
       "textDocument/codeAction" (quickfixes uri (get documents path) (get params "context"))
 
       "textDocument/diagnostic"
-      (let [selected? (memoize #(= path (some-> (source-path root %) str)))]
-        {:kind "full"
-         :items (if path
-                  (into [] (comp (filter #(selected? (:file %)))
-                                 (keep (partial diagnostic root quickfix?)))
-                        (diagnostics root (document-snapshots documents)))
-                  [])})
+      (let [selected? (memoize #(= path (some-> (source-path root %) str)))
+            items (if path
+                    (into [] (comp (filter #(selected? (:file %)))
+                                   (keep (partial diagnostic root quickfix?)))
+                          (diagnostics root (document-snapshots documents)))
+                    [])]
+        (diagnostic-report items (get params "previousResultId")))
 
       ("textDocument/hover" "textDocument/definition")
       (let [[line col] (source-position (get params "position"))]

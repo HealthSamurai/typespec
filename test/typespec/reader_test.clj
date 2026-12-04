@@ -45,6 +45,29 @@
            (select-keys missing [:op :missing-directive-target])))
     (is (= (get-in missing [:directives 0 :pos]) (:pos missing)))))
 
+(deftest reader-conditionals-report-active-structural-errors
+  (doseq [[source message token]
+          [["#?@(:clj [1])" #"not allowed at the top level" "#?@"]
+           ["#?@(:clj [])" #"not allowed at the top level" "#?@"]
+           ["[#?@(:clj 42)]" #"must produce a list or vector" "#?@"]
+           ["[#?@(:clj #{1})]" #"must produce a list or vector" "#?@"]
+           ["#?[:clj 1]" #"body must be a list" "#?"]
+           ["#?(:clj)" #"requires an even number" "#?"]
+           ["#?(:cljs 1 :none 2)" #"feature :none is reserved" ":none"]
+           ["#?(:cljs 1 clj 2)" #"feature should be a keyword" "clj 2"]]]
+    (is (thrown? RuntimeException (read-string {:read-cond :allow} source)) source)
+    (let [error (try (parse/parse-string "branches.cljc" (str "(ns branches)\n" source))
+                     (catch clojure.lang.ExceptionInfo e e))]
+      (is (and (instance? clojure.lang.ExceptionInfo error) (re-find message (ex-message error))) source)
+      (is (= {:row 2 :col (inc (.indexOf ^String source ^String token)) ::parse/reader-error true}
+             (select-keys (ex-data error) [:row :col ::parse/reader-error])) source)))
+  (doseq [source ["#?@(:cljs [1])" "#?(:cljs)" "#?(:clj 1 :else 2)" "#?(:clj 1 :cljs)"
+                  "[#?@(:cljs 42 :clj [1])]" "#?(#?(:clj :clj) 1)"
+                  "#?(:clj #?(:cljs 1) :default 2)"]]
+    (let [result (read-string {:read-cond :allow :eof ::end} source)
+          file (parse/parse-string "branches.cljc" source)]
+      (is (= (if (= ::end result) [] [result]) (mapv parse/node->data (:forms file))) source))))
+
 (deftest map-literals-require-key-value-pairs-after-reader-conditionals
   (doseq [form ["{:key}" "#:data{:key}" "{:key #?(:cljs 1)}" "{#?@(:clj [:key 1 :other])}"]]
     (is (thrown? RuntimeException (read-string {:read-cond :allow} form)))

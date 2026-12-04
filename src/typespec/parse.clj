@@ -23,44 +23,63 @@
 (defn- append-form [out pending form]
   (conj out (cond-> form (seq pending) (update :directives #(into pending %)))))
 
+(defn- reader-error! [pos message]
+  (throw (ex-info message (assoc pos ::reader-error true))))
+
 (defn- convert-seq
   "Converts sibling nodes. A `#_(t/...)` form is not dropped: it becomes a directive on the next form."
-  [nodes opts]
-  (loop [xs (seq nodes), pending [], out []]
-    (if xs
-      (let [x (first xs) more (next xs) tag (n/tag x)]
+  ([nodes opts] (convert-seq nodes opts false))
+  ([nodes opts top-level?]
+   (loop [xs (seq nodes), pending [], out []]
+     (if xs
+       (let [x (first xs) more (next xs) tag (n/tag x)]
+         (cond
+           (skip-tags tag) (recur more pending out)
+           (= :uneval tag) (let [c (first (remove #(skip-tags (n/tag %)) (n/children x)))
+                                 d (when c (convert c opts))]
+                             (recur more (cond-> pending (directive? d) (conj d)) out))
+           :else (let [form (convert-node x tag opts)]
+                   (cond
+                     (= :splice (:op form))
+                     (if top-level?
+                       (reader-error! (:pos form) "Reader conditional splicing not allowed at the top level")
+                       (let [[first-form & following] (:children form)]
+                         (if first-form
+                           (recur more [] (into (append-form out pending first-form) following))
+                           (recur more pending out))))
+                     form (recur more [] (append-form out pending form))
+                     :else (recur more pending out)))))
+       (cond-> out
+         (seq pending) (conj {:op :opaque :pos (:pos (first pending))
+                             :directives pending :missing-directive-target true}))))))
+
+(defn- conditional-branch [x body opts]
+  (loop [branches (seq (remove #(or (skip-tags (n/tag %)) (= :uneval (n/tag %))) (n/children body)))]
+    (when-let [feature-node (first branches)]
+      (let [{:keys [op val] :as feature} (convert feature-node opts)]
         (cond
-          (skip-tags tag) (recur more pending out)
-          (= :uneval tag) (let [c (first (remove #(skip-tags (n/tag %)) (n/children x)))
-                                d (when c (convert c opts))]
-                            (recur more (cond-> pending (directive? d) (conj d)) out))
-          :else (let [form (convert-node x tag opts)]
-                  (cond
-                    (= :splice (:op form))
-                    (let [[first-form & following] (:children form)]
-                      (if first-form
-                        (recur more [] (into (append-form out pending first-form) following))
-                        (recur more pending out)))
-                    form (recur more [] (append-form out pending form))
-                    :else (recur more pending out)))))
-      (cond-> out
-        (seq pending) (conj {:op :opaque :pos (:pos (first pending))
-                            :directives pending :missing-directive-target true})))))
+          (nil? feature) (recur (next branches))
+          (#{:opaque :splice} op) {:op :opaque :pos (npos x)}
+          (not= :kw op) (reader-error! (npos feature-node) "Reader conditional feature should be a keyword")
+          (#{:else :none} val) (reader-error! (npos feature-node) (str "Reader conditional feature " val " is reserved"))
+          (#{:clj :default} val)
+          (or (some #(convert % opts) (next branches))
+              (reader-error! (npos x) "Reader conditional requires an even number of forms"))
+          :else (recur (nnext branches)))))))
 
 (defn- reader-macro [x opts]
   (let [[tok form] (remove #(skip-tags (n/tag %)) (n/children x))
         marker (when tok (n/string tok))]
-    (if (and (#{"?" "?@"} marker) form (= :list (n/tag form)))
-      (let [branches (remove #(or (skip-tags (n/tag %)) (= :uneval (n/tag %)))
-                             (n/children form))]
-        (when-let [branch (some (fn [[feature value]]
-                                 (when (#{":clj" ":default"} (n/string feature)) value))
-                               (partition 2 branches))]
-          (let [selected (convert branch opts)]
-            (cond
-              (or (= "?" marker) (nil? selected)) selected
-              (#{:list :vector} (:op selected)) {:op :splice :children (:children selected)}
-              :else {:op :opaque :pos (npos x)}))))
+    (if (#{"?" "?@"} marker)
+      (do
+        (when-not (and form (= :list (n/tag form)))
+          (reader-error! (npos x) "Reader conditional body must be a list"))
+        (let [selected (conditional-branch x form opts)]
+          (cond
+            (#{:opaque :splice} (:op selected)) {:op :opaque :pos (npos x)}
+            (or (= "?" marker) (nil? selected)) selected
+            (#{:list :vector} (:op selected)) {:op :splice :pos (npos x) :children (:children selected)}
+            :else (reader-error! (npos x) "Spliced reader conditional must produce a list or vector"))))
       {:op :opaque :pos (npos x)})))
 
 (defn- template-node [node opts depth]
@@ -440,7 +459,7 @@
                {:ns 'user :aliases {} :refers {} :imports {}})
         prelude (if ns-node (next (drop-while #(not (identical? ns-node %)) nodes)) nodes)
         info (prelude-bindings info prelude)
-        forms (convert-seq nodes (reader-options info))]
+        forms (convert-seq nodes (reader-options info) true)]
     (assoc info :file file :forms forms :imports (top-level-imports info forms))))
 
 (defn parse-string

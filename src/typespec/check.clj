@@ -33,6 +33,7 @@
 (def ^:dynamic *diags* nil)
 (def ^:dynamic *types* nil)
 (def ^:dynamic ^:private *definitions* nil)
+(def ^:dynamic ^:private *reference-sites* nil)
 (def ^:dynamic ^:private *callables* nil)
 (def ^:dynamic *var-uses* nil)
 (def ^:dynamic *spec-uses* nil)
@@ -625,7 +626,11 @@
 
 ;; ---- locals and narrowing ----
 
+(declare ^:private selected-editor-node?)
+
 (defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration]}]
+  (when (and *reference-sites* declaration (selected-editor-node? ctx declaration))
+    (vswap! *reference-sites* update :targets conj [:local sym (get-in ctx [:file :file]) (:pos declaration)]))
   (cond-> (-> ctx
               (assoc-in [:locals sym] ty)
               (update :why #(if why (assoc % sym why) (dissoc % sym)))
@@ -639,7 +644,7 @@
               (update :conditions dissoc sym)
               (update :contextual-params dissoc sym)
               (update :missing-of dissoc sym))
-    (and *definitions* (= (get-in ctx [:file :file]) (get-in ctx [:opts ::type-query :file])))
+    (and (or *definitions* *reference-sites*) (= (get-in ctx [:file :file]) (get-in ctx [:opts ::type-query :file])))
     (update ::binding-sites (fn [sites]
                              (if (and (:pos declaration) (not (:synthetic declaration)))
                                (assoc sites sym (:pos declaration))
@@ -3906,12 +3911,24 @@
   (when (and file pos)
     (swap! *definitions* conj {:kind kind :name name :file file :pos pos})))
 
-(defn- record-local-definition! [ctx node]
+(defn- record-editor-reference! [ctx target node]
+  (when (and (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
+    (let [site {:file (get-in ctx [:file :file]) :pos (:pos node)}
+          selected? (selected-editor-node? ctx node)]
+      (vswap! *reference-sites*
+              (fn [references]
+                (cond-> (update-in references [:uses target] (fnil conj #{}) site)
+                  selected? (update :targets conj target)))))))
+
+(defn- record-local-navigation! [ctx node]
   (when (= :sym (:op node))
     (let [sym (:val node)]
       (when-let [pos (get-in ctx [::binding-sites sym])]
-        (when (selected-editor-node? ctx node)
-          (add-definition! :local sym {:file (get-in ctx [:file :file]) :pos pos}))))))
+        (let [file (get-in ctx [:file :file])]
+          (when (and *definitions* (selected-editor-node? ctx node))
+            (add-definition! :local sym {:file file :pos pos}))
+          (when *reference-sites*
+            (record-editor-reference! ctx [:local sym file pos] node)))))))
 
 (defn- record! [ctx node ty]
   (when coverage/*state* (coverage/visit! ctx node ty))
@@ -4110,7 +4127,32 @@
               initializers)
         (seq initializers))))
 
+(defn- editor-reference-result [env {:keys [file row col]} {:keys [targets uses]} include-declaration?]
+  (let [declarations (:var-declarations env)
+        targets (if (seq targets)
+                  targets
+                  (into #{}
+                        (keep (fn [[sym entry]]
+                                (when (some (fn [{site-file :file pos :pos}]
+                                              (and (= file site-file) (position-covers? pos row col)))
+                                            (::env/reference-declarations entry))
+                                  sym)))
+                        declarations))]
+    (when (= 1 (count targets))
+      (let [target (first targets)
+            declarations (when include-declaration?
+                           (if (vector? target)
+                             (let [[_ _ file pos] target] [{:file file :pos pos}])
+                             (get-in declarations [target ::env/reference-declarations])))]
+        (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos)
+                           (comp :end-row :pos) (comp :end-col :pos))
+                      (into (get uses target #{}) declarations)))))))
+
 (defn- record-var-use! [ctx sym node kind]
+  (when (and *reference-sites* (or (= :var kind) (not (contains? (:possible-bindings ctx) (:val node)))))
+    (let [env (:env ctx)]
+      (when (or (contains? (:var-declarations env) sym) (contains? (:vars env) sym))
+        (record-editor-reference! ctx sym node))))
   (when (and *definitions* (selected-editor-node? ctx node))
     (let [env (:env ctx)
           target (get-in env [:var-imports sym] sym)
@@ -20291,7 +20333,7 @@
         (call-typed-value ctx node h ft args types))
       (contains? (:locals ctx) (:val h))
       (do
-        (when *definitions* (record-local-definition! ctx h))
+        (when (or *definitions* *reference-sites*) (record-local-navigation! ctx h))
         (if-let [callback (deferred-callback ctx h)]
           (let [types (mapv #(infer ctx %) args)]
             (if (some #{t/never} types)
@@ -20515,7 +20557,7 @@
     t/unknown))
 
 (defn- infer-expression [ctx node callback-arity]
-  (when *definitions* (record-local-definition! ctx node))
+  (when (or *definitions* *reference-sites*) (record-local-navigation! ctx node))
   (let [dirs (seq (:directives node))
         literal-dirs (when dirs (literal-directives ctx node))
         satisfies (get literal-dirs 't/satisfies)
@@ -20732,7 +20774,8 @@
         valid-selectors? (and (set? instance-selectors) (every? qualified-symbol? instance-selectors))
         {:keys [files malli-registries]} (macros/prepare-files files (:macro-contracts opts)
                                                              (when valid-selectors? instance-selectors))
-        [env0 env-diags] (env/build files (:extern-contracts opts) opts)
+        [env0 env-diags] (env/build files (:extern-contracts opts)
+                                   (cond-> opts (::capture-references opts) (assoc ::env/capture-reference-declarations true)))
         _ (cancellation/checkpoint!)
         built-in? #(or (contains? (:import-vars-forwarders env0) %)
                        (not= (get-method special %) (get-method special ::none)))
@@ -20768,6 +20811,8 @@
                                       (concat env-diags (:diagnostics guard-result) (:issues scope)))))
               *types* (when (or effects? (not (::diagnostics-only opts))) (atom []))
               *definitions* (when (and type-query (::capture-definitions opts)) (atom #{}))
+              *reference-sites* (when (and type-query (:file type-query) (::capture-references opts))
+                                  (volatile! {:targets #{} :uses {}}))
               *callables* (when (and type-query (::capture-callables opts)) (volatile! #{}))
               *var-uses* (when (:track-uses opts) (atom #{}))
               *spec-uses* (when (:track-uses opts) (atom #{}))
@@ -20845,6 +20890,8 @@
           *definitions* (assoc ::definitions
                                (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) (comp str :name))
                                              @*definitions*)))
+          *reference-sites* (assoc ::references (editor-reference-result env type-query @*reference-sites*
+                                                                         (::include-reference-declaration opts)))
           (and *callables* (= 1 (count @*callables*))) (assoc ::callable (first @*callables*))
           (pos? suppressed) (assoc :suppressed-warnings suppressed)
           effect-result (assoc :effects (:report effect-result))

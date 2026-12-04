@@ -589,6 +589,63 @@
         (reset! project [issue])
         (is (= {:kind "unchanged" :resultId id} (second (pull closed id))))))))
 
+(deftest language-server-finds-references-in-open-and-saved-sources
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-refs" (make-array FileAttribute 0))))
+        provider (io/file root "src/api.clj")
+        client (io/file root "src/client.clj")
+        uri #(str (.toUri (.toPath %)))
+        provider-source "(ns refs.api)\n(defn label [x] x)\n(defn- secret [] 1)\n(secret)\n"
+        client-header "(ns refs.client (:require [refs.api :as api :refer [label] :rename {label renamed}]))"
+        use-line "[\"😀\" (api/label 1) (renamed 2) #'api/label]"
+        shadow-line "(defn unrelated [renamed] [(renamed) (let [renamed inc] (renamed 1)) (renamed)])"
+        current-source (str client-header "\n" use-line "\n" shadow-line "\n")
+        request (fn [id file line character declaration?]
+                  {:id id :method "textDocument/references"
+                   :params {:textDocument {:uri (uri file)} :position {:line line :character character}
+                            :context {:includeDeclaration declaration?}}})
+        save {:method "textDocument/didOpen"
+              :params {:textDocument {:uri (uri client) :version 1 :text current-source}}}
+        messages [{:id "init" :method "initialize"}
+                  (request "saved" provider 1 6 false)
+                  save
+                  (request "declaration" provider 1 6 true)
+                  (request "use" client 1 (.indexOf ^String use-line "api/label") false)
+                  (request "private" provider 3 1 true)
+                  (request "local" client 2 (.indexOf ^String shadow-line "renamed") false)
+                  (request "shadow" client 2 (.indexOf ^String shadow-line "renamed 1") true)
+                  {:id "shutdown" :method "shutdown"}
+                  {:method "exit"}]
+        wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0") :escape-unicode false)) messages))
+        input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+        output (ByteArrayOutputStream.)]
+    (try
+      (io/make-parents provider)
+      (spit provider provider-source)
+      (spit (io/file root "typespec.edn") "{:incremental true}")
+      (spit client (str client-header "\n(api/label 0)\n" shadow-line "\n"))
+      (main/run-check root nil {::check/diagnostics-only true})
+      (is (= 0 (#'main/lsp! (str root) nil {} true input output)))
+      (let [replies (into {} (map (juxt :id #(get % :result)))
+                          (map #(json/read-str % :key-fn keyword)
+                               (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n"))))
+            site (fn [file line col width]
+                   {:uri (uri file) :range {:start {:line line :character col} :end {:line line :character (+ col width)}}})
+            references [(site client 1 (.indexOf ^String use-line "api/label") 9)
+                        (site client 1 (.indexOf ^String use-line "renamed") 7)
+                        (site client 1 (.lastIndexOf ^String use-line "api/label") 9)]]
+        (is (true? (get-in replies ["init" :capabilities :referencesProvider])))
+        (is (= [(site client 1 1 9)] (get replies "saved")))
+        (is (= (into [(site provider 1 6 5)] references) (get replies "declaration")))
+        (is (= references (get replies "use")))
+        (is (= [(site provider 2 7 6) (site provider 3 1 6)] (get replies "private")))
+        (is (= [(site client 2 (.indexOf ^String shadow-line "renamed)") 7)
+                (site client 2 (.lastIndexOf ^String shadow-line "renamed)") 7)]
+               (get replies "local")))
+        (is (= [(site client 2 (.indexOf ^String shadow-line "renamed inc") 7)
+                (site client 2 (.indexOf ^String shadow-line "renamed 1") 7)]
+               (get replies "shadow"))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest language-server-batches-pulls-until-the-next-buffer-change
   (let [root (.getCanonicalPath (io/file "."))
         path (.getCanonicalPath (io/file root "src/batched.clj"))

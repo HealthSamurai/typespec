@@ -751,20 +751,24 @@
                       :set "java.util.Set")})
         conversion))))
 
-(defn- record-var-visibility [by-name file operator form]
+(defn- record-var-visibility [by-name file operator form capture-references?]
   (let [[_ target & more] (:children form)
         targets (if (= 'declare operator) (rest (:children form)) [target])
         [attr final-attr] (when (#{'defn 'defn- 'defmulti} operator) (function-attributes more))]
     (reduce (fn [entries target]
               (if-let [name (var-name file target)]
-                (if (private-definition? target attr final-attr (= 'defn- operator))
-                  (assoc-in entries [name :private-declaration] {:file (:file file) :pos (:pos target)})
-                  (cond-> entries
-                    (get-in entries [name :private-declaration]) (update name dissoc :private-declaration)))
+                (let [private? (private-definition? target attr final-attr (= 'defn- operator))
+                      site (when (or private? capture-references?) {:file (:file file) :pos (:pos target)})]
+                  (cond-> (if private?
+                            (assoc-in entries [name :private-declaration] site)
+                            (cond-> entries
+                              (get-in entries [name :private-declaration]) (update name dissoc :private-declaration)))
+                    (and capture-references? (:pos target))
+                    (update-in [name ::reference-declarations] (fnil conj []) site)))
                 entries))
             by-name targets)))
 
-(defn- var-declarations [files macros]
+(defn- var-declarations [files macros capture-references?]
   (letfn [(collect [by-name file form at-load?]
             (let [[head-node target] (:children form)
                   name (var-name file target)
@@ -841,7 +845,7 @@
                                   by-name names)
                   by-name (cond-> by-name
                             (and (or at-load? function-init?) (#{'def 'defonce 'declare 'defn 'defn- 'defmulti} operator))
-                            (record-var-visibility file operator form))]
+                            (record-var-visibility file operator form capture-references?))]
               (reduce (fn [acc child]
                         (collect acc file child
                                  (and at-load?
@@ -901,7 +905,7 @@
 (defn namespace-vars
   "Known names and Var initialization sites. Defs inside opaque macro bodies are excluded."
   [files macros]
-  (namespace-vars-from-declarations files macros (var-declarations files macros)))
+  (namespace-vars-from-declarations files macros (var-declarations files macros false)))
 
 (defn type-ctx [file fail]
   (assoc (select-keys file [:ns :aliases :refers :imports :refer-clojure :defined-symbols
@@ -2398,7 +2402,7 @@
                                                 :when sym]
                                             [sym (cond-> file (seq locals) (assoc :locals locals)) form]))
         macros (set (keys macro-definitions))
-        var-candidates (var-declarations files macros)
+        var-candidates (var-declarations files macros (::capture-reference-declarations opts))
         names (namespace-vars-from-declarations files macros var-candidates)
         forwarders (import-vars-forwarders macro-definitions)
         imports (var-imports files (:ns-defs names) forwarders)

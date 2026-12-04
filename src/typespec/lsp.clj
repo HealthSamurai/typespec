@@ -107,6 +107,7 @@
    :textDocumentSync {:openClose true :change 2}
    :hoverProvider true
    :definitionProvider true
+   :referencesProvider true
    :documentSymbolProvider true
    :workspaceSymbolProvider true
    :diagnosticProvider {:interFileDependencies true :workspaceDiagnostics false}})
@@ -278,7 +279,7 @@
             (symbol-location (uri-for file) container entry))
           (workspace-symbols root (document-snapshots documents) query))))
 
-(defn- document-result [{:keys [root documents hierarchical-symbols?]} {:keys [inspect symbols]} method params]
+(defn- document-result [{:keys [root documents hierarchical-symbols?]} {:keys [inspect symbols references]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
@@ -289,6 +290,13 @@
         (if hierarchical-symbols?
           (mapv document-symbol entries)
           (into [] (mapcat #(symbol-information uri nil %)) entries)))
+
+      "textDocument/references"
+      (let [[line col] (source-position (get params "position"))]
+        (when path
+          (let [include-declaration? (true? (get-in params ["context" "includeDeclaration"]))]
+            (not-empty (into [] (keep (partial location root))
+                             (references root (document-snapshots documents) path line col include-declaration?))))))
 
       ("textDocument/hover" "textDocument/definition")
       (let [[line col] (source-position (get params "position"))]
@@ -351,7 +359,7 @@
         (= "workspace/symbol" method)
         [state (response id (workspace-result state (:workspace-symbols opts) params))]
 
-        (or (#{"textDocument/hover" "textDocument/definition" "textDocument/documentSymbol"} method)
+        (or (#{"textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"} method)
             (and (:quickfix? state) (= "textDocument/codeAction" method)))
         [state (response id (document-result state opts method params))]
 
@@ -366,7 +374,7 @@
                    (error-response id code (or (ex-message e) "internal error"))))]))))
 
 (def ^:private cancellable-methods
-  #{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition" "textDocument/documentSymbol"
+  #{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"
     "workspace/symbol" "textDocument/codeAction" "codeAction/resolve"})
 
 (defn- track-request [^ConcurrentHashMap outstanding {:keys [message] :as item}]

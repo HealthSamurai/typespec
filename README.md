@@ -343,8 +343,8 @@ with-tax       [:clinic/invoice number? :-> number?]   ; from the body
 | Dynamic code | `eval` is rare | REPL redefinition, `binding`, `resolve` are common; typed as `t/unknown` | − |
 | Data DSLs | typed builders and JSX are common | honeysql, hiccup, Integrant configs are typed as plain data, not by meaning | − |
 | Keys built at run time | template literal types | `t/unknown` or `s/map-of` | − |
-| Editor | tsserver | through clojure-lsp, planned | − |
-| Incremental checking | `--incremental`, project references | interface cache per namespace, parallel checking | = |
+| Editor | tsserver | built-in LSP with hover, navigation, references, diagnostics, and quick fixes | − |
+| Incremental checking | `--incremental`, project references | cached diagnostic checks with dependency-based invalidation | = |
 | Gradual adoption | `allowJs`, strictness flags | `:strict`, baseline file | = |
 | Support for agents | text diagnostics, language server | JSON with stable ids and root causes, risk-rated fixes, `sig`/`type-at`/`order`, trust budget | + |
 | Maturity | 12+ years, huge ecosystem | a design and a prototype | − |

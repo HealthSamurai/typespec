@@ -321,6 +321,7 @@
       (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
       (and location (seq reader-diagnostics)) (assoc ::partial-source true)
       (seq (::check/definitions res)) (update ::check/definitions #(mapv (fn [entry] (update entry :file rel)) %))
+      (seq (::check/references res)) (update ::check/references #(mapv (fn [entry] (update entry :file rel)) %))
       context (assoc ::edit-context context)
       (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))
       (:coverage res) (update :coverage #(assoc (relative-coverage rel %)
@@ -960,6 +961,14 @@
          (sort-by (juxt :rank :qualified :file (comp :start :selection-range)))
          vec)))
 
+(defn- editor-references [root paths opts file row col include-declaration?]
+  (let [result (run-check root paths
+                          (assoc opts :baseline nil :incremental false
+                                      ::type-location {:file file :row row :col col}
+                                      ::check/diagnostics-only true ::check/capture-references true
+                                      ::check/include-reference-declaration include-declaration?))]
+    (mapv (fn [{:keys [file pos]}] {:file file :range (position->range pos)}) (::check/references result))))
+
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))]
     (lsp/serve! input output
@@ -969,6 +978,9 @@
                                   (mapv diag->json (:diagnostics (run-check root paths opts)))))
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
+                 :references (fn [root buffers file row column include-declaration?]
+                               (editor-references root paths (assoc session ::source-buffers buffers)
+                                                  file row column include-declaration?))
                  :workspace-symbols (fn [root buffers query] (workspace-symbols session root paths buffers query))
                  :inspect (fn [root buffers file line column]
                             (type-at-report root paths

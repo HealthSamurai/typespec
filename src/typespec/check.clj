@@ -3885,16 +3885,43 @@
     (and (or (neg? start) (and (zero? start) (<= (compare (:col pos) col) 0)))
          (or (pos? end) (and (zero? end) (pos? (compare (:end-col pos) col)))))))
 
-(defn- keyword-at [forms row col]
-  (loop [pending (list (seq forms))]
-    (when-let [nodes (first pending)]
-      (let [{:keys [op val pos children]} (first nodes)
-            inside? (and pos (position-covers? pos row col))]
-        (if (and inside? (= :kw op) (qualified-keyword? val))
-          val
+(defn- reduce-keyword-nodes [forms selected? visit initial]
+  (loop [pending (when-let [nodes (seq forms)] (list nodes)), result initial]
+    (if-let [nodes (first pending)]
+      (let [{:keys [op val pos children meta directives] :as node} (first nodes)
+            included? (or (nil? selected?) (and pos (selected? pos)))
+            result (if (and included? pos (= :kw op) (qualified-keyword? val))
+                     (visit result node) result)]
+        (if (reduced? result)
+          @result
           (let [siblings (next nodes)
-                descendants (when inside? (seq children))]
-            (recur (cond-> (next pending) siblings (conj siblings) descendants (conj descendants)))))))))
+                descendants (when (or included? (nil? pos)) (seq children))]
+            (recur (cond-> (next pending)
+                     siblings (conj siblings)
+                     descendants (conj descendants)
+                     (seq meta) (conj (seq meta))
+                     (seq directives) (conj (seq directives)))
+                   result))))
+      result)))
+
+(defn- keyword-at [forms row col]
+  (reduce-keyword-nodes forms #(position-covers? % row col) (fn [_ node] (reduced (:val node))) nil))
+
+(def ^:private reference-order
+  (juxt :file (comp :row :pos) (comp :col :pos) (comp :end-row :pos) (comp :end-col :pos)))
+
+(defn- spec-reference-sites [files key entry include-declaration?]
+  (let [declarations (into #{} (filter (every-pred :file :pos))
+                           (or (:declarations entry) [(select-keys entry [:file :pos])]))
+        sites (reduce (fn [sites {:keys [file forms]}]
+                        (cancellation/checkpoint!)
+                        (reduce-keyword-nodes forms nil
+                                              (fn [sites node]
+                                                (if (= key (:val node)) (conj sites {:file file :pos (:pos node)}) sites))
+                                              sites))
+                      #{} files)]
+    (vec (sort-by reference-order
+                  (if include-declaration? (into sites declarations) (set/difference sites declarations))))))
 
 (defn- selected-editor-node? [ctx node]
   (when (and (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
@@ -4144,9 +4171,7 @@
                            (if (vector? target)
                              (let [[_ _ file pos] target] [{:file file :pos pos}])
                              (get-in declarations [target ::env/reference-declarations])))]
-        (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos)
-                           (comp :end-row :pos) (comp :end-col :pos))
-                      (into (get uses target #{}) declarations)))))))
+        (vec (sort-by reference-order (into (get uses target #{}) declarations)))))))
 
 (defn- record-var-use! [ctx sym node kind]
   (when (and *reference-sites* (or (= :var kind) (not (contains? (:possible-bindings ctx) (:val node)))))
@@ -20799,6 +20824,12 @@
         cache (when-not effects? (::body-cache opts))
         guard-result (compile-guards guard-env opts cache)
         env (assoc guard-env :guards (:guards guard-result))
+        selected-key (when (and type-query (or (::capture-definitions opts) (::capture-references opts)))
+                       (let [{:keys [file row col]} type-query
+                             source (some #(when (= file (:file %)) %) source-files)]
+                         (keyword-at (:forms source) row col)))
+        spec-entry (when selected-key (get-in env [:specs selected-key]))
+        spec-references? (and (::capture-references opts) spec-entry)
         scope (strict-namespaces/scopes files env)
         cache-result (when cache (volatile! {:reused 0 :entries (sorted-map)
                                              :guard-results (:validation-results guard-result)}))
@@ -20811,7 +20842,7 @@
                                       (concat env-diags (:diagnostics guard-result) (:issues scope)))))
               *types* (when (or effects? (not (::diagnostics-only opts))) (atom []))
               *definitions* (when (and type-query (::capture-definitions opts)) (atom #{}))
-              *reference-sites* (when (and type-query (:file type-query) (::capture-references opts))
+              *reference-sites* (when (and type-query (:file type-query) (::capture-references opts) (not spec-references?))
                                   (volatile! {:targets #{} :uses {}}))
               *callables* (when (and type-query (::capture-callables opts)) (volatile! #{}))
               *var-uses* (when (:track-uses opts) (atom #{}))
@@ -20823,11 +20854,8 @@
                                            (update :gaps into (::coverage-gaps opts)))))
               coverage/*owner* nil
               *rets* (atom {})]
-      (when *definitions*
-        (let [{:keys [file row col]} type-query
-              source (some #(when (= file (:file %)) %) source-files)]
-          (when-let [key (keyword-at (:forms source) row col)]
-            (add-definition! :spec key (get-in env [:specs key])))))
+      (when (and *definitions* spec-entry)
+        (add-definition! :spec selected-key spec-entry))
       (check-multimethod-snapshots! env opts)
       (doseq [f files
               :when (or (nil? body-files) (contains? body-files (:file f)))]
@@ -20890,6 +20918,8 @@
           *definitions* (assoc ::definitions
                                (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) (comp str :name))
                                              @*definitions*)))
+          spec-references? (assoc ::references (spec-reference-sites source-files selected-key spec-entry
+                                                                     (::include-reference-declaration opts)))
           *reference-sites* (assoc ::references (editor-reference-result env type-query @*reference-sites*
                                                                          (::include-reference-declaration opts)))
           (and *callables* (= 1 (count @*callables*))) (assoc ::callable (first @*callables*))

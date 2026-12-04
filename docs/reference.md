@@ -524,9 +524,9 @@ server over standard input and output. Configure the editor to launch
 `java -jar /path/to/typespec.jar lsp`. It uses one workspace root, tracks
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, find references, a symbol outline, and document diagnostics.
-Find references uses the current buffers and saved project sources for Var
-uses and distinguishes lexical bindings that share a name. Clients can request
-the declaration alongside its uses.
+Find references uses the current buffers and saved project sources for Vars
+and qualified Spec keywords. It distinguishes lexical bindings that share a
+name. Clients can request the declarations alongside their uses.
 The outline lists declarations from the current buffer, including complete
 forms before a reader error. Workspace symbol search includes saved sources
 and open buffers and accepts namespace-qualified names. Positions use UTF-16.

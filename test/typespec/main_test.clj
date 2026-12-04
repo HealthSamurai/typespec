@@ -680,6 +680,36 @@
                (get replies "shadow"))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
+(deftest editor-finds-spec-keyword-references-in-source-and-metadata
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-spec-references" (make-array FileAttribute 0))))
+        provider (io/file root "src/provider.clj")
+        extension (io/file root "src/second.clj")
+        client (io/file root "src/client.cljc")
+        metadata-line "(defn ^{:t/sig '[::p/code :-> ::p/code]} echo [x] x)"
+        map-line "#:spec.provider{:code \"text\"}"
+        contents (str/join "\n" ["(ns spec.client (:require [spec.provider :as p]))"
+                                   metadata-line map-line
+                                   "#?(:clj :other/key :cljs :spec.provider/code)"
+                                   "#_:spec.provider/code"])
+        session (assoc (#'main/session-opts {::check/capture-definitions true})
+                       ::main/source-buffers {(str client) (edits/source-snapshot (.getBytes contents StandardCharsets/UTF_8))})
+        column (inc (.indexOf ^String metadata-line "::p/code"))
+        site (fn [file row col width] {:file file :range {:start [row col] :end [row (+ col width)]}})]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns spec.provider (:require [clojure.spec.alpha :as s]))\n(s/def ::code string?)")
+      (spit extension "(ns spec.other (:require [clojure.spec.alpha :as s]))\n(s/def :spec.provider/code string?)")
+      (let [sites [(site "src/client.cljc" 2 column 8)
+                   (site "src/client.cljc" 2 (inc (.lastIndexOf ^String metadata-line "::p/code")) 8)
+                   (site "src/client.cljc" 3 (inc (.indexOf ^String map-line ":code")) 5)]
+            [definition] (:definitions (#'main/type-at-report root [] session (str client) 2 column))]
+        (is (= sites (#'main/editor-references root [] session (str client) 2 column false)))
+        (is (= (into sites [(site "src/provider.clj" 2 8 6) (site "src/second.clj" 2 8 19)])
+               (#'main/editor-references root [] session (str provider) 2 9 true)))
+        (is (= [:spec ":spec.provider/code"] ((juxt :kind :name) definition)))
+        (is (not (.exists client))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest editor-references-check-only-the-connected-sources
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-ref-component" (make-array FileAttribute 0))))
         provider (io/file root "src/provider.clj")

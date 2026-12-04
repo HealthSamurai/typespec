@@ -216,21 +216,25 @@
       (throw (ex-info "textDocument requires a URI" {::error-code -32602})))
     uri))
 
-(defn- document-diagnostics [{:keys [root documents quickfix? related-diagnostics? diagnostic-ids] :as state}
-                             diagnostics params]
+(defn- diagnostic-reports [{:keys [root documents quickfix?]} diagnostics]
+  (let [groups (delay
+                 (let [resolve-path (memoize #(some-> (source-path root %) str))]
+                   (group-by #(resolve-path (:file %)) (diagnostics root (document-snapshots documents)))))]
+    (fn [path]
+      (full-diagnostic-report
+       (if path
+         (into [] (keep (fn [entry]
+                          (cancellation/checkpoint!)
+                          (diagnostic root quickfix? entry))) (get @groups path))
+         [])))))
+
+(defn- document-diagnostics [{:keys [documents related-diagnostics? diagnostic-ids] :as state}
+                             {:keys [diagnostics diagnostic-report]} params]
   (let [path (file-path (document-uri params))
         related-docs (when (and path related-diagnostics?) (dissoc documents path))
-        resolve-path (memoize #(some-> (source-path root %) str))
-        groups (when path
-                 (reduce (fn [groups entry]
-                           (let [file (resolve-path (:file entry))]
-                             (if-let [item (when (or (= path file) (contains? related-docs file))
-                                             (diagnostic root quickfix? entry))]
-                               (update groups file (fnil conj []) item)
-                               groups)))
-                         {} (diagnostics root (document-snapshots documents))))
-        primary (full-diagnostic-report (get groups path []))
-        related-reports (into {} (map (fn [file] [file (full-diagnostic-report (get groups file []))])) (keys related-docs))
+        report-for (or diagnostic-report (diagnostic-reports state diagnostics))
+        primary (report-for path)
+        related-reports (into {} (map (fn [file] [file (report-for file)])) (keys related-docs))
         changed (into (sorted-map)
                       (keep (fn [[file {:keys [resultId] :as report}]]
                               (when (not= resultId (get diagnostic-ids file))
@@ -341,7 +345,7 @@
         (= "shutdown" method) [(assoc state :phase :shutdown) (response id nil)]
 
         (= "textDocument/diagnostic" method)
-        (let [[next-state report] (document-diagnostics state (:diagnostics opts) params)]
+        (let [[next-state report] (document-diagnostics state opts params)]
           [next-state (response id report)])
 
         (= "workspace/symbol" method)
@@ -429,8 +433,7 @@
         opts (if (next batch)
                ;; Adjacent pulls observe one project snapshot. Notifications
                ;; and other requests are processed between batches.
-               (let [report (delay ((:diagnostics opts) (:root state) (document-snapshots (:documents state))))]
-                 (assoc opts :diagnostics (fn [_root _buffers] @report)))
+               (assoc opts :diagnostic-report (memoize (diagnostic-reports state (:diagnostics opts))))
                opts)]
     ;; A shared diagnostic check continues as long as one pull needs its result.
     (binding [cancellation/*requested?* canceled?]

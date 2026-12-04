@@ -603,6 +603,13 @@
         outstanding (ConcurrentHashMap.)
         output (ByteArrayOutputStream.)
         snapshots (atom [])
+        formatted (atom [])
+        diagnostic @#'lsp/diagnostic
+        respond (fn [state opts batch output outstanding]
+                  (with-redefs-fn {#'lsp/diagnostic (fn [root quickfix? entry]
+                                                    (swap! formatted conj (:message entry))
+                                                    (diagnostic root quickfix? entry))}
+                    #(#'lsp/respond-batch! state opts batch output outstanding)))
         opts {:diagnostics (fn [_ buffers]
                              (let [text (get-in buffers [path :text])]
                                (swap! snapshots conj text)
@@ -615,13 +622,14 @@
                                   :snapshot (delay {:text "before"})}}}]
     (doseq [entry [(request 2) (update-document 2 "after") (request 3) (request 4)]] (.add pending entry))
     (let [batch (#'lsp/diagnostic-batch state (request 1) pending)
-          [state] (#'lsp/respond-batch! state opts batch output outstanding)
-          [changed] (#'lsp/respond-batch! state opts [(.poll pending)] output outstanding)
+          [state] (respond state opts batch output outstanding)
+          [changed] (respond state opts [(.poll pending)] output outstanding)
           remaining (#'lsp/diagnostic-batch changed (.poll pending) pending)]
       (is (= [(request 1) (request 2)] batch))
       (is (= [(request 3) (request 4)] remaining))
-      (#'lsp/respond-batch! changed opts remaining output outstanding)
+      (respond changed opts remaining output outstanding)
       (is (= ["before" "after"] @snapshots))
+      (is (= ["before"] @formatted))
       (let [replies (mapv #(json/read-str % :key-fn keyword)
                           (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))]
         (is (= [1 2 3 4] (mapv :id replies)))

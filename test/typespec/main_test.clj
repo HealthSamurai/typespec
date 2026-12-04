@@ -743,6 +743,45 @@
         (is (= [sites ["client.clj" "other.clj" "provider.clj"]] (query))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
+(deftest language-server-pulls-workspace-diagnostics-and-clears-old-results
+  (let [root (.getCanonicalPath (io/file "."))
+        open-file (.getCanonicalPath (io/file root "src/open.clj"))
+        open-uri (str (.toUri (.toPath (io/file open-file))))
+        closed-uri (str (.toUri (.toPath (io/file root "src/closed.cljc"))))
+        diagnostic (fn [file] {:code "TSP2345" :severity "error" :file file :message "not assignable"
+                               :range {:start [2 1] :end [2 8]}})
+        project (atom [(diagnostic "src/closed.cljc") (diagnostic "src/open.clj")])
+        runs (atom 0)
+        opts {:diagnostics (fn [& _] (swap! runs inc) @project) :default-root root}
+        initial {:phase :new :documents {}}
+        [ready init] (#'lsp/message-result initial opts {"jsonrpc" "2.0" "method" "initialize" "id" 1})
+        opened (assoc-in ready [:documents open-file] {:uri open-uri :version 19 :snapshot (delay {:text ""})})
+        workspace (fn [previous] {"jsonrpc" "2.0" "method" "workspace/diagnostic" "id" 2
+                                  "params" {"previousResultIds" previous}})
+        response (fn [state request] (second (#'lsp/message-result state opts request)))
+        reports #(get-in % [:result :items])
+        initial-reports (reports (response opened (workspace [])))
+        previous (mapv (fn [{:keys [uri resultId]}] {"uri" uri "value" resultId}) initial-reports)]
+    (is (true? (get-in init [:result :capabilities :diagnosticProvider :workspaceDiagnostics])))
+    (is (= [[closed-uri nil "full"] [open-uri 19 "full"]]
+           (mapv (juxt :uri :version :kind) initial-reports)))
+    (is (every? #(= ["TSP2345"] (mapv :code (:items %))) initial-reports))
+    (let [versioned (assoc-in opened [:documents open-file :version] 20)
+          clean (reports (response versioned (workspace previous)))]
+      (is (= [[closed-uri nil "unchanged"] [open-uri 20 "unchanged"]] (mapv (juxt :uri :version :kind) clean)))
+      (reset! project [(diagnostic "src/open.clj")])
+      (let [cleared (reports (response versioned (workspace previous)))]
+        (is (= {:uri closed-uri :version nil :kind "full" :resultId "empty" :items []} (first cleared)))
+        (is (= (peek clean) (peek cleared)))))
+    (is (= -32602 (get-in (response opened (workspace {})) [:error :code])))
+    (let [outputs (ByteArrayOutputStream.)
+          document {"jsonrpc" "2.0" "method" "textDocument/diagnostic" "id" 3
+                    "params" {"textDocument" {"uri" open-uri}}}
+          before @runs]
+      (#'lsp/respond-batch! opened opts [{:message (workspace [])} {:message document}]
+                           outputs (ConcurrentHashMap.))
+      (is (= (inc before) @runs)))))
+
 (deftest language-server-batches-pulls-until-the-next-buffer-change
   (let [root (.getCanonicalPath (io/file "."))
         path (.getCanonicalPath (io/file root "src/batched.clj"))

@@ -110,7 +110,7 @@
    :referencesProvider true
    :documentSymbolProvider true
    :workspaceSymbolProvider true
-   :diagnosticProvider {:interFileDependencies true :workspaceDiagnostics false}})
+   :diagnosticProvider {:interFileDependencies true :workspaceDiagnostics true}})
 
 (defn- supports-quickfix? [params]
   (let [client (get params "capabilities")
@@ -222,19 +222,23 @@
   (let [groups (delay
                  (let [resolve-path (memoize #(some-> (source-path root %) str))]
                    (group-by #(resolve-path (:file %)) (diagnostics root (document-snapshots documents)))))]
-    (fn [path]
-      (full-diagnostic-report
-       (if path
-         (into [] (keep (fn [entry]
-                          (cancellation/checkpoint!)
-                          (diagnostic root quickfix? (diagnostic-data entry)))) (get @groups path))
-         [])))))
+    {:groups groups
+     :report-for (fn [path]
+                   (full-diagnostic-report
+                    (if path
+                      (into [] (keep (fn [entry]
+                                       (cancellation/checkpoint!)
+                                       (diagnostic root quickfix? (diagnostic-data entry)))) (get @groups path))
+                      [])))}))
+
+(defn- retain-diagnostic-report [{:keys [resultId] :as report} previous]
+  (if (= resultId previous) {:kind "unchanged" :resultId resultId} report))
 
 (defn- document-diagnostics [{:keys [documents related-diagnostics? diagnostic-ids] :as state}
-                             {:keys [diagnostic-report] :as opts} params]
+                             {:keys [prepared-diagnostics] :as opts} params]
   (let [path (file-path (document-uri params))
         related-docs (when (and path related-diagnostics?) (dissoc documents path))
-        report-for (or diagnostic-report (diagnostic-reports state opts))
+        {:keys [report-for]} (or prepared-diagnostics (diagnostic-reports state opts))
         primary (report-for path)
         related-reports (into {} (map (fn [file] [file (report-for file)])) (keys related-docs))
         changed (into (sorted-map)
@@ -243,17 +247,39 @@
                                 [(get-in related-docs [file :uri]) report])))
                       related-reports)
         ;; Some clients only apply related documents from a full primary report.
-        result (cond
-                 (seq changed) (assoc primary :relatedDocuments changed)
-                 (= (:resultId primary) (get params "previousResultId"))
-                 {:kind "unchanged" :resultId (:resultId primary)}
-                 :else primary)
+        result (if (seq changed)
+                 (assoc primary :relatedDocuments changed)
+                 (retain-diagnostic-report primary (get params "previousResultId")))
         state (if (and related-diagnostics? path)
                 (assoc state :diagnostic-ids
                        (cond-> (update-vals related-reports :resultId)
                          (contains? documents path) (assoc path (:resultId primary))))
                 state)]
     [state result]))
+
+(defn- previous-workspace-reports [params]
+  (let [ids (get params "previousResultIds" [])]
+    (when-not (vector? ids)
+      (throw (ex-info "previousResultIds must be an array" {::error-code -32602})))
+    (into {}
+          (keep (fn [{:strs [uri value]}]
+                  (when-not (and (string? uri) (string? value))
+                    (throw (ex-info "previousResultIds entries require a URI and value" {::error-code -32602})))
+                  (when-let [path (file-path uri)] [path {:uri uri :id value}])))
+          ids)))
+
+(defn- workspace-diagnostics [{:keys [documents] :as state} {:keys [prepared-diagnostics] :as opts} params]
+  (let [previous (previous-workspace-reports params)
+        {:keys [groups report-for]} (or prepared-diagnostics (diagnostic-reports state opts))
+        paths (into (sorted-set) (remove nil?) (concat (keys @groups) (keys documents) (keys previous)))]
+    {:items (mapv (fn [file]
+                    (cancellation/checkpoint!)
+                    (let [document (get documents file)
+                          {:keys [uri id]} (get previous file)]
+                      (assoc (retain-diagnostic-report (report-for file) id)
+                             :uri (or (:uri document) uri (str (.toUri (.toPath (io/file file)))))
+                             :version (:version document))))
+                  paths)}))
 
 (def ^:private symbol-kinds
   {:namespace 3 :class 5 :method 6 :field 8 :interface 11 :function 12 :variable 13 :constant 14})
@@ -357,6 +383,9 @@
         (let [[next-state report] (document-diagnostics state opts params)]
           [next-state (response id report)])
 
+        (= "workspace/diagnostic" method)
+        [state (response id (workspace-diagnostics state opts params))]
+
         (= "workspace/symbol" method)
         [state (response id (workspace-result state (:workspace-symbols opts) params))]
 
@@ -376,7 +405,7 @@
 
 (def ^:private cancellable-methods
   #{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"
-    "workspace/symbol" "textDocument/codeAction" "codeAction/resolve"})
+    "workspace/diagnostic" "workspace/symbol" "textDocument/codeAction" "codeAction/resolve"})
 
 (defn- track-request [^ConcurrentHashMap outstanding {:keys [message] :as item}]
   (let [{:strs [jsonrpc id method params]} message]
@@ -412,7 +441,7 @@
 
 (defn- diagnostic-request? [{:keys [message]}]
   (let [{:strs [jsonrpc method id params]} message]
-    (and (= "2.0" jsonrpc) (= "textDocument/diagnostic" method)
+    (and (= "2.0" jsonrpc) (#{"textDocument/diagnostic" "workspace/diagnostic"} method)
          (request-id? id) (map? params))))
 
 (def ^:private pending-limit 16)
@@ -442,7 +471,7 @@
         opts (if (next batch)
                ;; Adjacent pulls observe one project snapshot. Notifications
                ;; and other requests are processed between batches.
-               (assoc opts :diagnostic-report (memoize (diagnostic-reports state opts)))
+               (assoc opts :prepared-diagnostics (update (diagnostic-reports state opts) :report-for memoize))
                opts)]
     ;; A shared diagnostic check continues as long as one pull needs its result.
     (binding [cancellation/*requested?* canceled?]

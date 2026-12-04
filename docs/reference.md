@@ -535,8 +535,11 @@ The editor's workspace root is used unless `--root` is supplied.
 Editors can send the previous diagnostic result ID to receive a short reply
 when the document's diagnostics are unchanged. Editors that support related
 document diagnostics also receive updates for other open files when their
-diagnostics change. Adjacent diagnostic pulls already in the request queue
-share one project check before the next buffer change. Canceled queued
+diagnostics change. A workspace diagnostic pull also reports issues in saved
+files that are closed in the editor. It returns short replies for unchanged
+reports and clears issues that the current project check has resolved.
+Adjacent diagnostic pulls already in the request queue share one project
+check before the next buffer change. Canceled queued
 requests skip analysis. Running requests stop at the next checkpoint when
 every request sharing the analysis has been canceled.
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)

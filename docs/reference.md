@@ -524,7 +524,8 @@ The editor's workspace root is used unless `--root` is supplied.
 Editors can send the previous diagnostic result ID to receive a short reply
 when the document's diagnostics are unchanged. Editors that support related
 document diagnostics also receive updates for other open files when their
-diagnostics change.
+diagnostics change. Adjacent diagnostic pulls already in the request queue
+share one project check before the next buffer change.
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 The server offers a quick fix when the client supports diagnostic data,

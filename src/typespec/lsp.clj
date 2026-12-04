@@ -8,7 +8,8 @@
            [java.net URI]
            [java.nio ByteBuffer]
            [java.nio.charset StandardCharsets]
-           [java.nio.file Path Paths]))
+           [java.nio.file Path Paths]
+           [java.util.concurrent LinkedBlockingQueue]))
 
 (defn- read-header-line [^InputStream input]
   (let [line (ByteArrayOutputStream.)]
@@ -338,16 +339,64 @@
         [state (when request? (error-response id (get (ex-data e) ::error-code -32603)
                                               (or (ex-message e) "internal error")))]))))
 
+(defn- read-messages! [input ^LinkedBlockingQueue pending]
+  (try
+    (loop []
+      (if-let [frame (read-frame input)]
+        (let [{:keys [message] :as item}
+              (try {:message (decode-message frame)}
+                   (catch Exception e
+                     {:reply (error-response nil -32700 (or (ex-message e) "invalid JSON"))}))]
+          (.put pending item)
+          (when-not (and (= "2.0" (get message "jsonrpc")) (= "exit" (get message "method"))
+                         (not (contains? message "id")))
+            (recur)))
+        (.put pending {:closed? true})))
+    (catch InterruptedException _ (.interrupt (Thread/currentThread)))
+    (catch Throwable failure (.put pending {:failure failure}))))
+
+(defn- diagnostic-request? [{:keys [message]}]
+  (let [{:strs [jsonrpc method id params]} message]
+    (and (= "2.0" jsonrpc) (= "textDocument/diagnostic" method)
+         (or (string? id) (integer? id)) (map? params))))
+
+(def ^:private pending-limit 16)
+
+(defn- diagnostic-batch [state first-item ^LinkedBlockingQueue pending]
+  (if (and (= :ready (:phase state)) (diagnostic-request? first-item))
+    (loop [batch [first-item]]
+      (if (and (< (count batch) pending-limit) (diagnostic-request? (.peek pending)))
+        (recur (conj batch (.poll pending)))
+        batch))
+    [first-item]))
+
+(defn- respond-batch! [state opts batch output]
+  (let [opts (if (next batch)
+               ;; Adjacent pulls observe one project snapshot. Notifications
+               ;; and other requests are processed between batches.
+               (let [report (delay ((:diagnostics opts) (:root state) (document-snapshots (:documents state))))]
+                 (assoc opts :diagnostics (fn [_root _buffers] @report)))
+               opts)]
+    (reduce (fn [[state] {:keys [message reply]}]
+              (let [[next-state response exit-status] (if reply [state reply] (message-result state opts message))]
+                (when response (write-frame! output response))
+                (if (some? exit-status) (reduced [next-state exit-status]) [next-state])))
+            [state] batch)))
+
 (defn serve!
   "Handles LSP messages and returns the process exit status."
   [input output opts]
-  (let [input (BufferedInputStream. input)]
-    (loop [state {:phase :new :documents {}}]
-      (if-let [frame (read-frame input)]
-        (let [[next-state reply exit-status]
-              (try (message-result state opts (decode-message frame))
-                   (catch Exception e
-                     [state (error-response nil -32700 (or (ex-message e) "invalid JSON"))]))]
-          (when reply (write-frame! output reply))
-          (if (some? exit-status) exit-status (recur next-state)))
-        0))))
+  (let [input (BufferedInputStream. input)
+        pending (LinkedBlockingQueue. pending-limit)
+        reader (doto (Thread. ^Runnable #(read-messages! input pending) "typespec-lsp-input")
+                 (.setDaemon true)
+                 (.start))]
+    (try
+      (loop [state {:phase :new :documents {}}]
+        (let [{:keys [closed? failure] :as item} (.take pending)]
+          (cond
+            failure (throw failure)
+            closed? 0
+            :else (let [[next-state exit-status] (respond-batch! state opts (diagnostic-batch state item pending) output)]
+                    (if (some? exit-status) exit-status (recur next-state))))))
+      (finally (.interrupt reader)))))

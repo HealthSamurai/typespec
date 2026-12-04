@@ -12,7 +12,8 @@
   (:import [java.io ByteArrayInputStream ByteArrayOutputStream]
            [java.nio.charset StandardCharsets]
            [java.nio.file Files]
-           [java.nio.file.attribute FileAttribute]))
+           [java.nio.file.attribute FileAttribute]
+           [java.util.concurrent LinkedBlockingQueue]))
 
 (deftest cli-rejects-invalid-option-input
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unknown option --strcit"
@@ -557,6 +558,43 @@
         (is (= report (second (pull canceled id))))
         (reset! project [issue])
         (is (= {:kind "unchanged" :resultId id} (second (pull closed id))))))))
+
+(deftest language-server-batches-pulls-until-the-next-buffer-change
+  (let [root (.getCanonicalPath (io/file "."))
+        path (.getCanonicalPath (io/file root "src/batched.clj"))
+        uri (str (.toUri (.toPath (io/file path))))
+        request (fn [id] {:message {"jsonrpc" "2.0" "id" id "method" "textDocument/diagnostic"
+                                    "params" {"textDocument" {"uri" uri}}}})
+        update-document (fn [version text]
+                          {:message {"jsonrpc" "2.0" "method" "textDocument/didChange"
+                                     "params" {"textDocument" {"uri" uri "version" version}
+                                               "contentChanges" [{"text" text}]}}})
+        pending (LinkedBlockingQueue.)
+        output (ByteArrayOutputStream.)
+        snapshots (atom [])
+        opts {:diagnostics (fn [_ buffers]
+                             (let [text (get-in buffers [path :text])]
+                               (swap! snapshots conj text)
+                               (if (= "before" text)
+                                 [{:code "TSP2345" :severity "error" :message "before"
+                                   :file path :range {:start [1 1] :end [1 2]}}]
+                                 [])))}
+        state {:phase :ready :root root
+               :documents {path {:uri uri :version 1 :text "before"
+                                  :snapshot (delay {:text "before"})}}}]
+    (doseq [entry [(request 2) (update-document 2 "after") (request 3) (request 4)]] (.add pending entry))
+    (let [batch (#'lsp/diagnostic-batch state (request 1) pending)
+          [state] (#'lsp/respond-batch! state opts batch output)
+          [changed] (#'lsp/respond-batch! state opts [(.poll pending)] output)
+          remaining (#'lsp/diagnostic-batch changed (.poll pending) pending)]
+      (is (= [(request 1) (request 2)] batch))
+      (is (= [(request 3) (request 4)] remaining))
+      (#'lsp/respond-batch! changed opts remaining output)
+      (is (= ["before" "after"] @snapshots))
+      (let [replies (mapv #(json/read-str % :key-fn keyword)
+                          (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))]
+        (is (= [1 2 3 4] (mapv :id replies)))
+        (is (= [1 1 0 0] (mapv #(count (get-in % [:result :items])) replies)))))))
 
 (deftest language-server-resolves-a-versioned-quickfix
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-fix" (make-array FileAttribute 0))))

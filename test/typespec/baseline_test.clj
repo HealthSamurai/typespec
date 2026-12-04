@@ -7,7 +7,8 @@
             [typespec.check :as check]
             [typespec.edits :as edits]
             [typespec.incremental :as incremental]
-            [typespec.main :as main]))
+            [typespec.main :as main]
+            [typespec.parse :as parse]))
 
 (defn- write-file [root path contents]
   (let [file (io/file root path)]
@@ -81,6 +82,40 @@
             (is (identical? parse-error error)))
           (is (true? (deref interrupted 5000 false)))))
       (finally (deliver release nil)))))
+
+(deftest incremental-session-reuses-file-dependency-scans
+  (let [snapshot (fn [file text]
+                   {:file file :hash (edits/text-sha text) :source (parse/parse-string file text)})
+        provider (snapshot "src/provider.clj" "(ns provider (:require [clojure.spec.alpha :as s])) (defn value [] 1)")
+        client (snapshot "src/client.clj" "(ns client (:require [provider :as p])) (p/value)")
+        unrelated (snapshot "src/other.clj" "(ns other) :catalog/token")
+        edited (snapshot (:file provider) "(ns provider (:require [clojure.spec.alpha :as s])) (defn value [] 2)")
+        expanded (snapshot (:file provider) "(ns provider (:require [clojure.spec.alpha :as s])) (s/def :catalog/token int?)")
+        dynamic (snapshot (:file provider) "(ns provider) (eval '(def altered 1))")
+        cache (atom nil)
+        visited (atom [])
+        scan @#'incremental/reduce-syntax
+        keys-for (fn [snapshots opts]
+                   (let [expected (#'incremental/dependency-keys snapshots opts)
+                         actual (with-redefs-fn {#'incremental/reduce-syntax
+                                                   (fn [f initial file]
+                                                     (swap! visited conj (:file file))
+                                                     (scan f initial file))}
+                                  #(#'incremental/dependency-keys snapshots opts cache))]
+                     (is (= expected actual))
+                     actual))]
+    (keys-for [provider client unrelated] {})
+    (reset! visited [])
+    (keys-for [edited client unrelated] {})
+    (is (= (repeat 2 (:file provider)) @visited))
+    (reset! visited [])
+    (let [expanded-keys (keys-for [expanded client unrelated] {})]
+      (is (= (get expanded-keys (:file provider)) (get expanded-keys (:file unrelated)))))
+    (is (some #{(:file unrelated)} @visited))
+    (is (= 1 (count (set (vals (keys-for [dynamic client unrelated] {}))))))
+    (keys-for [edited unrelated] {})
+    (keys-for [edited unrelated] {:externs ["contracts.edn"]})
+    (keys-for [provider client unrelated] {})))
 
 (deftest incremental-check-reuses-independent-components-and-preserves-diagnostics
   (let [root (.toFile (java.nio.file.Files/createTempDirectory

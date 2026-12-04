@@ -461,7 +461,9 @@ status 2 if the project root or an explicitly supplied source path is missing.
 `watch` checks once at startup and again after changes to source files,
 sidecars, configured extern files, or project configuration. In JSON mode
 each check is one line. `watch` reuses parsed sources while their bytes stay
-unchanged. Both `check` and `watch` report source syntax errors as `TSP9005`
+unchanged. With incremental checking enabled, it also reuses dependency
+scans while the relevant source bytes and namespace visibility stay the same.
+Both `check` and `watch` report source syntax errors as `TSP9005`
 and unreadable sources as `TSP9006`, then check the remaining files. A syntax
 error can point to a duplicate map key or set member. A baseline comparison
 requires a complete source scan. Configuration read failures produce an

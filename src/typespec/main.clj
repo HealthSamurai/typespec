@@ -219,8 +219,10 @@
         location (::type-location cfg)
         parsed-sources (::parsed-sources cfg)
         decoded-cache (::decoded-cache cfg)
+        dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location ::decoded-cache)
+        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location
+                           ::decoded-cache ::dependency-scan-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
         sources (source-files roots)
@@ -256,7 +258,8 @@
                  contracts (load-project-contracts root cfg files)
                  cache (when (and incremental? (empty? reader-diagnostics) (not (effects/active? files cfg)))
                          (incremental/open-cache root ".typespec/check-cache.edn" inputs
-                                                 (dissoc cfg ::capture-sources) contracts module-prefetch decoded-cache))]
+                                                 (dissoc cfg ::capture-sources) contracts module-prefetch
+                                                 decoded-cache dependency-scan-cache))]
              {:inputs inputs :files files :contracts contracts :cache cache
               :reader-diagnostics reader-diagnostics})))
         rel (project-relative root)
@@ -711,7 +714,8 @@
         (catch Exception _ @previous)))))
 
 (defn- session-opts [opts]
-  (assoc opts ::parsed-sources (atom {}) ::decoded-cache (atom nil)))
+  (assoc opts ::parsed-sources (atom {}) ::decoded-cache (atom nil)
+         ::dependency-scan-cache (atom nil)))
 
 (defn- watch-check [root paths opts copts]
   (try

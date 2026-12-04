@@ -102,21 +102,29 @@
       (:clj-kondo-lint-as opts)
       (some #(str/starts-with? (str (:ns %)) "clojure.") files)))
 
-(defn- visible-namespaces
-  "Finds source and spec namespaces. Returns nil when all files must share a group."
-  [files opts]
-  (when-not (global-dependencies? files opts)
-    (let [visit (fn [visible {:keys [op val children]}]
-                  (case op
-                    :opaque (reduced nil)
-                    :sym (if (and (symbol? val) (global-form-names (name val))) (reduced nil) visible)
-                    :list (let [[head key] children]
-                            (if (and (qualified-keyword? (:val key))
-                                     (symbol? (:val head)) (= "def" (name (:val head))))
-                              (conj visible (symbol (namespace (:val key))))
-                              visible))
-                    visible))]
-      (reduce #(reduce-syntax visit %1 %2) (into #{} (map :ns) files) files))))
+(defn- visible-namespace [visible {:keys [op val children]}]
+  (case op
+    :opaque (reduced nil)
+    :sym (if (and (symbol? val) (global-form-names (name val))) (reduced nil) visible)
+    :list (let [[head key] children]
+            (if (and (qualified-keyword? (:val key))
+                     (symbol? (:val head)) (= "def" (name (:val head))))
+              (conj visible (symbol (namespace (:val key))))
+              visible))
+    visible))
+
+(defn- scan-visibility [snapshots visible previous]
+  (loop [remaining (seq snapshots), visible visible, scans (transient {})]
+    (if-let [{:keys [file hash source]} (first remaining)]
+      (let [saved (get previous file)
+            scan (if (and saved (string? hash) (= hash (:hash saved)))
+                   saved
+                   {:hash hash :namespaces (unreduced (reduce-syntax visible-namespace #{} source))})
+            scans (assoc! scans file scan)]
+        (if-some [namespaces (:namespaces scan)]
+          (recur (next remaining) (if (seq namespaces) (into visible namespaces) visible) scans)
+          {:visible nil :scans (persistent! scans)}))
+      {:visible visible :scans (persistent! scans)})))
 
 (defn- class-prefix [^String text]
   (when (and text (not (neg? (.indexOf text (int \.)))))
@@ -154,21 +162,39 @@
                (conj files file) (into seen fresh)))
       files)))
 
-(defn- dependency-keys [snapshots opts]
-  (let [hashes (into (sorted-map) (map (juxt :file :hash)) snapshots)
-        files (mapv :source snapshots)]
-    (if-let [visible (visible-namespaces files opts)]
-      (let [tokens (into {} (map #(vector (:file %) (namespace-tokens % visible))) files)
-            neighbors (reduce-kv (fn [index file names]
-                                   (reduce #(update %1 %2 (fnil conj []) file) index names))
-                                 {} tokens)]
-        (loop [remaining (keys hashes) done {}]
-          (if-let [remaining (seq (drop-while #(contains? done %) remaining))]
-            (let [group (component (first remaining) tokens neighbors)
-                  key (baseline/fingerprint (mapv #(vector % (get hashes %)) (sort group)))]
-              (recur (next remaining) (into done (map #(vector % key)) group)))
-            done)))
-      (zipmap (keys hashes) (repeat (baseline/fingerprint hashes))))))
+(defn- dependency-keys
+  ([snapshots opts] (dependency-keys snapshots opts nil))
+  ([snapshots opts scan-cache]
+   (let [hashes (into (sorted-map) (map (juxt :file :hash)) snapshots)
+         files (mapv :source snapshots)
+         previous (some-> scan-cache deref)
+         {:keys [visible scans]}
+         (when-not (global-dependencies? files opts)
+           (let [initial (into #{} (map :ns) files)]
+             (if scan-cache
+               (scan-visibility snapshots initial (:scans previous))
+               {:visible (reduce #(reduce-syntax visible-namespace %1 %2) initial files)})))
+         same-visibility? (and scan-cache (= visible (:visible previous)))
+         tokens (when visible
+                  (into {}
+                        (map (fn [{:keys [file source]}]
+                               [file (or (when (and same-visibility?
+                                                    (identical? (get scans file) (get-in previous [:scans file])))
+                                           (get-in previous [:tokens file]))
+                                         (namespace-tokens source visible))]))
+                        snapshots))]
+     (when scan-cache (reset! scan-cache {:visible visible :scans scans :tokens tokens}))
+     (if visible
+       (let [neighbors (reduce-kv (fn [index file names]
+                                    (reduce #(update %1 %2 (fnil conj []) file) index names))
+                                  {} tokens)]
+         (loop [remaining (keys hashes) done {}]
+           (if-let [remaining (seq (drop-while #(contains? done %) remaining))]
+             (let [group (component (first remaining) tokens neighbors)
+                   key (baseline/fingerprint (mapv #(vector % (get hashes %)) (sort group)))]
+               (recur (next remaining) (into done (map #(vector % key)) group)))
+             done)))
+       (zipmap (keys hashes) (repeat (baseline/fingerprint hashes)))))))
 
 (defn- cached-dependency-keys [snapshots entries]
   (reduce (fn [keys {:keys [file]}]
@@ -215,6 +241,8 @@
   ([root path snapshots opts contracts module-prefetch]
    (open-cache root path snapshots opts contracts module-prefetch nil))
   ([root path snapshots opts contracts module-prefetch decoded-cache]
+   (open-cache root path snapshots opts contracts module-prefetch decoded-cache nil))
+  ([root path snapshots opts contracts module-prefetch decoded-cache scan-cache]
    (when (and (string? path) (seq path) (cache-classloader?))
      (try
        (let [requested (io/file path)
@@ -245,7 +273,7 @@
                  same-snapshot? (= source-key (:source-key cached))]
              {:file file :policy policy
               :keys (or (when same-snapshot? (cached-dependency-keys snapshots entries))
-                        (dependency-keys snapshots opts))
+                        (dependency-keys snapshots opts scan-cache))
               :source-key source-key :previous entries
               :previous-guard-results (when same-snapshot? guard-results)})))
        (catch java.io.IOException _ nil)

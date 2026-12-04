@@ -37,7 +37,11 @@
   (and (= :str (:op node)) (.startsWith ^String (:val node) "[")))
 
 (defn attr-get [attr k]
-  (some (fn [[kn vn]] (when (= k (:val kn)) vn)) (partition 2 (:children attr))))
+  (loop [children (seq (:children attr))]
+    (when-let [values (next children)]
+      (if-let [value (when (= k (:val (first children))) (first values))]
+        value
+        (recur (next values))))))
 
 (defn- metadata-attribute [node k]
   (some (fn [data]

@@ -177,20 +177,21 @@
           issue)
         (throw e)))))
 
-(defn- read-check-input [file override previous {:keys [hash? capture-sources? recover? partial-file]}]
+(defn- read-check-input [file override previous {:keys [hash? capture-sources? recover? partial-files]}]
   (cancellation/checkpoint!)
   (try
-    (if (or hash? capture-sources? (= file partial-file))
-      (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))
-            hash (when hash? (or sha256 (edits/text-sha text)))
-            parsed (cond
-                     (and previous (= hash (:hash previous))) {:file file :source (:source previous)}
-                     (= file partial-file) (parse-partial-input file text)
-                     :else {:file file :source (parse/parse-string file text)})]
-        (cond-> parsed
-          hash? (assoc :hash hash)
-          capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))
-      {:file file :source (parse/parse-file file)})
+    (let [partial? (contains? partial-files file)]
+      (if (or hash? capture-sources? partial?)
+        (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))
+              hash (when hash? (or sha256 (edits/text-sha text)))
+              parsed (cond
+                       (and previous (= hash (:hash previous))) {:file file :source (:source previous)}
+                       partial? (parse-partial-input file text)
+                       :else {:file file :source (parse/parse-string file text)})]
+          (cond-> parsed
+            hash? (assoc :hash hash)
+            capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))
+        {:file file :source (parse/parse-file file)}))
     (catch clojure.lang.ExceptionInfo e
       (or (and recover? (reader-input-failure file e)) (throw e)))
     (catch java.io.IOException e
@@ -247,7 +248,9 @@
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
         read-opts {:hash? (or incremental? (some? parsed-sources))
                    :capture-sources? capture-sources?
-                   :partial-file type-file
+                   :partial-files (when location
+                                    (cond-> (if type-file #{type-file} #{})
+                                      editor-query? (into (keys buffer-snapshots))))
                    :recover? (not (or (= :required snapshot-mode) (::edit-context cfg)))}
         {:keys [inputs files contracts cache reader-diagnostics]}
         (incremental/with-module-fingerprint
@@ -936,7 +939,7 @@
     (let [cached (::parsed-sources session)
           previous (get @cached path)
           {:keys [source hash diagnostic]} (read-check-input path buffer previous
-                                                              {:hash? true :partial-file path :recover? true})]
+                                                              {:hash? true :partial-files #{path} :recover? true})]
       (when source
         (or (when (identical? source (:source previous)) (:outline previous))
             (let [outline {:namespace (str (:ns source))

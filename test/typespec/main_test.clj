@@ -353,9 +353,12 @@
         changed "(ns buffers.api)\n\n(defn title {:t/sig '[:-> int?]} [] 3)"
         unsaved "(ns buffers.client (:require [buffers.api :as api]))\n(inc (api/title))"
         buffers {provider changed client unsaved}
+        broken (assoc buffers provider (str changed "\n(defn unfinished"))
         query {:command "type-at" :file "./src/client.clj" :line 2 :column 7}
         input (str/join "\n" (map json/write-str
                                    [(assoc query :buffers buffers)
+                                    (assoc query :buffers broken)
+                                    {:command "check" :buffers broken}
                                     {:command "check" :buffers buffers}
                                     {:command "check" :buffers {provider changed "./src/api.clj" saved}}
                                     {:command "check" :buffers [client unsaved]}
@@ -367,7 +370,7 @@
       (spit (io/file root provider) saved)
       (spit (io/file root "typespec.edn") "{:baseline \"unused.edn\" :incremental true}")
       (let [output (with-out-str (with-in-str input (#'main/serve! root nil {})))
-            [hover check duplicate invalid single empty-buffer empty-saved]
+            [hover partial broken-check check duplicate invalid single empty-buffer empty-saved]
             (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))]
         (is (= "int?" (:type hover)))
         (is (= {:name "buffers.api/title" :type "[:-> int?]"
@@ -377,6 +380,8 @@
         (is (= provider (get-in hover [:definitions 0 :file])))
         (is (= client (:file hover)))
         (is (= (edits/text-sha unsaved) (:file_sha hover)))
+        (is (= (assoc hover :partial true) partial))
+        (is (some #(= "TSP9005" (:code %)) (:diagnostics broken-check)))
         (is (empty? (:diagnostics check)))
         (is (nil? (:baseline check)))
         (is (nil? (:incremental check)))

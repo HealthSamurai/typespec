@@ -495,8 +495,8 @@ files, and ranges. Named Specs can be followed from qualified keys in map
 literals and from references inside declarations.
 On a call head with a known signature, `callable` gives the name, signature,
 and range of the callable. The `type` field still describes the expression.
-When the requested file has a reader error, hover still checks complete
-top-level forms before the error. JSON includes `partial: true` when project
+Hover can use complete top-level forms before a reader error in the requested
+file or an open dependency buffer. JSON includes `partial: true` when project
 sources could only be read in part.
 
 `typespec serve [paths] [--root dir]` keeps a checker process open for editors.

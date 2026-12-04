@@ -650,24 +650,35 @@
 (defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration]}]
   (when (and *reference-sites* declaration (selected-editor-node? ctx declaration))
     (vswap! *reference-sites* update :targets conj [:local sym (get-in ctx [:file :file]) (:pos declaration)]))
-  (cond-> (-> ctx
-              (assoc-in [:locals sym] ty)
-              (update :why #(if why (assoc % sym why) (dissoc % sym)))
-              (update :hinted #(if hinted (conj (or % #{}) sym) (disj (or % #{}) sym)))
-              (update :compiler-local-classes #(if compiler-class (assoc % sym compiler-class) (dissoc % sym)))
-              (update ::compiler-receiver-hints disj sym)
-              (update :params #(if param (conj (or % #{}) sym) (disj (or % #{}) sym)))
-              (assoc-in [:binding-ids sym] (Object.))
-              (update :projections dissoc sym)
-              (update :local-transducers dissoc sym)
-              (update :conditions dissoc sym)
-              (update :contextual-params dissoc sym)
-              (update :missing-of dissoc sym))
-    (and (or *definitions* *reference-sites*) (= (get-in ctx [:file :file]) (get-in ctx [:opts ::type-query :file])))
-    (update ::binding-sites (fn [sites]
-                             (if (and (:pos declaration) (not (:synthetic declaration)))
-                               (assoc sites sym (:pos declaration))
-                               (dissoc sites sym))))))
+  (let [locals (assoc (:locals ctx) sym ty)
+        reasons (if why (assoc (:why ctx) sym why) (dissoc (:why ctx) sym))
+        hints (or (:hinted ctx) #{})
+        classes (if compiler-class
+                  (assoc (:compiler-local-classes ctx) sym compiler-class)
+                  (dissoc (:compiler-local-classes ctx) sym))
+        parameters (or (:params ctx) #{})
+        bound (-> (transient (or ctx {}))
+                  (assoc! :locals locals)
+                  (assoc! :why reasons)
+                  (assoc! :hinted (if hinted (conj hints sym) (disj hints sym)))
+                  (assoc! :compiler-local-classes classes)
+                  (assoc! ::compiler-receiver-hints (disj (::compiler-receiver-hints ctx) sym))
+                  (assoc! :params (if param (conj parameters sym) (disj parameters sym)))
+                  (assoc! :binding-ids (assoc (:binding-ids ctx) sym (Object.)))
+                  (assoc! :projections (dissoc (:projections ctx) sym))
+                  (assoc! :local-transducers (dissoc (:local-transducers ctx) sym))
+                  (assoc! :conditions (dissoc (:conditions ctx) sym))
+                  (assoc! :contextual-params (dissoc (:contextual-params ctx) sym))
+                  (assoc! :missing-of (dissoc (:missing-of ctx) sym)))
+        bound (if (and (or *definitions* *reference-sites*)
+                       (= (get-in ctx [:file :file]) (get-in ctx [:opts ::type-query :file])))
+                (let [sites (::binding-sites ctx)]
+                  (assoc! bound ::binding-sites (if (and (:pos declaration) (not (:synthetic declaration)))
+                                                 (assoc sites sym (:pos declaration))
+                                                 (dissoc sites sym))))
+                bound)]
+    (cond-> (persistent! bound)
+      (meta ctx) (with-meta (meta ctx)))))
 
 (defn- plain-local [ctx node]
   (when (and (= :sym (:op node)) (empty? (:directives node))
@@ -3608,16 +3619,17 @@
                         (let [params (when (cell-constructors (builtin-head ctx arg))
                                        (map #(argument-type ctx % arg-nodes i) fits))]
                           (infer-with-expected ctx arg (when (and (seq params) (apply = params)) (first params))))))
-                    (range) arg-nodes)
-        candidates (when (some nil? types)
-                     (let [possible (filter #(every? (fn [[_ [code]]] (= "TSP210-01" code))
-                                                    (arg-problems ctx % arg-nodes types call-node)) fits)]
-                       (or (seq possible) (when (= 1 (count fits)) fits))))]
-    (mapv (fn [i arg ty]
-            (or ty (if-let [expected (common-callback-signature ctx candidates arg-nodes i)]
-                     (infer ctx arg expected)
-                     (infer ctx arg))))
-          (range) arg-nodes types)))
+                    (range) arg-nodes)]
+    (if (some nil? types)
+      (let [possible (filter #(every? (fn [[_ [code]]] (= "TSP210-01" code))
+                                      (arg-problems ctx % arg-nodes types call-node)) fits)
+            candidates (or (seq possible) (when (= 1 (count fits)) fits))]
+        (mapv (fn [i arg ty]
+                (or ty (if-let [expected (common-callback-signature ctx candidates arg-nodes i)]
+                         (infer ctx arg expected)
+                         (infer ctx arg))))
+              (range) arg-nodes types))
+      types)))
 
 (defn- generic-arity-state [state arity]
   (let [active (ivar-ids arity)]
@@ -5574,7 +5586,10 @@
                      [(count (:params (first targets))) (count (:params (first shapes)))]))))))
 
 (defn- infer-callback [ctx node expected & [options]]
-  (let [bodies (or (:bodies options) (fn-bodies node))
+  (let [[prepared-node prepared-bodies] (::callback-bodies ctx)
+        prepared (when (identical? node prepared-node) prepared-bodies)
+        bodies (or (:bodies options) prepared (fn-bodies node))
+        ctx (if prepared (dissoc ctx ::callback-bodies) ctx)
         targets (:arities expected)
         target (first targets)
         branch (first bodies)]
@@ -15804,10 +15819,13 @@
             t/unknown)))))
 
 (defn- keep-always-emits? [ctx result]
-  (let [env (assoc (:env ctx) :strict-nil true)
-        result (t/resolve-t env result)]
-    (and (not (#{:any :never} (:t result)))
-         (= :proved (:status (t/sub-result env result t/some-t))))))
+  (case (:t result)
+    :lit (and (some? (:val result)) (not (:platform result)))
+    (:nil :any :never) false
+    (let [env (assoc (:env ctx) :strict-nil true)
+          result (t/resolve-t env result)]
+      (and (not (#{:any :never} (:t result)))
+           (= :proved (:status (t/sub-result env result t/some-t)))))))
 
 (defn- keep-first-element? [ctx callback element]
   (and (callback-node? ctx callback)
@@ -15818,6 +15836,8 @@
     (into [] (remove #{t/nil-t}) items)))
 
 (declare ^:private filtered-layout)
+
+(def ^:private transducer-position-limit 8)
 
 (defn- selection-layouts [possible]
   (reduce (fn [layouts [kept rejected]]
@@ -15835,14 +15855,18 @@
                     items)]
     (selection-layouts parts)))
 
-(defn- keep-position-summary [ctx items]
-  (let [possible (filterv #(not= t/nil-t %) items)
-        lower (count (filter #(keep-always-emits? ctx %) possible))
-        upper (count possible)]
-    (cond-> {:lower lower :upper upper}
-      (= lower upper) (assoc :items possible)
-      (and (<= upper 8) (<= 1 (- upper lower) 3) (not-any? t/assumption possible))
-      (assoc :layouts (optional-kept-items ctx possible)))))
+(defn- keep-position-summary
+  ([ctx items] (keep-position-summary ctx items transducer-position-limit))
+  ([ctx items layout-budget]
+   (let [possible (filterv #(not= t/nil-t %) items)
+         lower (count (filter #(keep-always-emits? ctx %) possible))
+         upper (count possible)
+         optional (- upper lower)]
+     (cond-> {:lower lower :upper upper}
+       (zero? optional) (assoc :items possible)
+       (and (<= upper transducer-position-limit) (<= 1 optional 3)
+            (<= (bit-shift-left 1 optional) layout-budget) (not-any? t/assumption possible))
+       (assoc :layouts (optional-kept-items ctx possible))))))
 
 (defn- keep-result-type [ctx {:keys [lower upper]} result items]
   (let [element (t/remove-nil (:env ctx) result)
@@ -17107,15 +17131,19 @@
 
 (def ^:dynamic ^:private *ordered-reduction* false)
 
-(defn- ordered-inline-reducer? [ctx f arity]
+(defn- ordered-inline-branches [ctx f arity]
   (when (and (empty? (:directives f)) (not (env/tag-node f))
              (or (= :fn-lit (:op f))
                  (and (#{'fn 'fn*} (builtin-head ctx f))
                       (not= :sym (:op (second (:children f)))))))
     (let [[{:keys [fixed rest]} :as branches] (fn-bodies f)]
-      (and (= 1 (count branches)) (= arity (count fixed)) (nil? rest)
-           (not-any? #(#{'recur 'clojure.core/recur} (:val %))
-                     (tree-seq :children :children f))))))
+      (when (and (= 1 (count branches)) (= arity (count fixed)) (nil? rest)
+                 (not-any? #(#{'recur 'clojure.core/recur} (:val %))
+                           (tree-seq :children :children f)))
+        branches))))
+
+(defn- ordered-inline-reducer? [ctx f arity]
+  (some? (ordered-inline-branches ctx f arity)))
 
 (defn- unchecked-reduce-accumulator! [ctx f operator]
   (if (= 'clojure.core/reduce-kv operator)
@@ -17788,8 +17816,6 @@
     (assoc (transducer-output (t/with-assumption (apply t/union items) assumption) size size)
            :items items)))
 
-(def ^:private transducer-position-limit 8)
-
 (defn- transducer-layout-output [layouts assumption]
   (let [unique (reduce (fn [known layout]
                          ;; Equal literal values can still have different JVM representations.
@@ -17804,6 +17830,21 @@
             element (t/with-assumption (apply t/union (mapcat identity unique)) assumption)]
         (assoc (transducer-output element (apply min sizes) (apply max sizes)) :layouts unique))
       (positional-transducer-output (first unique) assumption))))
+
+(defn- kept-transducer-layout-output [ctx layouts element]
+  (let [{:keys [kept lower upper]}
+        (reduce (fn [{:keys [kept lower upper]} layout]
+                  (let [budget (if kept (- transducer-position-limit (count kept)) 0)
+                        {minimum :lower maximum :upper items :items choices :layouts}
+                        (keep-position-summary ctx layout budget)
+                        emitted (if items [items] choices)]
+                    {:kept (when (and kept emitted (<= (count emitted) budget)) (into kept emitted))
+                     :lower (min (or lower minimum) minimum)
+                     :upper (max upper maximum)}))
+                {:kept [] :upper 0} layouts)]
+    (if kept
+      (transducer-layout-output kept (t/assumption element))
+      (transducer-output element lower upper))))
 
 (defn- slice-transducer-items [take? items limit]
   (let [offset (int (min (count items) limit))]
@@ -18067,17 +18108,44 @@
      :positions (when (and precise? (not-any? #(or (= t/never %) (t/assumption %)) results))
                   results)}))
 
-(defn- check-mapped-items [ctx f indexed? items]
+(defn- observe-callback-positions [ctx items callback-results]
   (let [cases (volatile! {})
         before-trust @*trust*
         before-diags (count @*diags*)
         mapped (binding [*positional-cases* cases]
-                 (observe-ordered-reduction #(transducer-callback-items ctx f indexed? items)))]
+                 (observe-ordered-reduction callback-results))]
     (doseq [{:keys [ctx type labels members]} (filter map? (vals @cases))]
       (report-impossible-case-labels! ctx type labels (distinct members)))
     (mapping-summary ctx mapped (and (= before-diags (count @*diags*))
                                     (= before-trust @*trust*)
                                     (not-any? t/assumption items)))))
+
+(defn- check-mapped-items [ctx f indexed? items branches]
+  (let [ctx (assoc ctx ::callback-bodies [f branches])]
+    (observe-callback-positions ctx items #(transducer-callback-items ctx f indexed? items))))
+
+(defn- mapping-argument-slot [arguments index item]
+  (loop [slot 0]
+    (if (= slot (count arguments))
+      slot
+      (let [[prior-index prior-item] (nth arguments slot)]
+        (if (and (= index prior-index) (identical? item prior-item))
+          slot
+          (recur (inc slot)))))))
+
+(defn- layout-mapping-plan [layouts indexed?]
+  (loop [remaining (seq layouts), arguments [], rows []]
+    (if-let [layout (first remaining)]
+      (when-let [[arguments row]
+                 (reduce-kv (fn [[known row] i item]
+                              (let [index (when indexed? i)
+                                    slot (mapping-argument-slot known index item)]
+                                (if (< slot transducer-position-limit)
+                                  [(cond-> known (= slot (count known)) (conj [index item])) (conj row slot)]
+                                  (reduced nil))))
+                            [arguments []] layout)]
+        (recur (next remaining) arguments (conj rows row)))
+      {:arguments arguments :rows rows})))
 
 (defn- keyword-mapping [ctx f indexed? items]
   (when (and (= :kw (:op f)) (empty? (:directives f)) (not (env/tag-node f)))
@@ -18095,6 +18163,30 @@
         (infer ctx f)
         (mapping-summary ctx mapped (not-any? t/assumption items))))))
 
+(defn- check-mapped-layouts [ctx f indexed? {:keys [layouts element]}]
+  (if (and (not indexed?) (identity-transducer? ctx f)
+           (stable-collection-callable? ctx 'clojure.core/identity))
+    (do (infer ctx f) {:result element :layouts layouts})
+    (let [keyword? (= :kw (:op f))
+          branches (when-not keyword? (ordered-inline-branches ctx f (if indexed? 2 1)))]
+      (when (or branches keyword?)
+        (when-let [{:keys [arguments rows]} (layout-mapping-plan layouts (and indexed? (not keyword?)))]
+          (let [{:keys [result positions] :as checked}
+                (if keyword?
+                  (keyword-mapping ctx f indexed? (mapv second arguments))
+                  (let [ctx (assoc ctx ::callback-bodies [f branches])]
+                    (observe-callback-positions
+                     ctx (map second arguments)
+                     #(mapv (fn [[index item]]
+                              (if indexed?
+                                (apply-indexed-callback ctx f (t/lit (long index)) item)
+                                (apply-fn-node ctx f [item])))
+                            arguments))))]
+            (when checked
+              {:result (t/with-assumption result (or (t/assumption result) (t/assumption element)))
+               :layouts (when (and positions (not-any? #(#{:unknown :any} (:t %)) positions))
+                          (mapv #(mapv positions %) rows))})))))))
+
 (defn- positional-mapping [ctx f source indexed?]
   (when (and (#{:kw :fn-lit :list} (:op f)) (not *ordered-reduction*))
     (let [items (transducer-source-items ctx source)]
@@ -18102,8 +18194,8 @@
                  (not-any? t/assumption items))
         (if (= :kw (:op f))
           (keyword-mapping ctx f indexed? items)
-          (when (ordered-inline-reducer? ctx f (if indexed? 2 1))
-            (check-mapped-items ctx f indexed? items)))))))
+          (when-let [branches (ordered-inline-branches ctx f (if indexed? 2 1))]
+            (check-mapped-items ctx f indexed? items branches)))))))
 
 (defn- mapped-transducer-items [ctx head f items]
   (let [indexed? (#{'map-indexed 'keep-indexed} head)
@@ -18323,15 +18415,19 @@
                 source (or items source-items)
                 positional? (and (or indexed? (and keeping? (#{'into 'sequence} (:transducer-consumer ctx))))
                                  source (not *ordered-reduction*))
-                inline? (and positional? (ordered-inline-reducer? ctx f (if indexed? 2 1)))
+                inline-branches (when positional? (ordered-inline-branches ctx f (if indexed? 2 1)))
                 mapping-items (when positional?
                                 (or items (when (and (:transducer-unwrapped-initial? ctx)
-                                                     (or inline? (= :kw (:op f))))
+                                                     (or inline-branches (= :kw (:op f))))
                                             source-items)))
                 checked-mapping (when mapping-items
-                                  (if inline?
-                                    (check-mapped-items ctx f indexed? mapping-items)
+                                  (if inline-branches
+                                    (check-mapped-items ctx f indexed? mapping-items inline-branches)
                                     (keyword-mapping ctx f indexed? mapping-items)))
+                mapped-layouts (when (and layouts (not *ordered-reduction*)
+                                          (or (#{'map 'map-indexed} head)
+                                              (and keeping? (#{'into 'sequence} (:transducer-consumer ctx)))))
+                                 (check-mapped-layouts ctx f indexed? ordered-input))
                 kept (when-let [positions (and keeping? (:positions checked-mapping))]
                        (keep-position-summary ctx positions))
                 mapped (case head
@@ -18354,9 +18450,10 @@
                                  element)
                 [out predicate-minimum]
                 (case head
-                  (map keep mapcat partition-by) [(or (:result checked-mapping) (apply-fn-node ctx f [element]))]
+                  (map keep mapcat partition-by) [(or (:result mapped-layouts) (:result checked-mapping)
+                                                     (apply-fn-node ctx f [element]))]
                   (map-indexed keep-indexed)
-                  [(or (:result checked-mapping) (apply-indexed-callback ctx f element))]
+                  [(or (:result mapped-layouts) (:result checked-mapping) (apply-indexed-callback ctx f element))]
                   (filter remove take-while drop-while)
                   (predicate-transducer-result ctx head f tested-element lower))
                 constant-key? (and (= 'partition-by head) (:transducer-unwrapped-initial? ctx)
@@ -18375,8 +18472,13 @@
                                 (and indexed? (pos? lower) (keep-first-element? ctx f element)) 1
                                 :else 0)
                           (or predicate-minimum 0))]
-            (if (= 'mapcat head)
-              (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out mapped)
+            (cond
+              (= 'mapcat head) (flatten-transducer-output ctx f "mapcat cannot reduce callback result " input out mapped)
+              (:layouts mapped-layouts)
+              (if keeping?
+                (kept-transducer-layout-output ctx (:layouts mapped-layouts) (t/with-assumption output (t/assumption out)))
+                (transducer-layout-output (:layouts mapped-layouts) (t/assumption output)))
+              :else
               (if-some [positions (if (= 'partition-by head)
                                     (partition-by-transducer-items source mapped)
                                     (or emitted mapped))]

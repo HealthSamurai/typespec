@@ -2736,6 +2736,44 @@
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
     (is (= ["boolean?" "boolean?" "boolean?"] (mapv #(at r %) [2 4 6])))))
 
+(deftest mapping-transducers-retain-alternative-layouts
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (map-indexed (fn [i x] (if (zero? i) (do (inc x) :head) x)))) [1 :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (map-indexed (fn [i x] (case i 0 :start 1 x 2 :last)))) [1 :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (map (fn [x] (if (int? x) (do (inc x) :head) x)))) [1 :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (map (fn [x] (when (keyword? x) x)))) [1 :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (into [] (comp (keep (fn [x] (if (zero? x) x (when p x)))) (map-indexed (fn [i _] i))) [0 1 2 3])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep (fn [x] (if (keyword? x) (when p x) x))) (map-indexed (fn [i _] i))) [0 :a :b :c 1 2 3])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (map-indexed (fn [i x] (if (zero? i) x (inc x))))) [1 :maybe :end]))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (map-indexed (fn [i x] (case i 0 :start 1 x 2 :last 3 :unreachable x)))) [1 :maybe 9]))")]
+    (is (= [":head" "#{:end :maybe}" ":head" "nil?" "0" "int?"]
+           (mapv #(at r %) [2 4 6 8 10 12])))
+    (is (= [[15 "TSP2345"] [15 "TSP2345"] [17 "TSP2678"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest keeping-transducers-retain-alternative-layouts
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (keep-indexed (fn [i x] (if (zero? i) (do (inc x) :head) x)))) [1 :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (into [] (comp (keep-indexed (fn [i x] (if (zero? i) (when p x) x))) (keep :value)) [{:id 1} {:value false} {:value :end}])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (keep-indexed (fn [i x] (case i 0 nil 1 x :last)))) [0 :maybe :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep-indexed (fn [i x] (if (zero? i) (when p x) x))) (map :value) (keep identity)) [{:id 1} {:value false} {:value :end}])))
+(let [p (boolean (System/getProperty \"typespec-fixture\")) q (boolean (System/getProperty \"typespec-other\"))]
+  (count (into [] (comp (keep (fn [x] (if (#{:head :end} x) x (when p x)))) (keep (fn [x] (if (= :end x) x (when q x))))) [:head :a :b :c :end])))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= [":head" "false" "(s/nilable :last)" "false" "(s/int-in 1 6)"]
+           (mapv #(at r %) [2 4 6 8 10])))))
+
 (deftest dedupe-removes-only-consecutive-repeats
   (let [r (checked "(second (dedupe [\"a\" \"a\" \"b\" \"a\"]))
 (nth (dedupe [\"a\" \"a\" \"b\" \"a\"]) 2)

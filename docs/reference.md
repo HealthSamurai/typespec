@@ -536,6 +536,11 @@ The outline lists declarations from the current buffer, including complete
 forms before a reader error. Workspace symbol search includes saved sources
 and open buffers and accepts namespace-qualified names. Positions use UTF-16.
 The editor's workspace root is used unless `--root` is supplied.
+Set `initializationOptions.hoverRefinements` to `true` to show which
+predicate narrowed a type, on which branch, and where the narrowing occurred.
+Set `init_options = { hoverRefinements = true }` in the Neovim client config.
+Hover shows `Partial project analysis` alongside a type when project source
+files are incomplete or unreadable.
 Editors can send the previous diagnostic result ID to receive a short reply
 when the document's diagnostics are unchanged. Editors that support related
 document diagnostics also receive updates for other open files when their

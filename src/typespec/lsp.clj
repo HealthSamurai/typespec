@@ -306,7 +306,29 @@
             (symbol-location (uri-for file) container entry))
           (workspace-symbols root (document-snapshots documents) query))))
 
-(defn- document-result [{:keys [root documents hierarchical-symbols?]} {:keys [inspect symbols references]} method params]
+(defn- refinement-line [file {source :file :keys [predicate proof branch range path]}]
+  (str (if (= :trusted proof) "Trusted narrowing by " "Narrowed by ") predicate
+       (case branch :truthy " on the truthy branch" :falsey " on the falsy branch" "")
+       (when (seq path) (str " for " (pr-str path)))
+       (when-let [line (first (:start range))]
+         (if (= file source) (str " at line " line) (str " at " source ":" line)))))
+
+(defn- hover-result [{partial? :partial :keys [file type range callable refinements]}]
+  (when (or type callable)
+    (let [range (document-range (or (:range callable) range))
+          summary (if callable
+                    (str (:name callable) " " (:type callable)
+                         (when (and type (not= type (:type callable)))
+                           (str "\n\nExpression type  " type)))
+                    type)
+          content (cond-> summary
+                    (seq refinements) (str "\n\n" (str/join "\n" (distinct (map (partial refinement-line file) refinements))))
+                    partial? (str "\n\nPartial project analysis"))]
+      (cond-> {:contents {:kind "plaintext" :value content}}
+        range (assoc :range range)))))
+
+(defn- document-result [{:keys [root documents hierarchical-symbols? hover-refinements?]}
+                        {:keys [inspect symbols references]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
@@ -326,20 +348,13 @@
                              (references root (document-snapshots documents) path line col include-declaration?))))))
 
       ("textDocument/hover" "textDocument/definition")
-      (let [[line col] (source-position (get params "position"))]
+      (let [[line col] (source-position (get params "position"))
+            hover? (= method "textDocument/hover")]
         (when path
-          (let [{:keys [type range definitions callable]} (inspect root (document-snapshots documents) path line col)]
-            (if (= method "textDocument/definition")
-              (not-empty (into [] (keep (partial location root)) definitions))
-              (when (or type callable)
-                (let [range (document-range (or (:range callable) range))
-                      value (if callable
-                              (str (:name callable) " " (:type callable)
-                                   (when (and type (not= type (:type callable)))
-                                     (str "\n\nExpression type  " type)))
-                              type)]
-                  (cond-> {:contents {:kind "plaintext" :value value}}
-                    range (assoc :range range)))))))))))
+          (let [report (inspect root (document-snapshots documents) path line col (and hover? hover-refinements?))]
+            (if hover?
+              (hover-result report)
+              (not-empty (into [] (keep (partial location root)) (:definitions report))))))))))
 
 (defn- message-result [state opts message]
   (let [{:strs [id jsonrpc method params]} message
@@ -368,9 +383,11 @@
           (let [client (get-in params ["capabilities" "textDocument"])
                 quickfix? (supports-quickfix? params)
                 related? (true? (get-in client ["diagnostic" "relatedDocumentSupport"]))
+                hover-refinements? (true? (get-in params ["initializationOptions" "hoverRefinements"]))
                 hierarchical? (true? (get-in client ["documentSymbol" "hierarchicalDocumentSymbolSupport"]))]
             [(assoc state :phase :ready :root (initialize-root opts params)
-                          :quickfix? quickfix? :related-diagnostics? related? :hierarchical-symbols? hierarchical?)
+                          :quickfix? quickfix? :related-diagnostics? related? :hierarchical-symbols? hierarchical?
+                          :hover-refinements? hover-refinements?)
              (response id {:capabilities (cond-> capabilities
                                            quickfix? (assoc :codeActionProvider {:codeActionKinds ["quickfix"]
                                                                                 :resolveProvider true}))

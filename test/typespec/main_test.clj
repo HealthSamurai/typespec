@@ -424,6 +424,49 @@
 (defn- lsp-frame [^String text]
   (str "Content-Length: " (alength (.getBytes text StandardCharsets/UTF_8)) "\r\n\r\n" text))
 
+(deftest language-server-hover-shows-optional-evidence-and-partial-analysis
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-evidence" (make-array FileAttribute 0))))
+        file (io/file root "src/sample.clj")
+        uri (str (.toUri (.toPath file)))
+        source (str "(ns evidence.sample)\n(defn answer [x]\n  (if (string? x)\n    x\n    nil))\n"
+                    "(defn promise? {:t/guard '{:type string? :mode :trusted}} [x] (boolean x))\n"
+                    "(defn trusted [x] (if (promise? x) x nil))\n")
+        at {:textDocument {:uri uri} :position {:line 3 :character 4}}
+        hover {:id "hover" :method "textDocument/hover" :params at}
+        trusted-hover (-> hover (assoc :id "trusted") (assoc-in [:params :position] {:line 6 :character 35}))
+        definition {:id "definition" :method "textDocument/definition" :params at}
+        open {:method "textDocument/didOpen"
+              :params {:textDocument {:uri uri :version 1 :text (str source "(defn unfinished")}}}
+        check (fn [opt-in?]
+                (let [messages [(cond-> {:id "init" :method "initialize"}
+                                  opt-in? (assoc :params {:initializationOptions {:hoverRefinements true}}))
+                                hover trusted-hover definition open (assoc hover :id "partial")
+                                {:id "shutdown" :method "shutdown"} {:method "exit"}]
+                      wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0"))) messages))
+                      input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+                      output (ByteArrayOutputStream.)]
+                  (is (= 0 (#'main/lsp! (str root) nil {} true input output)))
+                  (into {} (map (juxt :id :result))
+                        (map #(json/read-str % :key-fn keyword)
+                             (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n"))))))]
+    (try
+      (io/make-parents file)
+      (spit file source)
+      (let [ordinary (check false)
+            detailed (check true)
+            text #(get-in %1 [%2 :contents :value])
+            expected "string?\n\nNarrowed by clojure.core/string? on the truthy branch at line 3"]
+        (is (= "string?" (text ordinary "hover")))
+        (is (= expected (text detailed "hover")))
+        (is (= "string?" (text ordinary "trusted")))
+        (is (= "string?\n\nTrusted narrowing by evidence.sample/promise? on the truthy branch at line 7"
+               (text detailed "trusted")))
+        (is (= "string?\n\nPartial project analysis" (text ordinary "partial")))
+        (is (= (str expected "\n\nPartial project analysis") (text detailed "partial")))
+        (is (= (get ordinary "definition") (get detailed "definition")))
+        (is (= {:line 1 :character 14} (get-in detailed ["definition" 0 :range :start]))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest language-server-outlines-the-current-document
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-symbols" (make-array FileAttribute 0))))
         file (io/file root "src/sample.cljc")

@@ -1005,9 +1005,10 @@
                                (editor-references root paths (assoc session ::source-buffers buffers)
                                                   file row column include-declaration?))
                  :workspace-symbols (fn [root buffers query] (workspace-symbols session root paths buffers query))
-                 :inspect (fn [root buffers file line column]
+                 :inspect (fn [root buffers file line column refinements?]
                             (type-at-report root paths
                                             (assoc session ::source-buffers buffers
+                                                   ::check/capture-refinements refinements?
                                                    ::check/capture-definitions true
                                                    ::check/capture-callables true)
                                             file line column))})))

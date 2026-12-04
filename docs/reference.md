@@ -527,7 +527,8 @@ when the document's diagnostics are unchanged. Editors that support related
 document diagnostics also receive updates for other open files when their
 diagnostics change. Adjacent diagnostic pulls already in the request queue
 share one project check before the next buffer change. Canceled queued
-requests skip analysis and receive a cancellation response.
+requests skip analysis. Running requests stop at the next checkpoint when
+every request sharing the analysis has been canceled.
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 The server offers a quick fix when the client supports diagnostic data,

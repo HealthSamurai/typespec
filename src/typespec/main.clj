@@ -5,6 +5,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [typespec.baseline :as baseline]
+            [typespec.cancellation :as cancellation]
             [typespec.edits :as edits]
             [typespec.effects :as effects]
             [typespec.parse :as parse]
@@ -175,6 +176,7 @@
         (throw e)))))
 
 (defn- read-check-input [file override previous {:keys [hash? capture-sources? recover? partial-file]}]
+  (cancellation/checkpoint!)
   (try
     (if (or hash? capture-sources? (= file partial-file))
       (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))
@@ -216,6 +218,7 @@
              {} buffers))
 
 (defn- check-project [root paths cfg snapshot-mode]
+  (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
         buffers (::source-buffers cfg)
         location (::type-location cfg)
@@ -260,6 +263,7 @@
                                                           saved {:hash hash :source source})])))) inputs)))
                  reader-diagnostics (into [] (keep :diagnostic) inputs)
                  files (into [] (keep :source) (or coverage-files inputs))
+                 _ (cancellation/checkpoint!)
                  contracts (load-project-contracts root cfg files)
                  cache (when (and incremental? (empty? reader-diagnostics) (not (effects/active? files cfg)))
                          (incremental/open-cache root ".typespec/check-cache.edn" inputs
@@ -295,6 +299,7 @@
         {:keys [reused] :as cache-result} (when cache (::check/body-cache checked))
         res (cond-> (dissoc checked ::check/body-cache)
               cache-result (assoc :incremental {:checked (- (count files) reused) :reused reused}))]
+    (cancellation/checkpoint!)
     (when cache-result (incremental/publish-cache! cache cache-result))
     (cond-> (-> res
                 (update :diagnostics
@@ -941,6 +946,7 @@
                      :else 3)))))
 
 (defn- workspace-symbols [session root paths buffers query]
+  (cancellation/checkpoint!)
   (let [sources (source-files (source-roots root paths (load-config root)))
         buffers (resolve-source-buffers root sources buffers)
         sources (sort (into (set sources) (keys buffers)))
@@ -948,6 +954,7 @@
         terms (remove str/blank? (str/split query #"\s+"))]
     (->> sources
          (mapcat (fn [file]
+                   (cancellation/checkpoint!)
                    (keep #(symbol-match query terms file %)
                          (outline-members (source-outline session file (get buffers file))))))
          (sort-by (juxt :rank :qualified :file (comp :start :selection-range)))

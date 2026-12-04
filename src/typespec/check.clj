@@ -4,6 +4,7 @@
             [clojure.set :as set]
             [clojure.walk :as walk]
             [typespec.baseline :as baseline]
+            [typespec.cancellation :as cancellation]
             [typespec.parse :as parse]
             [typespec.types :as t]
             [typespec.length :as length]
@@ -20698,7 +20699,9 @@
   (binding [t/*cur-ns* (:ns file)]
     (let [ctx {:env env :file (env/with-source-class-imports file (:source-class-imports env))
                :opts opts :locals {} :load-time? true}]
-      (doseq [form (:forms file)] (infer ctx form)))))
+      (doseq [form (:forms file)]
+        (cancellation/checkpoint!)
+        (infer ctx form)))))
 
 (defn- check-with-cache! [file env opts key previous cache]
   (if (and (= key (:key previous)) (vector? (:diagnostics previous)) (map? (:escapes previous)))
@@ -20719,6 +20722,7 @@
 
 (defn- check-files-with-class-resolutions
   [files opts]
+  (cancellation/checkpoint!)
   (let [source-files (env/expand-wildcard-refers files)
         validations (when (set? (:validated-specs opts)) (:validated-specs opts))
         files (cond->> source-files
@@ -20729,6 +20733,7 @@
         {:keys [files malli-registries]} (macros/prepare-files files (:macro-contracts opts)
                                                              (when valid-selectors? instance-selectors))
         [env0 env-diags] (env/build files (:extern-contracts opts) opts)
+        _ (cancellation/checkpoint!)
         built-in? #(or (contains? (:import-vars-forwarders env0) %)
                        (not= (get-method special %) (get-method special ::none)))
         compiled (macros/compile-contracts (get opts :macro-contracts {}) env0 built-in?)
@@ -20781,6 +20786,7 @@
       (check-multimethod-snapshots! env opts)
       (doseq [f files
               :when (or (nil? body-files) (contains? body-files (:file f)))]
+        (cancellation/checkpoint!)
         (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
               file-opts (cond-> opts
                           (contains? (:strict-ns scope) (:ns f)) (assoc :strict true ::strict-scope true)
@@ -20793,6 +20799,7 @@
             (if observe?
               (check-source-file! f env file-opts)
               (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts))))))
+      (cancellation/checkpoint!)
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
             _ (when effect-result (swap! *diags* into (:diagnostics effect-result)))
             forbidden (into #{} (map str) (:forbid-ignore opts))

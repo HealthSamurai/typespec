@@ -3,6 +3,7 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [typespec.cancellation :as cancellation]
             [typespec.edits :as edits])
   (:import [java.io BufferedInputStream ByteArrayOutputStream EOFException InputStream OutputStream]
            [java.net URI]
@@ -355,8 +356,10 @@
 
         :else [state (error-response id -32601 "method not found")])
       (catch Exception e
-        [state (when request? (error-response id (get (ex-data e) ::error-code -32603)
-                                              (or (ex-message e) "internal error")))]))))
+        [state (when request?
+                 (let [data (ex-data e)
+                       code (if (::cancellation/canceled data) -32800 (get data ::error-code -32603))]
+                   (error-response id code (or (ex-message e) "internal error"))))]))))
 
 (def ^:private cancellable-methods
   #{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition" "textDocument/documentSymbol"
@@ -421,17 +424,21 @@
         result))))
 
 (defn- respond-batch! [state opts batch output outstanding]
-  (let [opts (if (next batch)
+  (let [tokens (when (= :ready (:phase state)) (into [] (keep :canceled) batch))
+        canceled? (when (seq tokens) #(every? (fn [^AtomicBoolean token] (.get token)) tokens))
+        opts (if (next batch)
                ;; Adjacent pulls observe one project snapshot. Notifications
                ;; and other requests are processed between batches.
                (let [report (delay ((:diagnostics opts) (:root state) (document-snapshots (:documents state))))]
                  (assoc opts :diagnostics (fn [_root _buffers] @report)))
                opts)]
-    (reduce (fn [[state] item]
-              (let [[next-state response exit-status] (process-item state opts outstanding item)]
-                (when response (write-frame! output response))
-                (if (some? exit-status) (reduced [next-state exit-status]) [next-state])))
-            [state] batch)))
+    ;; A shared diagnostic check continues as long as one pull needs its result.
+    (binding [cancellation/*requested?* canceled?]
+      (reduce (fn [[state] item]
+                (let [[next-state response exit-status] (process-item state opts outstanding item)]
+                  (when response (write-frame! output response))
+                  (if (some? exit-status) (reduced [next-state exit-status]) [next-state])))
+              [state] batch))))
 
 (defn serve!
   "Handles LSP messages and returns the process exit status."

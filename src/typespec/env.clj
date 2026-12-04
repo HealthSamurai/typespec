@@ -1,6 +1,7 @@
 (ns typespec.env
   "Collects declarations from source text: s/def, s/fdef, {:t/sig ...}, type hints. No code is loaded."
   (:require [clojure.string :as str]
+            [typespec.cancellation :as cancellation]
             [typespec.parse :as parse]
             [typespec.types :as t]
             [typespec.length :as length]
@@ -492,6 +493,7 @@
         (declaration-forms file)))
 
 (defn- index-load-time-declarations [file]
+  (cancellation/checkpoint!)
   (let [names (top-level-vars file)
         context (assoc file :defined-symbols names)
         declarations (group-by :kind (mapcat #(load-time-declarations context %)
@@ -2111,6 +2113,7 @@
         (keys (:var-declarations env))))
 
 (defn- collect-file [acc file spec-definitions diags checker-options]
+  (cancellation/checkpoint!)
   (reduce
    (fn [acc form]
      (let [h (head file form)

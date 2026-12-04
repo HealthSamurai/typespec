@@ -3,6 +3,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [typespec.cancellation :as cancellation]
             [typespec.check :as check]
             [typespec.edits :as edits]
             [typespec.incremental :as incremental]
@@ -651,6 +652,59 @@
     (register cancel)
     (is (= "string?" (get-in (run (register hover) (constantly {:type "string?"})) [:result :contents :value])))
     (is (.isEmpty outstanding))))
+
+(deftest language-server-shares-a-check-until-all-pulls-cancel
+  (doseq [cancel-all? [false true]]
+    (let [outstanding (ConcurrentHashMap.)
+          output (ByteArrayOutputStream.)
+          uri (str (.toUri (.toPath (io/file "src/canceled.clj"))))
+          state {:phase :ready :root "." :documents {}}
+          register (fn [message] (#'lsp/track-request outstanding {:message message}))
+          request (fn [id] (register {"jsonrpc" "2.0" "id" id "method" "textDocument/diagnostic"
+                                     "params" {"textDocument" {"uri" uri}}}))
+          cancel (fn [id] (register {"jsonrpc" "2.0" "method" "$/cancelRequest" "params" {"id" id}}))
+          completed (atom 0)
+          opts {:diagnostics (fn [& _]
+                               (cancel 10)
+                               (when cancel-all? (cancel 11))
+                               (cancellation/checkpoint!)
+                               (swap! completed inc)
+                               [])}]
+      (#'lsp/respond-batch! state opts [(request 10) (request 11)] output outstanding)
+      (let [replies (mapv #(json/read-str % :key-fn keyword)
+                          (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))]
+        (is (= [10 11] (mapv :id replies)))
+        (is (= [-32800 (when cancel-all? -32800)] (mapv #(get-in % [:error :code]) replies)))
+        (is (= (if cancel-all? 0 1) @completed))
+        (when-not cancel-all? (is (= "full" (get-in (peek replies) [:result :kind]))))
+        (is (.isEmpty outstanding))))))
+
+(deftest editor-check-abandons-body-and-leaves-no-partial-cache
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-cancel-body" (make-array FileAttribute 0))))
+        file (io/file root "src/canceled.clj")
+        cache-file (io/file root ".typespec/check-cache.edn")
+        opts {:incremental true ::check/diagnostics-only true}
+        canceled? (atom false)
+        seen (atom [])
+        infer check/infer]
+    (try
+      (io/make-parents file)
+      (spit file "(ns canceled)\n:canceled/stop\n:canceled/after\n")
+      (with-redefs [check/infer (fn [ctx node & [arity]]
+                                 (when (#{:canceled/stop :canceled/after} (:val node))
+                                   (swap! seen conj (:val node))
+                                   (reset! canceled? true))
+                                 (infer ctx node arity))]
+        (binding [cancellation/*requested?* #(deref canceled?)]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"request canceled"
+                                (main/run-check root nil opts)))))
+      (is (= [:canceled/stop] @seen))
+      (is (not (.exists cache-file)))
+      (let [completed (main/run-check root nil opts)
+            warm (main/run-check root nil opts)]
+        (is (empty? (:diagnostics completed)))
+        (is (= {:checked 0 :reused 1} (:incremental warm))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
 (deftest language-server-resolves-a-versioned-quickfix
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-fix" (make-array FileAttribute 0))))

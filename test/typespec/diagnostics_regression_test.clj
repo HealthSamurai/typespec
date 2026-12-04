@@ -55,6 +55,15 @@
     (doseq [key [:row :col :end-row :end-col]]
       (is (not= (id base) (id (update-in base [:pos key] inc)))))))
 
+(deftest suggestions-preserve-precedence-and-distance
+  (let [suggest #'check/hint-suffix]
+    (is (= ". Did you mean :tone?" (suggest :bone [:tone :cone])))
+    (is (= ". Did you mean 🐱-name?" (suggest "🐱_Name" ["🐱namer" "🐱-name"])))
+    (is (= ". Did you mean keeps?" (suggest "keep" ["keep" "keeps" nil])))
+    (is (= ". Did you mean remainder?" (suggest "remaindeXXr" ["remainder"])))
+    (is (= ". Did you mean a?" (suggest "" ["ab" "a"])))
+    (is (= "" (suggest "name" ["an-unrelated-name" 42])))))
+
 (deftest selective-and-legacy-suppression
   (is (= ["TSP2554"] (codes "#_(t/ignore TSP2345 \"reason\") (do (inc \"bad\") (inc))")))
   (is (= [] (codes "#_(t/ignore \"legacy reason\") (do (inc \"bad\") (inc))")))

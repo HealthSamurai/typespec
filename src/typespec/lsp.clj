@@ -151,7 +151,7 @@
                             (reduce change-text (:text current) changes)))]
         (if (string? replacement)
           (assoc-in state [:documents path]
-                    {:version version :text replacement
+                    {:uri uri :version version :text replacement
                      :snapshot (delay (edits/source-snapshot (.getBytes ^String replacement StandardCharsets/UTF_8)))})
           state))
       state)))
@@ -160,7 +160,9 @@
   (if (= :ready (:phase state))
     (case method
       ("textDocument/didOpen" "textDocument/didChange") (open-document state method params)
-      "textDocument/didClose" (update state :documents dissoc (file-path (get-in params ["textDocument" "uri"])))
+      "textDocument/didClose" (let [path (file-path (get-in params ["textDocument" "uri"]))]
+                                (-> state (update :documents dissoc path) (update :diagnostic-ids dissoc path)))
+      "$/cancelRequest" (dissoc state :diagnostic-ids)
       state)
     state))
 
@@ -196,29 +198,54 @@
                                               (:edits fix))}]})
       (throw (ex-info "document or fix no longer matches the diagnostic" {::error-code -32801})))))
 
-(defn- diagnostic-report [items previous-id]
+(defn- full-diagnostic-report [items]
   ;; Include client-visible details such as quick-fix source hashes.
-  (let [result-id (if (empty? items) "empty" (edits/text-sha (json/write-str items)))]
-    (if (= previous-id result-id)
-      {:kind "unchanged" :resultId result-id}
-      {:kind "full" :resultId result-id :items items})))
+  {:kind "full" :resultId (if (empty? items) "empty" (edits/text-sha (json/write-str items))) :items items})
 
-(defn- document-result [{:keys [root documents quickfix?]} {:keys [inspect diagnostics]} method params]
-  (let [uri (get-in params ["textDocument" "uri"])
-        _ (when-not (string? uri)
-            (throw (ex-info "textDocument requires a URI" {::error-code -32602})))
+(defn- document-uri [params]
+  (let [uri (get-in params ["textDocument" "uri"])]
+    (when-not (string? uri)
+      (throw (ex-info "textDocument requires a URI" {::error-code -32602})))
+    uri))
+
+(defn- document-diagnostics [{:keys [root documents quickfix? related-diagnostics? diagnostic-ids] :as state}
+                             diagnostics params]
+  (let [path (file-path (document-uri params))
+        related-docs (when (and path related-diagnostics?) (dissoc documents path))
+        resolve-path (memoize #(some-> (source-path root %) str))
+        groups (when path
+                 (reduce (fn [groups entry]
+                           (let [file (resolve-path (:file entry))]
+                             (if-let [item (when (or (= path file) (contains? related-docs file))
+                                             (diagnostic root quickfix? entry))]
+                               (update groups file (fnil conj []) item)
+                               groups)))
+                         {} (diagnostics root (document-snapshots documents))))
+        primary (full-diagnostic-report (get groups path []))
+        related-reports (into {} (map (fn [file] [file (full-diagnostic-report (get groups file []))])) (keys related-docs))
+        changed (into (sorted-map)
+                      (keep (fn [[file {:keys [resultId] :as report}]]
+                              (when (not= resultId (get diagnostic-ids file))
+                                [(get-in related-docs [file :uri]) report])))
+                      related-reports)
+        ;; Some clients only apply related documents from a full primary report.
+        result (cond
+                 (seq changed) (assoc primary :relatedDocuments changed)
+                 (= (:resultId primary) (get params "previousResultId"))
+                 {:kind "unchanged" :resultId (:resultId primary)}
+                 :else primary)
+        state (if (and related-diagnostics? path)
+                (assoc state :diagnostic-ids
+                       (cond-> (update-vals related-reports :resultId)
+                         (contains? documents path) (assoc path (:resultId primary))))
+                state)]
+    [state result]))
+
+(defn- document-result [{:keys [root documents]} {:keys [inspect]} method params]
+  (let [uri (document-uri params)
         path (file-path uri)]
     (case method
       "textDocument/codeAction" (quickfixes uri (get documents path) (get params "context"))
-
-      "textDocument/diagnostic"
-      (let [selected? (memoize #(= path (some-> (source-path root %) str)))
-            items (if path
-                    (into [] (comp (filter #(selected? (:file %)))
-                                   (keep (partial diagnostic root quickfix?)))
-                          (diagnostics root (document-snapshots documents)))
-                    [])]
-        (diagnostic-report items (get params "previousResultId")))
 
       ("textDocument/hover" "textDocument/definition")
       (let [[line col] (source-position (get params "position"))]
@@ -260,8 +287,10 @@
 
         (= "initialize" method)
         (if (= :new (:phase state))
-          (let [quickfix? (supports-quickfix? params)]
-            [(assoc state :phase :ready :root (initialize-root opts params) :quickfix? quickfix?)
+          (let [quickfix? (supports-quickfix? params)
+                related? (true? (get-in params ["capabilities" "textDocument" "diagnostic" "relatedDocumentSupport"]))]
+            [(assoc state :phase :ready :root (initialize-root opts params)
+                          :quickfix? quickfix? :related-diagnostics? related?)
              (response id {:capabilities (cond-> capabilities
                                            quickfix? (assoc :codeActionProvider {:codeActionKinds ["quickfix"]
                                                                                 :resolveProvider true}))
@@ -270,7 +299,11 @@
 
         (= "shutdown" method) [(assoc state :phase :shutdown) (response id nil)]
 
-        (or (#{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition"} method)
+        (= "textDocument/diagnostic" method)
+        (let [[next-state report] (document-diagnostics state (:diagnostics opts) params)]
+          [next-state (response id report)])
+
+        (or (#{"textDocument/hover" "textDocument/definition"} method)
             (and (:quickfix? state) (= "textDocument/codeAction" method)))
         [state (response id (document-result state opts method params))]
 

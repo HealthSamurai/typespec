@@ -465,6 +465,51 @@
           (is (= {:kind "full" :items []} (dissoc cleared :resultId)))
           (is (= {:kind "unchanged" :resultId (:resultId cleared)} (pull (:resultId cleared)))))))))
 
+(deftest language-server-updates-other-open-documents-on-a-pull
+  (let [root (.getCanonicalPath (io/file "."))
+        uri #(str (.toUri (.toPath (io/file root %))))
+        provider (uri "src/provider.clj")
+        client (uri "src/client.clj")
+        issue {:code "TSP2345" :severity "error" :file "src/client.clj"
+               :message "not assignable" :range {:start [2 1] :end [2 17]}}
+        project (atom [issue])
+        runs (atom 0)
+        step (fn [state msg]
+               (#'lsp/message-result state {:default-root root
+                                            :diagnostics (fn [& _] (swap! runs inc) @project)}
+                                     (assoc msg "jsonrpc" "2.0")))
+        open #(hash-map "method" "textDocument/didOpen"
+                        "params" {"textDocument" {"uri" % "version" 1 "text" ""}})
+        opened (fn [related?]
+                 (reduce (fn [state msg] (first (step state msg)))
+                         {:phase :new :documents {}}
+                         [{"method" "initialize" "id" 1
+                           "params" {"capabilities" {"textDocument" {"diagnostic" {"relatedDocumentSupport" related?}}}}}
+                          (open provider) (open client)]))
+        pull (fn [state previous-id]
+               (let [[state reply] (step state {"method" "textDocument/diagnostic" "id" 2
+                                               "params" {"textDocument" {"uri" provider}
+                                                         "previousResultId" previous-id}})]
+                 [state (:result reply)]))]
+    (let [[state initial] (pull (opened true) nil)
+          id (:resultId initial)]
+      (is (= 1 @runs))
+      (is (empty? (:items initial)))
+      (is (= ["TSP2345"] (mapv :code (get-in initial [:relatedDocuments client :items]))))
+      (is (= {:kind "unchanged" :resultId id} (second (pull state id))))
+      (is (nil? (:relatedDocuments (second (pull (opened false) nil)))))
+      (reset! project [])
+      (let [[cleared report] (pull state id)
+            canceled (first (step cleared {"method" "$/cancelRequest" "params" {"id" 2}}))
+            closed (first (step cleared {"method" "textDocument/didClose"
+                                         "params" {"textDocument" {"uri" client}}}))]
+        (is (= "full" (:kind report)))
+        (is (= [] (get-in report [:relatedDocuments client :items])))
+        (is (= {:kind "unchanged" :resultId id} (second (pull cleared id))))
+        (is (= report (second (pull canceled id))))
+        (reset! project [issue])
+        (is (= {:kind "unchanged" :resultId id} (second (pull closed id))))))))
+
 (deftest language-server-resolves-a-versioned-quickfix
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-fix" (make-array FileAttribute 0))))
         file (io/file root "src/editor.clj")

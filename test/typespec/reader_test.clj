@@ -49,6 +49,7 @@
   (doseq [[source message token]
           [["#?@(:clj [1])" #"not allowed at the top level" "#?@"]
            ["#?@(:clj [])" #"not allowed at the top level" "#?@"]
+           ["#?@(:clj #(inc %))" #"not allowed at the top level" "#?@"]
            ["[#?@(:clj 42)]" #"must produce a list or vector" "#?@"]
            ["[#?@(:clj #{1})]" #"must produce a list or vector" "#?@"]
            ["#?[:clj 1]" #"body must be a list" "#?"]
@@ -63,10 +64,15 @@
              (select-keys (ex-data error) [:row :col ::parse/reader-error])) source)))
   (doseq [source ["#?@(:cljs [1])" "#?(:cljs)" "#?(:clj 1 :else 2)" "#?(:clj 1 :cljs)"
                   "[#?@(:cljs 42 :clj [1])]" "#?(#?(:clj :clj) 1)"
+                  "[#?@(:clj '(1 2))]" "[#?@(:clj #'clojure.core/inc)]"
                   "#?(:clj #?(:cljs 1) :default 2)"]]
     (let [result (read-string {:read-cond :allow :eof ::end} source)
           file (parse/parse-string "branches.cljc" source)]
-      (is (= (if (= ::end result) [] [result]) (mapv parse/node->data (:forms file))) source))))
+      (is (= (if (= ::end result) [] [result]) (mapv parse/node->data (:forms file))) source)))
+  (let [source "[#?@(:clj #(inc %))]"
+        file (parse/parse-string "branches.cljc" source)]
+    (is (= 'fn* (first (read-string {:read-cond :allow} source))))
+    (is (= [:opaque] (mapv :op (get-in file [:forms 0 :children]))))))
 
 (deftest map-literals-require-key-value-pairs-after-reader-conditionals
   (doseq [form ["{:key}" "#:data{:key}" "{:key #?(:cljs 1)}" "{#?@(:clj [:key 1 :other])}"]]

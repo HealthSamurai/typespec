@@ -74,12 +74,17 @@
       (do
         (when-not (and form (= :list (n/tag form)))
           (reader-error! (npos x) "Reader conditional body must be a list"))
-        (let [selected (conditional-branch x form opts)]
+        (let [{:keys [op children pos] :as selected} (conditional-branch x form opts)]
           (cond
-            (#{:opaque :splice} (:op selected)) {:op :opaque :pos (npos x)}
+            (#{:opaque :splice} op) {:op :opaque :pos (npos x)}
             (or (= "?" marker) (nil? selected)) selected
-            (#{:list :vector} (:op selected)) {:op :splice :pos (npos x) :children (:children selected)}
-            :else (reader-error! (npos x) "Spliced reader conditional must produce a list or vector"))))
+            :else {:op :splice :pos (npos x)
+                   :children (case op
+                               (:list :vector) children
+                               (:quote :var) (into [{:op :sym :val (if (= :quote op) 'quote 'var) :pos pos}] children)
+                               ;; The runtime expansion contains reader-generated symbols.
+                               :fn-lit [{:op :opaque :pos pos}]
+                               (reader-error! (npos x) "Spliced reader conditional must produce a list or vector"))})))
       {:op :opaque :pos (npos x)})))
 
 (defn- template-node [node opts depth]

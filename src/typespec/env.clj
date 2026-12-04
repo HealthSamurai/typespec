@@ -138,8 +138,18 @@
 (defn split-params
   "{:fixed [nodes] :rest node-or-nil} of a parameter vector."
   [params]
-  (let [[fixed more] (split-with #(not (and (= :sym (:op %)) (= '& (:val %)))) (:children params))]
-    {:fixed (vec fixed) :rest (second more)}))
+  (let [children (:children params)]
+    (if (vector? children)
+      (let [size (count children)]
+        (loop [index 0]
+          (if (< index size)
+            (let [node (nth children index)]
+              (if (and (= :sym (:op node)) (= '& (:val node)))
+                {:fixed (subvec children 0 index) :rest (get children (inc index))}
+                (recur (inc index))))
+            {:fixed (cond-> children (meta children) (with-meta nil)) :rest nil})))
+      (let [[fixed more] (split-with #(not (and (= :sym (:op %)) (= '& (:val %)))) children)]
+        {:fixed (vec fixed) :rest (second more)}))))
 
 (defn hinted-var-function
   "A function contract from a class hint and literal :arglists metadata on def."

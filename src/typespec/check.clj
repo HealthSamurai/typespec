@@ -3826,7 +3826,10 @@
 
 ;; ---- inference ----
 
-(defn- args-of [node] (vec (rest (:children node))))
+(defn- args-of [{:keys [children]}]
+  (if (vector? children)
+    (if (pos? (count children)) (subvec children 1) [])
+    (vec (rest children))))
 
 (defn position-covers?
   "Whether a one-based source position lies in the half-open range."
@@ -3857,7 +3860,7 @@
     (swap! *definitions* conj {:kind kind :name name :file file :pos pos})))
 
 (defn- record-local-definition! [ctx node]
-  (when (and *definitions* (= :sym (:op node)))
+  (when (= :sym (:op node))
     (let [sym (:val node)]
       (when-let [pos (get-in ctx [::binding-sites sym])]
         (when (definition-requested? ctx node)
@@ -20234,7 +20237,7 @@
         (call-typed-value ctx node h ft args types))
       (contains? (:locals ctx) (:val h))
       (do
-        (record-local-definition! ctx h)
+        (when *definitions* (record-local-definition! ctx h))
         (if-let [callback (deferred-callback ctx h)]
           (let [types (mapv #(infer ctx %) args)]
             (if (some #{t/never} types)
@@ -20451,10 +20454,9 @@
     t/unknown))
 
 (defn- infer-expression [ctx node callback-arity]
-  (record-local-definition! ctx node)
-  (let [dirs (:directives node)
-        find-d (fn [h] (first (filter #(= h (directive-head %)) dirs)))
-        literal-dirs (literal-directives ctx node)
+  (when *definitions* (record-local-definition! ctx node))
+  (let [dirs (seq (:directives node))
+        literal-dirs (when dirs (literal-directives ctx node))
         satisfies (get literal-dirs 't/satisfies)
         before-trust (when satisfies @*trust*)
         ctx (if (and (#{:map :vector :set} (:op node))
@@ -20469,7 +20471,7 @@
                (if (= :sym (:op node)) ty (hinted-expression-type (:env ctx) ty h))
                ty)
              ty)
-        ty (if-let [cast (find-d 't/cast)]
+        ty (if-let [cast (when dirs (some #(when (= 't/cast (directive-head %)) %) dirs))]
              (do (when coverage/*state* (coverage/original-type! ctx node ty))
                  (record-escape! ctx cast :cast)
                  (let [requested (parse-directive-type ctx cast)]
@@ -20479,7 +20481,7 @@
                      (do (report! ctx cast "TSP2322" "a cast cannot establish that this expression never returns")
                          ty)
                      :else (t/with-assumption requested :cast))))
-             (if-let [any (find-d 't/any)]
+             (if-let [any (when dirs (some #(when (= 't/any (directive-head %)) %) dirs))]
                (do (when coverage/*state* (coverage/original-type! ctx node ty))
                    (record-escape! ctx any :any)
                    (if (= :never (:t ty)) ty (t/with-assumption t/any :any)))

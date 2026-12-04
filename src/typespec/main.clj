@@ -22,7 +22,8 @@
             [typespec.project-contracts :as project-contracts]
             [typespec.source-tree :as source-tree]
             [typespec.watch :as watch])
-  (:import [java.nio.charset StandardCharsets]
+  (:import [java.io InputStream]
+           [java.nio.charset StandardCharsets]
            [java.nio.file Path]
            [java.util Locale])
   (:gen-class))
@@ -782,6 +783,18 @@
   (when-let [missing (first (remove #(.exists ^java.io.File (local-file root %)) paths))]
     (throw (ex-info (str "source path does not exist: " missing) {::usage-error true}))))
 
+(defn- check-cli [root args opts copts ^InputStream input]
+  (let [stdin? (:stdin opts)
+        file (when stdin? (first args))
+        paths (if stdin? (next args) args)]
+    (validate-check-paths! root paths)
+    (when (and stdin? (or (nil? file) (not (re-find #"\.cljc?$" file))
+                         (.isDirectory (local-file root file))))
+      (throw (ex-info "check --stdin requires a .clj or .cljc file name" {::usage-error true})))
+    (check-and-print root paths opts
+                     (cond-> copts
+                       stdin? (assoc ::source-buffers {file (edits/source-snapshot (.readAllBytes input))})))))
+
 (defn- type-at-report [root paths opts file row col]
   (let [result (when (and file (pos-int? row) (pos-int? col))
                  (run-check root paths (assoc opts ::editor-query true
@@ -991,16 +1004,14 @@
                                             file line column))})))
 
 (defn- dispatch-command [opts cmd more]
-  (when (and (:stdin opts) (not= "type-at" cmd))
-    (throw (ex-info "--stdin is supported by type-at" {::usage-error true})))
+  (when (and (:stdin opts) (not (#{"check" "type-at"} cmd)))
+    (throw (ex-info "--stdin is supported by check and type-at" {::usage-error true})))
   (let [root (.getCanonicalPath (io/file (:root opts ".")))
         copts (select-keys opts [:strict :strict-nil :suppress-warnings :incremental :effects])]
     (case cmd
-      "check" (do
-                (validate-check-paths! root more)
-                (let [status (check-and-print root more opts copts)]
-                  (shutdown-agents)
-                  (System/exit status)))
+      "check" (let [status (check-cli root more opts copts System/in)]
+                (shutdown-agents)
+                (System/exit status))
       "watch" (let [watch-opts (session-opts copts)]
                 (try
                   (watch/watch! (watch-targets root more) #(watch-check root more opts watch-opts))
@@ -1082,6 +1093,7 @@
 
 (defn- print-usage []
   (println "usage: typespec check [paths] [--json] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

@@ -29,6 +29,40 @@
          (#'main/parse-args ["--root" "project" "check" "src" "--json" "--" "--literal" "--json"])))
   (is (= [{:help true} ["watch"]] (#'main/parse-args ["watch" "-h"]))))
 
+(deftest cli-checks-stdin-as-one-source-in-the-project
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-stdin-check" (make-array FileAttribute 0))))
+        provider (io/file root "src/provider.clj")
+        client (io/file root "src/client.clj")
+        config (io/file root "typespec.edn")
+        cache (io/file root ".typespec/check-cache.edn")
+        saved "(ns provider)\n(defn value {:t/sig '[:-> string?]} [] \"saved\")"
+        bytes (fn [value] (ByteArrayInputStream. (.getBytes ^String value StandardCharsets/UTF_8)))
+        run (fn [args source]
+              (let [status (volatile! nil)
+                    output (with-out-str
+                             (vreset! status (#'main/check-cli root args {:stdin true :json true} {} (bytes source))))]
+                [@status (json/read-str output :key-fn keyword)]))]
+    (try
+      (io/make-parents provider)
+      (spit provider saved)
+      (spit client "(ns client (:require [provider :as p]))\n(subs (p/value) 0)")
+      (spit config "{:incremental true :baseline \"missing.edn\"}")
+      (main/run-check root [] {:baseline nil ::check/diagnostics-only true})
+      (let [stored (slurp cache)
+            [status report] (run ["src/provider.clj"] "(ns provider)\n(defn value {:t/sig '[:-> int?]} [] 0)")
+            [draft-status draft] (run ["src/draft.cljc" "src"] "(ns draft)\n#?(:clj (inc :wrong) :cljs 0)")]
+        (is (= 1 status))
+        (is (= [["src/client.clj" "TSP2345"]] (mapv (juxt :file :code) (:diagnostics report))))
+        (is (not-any? #(contains? report %) [:baseline :incremental]))
+        (is (= 1 draft-status))
+        (is (= [["src/draft.cljc" "TSP2345"]] (mapv (juxt :file :code) (:diagnostics draft))))
+        (is (= saved (slurp provider)))
+        (is (= stored (slurp cache)))
+        (is (not (.exists (io/file root "src/draft.cljc")))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"check --stdin requires a .clj or .cljc file name"
+                            (run [] "")))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest source-paths-resolve-consistently-across-commands
   (let [root (.toFile (Files/createTempDirectory "typespec-cli-paths" (make-array FileAttribute 0)))
         file (io/file root "src/entry.clj")

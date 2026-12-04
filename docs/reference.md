@@ -513,6 +513,12 @@ request checks the supplied files together with the project's saved sources.
 It skips baseline comparison and disk cache publication. An invalid request
 returns an `error` string and the session continues.
 
+`typespec check --stdin src/app/input.clj --json` reads one buffer from standard
+input under the given file name. The named file can be new or already saved.
+The checker uses the project's saved sources for the rest of the check.
+Additional positional paths select those saved sources. The buffer uses the
+same in-memory check policy as `typespec serve`.
+
 `typespec lsp [paths] [--root dir]` starts a Language Server Protocol
 server over standard input and output. Configure the editor to launch
 `java -jar /path/to/typespec.jar lsp`. It uses one workspace root, tracks

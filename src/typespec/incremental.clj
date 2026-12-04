@@ -4,6 +4,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [typespec.baseline :as baseline]
+            [typespec.parse :as parse]
             [typespec.types :as t])
   (:import [java.io UncheckedIOException]
            [java.nio.charset StandardCharsets]
@@ -70,24 +71,28 @@
                    (re-pattern (java.util.regex.Pattern/quote java.io.File/pathSeparator)))))
 
 (defn- reduce-syntax [visit initial file]
-  (loop [pending (when-let [forms (seq (:forms file))] (list forms))
-         result initial]
-    (if-let [nodes (first pending)]
-      (let [node (first nodes)
-            result (visit result node)]
-        (if (reduced? result)
-          result
-          (let [siblings (next nodes)
-                children (seq (:children node))
-                directives (seq (:directives node))
-                metadata (seq (:meta node))]
-            (recur (cond-> (next pending)
-                     siblings (conj siblings)
-                     children (conj children)
-                     directives (conj directives)
-                     metadata (conj metadata))
-                   result))))
-      result)))
+  (let [literal-loaders (::parse/literal-loader-sites file)]
+    (loop [pending (when-let [forms (seq (:forms file))] (list forms))
+           result initial]
+      (if-let [nodes (first pending)]
+        (let [node (first nodes)
+              result (visit result node)]
+          (if (reduced? result)
+            result
+            (let [siblings (next nodes)
+                  ;; The reader supplies dependencies and bindings for these literal forms.
+                  children (when-not (and literal-loaders (= :list (:op node))
+                                          (contains? literal-loaders (:pos node)))
+                             (seq (:children node)))
+                  directives (seq (:directives node))
+                  metadata (seq (:meta node))]
+              (recur (cond-> (next pending)
+                       siblings (conj siblings)
+                       children (conj children)
+                       directives (conj directives)
+                       metadata (conj metadata))
+                     result))))
+        result))))
 
 (def ^:private global-form-names
   #{"defmacro" "defprotocol" "definterface" "deftype" "defrecord" "reify" "proxy" "defmulti" "defmethod"
@@ -142,6 +147,7 @@
         tokens (into #{} (filter visible)
                      (concat [(:ns file)] (vals aliases)
                              (map first (:refer-all file))
+                             (map :target (::parse/runtime-requires file))
                              (keep #(some-> (namespace %) symbol) (vals (:refers file)))
                              (map (comp class-prefix str) (vals (:imports file)))))]
     (reduce-syntax (fn [tokens {:keys [op val]}]

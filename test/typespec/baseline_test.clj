@@ -335,6 +335,32 @@
         (is (empty? (:diagnostics changed))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
+(deftest incremental-check-uses-literal-prelude-dependency-edges
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental-prelude" (make-array java.nio.file.attribute.FileAttribute 0)))
+        opts {::check/diagnostics-only true :incremental true}
+        run #(main/run-check root nil %)
+        provider (fn [pred]
+                   (write-file root "src/provider.clj"
+                               (str "(ns provider)\n(defn accept {:t/sig '[" pred " :-> " pred "]} [x] x)")))]
+    (try
+      (provider "string?")
+      (write-file root "src/client.clj" "(ns client)\n(require 'provider)\n(alias 'p 'provider)\n(p/accept 42)")
+      (write-file root "src/loader.clj" "(ns loader)\n(require 'provider)\n(inc 1)")
+      (write-file root "src/unrelated.clj" "(ns unrelated)\n(inc 1)")
+      (is (= ["TSP2345"] (mapv :code (:diagnostics (run opts)))))
+      (provider "int?")
+      (let [changed (run opts)]
+        (is (= {:checked 3 :reused 1} (:incremental changed)))
+        (is (empty? (:diagnostics changed)))
+        (is (= (:diagnostics (run (dissoc opts :incremental))) (:diagnostics changed))))
+      (write-file root "src/unrelated.clj" "(ns unrelated)\n(inc 1)\n(require 'provider)")
+      (provider "string?")
+      (let [changed (run opts)]
+        (is (= {:checked 4 :reused 0} (:incremental changed)))
+        (is (= ["TSP2345"] (mapv :code (:diagnostics changed)))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
 (deftest incremental-check-follows-automatic-sidecar-references
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental-sidecar" (make-array java.nio.file.attribute.FileAttribute 0)))

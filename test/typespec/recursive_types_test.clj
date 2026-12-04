@@ -107,6 +107,15 @@
       (is (= [[3 [:item :child]] [5 [:item :child :item :label]]]
              (mapv (juxt (comp :row :pos) :type-path) ds)) (pr-str ds)))))
 
+(deftest recursive-dependency-discovery-walks-deep-type-shapes
+  (let [leaf {:t :coll :kind :vector :of (t/ref-t ::cycle)
+              :extension (t/ref-t ::not-a-collection-member)}
+        nested (reduce (fn [ty _] {:t :map :opt {:child ty}}) leaf (range 5000))
+        result (recursive/analyze {::cycle {:type (t/ref-t ::cycle)}
+                                   ::consumer {:type nested}})]
+    (is (= #{::cycle ::consumer} (:reachable result)))
+    (is (= ["TSP295-01"] (mapv :code (:diagnostics result))))))
+
 (deftest diagnoses-unguarded-cycles-and-distinguishes-missing-references
   (let [a (parse/parse-string "a.clj" "(ns a (:require [clojure.spec.alpha :as s])) (s/def ::a :b/b)")
         b (parse/parse-string "b.clj" "(ns b (:require [clojure.spec.alpha :as s]))

@@ -1,7 +1,8 @@
 (ns typespec.recursive-types
   "Regular recursive specs and structural subtyping over a finite graph."
   (:require [clojure.string :as str]
-            [typespec.length :as length]))
+            [typespec.length :as length])
+  (:import [java.util ArrayDeque]))
 
 (def ^:private empty-queue clojure.lang.PersistentQueue/EMPTY)
 (def ^:dynamic *max-obligations* 8192)
@@ -15,8 +16,21 @@
     []))
 
 (defn- references [ty]
-  (into #{} (keep #(when (= :ref (:t %)) (:name %)))
-        (tree-seq coll? #(if (= :coll (:t %)) (structural-children %) (seq %)) ty)))
+  (let [pending (ArrayDeque.)]
+    (loop [nodes (list ty), names (transient #{})]
+      (if nodes
+        (let [node (first nodes)
+              tag (:t node)
+              name (when (= :ref tag) (:name node))
+              names (if (some? name) (conj! names name) names)
+              children (when (coll? node)
+                         (seq (if (= :coll tag) (structural-children node) node)))]
+          (if children
+            (do (.push pending nodes) (recur children names))
+            (recur (next nodes) names)))
+        (if-let [siblings (.poll pending)]
+          (recur (next siblings) names)
+          (persistent! names))))))
 
 (defn- unguarded-references [ty]
   (into #{} (keep #(when (= :ref (:t %)) (:name %)))

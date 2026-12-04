@@ -269,23 +269,92 @@
                                  [short full]))}
       (seq wildcard) (assoc :refer-all wildcard))))
 
+(defn- raw-list-head [node]
+  (some (fn [child]
+          (let [tag (n/tag child)]
+            (when-not (or (skip-tags tag) (= :uneval tag)) child)))
+        (n/children node)))
+
+(defn- reader-options [info]
+  {:auto-resolve (fn [alias] (if (= :current alias) (:ns info) (get (:aliases info) alias alias)))})
+
+(defn- loader-head [{:keys [refers aliases refer-all refer-clojure]} head]
+  (when (symbol? head)
+    (let [resolved (get refers head head)]
+      (if-let [qualifier (some-> (namespace resolved) symbol)]
+        (when (= 'clojure.core (get aliases qualifier qualifier))
+          (symbol (name resolved)))
+        (let [{:keys [only exclude rename]} refer-clojure
+              original (or (some (fn [[from to]] (when (= resolved to) from)) rename)
+                           (when-not (contains? rename resolved) resolved))]
+          (when (and (empty? refer-all) (not (some #{original} exclude))
+                     (or (not (contains? refer-clojure :only)) (some #{original} only)))
+            original))))))
+
+(defn- literal-load [info form head]
+  (let [[_ & arguments] (node->data form)
+        flags (filter keyword? arguments)
+        specs (mapv (fn [argument]
+                      (when (and (seq? argument) (= 'quote (first argument)) (= 2 (count argument)))
+                        (second argument)))
+                    (remove keyword? arguments))
+        expanded (into [] (mapcat expand-libspec) specs)]
+    (when (and (every? #{:reload :reload-all :verbose} flags) (every? some? specs) (seq expanded)
+               (every? #(and (simple-symbol? (first %)) (even? (count (rest %)))) expanded))
+      (let [declaration (parse-ns-form (list 'ns (:ns info) (cons (keyword head) specs)))
+            requires (for [[library & options] expanded
+                           :let [{:keys [as as-alias]} (apply hash-map options)]
+                           :when (or (= 'use head) as (not as-alias))]
+                       {:target library :pos (:pos form)})]
+        (cond-> (-> info
+                    (update :aliases merge (:aliases declaration))
+                    (update :refers merge (:refers declaration))
+                    (update ::literal-loader-sites (fnil conj #{}) (:pos form)))
+          (seq (:refer-all declaration)) (update :refer-all (fnil into []) (:refer-all declaration))
+          (seq requires) (update ::runtime-requires (fnil into []) requires))))))
+
+(defn- prelude-form [info node tag]
+  (case tag
+    :list (let [head (raw-list-head node)]
+            (when (and head (= :token (n/tag head))
+                       (#{'import 'require 'use} (loader-head info (n/sexpr head))))
+              (convert node (reader-options info))))
+    :reader-macro (or (convert node (reader-options info)) ::skipped)
+    nil))
+
+(defn- prelude-bindings [info nodes]
+  (loop [info info, [node & more] nodes]
+    (if node
+      (let [tag (n/tag node)]
+        (if (or (skip-tags tag) (= :uneval tag))
+          (recur info more)
+          (let [form (prelude-form info node tag)
+                head (when (= :list (:op form)) (loader-head info (:val (first (:children form)))))]
+            (cond
+              (or (= form ::skipped) (= 'import head)) (recur info more)
+              (#{'require 'use} head) (if-let [loaded (literal-load info form head)]
+                                       (recur loaded more)
+                                       info)
+              :else info))))
+      info)))
+
 (defn- source-nodes [file nodes]
   (let [dummy {:auto-resolve (fn [a] (if (= :current a) 'user a))}
         ns-node (first (filter #(and (= :list (n/tag %))
-                                     (= 'ns (try (n/sexpr (first (n/children %))) (catch Exception _ nil))))
+                                     (#{'ns 'clojure.core/ns}
+                                      (try (n/sexpr (raw-list-head %)) (catch Exception _ nil))))
                                nodes))
         info (if ns-node
                (parse-ns-form (node->data (convert ns-node dummy)))
                {:ns 'user :aliases {} :refers {} :imports {}})
+        prelude (if ns-node (next (drop-while #(not (identical? ns-node %)) nodes)) nodes)
+        info (prelude-bindings info prelude)
         ;; Like ns imports, literal top-level imports are collected file-wide;
         ;; source-order rebinding is not modeled. Do not evaluate forms
         ;; (in particular, never require the namespace being checked).
         import-specs (for [node nodes
                            :when (= :list (n/tag node))
-                           :let [head (some (fn [child]
-                                              (let [tag (n/tag child)]
-                                                (when-not (or (skip-tags tag) (= :uneval tag)) child)))
-                                            (n/children node))]
+                           :let [head (raw-list-head node)]
                            ;; Skip reading the bodies of lists with an ordinary non-import head.
                            :when (and head (or (not= :token (n/tag head))
                                               (#{"import" "clojure.core/import"} (n/string head))))
@@ -300,7 +369,7 @@
                                      (and (sequential? %) (seq %) (every? symbol? %))) import-specs)
         info (update info :imports merge
                      (:imports (parse-ns-form (list 'ns (:ns info) (cons :import literal-imports)))))
-        opts {:auto-resolve (fn [a] (if (= :current a) (:ns info) (get (:aliases info) a a)))}]
+        opts (reader-options info)]
     (assoc info :file file :forms (convert-seq nodes opts))))
 
 (defn parse-string

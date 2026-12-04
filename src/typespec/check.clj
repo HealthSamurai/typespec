@@ -8756,7 +8756,7 @@
           t/unknown))))
 
 (def ^:private opaque-declarations
-  (into '#{ns comment declare require import in-ns defmacro defprotocol defmulti
+  (into '#{ns comment declare require use import in-ns defmacro defprotocol defmulti
            definterface clojure.spec.alpha/def clojure.spec.alpha/fdef}
         (concat env/potemkin-record-macros env/potemkin-protocol-macros
                 env/potemkin-interface-macros env/potemkin-type-macros env/potemkin-map-type-macros)))
@@ -20276,8 +20276,9 @@
                               (when origin (get-in ctx [:env :body-function-macros origin])))
             import-forwarder? (contains? (get-in ctx [:env :import-vars-forwarders]) contract-sym)
             _ (when (and (::transitive-strict (:opts ctx)) (not own?)
-                         (#{'eval 'load 'load-file 'load-string 'require 'requiring-resolve 'resolve 'ns-resolve}
-                          (t/core-name file sym)))
+                         (#{'eval 'load 'load-file 'load-string 'require 'use 'requiring-resolve 'resolve 'ns-resolve}
+                          (t/core-name file sym))
+                         (not (contains? (::parse/literal-loader-sites file) (:pos node))))
                 (report! ctx h "TSP730-03" (str "strict scope cannot resolve the dependencies of " sym)))
             r (cond (#{:malli-defn :malli-defmethod} (:shape contract))
                     (do (report! ctx h "TSP7031"

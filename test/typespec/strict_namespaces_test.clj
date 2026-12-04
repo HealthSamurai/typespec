@@ -65,6 +65,22 @@
     (is (= :incomplete (get-in dynamic [:strict-namespaces 0 :status])))
     (is (= 1 (count (indicated dynamic "TSP730-03"))))))
 
+(deftest transitive-policy-includes-literal-prelude-loads
+  (let [result (check-sources [["api.clj" "(ns api {:typespec/strict :transitive})
+                                             (require '[provider] '[unloaded.schema :as-alias s])
+                                             ::s/name"]
+                               ["provider.clj" "(ns provider)
+                                                 (defn label {:t/sig '[:-> string?]} [] \"text\")"]]
+                              {})
+        dynamic (check-sources [["api.clj" "(ns api {:typespec/strict :transitive})
+                                              (defn start {:t/sig '[symbol? :-> any?]} [lib] (require lib))"]]
+                               {})]
+    (is (= [{:namespace 'api :mode :transitive :status :checked
+             :dependencies [{:namespace 'provider :path '[api provider] :status :checked}]}]
+           (:strict-namespaces result)))
+    (is (empty? (:diagnostics result)))
+    (is (= ["TSP730-03"] (mapv :code (:diagnostics dynamic))))))
+
 (deftest rejects-invalid-and-conflicting-namespace-policies
   (let [result (check-sources [["api.clj" "(ns api {:typespec/strict :local})"]
                                ["extra.clj" "(ns api {:typespec/strict :transitive})"]

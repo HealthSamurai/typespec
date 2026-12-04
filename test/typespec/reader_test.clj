@@ -104,6 +104,42 @@
     (is (= [[5 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest literal-prelude-loads-establish-namespace-bindings
+  (let [source "( ns prefix-loader (:refer-clojure :rename {require load-libs}))
+                (import 'java.io.File)
+                (load-libs '(clojure [string :as text] [set :refer [union] :rename {union combine}]))
+                #?(:cljs (load-libs '[wrong :as w]))
+                #?(:clj (clojure.core/require '[workspace.record :as-alias r]))
+                (use '[clojure.set :only [intersection]])
+                [::text/key #::r{:key 1}]
+                (text/trim 42)
+                (combine #{1} #{2})
+                (intersection #{1} #{2})"
+        file (parse/parse-string "prelude.cljc" source)
+        literal-vector (first (filter #(= :vector (:op %)) (:forms file)))
+        diagnostics (:diagnostics (check/check-files [file] {}))]
+    (is (= 'prefix-loader (:ns file)))
+    (is (= '{text clojure.string r workspace.record} (:aliases file)))
+    (is (= '{combine clojure.set/union intersection clojure.set/intersection} (:refers file)))
+    (is (= '[clojure.string clojure.set clojure.set] (mapv :target (::parse/runtime-requires file))))
+    (is (= [:clojure.string/key {:workspace.record/key 1}] (parse/node->data literal-vector)))
+    (is (= [[8 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
+(deftest prelude-loads-need-a-static-core-loader
+  (doseq [source ["(ns shadowed (:refer-clojure :exclude [require]))
+                    (require '[missing :as dep])"
+                  "(ns changed (:require [custom :refer [require]]))
+                    (require '[missing :as dep])"
+                  "(ns dynamic)
+                    (clojure.core/require (first choices))"
+                  "(ns late)
+                    (defn require [x] x)
+                    (require '[missing :as dep])"]]
+    (let [file (parse/parse-string "prelude.clj" source)]
+      (is (empty? (:aliases file)))
+      (is (empty? (::parse/runtime-requires file))))))
+
 (deftest wildcard-and-use-refers-follow-public-names-and-filters
   (let [library (parse/parse-string
                  "tools.clj"

@@ -36,11 +36,13 @@
         :else [{:target target :pos (:pos name)}]))))
 
 (defn- required-edges [file]
-  (for [clause (:children (ns-form file))
-        :when (#{:require :use} (:val (first (:children clause))))
-        node (rest (:children clause))
-        edge (libspecs node nil)]
-    (assoc edge :file (:file file))))
+  (map #(assoc % :file (:file file))
+       (concat (for [clause (:children (ns-form file))
+                     :when (#{:require :use} (:val (first (:children clause))))
+                     node (rest (:children clause))
+                     edge (libspecs node nil)]
+                 edge)
+               (::parse/runtime-requires file))))
 
 (defn- runtime-children [file node]
   (when-not (or (#{:quote :opaque} (:op node))

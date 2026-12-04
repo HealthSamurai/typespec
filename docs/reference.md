@@ -106,6 +106,8 @@ The checker reads `s/fdef` from source. When a function has both `t/sig` and `s/
 In `s/fdef` and `s/fspec`, finite `s/alt` branches describe alternative argument lists. A trailing `s/+` requires at least one argument of its element type. An `apply` with a statically known tail uses the same arity checks as a direct call. Unsupported argument regexes report `TSP9002`. [Supported forms and limits](../features/F412-spec-regex-arities.md)
 
 Keys from other namespaces are written with an alias; `(:require [app.patient :as-alias patient])` gives the alias without loading the namespace.
+Leading calls to core `require` and `use` with quoted library specs establish
+aliases and refers before the rest of the file is checked.
 
 Namespace `:refer :all` and `:use` resolve public Vars visible in project
 sources and the standard library catalogue. The checker applies `:only`,

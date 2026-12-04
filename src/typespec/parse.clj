@@ -127,21 +127,28 @@
     unknown-reader-value))
 
 (defn- check-literal-duplicates [children map? scope]
-  (when (> (count children) (if map? 2 1))
-    (let [members (if map?
-                    (comp (remove :missing-directive-target)
-                          (take-nth 2)
-                          (if scope (map (partial qualify-map-key scope)) identity))
-                    identity)
-          remember (fn [seen node]
-                     (let [value (reader-value node)]
-                       (cond
-                         (identical? unknown-reader-value value) seen
-                         (contains? seen value)
-                         (throw (ex-info (str "Duplicate " (if map? "map key" "set member") ": " (pr-str value))
-                                         (assoc (:pos node) ::reader-error true)))
-                         :else (conj seen value))))]
-      (transduce members (completing remember) #{} children)))
+  (let [size (count children)
+        scope (when map? scope)]
+    (when (> size (if map? 2 1))
+      (loop [index 0, key? true, seen #{}]
+        (when (< index size)
+          (let [node (nth children index)
+                following (inc index)]
+            (cond
+              (and map? (:missing-directive-target node))
+              (recur following key? seen)
+
+              (not key?)
+              (recur following true seen)
+
+              :else
+              (let [node (if scope (qualify-map-key scope node) node)
+                    value (reader-value node)
+                    known? (not (identical? unknown-reader-value value))]
+                (when (and known? (contains? seen value))
+                  (throw (ex-info (str "Duplicate " (if map? "map key" "set member") ": " (pr-str value))
+                                  (assoc (:pos node) ::reader-error true))))
+                (recur following (not map?) (if known? (conj seen value) seen)))))))))
   children)
 
 (defn- check-map-arity [children pos namespaced?]

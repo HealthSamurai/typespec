@@ -18,7 +18,7 @@
        (= :sym (:op (first (:children d))))
        (contains? directive-heads (:val (first (:children d))))))
 
-(declare convert convert-node node->data quoted-node)
+(declare convert convert-node node->data quoted-node quoted-symbol)
 
 (defn- append-form [out pending form]
   (conj out (cond-> form (seq pending) (update :directives #(into pending %)))))
@@ -315,11 +315,51 @@
           (seq (:refer-all declaration)) (update :refer-all (fnil into []) (:refer-all declaration))
           (seq requires) (update ::runtime-requires (fnil into []) requires))))))
 
+(defn- literal-alias [info form]
+  (let [[_ name target & extra] (:children form)
+        alias (quoted-symbol name)
+        library (quoted-symbol target)
+        previous (get-in info [:aliases alias])]
+    (when (and (empty? extra) (simple-symbol? alias) (simple-symbol? library)
+               (or (nil? previous) (= previous library)))
+      (-> info
+          (assoc-in [:aliases alias] library)
+          (update ::literal-loader-sites (fnil conj #{}) (:pos form))))))
+
+(defn- refer-filter [[key-node value-node]]
+  (let [key (when (= :kw (:op key-node)) (:val key-node))
+        value (if (#{:kw :nil} (:op value-node))
+                (:val value-node)
+                (if-let [quoted (quoted-node value-node)] (node->data quoted) ::computed))
+        names? (fn [value] (and (sequential? value) (every? simple-symbol? value)))]
+    (when (case key
+            :refer (or (nil? value) (= :all value) (names? value))
+            :only (or (nil? value) (names? value))
+            :exclude (or (nil? value) (and (coll? value) (every? simple-symbol? value)))
+            :rename (or (nil? value) (and (map? value) (every? simple-symbol? (keys value))
+                                          (every? simple-symbol? (vals value))))
+            false)
+      [key value])))
+
+(defn- literal-refer [info form]
+  (let [[_ target & arguments] (:children form)
+        library (quoted-symbol target)
+        filters (mapv refer-filter (partition 2 arguments))]
+    (when (and (simple-symbol? library) (even? (count arguments)) (every? some? filters))
+      (let [options (into {} filters)
+            names (or (:refer options) (:only options) :all)
+            info (-> info
+                     (update ::literal-loader-sites (fnil conj #{}) (:pos form))
+                     (update ::runtime-requires (fnil conj []) {:target library :pos (:pos form)}))]
+        (if (= :all names)
+          (update info :refer-all (fnil conj []) [library (select-keys options [:exclude :rename])])
+          (update info :refers into (referred-bindings library options names)))))))
+
 (defn- prelude-form [info node tag]
   (case tag
     :list (let [head (raw-list-head node)]
             (when (and head (= :token (n/tag head))
-                       (#{'import 'require 'use} (loader-head info (n/sexpr head))))
+                       (#{'import 'require 'use 'alias 'refer} (loader-head info (n/sexpr head))))
               (convert node (reader-options info))))
     :reader-macro (or (convert node (reader-options info)) ::skipped)
     nil))
@@ -332,12 +372,16 @@
           (recur info more)
           (let [form (prelude-form info node tag)
                 head (when (= :list (:op form)) (loader-head info (:val (first (:children form)))))]
-            (cond
-              (or (= form ::skipped) (= 'import head)) (recur info more)
-              (#{'require 'use} head) (if-let [loaded (literal-load info form head)]
-                                       (recur loaded more)
-                                       info)
-              :else info))))
+            (if-let [bound (if (= form ::skipped)
+                             info
+                             (case head
+                               import info
+                               (require use) (literal-load info form head)
+                               alias (literal-alias info form)
+                               refer (literal-refer info form)
+                               nil))]
+              (recur bound more)
+              info))))
       info)))
 
 (defn- literal-import-bindings [node]

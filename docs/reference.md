@@ -107,7 +107,10 @@ In `s/fdef` and `s/fspec`, finite `s/alt` branches describe alternative argument
 
 Keys from other namespaces are written with an alias; `(:require [app.patient :as-alias patient])` gives the alias without loading the namespace.
 Leading calls to core `require` and `use` with quoted library specs establish
-aliases and refers before the rest of the file is checked.
+aliases and refers before the rest of the file is checked. Leading core
+`alias` and `refer` calls also contribute bindings when their arguments are
+literal. In transitive strict mode, `refer` links the referred namespace
+into the dependency closure.
 
 Namespace `:refer :all` and `:use` resolve public Vars visible in project
 sources and the standard library catalogue. The checker applies `:only`,

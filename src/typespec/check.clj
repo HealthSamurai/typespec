@@ -20332,7 +20332,7 @@
                               (when origin (get-in ctx [:env :body-function-macros origin])))
             import-forwarder? (contains? (get-in ctx [:env :import-vars-forwarders]) contract-sym)
             _ (when (and (::transitive-strict (:opts ctx)) (not own?)
-                         (#{'eval 'load 'load-file 'load-string 'require 'use 'requiring-resolve 'resolve 'ns-resolve}
+                         (#{'eval 'load 'load-file 'load-string 'require 'use 'alias 'refer 'requiring-resolve 'resolve 'ns-resolve}
                           (t/core-name file sym))
                          (not (contains? (::parse/literal-loader-sites file) (:pos node))))
                 (report! ctx h "TSP730-03" (str "strict scope cannot resolve the dependencies of " sym)))

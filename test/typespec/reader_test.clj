@@ -140,6 +140,24 @@
       (is (empty? (:aliases file)))
       (is (empty? (::parse/runtime-requires file))))))
 
+(deftest leading-alias-and-refer-establish-static-bindings
+  (let [source "(ns binds (:refer-clojure :rename {alias bind-alias refer bind-vars}))
+                (require 'clojure.string)
+                (bind-alias 'text 'clojure.string)
+                (bind-vars 'clojure.string :only '[trim join] :exclude '(join) :rename '{trim trim-text})
+                (clojure.core/refer 'clojure.set :refer :all :exclude '[difference] :rename '{union combine})
+                [::text/key (trim-text 42) (combine #{1} #{2})]"
+        file (parse/parse-string "binds.clj" source)
+        diagnostics (:diagnostics (check/check-files [file] {}))]
+    (is (= '{text clojure.string} (:aliases file)))
+    (is (= '{trim-text clojure.string/trim} (:refers file)))
+    (is (= '[[clojure.set {:exclude [difference] :rename {union combine}}]] (:refer-all file)))
+    (is (= :clojure.string/key (get-in file [:forms 5 :children 0 :val])))
+    (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) diagnostics))))
+  (let [file (parse/parse-string "dynamic.clj" "(ns dynamic) (alias 'text (load-target)) (refer 'clojure.string)")]
+    (is (empty? (:aliases file)))
+    (is (empty? (:refer-all file)))))
+
 (deftest top-level-imports-use-the-selected-reader-branch-and-core-binding
   (let [source "(ns imported (:refer-clojure :rename {import add-class}) (:require [clojure.core :as core]))
                 (add-class (java.time LocalDate) java.time.Instant)

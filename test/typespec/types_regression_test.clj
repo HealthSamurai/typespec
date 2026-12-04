@@ -1,5 +1,6 @@
 (ns typespec.types-regression-test
   (:require [clojure.test :refer [deftest is testing]]
+            [typespec.contract-sources :as contract-sources]
             [typespec.types :as t]))
 
 (def string-t (t/prim :string))
@@ -8,6 +9,19 @@
 (defn ar [ps ret] {:params ps :ret ret})
 (defn ft [& ars] {:t :fn :arities (vec ars)})
 (defn rest-ar [ps rest-t ret] (assoc (ar ps ret) :rest rest-t))
+
+(deftest completeness-follows-nested-aliases-within-the-proof-budget
+  (let [env {:specs {:proof/text {:type string-t}
+                    :proof/alias {:type (t/ref-t :proof/text)}
+                    :proof/loop {:type (t/ref-t :proof/loop)}}}
+        shape {:t :map :req {:name (t/ref-t :proof/alias)}}]
+    (is (false? (contract-sources/incomplete-type? env shape)))
+    (is (true? (contract-sources/incomplete-type? env (assoc-in shape [:req :name] (t/ref-t :proof/missing)))))
+    (is (true? (contract-sources/incomplete-type? env (t/union int-t (t/ref-t :proof/loop)))))
+    (is (false? (contract-sources/incomplete-type? env {:t :tuple :items (vec (repeat 511 int-t))})))
+    (is (true? (contract-sources/incomplete-type? env {:t :tuple :items (vec (repeat 512 int-t))})))
+    (is (= {:status :equal}
+           (contract-sources/compare-types env shape (assoc-in shape [:req :name] string-t))))))
 
 (deftest core-name-respects-source-namespace-rules
   (let [ctx {:refer-clojure '{:only [inc dec] :exclude [dec] :rename {inc bump}}

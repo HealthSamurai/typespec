@@ -3,10 +3,20 @@
   (:require [clojure.walk :as walk]
             [typespec.types :as t]))
 
-(defn- resolved-contract [env type]
+(defn- resolved-contract [env type normalize?]
   (let [budget (volatile! 512)
         reasons (volatile! #{})]
-    (letfn [(resolve-node [node active]
+    (letfn [(visit-children [node active]
+              (if normalize?
+                (walk/walk #(resolve-node % active) identity node)
+                ;; Completeness checks can stop at the first unresolved fact.
+                (do (when (coll? node)
+                      (reduce (fn [_ child]
+                                (resolve-node child active)
+                                (when (seq @reasons) (reduced nil)))
+                              nil node))
+                    node)))
+            (resolve-node [node active]
               (if (and (map? node) (keyword? (:t node)))
                 (cond
                   (neg? (vswap! budget dec))
@@ -28,10 +38,12 @@
                   (do (vswap! reasons conj :unknown) node)
 
                   (= :union (:t node))
-                  (apply t/union (sort-by pr-str (map #(resolve-node % active) (:types node))))
+                  (if normalize?
+                    (apply t/union (sort-by pr-str (map #(resolve-node % active) (:types node))))
+                    (do (visit-children (:types node) active) node))
 
-                  :else (walk/walk #(resolve-node % active) identity (dissoc node :as)))
-                (walk/walk #(resolve-node % active) identity node)))]
+                  :else (visit-children (dissoc node :as) active))
+                (visit-children node active)))]
       (let [normalized (resolve-node type #{})]
         {:type normalized :reasons @reasons}))))
 
@@ -40,8 +52,8 @@
   [env left right]
   (if (not= (nil? left) (nil? right))
     {:status :different}
-    (let [a (resolved-contract env left)
-          b (resolved-contract env right)
+    (let [a (resolved-contract env left true)
+          b (resolved-contract env right true)
           reasons (into (:reasons a) (:reasons b))]
       (cond
         (seq reasons) {:status :inconclusive :reasons reasons}
@@ -49,7 +61,7 @@
         :else {:status :different}))))
 
 (defn incomplete-type? [env type]
-  (boolean (seq (:reasons (resolved-contract env type)))))
+  (boolean (seq (:reasons (resolved-contract env type false)))))
 
 (defn- normalized-arity [arity]
   (if (pos? (get arity :rest-min 0))

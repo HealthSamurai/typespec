@@ -2874,6 +2874,7 @@
     :map-of (t/prim :vector)
     :map (if (:map-index member) (t/prim :vector) t/unknown)
     :class (cond
+             (:seqable-element member) (:seqable-element member)
              (and (:java-element-value member) (t/sub? {} member (t/class-type "java.lang.Iterable")))
              (:java-element-value member)
              (:java-list-elements member) (:java-list-elements member)
@@ -16755,6 +16756,60 @@
             (t/with-assumption (assoc result :jvm-class "clojure.lang.LazySeq")
                                (or (t/assumption initial) (t/assumption child-elements)))))))))
 
+(def ^:private iteration-type
+  (assoc (t/class-type "clojure.lang.Seqable") :interfaces ["clojure.lang.IReduceInit"]))
+
+(defn- literal-iteration-options [args]
+  (let [tail (when (odd? (count args)) (peek args))
+        pairs (partition 2 (if tail (pop args) args))
+        entries (if tail (concat pairs (partition 2 (:children tail))) pairs)]
+    (when (and (or (nil? tail) (and (= :map (:op tail)) (empty? (:directives tail)) (not (env/tag-node tail))))
+               (every? (fn [[key]] (and (= :kw (:op key)) (empty? (:directives key)) (not (env/tag-node key)))) entries)
+               (or (not (next entries)) (apply distinct? (map (comp :val first) entries))))
+      (into {} (map (fn [[key value]] [(:val key) value])) entries))))
+
+(defn- iteration-page [ctx step somef kf token]
+  (let [env (:env ctx)
+        page (tree-callback-result ctx step token)
+        emitted (cond
+                  (= t/never page) t/never
+                  somef (tree-branches ctx somef page)
+                  :else (t/remove-nil env page))
+        continuation (cond
+                       (= t/never emitted) t/never
+                       kf (tree-callback-result ctx kf emitted)
+                       :else emitted)]
+    {:emitted emitted :continuation (t/remove-nil env continuation)
+     :empty? (and (nil? somef) (= t/nil-t (t/resolve-t env page)) (not (t/assumption page)))
+     :assumption (or (t/assumption page) (t/assumption emitted) (t/assumption continuation))}))
+
+(defmethod special 'iteration [ctx node _]
+  (let [args (args-of node)]
+    (if-let [step (first args)]
+      (let [{:keys [initk somef vf kf] :as options} (literal-iteration-options (subvec args 1))
+            never-arg? (some #(= t/never (probe ctx (fn [c] (infer c %)))) args)]
+        (cond
+          never-arg? (do (run! #(infer ctx %) args) t/never)
+          (or (nil? options)
+              (some #(or (seq (:directives %)) (env/tag-node %)) [step somef vf kf])
+              (and (nil? somef) (not (stable-collection-callable? ctx 'clojure.core/some?)))
+              (and (or (nil? vf) (nil? kf)) (not (stable-collection-callable? ctx 'clojure.core/identity))))
+          (do (run! #(infer ctx %) args) iteration-type)
+          :else
+          (let [initial (if initk (infer ctx initk) t/nil-t)
+                _ (run! #(infer ctx (val %)) (dissoc options :initk :somef :vf :kf))
+                page #(iteration-page %1 step somef kf %2)
+                [tokens closed?] (iteration-element ctx (widen (dissoc initial :fresh))
+                                                      #(:continuation (page %1 %2)) widen)
+                {:keys [emitted assumption empty?]} (page ctx tokens)
+                value (if (and vf (not= t/never emitted)) (tree-callback-result ctx vf emitted) emitted)
+                result (cond
+                         (and closed? empty?) (length/with-bounds (assoc iteration-type :seqable-element t/never) 0 0)
+                         (and closed? (not= t/never value)) (assoc iteration-type :seqable-element value)
+                         :else iteration-type)]
+            (t/with-assumption result (or (t/assumption initial) assumption (t/assumption value))))))
+      (do (report! ctx node "TSP2554" "iteration expects a step function") t/unknown))))
+
 (defn- map-entry-sequence [member]
   (let [source (or (:entry-map member) member)
         content-entry (java-map-content-entry source)
@@ -18375,7 +18430,7 @@
 (defn- eduction-source [ctx node source]
   (if (every? #(or (#{:coll :map :map-of :nil} (:t %))
                    (= :string (:name %)) (some? (literal-string-size %)) (array-component %)
-                   (= "clojure.core.Eduction" (:name %)))
+                   (= "clojure.core.Eduction" (:name %)) (:seqable-element %))
               (t/members (:env ctx) source))
     (transducer-source ctx node source)
     (transducer-output t/unknown nil)))
@@ -18411,7 +18466,7 @@
               (dissoc ty :items :min-count :max-count :fresh :entry-map :iterate-seed))
       :union (apply t/union (map initial-cell-content (:types ty)))
       (widen (dissoc ty :fresh :min-count :max-count :array-length :exact-array? :java-boxed-class
-                     :java-element-class :java-element-nullness :java-element-upper-bound :java-element-value :java-x509-factory?
+                     :java-element-class :java-element-nullness :java-element-upper-bound :java-element-value :java-x509-factory? :seqable-element
                      :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list? :java-optional
                      :java-write-non-null-args :java-write-argument-types :java-class-target :java-exception
                      :java-map-classes :java-map-nullness :java-map-covariant-slots :java-map-content

@@ -57,7 +57,7 @@
 
 ;; These facts do not change the nominal type.
 (def ^:private strip-keys
-  #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class :iterate-seed
+  #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class :iterate-seed :seqable-element
     :regex-groups :regex-required-groups :java-element-class :java-element-nullness :java-element-value :java-map-classes :java-map-nullness
     :java-entry-fields :java-entry-items :java-element-entry-fields :java-known-args :java-generic-receiver :java-argument-bounds :java-map-content
     :java-element-upper-bound :java-map-covariant-slots :java-x509-factory?
@@ -163,6 +163,8 @@
                                     (not= (:java-boxed-class %) (:java-boxed-class x)) (dissoc :java-boxed-class)
                                     (and (:iterate-seed %) (:iterate-seed x)) (update :iterate-seed union (:iterate-seed x))
                                     (not (:iterate-seed x)) (dissoc :iterate-seed)
+                                    (and (:seqable-element %) (:seqable-element x)) (update :seqable-element union (:seqable-element x))
+                                    (not (:seqable-element x)) (dissoc :seqable-element)
                                     (and (= :class (:t x)) (str/starts-with? (:name x) "["))
                                     (join-array-length % x)
                                     (not= (:regex-groups %) (:regex-groups x)) (dissoc :regex-groups :regex-required-groups)

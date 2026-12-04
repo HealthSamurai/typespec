@@ -187,7 +187,7 @@
      clojure.core/find clojure.core/contains? clojure.core/first clojure.core/second clojure.core/next
      clojure.core/key clojure.core/val
      clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol
-     clojure.core/sort clojure.core/sort-by clojure.core/sequence clojure.core/eduction clojure.core/map
+     clojure.core/sort clojure.core/sort-by clojure.core/sequence clojure.core/eduction clojure.core/iteration clojure.core/map
      clojure.core/comp clojure.core/apply clojure.core/last clojure.core/butlast clojure.core/with-redefs-fn
      clojure.core/distinct clojure.core/dedupe clojure.core/map-indexed clojure.core/cat
      clojure.core/keep clojure.core/keep-indexed clojure.core/mapcat clojure.core/random-sample clojure.core/rand

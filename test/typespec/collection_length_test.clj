@@ -168,6 +168,33 @@
   (is (= [0 "0" "0"] (vec (take 3 (iterate #(if (string? %) % (str %)) 0)))))
   (is (thrown? ClassCastException (second (iterate inc "wrong")))))
 
+(deftest iteration-checks-continuation-tokens-and-produced-values
+  (let [result (checked "(s/def ::value string?)
+(s/def ::next (s/nilable boolean?))
+(defn page {:t/sig '[(s/nilable boolean?) :-> (s/keys :req-un [::value ::next])]} [k]
+  (if (nil? k) {:value \"first\" :next false} {:value \"second\" :next nil}))
+(mapv str/upper-case (iteration page :vf :value :kf :next))
+(mapv inc (iteration page :vf :value :kf :next))
+(mapv str/upper-case (iteration page {:vf :value :kf :next}))
+(count (mapv inc (iteration (constantly nil))))
+(iteration)
+(mapv str/upper-case (iteration (constantly nil) :somef (constantly true)
+                                :vf (constantly \"value\") :kf (constantly nil)))
+(mapv inc (iteration identity :initk \"bad\" :kf (constantly nil)))")]
+    (is (= [[7 "TSP2345"] [10 "TSP2554"] [13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result))) (pr-str (:diagnostics result)))
+    (is (= ["(s/coll-of string? :kind vector?)" "(s/coll-of string? :kind vector?)" "0"
+            "(s/coll-of string? :kind vector?)"]
+           (mapv #(at result %) [6 8 9 11]))))
+  (let [calls (atom [])
+        page (fn [token] (swap! calls conj token)
+               (if (nil? token) {:value "first" :next false} {:value "second" :next nil}))
+        values (iteration page :vf :value {:kf :next})]
+    (is (empty? @calls))
+    (is (= ["first" "second"] (reduce conj [] values)))
+    (is (= [nil false] @calls))
+    (is (empty? (iteration (constantly nil) :vf (fn [_] (throw (AssertionError.))))))))
+
 (deftest iterate-seed-supports-positional-access-and-nonempty-take-while
   (let [r (checked "(let [values (iterate (constantly 1) :start)] (nth values 0))
 (first (if (rand-nth [true false]) (iterate identity :left) (iterate identity :right)))

@@ -2,7 +2,8 @@
   "Reduce type operators against the complete declaration environment."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
-            [typespec.types :as t]))
+            [typespec.types :as t])
+  (:import [java.util ArrayDeque]))
 
 (defn- fail [node code message]
   (throw (ex-info message {::failure true :code code :form (::t/operator-form (meta node))})))
@@ -322,4 +323,19 @@
 (defn invalid?
   "Whether a normalized type contains a failed operator recovery."
   [ty]
-  (boolean (some #(-> % meta ::t/invalid-operator) (tree-seq coll? seq ty))))
+  (cond
+    (::t/invalid-operator (meta ty)) true
+    (not (coll? ty)) false
+    :else
+    (let [pending (ArrayDeque.)]
+      (loop [children (seq ty)]
+        (if children
+          (let [node (first children)]
+            (if (::t/invalid-operator (meta node))
+              true
+              (if-let [nested (when (coll? node) (seq node))]
+                (do (.push pending children) (recur nested))
+                (recur (next children)))))
+          (if-let [siblings (.poll pending)]
+            (recur (next siblings))
+            false))))))

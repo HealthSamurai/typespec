@@ -355,6 +355,15 @@
   (let [res (check-source "(s/def ::bad (t/partial ::person))")]
     (is (= ["TSP9002"] (codes res)) (pr-str (:diagnostics res)))))
 
+(deftest invalid-operator-recovery-is-found-in-deep-types
+  (let [invalid (with-meta t/unknown {::t/invalid-operator true})
+        nest (fn [leaf] (reduce (fn [child _] {:entry [child]}) leaf (range 5000)))
+        unused-tail (lazy-seq (throw (Exception. "unused tail")))]
+    (is (true? (operators/invalid? (nest invalid))))
+    (is (false? (operators/invalid? (nest t/unknown))))
+    (is (true? (operators/invalid? {[(with-meta 'key {::t/invalid-operator true})] :value})))
+    (is (true? (operators/invalid? (lazy-seq (cons [invalid] unused-tail)))))))
+
 (deftest externs-share-the-source-spec-environment
   (let [root (.toFile (Files/createTempDirectory "typespec-operators" (make-array FileAttribute 0)))
         file (io/file root "types.edn")]

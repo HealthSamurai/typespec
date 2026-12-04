@@ -19616,19 +19616,23 @@
                            (= 1 (count (:arities parts)) (get-in env [:root-definitions sym]))
                            (not (dynamic-definition? entry)) (stable-proof-var? env sym))
                   (let [{:keys [params body]} (first (:arities parts))
-                        {:keys [fixed rest]} (env/split-params params)
-                        projections (mapv normal-parameter-paths fixed)
-                        names (into [] (mapcat #(map first %)) projections)]
-                    (when (and (nil? rest) (seq names) (every? some? projections) (apply distinct? names)
-                               (not (:pre (env/function-conditions params body))))
-                      (let [ctx {:env env :file pfile :locals (zipmap names (repeat t/unknown))}
-                            paths (into {}
-                                        (mapcat (fn [index entries]
-                                                  (map (fn [[name path]] [name {:index index :path path}]) entries))
-                                                (range) projections))
-                            checks (normal-guard-checks ctx paths body)]
-                        (when (seq checks)
-                          [sym {:arity (count fixed) :checks checks}])))))))
+                        ctx {:env env :file pfile :locals {}}]
+                    (when (#{'clojure.core/let 'clojure.core/if 'clojure.core/if-not
+                             'clojure.core/when 'clojure.core/when-not}
+                           (stable-proof-head ctx (first body)))
+                      (let [{:keys [fixed rest]} (env/split-params params)
+                            projections (mapv normal-parameter-paths fixed)
+                            names (into [] (mapcat #(map first %)) projections)]
+                        (when (and (nil? rest) (seq names) (every? some? projections) (apply distinct? names)
+                                   (not (:pre (env/function-conditions params body))))
+                          (let [ctx (assoc ctx :locals (zipmap names (repeat t/unknown)))
+                                paths (into {}
+                                            (mapcat (fn [index entries]
+                                                      (map (fn [[name path]] [name {:index index :path path}]) entries))
+                                                    (range) projections))
+                                checks (normal-guard-checks ctx paths body)]
+                            (when (seq checks)
+                              [sym {:arity (count fixed) :checks checks}])))))))))
         (:vars env)))
 
 (defn- guard-domain [env type]
@@ -19652,37 +19656,40 @@
   (when-let [definition (:definition entry)]
     (let [claim (guard-claim env entry)
           parts (get-in entry [:parts :arities])
-          body (:body (first parts))
-          {:keys [fixed rest]} (env/split-params (:params (first parts)))
-          arities (get-in entry [:type :arities])
-          inputs (:params (first arities))
-          fixed? (and (= 1 (count parts) (count arities)) (= (count fixed) (count inputs))
-                      (nil? rest)
-                      (not (:rest (first arities))) (not (:kwargs (first arities))))
-          simple? (every? #(= :sym (:op %)) fixed)
-          unary? (and fixed? (= 1 (count fixed)))
-          stable? (and (= 1 (get-in env [:root-definitions sym]))
-                       (not (dynamic-definition? entry)))
-          domain (when unary? (guard-domain env (first inputs)))
-          ctx {:env env :file (:pfile entry) :locals {}}
-          compiler (guard-compiler ctx)
-          params (mapv :val fixed)
-          plan (when (and unary? stable?)
-                 (if simple?
-                   (guards/compile-body compiler params body)
-                   (when-not claim (positional-guard-plan compiler (first fixed) body))))
-          projections (when (and (not claim) fixed? simple? stable? (<= 2 (count fixed) 4))
-                        (into (sorted-map)
-                              (keep-indexed (fn [i param]
-                                              (let [plan (guards/compile-body compiler params body param)]
-                                                (when (guards/useful? plan)
-                                                  [i {:mode :checked :plan plan
-                                                      :domain (guard-domain env (nth inputs i))}]))))
-                              params))]
-      (when (or claim (guards/useful? plan) (seq projections))
-        [sym {:claim claim :entry entry :definition definition :ctx ctx
-              :unary? (and unary? (or simple? (some? plan))) :stable? stable? :domain domain :plan plan
-              :arity (count inputs) :projections (not-empty projections)}]))))
+          body (:body (first parts))]
+      ;; An inferred guard needs the final expression to test or return a parameter.
+      (when (or claim (#{:sym :list} (:op (last body))))
+        (let [{:keys [fixed rest]} (env/split-params (:params (first parts)))
+              arities (get-in entry [:type :arities])
+              inputs (:params (first arities))
+              fixed? (and (= 1 (count parts) (count arities)) (= (count fixed) (count inputs))
+                          (nil? rest)
+                          (not (:rest (first arities))) (not (:kwargs (first arities))))
+              simple? (every? #(= :sym (:op %)) fixed)
+              unary? (and fixed? (= 1 (count fixed)))
+              stable? (and (= 1 (get-in env [:root-definitions sym]))
+                           (not (dynamic-definition? entry)))
+              projected? (and (not claim) fixed? simple? (<= 2 (count fixed) 4))
+              ctx {:env env :file (:pfile entry) :locals {}}
+              compiler (when (and stable? (or unary? projected?)) (guard-compiler ctx))
+              params (when compiler (mapv :val fixed))
+              plan (when (and compiler unary?)
+                     (if simple?
+                       (guards/compile-body compiler params body)
+                       (when-not claim (positional-guard-plan compiler (first fixed) body))))
+              projections (when (and compiler projected?)
+                            (into (sorted-map)
+                                  (keep-indexed (fn [i param]
+                                                  (let [plan (guards/compile-body compiler params body param)]
+                                                    (when (guards/useful? plan)
+                                                      [i {:mode :checked :plan plan
+                                                          :domain (guard-domain env (nth inputs i))}]))))
+                                  params))]
+          (when (or claim (guards/useful? plan) (seq projections))
+            [sym {:claim claim :entry entry :definition definition :ctx ctx
+                  :unary? (and unary? (or simple? (some? plan))) :stable? stable?
+                  :domain (when unary? (guard-domain env (first inputs))) :plan plan
+                  :arity (count inputs) :projections (not-empty projections)}]))))))
 
 (defn- guard-body-valid? [ctx definition opts checked-summaries]
   (binding [*diags* (atom []) *types* nil *ignores* (atom []) *rets* (atom {})

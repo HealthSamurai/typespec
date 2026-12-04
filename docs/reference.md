@@ -473,7 +473,8 @@ The checker resolves types against the rest of the project, including for a
 file that has yet to be saved. `file_sha` identifies the supplied bytes.
 For a local binding, Var, or named Spec with a known declaration at the
 cursor, `type-at` JSON includes `definitions` with the declaration names,
-files, and ranges.
+files, and ranges. Named Specs can be followed from qualified keys in map
+literals and from references inside declarations.
 When the requested file has a reader error, hover still checks complete
 top-level forms before the error. JSON includes `partial: true` when project
 sources could only be read in part.

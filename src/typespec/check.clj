@@ -3831,9 +3831,21 @@
 (defn position-covers?
   "Whether a one-based source position lies in the half-open range."
   [pos row col]
-  (let [point [row col]]
-    (and (<= (compare [(:row pos) (:col pos)] point) 0)
-         (pos? (compare [(:end-row pos) (:end-col pos)] point)))))
+  (let [start (compare (:row pos) row)
+        end (compare (:end-row pos) row)]
+    (and (or (neg? start) (and (zero? start) (<= (compare (:col pos) col) 0)))
+         (or (pos? end) (and (zero? end) (pos? (compare (:end-col pos) col)))))))
+
+(defn- keyword-at [forms row col]
+  (loop [pending (list (seq forms))]
+    (when-let [nodes (first pending)]
+      (let [{:keys [op val pos children]} (first nodes)
+            inside? (and pos (position-covers? pos row col))]
+        (if (and inside? (= :kw op) (qualified-keyword? val))
+          val
+          (let [siblings (next nodes)
+                descendants (when inside? (seq children))]
+            (recur (cond-> (next pending) siblings (conj siblings) descendants (conj descendants)))))))))
 
 (defn- definition-requested? [ctx node]
   (when (and *definitions* (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
@@ -3851,14 +3863,8 @@
         (when (definition-requested? ctx node)
           (add-definition! :local sym {:file (get-in ctx [:file :file]) :pos pos}))))))
 
-(defn- record-key-definition! [ctx node]
-  (when (and *definitions* (qualified-keyword? (:val node)) (definition-requested? ctx node))
-    (let [key (:val node)]
-      (add-definition! :spec key (get-in ctx [:env :specs key])))))
-
 (defn- record! [ctx node ty]
   (when coverage/*state* (coverage/visit! ctx node ty))
-  (when (and *definitions* (= :kw (:op node))) (record-key-definition! ctx node))
   (when (and *types* (:pos node) (not (:synthetic node)))
     (let [parameter (when (= :sym (:op node)) (get-in ctx [:contextual-params (:val node)]))
           evidence (when (get-in ctx [:opts ::capture-refinements])
@@ -20213,8 +20219,7 @@
       (::macros/malli-schema-declaration node) t/unknown
       (nil? h) {:t :coll :kind :seq :of t/never :jvm-class "clojure.lang.IPersistentList"}
       (= :kw (:op h))
-      (let [_ (record-key-definition! ctx h)
-            [source default :as inputs] (mapv #(infer ctx %) args)]
+      (let [[source default :as inputs] (mapv #(infer ctx %) args)]
         (cond
           (not (#{1 2} (count inputs))) (apply-arity! ctx node (parse/unparse h) [1 2] (count inputs))
           (some #(= :never (:t %)) inputs) t/never
@@ -20704,6 +20709,11 @@
                                            (update :gaps into (::coverage-gaps opts)))))
               coverage/*owner* nil
               *rets* (atom {})]
+      (when *definitions*
+        (let [{:keys [file row col]} type-query
+              source (some #(when (= file (:file %)) %) source-files)]
+          (when-let [key (keyword-at (:forms source) row col)]
+            (add-definition! :spec key (get-in env [:specs key])))))
       (check-multimethod-snapshots! env opts)
       (doseq [f files]
         (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))

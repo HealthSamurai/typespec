@@ -318,6 +318,11 @@ Clojure on the JVM already has a type system — Java's. Typespec uses it fully 
 
 ### 4.3 Java types from bytecode
 
+Names imported with `ns :import` or a literal top-level `clojure.core/import`
+are available to the checker. Top-level imports can use a core alias or
+rename and a package list, including from the selected Clojure reader branch.
+Quote a package list when its package name has no dot.
+
 - **Classes, interfaces, inheritance**: subtyping follows Java (`ArrayList <: List <: Collection`), and Clojure collections are Java collections too (`IPersistentVector <: java.util.List`).
 - **Methods, constructors, static fields, varargs**: Typespec checks arity and arguments. Direct calls use exact JVM parameter matches and proven reference specificity where the compiler types are known.
 - **Java constructors.** `(Class. ...)` and `(new Class ...)` check arity and arguments against public signatures and preserve the constructed type. [F520](../features/F520-java-overloads.md)

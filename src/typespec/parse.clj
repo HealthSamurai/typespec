@@ -18,7 +18,7 @@
        (= :sym (:op (first (:children d))))
        (contains? directive-heads (:val (first (:children d))))))
 
-(declare convert convert-node node->data)
+(declare convert convert-node node->data quoted-node)
 
 (defn- append-form [out pending form]
   (conj out (cond-> form (seq pending) (update :directives #(into pending %)))))
@@ -237,6 +237,12 @@
                 [local (symbol (str lib) (str name))])))
           names)))
 
+(defn- import-bindings [spec]
+  (if (symbol? spec)
+    (let [full (str spec)]
+      [[(symbol (subs full (inc (.lastIndexOf ^String full ".")))) full]])
+    (for [class (rest spec)] [class (str (first spec) "." class)])))
+
 (defn- parse-ns-form [form]
   (let [[_ nm & more] form
         clauses (filter seq? more)
@@ -262,11 +268,7 @@
              :refers (into {} (mapcat (fn [[lib opts refer]]
                                        (when (sequential? refer) (referred-bindings lib opts refer))))
                            libraries)
-             :imports (into {} (for [s imports
-                                     [short full] (if (symbol? s)
-                                                    [[(symbol (last (.split (str s) "\\."))) (str s)]]
-                                                    (for [c (rest s)] [c (str (first s) "." c)]))]
-                                 [short full]))}
+             :imports (into {} (mapcat import-bindings) imports)}
       (seq wildcard) (assoc :refer-all wildcard))))
 
 (defn- raw-list-head [node]
@@ -338,6 +340,44 @@
               :else info))))
       info)))
 
+(defn- literal-import-bindings [node]
+  (let [quoted (quoted-node node)
+        {:keys [op val children]} (or quoted node)]
+    (case op
+      :sym (when (symbol? val) (import-bindings (symbol (name val))))
+      (:list :vector) (when (and (seq children) (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))) children)
+                                 (or quoted (= :vector op) (str/includes? (name (:val (first children))) ".")))
+                        (import-bindings (mapv :val children)))
+      nil)))
+
+(defn- top-level-imports [info forms]
+  (let [import-names (into (cond-> #{'import}
+                            (get-in info [:refer-clojure :rename 'import])
+                            (conj (get-in info [:refer-clojure :rename 'import])))
+                          (keep (fn [[local sym]] (when (= 'clojure.core/import sym) local)))
+                          (:refers info))
+        ;; Preserve ordinary top-level imports in files using wildcard refers.
+        explicit-refers (dissoc info :refer-all)]
+    (loop [remaining (seq forms), imports (:imports info), shadowed #{}]
+      (if-let [{:keys [op children]} (first remaining)]
+        (let [head (first children)
+              sym (when (and (= :list op) (= :sym (:op head))) (:val head))
+              label (when sym (name sym))]
+          (cond
+            (and (or (= "import" label) (import-names sym)) (not (shadowed sym))
+                 (= 'import (loader-head explicit-refers sym)))
+            (recur (next remaining) (into imports (mapcat literal-import-bindings) (next children)) shadowed)
+
+            (#{"def" "defn" "defn-" "defonce" "defmacro" "defmulti" "declare" "defprotocol"} label)
+            (let [bindings (case label
+                             "declare" (next children)
+                             "defprotocol" (keep (comp first :children) (drop 2 children))
+                             [(second children)])]
+              (recur (next remaining) imports (into shadowed (comp (map :val) (filter import-names)) bindings)))
+
+            :else (recur (next remaining) imports shadowed)))
+        imports))))
+
 (defn- source-nodes [file nodes]
   (let [dummy {:auto-resolve (fn [a] (if (= :current a) 'user a))}
         ns-node (first (filter #(and (= :list (n/tag %))
@@ -349,28 +389,8 @@
                {:ns 'user :aliases {} :refers {} :imports {}})
         prelude (if ns-node (next (drop-while #(not (identical? ns-node %)) nodes)) nodes)
         info (prelude-bindings info prelude)
-        ;; Like ns imports, literal top-level imports are collected file-wide;
-        ;; source-order rebinding is not modeled. Do not evaluate forms
-        ;; (in particular, never require the namespace being checked).
-        import-specs (for [node nodes
-                           :when (= :list (n/tag node))
-                           :let [head (raw-list-head node)]
-                           ;; Skip reading the bodies of lists with an ordinary non-import head.
-                           :when (and head (or (not= :token (n/tag head))
-                                              (#{"import" "clojure.core/import"} (n/string head))))
-                           :let [form (try (n/sexpr node dummy) (catch Exception _ nil))]
-                           :when (#{'import 'clojure.core/import} (first form))
-                           spec (rest form)]
-                       (cond
-                         (and (seq? spec) (= 'quote (first spec))) (second spec)
-                         (or (symbol? spec) (vector? spec)) spec
-                         :else nil))
-        literal-imports (filter #(or (symbol? %)
-                                     (and (sequential? %) (seq %) (every? symbol? %))) import-specs)
-        info (update info :imports merge
-                     (:imports (parse-ns-form (list 'ns (:ns info) (cons :import literal-imports)))))
-        opts (reader-options info)]
-    (assoc info :file file :forms (convert-seq nodes opts))))
+        forms (convert-seq nodes (reader-options info))]
+    (assoc info :file file :forms forms :imports (top-level-imports info forms))))
 
 (defn parse-string
   "Returns {:file :ns :aliases :refers :imports :forms}."

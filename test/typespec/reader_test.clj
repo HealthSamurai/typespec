@@ -140,6 +140,27 @@
       (is (empty? (:aliases file)))
       (is (empty? (::parse/runtime-requires file))))))
 
+(deftest top-level-imports-use-the-selected-reader-branch-and-core-binding
+  (let [source "(ns imported (:refer-clojure :rename {import add-class}) (:require [clojure.core :as core]))
+                (add-class (java.time LocalDate) java.time.Instant)
+                #?(:cljs (core/import [java.util Calendar])
+                   :clj (core/import '[java.time ZoneId]))
+                (defn day ^LocalDate [^String text] (LocalDate/parse text))
+                (core/import '(java.util Map$Entry))
+                (ZoneId/of 42)"
+        file (parse/parse-string "imported.cljc" source)
+        result (check/check-files [file] {})]
+    (is (= '{LocalDate "java.time.LocalDate" Instant "java.time.Instant"
+             ZoneId "java.time.ZoneId" Map$Entry "java.util.Map$Entry"} (:imports file)))
+    (is (= [[7 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result))))
+    (is (= "java.time.LocalDate" (get-in result [:env :vars 'imported/day :type :arities 0 :ret :name]))))
+  (doseq [header ["(ns local-import)" "(ns local-import (:refer-clojure :exclude [import]))"]]
+    (let [file (parse/parse-string "local_import.clj"
+                                   (str header "\n(defn import [value] value)\n"
+                                        "(import 'java.time.LocalDate)\n"
+                                        "(clojure.core/import java.time.Instant)"))]
+      (is (= '{Instant "java.time.Instant"} (:imports file))))))
+
 (deftest wildcard-and-use-refers-follow-public-names-and-filters
   (let [library (parse/parse-string
                  "tools.clj"

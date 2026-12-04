@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is]]
             [typespec.check :as check]
             [typespec.edits :as edits]
+            [typespec.incremental :as incremental]
             [typespec.main :as main]
             [typespec.parse :as parse])
   (:import [java.io ByteArrayInputStream ByteArrayOutputStream]
@@ -129,6 +130,48 @@
         (is (every? #(and (= "src/entry.clj" (:file %)) (check/position-covers? (:pos %) 4 12))
                     (:types selected)))
         (is (empty? (:sigs selected))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest editor-query-checks-its-dependency-component
+  (let [root (.toFile (Files/createTempDirectory "typespec-editor-component" (make-array FileAttribute 0)))
+        provider (io/file root "src/provider.clj")
+        target (io/file root "src/target.clj")
+        other (io/file root "src/other.clj")
+        source "(ns target (:require [provider :as p]))\n(p/text)\n(defn size [x]\n  (if (string? x)\n    (count x)\n    0))"
+        session (#'main/session-opts {::check/capture-refinements true ::check/capture-definitions true})
+        visit @#'check/check-source-file!
+        query (fn [opts row col]
+                (let [visited (atom [])
+                      result (with-redefs-fn {#'check/check-source-file! (fn [file & args]
+                                                                         (swap! visited conj (.getName (io/file (:file file))))
+                                                                         (apply visit file args))}
+                               #(#'main/type-at-report root [] (merge session opts) "src/target.clj" row col))]
+                  [result @visited]))]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns provider)\n(defn text {:t/sig '[:-> string?]} [] \"text\")")
+      (spit target source)
+      (spit other "(ns other)\n(inc :wrong)")
+      (let [[hover visited] (query {} 2 2)
+            [full all-visited] (with-redefs [incremental/focused-component (constantly nil)] (query {} 2 2))
+            [refinement] (query {} 5 12)]
+        (is (= ["provider.clj" "target.clj"] visited))
+        (is (= ["other.clj" "provider.clj" "target.clj"] all-visited))
+        (is (= full hover))
+        (is (= ["provider/text"] (mapv :name (:definitions hover))))
+        (is (= "string?" (:type refinement)))
+        (is (seq (:refinements refinement)))
+        (is (= ["TSP2345"] (mapv :code (:diagnostics (main/run-check root [] {})))))
+        (is (= [hover all-visited] (query {:effects true} 2 2)))
+        (is (= [hover all-visited] (query {:baseline "missing.edn"} 2 2)))
+        (spit (io/file root "src/other.types.edn") "{:other/label string?}")
+        (is (= [hover all-visited] (query {} 2 2)))
+        (io/delete-file (io/file root "src/other.types.edn"))
+        (spit other "(ns other)\n(defmacro anything [x] x)")
+        (is (= [hover all-visited] (query {} 2 2)))
+        (spit other "(ns other)\n(inc :wrong)")
+        (spit target (str source "\n["))
+        (is (= [(assoc hover :partial true) all-visited] (query {} 2 2))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
 
 (deftest editor-hover-links-var-and-spec-declarations

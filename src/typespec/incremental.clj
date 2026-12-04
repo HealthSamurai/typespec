@@ -165,32 +165,47 @@
                (conj files file) (into seen fresh)))
       files)))
 
+(defn- dependency-tokens [snapshots opts scan-cache]
+  (let [files (mapv :source snapshots)
+        previous (some-> scan-cache deref)
+        {:keys [visible scans]}
+        (when-not (global-dependencies? files opts)
+          (let [initial (into #{} (map :ns) files)]
+            (if scan-cache
+              (scan-visibility snapshots initial (:scans previous))
+              {:visible (reduce #(reduce-syntax visible-namespace %1 %2) initial files)})))
+        same-visibility? (and scan-cache (= visible (:visible previous)))
+        tokens (when visible
+                 (into {}
+                       (map (fn [{:keys [file source]}]
+                              [file (or (when (and same-visibility?
+                                                   (identical? (get scans file) (get-in previous [:scans file])))
+                                          (get-in previous [:tokens file]))
+                                        (namespace-tokens source visible))]))
+                       snapshots))]
+    (when scan-cache (reset! scan-cache {:visible visible :scans scans :tokens tokens}))
+    tokens))
+
+(defn- dependency-neighbors [tokens]
+  (reduce-kv (fn [index file names]
+               (reduce #(update %1 %2 (fnil conj []) file) index names))
+             {} tokens))
+
+(defn focused-component
+  "Returns the file's proper dependency component, or nil when the full project is needed."
+  [snapshots opts file scan-cache]
+  (when (and file (next snapshots))
+    (let [tokens (dependency-tokens snapshots opts scan-cache)]
+      (when (contains? tokens file)
+        (let [group (component file tokens (dependency-neighbors tokens))]
+          (when (< (count group) (count tokens)) group))))))
+
 (defn- dependency-keys
   ([snapshots opts] (dependency-keys snapshots opts nil))
   ([snapshots opts scan-cache]
-   (let [hashes (into (sorted-map) (map (juxt :file :hash)) snapshots)
-         files (mapv :source snapshots)
-         previous (some-> scan-cache deref)
-         {:keys [visible scans]}
-         (when-not (global-dependencies? files opts)
-           (let [initial (into #{} (map :ns) files)]
-             (if scan-cache
-               (scan-visibility snapshots initial (:scans previous))
-               {:visible (reduce #(reduce-syntax visible-namespace %1 %2) initial files)})))
-         same-visibility? (and scan-cache (= visible (:visible previous)))
-         tokens (when visible
-                  (into {}
-                        (map (fn [{:keys [file source]}]
-                               [file (or (when (and same-visibility?
-                                                    (identical? (get scans file) (get-in previous [:scans file])))
-                                           (get-in previous [:tokens file]))
-                                         (namespace-tokens source visible))]))
-                        snapshots))]
-     (when scan-cache (reset! scan-cache {:visible visible :scans scans :tokens tokens}))
-     (if visible
-       (let [neighbors (reduce-kv (fn [index file names]
-                                    (reduce #(update %1 %2 (fnil conj []) file) index names))
-                                  {} tokens)]
+   (let [hashes (into (sorted-map) (map (juxt :file :hash)) snapshots)]
+     (if-let [tokens (dependency-tokens snapshots opts scan-cache)]
+       (let [neighbors (dependency-neighbors tokens)]
          (loop [remaining (keys hashes) done {}]
            (if-let [remaining (seq (drop-while #(contains? done %) remaining))]
              (let [group (component (first remaining) tokens neighbors)

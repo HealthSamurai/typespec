@@ -217,11 +217,12 @@
   (let [snapshot? (some? snapshot-mode)
         buffers (::source-buffers cfg)
         location (::type-location cfg)
+        editor-query? (::editor-query cfg)
         parsed-sources (::parsed-sources cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location
+        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location ::editor-query
                            ::decoded-cache ::dependency-scan-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -269,8 +270,16 @@
                         (into {} (keep (fn [{:keys [file source] :as input}]
                                         (when source [(rel file) (dissoc input :source :hash :diagnostic)]))) inputs))
         context (when (::edit-context cfg) (edit-context root policy-paths cfg contracts))
+        ;; Only the editor report discards project diagnostics. Its declarations
+        ;; still come from every file, and reader errors still mark it partial.
+        focused-files (when (and editor-query? (not snapshot?) (not coverage-files) (not (:track-uses cfg))
+                                 (not cache) (not (::edit-context cfg)) (empty? reader-diagnostics)
+                                 (not (effects/active? files cfg)))
+                        (incremental/focused-component inputs (assoc cfg :extern-contracts contracts)
+                                                       type-file dependency-scan-cache))
         checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                            location (assoc ::check/type-query (assoc location :file type-file))
+                                           focused-files (assoc ::check/body-files focused-files)
                                            cache (assoc ::check/body-cache
                                                         (select-keys cache [:keys :previous :previous-guard-results]))
                                            (seq reader-diagnostics) (assoc ::check/reader-diagnostics reader-diagnostics)
@@ -765,7 +774,8 @@
 
 (defn- type-at-report [root paths opts file row col]
   (let [result (when (and file (pos-int? row) (pos-int? col))
-                 (run-check root paths (assoc opts ::type-location {:file file :row row :col col})))
+                 (run-check root paths (assoc opts ::editor-query true
+                                                  ::type-location {:file file :row row :col col})))
         type-file (::type-file result)
         info (when type-file (type-info-at result type-file row col))
         definitions (::check/definitions result)

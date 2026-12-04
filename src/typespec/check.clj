@@ -20721,6 +20721,7 @@
         guard-env (assoc guard-env :normal-guards (compile-normal-guards guard-env))
         effects? (effects/active? files opts)
         type-query (::type-query opts)
+        body-files (when (and type-query (not effects?)) (::body-files opts))
         cache (when-not effects? (::body-cache opts))
         guard-result (compile-guards guard-env opts cache)
         env (assoc guard-env :guards (:guards guard-result))
@@ -20751,7 +20752,8 @@
           (when-let [key (keyword-at (:forms source) row col)]
             (add-definition! :spec key (get-in env [:specs key])))))
       (check-multimethod-snapshots! env opts)
-      (doseq [f files]
+      (doseq [f files
+              :when (or (nil? body-files) (contains? body-files (:file f)))]
         (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
               file-opts (cond-> opts
                           (contains? (:strict-ns scope) (:ns f)) (assoc :strict true ::strict-scope true)

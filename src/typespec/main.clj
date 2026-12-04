@@ -22,7 +22,8 @@
             [typespec.source-tree :as source-tree]
             [typespec.watch :as watch])
   (:import [java.nio.charset StandardCharsets]
-           [java.nio.file Path])
+           [java.nio.file Path]
+           [java.util Locale])
   (:gen-class))
 
 (defn source-files [paths]
@@ -254,7 +255,9 @@
                      (reset! parsed-sources
                              (into {} (keep (fn [{:keys [file hash source diagnostic]}]
                                               (when (and source (nil? diagnostic))
-                                                [file {:hash hash :source source}]))) inputs)))
+                                                (let [saved (get previous file)]
+                                                  [file (if (identical? source (:source saved))
+                                                          saved {:hash hash :source source})])))) inputs)))
                  reader-diagnostics (into [] (keep :diagnostic) inputs)
                  files (into [] (keep :source) (or coverage-files inputs))
                  contracts (load-project-contracts root cfg files)
@@ -904,14 +907,51 @@
                           nil)]
             (cond-> entry (seq members) (assoc :children (vec members)))))))))
 
-(defn- document-outline [session path buffer]
+(defn- source-outline [session path buffer]
   (when (re-find #"\.cljc?$" path)
     (let [cached (::parsed-sources session)
-          {:keys [source hash diagnostic]} (read-check-input path buffer (get @cached path)
+          previous (get @cached path)
+          {:keys [source hash diagnostic]} (read-check-input path buffer previous
                                                               {:hash? true :partial-file path :recover? true})]
-      (when (and source (nil? diagnostic))
-        (swap! cached assoc path {:source source :hash hash}))
-      (into [] (keep #(outline-form source %)) (:forms source)))))
+      (when source
+        (or (when (identical? source (:source previous)) (:outline previous))
+            (let [outline {:namespace (str (:ns source))
+                           :entries (into [] (keep #(outline-form source %)) (:forms source))}]
+              (when (nil? diagnostic)
+                (swap! cached assoc path {:source source :hash hash :outline outline}))
+              outline))))))
+
+(defn- outline-members [{:keys [namespace entries]}]
+  (mapcat (fn [{:keys [kind name children] :as entry}]
+            (cons (assoc entry :container (when-not (= :namespace kind) namespace))
+                  (map #(assoc % :container (str namespace "/" name)) children)))
+          entries))
+
+(defn- symbol-match [query terms file {:keys [name container] :as entry}]
+  (let [label (.toLowerCase ^String name Locale/ROOT)
+        qualified (if (or (nil? container) (str/includes? label "/"))
+                    label
+                    (str (.toLowerCase ^String container Locale/ROOT) "/" label))]
+    (when (every? #(str/includes? qualified %) terms)
+      (assoc entry :file file :qualified qualified
+             :rank (cond
+                     (or (= label query) (= qualified query)) 0
+                     (str/starts-with? label query) 1
+                     (str/starts-with? qualified query) 2
+                     :else 3)))))
+
+(defn- workspace-symbols [session root paths buffers query]
+  (let [sources (source-files (source-roots root paths (load-config root)))
+        buffers (resolve-source-buffers root sources buffers)
+        sources (sort (into (set sources) (keys buffers)))
+        query (.toLowerCase ^String (str/trim query) Locale/ROOT)
+        terms (remove str/blank? (str/split query #"\s+"))]
+    (->> sources
+         (mapcat (fn [file]
+                   (keep #(symbol-match query terms file %)
+                         (outline-members (source-outline session file (get buffers file))))))
+         (sort-by (juxt :rank :qualified :file (comp :start :selection-range)))
+         vec)))
 
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))]
@@ -921,7 +961,8 @@
                                 (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true)]
                                   (mapv diag->json (:diagnostics (run-check root paths opts)))))
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
-                 :symbols (partial document-outline session)
+                 :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
+                 :workspace-symbols (fn [root buffers query] (workspace-symbols session root paths buffers query))
                  :inspect (fn [root buffers file line column]
                             (type-at-report root paths
                                             (assoc session ::source-buffers buffers

@@ -519,7 +519,8 @@ server over standard input and output. Configure the editor to launch
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, a symbol outline, and document diagnostics on request.
 The outline lists declarations from the current buffer, including complete
-forms before a reader error. Positions use UTF-16.
+forms before a reader error. Workspace symbol search includes saved sources
+and open buffers and accepts namespace-qualified names. Positions use UTF-16.
 The editor's workspace root is used unless `--root` is supplied.
 Editors can send the previous diagnostic result ID to receive a short reply
 when the document's diagnostics are unchanged. Editors that support related

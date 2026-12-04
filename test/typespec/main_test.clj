@@ -369,6 +369,7 @@
                               {:method "textDocument/didOpen"
                                :params {:textDocument {:uri uri :version 1 :text buffer}}}
                               {:method "textDocument/documentSymbol" :id 2 :params point}
+                              {:method "workspace/symbol" :id 5 :params {:query "SAMPLE/title"}}
                               {:method "textDocument/didClose" :params point}
                               {:method "textDocument/documentSymbol" :id 3 :params point}
                               {:method "shutdown" :id 4} {:method "exit"}]
@@ -382,22 +383,50 @@
     (try
       (io/make-parents file)
       (spit file "(ns sample)\n(defn saved [] {})")
-      (let [[init symbols saved] (ask true)
+      (let [[init symbols matches saved] (ask true)
             entries (:result symbols)
             [title protocol record] (drop 2 entries)
             [_ flat] (ask false)]
         (is (true? (get-in init [:result :capabilities :documentSymbolProvider])))
+        (is (true? (get-in init [:result :capabilities :workspaceSymbolProvider])))
         (is (= ["sample" "banner" "title" "Tag" "Entry" ":sample/title" "chosen"] (mapv :name entries)))
         (is (= [3 13 12 11 5 14 12] (mapv :kind entries)))
         (is (= {:line 1 :character (.indexOf ^String declarations "title")} (get-in title [:selectionRange :start])))
         (is (= ["label"] (mapv :name (:children protocol))))
         (is (= ["id" "tag"] (mapv :name (:children record))))
         (is (= ["sample" "saved"] (mapv :name (:result saved))))
+        (is (= ["title" ":sample/title"] (mapv :name (:result matches))))
+        (is (= {:uri uri :range (:selectionRange title)} (get-in matches [:result 0 :location])))
         (is (= ["sample" "banner" "title" "Tag" "label" "Entry" "id" "tag" ":sample/title" "chosen"]
                (mapv :name (:result flat))))
         (is (= {:name "label" :kind 6 :containerName "Tag"
                 :location {:uri uri :range (get-in protocol [:children 0 :selectionRange])}}
                (get-in flat [:result 4]))))
+      (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest workspace-symbol-search-uses-exact-file-and-buffer-contents
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-workspace-symbols" (make-array FileAttribute 0))))
+        source (io/file root "code/api.clj")
+        ignored (io/file root "src/ignored.clj")
+        virtual (io/file root "code/draft.cljc")
+        session (#'main/session-opts {})
+        search #(#'main/workspace-symbols session root [] %1 %2)]
+    (try
+      (io/make-parents source)
+      (io/make-parents ignored)
+      (spit (io/file root "typespec.edn") "{:paths [\"code\"]}")
+      (spit source "(ns catalog.api)\n(defn red [] 1)")
+      (spit ignored "(ns ignored)\n(defn red [] 2)")
+      (is (= ["red"] (mapv :name (search {} "red"))))
+      (let [timestamp (.lastModified source)]
+        (spit source "(ns catalog.api)\n(defn blu [] 1)")
+        (is (.setLastModified source timestamp)))
+      (is (empty? (search {} "red")))
+      (is (= ["blu"] (mapv :name (search {} "CATALOG.API/blu"))))
+      (let [buffer (edits/source-snapshot (.getBytes "(ns catalog.draft)\n(defrecord Entry [count])" StandardCharsets/UTF_8))
+            [field] (search {(str virtual) buffer} "draft entry count")]
+        (is (= {:name "count" :container "catalog.draft/Entry" :file (str virtual) :kind :field}
+               (select-keys field [:name :container :file :kind]))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
 
 (deftest language-server-uses-open-documents-and-utf16-positions

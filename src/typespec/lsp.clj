@@ -103,6 +103,7 @@
    :hoverProvider true
    :definitionProvider true
    :documentSymbolProvider true
+   :workspaceSymbolProvider true
    :diagnosticProvider {:interFileDependencies true :workspaceDiagnostics false}})
 
 (defn- supports-quickfix? [params]
@@ -251,11 +252,22 @@
            :selectionRange (document-range selection-range)}
     (seq children) (assoc :children (mapv document-symbol children))))
 
-(defn- symbol-information [uri container {:keys [name kind selection-range children]}]
-  (cons (cond-> {:name name :kind (symbol-kinds kind)
-                 :location {:uri uri :range (document-range selection-range)}}
-          container (assoc :containerName container))
+(defn- symbol-location [uri container {:keys [name kind selection-range]}]
+  (cond-> {:name name :kind (symbol-kinds kind) :location {:uri uri :range (document-range selection-range)}}
+    container (assoc :containerName container)))
+
+(defn- symbol-information [uri container {:keys [name children] :as entry}]
+  (cons (symbol-location uri container entry)
         (mapcat #(symbol-information uri name %) children)))
+
+(defn- workspace-result [{:keys [root documents]} workspace-symbols params]
+  (let [query (get params "query")
+        uri-for (memoize #(str (.toUri (source-path root %))))]
+    (when-not (string? query)
+      (throw (ex-info "workspace/symbol requires a string query" {::error-code -32602})))
+    (mapv (fn [{:keys [file container] :as entry}]
+            (symbol-location (uri-for file) container entry))
+          (workspace-symbols root (document-snapshots documents) query))))
 
 (defn- document-result [{:keys [root documents hierarchical-symbols?]} {:keys [inspect symbols]} method params]
   (let [uri (document-uri params)
@@ -326,6 +338,9 @@
         (= "textDocument/diagnostic" method)
         (let [[next-state report] (document-diagnostics state (:diagnostics opts) params)]
           [next-state (response id report)])
+
+        (= "workspace/symbol" method)
+        [state (response id (workspace-result state (:workspace-symbols opts) params))]
 
         (or (#{"textDocument/hover" "textDocument/definition" "textDocument/documentSymbol"} method)
             (and (:quickfix? state) (= "textDocument/codeAction" method)))

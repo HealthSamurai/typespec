@@ -3386,40 +3386,46 @@
             :when (not= "TSP2353" code)]
         [tail-node problem]))))
 
-(defn- arg-problems [ctx a arg-nodes arg-types call-node]
+(defn- arg-problems [ctx {:keys [params rest kwargs keyword-regex?] :as a} arg-nodes arg-types call-node]
   (let [check-arg (fn [n at pt origins]
                     (when at
                       (if-let [[expected actual] (::callback-arity-error (meta at))]
                         [[n ["TSP2554" (str "callback expects " expected " parameter(s) in this call, got " actual)]]]
-                        (for [[code msg details path :as problem] (problems ctx n at pt)
-                              :let [related (cond-> (if (= "TSP2345" code) (vec origins) [])
-                                              (::argument-origin ctx) (conj (::argument-origin ctx)))]]
-                          [n (if (seq related)
-                               [code msg (update details :related #(into (vec %) related)) path]
-                               problem)]))))
-        k (count (:params a))
+                        (when-let [issues (seq (problems ctx n at pt))]
+                          (for [[code msg details path :as problem] issues
+                                :let [related (cond-> (if (= "TSP2345" code) (vec origins) [])
+                                                (::argument-origin ctx) (conj (::argument-origin ctx)))]]
+                            [n (if (seq related)
+                                 [code msg (update details :related #(into (vec %) related)) path]
+                                 problem)])))))
+        k (count params)
         origins (::env/precondition-origins (meta a))
-        fixed (mapcat (fn [i n actual expected] (check-arg n actual expected (get origins i)))
-                      (range) arg-nodes arg-types (:params a))
-        extra (drop k (map vector arg-nodes arg-types))]
-    (concat
-     fixed
-     (when (:rest a) (mapcat (fn [[n at]] (check-arg n at (:rest a) nil)) extra))
-     (when-let [kw (:kwargs a)]
-       (cond
-         (:keyword-regex? a) (keyword-regex-problems ctx kw extra call-node)
-         (odd? (count extra)) (keyword-tail-problems ctx kw extra call-node)
-         :else
-         (let [given (into {} (for [[[kn _] [vn vt]] (partition 2 extra) :when (= :kw (:op kn))] [(:val kn) [vn vt]]))
-               m (first (map-members ctx kw))]
-           (concat
-            (for [rk (keys (:req m)) :when (not (contains? given (keyword (name rk))))]
-              [call-node ["TSP2741" (str "required key " (keyword (name rk)) " is missing")]])
-            (for [[gk [vn vt]] given
-                  :let [exp (keyword-parameter m gk)]
-                  :when (and exp vt)
-                  p (problems ctx vn vt exp)]
-              [vn p]))))))))
+        fixed (case k
+                0 nil
+                1 (when (seq arg-nodes) (check-arg (first arg-nodes) (first arg-types) (first params) (get origins 0)))
+                (mapcat (fn [i n actual expected] (check-arg n actual expected (get origins i)))
+                        (range) arg-nodes arg-types params))]
+    (if (or rest kwargs)
+      (let [extra (map vector (drop k arg-nodes) (drop k arg-types))]
+        (concat
+         fixed
+         (when rest (mapcat (fn [[n at]] (check-arg n at rest nil)) extra))
+         (when kwargs
+           (cond
+             keyword-regex? (keyword-regex-problems ctx kwargs extra call-node)
+             (odd? (count extra)) (keyword-tail-problems ctx kwargs extra call-node)
+             :else
+             (let [given (into {} (for [[[kn _] [vn vt]] (partition 2 extra) :when (= :kw (:op kn))] [(:val kn) [vn vt]]))
+                   m (first (map-members ctx kwargs))]
+               (concat
+                (for [rk (keys (:req m)) :when (not (contains? given (keyword (name rk))))]
+                  [call-node ["TSP2741" (str "required key " (keyword (name rk)) " is missing")]])
+                (for [[gk [vn vt]] given
+                      :let [exp (keyword-parameter m gk)]
+                      :when (and exp vt)
+                      p (problems ctx vn vt exp)]
+                  [vn p])))))))
+      fixed)))
 
 (defn- unresolved-type?
   "Contains unknown/any or an unsolved variable. A rigid type parameter is a

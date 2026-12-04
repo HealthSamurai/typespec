@@ -105,8 +105,10 @@ Run `clojure -M:bench` to measure checker changes on a generated 60-file
 project. The benchmark reports JSON with timings for a regular check, an
 empty incremental cache, a cache hit, and an edit that affects two files.
 It also measures editor hover for a saved file and an unsaved buffer.
-All timings use one JVM after warmup. Pass a sample count such as
-`clojure -M:bench 11` to collect more measurements.
+All timings use one JVM after warmup. When the JVM exposes allocation
+counters, the JSON also includes bytes allocated on the benchmark thread.
+Run `clojure -M:bench 11 --components 100` for 11 samples on 300 files.
+Each increment adds a provider, its caller, and an independent file.
 
 To hide unknown-type warnings during adoption, put this rule in your project's `typespec.edn`.
 

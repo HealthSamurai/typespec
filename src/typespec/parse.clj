@@ -443,16 +443,28 @@
   (let [subject (quoted-node node)]
     (when (= :sym (:op subject)) (:val subject))))
 
+(def ^:private reader-fixed-parameters
+  (mapv (fn [index] {:op :sym :val (symbol (str "%" index))}) (range 1 21)))
+
 (defn reader-fn-parameters
   "Parameter nodes for a reader function within Clojure's fixed arity limit."
   [node]
-  (let [syms (keep #(when (and (= :sym (:op %)) (simple-symbol? (:val %))) (name (:val %)))
-                   (tree-seq :children :children node))
-        n (reduce max 0 (keep #(cond (= "%" %) 1
-                                    (re-matches #"%[1-9][0-9]*" %) (or (parse-long (subs % 1)) 21)) syms))]
-    (when (<= n 20)
-      {:fixed (mapv #(hash-map :op :sym :val (symbol (str "%" %))) (range 1 (inc n)))
-       :rest (when (some #{"%&"} syms) {:op :sym :val '%&})})))
+  (loop [pending (list (list node)), arity 0, rest? false]
+    (if-let [nodes (first pending)]
+      (let [{:keys [op val children]} (first nodes)
+            token (when (and (= :sym op) (simple-symbol? val)) (name val))
+            index (cond
+                    (= "%" token) 1
+                    (and token (.startsWith ^String token "%") (re-matches #"%[1-9][0-9]*" token))
+                    (or (parse-long (subs token 1)) 21)
+                    :else 0)]
+        (when (<= index 20)
+          (let [siblings (next nodes)
+                children (seq children)]
+            (recur (cond-> (next pending) siblings (conj siblings) children (conj children))
+                   (max arity index) (or rest? (= "%&" token))))))
+      {:fixed (subvec reader-fixed-parameters 0 arity)
+       :rest (when rest? {:op :sym :val '%&})})))
 
 (defn unparse
   "Short source text of a node, for messages."

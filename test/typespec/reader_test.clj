@@ -161,6 +161,15 @@
                                         "(clojure.core/import java.time.Instant)"))]
       (is (= '{Instant "java.time.Instant"} (:imports file))))))
 
+(deftest reader-arity-follows-positional-and-rest-arguments
+  (let [parameters #(parse/reader-fn-parameters (first (:forms (parse/parse-string "args.clj" %))))
+        mixed (parameters "#(vector \"%99\" a/%88 % %3 %& #_%19)")]
+    (is (= '[%1 %2 %3] (mapv :val (:fixed mixed))))
+    (is (= '%& (get-in mixed [:rest :val])))
+    (is (= 20 (count (:fixed (parameters "#(vector %20)")))))
+    (is (nil? (parameters "#(vector %21)")))
+    (is (nil? (parameters "#(vector %99999999999999999999999)")))))
+
 (deftest wildcard-and-use-refers-follow-public-names-and-filters
   (let [library (parse/parse-string
                  "tools.clj"

@@ -991,6 +991,18 @@
   (when (and (= :class (:t member)) (= "clojure.lang.Delay" (:name member)))
     (:delay-result member)))
 
+(defn- vector-invocation-index [ctx head argument]
+  (when (and (plain-local ctx head) (not (:guards-disabled? ctx)))
+    (let [index (stable-selector-value ctx argument)]
+      (when (and (integer? index) (<= 0 index Integer/MAX_VALUE))
+        (int index)))))
+
+(defn- known-vector-position? [ctx type index]
+  (let [members (t/members (:env ctx) (eff ctx type))]
+    (and (seq members)
+         (every? #(and (= :coll (:t %)) (= :vector (:kind %)) (some? (get (:items %) index)))
+                 members))))
+
 (defn- stable-path [ctx node]
   (when (and (empty? (:directives node)) (not (env/tag-node node)))
     (if-let [sym (plain-local ctx node)]
@@ -1014,6 +1026,7 @@
                                (positional-callback-index ctx head))
               entry-index (when (and (#{'key 'val} h) a (nil? b))
                             (entry-callback-index ctx head))
+              vector-index (when (and a (nil? b)) (vector-invocation-index ctx head a))
               [base path] (cond
                             (and (= :kw (:op head)) a (nil? default) (nil-lookup-default? ctx b)) [a [(:val head)]]
                             (some? lookup-step) [a [lookup-step]]
@@ -1022,6 +1035,7 @@
                                      (and (nil-lookup-default? ctx default) (every? some? map-path)))) [a map-path]
                             (some? sequence-index) [a [{:seq-index sequence-index}]]
                             (some? entry-index) [a [entry-index]]
+                            (some? vector-index) [head [vector-index]]
                             (and (= 'deref h) a (nil? b) (not (:guards-disabled? ctx))
                                  (= 'clojure.core/deref (guard-symbol ctx head))
                                  (stable-proof-var? (:env ctx) 'clojure.core/deref))
@@ -1030,8 +1044,10 @@
           (when-let [p (and base (stable-path ctx base))]
             (when (if (or (integer? (first path)) (= delay-result-step (first path)))
                     (when-let [base-type (projected-type ctx (:type p) (:path p))]
-                      (and (or (not (#{'key 'val} h)) (map-entry-type? ctx base-type))
-                           (projected-type ctx base-type path)))
+                      (if (some? vector-index)
+                        (known-vector-position? ctx base-type vector-index)
+                        (and (or (not (#{'key 'val} h)) (map-entry-type? ctx base-type))
+                             (projected-type ctx base-type path))))
                     true)
               (update p :path into path))))))))
 

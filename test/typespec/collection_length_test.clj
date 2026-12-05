@@ -3428,6 +3428,24 @@
     (is (= ["TSP2322"] (mapv :code (:diagnostics r))) (pr-str (:diagnostics r)))
     (is (= [":view" ":missing"] (mapv #(at r %) [11 12])))))
 
+(deftest a-checked-vector-invocation-refines-related-positions
+  (let [r (checked "(defn good [flag]
+  (let [parts (if flag [\"token\" 16] [nil nil])
+        ^String token (parts 0)]
+    (when token (int (parts 1)))))
+(defn still-nil [flag]
+  (let [parts (if flag [\"token\" nil] [nil 16])
+        token (parts 0)]
+    (when token (int (parts 1)))))
+(defn shadowed [flag]
+  (let [parts (if flag [\"token\" 16] [nil nil])
+        token (parts 0)]
+    (when token
+      (let [parts [nil nil]]
+        (int (parts 1))))))")]
+    (is (= [9 15] (mapv (comp :row :pos) (:diagnostics r))) (pr-str (:diagnostics r)))
+    (is (every? #(= :error (:severity %)) (:diagnostics r)))))
+
 (deftest ffirst-checks-both-sequence-levels
   (let [r (checked "(ffirst [[\"name\" 42] [:other]])
 (ffirst [])

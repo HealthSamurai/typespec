@@ -1,0 +1,10 @@
+;; Inert declarations for clojure.java.io, using the standard JVM implementations.
+{;; Unary file dispatches through the extensible Coercions protocol. Only
+ ;; the built-in nil and string cases have a known result here.
+ clojure.java.io/file ([nil? :-> nil?]
+                       [string? :-> java.io.File]
+                       [t/unknown :-> t/unknown]
+                       [t/unknown t/unknown & t/unknown :-> java.io.File])
+
+ clojure.java.io/resource ([string? :-> (s/nilable java.net.URL)]
+                           [string? java.lang.ClassLoader :-> (s/nilable java.net.URL)])}

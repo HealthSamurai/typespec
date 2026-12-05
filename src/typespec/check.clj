@@ -5398,8 +5398,12 @@
           (or (compiler-vector-class ctx node)
               (get array-constructors head)
               (when (= :list (:op node))
-                (when-let [class-sym (dotted-constructor-symbol (:val (first (:children node))))]
-                  (t/resolve-class imports class-sym)))))))))
+                (let [callee (first (:children node))
+                      sym (:val callee)]
+                  (if-let [class-sym (dotted-constructor-symbol sym)]
+                    (t/resolve-class imports class-sym)
+                    (when (and (= :sym (:op callee)) (not (contains? (:locals ctx) sym)))
+                      (core/stdlib-return-class (env/resolve-sym (:file ctx) sym))))))))))))
 
 (defn- local-callback [ctx node]
   {:ctx ctx :node node :bodies (fn-bodies node)

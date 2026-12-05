@@ -8,7 +8,7 @@
 
 (def declared-namespaces
   "Namespaces that have built-in declarations. A fixed list: resources are never discovered."
-  '[clojure.core clojure.string clojure.spec.alpha])
+  '[clojure.core clojure.string clojure.spec.alpha clojure.java.io])
 
 (defn resource-name
   "Classpath name of the declarations of a namespace. The typespec/ prefix keeps it out of
@@ -84,7 +84,7 @@
 
 (def ^:private metadata-namespaces
   '#{clojure.core clojure.string clojure.set clojure.walk clojure.edn
-     clojure.pprint clojure.test clojure.spec.alpha clojure.spec.gen.alpha})
+     clojure.java.io clojure.pprint clojure.test clojure.spec.alpha clojure.spec.gen.alpha})
 
 (defn- load-stdlib-metadata [loader]
   (let [resource "typespec/stdlib-metadata.edn"
@@ -103,9 +103,13 @@
                     (and (map? vars) (seq vars)
                          (every? (fn [[s flags]]
                                    (and (simple-symbol? s) (map? flags)
-                                        (= #{:macro :tagged} (set (keys flags)))
+                                        (every? #{:macro :tagged :return-class} (keys flags))
                                         (boolean? (:macro flags))
-                                        (boolean? (:tagged flags)))) vars))) entries)
+                                        (boolean? (:tagged flags))
+                                        (or (not (contains? flags :return-class))
+                                            (and (:tagged flags)
+                                                 (string? (:return-class flags))
+                                                 (not (str/blank? (:return-class flags))))))) vars))) entries)
           (map? private-vars)
           (= metadata-namespaces (set (keys private-vars)))
           (every? (fn [[ns names]]
@@ -128,9 +132,20 @@
   [sym]
   (boolean
    (when (and (qualified-symbol? sym)
-              (contains? '#{clojure.core clojure.string clojure.set}
+              (contains? '#{clojure.core clojure.string clojure.set clojure.java.io}
                          (symbol (namespace sym))))
      (get-in stdlib-metadata [(symbol (namespace sym)) (symbol (name sym)) :tagged]))))
+
+(def ^:private stdlib-return-classes
+  (into {} (for [[ns-sym vars] stdlib-metadata
+                 [var-sym {:keys [return-class]}] vars
+                 :when return-class]
+             [(symbol (str ns-sym) (name var-sym)) return-class])))
+
+(defn stdlib-return-class
+  "The pinned JVM return class when a Var has a known class tag."
+  [sym]
+  (get stdlib-return-classes sym))
 
 (defn stdlib-macro?
   "Checks pinned standard public-var macro metadata, never the running JVM.

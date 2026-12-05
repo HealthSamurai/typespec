@@ -5,8 +5,13 @@
 ; three jar paths. Run java -cp "$CP" clojure.main generator.clj and replace EDN below.
 ; generator.clj is the following commented code (strip leading "; "):
 ; (require '[clojure.pprint :as pp] '[clojure.java.io :as io])
-; (def namespaces '[clojure.core clojure.string clojure.set clojure.walk clojure.edn clojure.pprint clojure.test clojure.spec.alpha clojure.spec.gen.alpha])
+; (def namespaces '[clojure.core clojure.string clojure.set clojure.walk clojure.edn clojure.java.io clojure.pprint clojure.test clojure.spec.alpha clojure.spec.gen.alpha])
 ; (doseq [n namespaces] (require n))
+; (defn io-return-class [n v]
+;   (when (= 'clojure.java.io n)
+;     (let [tag (:tag (meta v))
+;           c (if (symbol? tag) (ns-resolve n tag) tag)]
+;       (when (class? c) (.getName ^Class c)))))
 ; (assert (= "1.12.4" (clojure-version)))
 ; (let [p (java.util.Properties.)]
 ;   (with-open [r (io/input-stream (io/resource "META-INF/maven/org.clojure/spec.alpha/pom.properties"))] (.load p r))
@@ -25,9 +30,11 @@
 ;   (into (sorted-map)
 ;         (for [n namespaces]
 ;           [n (into (sorted-map)
-;                    (for [[s v] (ns-publics n)]
-;                      [s (sorted-map :macro (boolean (:macro (meta v)))
-;                                     :tagged (boolean (or (:tag (meta v)) (some #(:tag (meta %)) (:arglists (meta v))))))]))]))))
+;                    (for [[s v] (ns-publics n)
+;                          :let [return-class (io-return-class n v)]]
+;                      [s (cond-> (sorted-map :macro (boolean (:macro (meta v)))
+;                                            :tagged (boolean (or (:tag (meta v)) (some #(:tag (meta %)) (:arglists (meta v))))))
+;                           return-class (assoc :return-class return-class))]))]))))
 {:format 2,
  :namespaces
  {clojure.core
@@ -713,6 +720,30 @@
   clojure.edn
   {read {:macro false, :tagged false},
    read-string {:macro false, :tagged false}},
+  clojure.java.io
+  {Coercions {:macro false, :tagged false},
+   IOFactory {:macro false, :tagged false},
+   as-file {:macro false, :return-class "java.io.File", :tagged true},
+   as-relative-path
+   {:macro false, :return-class "java.lang.String", :tagged true},
+   as-url {:macro false, :return-class "java.net.URL", :tagged true},
+   copy {:macro false, :tagged false},
+   default-streams-impl {:macro false, :tagged false},
+   delete-file {:macro false, :tagged false},
+   file {:macro false, :return-class "java.io.File", :tagged true},
+   input-stream
+   {:macro false, :return-class "java.io.InputStream", :tagged true},
+   make-input-stream {:macro false, :tagged false},
+   make-output-stream {:macro false, :tagged false},
+   make-parents {:macro false, :tagged false},
+   make-reader {:macro false, :tagged false},
+   make-writer {:macro false, :tagged false},
+   output-stream
+   {:macro false, :return-class "java.io.OutputStream", :tagged true},
+   reader {:macro false, :return-class "java.io.Reader", :tagged true},
+   resource {:macro false, :return-class "java.net.URL", :tagged true},
+   writer
+   {:macro false, :return-class "java.io.Writer", :tagged true}},
   clojure.pprint
   {*print-base* {:macro false, :tagged false},
    *print-miser-width* {:macro false, :tagged false},
@@ -1088,6 +1119,16 @@
     validate-generate-class-options
     when-class},
   clojure.edn #{},
+  clojure.java.io
+  #{append?
+    buffer-size
+    byte-array-type
+    char-array-type
+    do-copy
+    encoding
+    escaped-utf8-urlstring->str
+    inputstream->reader
+    outputstream->writer},
   clojure.pprint
   #{*code-table*
     *current-length*

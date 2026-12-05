@@ -50,6 +50,27 @@ Integer/TYPE
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest standard-io-contracts-preserve-result-classes
+  (let [source "(ns files (:require [clojure.java.io :as io :refer [file]]))
+(file nil)
+(file \"folder\")
+(file \"folder\" \"child\" \"leaf\")
+(let [parent (file nil \"relative\")] (.getName parent))
+(let [child (file \"root\" \"child\")]
+  (loop [dir (.getParentFile child)]
+    (when dir (.getName dir) (recur (.getParentFile dir)))))
+(when-let [url (io/resource \"value\")] (.getPath url))
+(.getPath (io/resource \"absent\"))
+(file)
+(io/resource 5)"
+        result (check/check-files [(parse/parse-string "io.clj" source)] {:strict-nil true})
+        issues (:diagnostics result)]
+    (is (= ["nil?" "java.io.File" "java.io.File"]
+           (mapv #(main/type-at result "io.clj" % 1) [2 3 4])))
+    (is (= [[10 "TSP2531"] [11 "TSP2554"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest instance-fields-check-the-receiver-and-return-the-declared-type
   (let [source "(ns fields (:import [java.awt Point] [java.io File]))
 (.-x (Point. 1 2))

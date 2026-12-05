@@ -1632,3 +1632,22 @@
   (is (thrown? Exception (str/replace "a" \a "x")))
   (is (thrown? Exception (str/starts-with? "a" (StringBuilder. "a"))))
   (is (thrown? Exception (str/join 42))))
+
+
+(deftest condp-inline-predicates-preserve-regex-capture-shapes
+  (let [file (parse/parse-string
+              "captures.clj"
+              "(ns captures)
+(defn join-two {:t/sig '[string? string? :-> string?]} [left right] (str left right))
+(defn join-one {:t/sig '[string? :-> string?]} [text] text)
+(defn parse-text {:t/sig '[string? :-> string?]} [text]
+  (condp (fn [pattern value] (next (re-find pattern value))) text
+    #\"^([a-z])([0-9])$\" :>> (fn [parts] (apply join-two parts))
+    #\"^([a-z])$\" :>> (fn [parts] (apply join-one parts))
+    \"\"))
+
+(condp (fn [pattern value] (next (re-find pattern value))) \"a\"
+  #\"^([a-z])$\" :>> (fn [parts] (apply join-two parts))
+  \"\")")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[11 "TSP2554"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))

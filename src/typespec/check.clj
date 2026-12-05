@@ -10455,8 +10455,11 @@
 
 (defmethod special 'condp [ctx node _]
   (let [[pred expr & clauses] (args-of node)
+        {:keys [pairs default]} (condp-clauses clauses)
         env (:env ctx)
-        pred-type (infer ctx pred)
+        inline? (and (seq pairs) (inline-callback? ctx pred)
+                     (empty? (:directives pred)) (not (env/tag-node pred)))
+        pred-type (when-not inline? (infer ctx pred))
         expr-type (infer ctx expr)
         predicate (guard-symbol ctx pred)
         regex? (and (#{'clojure.core/re-find 'clojure.core/re-matches 'clojure.core/re-seq} predicate)
@@ -10468,7 +10471,6 @@
                       (apply t/union (keep #(regex-source-member ctx %) (t/read-members env (eff ctx expr-type))))
                       (t/assumption expr-type)))
         equality? (= '= (builtin-head ctx {:op :list :children [pred]}))
-        {:keys [pairs default]} (condp-clauses clauses)
         finite? (and equality? (every? (comp equality-literal-type first) pairs) (seq (literal-domain ctx expr)))]
     (loop [ctx ctx expr-type expr-type [[test result invoke?] & more] pairs out []]
       (cond
@@ -10484,7 +10486,9 @@
                     callable (if (and regex-clause? invoke? (not= 'clojure.core/re-seq predicate))
                                (regex-match-function-type pred-type 2 (t/resolve-t env test-type) identity)
                                pred-type)
-                    matched (apply-type ctx callable [test-type expr-type] test "condp predicate")
+                    matched (if inline?
+                              (apply-fn-node ctx pred [test-type expr-type])
+                              (apply-type ctx callable [test-type expr-type] test "condp predicate"))
                     [yes no] (or (when-let [literal (and equality? (equality-literal-type test))]
                                   (equality-contexts ctx expr (:val literal)))
                                 ;; Both results require a successful matcher call.

@@ -1225,8 +1225,9 @@
       (and *contract-subtyping* (or (= :unknown st) (= :unknown tt)))
       (inconclusive! (or (:contract-reason s) (:contract-reason t) :unknown))
       (and (= st tt) (cell-classes st)) (cell-sub? env s t)
-      (and (= (strip s) (strip t))
-           (or (not *contract-subtyping*) (not (#{:map :coll} st)))) true
+      (and (= st tt)
+           (or (not *contract-subtyping*) (not (#{:map :coll} st)))
+           (or (identical? s t) (= (strip s) (strip t)))) true
       (#{:any :unknown} tt) (or (not (:non-nil? t)) (sub? env s some-t))
       (= :never st) true
       (= :any st) (when (and (not *contract-subtyping*) (not= :never tt)

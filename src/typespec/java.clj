@@ -7,7 +7,8 @@
            [java.lang ClassValue]
            [java.lang.annotation AnnotationFormatError]
            [java.lang.reflect AnnotatedParameterizedType AnnotatedType AnnotatedWildcardType Constructor
-            Executable Field MalformedParameterizedTypeException Method Modifier]))
+            Executable Field MalformedParameterizedTypeException Method Modifier]
+           [java.util.concurrent ConcurrentHashMap]))
 
 (def ^:private ^ClassValue class-origins
   (proxy [ClassValue] []
@@ -180,6 +181,29 @@
         generic-inputs (assoc :generic-inputs generic-inputs))
       method)))
 
+(def ^:private ^ClassValue erased-overload-tables
+  (proxy [ClassValue] []
+    (computeValue [^Class _] (ConcurrentHashMap.))))
+
+(defn- erased-overloads [^Class owner all name static?]
+  (let [^ConcurrentHashMap table (.get erased-overload-tables owner)
+        key [name static?]]
+    (or (.get table key)
+        (let [methods (cond-> all
+                        (and (.isInterface owner) (not static?)) (concat (.get public-method-tables Object)))
+              ordered (->> methods
+                           (filter (fn [^Method method]
+                                     (and (= name (.getName method))
+                                          (= static? (Modifier/isStatic (.getModifiers method))))))
+                           (sort-by (fn [^Method method]
+                                      [(.getParameterCount method) (if (= Object (.getReturnType method)) 1 0)])))
+              params (fn [^Method method] (mapv #(.getName ^Class %) (.getParameterTypes method)))
+              by-params (group-by params ordered)
+              overloads (mapv (fn [parameters] [(select-method (get by-params parameters)) parameters])
+                              (distinct (map params ordered)))]
+          ;; Dynamic member names can miss repeatedly. Retain only reflected overloads.
+          (if (seq overloads) (or (.putIfAbsent table key overloads) overloads) overloads)))))
+
 (defn methods-named
   "Public overloads with erased parameters and the most specific known nominal return."
   ([cname mname static?] (methods-named cname mname static? nil))
@@ -188,17 +212,9 @@
      (when-not (:reason result)
        (let [observed (generics/compatible-receiver-class t/load-class c cname receiver-type)
              receiver (or observed c)
-             receiver-type (when observed receiver-type)
-             params (fn [^Method m] (mapv #(.getName ^Class %) (.getParameterTypes m)))
-             public-methods (cond-> all
-                              (and (.isInterface c) (not static?)) (concat (.get public-method-tables Object)))
-             methods (->> public-methods
-                          (filter (fn [^Method m] (and (= mname (.getName m))
-                                                       (= (boolean static?) (Modifier/isStatic (.getModifiers m))))))
-                          (sort-by (fn [^Method m] [(.getParameterCount m) (if (= Object (.getReturnType m)) 1 0)])))
-             by-params (group-by params methods)]
-         (mapv (fn [ps] (method-description receiver (select-method (get by-params ps)) ps receiver-type))
-               (distinct (map params methods))))))))
+             receiver-type (when observed receiver-type)]
+         (mapv (fn [[method parameters]] (method-description receiver method parameters receiver-type))
+               (erased-overloads c all mname (boolean static?))))))))
 
 (defn method-names [cname]
   (when-let [methods (:methods (public-methods cname))]

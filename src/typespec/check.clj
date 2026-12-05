@@ -3904,7 +3904,9 @@
   (let [incomplete? (fn [problems] (every? #(= "TSP210-01" (first (second %))) problems))
         incomplete (keep-indexed (fn [i ps] (when (and (seq ps) (incomplete? ps)) i)) all)
         non-nil (mapv #(t/remove-nil (:env ctx) (eff ctx %)) arg-types)
-        non-nil-problems (map #(arg-problems (assoc ctx :quiet true) % arg-nodes non-nil node) fits)
+        non-nil-problems (if (every? true? (map identical? arg-types non-nil))
+                           all
+                           (map #(arg-problems (assoc ctx :quiet true) % arg-nodes non-nil node) fits))
         nil-only (first (keep-indexed (fn [i ps] (when (empty? ps) i)) non-nil-problems))
         nil-compatible (keep-indexed (fn [i ps] (when (incomplete? ps) i)) non-nil-problems)
         unchecked? (some #(= "TSP210-01" (first (second %))) (mapcat identity all))

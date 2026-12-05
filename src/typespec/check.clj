@@ -12011,7 +12011,15 @@
 
 ;; collections
 
+(defn- set-element-type [element]
+  (if (finite-literal-type? element #(or (nil? %) (keyword? %)))
+    element
+    (widen element)))
+
 (defn- coll-of [kind ty] {:t :coll :kind kind :of (widen (dissoc ty :fresh))})
+
+(defn- set-coll-of [element]
+  {:t :coll :kind :set :of (set-element-type (dissoc element :fresh))})
 
 (defn- forget-list-kind [type]
   (if (:list-kind? type)
@@ -14421,7 +14429,8 @@
                     element (cond (= 0 upper) t/never
                                   items (apply t/union items)
                                   :else (member-element member))]
-                (cond-> (length/with-bounds (coll-of kind element) lower upper)
+                (cond-> (length/with-bounds (if (= :set kind) (set-coll-of element) (coll-of kind element))
+                                           lower upper)
                   (and items (= :seq kind)) (assoc :items items))))))
    (t/assumption source)))
 
@@ -19478,15 +19487,16 @@
   (if (= t/never out)
     (dissoc target :fresh)
     (let [assumption (or (t/assumption out) (t/assumption target))
-          out (widen (dissoc out :fresh))
+          out (dissoc out :fresh)
           positions (or items source-items)]
       (apply t/union
              (for [member (t/members (:env ctx) target)
                    :let [m (source-record-shape (:env ctx) member)]]
                (case (:t m)
-                 :coll (let [result (update (dissoc (forget-list-kind m) :fresh :items :prefix-items :seqable-element
+                 :coll (let [element (if (= :set (:kind m)) (set-element-type out) (widen out))
+                             result (update (dissoc (forget-list-kind m) :fresh :items :prefix-items :seqable-element
                                                     :min-count :max-count :entry-map :iterate-seed)
-                                            :of t/union out)]
+                                            :of t/union element)]
                          (if output
                            (let [[target-min target-max] (length/bounds m)
                                  minimum (case (:kind m)
@@ -19554,7 +19564,7 @@
                 (every? #(or (#{:map :map-of} (:t %)) (source-record-member? (:env ctx) %)) members)
                 (checked-map-into ctx second-arg target members source)
                 (and (= :vector (:op to)) (empty? (:children to))) (coll-of :vector (elem-type ctx source))
-                (and (= :set (:op to)) (empty? (:children to))) (coll-of :set (elem-type ctx source))
+                (and (= :set (:op to)) (empty? (:children to))) (set-coll-of (elem-type ctx source))
                 (some #(or (:items %) (length/constrained? %) (:map-index %)) members)
                 (into-transformed ctx target (elem-type ctx source))
                 :else (dissoc target :fresh)))

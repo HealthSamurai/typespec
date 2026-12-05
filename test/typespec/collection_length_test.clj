@@ -3413,6 +3413,21 @@
     (is (= ["(s/coll-of string? :kind set? :min-count 2 :max-count 2)" "(s/coll-of (s/nilable boolean?) :kind set? :min-count 2 :max-count 2)" "(s/coll-of int? :kind set? :min-count 2 :max-count 2)" "(s/coll-of t/never :kind set? :max-count 0)"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest set-construction-preserves-known-keyword-enumerations
+  (let [r (checked "(def ^:private permissions [:view :edit])
+(defn available
+  {:t/sig '[boolean? keyword? :-> (s/coll-of #{:view :edit} :kind set?)]}
+  [all? current]
+  (if all?
+    (set permissions)
+    (into #{} (filter #(= current %)) permissions)))
+(defn bad {:t/sig '[:-> (s/coll-of #{:view :edit} :kind set?)]} []
+  (into #{} (filter keyword?) [:audit]))
+(:view (set permissions) :missing)
+(:audit (into #{} permissions) :missing)")]
+    (is (= ["TSP2322"] (mapv :code (:diagnostics r))) (pr-str (:diagnostics r)))
+    (is (= [":view" ":missing"] (mapv #(at r %) [11 12])))))
+
 (deftest ffirst-checks-both-sequence-levels
   (let [r (checked "(ffirst [[\"name\" 42] [:other]])
 (ffirst [])

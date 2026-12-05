@@ -1088,6 +1088,11 @@
      clojure.core/for clojure.core/doseq clojure.core/-> clojure.core/->>
      clojure.core/cond-> clojure.core/cond->> clojure.core/do})
 
+(def ^:private lint-as-definition-targets
+  '{schema.core/defn {:shape :malli-defn}
+    schema.core/defn- {:shape :malli-defn :private? true}
+    schema.core/defmethod {:shape :malli-defmethod}})
+
 (defn lint-as-diagnostic [file severity message reason]
   {:code "TSP610-01" :severity severity :file file
    :pos {:row 1 :col 1 :end-row 1 :end-col 1}
@@ -1095,13 +1100,15 @@
 
 (defn- lint-target [aliases start]
   (loop [target start searched #{}]
-    (cond
-      (lint-as-targets target) {:target (symbol (name target))}
-      (not (qualified-symbol? target)) {:reason :invalid-lint-target}
-      (contains? searched target) {:reason :lint-as-cycle}
-      (= 32 (count searched)) {:reason :lint-as-depth}
-      (contains? aliases target) (recur (get aliases target) (conj searched target))
-      :else {:reason :unsupported-lint-target})))
+    (if-let [definition (get lint-as-definition-targets target)]
+      {:definition definition}
+      (cond
+        (lint-as-targets target) {:target (symbol (name target))}
+        (not (qualified-symbol? target)) {:reason :invalid-lint-target}
+        (contains? searched target) {:reason :lint-as-cycle}
+        (= 32 (count searched)) {:reason :lint-as-depth}
+        (contains? aliases target) (recur (get aliases target) (conj searched target))
+        :else {:reason :unsupported-lint-target}))))
 
 (defn compile-lint-as [direct imported env configured built-in?]
   (let [valid-direct (if (map? direct) direct {})
@@ -1128,11 +1135,37 @@
                   (update result :diagnostics conj
                           (lint-as-diagnostic file (if explicit? :error :warning)
                                               (str "cannot use lint-as for " sym " (" (name cause) ")") cause))
-                  (if-let [target (:target resolved)]
-                    (assoc-in result [:contracts sym] {:shape :lint-as :target target :origin file})
-                    result))))
+                  (cond
+                    (:target resolved)
+                    (assoc-in result [:contracts sym] {:shape :lint-as :target (:target resolved) :origin file})
+
+                    (:definition resolved)
+                    (let [definition (:definition resolved)]
+                      (assoc-in result [:contracts sym]
+                                (cond-> (assoc definition :origin file)
+                                  (and (= :malli-defn (:shape definition)) (= "defn-" (name sym)))
+                                  (assoc :private? true))))
+
+                    :else result))))
             {:contracts {} :diagnostics (vec malformed)}
             (sort-by (comp pr-str key) aliases))))
+
+(defn lint-as-declarations [files {:keys [direct imported configured extern-vars]} built-in?]
+  (let [aliases (merge (when (map? imported) imported) (when (map? direct) direct))]
+    (when (some lint-as-definition-targets (vals aliases))
+      (let [namespaces (into #{}
+                             (keep (fn [sym]
+                                     (when (and (qualified-symbol? sym) (:definition (lint-target aliases sym)))
+                                       (symbol (namespace sym)))))
+                             (keys aliases))
+            index (update (env/lint-as-sources (filterv #(contains? namespaces (:ns %)) files)) :vars merge extern-vars)
+            known-built-in? #(or (contains? (:import-vars-forwarders index) %) (built-in? %))
+            lint-as (compile-lint-as direct imported index configured known-built-in?)]
+        (into {} (keep (fn [[sym contract]]
+                         (let [definition (dissoc contract :origin)]
+                           (when (or (malli-definition? definition) (malli-method-definition? definition))
+                             [sym definition]))))
+              (:contracts lint-as))))))
 
 (defn lint-as-shape? [target args]
   (let [binding (first args)

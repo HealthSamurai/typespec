@@ -2408,6 +2408,20 @@
       (:contract-gaps fd) (assoc :contract-gaps (:contract-gaps fd))
       comparison (assoc :contract-comparison comparison))))
 
+(defn- source-macro-definitions [files]
+  (group-by first (for [file files {:keys [form locals]} (::macro-declarations file)
+                        :let [sym (var-name file (second (:children form)))]
+                        :when sym]
+                    [sym (cond-> file (seq locals) (assoc :locals locals)) form])))
+
+(defn lint-as-sources [files]
+  (let [indexed (mapv index-load-time-declarations files)
+        definitions (source-macro-definitions indexed)
+        macros (set (keys definitions))]
+    {:vars (var-declarations indexed macros false)
+     :macros macros
+     :import-vars-forwarders (import-vars-forwarders definitions)}))
+
 (defn build
   "Environment from parsed files: {:specs :vars :macros :key-nss}. Returns [env diagnostics]."
   ([files] (build files {}))
@@ -2415,10 +2429,7 @@
   ([files contracts opts]
   (let [diags (atom [])
         files (mapv index-load-time-declarations (expand-wildcard-refers files))
-        macro-definitions (group-by first (for [file files {:keys [form locals]} (::macro-declarations file)
-                                                :let [sym (var-name file (second (:children form)))]
-                                                :when sym]
-                                            [sym (cond-> file (seq locals) (assoc :locals locals)) form]))
+        macro-definitions (source-macro-definitions files)
         macros (set (keys macro-definitions))
         var-candidates (var-declarations files macros (::capture-reference-declarations opts))
         names (namespace-vars-from-declarations files macros var-candidates)

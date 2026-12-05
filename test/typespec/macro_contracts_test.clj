@@ -107,6 +107,46 @@
         (doseq [item (reverse (file-seq root))]
           (io/delete-file item true))))))
 
+(deftest imports-schema-definitions-before-indexing-vars
+  (let [root (.toFile (Files/createTempDirectory "typespec-schema-lint-as-" (make-array FileAttribute 0)))
+        config (io/file root ".clj-kondo" "config.edn")
+        provider (io/file root "src" "provider.clj")
+        client (io/file root "src" "client.clj")
+        dsl (io/file root "src" "dsl.clj")]
+    (try
+      (io/make-parents config)
+      (io/make-parents provider)
+      (spit config "{:lint-as {dsl/declare-schema schema.core/defn
+                               dsl/public-form dsl/declare-schema
+                               dsl/defn- schema.core/defn
+                               dsl/method schema.core/defmethod
+                               dsl/existing-function schema.core/defn}}")
+      (spit dsl "(ns dsl)\n(defn existing-function [x] x)")
+      (spit provider "(ns provider (:require [dsl :as d]))
+(d/public-form label :- :string [value :- :any] (+ 1 2))
+(d/defn- hidden [value :- :any] value)
+(defmulti captions type)
+(d/method captions String [value :- :string] (inc \"invalid\"))")
+      (spit client "(ns client (:require [provider :as p]))
+(subs (p/label :value) 0)
+(p/hidden 42)")
+      (let [unchecked (main/run-check root [] {})
+            checked (main/run-check root [] {:clj-kondo-lint-as true})
+            issues (:diagnostics checked)
+            macros (get-in checked [:env :macro-contracts])]
+        (is (nil? (get-in unchecked [:env :vars 'provider/label])))
+        (is (= {:shape :malli-defn :origin ".clj-kondo/config.edn"}
+               (get macros 'dsl/public-form)))
+        (is (= [[".clj-kondo/config.edn" 1 "TSP610-01"]
+                ["src/client.clj" 2 "TSP2345"] ["src/client.clj" 3 "TSP2305"]
+                ["src/provider.clj" 5 "TSP2345"]]
+               (mapv (juxt :file (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= #{:function-lint-source} (:reasons (first issues)))))
+      (finally
+        (doseq [item (reverse (file-seq root))]
+          (io/delete-file item true))))))
+
 (deftest function-like-macro-contracts-check-eager-arguments-and-arity
   (let [source "(ns app (:require [dsl :as d]))
 (subs (d/identity-value \"label\") 1)

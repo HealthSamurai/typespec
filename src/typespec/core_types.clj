@@ -84,7 +84,7 @@
 
 (def ^:private metadata-namespaces
   '#{clojure.core clojure.string clojure.set clojure.walk clojure.edn
-     clojure.pprint clojure.test clojure.spec.alpha})
+     clojure.pprint clojure.test clojure.spec.alpha clojure.spec.gen.alpha})
 
 (defn- load-stdlib-metadata [loader]
   (let [resource "typespec/stdlib-metadata.edn"

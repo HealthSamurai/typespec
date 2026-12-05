@@ -15,6 +15,8 @@
     (is (core/stdlib-macro? 'clojure.core/when))
     (is (core/stdlib-tagged? 'clojure.core/str))
     (is (contains? (core/stdlib-publics 'clojure.core) 'map))
+    (is (contains? (core/stdlib-publics 'clojure.spec.gen.alpha) 'such-that))
+    (is (core/stdlib-macro? 'clojure.spec.gen.alpha/delay))
     (is (false? (core/stdlib-macro? 'clojure.core.async/nonexistent)))
     (is (false? (core/stdlib-tagged? 'clojure.set/nonexistent)))
     (core/stdlib-publics 'clojure.walk)))

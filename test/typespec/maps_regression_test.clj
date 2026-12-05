@@ -17,6 +17,28 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest a-key-declared-in-one-map-alternative-can-be-read
+  (let [value (parse/parse-string "database.clj"
+                                 "(ns database (:require [clojure.spec.alpha :as s]))
+(s/def ::dbtype string?)
+(s/def ::jdbcUrl string?)
+(s/def ::connection (s/or :db (s/keys :req-un [::dbtype]) :url (s/keys :req-un [::jdbcUrl])))
+(s/fdef choose :args (s/cat :source ::connection))
+(defn choose [source] (if (:jdbcUrl source) :url :db))
+(s/fdef typo :args (s/cat :source ::connection))
+(defn typo [source] (:jdbcURL source))")
+        diagnostics (:diagnostics (check/check-files [value] {}))
+        text (t/prim :string)
+        database (map-type {:dbtype text} {})
+        url (map-type {:jdbcUrl text} {})]
+    (is (= [[8 "TSP2339"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (doseq [form ["(:jdbcUrl source)" "(get source :jdbcUrl :absent)" "(get-in source [:jdbcUrl])"]]
+      (is (= t/unknown (infer-type form {'source (t/union database url)})) form))
+    (is (= #{text t/nil-t}
+           (alternatives (infer-type "(:jdbcUrl source)"
+                                     {'source (t/union (assoc database :complete-keys? true) url)}))))))
+
 (deftest fixed-write-paths-keep-map-shapes-with-unknown-keys
   (let [source "(ns paths (:require [clojure.spec.alpha :as s]))
 (defn label {:t/sig '[(s/coll-of t/unknown) :-> string?]} [names]

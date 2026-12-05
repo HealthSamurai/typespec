@@ -334,7 +334,12 @@
               (and path? (every? #(#{:absent :not-map :scalar-miss} (first %)) rs))) {:status :absent}
           (and (not path?) (or (some #(= :not-map (first %)) rs)
                                (every? #(= :scalar-miss (first %)) rs))) {:status :not-map}
-          (some #(= :missing (first %)) rs) {:status :missing}
+          (some #(= :missing (first %)) rs)
+          (if (and (every? #(#{:req :opt :absent :missing} (first %)) rs)
+                   (some #(#{:req :opt} (first %)) rs))
+            ;; An open alternative can still store an undeclared value at this key.
+            {:status :opt :type (t/with-assumption t/unknown (t/assumption ty)) :unchecked-presence? true}
+            {:status :missing})
           (every? #(= :req (first %)) rs) {:status :req :type (ty-of)}
           (every? #(= :unknown (first %)) rs) {:status :unknown :type (ty-of)}
           :else {:status :opt :type (ty-of)

@@ -679,6 +679,7 @@
 
 (def ^:private core-roots-used-by-inference
   '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
+     clojure.core/boolean
      clojure.core/get-in
      clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
      clojure.core/min clojure.core/max

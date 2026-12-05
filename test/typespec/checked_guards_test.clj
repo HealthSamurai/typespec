@@ -14,6 +14,28 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest boolean-preserves-truthiness-refinements
+  (let [result (check-source "(defn direct {:t/sig '[(s/nilable string?) :-> string?]} [value]
+  (if (boolean value) (subs value 0) \"\"))
+(defn saved {:t/sig '[(s/nilable string?) :-> string?]} [value]
+  (let [present? (boolean value)]
+    (if present? (subs value 0) \"\")))
+(defn stage {:t/sig '[(s/coll-of int? :kind set?) :-> any?]} [numbers]
+  (let [present? (boolean (seq numbers))]
+    (when present? (apply max numbers))))")]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result))))
+  (let [result (check-source "(with-redefs-fn {#'boolean (constantly true)} (fn [] nil))
+(defn unsafe {:t/sig '[(s/nilable string?) :-> string?]} [value]
+  (let [present? (boolean value)]
+    (if present? (subs value 0) \"\")))")]
+    (is (= ["TSP2531"] (codes result)) (pr-str (:diagnostics result))))
+  (let [result (check-source "(defn boxed {:t/sig '[java.lang.Boolean (s/nilable string?) :-> string?]} [value text]
+  (if (boolean value) \"\" (if value (subs text 0) \"\")))")
+        boxed (Boolean. false)]
+    (is (if boxed true false))
+    (is (false? (boolean boxed)))
+    (is (= ["TSP2531"] (codes result)) (pr-str (:diagnostics result)))))
+
 (deftest literal-guard-atoms-agree-with-the-general-plan
   (doseq [plan [[:predicate 'clojure.core/string?] [:predicate 'clojure.core/int?]
                 [:nil true] [:nil false]]

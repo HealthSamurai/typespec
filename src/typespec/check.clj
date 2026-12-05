@@ -1830,7 +1830,7 @@
                   (regex-guard-source ctx node head)
                   (literal-set-guard node)
                   (env/predicate-combination-test (partial builtin-head ctx) node)
-                  (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
+                  (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'boolean 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                      'every? 'not-every?
                      'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?
                      'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
@@ -2129,6 +2129,25 @@
          (when-not (contains? facts [pair :present])
            (update ctx ::substring-facts (fnil conj #{}) [pair :absent])))])))
 
+(defn- boolean-cast-preserves-truth? [env type]
+  (every? (fn [member]
+            (case (:t member)
+              (:lit :nil :never :coll :map :map-of :fn :atom :volatile) true
+              :prim (not= :boolean (:name member))
+              :class (when-let [^Class cls (t/load-class (:name member))]
+                       (not (.isAssignableFrom cls Boolean)))
+              false))
+          (t/members env type)))
+
+(defn- boolean-cast-contexts [ctx node]
+  (when (or (literal-node? node)
+            (and (= 'seq (builtin-head ctx node)) (= 2 (count (:children node)))
+                 (stable-collection-callable? ctx 'clojure.core/seq))
+            (when-let [{:keys [type path]} (stable-path ctx node)]
+              (when-let [type (projected-type ctx type path)]
+                (boolean-cast-preserves-truth? (:env ctx) type))))
+    (narrow ctx node)))
+
 (defn- narrow-test [ctx test h]
   (let [env (:env ctx)
         [a b :as args] (vec (rest (:children test)))
@@ -2178,10 +2197,13 @@
       (or (refine-path ctx a #(mapv (fn [ty] (when-not (= t/never ty) ty)) (guards/blank-parts %)))
           [ctx ctx])
 
-      (and (= 'not h) (= 1 (count args)))
-      (if (stable-collection-callable? ctx 'clojure.core/not)
-        (vec (reverse (narrow ctx a)))
-        [ctx ctx])
+      (and (#{'boolean 'not} h) (= 1 (count args)))
+      (let [operator (guard-symbol ctx (first (:children test)))]
+        (if (and operator (stable-collection-callable? ctx operator))
+          (if (= 'not h)
+            (let [[truthy falsey] (narrow ctx a)] [falsey truthy])
+            (or (boolean-cast-contexts ctx a) [ctx ctx]))
+          [ctx ctx]))
 
       (#{'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?} h)
       (or (substring-test-contexts ctx test h) [ctx ctx])

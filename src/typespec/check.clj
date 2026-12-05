@@ -440,7 +440,13 @@
   (let [maps (remove #(= :nil (:t %)) (t/members env expected))]
     (when (and (seq maps) (every? :exact-keys? maps))
       (let [mismatch (t/structural-mismatch-path env actual expected result)]
-        (when (contains? mismatch :unexpected-key) mismatch)))))
+        (when (or (contains? mismatch :unexpected-key)
+                  (and (not (:fresh actual))
+                       (keyword? (first (:path mismatch)))
+                       (:actual mismatch) (:expected mismatch)
+                       (not (or (contains? mismatch :missing-key)
+                                (:length? mismatch)))))
+          mismatch)))))
 
 (defn- fresh-field-problems [ctx actual fields]
   (for [[k v] (:req actual)

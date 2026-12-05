@@ -884,6 +884,20 @@
            (into #{} (comp (filter #(= "TSP2353" (:code %))) (map (comp :row :pos))) issues))
         (pr-str issues))))
 
+(deftest malli-closed-map-diagnostics-find-the-incompatible-field
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn accepts [input :- [:map {:closed true}
+                            [:user [:map {:closed true} [:active :boolean]]]]] input)
+(m/defn caller [input :- [:map {:closed true}
+                            [:user [:map {:closed true} [:active [:maybe :boolean]]]]]]
+  (accepts input))")
+        issues (:diagnostics
+                (check/check-files [api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [["TSP2345" [:user :active]]] (mapv (juxt :code :type-path) issues)) (pr-str issues))
+    (is (re-find #"at \[:user :active\]" (:message (first issues))))))
+
 (deftest malli-schema-and-ref-wrappers-preserve-cross-namespace-contracts
   (let [schemas (parse/parse-string "rules.clj"
                   "(ns rules (:require [demo.registry :as reg]))

@@ -1809,16 +1809,19 @@
   (or (find-call-contexts ctx node)
       (captured-nilable-contexts ctx node #{'find} find-call-contexts)))
 
+(defn- regex-source-member [ctx leaf]
+  (let [class-name "java.lang.CharSequence"
+        bound (t/class-type class-name)]
+    (if (= :unknown (:t leaf))
+      (assoc (t/non-nil-leaf leaf) :upper-bound (or (:upper-bound leaf) bound))
+      (some-> (first (instance-parts ctx class-name leaf)) t/non-nil-leaf))))
+
+(defn- regex-source-contexts [ctx source]
+  (refine-path ctx source (fn [leaf] [(regex-source-member ctx leaf) leaf])))
+
 (defn- regex-call-contexts [ctx node]
   (when-let [source (regex-guard-source ctx node (builtin-head ctx node))]
-    (let [class-name "java.lang.CharSequence"
-          bound (t/class-type class-name)]
-      (refine-path ctx source
-                   (fn [leaf]
-                     [(if (= :unknown (:t leaf))
-                        (assoc (t/non-nil-leaf leaf) :upper-bound (or (:upper-bound leaf) bound))
-                        (some-> (first (instance-parts ctx class-name leaf)) t/non-nil-leaf))
-                      leaf])))))
+    (regex-source-contexts ctx source)))
 
 (defn- regex-contexts [ctx node]
   (or (regex-call-contexts ctx node)
@@ -10321,14 +10324,18 @@
         pred-type (infer ctx pred)
         expr-type (infer ctx expr)
         predicate (guard-symbol ctx pred)
-        regex? (and (#{'clojure.core/re-find 'clojure.core/re-matches} predicate)
+        regex? (and (#{'clojure.core/re-find 'clojure.core/re-matches 'clojure.core/re-seq} predicate)
                     (stable-proof-var? env predicate)
                     (not (:guards-disabled? ctx))
                     (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node pred expr]))
+        regex-type (when regex?
+                     (t/with-assumption
+                      (apply t/union (keep #(regex-source-member ctx %) (t/read-members env (eff ctx expr-type))))
+                      (t/assumption expr-type)))
         equality? (= '= (builtin-head ctx {:op :list :children [pred]}))
         {:keys [pairs default]} (condp-clauses clauses)
         finite? (and equality? (every? (comp equality-literal-type first) pairs) (seq (literal-domain ctx expr)))]
-    (loop [ctx ctx [[test result invoke?] & more] pairs out []]
+    (loop [ctx ctx expr-type expr-type [[test result invoke?] & more] pairs out []]
       (cond
         (nil? ctx) (apply t/union out)
         (nil? test) (if default
@@ -10338,18 +10345,23 @@
                                                             (if (next missing) " are" " is") " not handled")))
                           (apply t/union out)))
         :else (let [test-type (infer ctx test)
-                    callable (if (and regex? invoke? (empty? (:directives test)) (not (env/tag-node test)))
+                    regex-clause? (and regex? (empty? (:directives test)) (not (env/tag-node test)))
+                    callable (if (and regex-clause? invoke? (not= 'clojure.core/re-seq predicate))
                                (regex-match-function-type pred-type 2 (t/resolve-t env test-type) identity)
                                pred-type)
                     matched (apply-type ctx callable [test-type expr-type] test "condp predicate")
                     [yes no] (or (when-let [literal (and equality? (equality-literal-type test))]
                                   (equality-contexts ctx expr (:val literal)))
+                                ;; Both results require a successful matcher call.
+                                (when-let [branches (when regex-clause? (regex-source-contexts ctx expr))]
+                                  (let [checked (first branches)]
+                                    [checked checked]))
                                 [ctx ctx])
                     present (truth-part (:env ctx) matched true)
                     absent (truth-part (:env ctx) matched false)
                     yes (when-not (= :never (:t present)) yes)
                     no (when-not (= :never (:t absent)) no)]
-                (recur no more
+                (recur no (if regex-clause? regex-type expr-type) more
                        (cond-> out yes
                          (conj (if invoke?
                                  (apply-fn-node yes result [present])

@@ -675,6 +675,39 @@
                   #"^GRANT (.+) TO " :>> (fn [[_ roles]] (subs roles 0))
                   ""))))
 
+(deftest condp-regex-matches-refine-the-subject-in-the-selected-branch
+  (let [source (parse/parse-string "regex-subject.clj" "(ns regex-subject (:require [clojure.string :as str]))
+(defn matching [arg]
+  (condp re-seq arg
+    #\"^--\" (str/split arg #\"=\" 2)
+    []))
+(defn via-re-find [arg]
+  (condp clojure.core/re-find arg
+    #\"^--\" (str/split arg #\"=\" 2)
+    []))
+(defn local-shadow [arg]
+  (let [re-seq (fn [_ _] true)]
+    (condp re-seq arg
+      #\"^--\" (str/split arg #\"=\" 2)
+      [])))
+(defn across-clauses [arg]
+  (condp re-seq arg
+    #\"^--\" (str/split arg #\"=\" 2)
+    #\"^-\" (str/split arg #\"=\" 2)
+    (str/split arg #\"=\" 2)))")
+        rebound (parse/parse-string "rebound-regex.clj" "(ns rebound-regex (:require [clojure.string :as str]))
+(defn matching [arg]
+  (with-redefs [re-seq (fn [_ _] true)]
+    (condp re-seq arg
+      #\"^--\" (str/split arg #\"=\" 2)
+      [])))")
+        issues (fn [file]
+                 (mapv (juxt (comp :row :pos) (comp :col :pos) :code)
+                       (:diagnostics (check/check-files [file] {:strict-nil true}))))]
+    (is (= [[4 5 "TSP210-01"] [8 5 "TSP210-01"] [13 25 "TSP210-01"] [17 5 "TSP210-01"]]
+           (issues source)))
+    (is (some #(= [5 25 "TSP210-01"] %) (issues rebound)))))
+
 (deftest a-successful-regex-test-refines-the-original-input
   (let [file (parse/parse-string "cron.clj" "(ns cron (:require [clojure.string :as str]))
 (defn minutes {:t/sig '[string? :-> any?]} [source]

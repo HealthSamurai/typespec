@@ -34,6 +34,22 @@ Integer/TYPE
             "[Ljava.lang.Integer;" "Class" "string?"]
            (mapv #(main/type-at result "fields.clj" % 1) [2 3 4 5 6 9 10 14 15])))))
 
+(deftest conditional-bindings-retain-proven-compiler-classes
+  (let [source "(ns bindings (:import [java.io File] [java.net URL MalformedURLException]))
+(defn ^String label [x] (str x))
+(when-let [v (label 1)] (.length v))
+(if-some [v ^File (identity (File. \"x\"))] (.getName v))
+(try (URL. \"bad\")
+     (catch MalformedURLException e
+       (if-let [m (.getMessage e)] (.length m))))
+(when-some [v (identity (File. \"x\"))] (.getName v))
+(when-let [v (label 1)] (.nonexistent v))"
+        result (check/check-files [(parse/parse-string "bindings.clj" source)] {})
+        issues (:diagnostics result)]
+    (is (= [[8 "TSP7023"] [9 "TSP2339"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest instance-fields-check-the-receiver-and-return-the-declared-type
   (let [source "(ns fields (:import [java.awt Point] [java.io File]))
 (.-x (Point. 1 2))

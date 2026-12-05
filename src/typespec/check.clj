@@ -9798,7 +9798,7 @@
         (finish-callback! ctx callback))
       result)))
 
-(defn- loop-initializer-method-class [ctx node]
+(defn- compiler-instance-method-class [ctx node]
   (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node)))
     (let [[head receiver & args] (:children node)
           member (:val head)
@@ -9839,7 +9839,7 @@
                                                              (when (and tag (not (env/primitive-tag? tag)))
                                                                (env/hint-class (:file c) tag)))
                                                            (or (logical-compiler-class c init)
-                                                               (loop-initializer-method-class c init))))]
+                                                               (compiler-instance-method-class c init))))]
                                     [(bind-local (note-binding-stop c ty) p ty compiler-class)
                                      (conj slots [p ty compiler-class])]))
                                 [scope []] pairs)
@@ -10001,15 +10001,27 @@
 
 (defn- bind-conditional-pattern [ctx pattern init ty]
   (let [ty (dissoc ty :fresh)
-        captured (when (and (= :sym (:op pattern)) (not (env/tag-node pattern))
-                            (= 'find (builtin-head ctx init)))
+        local (when (= :sym (:op pattern)) (:val pattern))
+        untagged-local? (and local (not (env/tag-node pattern)))
+        captured (when (and untagged-local? (= 'find (builtin-head ctx init)))
                    (condition-capture ctx init))
+        compiler-class (when untagged-local?
+                         (or (compiler-value-class ctx init)
+                             (compiler-instance-method-class ctx init)))
+        head (when (= :list (:op init)) (first (:children init)))
+        compiler-hint? (and untagged-local?
+                            (or compiler-class
+                                (and (plain-local ctx init) (contains? (:hinted ctx) (:val init)))
+                                (and (= :sym (:op head))
+                                     (compiler-hinted-var-return? ctx head))))
         projection (when-let [{:keys [type path] :as source} (stable-path ctx init)]
                      ;; A binding can be narrowed even when its source path could not be split.
                      (when (= ty (dissoc (projected-type ctx type path) :fresh))
                        source))]
     (cond-> (bind-pattern (dissoc ctx ::binding-stop) pattern ty nil projection)
-      captured (assoc-in [:conditions (:val pattern)] captured))))
+      captured (assoc-in [:conditions local] captured)
+      compiler-class (assoc-in [:compiler-local-classes local] compiler-class)
+      compiler-hint? (update :hinted conj local))))
 
 (defn- if-let-form [ctx node some?]
   (let [expected (::callback-result ctx)
@@ -10576,7 +10588,7 @@
               type (or actual (when name (t/class-type name)) t/unknown)
               body-ctx (if binding?
                          (bind ctx (:val local) (cond-> type narrowed? (vary-meta assoc ::catch-class name))
-                               :hinted true :compiler-class (when narrowed? name) :declaration local)
+                               :hinted true :compiler-class name :declaration local)
                          ctx)
               value (infer-body body-ctx body)]
           (recur more

@@ -1,6 +1,7 @@
 (ns typespec.java-overloads-test
   (:require [clojure.test :refer [deftest is]]
             [typespec.check :as check]
+            [typespec.java :as java]
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
@@ -689,6 +690,23 @@
     (is (= (str "No overload of java.util.Arrays.equals accepts these arguments. "
                 "(byte[], byte[]) rejects argument 2. (int[], int[]) rejects argument 1")
            (:message (first diagnostics))))))
+
+(deftest java-overload-mismatches-list-parameter-types-in-a-stable-order
+  (let [file (parse/parse-string "invalid-overload.clj"
+                                "(ns invalid-overload)\n(Math/abs :bad)")
+        issues #(:diagnostics (check/check-files [file] {}))
+        methods java/methods-named
+        reversed? (volatile! false)
+        expected (issues)]
+    (is (= [["TSP2345" "Argument 1 of Math.abs has type :bad, expected one of double, float, int, long"]]
+           (mapv (juxt :code :message) expected)))
+    (with-redefs [java/methods-named (fn [class-name method & options]
+                                      (let [result (apply methods class-name method options)]
+                                        (if (and (= class-name "java.lang.Math") (= method "abs"))
+                                          (do (vreset! reversed? true) (vec (reverse result)))
+                                          result)))]
+      (is (= expected (issues)))
+      (is @reversed?))))
 
 (deftest java-overloads-check-destructured-array-specs-across-namespaces
   (let [files [(parse/parse-string

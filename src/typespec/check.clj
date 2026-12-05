@@ -7157,26 +7157,32 @@
               i))
           alternatives)))
 
+(defn- java-parameter-name [class-name]
+  (or (some-> ^Class (t/load-class class-name) .getTypeName java/short-name) class-name))
+
 (defn- java-rejection-summary [[params rejected]]
-  (let [param-name #(or (some-> ^Class (t/load-class %) .getTypeName java/short-name) %)]
-    (str "(" (str/join ", " (map param-name params)) ") rejects "
-         (if (next rejected) "arguments " "argument ")
-         (str/join ", " (map inc rejected)))))
+  (str "(" (str/join ", " (map java-parameter-name params)) ") rejects "
+       (if (next rejected) "arguments " "argument ")
+       (str/join ", " (map inc rejected))))
 
 (defn- report-java-argument-mismatch! [ctx node method-name arg-nodes arg-types fits]
   (let [alternatives (mapv #(t/members (:env ctx) %) arg-types)]
     (if-let [i (java-unmatched-argument ctx alternatives fits)]
-      (let [pclass (nth (:params (first fits)) i)
-            members (remove #(= :nil (:t %)) (nth alternatives i))
+      (let [members (remove #(= :nil (:t %)) (nth alternatives i))
             methods (when (and (seq members) (every? #(= :fn (:t %)) members))
                       (distinct (keep #(java/functional-method (nth (:params %) i)) fits)))
             [code message] (when (= 1 (count methods))
                              (some #(functional-argument-problem ctx % (first methods)) members))]
         (if code
           (report! ctx (nth arg-nodes i) code (str method-name " " message))
-          (report! ctx (nth arg-nodes i) "TSP2345"
-                   (str (t/show (nth arg-types i)) " is not assignable to " (java/short-name pclass) ", "
-                        (if (= 1 (count fits)) "the parameter" "a parameter") " of " method-name))))
+          (let [parameter-types (distinct (map #(nth (:params %) i) fits))
+                actual (t/show (nth arg-types i))
+                message (if (next parameter-types)
+                          (str "Argument " (inc i) " of " method-name " has type " actual
+                               ", expected one of " (str/join ", " (sort (map java-parameter-name parameter-types))))
+                          (str actual " is not assignable to " (java/short-name (first parameter-types)) ", "
+                               (if (= 1 (count fits)) "the parameter" "a parameter") " of " method-name))]
+            (report! ctx (nth arg-nodes i) "TSP2345" message))))
       ;; A union can be accepted by different overloads at runtime.
       (let [rejected (mapv #(java-rejected-args ctx alternatives (:params %)) fits)]
         (when (every? seq rejected)

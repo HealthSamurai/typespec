@@ -192,7 +192,7 @@
      clojure.core/take-last clojure.core/drop-last clojure.core/split-at clojure.core/splitv-at
      clojure.core/take-nth clojure.core/partition clojure.core/partition-all clojure.core/partition-by
      clojure.core/partitionv clojure.core/partitionv-all
-     clojure.core/interpose clojure.core/interleave clojure.core/repeat clojure.core/repeatedly clojure.core/range
+     clojure.core/interpose clojure.core/interleave clojure.core/cycle clojure.core/repeat clojure.core/repeatedly clojure.core/range
      clojure.core/group-by clojure.core/frequencies clojure.core/zipmap
      clojure.core/reduce clojure.core/conj clojure.core/into clojure.core/merge clojure.core/merge-with
      clojure.core/reduce-kv clojure.core.protocols/kv-reduce clojure.core/assoc

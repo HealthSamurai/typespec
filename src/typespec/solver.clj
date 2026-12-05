@@ -17,6 +17,7 @@
       :coll (cond-> (update ty :of s)
               (:items ty) (update :items #(mapv s %))
               (:prefix-items ty) (update :prefix-items #(mapv s %))
+              (:seqable-element ty) (update :seqable-element s)
               (:entry-map ty) (update :entry-map s))
       (:atom :volatile) (update ty :of s)
       :brand (update ty :base s)

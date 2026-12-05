@@ -88,7 +88,7 @@
 (repeat :bad :value)
 (repeat 9223372036854775808N :value)
 (repeat)")]
-    (is (= ["string?" "(s/coll-of string? :kind seq? :min-count 1 :max-count 1)"
+    (is (= ["\"word\"" "(s/coll-of string? :kind seq? :min-count 1 :max-count 1)"
             "(s/coll-of t/never :kind seq? :max-count 0)" "nil?"]
            (mapv #(at r %) (range 2 6))))
     (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"] [9 "TSP2554"]]
@@ -107,10 +107,35 @@
 (defn wide {:t/sig '[(s/int-in 2147483648 2147483651) :-> any?]} [n]
   (repeat n \"word\"))")]
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
-    (is (= ["(s/coll-of string? :kind seq? :max-count 3)" "string?"
+    (is (= ["(s/coll-of string? :kind seq? :max-count 3)" "\"word\""
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of string? :kind seq? :min-count 2147483648 :max-count 2147483650)"]
            (mapv #(main/type-at r "length.clj" % 3) [3 5 7 9])))))
+
+(deftest repeat-retains-the-exact-value-and-known-positions
+  (let [r (checked "(defn finite {:t/sig '[:-> #{:value}]} []
+  (nth (repeat 40 :value) 39 :missing))
+(defn infinite {:t/sig '[:-> (s/tuple #{false} #{false} #{false})]} []
+  (into [] (take 3 (repeat false))))
+(defn bounded {:t/sig '[(s/int-in 2 6) :-> (s/tuple #{\"word\"} #{\"word\"})]} [n]
+  (into [] (take 2 (repeat n \"word\"))))
+(defn optional {:t/sig '[(s/int-in -1 2) :-> (s/nilable #{:value})]} [n]
+  (first (repeat n :value)))
+(defn unknown-count {:t/sig '[number? :-> #{:value :missing}]} [n]
+  (nth (repeat n :value) 0 :missing))
+(defn repeated-nil {:t/sig '[:-> nil?]} []
+  (nth (repeat 40 nil) 39 :missing))
+(defn absent {:t/sig '[:-> #{:missing}]} []
+  (nth (repeat 40 :value) 40 :missing))
+(defn may-be-empty {:t/sig '[(s/int-in -1 2) :-> #{:value}]} [n]
+  (nth (repeat n :value) 0 :missing))")
+        cells (checked "(let [direct (atom (repeat 2 \"initial\"))
+      trimmed (atom (rest (repeat 2 \"initial\")))]
+  (reset! direct (list \"next\"))
+  (reset! trimmed (repeat 2 \"next\")))")]
+    (is (= [[17 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (empty? (:diagnostics cells)) (pr-str (:diagnostics cells)))))
 
 (deftest repeatedly-checks-the-zero-arity-callback-when-it-can-run
   (let [r (checked "(first (repeatedly (fn [] \"word\")))
@@ -868,6 +893,31 @@
   (is (nil? (nth nil 4)))
   (is (thrown? IndexOutOfBoundsException (nth [:head :middle :tail] 3))))
 
+(deftest bounded-nth-reads-known-sequence-positions
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn inside {:t/sig '[(s/int-in 1 3) ::tail :-> (s/nilable string?)]} [i tail]
+  (nth (concat [:head nil \"text\"] tail) i :missing))
+(defn disjoint {:t/sig '[(s/or :head (s/int-in 0 1) :last (s/int-in 2 3)) ::tail
+                        :-> #{:head :last}]} [i tail]
+  (nth (list* :head :middle :last tail) i :missing))
+(defn nil-source {:t/sig '[boolean? (s/int-in 0 1) ::tail :-> #{:head :missing}]} [present? i tail]
+  (nth (when present? (cons :head tail)) i :missing))
+(defn partial {:t/sig '[(s/int-in 1 4) ::tail :-> #{:last :missing}]} [i tail]
+  (nth (take 2 (list* :head :last tail)) i :missing))
+(defn tail-can-end {:t/sig '[(s/int-in 0 3) ::tail :-> #{:head}]} [i tail]
+  (nth (cons :head tail) i :missing))
+(defn negative {:t/sig '[(s/int-in -1 1) ::tail :-> #{:head}]} [i tail]
+  (nth (cons :head tail) i))
+(defn absent {:t/sig '[(s/int-in 2 4) :-> string?]} [i]
+  (nth (list :head :last) i))")
+        issues (:diagnostics r)]
+    (is (= [[13 "TSP2322"] [15 "TSP330-02"] [17 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= ["index range -1 to 0 may be out of bounds for length at least 1"
+            "index range 2 to 3 is out of bounds for length 2"]
+           (mapv :message (rest issues))))))
+
 (deftest subvec-preserves-positions-length-bounds-and-checked-indices
   (let [result (checked "(nth (subvec [:head 7 \"tail\"] 1 3) 0)
 (nth (subvec [:head 7 \"tail\"] 1.9 3.0) 1)
@@ -1289,6 +1339,27 @@
            (at r 10))))
   (is (instance? clojure.lang.LazySeq (partitionv-all 2 [1 2 3]))))
 
+(deftest partition-family-keeps-complete-groups-from-a-known-prefix
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn sequence-groups {:t/sig '[::tail :-> #{\"word\"}]} [tail]
+  (nth (second (partition-all 2 (list* :head nil :next \"word\" tail))) 1))
+(defn vector-groups {:t/sig '[::tail :-> (s/tuple (s/tuple #{:head} nil?) (s/tuple #{:next} #{\"word\"}))]} [tail]
+  (into [] (take 2 (partitionv-all 2 (list* :head nil :next \"word\" tail)))))
+(defn overlapping {:t/sig '[::tail :-> #{\"word\"}]} [tail]
+  (nth (second (partition-all 3 1 (list* :head :second nil \"word\" tail))) 2))
+(defn gaps {:t/sig '[::tail :-> #{:next}]} [tail]
+  (first (second (partition 2 3 (list* :a :b :unused :next nil tail)))))
+(defn padded {:t/sig '[::tail :-> #{\"word\"}]} [tail]
+  (nth (second (partitionv 2 2 [:padding] (list* :head nil :next \"word\" tail))) 1))
+(defn bounded-width {:t/sig '[(s/int-in 2 4) ::tail :-> #{:head}]} [n tail]
+  (first (first (partition-all n (list* :head :a :b tail)))))
+(defn fixed-output {:t/sig '[(s/coll-of int? :min-count 1) :-> (s/tuple (s/tuple #{:head} #{:next}))]} [tail]
+  (into [] (partitionv 2 3 (take 4 (list* :head :next :skip tail)))))
+(defn may-be-incomplete {:t/sig '[::tail :-> int?]} [tail]
+  (nth (first (partitionv-all 3 (list* :head :mark tail))) 2 :missing))")]
+    (is (= [[18 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
 (deftest rebound-core-operations-do-not-use-built-in-sequence-shapes
   (let [r (checked "(defn sampled {:t/sig '[(s/int-in 1 3) :-> any?]} [step]
   (take-nth step [:a :b]))
@@ -1520,6 +1591,25 @@
            (mapv #(at result %) (range 2 8)))))
   (is (= ["first" nil 7] (vec (interpose nil ["first" 7])))))
 
+(deftest interpose-keeps-a-known-prefix-and-guaranteed-separators
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn first-item {:t/sig '[(s/coll-of string? :min-count 1) :-> string?]} [xs]
+  (first (interpose 42 xs)))
+(defn separator {:t/sig '[(s/coll-of int? :min-count 2) :-> #{:sep}]} [xs]
+  (second (interpose :sep xs)))
+(defn exact-length {:t/sig '[(s/coll-of int? :kind vector? :count 2) :-> (s/tuple int? #{:sep} int?)]} [xs]
+  (into [] (interpose :sep xs)))
+(defn taken-prefix {:t/sig '[::tail :-> (s/tuple #{:head} nil? #{\"value\"})]} [xs]
+  (into [] (take 3 (interpose nil (concat [:head \"value\"] xs)))))
+(defn ranged {:t/sig '[(s/int-in 1 3) ::tail :-> #{:sep \"value\"}]} [i xs]
+  (nth (interpose :sep (list* :head \"value\" xs)) i :missing))
+(defn literal-string {:t/sig '[:-> #{:sep}]} []
+  (second (interpose :sep \"ab\")))
+(defn possibly-absent {:t/sig '[(s/coll-of int? :min-count 1) :-> #{:sep}]} [xs]
+  (second (interpose :sep xs)))")]
+    (is (= [[16 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
 (deftest concat-combines-element-types-and-length-bounds
   (let [r (checked "(concat)
 (concat nil [] [\"sql\"] [1 2])
@@ -1589,6 +1679,32 @@
   (first (conj (concat [:head] tail) :new)))")]
     (is (= [[18 "TSP2322"] [20 "TSP2322"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest sequence-prefixes-survive-construction-and-slicing
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn from-cons {:t/sig '[::tail :-> #{:head}]} [tail]
+  (first (cons :head tail)))
+(defn from-list {:t/sig '[::tail :-> nil?]} [tail]
+  (second (list* :head nil tail)))
+(defn take-prefix {:t/sig '[::tail :-> (s/tuple #{:head} nil?)]} [tail]
+  (into [] (take 2 (concat [:head nil \"third\"] tail))))
+(defn take-beyond-prefix {:t/sig '[::tail :-> #{:head}]} [tail]
+  (first (take 10 (concat [:head] tail))))
+(defn take-bounded {:t/sig '[(s/int-in 2 4) ::tail :-> #{:second}]} [n tail]
+  (second (take n (list* :first :second :third tail))))
+(defn split-prefix {:t/sig '[::tail :-> #{:head}]} [tail]
+  (first (first (split-at 4 (cons :head tail)))))
+(defn split-tail {:t/sig '[::tail :-> #{\"third\"}]} [tail]
+  (first (second (split-at 2 (concat [:head nil \"third\"] tail)))))
+(defn split-vector {:t/sig '[::tail :-> (s/tuple #{:head} nil?)]} [tail]
+  (first (splitv-at 2 (list* :head nil tail))))
+(defn prepend-to-a-taken-prefix
+  {:t/sig '[(s/coll-of int? :kind vector? :min-count 1) :-> #{:second}]}
+  [tail] (nth (cons :extra (take 3 (list* :first :second tail))) 2))
+(defn suffix-is-variable {:t/sig '[::tail :-> #{:head}]} [tail]
+  (first (take-last 1 (cons :head tail))))")]
+    (is (= [[23 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
 (deftest group-by-preserves-nonempty-values-and-optional-keys
@@ -1797,6 +1913,25 @@
         (pr-str (:diagnostics result))))
   (is (= [:head] (vec (drop-last 2 [:head :middle :tail]))))
   (is (empty? (drop-last 4 [:head :middle :tail]))))
+
+(deftest trimming-a-variable-tail-keeps-guaranteed-prefix-positions
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn fixed {:t/sig '[::tail :-> #{\"kept\"}]} [xs]
+  (second (drop-last 1 (list* :head \"kept\" :spare xs))))
+(defn small-range {:t/sig '[(s/int-in 0 2) ::tail :-> nil?]} [n xs]
+  (nth (drop-last n (list* :head nil :spare xs)) 1 :missing))
+(defn wide-range {:t/sig '[(s/int-in 2 19) (s/coll-of int? :min-count 20) :-> #{\"kept\"}]} [n xs]
+  (second (drop-last n (list* :head \"kept\" xs))))
+(defn maybe-empty {:t/sig '[::tail :-> (s/nilable #{:head})]} [xs]
+  (first (butlast (cons :head xs))))
+(defn exact-output {:t/sig '[(s/coll-of int? :min-count 1) :-> (s/tuple #{:head} nil?)]} [xs]
+  (into [] (drop-last (take 3 (list* :head nil xs)))))
+(defn ranged-index {:t/sig '[(s/int-in 0 2) ::tail :-> (s/nilable #{:head})]} [i xs]
+  (nth (butlast (list* :head nil :spare xs)) i :missing))
+(defn unknown-size {:t/sig '[number? ::tail :-> #{:head}]} [n xs]
+  (first (drop-last n (cons :head xs))))")]
+    (is (= [[16 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
 
 (deftest mapv-keeps-the-shortest-input-length
   (let [r (checked "(mapv inc [1 2])
@@ -2518,7 +2653,7 @@
 (into [] (take-nth 0) [1])
 (into [] (take-nth 0) [])")]
     (is (= ["\"word\"" "(s/coll-of int? :kind seq? :min-count 3 :max-count 3)"
-            "string?" "nil?" "(s/coll-of int? :kind vector? :min-count 3 :max-count 3)"]
+            "\"same\"" "nil?" "(s/coll-of int? :kind vector? :min-count 3 :max-count 3)"]
            (mapv #(at r %) (range 2 7))))
     (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"] [10 "TSP2554"] [11 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
@@ -2572,6 +2707,27 @@
         (pr-str (:diagnostics result))))
   (is (= [[:head :two :four] [:head :three]] (mapv #(vec (take-nth % [:head :one :two :three :four])) [2 3])))
   (is (= [:head :head :head] (vec (take 3 (take-nth -2 [:head :tail]))))))
+
+(deftest take-nth-keeps-strided-prefixes-with-a-variable-tail
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn positive {:t/sig '[::tail :-> #{\"word\"}]} [tail]
+  (second (take-nth 2 (list* :head :skip \"word\" tail))))
+(defn small-range {:t/sig '[(s/int-in 2 4) ::tail :-> #{:two :three}]} [stride tail]
+  (second (take-nth stride (list* :head :skip :two :three tail))))
+(defn wide-range {:t/sig '[(s/int-in 2 19) ::tail :-> #{:head}]} [stride tail]
+  (first (take-nth stride (cons :head tail))))
+(defn repeat-first {:t/sig '[(s/int-in -4 1) ::tail :-> #{:head}]} [stride tail]
+  (first (take-nth stride (cons :head tail))))
+(defn unknown-step {:t/sig '[number? ::tail :-> #{:head}]} [stride tail]
+  (first (take-nth stride (cons :head tail))))
+(defn exact-output {:t/sig '[::tail :-> (s/tuple #{:head})]} [tail]
+  (into [] (take-nth 5 (take 3 (list* :head :skip tail)))))
+(defn ranged-index {:t/sig '[(s/int-in 0 2) ::tail :-> #{:head \"word\"}]} [i tail]
+  (nth (take-nth 2 (list* :head :skip \"word\" tail)) i :missing))
+(defn maybe-short {:t/sig '[::tail :-> int?]} [tail]
+  (nth (take-nth 2 (cons :head tail)) 1 :missing))")]
+    (is (= [[18 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
 
 (deftest take-nth-transducer-refines-bounded-strides
   (let [r (checked "(s/def ::items (s/coll-of keyword? :kind vector? :min-count 20 :max-count 30))
@@ -2668,10 +2824,27 @@
 (count (interleave [:a :b] #_(t/cast (s/coll-of keyword? :kind seq? :min-count 1 :max-count 1)) (repeat :sep)))")]
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
     (is (= ["4" ":b" ":inline" ":tag" "3" "nil?"
-            "(s/coll-of keyword? :kind seq? :min-count 2)" "258" "2" "2"]
+            "(s/coll-of keyword? :kind seq? :min-count 32)" "258" "2" "2"]
            (mapv #(at r %) (range 2 12)))))
   (is (= [:a [:inline 0] :b [:inline 0]] (vec (interleave [:a :b] (repeat [:inline 0])))))
   (is (= [1 :sep :tag] (vec (interleave [1 2] (repeat :sep) (repeat 1 :tag))))))
+
+(deftest interleave-keeps-guaranteed-positions-with-variable-lengths
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn from-prefixes {:t/sig '[::tail ::tail :-> #{\"word\"}]} [left right]
+  (nth (interleave (list* :left :next left) (list* nil \"word\" right)) 3 :missing))
+(defn typed-columns {:t/sig '[(s/coll-of string? :min-count 2) (s/coll-of int? :min-count 2) :-> int?]} [left right]
+  (nth (interleave left right) 3 :missing))
+(defn fixed-output {:t/sig '[(s/coll-of int? :min-count 2) :-> (s/tuple #{:left} int? #{:next} int?)]} [right]
+  (into [] (interleave [:left :next] right)))
+(defn infinite-column {:t/sig '[::tail :-> (s/tuple #{:sep} nil? #{:sep} #{\"word\"})]} [tail]
+  (into [] (take 4 (interleave (repeat :sep) (list* nil \"word\" tail)))))
+(defn ranged {:t/sig '[(s/int-in 1 3) ::tail ::tail :-> #{:right :next}]} [i left right]
+  (nth (interleave (list* :left :next left) (list* :right :last right)) i :missing))
+(defn possibly-empty {:t/sig '[::tail :-> #{:left}]} [right]
+  (first (interleave [:left] right)))")]
+    (is (= [[14 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
 
 (deftest keep-removes-nil-and-retains-false-and-known-positions
   (let [r (checked "(first (keep identity [nil false \"word\"]))
@@ -3145,14 +3318,36 @@
 (inc (first (cycle [\"bad\"])))
 (cycle 42)
 (cycle [] :extra)")]
-    (is (= ["string?" "(s/coll-of int? :kind seq? :min-count 2)"
+    (is (= ["\"word\"" "(s/coll-of int? :kind seq? :min-count 16)"
             "(s/coll-of t/never :kind seq? :max-count 0)" "nil?"
-            "(s/coll-of int? :kind seq? :min-count 1 :max-count 8)"]
+            "(s/coll-of int? :kind seq? :min-count 8 :max-count 8)"]
            (mapv #(at r %) (range 2 7))))
     (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= [1 2 1 2 1 2] (vec (take 6 (cycle [1 2])))))
   (is (thrown? IllegalArgumentException (cycle 42))))
+
+(deftest cycle-keeps-periodic-positions-within-a-bounded-prefix
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn repeated-position {:t/sig '[:-> nil?]} []
+  (nth (cycle [:head nil]) 11 :missing))
+(defn repeated-tuple {:t/sig '[:-> (s/tuple #{:head} nil? #{:head} nil? #{:head})]} []
+  (into [] (take 5 (cycle [:head nil]))))
+(defn ranged {:t/sig '[(s/int-in 3 5) :-> (s/nilable #{:head})]} [i]
+  (nth (cycle [:head nil]) i :missing))
+(defn known-start {:t/sig '[::tail :-> #{\"word\"}]} [tail]
+  (nth (cycle (list* :head \"word\" tail)) 1 :missing))
+(defn maybe-empty {:t/sig '[boolean? :-> #{0 4}]} [present?]
+  (count (take 4 (cycle (when present? [:head])))))
+(defn generic-length {:t/sig '[(s/coll-of int? :min-count 1) :-> #{7}]} [xs]
+  (count (take 7 (cycle xs))))
+(defn unknown-period {:t/sig '[::tail :-> #{:head}]} [tail]
+  (nth (cycle (list* :head nil tail)) 2))")
+        rebound (checked "(with-redefs [cycle (fn [_] [:changed])]
+  (cycle [:head]))")]
+    (is (= [[16 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= "t/unknown" (main/type-at rebound "length.clj" 3 3)))))
 
 (deftest take-last-keeps-the-suffix-and-returns-nil-when-empty
   (let [r (checked "(first (take-last 1 [1 \"word\"]))

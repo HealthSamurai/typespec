@@ -2914,7 +2914,7 @@
 
 (defn- member-element [member]
   (case (:t member)
-    :coll (:of member)
+    :coll (or (:seqable-element member) (:of member))
     (:nil :never) t/never
     :map-of (t/prim :vector)
     :map (if (:map-index member) (t/prim :vector) t/unknown)
@@ -3010,6 +3010,11 @@
 (defn- iterate-seed [member]
   (when (= "clojure.lang.Iterate" (:jvm-class member)) (:iterate-seed member)))
 
+(def ^:private sequence-prefix-limit 16)
+
+(defn- append-sequence-prefix [prefix items]
+  (if items (into prefix (take (- sequence-prefix-limit (count prefix))) items) prefix))
+
 (defn- sequence-prefix-items [member]
   (when-let [items (:prefix-items member)]
     (when (and (= :seq (:kind member)) (<= (count items) (get member :min-count 0)))
@@ -3074,14 +3079,22 @@
                     hi (when max-count (max 0 (- max-count skip)))
                     tail (cond
                            (and nullable? (= 0 hi)) t/nil-t
-                           items (assoc (t/tuple (subvec items (min skip (count items)))) :kind :seq)
+                           items (let [selected (subvec items (min skip (count items)))
+                                       type (assoc (t/tuple selected) :kind :seq)]
+                                   (cond-> type
+                                     (and (seq selected) (= :coll (:t member)) (:seqable-element member))
+                                     (assoc :of (:of member) :seqable-element (:seqable-element member))))
                            :else (cond-> (length/with-bounds {:t :coll :kind :seq
                                                             :of (if (= 0 hi)
                                                                   t/never
                                                                   (or (:of (map-entry-sequence member))
-                                                                      (member-element member)))}
+                                                                      (if (= :coll (:t member))
+                                                                        (:of member)
+                                                                        (member-element member))))}
                                                            (if nullable? (max lo 1) lo) hi)
                                    (and entry-map (zero? skip)) (assoc :entry-map entry-map)
+                                   (and (= :coll (:t member)) (not= 0 hi) (:seqable-element member))
+                                   (assoc :seqable-element (:seqable-element member))
                                    (and prefix (< skip (count prefix))) (assoc :prefix-items (subvec prefix (int skip)))))]
                 (if (and nullable? (zero? lo)) (t/union tail t/nil-t) tail)))))
    (t/assumption ty)))
@@ -10694,6 +10707,11 @@
       (string? (:val member))
       (array-component member)))
 
+(defn- indexed-nth-source? [member]
+  (or (indexed-get-source? member)
+      (ordered-reduction-items member)
+      (sequence-prefix-items member)))
+
 (defn- indexed-get-index [member value]
   (when ((if (vector-member? member) integer? number?) value)
     (lookup-index value)))
@@ -10722,15 +10740,20 @@
     (let [[minimum maximum] (sequence-member-bounds member)
           start (max 0 lo)
           value (when (and (<= start hi) (or (nil? maximum) (< start maximum)))
-                  (cond
-                    (array-component member) (array-read-type member)
-                    (:items member) (apply t/union (subvec (:items member) start (min (inc' hi) maximum)))
-                    :else (elem-type ctx member)))
+                  (if (array-component member)
+                    (array-read-type member)
+                    (if-let [items (or (:items member) (sequence-prefix-items member))]
+                      (let [limit (inc' hi)
+                            end (if maximum (min limit maximum) limit)]
+                        (if (<= end (count items))
+                          (apply t/union (subvec items start end))
+                          (elem-type ctx member)))
+                      (elem-type ctx member))))
           missed (when (and (not guarded?) (or (neg? lo) (>= hi minimum))) not-found)]
       (t/union (or value t/never) (or missed t/never)))))
 
 (defn- indexed-interval-miss [member [lo hi]]
-  (when (indexed-get-source? member)
+  (when (indexed-nth-source? member)
     (let [[_ maximum] (sequence-member-bounds member)]
       (cond
         (or (neg? hi) (and maximum (>= (max 0 lo) maximum))) :absent
@@ -10752,7 +10775,10 @@
 
 (defn- read-indexed-position-ranges [ctx operator source index index-type members not-found]
   (when (and (not (:guards-disabled? ctx)) (stable-proof-var? (:env ctx) operator))
-    (when (every? #(or (indexed-get-source? %) (= :nil (:t %))) members)
+    (when (every? (if (= 'clojure.core/nth operator)
+                    #(or (indexed-nth-source? %) (= :nil (:t %)))
+                    #(or (indexed-get-source? %) (= :nil (:t %))))
+                  members)
       (let [indices (vec (take (inc map-path-budget) (t/members (:env ctx) index-type)))
             intervals (when (some :int-range indices) (mapv fixed-integer-interval indices))
             guards (::index-below-count ctx)]
@@ -11191,7 +11217,8 @@
   (apply t/union (for [member (t/members (:env ctx) ty)]
                    (cond (= :map (:t member)) (t/prim :map)
                          (or (:items member) (length/constrained? member))
-                         (assoc (dissoc member :items :prefix-items :min-count :max-count :entry-map) :of t/unknown)
+                         (assoc (dissoc member :items :prefix-items :seqable-element :min-count :max-count :entry-map)
+                                :of t/unknown)
                          :else member))))
 
 (defn- literal-map-key-type? [ty]
@@ -12925,14 +12952,23 @@
            (for [member (t/members (:env ctx) source)
                  :let [member (or (map-entry-sequence member) member)
                        [lo hi] (sequence-member-bounds member)
+                       known-tail (when-not (or (:platform member) (t/assumption member))
+                                    (sequence-prefix-items member))
                        tail-items (or (:items member)
                                       (when (and (= lo hi) (<= lo 64))
-                                        (vec (repeat lo (member-element member)))))
+                                        (into (or known-tail [])
+                                              (repeat (- lo (count known-tail)) (member-element member)))))
                        items (when tail-items (into prefix tail-items))
+                       prefix-items (when-not items
+                                      (let [front (if (<= size sequence-prefix-limit)
+                                                    prefix
+                                                    (append-sequence-prefix [] prefix))]
+                                        (append-sequence-prefix front known-tail)))
                        element (if items (apply t/union items)
                                    (apply t/union (member-element member) prefix))]]
              (cond-> (length/with-bounds (coll-of :seq element) (+' size lo) (when hi (+' size hi)))
-               items (assoc :items items))))))
+               items (assoc :items items)
+               prefix-items (assoc :prefix-items prefix-items))))))
 
 (defn- check-prefixed-sequence [ctx node head]
   (let [args (args-of node)
@@ -14425,17 +14461,19 @@
   (let [member (or (map-entry-sequence source) source)
         [lo hi] (sequence-member-bounds member)
         upper (if limit (if hi (min hi limit) limit) hi)
-        items (when (and limit (:items member))
-                (let [items (:items member)]
-                  (if from-end?
-                    (subvec items (- (count items) (int upper)))
-                    (subvec items 0 (int upper)))))
+        prefix (when (and limit (not from-end?)) (sequence-prefix-items member))
+        known-items (or (:items member) (when (and prefix (<= upper (count prefix))) prefix))
+        items (when (and limit known-items)
+                (if from-end?
+                  (subvec known-items (- (count known-items) (int upper)))
+                  (subvec known-items 0 (int upper))))
         element (cond (= 0 upper) t/never
                       items (apply t/union items)
                       :else (member-element member))
         lower (if limit (min lo limit) 0)]
     (cond-> (length/with-bounds (coll-of :seq element) lower upper)
-      items (assoc :items items))))
+      items (assoc :items items)
+      (and prefix (nil? items)) (assoc :prefix-items prefix))))
 
 (defn- seq-or-nil [result]
   (let [[lower upper] (length/bounds result)]
@@ -14559,7 +14597,8 @@
                             (limited-sequence ctx true source limit)))))
 
 (defn- split-sequence-at [ctx prefix-kind member limit]
-  (t/tuple [(assoc (limited-sequence ctx false member limit) :kind prefix-kind)
+  (t/tuple [(cond-> (assoc (limited-sequence ctx false member limit) :kind prefix-kind)
+              (= :vector prefix-kind) (dissoc :prefix-items))
             (skipped-sequence ctx member limit false)]))
 
 (defn- check-split-sequence [ctx node head prefix-kind]
@@ -14640,6 +14679,16 @@
                      :kind :seq)
               (length/with-bounds (coll-of :seq element) lower upper))))))))
 
+(defn- repeated-sequence [element lower upper]
+  (let [element (if (= 0 upper) t/never (dissoc element :fresh))
+        shape (coll-of :seq element)
+        result (cond-> (length/with-bounds shape lower upper)
+                 (not= element (:of shape)) (assoc :seqable-element element))
+        slots (min lower sequence-prefix-limit)]
+    (if (pos? slots)
+      (assoc result (if (= slots upper) :items :prefix-items) (vec (repeat slots element)))
+      result)))
+
 (defmethod special 'repeat [ctx node _]
   (let [[amount _ :as args] (args-of node)
         [n :as types] (mapv #(eff ctx (infer ctx %)) args)
@@ -14650,7 +14699,7 @@
        (do (report! ctx node "TSP2554" "repeat expects 1 or 2 arguments") t/unknown)
 
        (some #{t/never} types) t/never
-       (= 1 arity) (length/with-bounds (coll-of :seq n) 1 nil)
+       (= 1 arity) (repeated-sequence n sequence-prefix-limit nil)
 
        :else
        (let [env (:env ctx)
@@ -14662,7 +14711,7 @@
 
            (number? value)
            (if-some [size (try (max 0 (long value)) (catch IllegalArgumentException _ nil))]
-             (length/with-bounds (coll-of :seq (if (zero? size) t/never element)) size size)
+             (repeated-sequence element size size)
              (do (report! ctx amount "TSP2345" "repeat count cannot be converted to a Java long")
                  t/never))
 
@@ -14670,8 +14719,8 @@
            (if-let [[lo hi] (when (and (not (:guards-disabled? ctx))
                                        (stable-proof-var? env 'clojure.core/repeat))
                               (fixed-integer-bounds ctx n true))]
-             (length/with-bounds (coll-of :seq (if (pos? hi) element t/never)) (max 0 lo) (max 0 hi))
-             (coll-of :seq element)))))
+             (repeated-sequence element (max 0 lo) (max 0 hi))
+             (repeated-sequence element 0 nil)))))
      (some t/assumption types))))
 
 (defn- ceiling-sequence-limit [ctx amount]
@@ -14775,25 +14824,31 @@
 
 (defn- take-nth-member [member step positive?]
   (let [[lo hi] (sequence-member-bounds member)
-        items (:items member)
-        selected (when (and items step (pos? step))
-                   (into [] (keep-indexed #(when (zero? (rem %1 step)) %2)) items))
+        positions (or (:items member) (sequence-prefix-items member))
+        first-item (first positions)
         lower (or (partition-count lo step) (min 1 lo))
         upper (or (partition-count hi step) (when positive? hi))
+        selected (if (and positions step (pos? step))
+                   (into [] (take-nth step) positions)
+                   (when first-item [first-item]))
+        items (when (and selected (= upper (count selected))) selected)
         element (cond
                   (= 0 upper) t/never
-                  selected (apply t/union selected)
-                  (and (= 0 step) (seq items)) (first items)
+                  items (apply t/union items)
+                  (and (= 0 step) first-item) first-item
                   :else (member-element member))]
     (cond-> (length/with-bounds (coll-of :seq element) lower upper)
-      selected (assoc :items selected))))
+      items (assoc :items items)
+      (and selected (nil? items)) (assoc :prefix-items selected))))
 
 (defn- take-nth-between [member minimum maximum]
   (let [[lo hi] (sequence-member-bounds member)
         lower (partition-count lo maximum)
         upper (partition-count hi (max 1 minimum))
-        selected (length/with-bounds (coll-of :seq (if (= 0 upper) t/never (member-element member)))
-                                     lower upper)]
+        first-item (first (or (:items member) (sequence-prefix-items member)))
+        selected (cond-> (length/with-bounds (coll-of :seq (if (= 0 upper) t/never (member-element member)))
+                                            lower upper)
+                   first-item (assoc :prefix-items [first-item]))]
     (if (zero? minimum)
       (t/union (take-nth-member member 0 false) selected)
       selected)))
@@ -14841,6 +14896,14 @@
   (let [chunk (assoc (t/tuple items) :kind kind)]
     (if (= :seq kind) (lazy-seq-shape chunk) chunk)))
 
+(defn- partition-prefix [kind member size step]
+  (when (and size (pos? size) step (pos? step))
+    (when-let [items (sequence-prefix-items member)]
+      (when (<= size (count items))
+        (mapv (fn [start]
+                (partition-chunk kind (subvec items (int start) (int (+ start size)))))
+              (range 0 (inc (- (count items) size)) step))))))
+
 (defn- partition-all-type [chunk-kind ctx source size step _ [[_ size-upper] [step-lower step-upper]]]
   (let [width (or size size-upper)]
     (t/with-assumption
@@ -14854,6 +14917,8 @@
                         maximum (partition-count hi (or step-lower step))
                         positions (some->> (fixed-partitions (:items member) size step)
                                            (mapv (partial partition-chunk chunk-kind)))
+                        prefix (when-not positions (partition-prefix chunk-kind member size step))
+                        positions (or positions (when (= maximum (count prefix)) prefix))
                         chunk (cond
                                 (= 0 hi) t/never
                                 positions (apply t/union positions)
@@ -14863,7 +14928,8 @@
                                                           (cond (and width hi) (min width hi) width width :else hi)))]]
               (cond-> (length/with-bounds (coll-of :seq (if (= :seq chunk-kind) (lazy-seq-shape chunk) chunk))
                                          minimum maximum)
-                positions (assoc :items positions))))
+                positions (assoc :items positions)
+                (and prefix (nil? positions)) (assoc :prefix-items prefix))))
      (t/assumption source))))
 
 (defn- full-partition-count [length size step]
@@ -14917,6 +14983,8 @@
                                     (conj (if bad-padding?
                                             t/unknown
                                             (padded-partition-chunk kind ctx (first incomplete) size pad))))))
+                    prefix (when-not positions (partition-prefix kind member size step))
+                    positions (or positions (when (= maximum (count prefix)) prefix))
                     width (some-> size (max 0))
                     element (cond-> (member-element member)
                               pad-possible? (t/union (elem-type ctx pad)))
@@ -14932,7 +15000,8 @@
                 (when bad-padding?
                   (report! ctx pad-node "TSP2345" (str head " cannot sequence padding " (t/show bad-pad))))
                 (cond-> (length/with-bounds (coll-of :seq (if (= :seq kind) (lazy-seq-shape chunk) chunk)) minimum maximum)
-                  positions (assoc :items positions)))))
+                  positions (assoc :items positions)
+                  (and prefix (nil? positions)) (assoc :prefix-items prefix)))))
      (or (t/assumption source) (t/assumption pad)))))
 
 (defn- positive-partition-bounds [ctx size-type step-type size step]
@@ -15015,6 +15084,14 @@
     (= 1 upper) element
     :else (t/union element separator)))
 
+(defn- interposed-prefix [member element separator size]
+  (let [prefix (sequence-prefix-items member)]
+    (mapv (fn [index]
+            (if (even? index)
+              (get prefix (quot index 2) element)
+              separator))
+          (range (min sequence-prefix-limit size)))))
+
 (defmethod special 'interpose [ctx node _]
   (let [[_ coll :as args] (args-of node)
         [separator-type source :as types] (mapv #(eff ctx (infer ctx %)) args)]
@@ -15028,18 +15105,25 @@
       :else
       (if-let [invalid (unsupported-sequence-member ctx source)]
         (do (report! ctx coll "TSP2345" (str "interpose cannot sequence " (t/show invalid))) t/unknown)
-        (t/with-assumption
-         (apply t/union
-                (for [member (t/members (:env ctx) source)
-                      :let [element (elem-type ctx member)
-                            [lo hi] (if (= t/never element) [0 0] (sequence-member-bounds member))
-                            items (when-let [positions (:items member)]
-                                    (vec (interpose (dissoc separator-type :fresh) positions)))
-                            output (interposed-element element separator-type hi)]]
-                  (lazy-seq-shape
-                   (cond-> (length/with-bounds (coll-of :seq output) (interposed-length lo) (interposed-length hi))
-                     items (assoc :items items)))))
-         (t/assumption source))))))
+        (let [separator (dissoc separator-type :fresh)]
+          (t/with-assumption
+           (apply t/union
+                  (for [member (t/members (:env ctx) source)
+                        :let [element (elem-type ctx member)
+                              [lo hi] (if (= t/never element) [0 0] (sequence-member-bounds member))
+                              lower (interposed-length lo)
+                              upper (interposed-length hi)
+                              positions (when-let [items (:items member)]
+                                          (vec (interpose separator items)))
+                              prefix (when (and (nil? positions) (pos? lower) (not (:platform member)))
+                                       (interposed-prefix member element separator lower))
+                              items (or positions (when (= upper (count prefix)) prefix))
+                              output (interposed-element element separator-type hi)]]
+                    (lazy-seq-shape
+                     (cond-> (length/with-bounds (coll-of :seq output) lower upper)
+                       items (assoc :items items)
+                       (and prefix (nil? items)) (assoc :prefix-items prefix)))))
+           (t/assumption source)))))))
 
 (defn- last-position-type [ctx member unbounded-result]
   (let [[lo hi] (sequence-member-bounds member)
@@ -15089,12 +15173,18 @@
         [lo hi] (if (= t/never element) [0 0] (sequence-member-bounds member))
         minimum (if n (max 0 (-' lo n)) 0)
         maximum (if (and n hi) (max 0 (-' hi n)) hi)
-        items (when (and n (:items member)) (subvec (:items member) 0 (int maximum)))
+        prefix (when (pos? minimum)
+                 (when-let [known (sequence-prefix-items member)]
+                   (subvec known 0 (int (min minimum (count known))))))
+        items (if (and n (:items member))
+                (subvec (:items member) 0 (int maximum))
+                (when (= maximum (count prefix)) prefix))
         output (cond (= 0 maximum) t/never
                      items (apply t/union items)
                      :else element)]
     (cond-> (length/with-bounds (coll-of kind output) minimum maximum)
-      items (assoc :items items))))
+      items (assoc :items items)
+      (and prefix (nil? items)) (assoc :prefix-items prefix))))
 
 (defmethod special 'butlast [ctx node _]
   (let [args (args-of node)
@@ -15116,7 +15206,10 @@
                     (cond
                       (= 0 hi) t/nil-t
                       (pos? lo) prefix
-                      :else (t/union (length/with-bounds prefix 1 hi) t/nil-t))))))
+                      :else (let [first-item (first (sequence-prefix-items member))]
+                              (t/union (cond-> (length/with-bounds prefix 1 hi)
+                                         first-item (assoc :prefix-items [first-item]))
+                                       t/nil-t)))))))
        (t/assumption source)))))
 
 (defmethod special 'pop [ctx node _]
@@ -15164,11 +15257,14 @@
              (bounded-sequence-cut ctx source bounds
                                    #(trim-tail-type ctx :seq %1 %2)
                                    (fn [member lo hi]
-                                     (split-part-bounds (trim-tail-type ctx :seq member hi)
-                                                        (trim-tail-type ctx :seq member lo))))
+                                     (let [shortest (trim-tail-type ctx :seq member hi)
+                                           longest (trim-tail-type ctx :seq member lo)
+                                           prefix (or (:items shortest) (:prefix-items shortest))]
+                                       (cond-> (split-part-bounds shortest longest)
+                                         (seq prefix) (assoc :prefix-items (append-sequence-prefix [] prefix))))))
              (apply t/union
                     (map #(trim-tail-type ctx :seq % n) (t/members (:env ctx) source))))
-           (or (t/assumption source) (when bounds (t/assumption (first types))))))))))
+           (or (t/assumption source) (when (and coll (or n bounds)) (t/assumption (first types))))))))))
 
 (defn- check-map-relation [ctx node head result]
   (let [[coll selector :as args] (args-of node)
@@ -15358,14 +15454,25 @@
          (or (t/assumption p) (t/assumption source)))))))
 
 (defn- direct-repeat-element [ctx node source]
-  (let [[head value] (:children node)]
+  (let [head (first (:children node))]
     (when (and (= 'repeat (builtin-head ctx node))
                (= 'clojure.core/repeat (guard-symbol ctx head))
                (= 2 (count (:children node)))
                (empty? (:directives head)) (not (env/raw-tag-node head))
                (not (env/raw-tag-node node))
                (= :coll (:t source)) (not (:platform source)))
-      (or (equality-literal-type value) (:of source)))))
+      (member-element source))))
+
+(defn- interleaved-positions [sources parts repeat-elements size]
+  (let [width (count sources)
+        columns (mapv (fn [index source part]
+                        [(or (:items source) (sequence-prefix-items source))
+                         (or (get repeat-elements index) (:element part))])
+                      (range width) sources parts)]
+    (mapv (fn [offset]
+            (let [[items fallback] (nth columns (rem offset width))]
+              (get items (quot offset width) fallback)))
+          (range size))))
 
 (defmethod special 'interleave [ctx node _]
   (let [args (args-of node)
@@ -15391,14 +15498,15 @@
             lo (*' width row-lower)
             hi (when-let [limits (seq (keep :upper row-parts))] (*' width (apply min limits)))
             positions (mapv :items normalized)
-            items (cond
-                    (every? some? positions) (vec (apply interleave positions))
-                    (and (some some? repeat-elements) (= lo hi) (<= lo map-path-budget))
-                    (vec (apply interleave
-                                (map (fn [known repeated {:keys [element]}]
-                                       (or (some->> known (take row-lower))
-                                           (repeat row-lower (or repeated element))))
-                                     positions repeat-elements parts))))
+            fixed-sources? (every? some? positions)
+            known-size (when-not fixed-sources?
+                         (cond
+                           (and (= lo hi) (<= lo map-path-budget) (some some? repeat-elements)) lo
+                           (and (pos? lo) (not-any? :platform normalized)) (min lo sequence-prefix-limit)))
+            known (when known-size (interleaved-positions normalized parts repeat-elements known-size))
+            items (if fixed-sources?
+                    (vec (apply interleave positions))
+                    (when (= hi known-size) known))
             element (cond
                       (= 0 hi) t/never
                       items (apply t/union items)
@@ -15406,7 +15514,8 @@
         (t/with-assumption
          (lazy-seq-shape
           (cond-> (length/with-bounds (coll-of :seq element) lo hi)
-            items (assoc :items items)))
+            items (assoc :items items)
+            (and known (nil? items)) (assoc :prefix-items known)))
          (some t/assumption sources))))))
 
 (defmethod special 'cycle [ctx node _]
@@ -15415,11 +15524,19 @@
      (apply t/union
             (for [member (t/members (:env ctx) (eff ctx source))
                   :let [member (or (map-entry-sequence member) member)
-                        [lo hi] (sequence-member-bounds member)]]
+                        [lo hi] (sequence-member-bounds member)
+                        nonempty? (and (pos? lo) (not (:platform member)))
+                        items (when nonempty? (ordered-reduction-items member))
+                        prefix (when nonempty?
+                                 (if (seq items)
+                                   (into [] (take sequence-prefix-limit) (cycle items))
+                                   (sequence-prefix-items member)))]]
               (cond
                 (= t/never member) t/never
                 (= 0 hi) (length/with-bounds (coll-of :seq t/never) 0 0)
-                :else (length/with-bounds (coll-of :seq (member-element member)) lo nil))))
+                :else (cond-> (length/with-bounds (coll-of :seq (member-element member))
+                                                  (if nonempty? (max lo sequence-prefix-limit) lo) nil)
+                        prefix (assoc :prefix-items prefix)))))
      (t/assumption source))
     t/unknown))
 
@@ -15507,8 +15624,8 @@
               items (ordered-reduction-items member)
               known (when-not (or (:platform member) (t/assumption member))
                       (or items (sequence-prefix-items member)))
-              prefix (into prefix (take (- 16 (count prefix))) known)]
-          (if (and items known (< (count prefix) 16))
+              prefix (append-sequence-prefix prefix known)]
+          (if (and items known (< (count prefix) sequence-prefix-limit))
             (recur (next remaining) prefix)
             (not-empty prefix))))
       (not-empty prefix))))
@@ -16995,7 +17112,8 @@
 
      (and (= :coll (:t acc) (:t step)) (= (:kind acc) (:kind step))
           (= (:list-kind? acc) (:list-kind? step)))
-     (update (dissoc acc :items :prefix-items :min-count :max-count :entry-map :iterate-seed) :of t/union (:of step))
+     (update (dissoc acc :items :prefix-items :seqable-element :min-count :max-count :entry-map :iterate-seed)
+             :of t/union (:of step))
 
      :else
      (let [joined (t/union acc step)]
@@ -17858,7 +17976,8 @@
         (if (some #{t/never} items)
           t/never
           (append-to-vectors ctx target members (t/tuple items))))
-      (= :coll (:t member)) (assoc (dissoc (forget-list-kind member) :items :prefix-items :min-count :max-count :entry-map :iterate-seed)
+      (= :coll (:t member)) (assoc (dissoc (forget-list-kind member) :items :prefix-items :seqable-element
+                                          :min-count :max-count :entry-map :iterate-seed)
                                    :of (apply t/union (:of member) (map widen types)))
       :else target)))
 
@@ -19278,7 +19397,8 @@
              (for [member (t/members (:env ctx) target)
                    :let [m (source-record-shape (:env ctx) member)]]
                (case (:t m)
-                 :coll (let [result (update (dissoc (forget-list-kind m) :fresh :items :prefix-items :min-count :max-count :entry-map :iterate-seed)
+                 :coll (let [result (update (dissoc (forget-list-kind m) :fresh :items :prefix-items :seqable-element
+                                                    :min-count :max-count :entry-map :iterate-seed)
                                             :of t/union out)]
                          (if output
                            (let [[target-min target-max] (length/bounds m)
@@ -19427,7 +19547,7 @@
       :map-of (dissoc ty :min-count :max-count :fresh)
       :coll (if (and (= :never (:t (:of ty))) (:kind ty))
               (t/prim (:kind ty))
-              (dissoc ty :items :prefix-items :min-count :max-count :fresh :entry-map :iterate-seed))
+              (dissoc ty :items :prefix-items :seqable-element :min-count :max-count :fresh :entry-map :iterate-seed))
       :union (apply t/union (map initial-cell-content (:types ty)))
       (widen (dissoc ty :fresh :items :min-count :max-count :array-length :exact-array? :java-boxed-class
                      :java-element-class :java-element-nullness :java-element-upper-bound :java-element-value :java-x509-factory? :seqable-element

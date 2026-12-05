@@ -3858,6 +3858,8 @@
                  (and (= 1 (count params)) (not (or rest kwargs))))
                fits)))
 
+(declare ^:private floating-arithmetic-result)
+
 (defn- failed-call-result [ctx node fits arg-nodes arg-types all]
   ;; Incomplete evidence is not a mismatch. Prefer a candidate whose known
   ;; arguments fit, but still emit its uncertainty.
@@ -3889,7 +3891,10 @@
                             problem))]
           (apply report! ctx pn code msg (mapcat identity extra)))
         (let [possible (distinct (concat incomplete nil-compatible))
-              returns (distinct (map :ret (if (seq possible) (map #(nth fits %) possible) fits)))]
+              candidates (if (seq possible) (map #(nth fits %) possible) fits)
+              returns (distinct (map (fn [{:keys [ret] operator ::arithmetic-operator}]
+                                       (or (when operator (floating-arithmetic-result ctx operator arg-types ret)) ret))
+                                     candidates))]
           (if (next returns) t/unknown (first returns))))
       (:ret (nth fits i)))))
 
@@ -4101,6 +4106,9 @@
   {'clojure.core/+' +' 'clojure.core/-' -' 'clojure.core/*' *'
    'clojure.core/inc' inc' 'clojure.core/dec' dec'})
 
+(def ^:private arithmetic-operators
+  '#{clojure.core/+ clojure.core/- clojure.core/* clojure.core//})
+
 (def ^:private fixed-step-operators
   {'clojure.core/inc 1 'clojure.core/dec -1})
 
@@ -4135,7 +4143,7 @@
     clojure.core/unchecked-multiply [clojure.core/*' 2]})
 
 (def ^:private arithmetic-operator-types
-  (into {} (for [sym (concat (keys promoting-operators) (keys fixed-step-operators)
+  (into {} (for [sym (concat arithmetic-operators (keys promoting-operators) (keys fixed-step-operators)
                              (keys fixed-division-operators) fixed-order-operators (keys fixed-bitwise-operators)
                              (keys integral-cast-bounds) (keys unchecked-fixed-operators))]
              [sym (update (get core/table sym) :arities
@@ -4695,6 +4703,18 @@
           (let [[lo hi] result]
             (t/fixed-int-range lo (inc' hi))))))))
 
+(defn- floating-arithmetic-result [ctx operator inputs fallback]
+  (let [env (:env ctx)]
+    (when (and (or (arithmetic-operators operator) (promoting-operators operator))
+               (not (:guards-disabled? ctx)) (stable-proof-var? env operator))
+      (let [floating? #(or (#{"java.lang.Double" "java.lang.Float"} (:java-boxed-class %))
+                           (guards/proves? env % (t/prim :double)))]
+        (if (and (= 1 (count inputs)) (#{'clojure.core/+ 'clojure.core/+' 'clojure.core/* 'clojure.core/*'} operator))
+          (when (floating? (first inputs)) (first inputs))
+          (when (and (= (t/prim :number) fallback) (some floating? inputs))
+            (t/with-assumption (assoc (t/prim :double) :java-boxed-class "java.lang.Double")
+                               (some t/assumption inputs))))))))
+
 (defn- promoting-result [ctx operator inputs]
   (when (and (not (:guards-disabled? ctx))
              (not (get-in ctx [:env :var-declarations operator :root-may-change?]))
@@ -4882,7 +4902,8 @@
               (fixed-bitwise-operators operator) (fixed-bitwise-result ctx operator inputs)
               (integral-cast-bounds operator) (integral-cast-result ctx operator inputs)
               (unchecked-fixed-operators operator) (unchecked-fixed-result ctx operator inputs)
-              :else (promoting-result ctx operator inputs))
+              :else (or (floating-arithmetic-result ctx operator inputs (:ret arity))
+                        (when (promoting-operators operator) (promoting-result ctx operator inputs))))
             (:ret arity)))
       :else (specialize-map-return ctx node arity (first arg-types)))))
 
@@ -9264,13 +9285,7 @@
 
 (doseq [head '[+ - * / +' -' *']]
   (defmethod special head [ctx node _]
-    (let [[inputs result] (core-call-result ctx node)
-          env (:env ctx)]
-      (if (and (= (t/prim :number) (t/strip result))
-               (some #(guards/proves? env % (t/prim :double)) inputs)
-               (every? #(guards/proves? env % (t/prim :number)) inputs))
-        (t/with-assumption (t/prim :double) (or (t/assumption result) (some t/assumption inputs)))
-        result))))
+    (second (core-call-result ctx node))))
 
 (doseq [[head [class-name owner]] '{file-seq ["clojure.lang.LazySeq"]
                                    line-seq ["clojure.lang.Cons"]

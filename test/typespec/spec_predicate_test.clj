@@ -1631,6 +1631,23 @@
   (is (double? (+ 1M 1.25)))
   (is (ratio? (/ 1 2))))
 
+(deftest floating-arithmetic-results-survive-higher-order-calls
+  (let [file (parse/parse-string "floating.clj" "(ns floating (:require [clojure.spec.alpha :as s]))
+(s/fdef total :args (s/cat :items (s/coll-of number?)) :ret double?)
+(defn total [items] (transduce (map double) + 0.0 items))
+(instance? Double (apply + [1M 1.25]))
+(let [addition +] (instance? Double (addition 1/3 1.0)))
+(instance? Float (+ (float 1.25)))
+(instance? Double (+ (float 1.25) 2))
+(defn offset ^double [x] (+ 1.0 x))")
+        checked (check/check-files [file] {})]
+    (is (= [[8 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics checked)))
+        (pr-str (:diagnostics checked)))
+    (is (= ["true" "true" "true" "true"]
+           (mapv #(main/type-at checked "floating.clj" % 1) [4 5 6 7]))))
+  (is (instance? Double (transduce (map double) + 0.0 [1M 1/3])))
+  (is (instance? Float (+ (float 1.25)))))
+
 (deftest ratios-and-big-decimals-do-not-satisfy-floating-point-contracts
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef approximate :args (s/cat :x double?) :ret double?)

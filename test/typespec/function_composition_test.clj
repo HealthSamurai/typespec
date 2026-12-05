@@ -744,6 +744,27 @@
                           (let [f (partial consume #(str/upper-case %))] (f \"name\"))")]
     (is (empty? (codes result)) (pr-str (:diagnostics result)))))
 
+(deftest partial-preserves-recursive-callback-arities
+  (let [result (checked "(letfn [(walk [depth children]
+                           (if (vector? children)
+                             (mapv (partial walk (inc depth)) children)
+                             depth))]
+                   (walk 0 [[0] 0]))
+                 (letfn [(walk [depth children]
+                           (if (vector? children)
+                             (mapv (partial walk (inc depth) :extra) children)
+                             depth))]
+                   (walk 0 [[0] 0]))
+                 (letfn [(walk ([children] (walk 0 children))
+                               ([depth children]
+                                (if (vector? children)
+                                  (let [step (partial walk (inc depth))]
+                                    (mapv step children))
+                                  depth)))]
+                   (walk [[0] 0]))")
+        arity-issues (filter #(= "TSP2554" (:code %)) (:diagnostics result))]
+    (is (= [9] (mapv (comp :row :pos) arity-issues)) (pr-str (:diagnostics result)))))
+
 (deftest partial-preserves-the-shape-of-a-captured-map-across-namespaces
   (let [api (parse/parse-string
              "records.clj"

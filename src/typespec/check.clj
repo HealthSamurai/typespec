@@ -6392,8 +6392,13 @@
   (let [ty (t/resolve-t (:env ctx) (eff ctx (infer ctx f)))]
     (if (= :all (:t ty))
       (partial-generic ctx node ty args)
-      (if-let [shape (function-shape ctx ty)]
-        (partial-from-shape ctx node shape args)
+      (if-let [shape (function-shape ctx (call-shape ty))]
+        ;; The residual function no longer receives the arguments used to
+        ;; specialize a call to the original recursive function.
+        (partial-from-shape ctx node (if (::contextual-self-call (meta shape))
+                                     (vary-meta shape dissoc ::contextual-self-call)
+                                     shape)
+                            args)
         (if (return-type-without-arity ty)
           (if (some #{t/never} (mapv #(infer ctx %) args)) t/never ty)
           (do (run! #(infer ctx %) args)

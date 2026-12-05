@@ -1,8 +1,19 @@
 (ns typespec.reader-test
   (:require [clojure.test :refer [deftest is]]
+            [rewrite-clj.parser :as reader]
             [typespec.check :as check]
             [typespec.env :as env]
             [typespec.parse :as parse]))
+
+(deftest reader-positions-retain-source-coordinates
+  (let [token (reader/parse-string "label")
+        position {:row 1 :col 1 :end-row 1 :end-col 6}]
+    (doseq [metadata [(assoc position :extra :reader) (with-meta position {:extra :reader})]]
+      (let [converted (:pos (parse/convert (with-meta token metadata) {}))]
+        (is (= position converted))
+        (is (nil? (meta converted)))))
+    (is (= (assoc position :end-col nil)
+           (:pos (parse/convert (with-meta token (dissoc position :end-col)) {}))))))
 
 (deftest tagged-literals-stay-opaque
   (let [source "(vector #js [(inc \"inside\")] #inst \"2020-01-01\" #sql/inline \"SELECT 1\" (inc \"bad\"))"

@@ -166,6 +166,96 @@
          (transduce identity (completing (fn [_ x] (if (string? x) (reduced {:done :early}) (inc x))) :done)
                     :seed ["done" :bad]))))
 
+(deftest transduce-checks-alternative-streams-in-order
+  (let [source "(ns alternative-streams (:require [clojure.spec.alpha :as s]))
+(defn last-kept {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (transduce (keep-indexed (fn [i x] (if (zero? i) (when p x) x)))
+             (completing (fn [_ x] (case x :optional :skipped :tail :tail)))
+             :seed [:optional :tail]))
+(defn stop-early {:t/sig '[boolean? :-> #{:done}]} [p]
+  (transduce (keep-indexed (fn [i x] (if (zero? i) (when p x) x)))
+             (completing (fn [_ x] (if (number? x) (reduced :done) (subs x 0))))
+             :seed [0 1 :unvisited]))
+(defn completed {:t/sig '[boolean? :-> #{:seed :done}]} [p]
+  (transduce (keep (fn [x] (when p x)))
+             (completing (fn [_ x] {:state x}) (fn [acc] (:state acc)))
+             {:state :seed} [:done]))
+(defn sliced {:t/sig '[(s/int-in 0 3) :-> #{:seed :a :b}]} [n]
+  (transduce (take n) (completing (fn [_ x] x)) :seed [:a :b]))
+(defn visited {:t/sig '[boolean? :-> any?]} [p]
+  (transduce (keep-indexed (fn [i x] (if (zero? i) (when p x) x)))
+             (completing (fn [_ x] (if (number? x) (reduced :done) (subs x 0))))
+             :seed [0 :visited]))"
+        result (check/check-files [(parse/parse-string "alternative-streams.clj" source)] {:strict-nil true})]
+    (is (= [[18 "TSP2345" ":visited is not assignable to string?"]]
+           (mapv (juxt (comp :row :pos) :code :message) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [:done :done]
+         (mapv (fn [p]
+                 (transduce (keep-indexed (fn [i x] (if (zero? i) (when p x) x)))
+                            (completing (fn [_ x] (if (number? x) (reduced :done) (subs x 0))))
+                            :seed [0 1 :unvisited]))
+               [false true]))))
+
+(deftest transduce-preserves-vector-positions-with-named-reducers
+  (let [source "(ns named-vector-reducers (:require [clojure.spec.alpha :as s]))
+(defn explicit {:t/sig '[:-> (s/tuple #{:seed} #{:a} #{:b})]} []
+  (transduce (take 2) (completing conj) [:seed] [:a :b :c]))
+(defn implicit {:t/sig '[:-> #{:b}]} []
+  (last (transduce (take 2) (completing conj) [:a :b :c])))
+(defn flatten {:t/sig '[:-> (s/tuple #{:a} #{:b} #{:c})]} []
+  (transduce identity (completing into) [nil [:a :b] [] [:c]]))
+(defn group-and-flatten {:t/sig '[:-> (s/tuple #{:seed} #{:a} #{:b} #{:c})]} []
+  (transduce (partition-all 2) (completing into) [:seed] [:a :b :c]))
+(defn variants {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (last (transduce (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                   (completing conj) [] [:head :maybe :tail])))
+(defn finished {:t/sig '[boolean? :-> #{2 3}]} [p]
+  (transduce (keep-indexed (fn [i x] (if (zero? i) (when p x) x)))
+             (completing into (fn [xs] (count xs))) [[:optional] [:head :tail]]))
+(defn empty-result {:t/sig '[:-> #{0}]} []
+  (count (transduce (take 0) (completing into) [:unused])))
+(transduce identity (completing into) [[:ok] :bad])"
+        result (check/check-files [(parse/parse-string "named-vector-reducers.clj" source)] {:strict-nil true})]
+    (is (= [[18 "TSP2345" "into cannot sequence :bad"]]
+           (mapv (juxt (comp :row :pos) :code :message) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [:a :b :c] (transduce identity (completing into) [nil [:a :b] [] [:c]])))
+  (let [source (parse/parse-string "rebound-vector-reducer.clj"
+                                  "(ns rebound-vector-reducer)
+(with-redefs [clojure.core/conj (fn ([] []) ([_ _] [:replacement]))]
+  (transduce (take 1) (completing conj) [:original]))")
+        result (check/check-files [source] {})]
+    (is (= "t/unknown" (main/type-at result "rebound-vector-reducer.clj" 3 3)))))
+
+(deftest transduce-retains-positional-source-alternatives
+  (let [source "(ns alternative-sources (:require [clojure.spec.alpha :as s]))
+(defn last-item {:t/sig '[boolean? :-> #{:a :c}]} [p]
+  (last (transduce identity (completing conj) (if p [:a] [:b :c]))))
+(defn maybe-empty {:t/sig '[boolean? :-> #{:seed :item}]} [p]
+  (last (transduce identity (completing conj) [:seed] (if p nil [:item]))))
+(defn stopped {:t/sig '[boolean? :-> #{:done}]} [p]
+  (transduce identity (completing (fn [_ x] (if (number? x) (reduced :done) (subs x 0))))
+             :seed (if p [0 :unvisited] [1 :also-unvisited])))
+(defn flattened {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (last (transduce (drop 1) (completing into) (if p [[:skip] [:tail]] [[:skip] [:maybe] [:tail]]))))
+(defn typed {:t/sig '[(t/or (s/tuple #{:a}) (s/tuple #{:b} #{:c})) :-> #{:a :c}]} [items]
+  (last (transduce identity (completing conj) items)))
+(defn mixed {:t/sig '[boolean? :-> #{2 3}]} [p]
+  (transduce identity (completing conj (fn [acc] (count acc))) (if p [:a 3] '(:b 4 5))))
+(defn collapsed {:t/sig '[boolean? :-> (s/tuple #{:tail})]} [p]
+  (transduce (drop 1) (completing conj) (if p [:a :tail] [:b :tail])))
+(defn emptied {:t/sig '[boolean? :-> #{:seed}]} [p]
+  (last (transduce (take 0) (completing into) [:seed] (if p [:a] [:b :c]))))"
+        result (check/check-files [(parse/parse-string "alternative-sources.clj" source)] {:strict-nil true})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result))))
+  (let [source (parse/parse-string "alternative-invalid.clj" "(ns alternative-invalid)
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (transduce identity (completing into) (if p [[:a]] [:bad])))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= ["into cannot sequence :bad"] (mapv :message (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest transduce-keeps-positions-for-exact-offsets-and-strides
   (let [source "(ns offsets (:require [clojure.spec.alpha :as s]))
 (transduce (take 1.5) (completing (fn [_ x] x)) :empty [:first :second :third])

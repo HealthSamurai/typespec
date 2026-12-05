@@ -585,6 +585,31 @@
   (is (empty? (flatten "abc")))
   (is (thrown? ClassCastException (mapv inc (flatten [1 ["wrong"]])))))
 
+(deftest flatten-preserves-depth-first-positions
+  (let [r (checked "(first (flatten [[:head] [] [nil [\"end\"]]]))
+(second (flatten [[:head] (list nil [\"end\"])]))
+(nth (flatten [[:head] [] [nil [\"end\"]]]) 2)
+(nth (flatten [[:head] [] [nil [\"end\"]]]) 3 :missing)
+(get (first (flatten [[{:value :kept}] [:tail]])) :value)
+(defn middle {:t/sig '[boolean? :-> #{:head \"end\"}]} [flag]
+  (second (flatten [(if flag [7] [[:head :head]]) \"end\"])))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= [":head" "nil?" "\"end\"" ":missing" ":kept"] (mapv #(at r %) (range 2 7))))))
+
+(deftest flatten-accepts-sequential-specs-and-proves-sequential-results
+  (let [r (checked "(defn flatten-rows
+  {:t/sig '[(s/coll-of (s/coll-of int? :kind sequential? :min-count 2 :max-count 3)
+                      :kind sequential? :min-count 2 :max-count 2)
+            :-> (s/coll-of int? :kind sequential? :min-count 4 :max-count 6)]}
+  [rows] (flatten rows))
+(defn nested
+  {:t/sig '[(s/coll-of int? :kind sequential? :min-count 2 :max-count 3)
+            :-> (s/coll-of int? :kind sequential? :min-count 3 :max-count 4)]}
+  [row] (flatten [row 7]))
+(defn empty-result {:t/sig '[:-> sequential?]} []
+  (flatten :atom))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))))
+
 (deftest flatten-uses-vector-specs-from-another-namespace
   (let [api (parse/parse-string
              "rows.clj"
@@ -1524,6 +1549,47 @@
     (is (= ["(s/coll-of (t/or int? string?) :kind seq? :min-count 1 :max-count 4)"
             "(s/coll-of string? :kind seq? :min-count 2)"]
            (mapv (fn [[row col]] (main/type-at r "length.clj" row col)) [[8 21] [10 22]])))))
+
+(deftest concat-keeps-ordered-source-positions
+  (let [result (checked "(first (concat nil [\"head\" 7] [:tail]))
+(nth (concat [:start] [nil 7] [:tail]) 1)
+(nth (apply concat [[\"head\"] [7 :tail]]) 1)
+(let [join concat] (second (join [:start] [:tail])))
+(defn front {:t/sig '[boolean? :-> string?]} [flag]
+  (first (concat (if flag [\"left\"] [\"right\" 7]) [:tail])))
+(defn next-item {:t/sig '[boolean? :-> #{:tail 7}]} [flag]
+  (second (concat (if flag [\"left\"] [\"right\" 7]) [:tail])))
+(defn size {:t/sig '[boolean? :-> #{1 3}]} [flag]
+  (count (concat (when flag [7 \"extra\"]) [:tail])))
+(defn bad {:t/sig '[:-> int?]} []
+  (second (concat [42] [:tail])))")]
+    (is (= ["\"head\"" "nil?" "7" ":tail"] (mapv #(at result %) (range 2 6))))
+    (is (= [[13 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest concat-keeps-a-known-prefix-with-a-variable-tail
+  (let [r (checked "(s/def ::tail (s/coll-of int? :kind vector?))
+(defn head {:t/sig '[::tail :-> #{:head}]} [tail]
+  (first (concat nil [:head] tail)))
+(defn next-item {:t/sig '[::tail :-> nil?]} [tail]
+  (second (concat [:head nil] tail)))
+(defn exact-index {:t/sig '[::tail :-> #{\"payload\"}]} [tail]
+  (nth (concat [:head] [nil \"payload\"] tail) 2 :missing))
+(defn drop-head {:t/sig '[::tail :-> #{\"payload\"}]} [tail]
+  (first (drop 1 (concat [:head \"payload\"] tail))))
+(defn nested {:t/sig '[::tail :-> #{\"payload\"}]} [tail]
+  (second (concat [:head] (concat [\"payload\"] tail) [:last])))
+(defn spread {:t/sig '[(s/coll-of ::tail :kind vector?) :-> #{:head}]} [chunks]
+  (first (apply concat [:head] chunks)))
+(defn join-prefixes {:t/sig '[boolean? (s/coll-of keyword? :kind vector?) :-> #{:left :right}]} [left? tail]
+  (first (if left? (concat [:left] tail) (concat [:right] tail))))
+(defn unknown-before {:t/sig '[::tail :-> #{:head}]} [tail]
+  (first (concat tail [:head])))
+(defn prepended {:t/sig '[::tail :-> #{:head}]} [tail]
+  (first (conj (concat [:head] tail) :new)))")]
+    (is (= [[18 "TSP2322"] [20 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
 
 (deftest group-by-preserves-nonempty-values-and-optional-keys
   (let [r (checked "(s/def ::name string?)
@@ -2705,6 +2771,90 @@
             ":end" "#{:end false}" "(s/int-in 1 6)" "nil?" ":head" ":end"]
            (mapv #(at r %) (concat (range 2 17 2) [25 27]))))))
 
+(deftest eduction-retains-positions-for-iterating-consumers
+  (let [r (checked "(defn raw {:t/sig '[boolean? :-> #{:a :c}]} [p]
+  (last (vec (eduction (if p [:a] [:b :c])))))
+(defn dropped {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (first (eduction (drop 1) (if p [:skip :tail] [:other :tail :extra]))))
+(defn nested {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (let [source (eduction (if p [:skip :tail] [:other :maybe :tail]))]
+    (last (into [] (eduction (drop 1) source)))))
+(defn kept {:t/sig '[boolean? boolean? :-> #{:tail}]} [p q]
+  (last (vec (eduction (keep (fn [x] (if (= x :maybe) (when q x) x)))
+                       (if p [:head :tail] [:head :maybe :tail])))))
+(defn maybe-empty {:t/sig '[boolean? :-> #{0 2}]} [p]
+  (count (vec (eduction (if p nil [:a :b])))))
+(defn sequenced {:t/sig '[boolean? :-> (s/nilable #{:tail})]} [p]
+  (second (sequence (eduction (if p [:head :tail] [:other])))))
+(instance? clojure.core.Eduction (eduction [:item]))
+(count (eduction [:item]))")]
+    (is (= ["TSP2345"] (codes r)) (pr-str (:diagnostics r)))
+    (is (= "true" (at r 16))))
+  (is (= [[:a] [:b :c]]
+         (mapv (fn [p] (vec (eduction (if p [:a] [:b :c])))) [true false])))
+  (is (thrown? UnsupportedOperationException (count (eduction [:item])))))
+
+(deftest eduction-shares-equivalent-literal-arguments-across-layouts
+  (let [r (checked "(defn repeated {:t/sig '[boolean? :-> #{:b :tail}]} [p]
+  (last (vec (eduction (keep (fn [x] (when (not= :drop x) x)))
+                       (if p [:a :b :drop :a :b] [:a :b :drop :a :tail])))))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (vec (eduction (map (fn [x] (instance? Long x))) (if p [1 :left] [1N :right])))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= "#{true false}" (at r 6)))))
+
+(deftest into-and-sequence-retain-positional-source-alternatives
+  (let [r (checked "(defn collect-last {:t/sig '[boolean? :-> #{:a :c}]} [p]
+  (last (into [] identity (if p [:a] [:b :c]))))
+(defn direct-map {:t/sig '[boolean? :-> #{:a :c}]} [p]
+  (last (sequence (map identity) (if p [:a] [:b :c]))))
+(defn tail {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (first (sequence (comp (drop 1) (take 1)) (if p [:skip :tail] [:ignored :tail :other]))))
+(defn onto-map {:t/sig '[boolean? :-> #{10 20}]} [p]
+  (:value (into {:value 0} identity (if p [[:value 10]] [[:ignored false] [:value 20]]))))
+(defn aligned {:t/sig '[boolean? :-> #{:head}]} [p]
+  (second (first (sequence (map vector) (if p [:a 3] [:b]) [:head :tail]))))
+(defn shorter {:t/sig '[boolean? boolean? :-> #{1 2}]} [p q]
+  (count (sequence (map vector) (if p [:a :b] [:c :d :e]) (if q [1] [2 3]))))
+(defn skip-tail {:t/sig '[boolean? :-> (s/nilable #{:head})]} [p]
+  (second (first (sequence (map (fn [x y] [(inc x) y])) [1 :unvisited] (if p nil [:head])))))
+(defn flatten {:t/sig '[boolean? :-> #{1 2}]} [p]
+  (last (sequence (mapcat vector) (if p [:a] [:a :b]) [1 2])))
+(defn case-map {:t/sig '[boolean? :-> #{1 2}]} [p]
+  (first (sequence (map (fn [x] (case x :a 1 :b 2))) (if p [:a] [:b]))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r))))
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (sequence (map (fn [x y] [(inc x) y])) (if p [1 :visited] [2]) [:head :tail]))")]
+    (is (= ["TSP2345"] (codes r)) (pr-str (:diagnostics r))))
+  (is (= [[1 :head]] (vec (sequence (map (fn [x y] [(inc x) y])) [0 :unvisited] [:head])))))
+
+(deftest sequence-retains-positions-when-aligned-arguments-repeat
+  (let [r (checked "(defn repeated {:t/sig '[boolean? :-> #{4}]} [p]
+  (count (sequence (mapcat (fn [x y] (case x :head [:start y] :tail [y])))
+                   (if p [:head :tail :tail] [:head :tail :tail :ignored]) [:item :end :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (map (fn [x y] (if (instance? Long x) y :big)))
+                   (if p [1 :tail :tail] [1N :tail :tail]) [:long :repeat :repeat])))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= "#{:long :big}" (at r 5)))))
+
+(deftest sequence-counts-distinct-aligned-arguments-toward-budget
+  (let [r (checked "(defn mapped {:t/sig '[boolean? boolean? :-> #{:end}]} [p q]
+  (last (sequence (map (fn [x y] (if (= x :keep) y :other)))
+                  (if p [:skip :skip :skip :skip :keep] [:skip :other :skip :skip :keep])
+                  (if q [:a :b :a :b :end] [:b :a :b :a :end]))))
+(defn flattened {:t/sig '[boolean? boolean? :-> #{:end}]} [p q]
+  (first (sequence (mapcat (fn [x y] (when (= x :keep) [y])))
+                   (if p [:skip :skip :skip :skip :keep] [:skip :other :skip :skip :keep])
+                   (if q [:a :b :a :b :end] [:b :a :b :a :end]))))
+(let [p (boolean (System/getProperty \"typespec-fixture-p\"))
+      q (boolean (System/getProperty \"typespec-fixture-q\"))]
+  (last (sequence (map (fn [x y] (if (= x :keep) y :other)))
+                  (if p [1 2 3 4 :keep] [5 6 7 8 :keep])
+                  (if q [:a :a :a :a :end] [:b :b :b :b :end]))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= "keyword?" (main/type-at r "length.clj" 12 3)))))
+
 (deftest slicing-transducers-retain-alternative-layouts
   (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
   (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (drop 1)) [:head :maybe :end])))
@@ -2725,6 +2875,18 @@
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
     (is (= ["#{:end :maybe}" ":end" "(s/nilable :end)" "0"]
            (mapv #(at r %) [2 4 6 8])))))
+
+(deftest slicing-transducers-count-distinct-layouts-toward-budget
+  (let [r (checked "(defn prefix {:t/sig '[(s/int-in 1 7) boolean? :-> #{:head}]} [n p]
+  (first (sequence (take n)
+                   (if p [:head :a :b :a :b :left] [:head :a :b :a :b :right]))))
+(defn suffix {:t/sig '[(s/int-in 0 6) boolean? :-> #{:end}]} [n p]
+  (last (into [] (drop n)
+              (if p [:left :a :b :a :b :end] [:right :a :b :a :b :end]))))
+(defn strided {:t/sig '[(s/int-in 1 7) boolean? :-> #{:head}]} [n p]
+  (first (eduction (take-nth n)
+                   (if p [:head :a :b :a :b :left] [:head :a :b :a :b :right]))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))))
 
 (deftest sliced-layouts-preserve-jvm-number-alternatives
   (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
@@ -2773,6 +2935,190 @@
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
     (is (= [":head" "false" "(s/nilable :last)" "false" "(s/int-in 1 6)"]
            (mapv #(at r %) [2 4 6 8 10])))))
+
+(deftest filtering-transducers-retain-alternative-layouts
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep (fn [x] (if (= :maybe x) (when p x) x))) (filter string?)) [:maybe \"head\" \"tail\"])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (into [] (comp (keep (fn [x] (if (= :maybe x) (when p x) x))) (remove keyword?)) [:maybe false :skip \"tail\"])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (count (into [] (comp (keep (fn [x] (if (= :maybe x) (when p x) x))) (filter string?)) [:maybe \"head\" \"tail\"])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (last (sequence (comp (keep-indexed (fn [i x] (if (zero? i) (when p x) x))) (filter :active) (map :v))
+                  [{:active true :v :maybe} {:active false :v :bad} {:active true :v :last}])))
+(let [p (boolean (System/getProperty \"typespec-fixture\")) q (boolean (System/getProperty \"typespec-other\"))]
+  (count (into [] (comp (keep (fn [x] (if (keyword? x) (when p x) x))) (filter (fn [x] (or (string? x) (and (keyword? x) q)))))
+               [:a :b :c nil \"head\" \"tail\"])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (sequence (comp (keep (fn [x] (if (= :maybe x) (when p x) x))) (filter string?) (map-indexed (fn [i _] i)))
+                    [:maybe \"head\" \"tail\"])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (into [] (comp (keep (fn [x] (if (= :maybe x) (when p x) x))) (filter (constantly true))) [:head :maybe :end])))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["\"head\"" "\"tail\"" "2" ":last" "(s/int-in 2 6)" "1" ":head"]
+           (mapv #(at r %) [2 4 6 8 11 14 17])))))
+
+(deftest filtering-layouts-works-in-direct-inference
+  (let [file (parse/parse-string "filter-inference.clj"
+                                 "(into [] (comp (take n) (filter string?)) [1 \"a\" \"b\"])")
+        ctx {:env {} :file file :locals {'n (t/fixed-int-range 1 3)} :opts {:strict-nil true}}
+        result (binding [check/*diags* (atom [])]
+                 (check/infer ctx (first (:forms file))))]
+    (is (= #{[] [(t/lit "a")]} (set (map :items (t/members {} result)))))))
+
+(deftest while-transducers-retain-alternative-layouts
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep (fn [x] (if (= x :optional) (when p x) x)))
+                         (take-while (fn [x] (count x) (not= x \"\")))) [\"go\" \"\" 42 :optional])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (into [] (comp (keep (fn [x] (if (= x :optional) (when p x) x)))
+                         (drop-while (fn [x] (count x) (not= x \"\")))) [\"go\" \"\" 42 :optional])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (into [] (comp (keep (fn [x] (if (false? x) (when p x) x)))
+                         (take-while string?)) [\"head\" false \"tail\" :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (sequence (comp (keep (fn [x] (if (false? x) (when p x) x)))
+                         (drop-while string?)) [\"head\" false \"tail\" :end])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))
+      q (boolean (System/getProperty \"typespec-other\"))]
+  (second (into [] (comp (keep (fn [x] (if (= x :optional) (when p x) x)))
+                         (take-while (fn [x] (or (string? x) (and (= x :maybe) q))))
+                         (map-indexed (fn [i _] i))) [\"head\" :maybe \"tail\" false :optional])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))
+      q (boolean (System/getProperty \"typespec-other\"))
+      k (keep (fn [x] (if (= x :a) (when p x) x)))
+      match? (fn [x] (or (string? x) (and (keyword? x) q)))]
+  #_(t/satisfies (s/int-in 1 6)) (count (into [] (comp k (take-while match?)) [\"head\" :a :b :c :d false]))
+  #_(t/satisfies (s/int-in 1 6)) (count (into [] (comp k (drop-while match?)) [\"head\" :a :b :c :d false])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (into [] (comp (keep (fn [x] (if (= x :optional) (when p x) x)))
+                 (drop-while (fn [x] (count x) (not= x \"\")))) [\"go\" 42 \"\" :optional]))")]
+    (is (= ["\"go\"" "42" "(s/nilable \"tail\")" "#{:end false}" "(s/nilable 1)"]
+           (mapv #(at r %) [3 6 9 12 16])))
+    (is (= "(s/int-in 1 6)" (at r 23)))
+    (is (= [[27 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest grouping-and-interposing-transducers-retain-alternative-layouts
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (first (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                                (partition-all 2)) [:head :maybe :tail]))))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                         (partitionv-all 2) (map (fn [group] (first group)))) [:head :maybe :tail])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (last (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                               (partitionv-all 0)) [:head :maybe :tail]))))
+(defn bounded {:t/sig '[(s/int-in 0 3) boolean? :-> #{:head}]} [size p]
+  (first (first (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                              (partition-all size)) [:head :maybe :tail]))))
+(defn bounded-after-take {:t/sig '[(s/int-in 1 4) :-> (s/nilable #{:maybe :tail})]} [size]
+  (first (second (sequence (comp (take 3) (partitionv-all size)) [:head :maybe :tail :end]))))
+(defn over-budget {:t/sig '[(s/int-in 1 4) boolean? :-> (s/int-in 1 6)]} [size p]
+  (count (into [] (comp (keep (fn [x] (if (#{:head :tail} x) x (when p x))))
+                       (partition-all size)) [:head :a :b :c :tail])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (second (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                          (interpose :separator)) [:head :maybe :tail])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (nth (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                      (interpose nil)) [:head :maybe :tail]) 2))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (count (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                        (interpose :separator)) [:head :maybe :tail])))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= [":head" "(s/nilable :tail)" ":tail" ":separator" "#{:tail :maybe}" "#{3 5}"]
+           (mapv #(at r %) [3 6 9 19 22 25])))))
+
+(deftest flattening-transducers-retain-alternative-layouts
+  (let [r (checked "(defn flatten {:t/sig '[boolean? :-> #{:head}]} [p]
+  (first (sequence (comp (keep-indexed (fn [i row] (if (= i 1) (when p row) row))) cat)
+                   [[:head 1] [:maybe] [] [:tail]])))
+(defn group-and-flatten {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (last (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                       (partitionv-all 2) cat) [:head :maybe :tail])))
+(defn expand {:t/sig '[boolean? :-> #{:head}]} [p]
+  (first (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                        (mapcat (fn [x] (if (= x :tail) [] [x x])))) [:head :maybe :tail])))
+(defn optional-groups {:t/sig '[boolean? boolean? :-> #{1 2 3}]} [p q]
+  (count (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                         (mapcat (fn [x] (if (= x :head) [x] (when q [x]))))) [:head :maybe :tail])))
+(defn keyword-groups {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (last (sequence (comp (keep-indexed (fn [i row] (if (= i 1) (when p row) row)))
+                        (mapcat :values)) [{:values [:head]} {} {:values [:tail]}])))
+(defn wrap-and-flatten {:t/sig '[boolean? :-> #{:head}]} [p]
+  (first (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                         (mapcat vector)) [:head :maybe :tail])))
+(defn unbounded {:t/sig '[(s/coll-of int? :kind vector?) boolean? :-> (s/coll-of int? :kind vector? :min-count 1)]} [more p]
+  (into [] (comp (keep-indexed (fn [i row] (if (= i 1) (when p row) row))) cat) [[1] [2] more]))
+(defn budget {:t/sig '[boolean? :-> (s/int-in 6 13)]} [p]
+  (count (into [] (comp (keep-indexed (fn [i row] (if (= i 1) (when p row) row))) cat)
+               [[1 2 3 4 5 6] [7 8 9 10 11 12]])))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r))))
+  (let [r (checked "(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (into [] (comp (keep-indexed (fn [i row] (if (= i 1) (when p row) row))) cat) [[1] 42]))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x)))
+                 (mapcat (fn [x] (if (= x :maybe) 42 [x])))) [:head :maybe]))")]
+    (is (= ["cat cannot reduce input 42" "mapcat cannot reduce callback result 42"]
+           (mapv :message (:diagnostics r))) (pr-str (:diagnostics r)))))
+
+(deftest duplicate-removing-transducers-retain-alternative-layouts
+  (let [r (checked "(defn distinct-tail {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (last (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (distinct))
+              [:head :head :maybe :tail :head])))
+(defn deduped-count {:t/sig '[boolean? :-> #{2 4}]} [p]
+  (count (sequence (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (dedupe))
+                   [:head :head :maybe :head :tail])))
+(defn starts-with-sentinel {:t/sig '[boolean? :-> #{:tail}]} [p]
+  (first (sequence (comp (keep-indexed (fn [i x] (if (zero? i) (when p x) x))) (dedupe))
+                   [:clojure.core/none :tail])))
+(defn sometimes-empty {:t/sig '[boolean? :-> #{0 2}]} [p]
+  (count (sequence (comp (keep-indexed (fn [i x] (if (= i 1) (when p x) x))) (dedupe))
+                   [:clojure.core/none false :clojure.core/none])))
+(defn second-distinct {:t/sig '[#{:a :b} :-> (s/nilable #{:b})]} [x]
+  (second (into [] (distinct) [:a x])))
+(defn separated {:t/sig '[#{:a :b} :-> #{1 3}]} [x]
+  (count (into [] (dedupe) [:a x :a])))
+(defn mixed-dedupe {:t/sig '[#{:clojure.core/none :a} string? :-> (s/int-in 1 4)]} [x label]
+  (count (into [] (dedupe) [:clojure.core/none x label])))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (instance? Long
+             (first (into [] (comp (keep-indexed (fn [i x] (if (zero? i) (when p x) x))) (distinct))
+                          [1N 1 :tail]))))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (instance? Long
+             (first (into [] (comp (keep-indexed (fn [i x] (if (zero? i) (when p x) x))) (dedupe))
+                          [1N 1 :tail]))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["boolean?" "boolean?"] (mapv #(at r %) [20 24])))))
+
+(deftest partition-by-transducers-retain-alternative-layouts
+  (let [r (checked "(defn parity {:t/sig '[boolean? :-> #{2 4}]} [p]
+  (count (into [] (comp (keep (fn [x] (if (= 2 x) (when p x) x))) (partition-by odd?)) [1 2 3 4])))
+(defn first-pair {:t/sig '[boolean? :-> (s/nilable #{3})]} [p]
+  (second (first (sequence (comp (keep (fn [x] (if (= 2 x) (when p x) x))) (partition-by odd?))
+                           [1 2 3 4]))))
+(defn sentinel {:t/sig '[boolean? :-> #{:b}]} [p]
+  (last (second (into [] (comp (keep-indexed (fn [i x] (if (= i 1) (when p x) x))) (partition-by identity))
+                      [:a :clojure.core/none :b :b :a]))))
+(defn finite {:t/sig '[#{:a :b} :-> #{1 3}]} [x]
+  (count (into [] (partition-by identity) [:a x :a])))
+(defn finite-group {:t/sig '[#{:a :b} :-> (s/nilable #{:a})]} [x]
+  (second (first (into [] (partition-by identity) [:a x :tail]))))
+(defn bounded {:t/sig '[#{:a :b} #{:a :b} #{:a :b} #{:a :b} :-> (s/int-in 2 7)]} [a b c d]
+  (count (into [] (partition-by identity) [:a :b a b c d])))
+(defn by-keyword {:t/sig '[boolean? :-> (s/nilable #{:maybe})]} [p]
+  (:id (first (second (sequence (comp (keep-indexed (fn [i x] (if (= i 1) (when p x) x))) (partition-by :bucket))
+                                [{:id :start} {:bucket false :id :maybe} {:id :end}])))))
+(defn flattened {:t/sig '[boolean? :-> #{4}]} [p]
+  (last (sequence (comp (keep (fn [x] (if (= 2 x) (when p x) x)))
+                        (partition-by (fn [x] (odd? x))) cat) [1 2 3 4])))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r))))
+  (let [r (checked "(defn odd-key {:t/sig '[int? :-> boolean?]} [x] (odd? x))
+(let [p (boolean (System/getProperty \"typespec-fixture\"))]
+  (into [] (comp (keep (fn [x] (if (= x :maybe) (when p x) x))) (partition-by odd-key)) [1 :maybe 3]))")]
+    (is (= ["TSP2345"] (codes r)) (pr-str (:diagnostics r)))))
 
 (deftest dedupe-removes-only-consecutive-repeats
   (let [r (checked "(second (dedupe [\"a\" \"a\" \"b\" \"a\"]))

@@ -55,9 +55,17 @@
   (when (and (= :lit (:t ty)) (number? (:val ty)) (not (:ambiguous-number-box? ty)))
     (class (:val ty))))
 
+(defn- plain-literal-type? [ty]
+  (and (= :lit (:t ty)) (= 2 (count ty)) (nil? (meta ty)) (some? (:val ty))))
+
+(defn same-plain-literal-type? [left right]
+  (and (plain-literal-type? left) (plain-literal-type? right)
+       (identical? (:val left) (:val right))))
+
 ;; These facts do not change the nominal type.
 (def ^:private strip-keys
-  #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class :iterate-seed :seqable-element
+  #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class
+    :iterate-seed :prefix-items :seqable-element
     :regex-groups :regex-required-groups :java-element-class :java-element-nullness :java-element-value :java-map-classes :java-map-nullness
     :java-entry-fields :java-entry-items :java-element-entry-fields :java-known-args :java-generic-receiver :java-argument-bounds :java-map-content
     :java-element-upper-bound :java-map-covariant-slots :java-x509-factory?
@@ -138,20 +146,33 @@
       (assoc result :array-length lower)
       (length/with-bounds result lower upper))))
 
+(defn- update-union-member [members i merge-member]
+  (let [prior (nth members i)
+        merged (merge-member prior)]
+    (if (identical? prior merged) members (assoc members i merged))))
+
 (defn- normalize-union [ts]
   (let [[flat nullable?]
         (loop [xs (seq ts) seen {} out [] nullable? false]
           (if (seq xs)
             (let [x (first xs)
                   more (rest xs)
-                  shape (strip x)]
-              (case (:t x)
+                  tag (:t x)
+                  shape (case tag
+                          (:union :never) nil
+                          (if (plain-literal-type? x) x (strip x)))
+                  i (get seen shape)]
+              (case tag
                 :union (recur (concat (:types x) more) seen out (or nullable? (:platform x)))
                 :never (recur more seen out nullable?)
-                (if-let [i (get seen shape)]
+                (cond
+                  (nil? i) (recur more (assoc seen shape (count out)) (conj out x) nullable?)
+                  (and (= :lit tag) (same-plain-literal-type? (nth out i) x))
+                  (recur more seen out nullable?)
+                  :else
                   ;; Equal values can have different JVM types, including inside a collection.
                   (recur more seen
-                         (update out i
+                         (update-union-member out i
                                  #(cond-> %
                                     (and (:items x) (not (identical? (:items %) (:items x))))
                                     (update :items (fn [items] (mapv join-equal-members items (:items x))))
@@ -178,6 +199,9 @@
                                     (not= (:java-boxed-class %) (:java-boxed-class x)) (dissoc :java-boxed-class)
                                     (and (:iterate-seed %) (:iterate-seed x)) (update :iterate-seed union (:iterate-seed x))
                                     (not (:iterate-seed x)) (dissoc :iterate-seed)
+                                    (and (:prefix-items %) (:prefix-items x))
+                                    (update :prefix-items (fn [items] (mapv join-equal-members items (:prefix-items x))))
+                                    (not (:prefix-items x)) (dissoc :prefix-items)
                                     (and (:seqable-element %) (:seqable-element x)) (update :seqable-element union (:seqable-element x))
                                     (not (:seqable-element x)) (dissoc :seqable-element)
                                     (and (= :class (:t x)) (str/starts-with? (:name x) "["))
@@ -258,8 +282,7 @@
                                     (not (:var-symbols x)) (dissoc :var-symbols)
                                     (not= (literal-number-class %) (literal-number-class x))
                                     (assoc :ambiguous-number-box? true)))
-                         nullable?)
-                  (recur more (assoc seen shape (count out)) (conj out x) nullable?))))
+                         nullable?))))
             [out nullable?]))
         bound (when (and (not nullable?) (= 1 (count flat))) (:upper-bound (first flat)))
         result (cond (empty? flat) never
@@ -679,7 +702,11 @@
                     [unknown]))
        [t]))))
 
-(defn resolve-t [env t] (apply union (members env t)))
+(defn resolve-t [env t]
+  (if (or (case (:t t) (:ref :union :row-edit :associated :merge) true false)
+          (and (:platform t) (:strict-nil env)))
+    (apply union (members env t))
+    (union t)))
 
 (defn resolve-dependent-types [env type]
   (walk/postwalk (fn [node]

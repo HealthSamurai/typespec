@@ -37,10 +37,28 @@
         goal (first (:forms (parse/parse-string "guard.clj" "(clojure.core/string? value)")))
         dynamic (first (:forms (parse/parse-string "guard.clj" "(do (clojure.core/with-redefs [] nil))")))
         pure {:op :nil}
-        compile #(guards/compile-body compiler [arg] %)]
-    (is (= [:predicate 'clojure.core/string?] (compile (conj (vec (repeat 253 pure)) goal))))
-    (is (nil? (compile (conj (vec (repeat 254 pure)) goal))))
-    (is (nil? (compile [dynamic goal])))))
+        limit (conj (vec (repeat 253 pure)) goal)
+        over-limit (conj (vec (repeat 254 pure)) goal)
+        compile #(guards/compile-body compiler [arg] %)
+        project #(guards/compile-projections compiler [arg 'other] %)]
+    (is (= [:predicate 'clojure.core/string?] (compile limit)))
+    (is (= [[:predicate 'clojure.core/string?] [:opaque]] (project limit)))
+    (is (nil? (compile over-limit)))
+    (is (nil? (project over-limit)))
+    (is (nil? (compile [dynamic goal])))
+    (is (nil? (project [dynamic goal])))))
+
+(deftest guard-plan-budget-applies-after-compilation
+  (let [compiler {:resolve-head #(when (= :list (:op %)) (:val (first (:children %))))
+                  :macro? (constantly false)}
+        compile (fn [extra]
+                  (let [body (:forms (parse/parse-string
+                                      "guard.clj"
+                                      (str "(clojure.core/and (clojure.core/not (clojure.core/not false))"
+                                           (apply str (repeat (+ 82 extra) " false")) ")")))]
+                    (guards/compile-body compiler '[value] body)))]
+    (is (= 256 (count (tree-seq vector? seq (compile 0)))))
+    (is (nil? (compile 1)))))
 
 (deftest membership-on-an-opaque-projection-keeps-both-branches
   (let [result (check-source "(defn read-setting [setting]

@@ -16,6 +16,7 @@
                                                (:kwargs a) (update :kwargs s))) %))
       :coll (cond-> (update ty :of s)
               (:items ty) (update :items #(mapv s %))
+              (:prefix-items ty) (update :prefix-items #(mapv s %))
               (:entry-map ty) (update :entry-map s))
       (:atom :volatile) (update ty :of s)
       :brand (update ty :base s)

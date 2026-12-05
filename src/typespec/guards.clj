@@ -3,7 +3,8 @@
   (:require [clojure.string :as str]
             [typespec.length :as length]
             [typespec.types :as t])
-  (:import [java.lang.reflect Modifier]))
+  (:import [java.lang.reflect Modifier]
+           [java.util IdentityHashMap]))
 
 (def ^:private predicates
   {'clojure.core/string? [:string string?] 'clojure.core/keyword? [:keyword keyword?]
@@ -46,11 +47,49 @@
                    (dec remaining)))))
       true)))
 
+(defn- reduce-plan [step initial plan]
+  (loop [nodes (list plan), pending nil, accumulated initial]
+    (if nodes
+      (let [node (first nodes)
+            result (step accumulated node)]
+        (if (reduced? result)
+          @result
+          (let [siblings (next nodes)
+                children (when (vector? node) (seq node))]
+            (if children
+              (recur children (if siblings (cons siblings pending) pending) result)
+              (recur siblings pending result)))))
+      (if-let [siblings (first pending)]
+        (recur siblings (next pending) accumulated)
+        accumulated))))
+
+(defn- plan-within-budget? [plan]
+  (not (neg? (reduce-plan (fn [remaining _]
+                            (if (pos? remaining) (dec remaining) (reduced -1)))
+                          256 plan))))
+
+(defn- cached-head-resolver [resolve-head]
+  (let [^IdentityHashMap heads (IdentityHashMap. 8)
+        missing (Object.)]
+    (fn [node]
+      (if (= :list (:op node))
+        (let [head (.getOrDefault heads node missing)]
+          (if (identical? head missing)
+            (let [resolved (resolve-head node)]
+              (.put heads node resolved)
+              resolved)
+            head))
+        (resolve-head node)))))
+
 (defn- compile-body-in-scope
   "The resolver returns the actual var symbol for a head, without loading it.
   Scope entries either identify the original parameter or hold a saved condition recipe."
-  [{:keys [resolve-head class-name macro? callable? membership-values java-list-empty-call?]} initial-scope body]
-  (let [unsupported? (fn [node]
+  [{:keys [resolve-head class-name macro? callable? membership-values java-list-empty-call?]}
+   initial-scope body projected-params]
+  (let [resolve-head (if (and projected-params (< 1 (count projected-params)))
+                       (cached-head-resolver resolve-head)
+                       resolve-head)
+        unsupported? (fn [node]
                        (or (some #(#{'t/cast 't/any} (:val (first (:children %)))) (:directives node))
                            (let [head (resolve-head node)]
                              (or (dynamic-heads head)
@@ -175,26 +214,44 @@
                               :else [:opaque]))
                         [:opaque])))))
               (result [scope forms]
-                (if-let [form (last forms)] (recipe scope form) [:constant false]))]
-        (let [plan (result initial-scope body)]
-          (when (<= (count (take 257 (tree-seq vector? seq plan))) 256)
-            plan))))))
+                (if-let [form (last forms)] (recipe scope form) [:constant false]))
+              (bounded-plan [scope]
+                (let [plan (result scope body)]
+                  (when (plan-within-budget? plan) plan)))]
+        (if projected-params
+          (mapv #(bounded-plan (assoc initial-scope % :argument)) projected-params)
+          (bounded-plan initial-scope))))))
 
 (defn compile-body
   ([compiler aliases body]
-   (compile-body-in-scope compiler (zipmap aliases (repeat :argument)) body))
+   (compile-body-in-scope compiler (zipmap aliases (repeat :argument)) body nil))
   ([compiler params body argument]
-   (compile-body-in-scope compiler (assoc (zipmap params (repeat :opaque)) argument :argument) body)))
+   (compile-body-in-scope compiler (assoc (zipmap params (repeat :opaque)) argument :argument) body nil)))
 
-(defn dependencies [plan]
-  (into #{} (keep #(when (and (vector? %) (= :call (first %))) (second %)))
-        (tree-seq vector? seq plan)))
+(defn compile-projections [compiler params body]
+  (compile-body-in-scope compiler (zipmap params (repeat :opaque)) body params))
+
+(defn- add-plan-dependencies [found plan]
+  (reduce-plan (fn [found node]
+                 (if-some [dependency (when (and (vector? node) (= :call (nth node 0 nil)))
+                                        (nth node 1 nil))]
+                   (conj! found dependency)
+                   found))
+               found plan))
+
+(defn dependencies
+  ([plan] (persistent! (add-plan-dependencies (transient #{}) plan)))
+  ([plan other-plans]
+   (persistent! (reduce add-plan-dependencies (add-plan-dependencies (transient #{}) plan) other-plans))))
 
 (defn useful? [plan]
-  (boolean (some #(and (vector? %) (#{:truth :nil :predicate :qualification :namespace :namespace-equal :blank :equal :count-equal
-                                     :numeric-sign :exact-number :key-equal :class :spec :call :boolean-identity}
-                                   (first %)))
-                 (tree-seq vector? seq plan))))
+  (reduce-plan (fn [_ node]
+                 (if (and (vector? node) (#{:truth :nil :predicate :qualification :namespace :namespace-equal :blank :equal :count-equal
+                                            :numeric-sign :exact-number :key-equal :class :spec :call :boolean-identity}
+                                          (nth node 0 nil)))
+                   (reduced true)
+                   false))
+               false plan))
 
 (defn leading-truth-projection [{[op tests] :plan}]
   (when (and (= :and op) (= [:truth] (first tests)) (next tests))

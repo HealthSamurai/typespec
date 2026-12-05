@@ -8,8 +8,15 @@
 (def ^:private skip-tags #{:whitespace :newline :comma :comment})
 
 (defn- npos [x]
-  (let [m (meta x)]
-    {:row (:row m) :col (:col m) :end-row (:end-row m) :end-col (:end-col m)}))
+  (let [m (meta x)
+        row (:row m)
+        col (:col m)
+        end-row (:end-row m)
+        end-col (:end-col m)]
+    (if (and (= 4 (count m)) (nil? (meta m))
+             (some? row) (some? col) (some? end-row) (some? end-col))
+      m
+      {:row row :col col :end-row end-row :end-col end-col})))
 
 (def directive-heads '#{t/ignore t/cast t/any t/const t/satisfies})
 
@@ -386,33 +393,36 @@
           (update info :refer-all (fnil conj []) [library (select-keys options [:exclude :rename])])
           (update info :refers into (referred-bindings library options names)))))))
 
-(defn- prelude-form [info node tag]
+(defn- apply-prelude-loader [info form head]
+  (case head
+    import info
+    (require use) (literal-load info form head)
+    alias (literal-alias info form)
+    refer (literal-refer info form)
+    nil))
+
+(defn- prelude-binding [info node tag]
   (case tag
-    :list (let [head (raw-list-head node)]
-            (when (and head (= :token (n/tag head))
-                       (#{'import 'require 'use 'alias 'refer} (loader-head info (n/sexpr head))))
-              (convert node (reader-options info))))
-    :reader-macro (or (convert node (reader-options info)) ::skipped)
+    :list (when-let [token (raw-list-head node)]
+            (when (= :token (n/tag token))
+              (let [head (loader-head info (n/sexpr token))]
+                (when (#{'import 'require 'use 'alias 'refer} head)
+                  (apply-prelude-loader info (convert node (reader-options info)) head)))))
+    :reader-macro (if-let [form (convert node (reader-options info))]
+                    (when (= :list (:op form))
+                      (apply-prelude-loader info form (loader-head info (:val (first (:children form))))))
+                    info)
     nil))
 
 (defn- prelude-bindings [info nodes]
-  (loop [info info, [node & more] nodes]
-    (if node
+  (loop [info info, remaining (seq nodes)]
+    (if-let [node (first remaining)]
       (let [tag (n/tag node)]
-        (if (or (skip-tags tag) (= :uneval tag))
-          (recur info more)
-          (let [form (prelude-form info node tag)
-                head (when (= :list (:op form)) (loader-head info (:val (first (:children form)))))]
-            (if-let [bound (if (= form ::skipped)
-                             info
-                             (case head
-                               import info
-                               (require use) (literal-load info form head)
-                               alias (literal-alias info form)
-                               refer (literal-refer info form)
-                               nil))]
-              (recur bound more)
-              info))))
+        (if-let [bound (if (or (skip-tags tag) (= :uneval tag))
+                         info
+                         (prelude-binding info node tag))]
+          (recur bound (next remaining))
+          info))
       info)))
 
 (defn- literal-import-bindings [node]
@@ -426,43 +436,55 @@
       nil)))
 
 (defn- top-level-imports [info forms]
-  (let [import-names (into (cond-> #{'import}
-                            (get-in info [:refer-clojure :rename 'import])
-                            (conj (get-in info [:refer-clojure :rename 'import])))
-                          (keep (fn [[local sym]] (when (= 'clojure.core/import sym) local)))
-                          (:refers info))
-        ;; Preserve ordinary top-level imports in files using wildcard refers.
-        explicit-refers (dissoc info :refer-all)]
-    (loop [remaining (seq forms), imports (:imports info), shadowed #{}]
-      (if-let [{:keys [op children]} (first remaining)]
-        (let [head (first children)
-              sym (when (and (= :list op) (= :sym (:op head))) (:val head))
-              label (when sym (name sym))]
-          (cond
-            (and (or (= "import" label) (import-names sym)) (not (shadowed sym))
-                 (= 'import (loader-head explicit-refers sym)))
-            (recur (next remaining) (into imports (mapcat literal-import-bindings) (next children)) shadowed)
+  (let [renamed (get (:rename (:refer-clojure info)) 'import)
+        refers (:refers info)
+        candidate? (fn [form]
+                     (when (= :list (:op form))
+                       (let [head (first (:children form))]
+                         (when-let [sym (when (= :sym (:op head)) (:val head))]
+                           (or (= "import" (name sym)) (= renamed sym)
+                               (= 'clojure.core/import (get refers sym)))))))]
+    (if-not (some candidate? forms)
+      (:imports info)
+      (let [import-names (into (cond-> #{'import} renamed (conj renamed))
+                              (keep (fn [[local sym]] (when (= 'clojure.core/import sym) local)))
+                              refers)
+            ;; Preserve ordinary top-level imports in files using wildcard refers.
+            explicit-refers (dissoc info :refer-all)]
+        (loop [remaining (seq forms), imports (:imports info), shadowed #{}]
+          (if-let [{:keys [op children]} (first remaining)]
+            (let [head (first children)
+                  sym (when (and (= :list op) (= :sym (:op head))) (:val head))
+                  label (when sym (name sym))]
+              (cond
+                (and (or (= "import" label) (import-names sym)) (not (shadowed sym))
+                     (= 'import (loader-head explicit-refers sym)))
+                (recur (next remaining) (into imports (mapcat literal-import-bindings) (next children)) shadowed)
 
-            (#{"def" "defn" "defn-" "defonce" "defmacro" "defmulti" "declare" "defprotocol"} label)
-            (let [bindings (case label
-                             "declare" (next children)
-                             "defprotocol" (keep (comp first :children) (drop 2 children))
-                             [(second children)])]
-              (recur (next remaining) imports (into shadowed (comp (map :val) (filter import-names)) bindings)))
+                (#{"def" "defn" "defn-" "defonce" "defmacro" "defmulti" "declare" "defprotocol"} label)
+                (let [bindings (case label
+                                 "declare" (next children)
+                                 "defprotocol" (keep (comp first :children) (drop 2 children))
+                                 [(second children)])]
+                  (recur (next remaining) imports (into shadowed (comp (map :val) (filter import-names)) bindings)))
 
-            :else (recur (next remaining) imports shadowed)))
-        imports))))
+                :else (recur (next remaining) imports shadowed)))
+            imports))))))
 
 (defn- source-nodes [file nodes]
   (let [dummy {:auto-resolve (fn [a] (if (= :current a) 'user a))}
-        ns-node (first (filter #(and (= :list (n/tag %))
-                                     (#{'ns 'clojure.core/ns}
-                                      (try (n/sexpr (raw-list-head %)) (catch Exception _ nil))))
-                               nodes))
+        ns-and-prelude (loop [remaining (seq nodes)]
+                         (when-let [node (first remaining)]
+                           (let [head (when (= :list (n/tag node)) (raw-list-head node))]
+                             (if (and head (#{'ns 'clojure.core/ns}
+                                            (try (n/sexpr head) (catch Exception _ nil))))
+                               remaining
+                               (recur (next remaining))))))
+        ns-node (first ns-and-prelude)
         info (if ns-node
                (parse-ns-form (node->data (convert ns-node dummy)))
                {:ns 'user :aliases {} :refers {} :imports {}})
-        prelude (if ns-node (next (drop-while #(not (identical? ns-node %)) nodes)) nodes)
+        prelude (if ns-node (next ns-and-prelude) nodes)
         info (prelude-bindings info prelude)
         forms (convert-seq nodes (reader-options info) true)]
     (assoc info :file file :forms forms :imports (top-level-imports info forms))))

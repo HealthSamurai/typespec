@@ -23,16 +23,18 @@
   (when-let [original (t/core-name file sym)]
     (symbol "clojure.core" (name original))))
 
+(defn resolved-head [raw resolved]
+  (cond
+    (= "clojure.core" (namespace resolved)) (symbol (name resolved))
+    (and (not (identical? raw resolved)) (special-symbol? raw)) raw
+    :else resolved))
+
 (defn head [file node]
   (when (= :list (:op node))
     (let [h (first (:children node))]
       (when (= :sym (:op h))
-        (let [raw (:val h)
-              resolved (resolve-sym file raw)]
-          (cond
-            (= "clojure.core" (namespace resolved)) (symbol (name resolved))
-            (and (not (identical? raw resolved)) (special-symbol? raw)) raw
-            :else resolved))))))
+        (let [raw (:val h)]
+          (resolved-head raw (resolve-sym file raw)))))))
 
 (defn- array-descriptor-node? [node]
   (and (= :str (:op node)) (.startsWith ^String (:val node) "[")))
@@ -60,13 +62,15 @@
 (defn raw-tag-node
   "The effective :tag metadata entry, with outer metadata taking precedence."
   [node]
-  (some (fn [m]
-          (case (:op m)
-            (:sym :str) m
-            :map (attr-get m :tag)
-            :kw (when (= :tag (:val m)) m)
-            nil))
-        (:meta node)))
+  (loop [metadata (seq (:meta node))]
+    (when metadata
+      (let [entry (first metadata)]
+        (or (case (:op entry)
+              (:sym :str) entry
+              :map (attr-get entry :tag)
+              :kw (when (= :tag (:val entry)) entry)
+              nil)
+            (recur (next metadata)))))))
 
 (defn tag-node [node]
   (let [tag (raw-tag-node node)]
@@ -89,19 +93,23 @@
 (defn primitive-tag? [tag]
   (or (t/primitives (str (:val tag))) (= "void" (str (:val tag)))))
 
-(defn hint-type [file node]
-  (when-let [tag (tag-node node)]
+(defn- hint-type-from-tag [file tag]
+  (when tag
     (when-let [c (hint-class file tag)]
       (t/platform (t/class-type c) (str (:val tag))))))
 
+(defn hint-type [file node]
+  (hint-type-from-tag file (tag-node node)))
+
 (defn return-hint [file name params]
-  (if-let [type (hint-type file params)]
-    {:tag (tag-node params) :type type}
-    (let [tag (tag-node name)]
-      ;; A primitive tag on the name does not define the arity's return.
-      (when-not (primitive-tag? tag)
-        (when-let [type (hint-type file name)]
-          {:tag tag :type type})))))
+  (let [params-tag (tag-node params)]
+    (if-let [type (hint-type-from-tag file params-tag)]
+      {:tag params-tag :type type}
+      (when-let [tag (tag-node name)]
+        ;; A primitive tag on the name does not define the arity's return.
+        (when-not (primitive-tag? tag)
+          (when-let [type (hint-type-from-tag file tag)]
+            {:tag tag :type type}))))))
 
 (defn- function-arities [forms]
   (let [arity (fn [[params & body]] {:params params :body (vec body)})]

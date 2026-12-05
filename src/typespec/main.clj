@@ -238,17 +238,29 @@
                  (assoc overrides source snapshot)))
              {} buffers))
 
+(def ^:private check-cache-path ".typespec/check-cache.edn")
+
+(defn- read-source-snapshots [sources]
+  (try
+    (mapv (fn [file]
+            (cancellation/checkpoint!)
+            (let [snapshot (edits/read-source file)]
+              (assoc snapshot :file file :hash (:sha256 snapshot))))
+          sources)
+    (catch java.io.IOException _ nil)))
+
 (defn- check-project [root paths cfg snapshot-mode]
   (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
         buffers (::source-buffers cfg)
         location (::type-location cfg)
         editor-query? (::editor-query cfg)
+        cli-report? (::cli-report cfg)
         parsed-sources (::parsed-sources cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location ::editor-query
+        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -264,105 +276,132 @@
         capture-sources? (or (::capture-sources cfg) (some? buffer-snapshots))
         incremental? (and (true? (:incremental cfg)) (::check/diagnostics-only cfg)
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
+        report-cache? (and cli-report? incremental? (not buffers) (not location) (not parsed-sources)
+                           (empty? overrides) (not (::edit-context cfg)) (not (effects/active? [] cfg)))
+        cache-opts (dissoc cfg ::capture-sources)
         read-opts {:hash? (or incremental? (some? parsed-sources))
                    :capture-sources? capture-sources?
                    :partial-files (when location
                                     (cond-> (if type-file #{type-file} #{})
                                       editor-query? (into (keys buffer-snapshots))))
                    :recover? (not (or (= :required snapshot-mode) (::edit-context cfg)))}
-        {:keys [inputs files contracts cache reader-diagnostics]}
+        {:keys [inputs files contracts cache reader-diagnostics report]}
         (incremental/with-module-fingerprint
          (and incremental? (not (effects/active? [] cfg)))
          (fn [module-prefetch]
-           (let [inputs (when-not coverage-files (read-check-inputs sources overrides previous read-opts))
-                 _ (when parsed-sources
-                     (reset! parsed-sources
-                             (into {} (keep (fn [{:keys [file hash source diagnostic]}]
-                                              (when (and source (nil? diagnostic))
-                                                (let [saved (get previous file)]
-                                                  [file (if (identical? source (:source saved))
-                                                          saved {:hash hash :source source})])))) inputs)))
-                 reader-diagnostics (into [] (keep :diagnostic) inputs)
-                 files (into [] (keep :source) (or coverage-files inputs))
-                 _ (cancellation/checkpoint!)
-                 contracts (load-project-contracts root cfg files)
-                 cache (when (and incremental? (empty? reader-diagnostics) (not (effects/active? files cfg)))
-                         (incremental/open-cache root ".typespec/check-cache.edn" inputs
-                                                 (dissoc cfg ::capture-sources) contracts module-prefetch
-                                                 decoded-cache dependency-scan-cache))]
-             {:inputs inputs :files files :contracts contracts :cache cache
-              :reader-diagnostics reader-diagnostics})))
-        rel (project-relative root)
-        complete-snapshot? (and snapshot? (empty? reader-diagnostics))
-        policy-paths (when (or complete-snapshot? (::edit-context cfg)) (mapv rel roots))
-        source-inputs (when capture-sources?
-                        (into {} (keep (fn [{:keys [file source] :as input}]
-                                        (when source [(rel file) (dissoc input :source :hash :diagnostic)]))) inputs))
-        context (when (::edit-context cfg) (edit-context root policy-paths cfg contracts))
-        ;; Only the editor report discards project diagnostics. Its declarations
-        ;; still come from every file, and reader errors still mark it partial.
-        focused-files (when (and editor-query? (not snapshot?) (not coverage-files) (not (:track-uses cfg))
-                                 (not cache) (not (::edit-context cfg)) (empty? reader-diagnostics)
-                                 (not (effects/active? files cfg)))
-                        (incremental/focused-component inputs (assoc cfg :extern-contracts contracts)
-                                                       type-file dependency-scan-cache))
-        checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
-                                           location (assoc ::check/type-query (assoc location :file type-file))
-                                           focused-files (assoc ::check/body-files focused-files)
-                                           cache (assoc ::check/body-cache
-                                                        (select-keys cache [:keys :previous :previous-guard-results]))
-                                           (seq reader-diagnostics) (assoc ::check/reader-diagnostics reader-diagnostics)
-                                           complete-snapshot? (assoc ::check/capture-trust-sites true)
-                                           coverage-files (assoc ::check/coverage-gaps
-                                                                 (concat (keep :gap coverage-files)
-                                                                         (for [path roots :when (not (.exists path))]
-                                                                           {:file (str path) :reason :missing-path})))))
-        {:keys [reused] :as cache-result} (when cache (::check/body-cache checked))
-        res (cond-> (dissoc checked ::check/body-cache)
-              cache-result (assoc :incremental {:checked (- (count files) reused) :reused reused}))]
+           (let [candidate (when report-cache? (incremental/read-candidate root check-cache-path decoded-cache))
+                 report-files (incremental/report-inputs candidate root sources (boolean capture-sources?))
+                 snapshots (when report-files (read-source-snapshots sources))
+                 matching-sources? (and snapshots (incremental/same-snapshot? candidate snapshots))
+                 saved-contracts (when matching-sources? (load-project-contracts root cfg report-files))
+                 report (when saved-contracts
+                          (incremental/cached-report candidate cache-opts saved-contracts module-prefetch))]
+             (if report
+               {:report (assoc report :incremental {:checked 0 :reused (count sources)})}
+               (let [overrides (if snapshots (into {} (map (juxt :file identity)) snapshots) overrides)
+                     inputs (when-not coverage-files (read-check-inputs sources overrides previous read-opts))
+                     _ (when parsed-sources
+                         (reset! parsed-sources
+                                 (into {} (keep (fn [{:keys [file hash source diagnostic]}]
+                                                  (when (and source (nil? diagnostic))
+                                                    (let [saved (get previous file)]
+                                                      [file (if (identical? source (:source saved))
+                                                              saved {:hash hash :source source})])))) inputs)))
+                     reader-diagnostics (into [] (keep :diagnostic) inputs)
+                     files (into [] (keep :source) (or coverage-files inputs))
+                     _ (cancellation/checkpoint!)
+                     contracts (or saved-contracts (load-project-contracts root cfg files))
+                     cache (when (and incremental? (empty? reader-diagnostics) (not (effects/active? files cfg)))
+                             (if report-cache?
+                               (incremental/open-candidate candidate inputs cache-opts contracts module-prefetch
+                                                           dependency-scan-cache)
+                               (incremental/open-cache root check-cache-path inputs cache-opts contracts module-prefetch
+                                                       decoded-cache dependency-scan-cache)))]
+                 {:inputs inputs :files files :contracts contracts :cache cache
+                  :reader-diagnostics reader-diagnostics})))))]
     (cancellation/checkpoint!)
-    (when cache-result (incremental/publish-cache! cache cache-result))
-    (cond-> (-> res
-                (update :diagnostics
-                        (partial mapv
-                                 (fn [diagnostic]
-                                   (let [d (relative-diagnostic rel diagnostic)
-                                         sha (get-in source-inputs [(:file d) :sha256])]
-                                     (cond-> d (and sha (seq (:fixes d))) (assoc :file-sha sha))))))
-                (update :types (fn [ts]
-                                 (mapv (fn [entry]
-                                         (cond-> (update entry :file rel)
-                                           (:refinements entry) (update :refinements #(mapv (fn [fact] (update fact :file rel)) %))))
-                                       ts)))
-                (update :uses (fn [uses] (mapv #(update % :file rel) uses)))
-                (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
-                (assoc :files (count (or inputs files))))
-      source-inputs (assoc ::source-inputs source-inputs)
-      type-file (assoc ::type-file (rel type-file))
-      (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
-      (and location (seq reader-diagnostics)) (assoc ::partial-source true)
-      (seq (::check/definitions res)) (update ::check/definitions #(mapv (fn [entry] (update entry :file rel)) %))
-      (seq (::check/references res)) (update ::check/references #(mapv (fn [entry] (update entry :file rel)) %))
-      context (assoc ::edit-context context)
-      (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))
-      (:coverage res) (update :coverage #(assoc (relative-coverage rel %)
-                                                :files (mapv rel sources)
-                                                :source-hashes (into (sorted-map)
-                                                                     (keep (fn [{:keys [file hash]}]
-                                                                             (when hash [(rel file) hash])))
-                                                                     coverage-files)))
-      (:ignore-audit res)
-      (update-in [:ignore-audit :suppressed]
-                 (fn [entries]
-                   (mapv #(-> % (update :diagnostic (partial relative-diagnostic rel)) (update-in [:directive :file] rel))
-                         entries)))
-      (:track-uses cfg) (assoc :contracts (project-contracts/index res rel))
-      complete-snapshot? (as-> checked
-                    (let [policy (assoc (baseline-policy root policy-paths cfg contracts)
-                                        :strict-namespaces (mapv #(select-keys % [:namespace :mode]) (:strict-namespaces checked)))]
-                      (-> checked
-                          (assoc ::snapshot (baseline/snapshot files rel policy checked))
-                          (dissoc ::check/trust-sites)))))))
+    (if report
+      report
+      (let [rel (project-relative root)
+              complete-snapshot? (and snapshot? (empty? reader-diagnostics))
+              policy-paths (when (or complete-snapshot? (::edit-context cfg)) (mapv rel roots))
+              source-inputs (when capture-sources?
+                              (into {} (keep (fn [{:keys [file source] :as input}]
+                                              (when source [(rel file) (dissoc input :source :hash :diagnostic)]))) inputs))
+              context (when (::edit-context cfg) (edit-context root policy-paths cfg contracts))
+              ;; Only the editor report discards project diagnostics. Its declarations
+              ;; still come from every file, and reader errors still mark it partial.
+              focused-files (when (and editor-query? (not snapshot?) (not coverage-files) (not (:track-uses cfg))
+                                       (not cache) (not (::edit-context cfg)) (empty? reader-diagnostics)
+                                       (not (effects/active? files cfg)))
+                              (incremental/focused-component inputs (assoc cfg :extern-contracts contracts)
+                                                             type-file dependency-scan-cache))
+              checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
+                                                 location (assoc ::check/type-query (assoc location :file type-file))
+                                                 focused-files (assoc ::check/body-files focused-files)
+                                                 cache (assoc ::check/body-cache
+                                                              (select-keys cache [:keys :previous :previous-guard-results]))
+                                                 (seq reader-diagnostics) (assoc ::check/reader-diagnostics reader-diagnostics)
+                                                 complete-snapshot? (assoc ::check/capture-trust-sites true)
+                                                 coverage-files (assoc ::check/coverage-gaps
+                                                                       (concat (keep :gap coverage-files)
+                                                                               (for [path roots :when (not (.exists path))]
+                                                                                 {:file (str path) :reason :missing-path})))))
+              {:keys [reused] :as cache-result} (when cache (::check/body-cache checked))
+              res (cond-> (dissoc checked ::check/body-cache)
+                    cache-result (assoc :incremental {:checked (- (count files) reused) :reused reused}))
+              result (cond-> (-> res
+                                 (update :diagnostics
+                                         (partial mapv
+                                                  (fn [diagnostic]
+                                                    (let [d (relative-diagnostic rel diagnostic)
+                                                          sha (get-in source-inputs [(:file d) :sha256])]
+                                                      (cond-> d (and sha (seq (:fixes d))) (assoc :file-sha sha))))))
+                                 (update :types (fn [ts]
+                                                  (mapv (fn [entry]
+                                                          (cond-> (update entry :file rel)
+                                                            (:refinements entry) (update :refinements #(mapv (fn [fact] (update fact :file rel)) %))))
+                                                        ts)))
+                                 (update :uses (fn [uses] (mapv #(update % :file rel) uses)))
+                                 (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
+                                 (assoc :files (count (or inputs files))))
+                       source-inputs (assoc ::source-inputs source-inputs)
+                       type-file (assoc ::type-file (rel type-file))
+                       (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
+                       (and location (seq reader-diagnostics)) (assoc ::partial-source true)
+                       (seq (::check/definitions res)) (update ::check/definitions #(mapv (fn [entry] (update entry :file rel)) %))
+                       (seq (::check/references res)) (update ::check/references #(mapv (fn [entry] (update entry :file rel)) %))
+                       context (assoc ::edit-context context)
+                       (:effects res) (update-in [:effects :functions] #(mapv (fn [entry] (update entry :file rel)) %))
+                       (:coverage res) (update :coverage #(assoc (relative-coverage rel %)
+                                                                 :files (mapv rel sources)
+                                                                 :source-hashes (into (sorted-map)
+                                                                                      (keep (fn [{:keys [file hash]}]
+                                                                                              (when hash [(rel file) hash])))
+                                                                                      coverage-files)))
+                       (:ignore-audit res)
+                       (update-in [:ignore-audit :suppressed]
+                                  (fn [entries]
+                                    (mapv #(-> % (update :diagnostic (partial relative-diagnostic rel)) (update-in [:directive :file] rel))
+                                          entries)))
+                       (:track-uses cfg) (assoc :contracts (project-contracts/index res rel))
+                       complete-snapshot? (as-> checked
+                                     (let [policy (assoc (baseline-policy root policy-paths cfg contracts)
+                                                         :strict-namespaces (mapv #(select-keys % [:namespace :mode]) (:strict-namespaces checked)))]
+                                       (-> checked
+                                           (assoc ::snapshot (baseline/snapshot files rel policy checked))
+                                           (dissoc ::check/trust-sites)))))]
+        (cancellation/checkpoint!)
+        (when cache-result
+          (incremental/publish-cache!
+           cache
+           (cond-> cache-result
+             report-cache?
+             (assoc :report {:root (str root) :files (mapv #(select-keys % [:file :ns]) files)
+                             :capture-shas? (boolean capture-sources?)
+                             :result (select-keys result [:diagnostics :trust :files :strict-namespaces
+                                                          :suppressed-warnings :ignore-audit])}))))
+        result))))
 
 (defn run-baseline [root paths opts]
   (let [cfg (assoc (merge (load-config root) opts) ::check/diagnostics-only true)
@@ -378,7 +417,7 @@
 (defn run-check
   "Checks source files under `paths`, resolving relative paths from `root`. Options override typespec.edn."
   [root paths opts]
-  (let [cfg (cond-> (merge (load-config root) opts)
+  (let [cfg (cond-> (assoc (merge (load-config root) opts) ::cli-report (true? (::cli-report opts)))
               (seq (::source-buffers opts)) (assoc :baseline nil :incremental false))
         path (:baseline cfg)
         checked (check-project root paths cfg (when (some? path) :compare))]
@@ -816,7 +855,7 @@
                          (.isDirectory (local-file root file))))
       (throw (ex-info "check --stdin requires a .clj or .cljc file name" {::usage-error true})))
     (check-and-print root paths opts
-                     (cond-> copts
+                     (cond-> (assoc copts ::cli-report true)
                        stdin? (assoc ::source-buffers {file (edits/source-snapshot (.readAllBytes input))})))))
 
 (defn- type-at-report [root paths opts file row col]

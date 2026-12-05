@@ -350,7 +350,7 @@ Java declarations need no externs: the bytecode on the classpath is the `.d.ts`.
 
 ## 5. Third-party libraries — externs
 
-`typespec check --incremental` stores checked body results in `.typespec/check-cache.edn` and rechecks dependent groups after source or declaration changes. Loaded sidecars and extern contracts can link namespaces outside the source graph, so a source edit in these projects rechecks all bodies. An unchanged snapshot can still reuse the cached checks. Use `typespec check --no-incremental` for a full check when the project enables incremental checking in `typespec.edn`. [F720](../features/F720-module-interfaces.md)
+`typespec check --incremental` stores checked body results in `.typespec/check-cache.edn` and rechecks dependent groups after source or declaration changes. Loaded sidecars and extern contracts can link namespaces outside the source graph, so a source edit in these projects rechecks all bodies. When source contents and checking inputs match, the CLI can return the saved report without parsing the sources again. Use `typespec check --no-incremental` for a full check when the project enables incremental checking in `typespec.edn`. [F720](../features/F720-module-interfaces.md)
 
 `typespec check --sarif > typespec.sarif` writes diagnostics in SARIF 2.1.0
 for code scanning. The report includes rules, repository-relative source

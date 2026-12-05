@@ -228,9 +228,10 @@
                 (reduced nil))))
           {} snapshots))
 
-(def ^:private cache-version 5)
+(def ^:private cache-version 6)
 (def ^:private checksum-prefix ";; sha256 ")
 (def ^:private header-size (+ (count checksum-prefix) 64 1))
+(def ^:private cache-size-limit (* 64 1024 1024))
 
 (defn- checksum-line [bytes offset size]
   (str checksum-prefix (baseline/fingerprint-bytes bytes offset size) "\n"))
@@ -249,15 +250,82 @@
                 (when decoded-cache (reset! decoded-cache {:header header :data data}))
                 data))))))))
 
-(defn- read-cache [^java.io.File file policy decoded-cache]
+(defn- read-cache [^java.io.File file decoded-cache]
   (try
-    (when (and (.isFile file) (< (.length file) (* 64 1024 1024)))
+    (when (and (.isFile file) (< (.length file) cache-size-limit))
       (let [{:keys [version fingerprint source-key entries guard-results] :as cached}
             (verified-cache-data file decoded-cache)]
-        (when (and (= cache-version version) (= policy fingerprint) (string? source-key)
+        (when (and (= cache-version version) (string? fingerprint) (string? source-key)
                    (map? entries) (map? guard-results))
           cached)))
     (catch Exception _ nil)))
+
+(defn read-candidate
+  "Reads the local cache envelope without trusting its source or policy keys yet."
+  [root path decoded-cache]
+  (when (and (string? path) (seq path) (cache-classloader?))
+    (try
+      (let [requested (io/file path)
+            file (.getCanonicalFile (if (.isAbsolute requested) requested (io/file root path)))
+            root-path (.toPath (.getCanonicalFile (io/file root)))]
+        (when (.startsWith (.toPath file) root-path)
+          {:file file :stored (read-cache file decoded-cache)}))
+      (catch java.io.IOException _ nil))))
+
+(defn- cache-policy [opts contracts module-prefetch]
+  (try
+    (let [runtime-home (System/getProperty "java.home")
+          contract-input (fn [entries]
+                           (into (sorted-map)
+                                 (map (fn [[name entry]]
+                                        [name (assoc (select-keys entry [:source :file :pos :extern/path
+                                                                        :extern/bundle :schema-origins :complete?])
+                                                     :type (baseline/edn-string (t/stable-binder-ids (:type entry)) true))]))
+                                 entries))
+          classpath (classpath-inputs)]
+      (baseline/fingerprint [(baseline/checker-version) opts
+                             (System/getProperty "java.runtime.version")
+                             runtime-home (module-fingerprint runtime-home module-prefetch)
+                             classpath
+                             (contract-input (:vars contracts))
+                             (contract-input (:specs contracts))
+                             (contract-input (:schema-specs contracts))
+                             (:diagnostics contracts)]))
+    (catch java.io.IOException _ nil)
+    (catch UncheckedIOException _ nil)))
+
+(defn- snapshots-key [snapshots]
+  (baseline/fingerprint (mapv (juxt :file :hash) snapshots)))
+
+(defn report-inputs
+  "Selects the namespace index of a saved CLI report matching the source paths and output mode."
+  [{:keys [stored]} root sources capture-shas?]
+  (let [{:keys [files result] :as report} (:report stored)]
+    (when (and (= (str root) (:root report)) (= capture-shas? (:capture-shas? report))
+               (vector? files) (= sources (mapv :file files)) (= (count files) (:files result))
+               (vector? (:diagnostics result)) (map? (:trust result)))
+      files)))
+
+(defn same-snapshot? [{:keys [stored]} snapshots]
+  (= (snapshots-key snapshots) (:source-key stored)))
+
+(defn cached-report [{:keys [stored]} opts contracts module-prefetch]
+  (when (= (:fingerprint stored) (cache-policy opts contracts module-prefetch))
+    (:result (:report stored))))
+
+(defn open-candidate [{:keys [file stored]} snapshots opts contracts module-prefetch scan-cache]
+  (when-let [policy (when file (cache-policy opts contracts module-prefetch))]
+    (let [{:keys [entries guard-results report] :as cached} (when (= policy (:fingerprint stored)) stored)
+          ;; Dependency groups can change when any file is added, deleted, or edited.
+          ;; Guard validation can likewise depend on any source contract.
+          source-key (snapshots-key snapshots)
+          same-snapshot? (= source-key (:source-key cached))]
+      {:file file :policy policy
+       :keys (or (when same-snapshot? (cached-dependency-keys snapshots entries))
+                 (dependency-keys snapshots (assoc opts :extern-contracts contracts) scan-cache))
+       :source-key source-key :previous entries
+       :previous-guard-results (when same-snapshot? guard-results)
+       :previous-report (when same-snapshot? report)})))
 
 (defn open-cache
   ([root path snapshots opts contracts]
@@ -267,52 +335,24 @@
   ([root path snapshots opts contracts module-prefetch decoded-cache]
    (open-cache root path snapshots opts contracts module-prefetch decoded-cache nil))
   ([root path snapshots opts contracts module-prefetch decoded-cache scan-cache]
-   (when (and (string? path) (seq path) (cache-classloader?))
-     (try
-       (let [requested (io/file path)
-             file (.getCanonicalFile (if (.isAbsolute requested) requested (io/file root path)))
-             root-path (.toPath (.getCanonicalFile (io/file root)))
-             runtime-home (System/getProperty "java.home")
-             contract-input (fn [entries]
-                              (into (sorted-map)
-                                    (map (fn [[name entry]]
-                                           [name (assoc (select-keys entry [:source :file :pos :extern/path
-                                                                           :extern/bundle :schema-origins :complete?])
-                                                        :type (baseline/edn-string (t/stable-binder-ids (:type entry)) true))]))
-                                    entries))
-             classpath (classpath-inputs)
-             policy (baseline/fingerprint [(baseline/checker-version) opts
-                                           (System/getProperty "java.runtime.version")
-                                           runtime-home (module-fingerprint runtime-home module-prefetch)
-                                           classpath
-                                           (contract-input (:vars contracts))
-                                           (contract-input (:specs contracts))
-                                           (contract-input (:schema-specs contracts))
-                                           (:diagnostics contracts)])]
-         (when (.startsWith (.toPath file) root-path)
-           (let [{:keys [entries guard-results] :as cached} (read-cache file policy decoded-cache)
-                 ;; Dependency groups can change when any file is added, deleted, or edited.
-                 ;; Guard validation can likewise depend on any source contract.
-                 source-key (baseline/fingerprint (mapv (juxt :file :hash) snapshots))
-                 same-snapshot? (= source-key (:source-key cached))]
-             {:file file :policy policy
-              :keys (or (when same-snapshot? (cached-dependency-keys snapshots entries))
-                        (dependency-keys snapshots (assoc opts :extern-contracts contracts) scan-cache))
-              :source-key source-key :previous entries
-              :previous-guard-results (when same-snapshot? guard-results)})))
-       (catch java.io.IOException _ nil)
-       (catch UncheckedIOException _ nil)))))
+   (open-candidate (read-candidate root path decoded-cache) snapshots opts contracts module-prefetch scan-cache)))
 
-(defn publish-cache! [{:keys [file policy source-key previous previous-guard-results]}
-                      {:keys [entries guard-results]}]
-  (when-not (and (= entries previous) (= guard-results previous-guard-results))
+(defn- cache-bytes ^bytes [data]
+  (.getBytes (str (baseline/edn-string data) "\n") StandardCharsets/UTF_8))
+
+(defn publish-cache! [{:keys [file policy source-key previous previous-guard-results previous-report]}
+                      {:keys [entries guard-results report]}]
+  (when-not (and (= entries previous) (= guard-results previous-guard-results)
+                 (or (nil? report) (= report previous-report)))
     (try
       (io/make-parents file)
       (let [path (.toPath file)
             data {:version cache-version :fingerprint policy :source-key source-key
                   :entries entries :guard-results guard-results}
-            text (str (baseline/edn-string data) "\n")
-            bytes (.getBytes ^String text StandardCharsets/UTF_8)
+            with-report (when report (cache-bytes (assoc data :report report)))
+            bytes (if (and with-report (< (+ header-size (alength ^bytes with-report)) cache-size-limit))
+                    with-report
+                    (cache-bytes data))
             header (.getBytes ^String (checksum-line bytes 0 (alength bytes)) StandardCharsets/US_ASCII)
             temporary (Files/createTempFile (.getParent path) ".typespec-check-" ".edn" (make-array FileAttribute 0))]
         (try

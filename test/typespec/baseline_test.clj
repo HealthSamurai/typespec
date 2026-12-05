@@ -1,5 +1,6 @@
 (ns typespec.baseline-test
-  (:require [clojure.edn :as edn]
+  (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -194,6 +195,64 @@
         (is (nil? (:incremental disabled)))
         (is (= {:checked 0 :reused 1} (:incremental reenabled)))
         (is (apply = (map :diagnostics [cold disabled reenabled]))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest cli-incremental-check-reuses-only-an-exact-report
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-incremental-report" (make-array java.nio.file.attribute.FileAttribute 0)))
+        provider "(ns api)\n(defn accept [x] x)"
+        source "(ns client (:require [api :as a]))
+(a/accept 42)
+(defn label [f] (when (instance? java.io.File f) (do \"unused\" (.getName f))))
+#_(t/ignore TSP2345 \"fixture\") (inc \"bad\")"
+        run (fn [opts]
+              (let [exit (volatile! nil)
+                    output (with-out-str
+                             (vreset! exit (#'main/check-cli root [] {:json true} opts nil)))]
+                [@exit (json/read-str output :key-fn keyword)]))
+        comparable (fn [[exit report]] [exit (dissoc report :incremental)])
+        parse-source parse/parse-string
+        no-source-parse (fn [file text]
+                          (when (str/ends-with? file ".clj")
+                            (throw (ex-info "parsed an unchanged source" {:file file})))
+                          (parse-source file text))
+        no-check (fn [& _] (throw (ex-info "checked unchanged sources" {})))]
+    (try
+      (write-file root "typespec.edn" "{:incremental true :audit-ignores true}")
+      (write-file root "src/api.clj" provider)
+      (write-file root "src/client.clj" source)
+      (write-file root "src/api.types.edn" "{api/accept [string? :-> string?]}")
+      (testing "an unchanged CLI check preserves fixes, trust, and the exit code"
+        (let [[exit report :as cold] (run {})
+              warm (with-redefs [parse/parse-string no-source-parse check/check-files no-check] (run {}))]
+          (is (= 1 exit))
+          (is (= {:checked 2 :reused 0} (:incremental report)))
+          (is (= {:checked 0 :reused 2} (:incremental (second warm))))
+          (is (= (comparable cold) (comparable warm) (comparable (run {:incremental false}))))
+          (is (= (edits/text-sha source) (:file_sha (first (filter :fixes (:diagnostics report))))))
+          (is (= 1 (get-in report [:trust :ignore])))))
+      (testing "sidecar or configuration changes invalidate the report"
+        (write-file root "src/api.types.edn" "{api/accept [int? :-> int?]}")
+        (let [[exit report :as changed] (run {})]
+          (is (= 0 exit))
+          (is (= {:checked 2 :reused 0} (:incremental report)))
+          (is (= (comparable changed) (comparable (run {:incremental false})))))
+        (let [strict (run {:strict true})]
+          (is (= {:checked 2 :reused 0} (:incremental (second strict))))
+          (is (= (comparable strict) (comparable (run {:strict true :incremental false}))))))
+      (testing "an incomplete source never returns a stale report or replaces the cache"
+        (let [_ (run {})
+              cache (io/file root ".typespec/check-cache.edn")
+              before (slurp cache)]
+          (write-file root "src/client.clj" (str source "\n("))
+          (let [[exit report] (run {})]
+            (is (= 1 exit))
+            (is (some #(= "TSP9005" (:code %)) (:diagnostics report)))
+            (is (nil? (:incremental report)))
+            (is (= before (slurp cache))))
+          (write-file root "src/client.clj" source)
+          (is (= {:checked 0 :reused 2}
+                 (:incremental (second (with-redefs [parse/parse-string no-source-parse] (run {}))))))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
 (deftest a-reader-error-keeps-other-diagnostics-and-preserves-the-cache

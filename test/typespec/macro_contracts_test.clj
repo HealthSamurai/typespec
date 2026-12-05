@@ -850,6 +850,40 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-closed-map-annotations-check-exact-keys
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn label :- :string
+  [{:keys [label] :or {label \"missing\"}} :-
+   [:map {:closed true} [:id :int] [:label {:optional true} :string]]] label)
+(m/defn merged [input :- [:merge [:map {:closed true} [:id :int]] [:map [:label :string]]]] input)
+(m/defn reopened [input :- [:merge [:map {:closed true} [:id :int]]
+                                   [:map {:closed nil} [:label :string]]]] input)
+(m/defn dispatched [input :-
+  [:multi {:dispatch :kind}
+   [:valid [:map {:closed true} [:kind [:= :valid]] [:value :int]]]
+   [:impossible [:map {:closed true} [:value :string]]]]] input)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/label {:id 1})
+(a/label {:id 1 :label \"Label\"})
+(a/label {:id 1 :extra true})
+(a/label {:label \"Label\"})
+(a/label {:id \"not an int\"})
+(a/merged {:id 1 :label \"Label\"})
+(a/merged {:id 1 :label \"Label\" :extra true})
+(a/reopened {:id 1 :label \"Label\" :extra true})
+(a/dispatched {:kind :valid :value 1})
+(a/dispatched {:kind :impossible :value \"Text\"})")
+        issues (:diagnostics
+                (check/check-files [client api]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= #{["client.clj" 4] ["client.clj" 5] ["client.clj" 6] ["client.clj" 8] ["client.clj" 11]}
+           (into #{} (map (juxt :file (comp :row :pos))) issues))
+        (pr-str issues))
+    (is (= #{4 8}
+           (into #{} (comp (filter #(= "TSP2353" (:code %))) (map (comp :row :pos))) issues))
+        (pr-str issues))))
+
 (deftest malli-schema-and-ref-wrappers-preserve-cross-namespace-contracts
   (let [schemas (parse/parse-string "rules.clj"
                   "(ns rules (:require [demo.registry :as reg]))

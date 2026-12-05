@@ -123,17 +123,22 @@
                (or (nil? properties) (some? optional?)))
       [(if optional? :opt :req) (:val key) (or (read-schema schema) t/unknown)])))
 
+(defn- malli-map-closure [shape closed]
+  (cond-> (vary-meta shape assoc ::closed closed)
+    (true? closed) (assoc :complete-keys? true :exact-keys? true)))
+
 (defn- malli-map-type [read-schema args]
   (let [[options entries] (if (= :map (:op (first args)))
                             [(schema-options (first args)) (rest args)]
                             [{} args])
         closed (:closed options)]
     (when (and options (every? #(or (= :closed %) (schema-metadata-key? %)) (keys options))
-               (contains? #{nil :nil :bool} (:op closed)) (not (true? (:val closed))))
+               (contains? #{nil :nil :bool} (:op closed)))
       (let [fields (mapv (partial malli-map-entry read-schema) entries)]
         (when (and (every? some? fields) (= (count fields) (count (into #{} (map second) fields))))
-          (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
-                  malli-open-map fields))))))
+          (cond-> (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
+                          malli-open-map fields)
+            closed (malli-map-closure (:val closed))))))))
 
 (defn- malli-map-prefix [type]
   (or (-> type meta ::map-prefix)
@@ -156,16 +161,18 @@
 (defn- merge-malli-map-prefixes [left right]
   (let [fields (for [section [:req :opt]
                      [key type] (get right section)]
-                 [section key type])]
-    (reduce (fn [shape [section key right-type]]
-              (let [left-type (or (get-in shape [:req key]) (get-in shape [:opt key]))
-                    type (if (and (malli-map-prefix left-type) (malli-map-prefix right-type))
-                           (merge-malli-maps left-type right-type)
-                           right-type)
-                    other (if (= :req section) :opt :req)]
-                (-> shape (update other dissoc key) (assoc-in [section key] type))))
-            (assoc malli-open-map :req (get left :req {}) :opt (get left :opt {}))
-            fields)))
+                 [section key type])
+        closure (or (find (meta right) ::closed) (find (meta left) ::closed))]
+    (cond-> (reduce (fn [shape [section key right-type]]
+                      (let [left-type (or (get-in shape [:req key]) (get-in shape [:opt key]))
+                            type (if (and (malli-map-prefix left-type) (malli-map-prefix right-type))
+                                   (merge-malli-maps left-type right-type)
+                                   right-type)
+                            other (if (= :req section) :opt :req)]
+                        (-> shape (update other dissoc key) (assoc-in [section key] type))))
+                    (assoc malli-open-map :req (get left :req {}) :opt (get left :opt {}))
+                    fields)
+      closure (malli-map-closure (val closure)))))
 
 (defn- merge-malli-maps [left right]
   (let [prefix (merge-malli-map-prefixes (malli-map-prefix left) (malli-map-prefix right))]
@@ -215,7 +222,8 @@
 
                  (= :map (:t member))
                  (let [declared (or (get-in member [:req dispatch]) (get-in member [:opt dispatch]))]
-                   (if (and declared (= :mismatch (:status (t/sub-result {} tag-type declared))))
+                   (if (or (and (:exact-keys? member) (nil? declared))
+                           (and declared (= :mismatch (:status (t/sub-result {} tag-type declared)))))
                      t/never
                      (-> member (assoc-in [:req dispatch] tag-type) (update :opt dissoc dispatch))))
 

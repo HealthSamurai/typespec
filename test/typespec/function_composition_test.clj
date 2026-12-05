@@ -11,6 +11,22 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest unary-when-wrappers-retain-the-result-for-truthy-arguments
+  (let [result (checked "(defn cast-char [value] (when value (char value)))
+(defn wrapped [value] (cast-char value))
+(int (wrapped 65))
+(cast-char 65)
+(cast-char false)
+(apply cast-char [nil])")]
+    (is (empty? (filter #(<= 4 (get-in % [:pos :row])) (:diagnostics result))) (pr-str (:diagnostics result)))
+    (is (= ["java.lang.Character" "nil?" "nil?"]
+           (mapv #(main/type-at result "composition.clj" % 1) [5 6 7]))))
+  (let [result (checked "(defn cast-char [value] (when value (char value)))
+(alter-var-root #'cast-char (constantly (constantly nil)))
+(int (cast-char 65))")]
+    (is (some #(and (= 4 (get-in % [:pos :row])) (= "TSP2531" (:code %))) (:diagnostics result))
+        (pr-str (:diagnostics result)))))
+
 (deftest returned-callbacks-use-their-contracts-in-logical-forms
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::formatter (s/fspec :args (s/cat :text string?) :ret string?))

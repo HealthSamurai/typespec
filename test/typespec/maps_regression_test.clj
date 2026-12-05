@@ -2839,10 +2839,11 @@
 (inc (get-in #{false nil} [nil] 42))
 (name (a/enabled))")
         issues (:diagnostics (check/check-files [api client] {}))]
-    (is (= [["client.clj" 7 "TSP2345"] ["client.clj" 8 "TSP2345"]
-            ["client.clj" 9 "TSP2345"] ["client.clj" 10 "TSP2531"]]
+    (is (= [["client.clj" 7 "TSP2345"] ["client.clj" 9 "TSP2345"]
+            ["client.clj" 10 "TSP2531"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues)))
+  (is (= 43 (inc (get-in (when false #{:on "present"}) [:on] 42))))
   (is (= clojure.lang.BigInt (t/literal-number-class (infer-type "(get-in #{1N} [1])"))))
   (is (= t/nil-t (infer-type "(let [path [nil]] (get-in #{false nil} path 42))"))))
 

@@ -5008,14 +5008,28 @@
 
 (declare ^:private sequence-with-kind)
 
+(defn- plain-conditional-return? [expr]
+  (not-any? #(or (:directives %) (= 'recur (:val %)))
+            (tree-seq (comp seq :children) :children expr)))
+
+(defn- guard-truthy-return [ctx param expr]
+  (let [[subject & body] (args-of expr)]
+    (when (and (seq body) (= param (plain-local ctx subject))
+               (not (env/tag-node subject)) (plain-conditional-return? expr))
+      (when-let [matched (first (narrow ctx subject))]
+        (let [actual (probe matched #(infer-body % body))]
+          (when-not (or (#{:any :unknown} (:t actual)) (t/assumption actual))
+            {:op :truthy-return
+             :positive (inferred-return-type matched (last body) actual)
+             :negative t/nil-t}))))))
+
 (defn- guard-instance-return [ctx param expr]
   (let [[test & body] (args-of expr)
         [clazz subject & extra] (args-of test)]
     (when (and (seq body) (empty? extra) (= 'instance? (builtin-head ctx test))
                (= param (plain-local ctx subject))
                (not (get-in ctx [:env :var-declarations 'clojure.core/instance? :root-may-change?]))
-               (not-any? #(or (:directives %) (= 'recur (:val %)))
-                         (tree-seq (comp seq :children) :children expr)))
+               (plain-conditional-return? expr))
       (when-let [^Class clazz (some-> (class-symbol-name ctx clazz) t/load-class)]
         (when-let [matched (first (refine-path ctx subject #(class-instance-parts ctx clazz subject %)))]
           (let [actual (probe matched #(infer-body % body))]
@@ -5033,8 +5047,7 @@
                (= param (plain-local ctx subject)) (not (env/tag-node subject))
                (= :nil (:op absent)) (literal-node? absent)
                (seq alternatives) (even? (count alternatives))
-               (not-any? #(or (:directives %) (= 'recur (:val %)))
-                         (tree-seq (comp seq :children) :children expr)))
+               (plain-conditional-return? expr))
       (when-let [present (first (some-contexts ctx subject))]
         (let [remaining (assoc expr :children (into [(first (:children expr))] alternatives))
               actual (quietly present remaining)]
@@ -5043,7 +5056,7 @@
             {:op :instance-return :class-name "java.lang.Object"
              :positive (inferred-return-type present remaining actual) :negative t/nil-t}))))))
 
-(defn- forwarded-instance-return [ctx param expr]
+(defn- forwarded-conditional-return [ctx param expr]
   (let [head (first (:children expr))
         sym (:val head)
         [argument & extra] (args-of expr)]
@@ -5053,24 +5066,25 @@
       (let [{:keys [type sym]} (read-var ctx sym head :call)
             [arity & others] (:arities type)
             summary (:deferred-call arity)]
-        (when (and (empty? others) (= :instance-return (:op summary))
+        (when (and (empty? others) (#{:instance-return :truthy-return} (:op summary))
                    (not (or (:captured-args arity) (:composition arity)
                             (get-in ctx [:env :var-declarations sym :root-may-change?]))))
           summary)))))
 
-(defn- inferred-instance-return [ctx param expr]
+(defn- inferred-conditional-return [ctx param expr]
   (case (builtin-head ctx expr)
     cond (guard-nil-return ctx param expr)
-    when (guard-instance-return ctx param expr)
+    when (or (guard-truthy-return ctx param expr)
+             (guard-instance-return ctx param expr))
     reverse
     (let [[source & extra] (args-of expr)]
       (when (and (empty? extra) (not (get-in ctx [:env :var-declarations 'clojure.core/reverse :root-may-change?])))
-        (when-let [summary (forwarded-instance-return ctx param source)]
+        (when-let [summary (forwarded-conditional-return ctx param source)]
           (when (every? #(#{:coll :nil :never} (:t %))
                         (mapcat #(t/members (:env ctx) %) ((juxt :positive :negative) summary)))
             (let [reverse-type #(if (= t/never %) t/never (sequence-with-kind ctx % :seq (comp vec rseq)))]
               (-> summary (update :positive reverse-type) (update :negative reverse-type)))))))
-    (forwarded-instance-return ctx param expr)))
+    (forwarded-conditional-return ctx param expr)))
 
 (defn- java-collection-hint? [hint]
   (and (= :class (:t hint))
@@ -5182,7 +5196,7 @@
                                                                   (= :sym (:op param)) (= 1 (count body))
                                                                   (= :unknown (:t (first (:params a))))
                                                                   (not (get-in env [:var-declarations sym :root-may-change?])))
-                                                         (inferred-instance-return c (:val param) expr))]
+                                                         (inferred-conditional-return c (:val param) expr))]
                                     (cond-> a
                                       edits (assoc :map-edits (vec edits))
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
@@ -12657,6 +12671,15 @@
                             (get-in ctx [:env :var-declarations operator :root-may-change?]))
                       t/unknown
                       (first args))
+    :truthy-return (let [{:keys [positive negative fallback]} descriptor
+                         env (assoc (:env ctx) :strict-nil true)
+                         input (first args)]
+                     (if (and (not (:guards-disabled? ctx)) (boolean-cast-preserves-truth? env input))
+                       (t/with-assumption
+                        (t/union (if (= t/never (truth-part env input true)) t/never positive)
+                                 (if (= t/never (truth-part env input false)) t/never negative))
+                        (t/assumption input))
+                       fallback))
     :instance-return (let [{:keys [class-name positive negative fallback]} descriptor]
                        (if-let [target (when-not (:guards-disabled? ctx) (t/load-class class-name))]
                          (let [input (first args)

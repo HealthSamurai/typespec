@@ -70,7 +70,7 @@
     :java-entry-fields :java-entry-items :java-element-entry-fields :java-known-args :java-generic-receiver :java-argument-bounds :java-map-content
     :java-element-upper-bound :java-map-covariant-slots :java-x509-factory?
     :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list?
-    :java-write-non-null-args :java-write-argument-types :java-class-target :java-optional :java-exception
+    :java-write-non-null-args :java-write-argument-types :java-class-target :java-class-array? :java-optional :java-exception
     :var-symbols :fixed-int? ::identifier-namespace ::identifier-name})
 
 (defn strip [type]
@@ -228,6 +228,8 @@
                                     (dissoc :java-x509-factory?)
                                     (not= (:java-class-target %) (:java-class-target x))
                                     (dissoc :java-class-target)
+                                    (not= (:java-class-array? %) (:java-class-array? x))
+                                    (dissoc :java-class-array?)
                                     (and (:java-optional %) (:java-optional x))
                                     (update :java-optional (fn [{:keys [presence value]}]
                                                              (let [other (:java-optional x)]

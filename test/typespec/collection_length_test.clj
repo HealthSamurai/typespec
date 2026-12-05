@@ -4180,6 +4180,44 @@
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) (:diagnostics r))))
         (pr-str (:diagnostics r)))))
 
+(deftest class-array-tests-refine-component-lookup-on-the-tested-receiver
+  (let [source "(defn root-component [^Class source]
+  {:pre [(instance? Class source)]}
+  (loop [^Class token source]
+    (if (.isArray token) (recur (.componentType token)) token)))
+(defn checked-short-dot [^Class token]
+  {:pre [(instance? Class token)]}
+  (when (. token isArray) (.getName (.getComponentType token))))
+(defn checked-member-list [^Class token]
+  {:pre [(instance? Class token)]}
+  (when (. token (isArray)) (.getName (.getComponentType token))))
+(defn checked-qualified [^Class token]
+  {:pre [(instance? Class token)]}
+  (when (Class/.isArray token) (.getName (.getComponentType token))))
+(defn checked-array-type [^Class token]
+  {:pre [(instance? Class token)]}
+  (.getName (.getComponentType (.arrayType token))))
+(defn after-join [^Class token]
+  {:pre [(instance? Class token)]}
+  (if (.isArray token) :array :other)
+  (.getName (.getComponentType token)))
+(defn in-negative-branch [^Class token]
+  {:pre [(instance? Class token)]}
+  (if (.isArray token) \"array\" (.getName (.getComponentType token))))
+(defn shadowed-receiver [^Class token ^Class other]
+  {:pre [(instance? Class token) (instance? Class other)]}
+  (when (.isArray token)
+    (let [token other] (.getName (.getComponentType token)))))
+(defn shadowed-test [^Class token .isArray]
+  {:pre [(instance? Class token)]}
+  (when (.isArray token) (.getName (.getComponentType token))))"]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [errors (filter #(= :error (:severity %)) (:diagnostics (checked source opts)))]
+        (is (= [[21 "TSP2531"] [24 "TSP2531"] [28 "TSP2531"] [31 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) errors))
+            (pr-str errors))
+        (is (re-find #"\bis nil$" (:message (second errors) "")))))))
+
 (deftest class-is-instance-folds-known-values-and-refines-stable-locals
   (let [r (checked "(.isInstance String \"ready\")
 (.isInstance String :ready)

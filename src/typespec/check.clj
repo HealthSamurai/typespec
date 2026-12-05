@@ -1530,20 +1530,42 @@
     (#{:nil :lit :prim :coll :map :map-of} (:t leaf)) t/never
     :else leaf))
 
+(declare ^:private java-static? ^:private dot-static-class)
+
+(defn- array-class-test-receiver [ctx head args]
+  (let [[receiver member step & extra] args]
+    (case head
+      .isArray (when (nil? member) receiver)
+      . (when (and member (nil? step)
+                   (or (= 'isArray (:val member))
+                       (and (= :list (:op member)) (= 1 (count (:children member)))
+                            (= 'isArray (:val (first (:children member))))))
+                   (not (dot-static-class ctx receiver)))
+          receiver)
+      some-> (when (and step (empty? extra) (= '.isArray (:val step)))
+               {:op :list :children [member receiver]})
+      (when (and (nil? member) (= "java.lang.Class" (java-static? ctx head))) receiver))))
+
+(defn- class-object-array-parts [leaf]
+  (if (and (= :class (:t leaf)) (= "java.lang.Class" (:name leaf)))
+    (let [present (dissoc leaf :platform)
+          array? (:java-class-array? present)]
+      [(when-not (false? array?) (assoc present :java-class-array? true))
+       (when-not (true? array?) (assoc present :java-class-array? false))])
+    (if (= :nil (:t leaf)) [nil nil] [leaf leaf])))
+
 (defn- array-class-contexts [ctx test head]
-  (when (and (#{'.isArray '. 'some->} head) (not (:guards-disabled? ctx)))
-    (let [[first-arg second-arg third-arg & extra :as args] (rest (:children test))
-          class-call (case head
-                       .isArray (when (= 1 (count args)) first-arg)
-                       . (when (and (= 2 (count args)) (= 'isArray (:val second-arg))) first-arg)
-                       some-> (when (and third-arg (empty? extra) (= '.isArray (:val third-arg)))
-                                {:op :list :children [second-arg first-arg]})
-                       nil)
-          [source & more] (rest (:children class-call))]
-      (when (and source (empty? more) (= 'class (builtin-head ctx class-call)))
-        (refine-path ctx source (fn [leaf]
-                                  (let [array (array-class-branch-type leaf)]
-                                    [(when-not (= t/never array) array) leaf])))))))
+  (when (and (#{'.isArray '. 'some-> 'Class/.isArray 'java.lang.Class/.isArray} head)
+             (not (:guards-disabled? ctx)))
+    (when-let [receiver (array-class-test-receiver ctx head (rest (:children test)))]
+      (let [[source & more] (rest (:children receiver))]
+        (cond
+          (and source (empty? more) (= 'class (builtin-head ctx receiver)))
+          (refine-path ctx source (fn [leaf]
+                                    (let [array (array-class-branch-type leaf)]
+                                      [(when-not (= t/never array) array) leaf])))
+
+          (not= 'some-> head) (refine-path ctx receiver class-object-array-parts))))))
 
 (defn- join-contexts [base paths]
   (let [paths (vec (remove nil? paths))]
@@ -1909,7 +1931,7 @@
         [(if exact? absent ctx) present]))))
 
 (declare ^:private stable-protocol-name ^:private directly-implements-protocol?)
-(declare ^:private exact-class-object ^:private known-object-class ^:private java-static? ^:private dot-static-class
+(declare ^:private exact-class-object ^:private known-object-class
          ^:private java-optional-facts)
 
 (defn- class-instance-parts [ctx ^Class target node leaf]
@@ -3198,7 +3220,8 @@
         present (remove #(= :nil (:t %)) members)
         array-hint? (compatible-array-hint? env present hint)
         [facts & others] (distinct (map #(select-keys % (cond-> [:java-element-class :java-element-nullness
-                                                                :java-element-upper-bound :java-element-value :java-x509-factory? :java-list-elements :java-class-target
+                                                                :java-element-upper-bound :java-element-value :java-x509-factory? :java-list-elements
+                                                                :java-class-target :java-class-array?
                                                                 :java-empty-collection? :java-list-items :java-random-access-list? :java-factory-list?
                                                                 :regex-groups :regex-required-groups
                                                                 :java-map-classes :java-map-nullness :java-known-args :java-generic-receiver :java-map-content
@@ -4988,6 +5011,7 @@
                (:java-generic-receiver present) (:java-element-upper-bound present) (:java-x509-factory? present)
                (:java-argument-bounds present)
                (:java-list-elements present) (:java-map-covariant-slots present) (:java-class-target present)
+               (some? (:java-class-array? present))
                (:java-empty-collection? present) (:java-random-access-list? present) (:java-optional present)
                (:java-map-content present) (:java-entry-items present) (:java-element-value present) (:java-exception present)
                (some? (:regex-groups present))
@@ -6461,7 +6485,7 @@
                          (or (t/assumption target) (t/assumption size-type)))
       :else (t/non-nil-leaf t/unknown))))
 
-(defn- reflected-class-result [ctx node {:keys [name params class-target declaring]} arg-nodes arg-types]
+(defn- reflected-class-result [ctx node {:keys [name params class-target class-array? declaring]} arg-nodes arg-types]
   (when (= "java.lang.Class" declaring)
     (let [^Class target (when class-target (t/load-class class-target))
           class-value (fn [^Class cls] (if cls (class-object-type (.getName cls)) t/nil-t))
@@ -6478,7 +6502,11 @@
         (empty? params)
         (case name
           ("getComponentType" "componentType")
-          (if target (class-value (.getComponentType target)) (unknown-class :nullable))
+          (cond
+            target (class-value (.getComponentType target))
+            (true? class-array?) (unknown-class :non-null)
+            (false? class-array?) t/nil-t
+            :else (unknown-class :nullable))
 
           "getSuperclass"
           (if target (class-value (.getSuperclass target)) (unknown-class :nullable))
@@ -6490,7 +6518,7 @@
                          (str "Class.arrayType cannot create an array class with component " class-target))
                 t/never)
             target (class-value (.arrayType target))
-            :else (unknown-class :non-null))
+            :else (assoc (unknown-class :non-null) :java-class-array? true))
 
           ("getName" "getTypeName" "getCanonicalName" "getSimpleName")
           (let [fallback (if (= "getCanonicalName" name)
@@ -6507,7 +6535,10 @@
                 (catch SecurityException _ fallback))
               fallback))
 
-          "isArray" (if target (t/lit (.isArray target)) (t/prim :boolean))
+          "isArray" (cond
+                      target (t/lit (.isArray target))
+                      (some? class-array?) (t/lit class-array?)
+                      :else (t/prim :boolean))
           "isPrimitive" (if target (t/lit (.isPrimitive target)) (t/prim :boolean))
           nil)))))
 
@@ -8378,6 +8409,8 @@
                     (cond-> method
                       (and (= "java.lang.Class" (:declaring method)) (:java-class-target member))
                       (assoc :class-target (:java-class-target member))
+                      (and (= "java.lang.Class" (:declaring method)) (some? (:java-class-array? member)))
+                      (assoc :class-array? (:java-class-array? member))
                       (and (= "java.lang.Class" (:declaring method)) (= "isAssignableFrom" mname)
                            (= ["java.lang.Class"] (:params method)))
                       (assoc :parameter-nullness [:non-null])
@@ -19570,7 +19603,7 @@
       (widen (dissoc ty :fresh :items :min-count :max-count :array-length :exact-array? :java-boxed-class
                      :java-element-class :java-element-nullness :java-element-upper-bound :java-element-value :java-x509-factory? :seqable-element
                      :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list? :java-optional
-                     :java-write-non-null-args :java-write-argument-types :java-class-target :java-exception
+                     :java-write-non-null-args :java-write-argument-types :java-class-target :java-class-array? :java-exception
                      :java-map-classes :java-map-nullness :java-map-covariant-slots :java-map-content
                      :java-entry-fields :java-entry-items :java-element-entry-fields
                      :java-known-args :java-generic-receiver :java-argument-bounds)))))

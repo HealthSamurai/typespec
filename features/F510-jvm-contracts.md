@@ -63,8 +63,10 @@ generic-результате и nullability. Выбор перегрузки и 
 обёртки примитива. Для `nil` результатом служит `nil`.
 Для точного объекта `Class` сохраняются результаты `arrayType`,
 `getComponentType`, `componentType` и `getSuperclass`. Методы `getName`,
-`isArray` и `isPrimitive` дают литеральные типы. Поиск компонента или
-суперкласса допускает `nil`, если класс неизвестен или такого результата нет.
+`isArray` и `isPrimitive` дают литеральные типы. Проверка `isArray` уточняет
+тип результата `getComponentType` и `componentType` для того же стабильного
+объекта `Class`. В положительной ветке это `Class`, в отрицательной `nil`.
+При неизвестной форме класса поиск компонента или суперкласса допускает `nil`.
 [Контракт Class в JDK 21](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Class.html)
 
 ## JVM-массивы

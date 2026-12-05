@@ -39,6 +39,27 @@
            (alternatives (infer-type "(:jdbcUrl source)"
                                      {'source (t/union (assoc database :complete-keys? true) url)}))))))
 
+(deftest keyword-lookups-support-persistent-sets
+  (let [enabled (t/lit :enabled)
+        text (t/prim :string)
+        numbers {:t :coll :kind :set :of (t/prim :int)}
+        setting (map-type {:enabled text} {})
+        flags {:t :coll :kind :set :of enabled :min-count 1 :max-count 1}
+        file (parse/parse-string "branches.clj"
+                                 "(ns branches)
+(defn select-branches [types]
+  (let [types (set (or (seq types) #{:enabled :disabled}))]
+    (cond-> [] (:enabled types) (conj :enabled) (:disabled types) (conj :disabled))))")]
+    (is (= enabled (infer-type "(:enabled #{:enabled})")))
+    (is (= (t/lit :missing) (infer-type "(:enabled #{:disabled} :missing)")))
+    (is (= t/nil-t (infer-type "(:enabled flags)" {'flags numbers})))
+    (is (= #{text enabled}
+           (alternatives (infer-type "(:enabled source)" {'source (t/union setting flags)}))))
+    (is (= #{(t/prim :keyword) t/nil-t}
+           (alternatives (:of (infer-type "(mapv :enabled [#{:enabled} #{}])")))))
+    (is (= enabled (infer-type "(let [{:keys [enabled]} #{:enabled}] enabled)")))
+    (is (empty? (:diagnostics (check/check-files [file] {}))))))
+
 (deftest fixed-write-paths-keep-map-shapes-with-unknown-keys
   (let [source "(ns paths (:require [clojure.spec.alpha :as s]))
 (defn label {:t/sig '[(s/coll-of t/unknown) :-> string?]} [names]

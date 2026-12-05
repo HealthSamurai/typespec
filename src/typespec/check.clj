@@ -291,7 +291,19 @@
           boxed (source-record-field-type field)]
       (when-not (= t/unknown boxed) boxed))))
 
-(declare ^:private java-map-content-lookup)
+(declare ^:private java-map-content-lookup ^:private fixed-set-values
+         ^:private set-call-result ^:private typed-set-call-result)
+
+(defn- set-key-entry [ctx member key]
+  (let [key-type (t/lit key)
+        values (fixed-set-values (:env ctx) member)
+        value (if values
+                (set-call-result ctx values key-type t/never)
+                (typed-set-call-result ctx member key-type t/never))]
+    (cond
+      (= t/never value) [:absent nil]
+      values [:req value]
+      :else [:opt value])))
 
 (defn- lookup-key [ctx ty k & [path?]]
   (let [env (:env ctx)
@@ -309,7 +321,10 @@
                            (:inferred m) loose
                            :else [:missing nil])
                 :map-of (indexed-map-entry env m k)
-                :coll (if (and path? (nil? (:kind m))) loose [:not-map nil])
+                :coll (cond
+                        (= :set (:kind m)) (set-key-entry ctx m k)
+                        (and path? (nil? (:kind m))) loose
+                        :else [:not-map nil])
                 :class (if-let [field (source-record-field env m k)]
                          [:req (source-record-field-type field)]
                          (if-let [{:keys [type optional?]}
@@ -321,6 +336,7 @@
                 :unknown (if spec loose [:unknown (t/unknown-result m)])
                 (:any :var :rigid :ivar) loose
                 :prim (cond
+                        (= :set (:name m)) (set-key-entry ctx m k)
                         (or (= :map (:name m)) (and path? (= :coll (:name m)))) loose
                         (guards/scalar-without-keys? m) [:scalar-miss nil]
                         :else [:not-map nil])

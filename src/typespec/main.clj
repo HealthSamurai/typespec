@@ -26,7 +26,8 @@
   (:import [java.io InputStream]
            [java.nio.charset StandardCharsets]
            [java.nio.file Path]
-           [java.util Locale])
+           [java.util Locale]
+           [java.util.concurrent ExecutionException ForkJoinPool Future])
   (:gen-class))
 
 (defn source-files [paths]
@@ -203,6 +204,23 @@
           (source-input-diagnostic file "TSP9006" :unreadable-file message nil))
         (throw e)))))
 
+(def ^:private source-input-pool
+  (delay (ForkJoinPool. (min 8 (.availableProcessors (Runtime/getRuntime))))))
+
+(defn- read-check-inputs [sources overrides previous opts]
+  (let [read-input #(read-check-input % (get overrides %) (get previous %) opts)
+        file-count (count sources)]
+    (if (and (>= file-count 128) (< 1 (.availableProcessors (Runtime/getRuntime))))
+      (let [^ForkJoinPool pool @source-input-pool
+            batch-count (* 4 (.getParallelism pool))
+            batch-size (quot (+ file-count (dec batch-count)) batch-count)
+            tasks (mapv (fn [files] (bound-fn [] (mapv read-input files)))
+                        (partition-all batch-size sources))]
+        (try
+          (into [] (mapcat (fn [^Future result] (.get result))) (.invokeAll pool tasks))
+          (catch ExecutionException exception (throw (.getCause exception)))))
+      (mapv read-input sources))))
+
 (defn- find-source-path [sources path]
   (or (some #{path} sources)
       (let [file (io/file path)
@@ -256,9 +274,7 @@
         (incremental/with-module-fingerprint
          (and incremental? (not (effects/active? [] cfg)))
          (fn [module-prefetch]
-           (let [inputs (when-not coverage-files
-                          (mapv #(read-check-input % (get overrides %)
-                                                  (get previous %) read-opts) sources))
+           (let [inputs (when-not coverage-files (read-check-inputs sources overrides previous read-opts))
                  _ (when parsed-sources
                      (reset! parsed-sources
                              (into {} (keep (fn [{:keys [file hash source diagnostic]}]

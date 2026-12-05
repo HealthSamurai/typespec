@@ -30,6 +30,23 @@
          (#'main/parse-args ["--root" "project" "check" "src" "--json" "--" "--literal" "--json"])))
   (is (= [{:help true} ["watch"]] (#'main/parse-args ["watch" "-h"]))))
 
+(deftest checking-many-files-keeps-reader-errors-and-file-order
+  (let [root (.toFile (Files/createTempDirectory "typespec-many-files" (make-array FileAttribute 0)))
+        directory (io/file root "src")]
+    (try
+      (.mkdirs directory)
+      (dotimes [i 128]
+        (spit (io/file directory (str "generated" i ".clj")) (str "(ns generated" i ")")))
+      (spit (io/file directory "first.clj") "(ns first)\n(inc \"wrong\")")
+      (spit (io/file directory "last.clj") "(ns last)\n(")
+      (let [checked (main/run-check root [] {::check/diagnostics-only true})]
+        (is (= 130 (:files checked)))
+        (is (= [["src/first.clj" "TSP2345"] ["src/last.clj" "TSP9005"]]
+               (mapv (juxt :file :code) (:diagnostics checked)))))
+      (finally
+        (doseq [file (reverse (file-seq root))]
+          (io/delete-file file true))))))
+
 (deftest cli-checks-stdin-as-one-source-in-the-project
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-stdin-check" (make-array FileAttribute 0))))
         provider (io/file root "src/provider.clj")

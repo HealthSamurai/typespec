@@ -16,6 +16,25 @@
                       (parse/parse-string "display.clj" provider)]
                      {:track-uses true}))
 
+(deftest reify-checks-object-methods-next-to-protocol-methods
+  (let [file (parse/parse-string "object-overrides.clj"
+                                "(ns object-overrides (:require [clojure.spec.alpha :as s]))
+(defprotocol Display (render [this]))
+(s/fdef render :args (s/cat :this any?) :ret string?)
+(reify Display (render [_] \"ok\") (toString [_] \"row\"))
+(reify Display (render [_] \"ok\") (toString [_] :bad))
+(reify Display (render [_] \"ok\") (toString [_ extra] \"row\"))
+(reify Display (render [_] \"ok\") (getClass [_] Object))
+(reify Display (render [_] \"ok\") (clone [_] (inc \"bad\")))
+(extend-type String Display (render [x] x) (toString [_] \"row\"))
+(reify Display (render [_] 42) (toString [_] \"row\"))")
+        diagnostics (:diagnostics (check/check-files [file] {}))]
+    (is (= [[5 "TSP2322"] [6 "TSP430-01"] [7 "TSP430-01"]
+            [8 "TSP2345"] [9 "TSP430-01"] [10 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (re-find #"Object\.toString" (:message (first diagnostics) "")))))
+
 (deftest potemkin-protocols-use-method-arities-and-spec
   (let [api (parse/parse-string
              "api.cljc"

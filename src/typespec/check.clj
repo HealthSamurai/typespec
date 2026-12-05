@@ -27,7 +27,7 @@
             [typespec.recursive-types :as recursive]
             [typespec.macro-contracts :as macros])
   (:import [clojure.lang Reflector]
-           [java.lang.reflect Modifier]
+           [java.lang.reflect Method Modifier]
            [java.util IdentityHashMap]
            [java.util.regex Pattern]))
 
@@ -20321,6 +20321,8 @@
                                              (update :params #(mapv (fn [type] (solver/substitute type {id receiver})) %))
                                              (update :ret solver/substitute {id receiver}))))))))
 
+(declare ^:private check-reify-object-method!)
+
 (defn- check-protocol-group [ctx protocol methods receiver form-kind & [extension-class]]
   (let [full (qualified-var (:file ctx) (:val protocol))
         declared (get-in ctx [:env :protocols full])]
@@ -20334,8 +20336,9 @@
                       {:keys [var] allowed :arities :as declaration} (get declared method-name)
                       origin (contract-origin declaration "protocol method declaration")]]
           (if-not (and var (seq arities))
-            (report! ctx (or method form) "TSP430-01"
-                     (str "invalid method " (parse/unparse method) " for protocol " full))
+            (when-not (and (= :reify form-kind) (check-reify-object-method! ctx method arities receiver))
+              (report! ctx (or method form) "TSP430-01"
+                       (str "invalid method " (parse/unparse method) " for protocol " full)))
             (do
               (record-var-use! ctx var method :implementation)
               (doseq [{:keys [params body]} arities
@@ -20459,41 +20462,65 @@
         (cond-> type (seq protocol-methods)
           (assoc :protocols (set (keys protocol-methods)) :protocol-methods protocol-methods))))))
 
+(defn- check-java-method-body [ctx class-name method fixed {:keys [params body]} receiver overload callback]
+  (let [{:keys [ret] parameter-classes :params} overload
+        callback (when (and (= class-name (:name receiver)) (= (:name callback) (name (:val method)))
+                            (= (:params callback) parameter-classes))
+                   callback)
+        output (:generic-output callback)
+        expected-return (if output
+                          (let [base (cond-> (t/class-type (:class output))
+                                       (:argument output) (assoc :java-type-args (get-in output [:argument :args])))]
+                            (if (= :non-null (:nullness output)) base (t/union base t/nil-t)))
+                          (java-implementation-return ret))
+        ;; The compiler knows the generated receiver class even without a source-level name.
+        receiver-class (if (anonymous-java-parents? (:env ctx) receiver)
+                         ::generated-class
+                         (:name receiver))
+        expected {:params (into [t/unknown] (map (fn [i class-name]
+                                                  (or (get (:generic-input-types callback) i)
+                                                      (java-implementation-input class-name)))
+                                                (range) parameter-classes))
+                  :compiler-params (into [receiver-class] parameter-classes)
+                  :ret expected-return
+                  :java-return ret
+                  :implementation (str (java/short-name class-name) "." (:val method))}]
+    (check-protocol-body ctx method fixed body params expected receiver)
+    (when callback (vreset! (:checked? callback) true))))
+
+(def ^:private reify-object-methods
+  (delay (into {}
+               (keep (fn [^Method method]
+                       (let [modifiers (.getModifiers method)]
+                         (when (and (or (Modifier/isPublic modifiers) (Modifier/isProtected modifiers))
+                                    (not (or (Modifier/isFinal modifiers) (Modifier/isStatic modifiers))))
+                           [(symbol (.getName method))
+                            {:params (mapv #(.getName ^Class %) (.getParameterTypes method))
+                             :ret (.getName (.getReturnType method))}]))))
+               (.getDeclaredMethods Object))))
+
+(defn- check-reify-object-method! [ctx method arities receiver]
+  (when (and (= :sym (:op method)) (= 1 (count arities)))
+    (when-let [overload (get @reify-object-methods (:val method))]
+      (let [arity (first arities)
+            {:keys [fixed rest]} (env/split-params (:params arity))]
+        (when (and (seq fixed) (nil? rest)
+                   (java-implementation-overload (:file ctx) method fixed [overload]))
+          (check-java-method-body ctx "java.lang.Object" method fixed arity receiver overload nil)
+          true)))))
+
 (defn- check-java-method-group [ctx interface methods receiver callback]
   (when-let [class-name (java-implementation-class ctx interface)]
     (doseq [form methods
             :let [{method :name arities :arities} (implementation-parts form)]
             :when (= :sym (:op method))
             :let [overloads (java/methods-named class-name (name (:val method)) false)]
-            {:keys [params body]} arities
-            :let [{:keys [fixed rest]} (env/split-params params)]
+            arity arities
+            :let [{:keys [fixed rest]} (env/split-params (:params arity))]
             :when (and (seq fixed) (nil? rest))
-            :let [candidate (java-implementation-overload (:file ctx) method fixed overloads)]
-            :when candidate]
-      (let [{:keys [ret] parameter-classes :params} candidate
-            callback (when (and (= class-name (:name receiver)) (= (:name callback) (name (:val method)))
-                                (= (:params callback) parameter-classes))
-                       callback)
-            output (:generic-output callback)
-            expected-return (if output
-                              (let [base (cond-> (t/class-type (:class output))
-                                           (:argument output) (assoc :java-type-args (get-in output [:argument :args])))]
-                                (if (= :non-null (:nullness output)) base (t/union base t/nil-t)))
-                              (java-implementation-return ret))
-            ;; The compiler knows the generated receiver class even without a source-level name.
-            receiver-class (if (anonymous-java-parents? (:env ctx) receiver)
-                             ::generated-class
-                             (:name receiver))
-            expected {:params (into [t/unknown] (map (fn [i class-name]
-                                                      (or (get (:generic-input-types callback) i)
-                                                          (java-implementation-input class-name)))
-                                                    (range) parameter-classes))
-                      :compiler-params (into [receiver-class] parameter-classes)
-                      :ret expected-return
-                      :java-return ret
-                      :implementation (str (java/short-name class-name) "." (:val method))}]
-        (check-protocol-body ctx method fixed body params expected receiver)
-        (when callback (vreset! (:checked? callback) true))))))
+            :let [overload (java-implementation-overload (:file ctx) method fixed overloads)]
+            :when overload]
+      (check-java-method-body ctx class-name method fixed arity receiver overload callback))))
 
 (defn- check-instance-methods [ctx declarations receiver form-kind & [callback]]
   (doseq [[interface methods] (method-groups declarations #{:sym})]

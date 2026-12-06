@@ -8743,9 +8743,11 @@
                       (update :generic-inputs dissoc 1)
                       inputs (assoc :callback-input-types {0 inputs})
                       generic-inputs (assoc :generic-inputs generic-inputs))))
-                (or overloads (seq (java/methods-named cname mname static? receiver-type))
-                    (get-in source-interface [:methods mname])
-                    (when source-interface (java/methods-named "java.lang.Object" mname false))))
+                (or overloads
+                    (if source-interface
+                      (or (get-in source-interface [:methods mname])
+                          (java/methods-named "java.lang.Object" mname false))
+                      (java/methods-named cname mname static? receiver-type))))
         field (when (and (empty? arg-nodes)
                                (case field-fallback
                                  :no-methods (empty? ms)
@@ -8761,8 +8763,9 @@
         result
         (cond
           failure (do (unavailable-java-contract! ctx member-node cname failure) (t/unknown-from :unresolved-java))
-          (not (or (java/has-class? cname) (:complete? source-interface)
-                   (and (or source-class source-interface) (seq ms)))) t/unknown
+          (not (if source-interface
+                 (or (:complete? source-interface) (seq ms))
+                 (or (java/has-class? cname) (and source-class (seq ms))))) t/unknown
           field (java-field-type field)
           (empty? ms) (do (report! ctx member-node "TSP2339"
                                    (str shown " has no " (when static? "static ") "method " mname
@@ -9041,8 +9044,9 @@
           (lookup-java-field ctx target cname field-name static? receiver-type))))))
 
 (defn- java-instance-methods [env owner mname]
-  (or (seq (java/methods-named owner mname false))
-      (get-in env [:source-class-imports :java-interfaces owner :methods mname])))
+  (if-let [source (get-in env [:source-class-imports :java-interfaces owner])]
+    (get-in source [:methods mname])
+    (java/methods-named owner mname false)))
 
 (defn- interface-overloads [env interfaces mname]
   (->> (for [owner interfaces

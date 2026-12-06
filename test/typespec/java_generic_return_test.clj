@@ -2349,3 +2349,23 @@
     (is (= [3 5 7 9 10 13 15 17 19 19]
            (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) issues)))
         (pr-str issues))))
+
+(definterface SourcePriorityContract
+  (^int version [])
+  (^int loadedOnly []))
+
+(deftest source-interface-overrides-a-classfile-with-the-same-jvm-name
+  (let [provider (parse/parse-string "provider.clj" "(ns typespec.java-generic-return-test)
+(definterface SourcePriorityContract (^String version []))")
+        consumer (parse/parse-string "consumer.clj" "(ns consumer
+  (:import [typespec.java_generic_return_test SourcePriorityContract]))
+(defn as-text [^SourcePriorityContract input] (subs (.version input) 0))
+(defn as-number [^SourcePriorityContract input] (inc (.version input)))
+(defn old-method [^SourcePriorityContract input] (.loadedOnly input))
+(defn implementation [] (reify SourcePriorityContract (version [_] \"current\")))")
+        diagnostics (:diagnostics (check/check-files [provider consumer] {}))
+        errors (filter #(= :error (:severity %)) diagnostics)]
+    (is (= Integer/TYPE (.getReturnType (.getMethod SourcePriorityContract "version" (make-array Class 0)))))
+    (is (= [[4 "TSP2345"] [5 "TSP2339"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str diagnostics))))

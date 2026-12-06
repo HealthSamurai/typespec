@@ -465,3 +465,49 @@
             ["case.clj" 7 "TSP2531" nil] ["case.clj" 10 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) issues)))
         (pr-str issues))))
+
+(deftest documented-runtime-factories-produce-nonnil-results
+  (let [source (parse/parse-string "runtime.clj" "(ns runtime
+  (:import [clojure.lang RT] [java.security MessageDigest]
+           [java.text Normalizer Normalizer$Form] [java.util Calendar]
+           [java.util.concurrent Executors]))
+(.hasNext (RT/iter [1 2]))
+(.hasNext (RT/iter nil))
+(.shutdown (Executors/newSingleThreadScheduledExecutor))
+(.shutdown (Executors/newCachedThreadPool))
+(.digest (MessageDigest/getInstance \"SHA-256\") (byte-array [1 2]))
+(.length (Normalizer/normalize \"test\" Normalizer$Form/NFKD))
+(.getTimeInMillis (Calendar/getInstance))
+(.intValue (Integer/valueOf \"7\"))
+(.getName (Class/forName \"java.lang.String\" false (ClassLoader/getSystemClassLoader)))
+(.getName (Class/forName (.getModule String) \"missing.QualifiedType\"))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["runtime.clj" 14 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))
+
+(deftest thread-stack-traces-are-present-even-when-empty
+  (let [source (parse/parse-string "stack.clj" "(ns stack)
+(alength (.getStackTrace (Thread/currentThread)))
+(alength (.getStackTrace (Thread.)))
+(.getName (.getThreadGroup (Thread/currentThread)))
+(.length (.getMessage (Exception.)))")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))]
+    (is (= [["stack.clj" 4 "TSP2531" nil] ["stack.clj" 5 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))))
+
+(deftest temporal-conversions-return-present-values-on-success
+  (let [source (parse/parse-string "temporal.clj" "(ns temporal
+  (:import [java.sql Timestamp] [java.text ParsePosition] [java.util Date]
+           [java.time LocalDateTime ZoneOffset]
+           [java.time.format DateTimeFormatter] [java.time.temporal ChronoField]))
+(.getYear (.atZone (.toInstant (Date. 0)) ZoneOffset/UTC))
+(.getYear (.atZone (.toInstant (Timestamp. 0)) ZoneOffset/UTC))
+(.getYear (.atZone (LocalDateTime/parse \"2026-12-06T00:00:00\") ZoneOffset/UTC))
+(.isSupported (.parseUnresolved DateTimeFormatter/ISO_LOCAL_DATE \"invalid\" (ParsePosition. 0))
+              ChronoField/YEAR)")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))]
+    (is (= [["temporal.clj" 8 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))))

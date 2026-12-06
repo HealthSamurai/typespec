@@ -113,6 +113,8 @@
    {"fromBigInteger" #{["java.math.BigInteger"]} "fromLong" #{["long"]}}
    clojure.lang.Numbers
    {"reduceBigInt" #{["clojure.lang.BigInt"]}}
+   clojure.lang.RT
+   {"iter" #{["java.lang.Object"]}}
    Runtime
    {"getRuntime" #{[]}}
    Iterable
@@ -120,7 +122,9 @@
    java.util.AbstractSequentialList
    {"iterator" #{[]}}
    java.util.concurrent.Executors
-   {"newFixedThreadPool" #{["int"] ["int" "java.util.concurrent.ThreadFactory"]}}
+   {"newFixedThreadPool" #{["int"] ["int" "java.util.concurrent.ThreadFactory"]}
+    "newCachedThreadPool" #{[] ["java.util.concurrent.ThreadFactory"]}
+    "newSingleThreadScheduledExecutor" #{[] ["java.util.concurrent.ThreadFactory"]}}
    java.util.concurrent.ThreadLocalRandom
    {"current" #{[]}}
    javax.crypto.Cipher
@@ -129,10 +133,19 @@
    javax.crypto.Mac
    {"getInstance" #{["java.lang.String"] ["java.lang.String" "java.lang.String"]
                     ["java.lang.String" "java.security.Provider"]}}
+   java.security.MessageDigest
+   {"getInstance" #{["java.lang.String"] ["java.lang.String" "java.lang.String"]
+                    ["java.lang.String" "java.security.Provider"]}}
    java.text.DateFormat
    {"parse" #{["java.lang.String"]}}
+   java.text.Normalizer
+   {"normalize" #{["java.lang.CharSequence" "java.text.Normalizer$Form"]}}
+   java.util.Calendar
+   {"getInstance" #{[] ["java.util.Locale"] ["java.util.TimeZone"] ["java.util.TimeZone" "java.util.Locale"]}}
+   Integer
+   {"valueOf" #{["int"] ["java.lang.String"] ["java.lang.String" "int"]}}
    Thread
-   {"currentThread" #{[]}}
+   {"currentThread" #{[]} "getStackTrace" #{[]}}
    java.time.Clock
    {"systemUTC" #{[]}
     "systemDefaultZone" #{[]}
@@ -141,10 +154,18 @@
     "instant" #{[]}}
    java.time.Instant
    {"now" #{[] ["java.time.Clock"]}
+    "from" #{["java.time.temporal.TemporalAccessor"]}
+    "atZone" #{["java.time.ZoneId"]}
+    "atOffset" #{["java.time.ZoneOffset"]}
     "plus" #{["java.time.temporal.TemporalAmount"] ["long" "java.time.temporal.TemporalUnit"]}
     "plusSeconds" #{["long"]}}
    java.util.Date
-   {"from" #{["java.time.Instant"]}}
+   {"from" #{["java.time.Instant"]} "toInstant" #{[]}}
+   java.sql.Timestamp
+   {"toInstant" #{[]}}
+   java.time.LocalDateTime
+   {"parse" #{["java.lang.CharSequence"] ["java.lang.CharSequence" "java.time.format.DateTimeFormatter"]}
+    "atZone" #{["java.time.ZoneId"]}}
    java.time.LocalDate
    {"now" #{[] ["java.time.Clock"] ["java.time.ZoneId"]}
     "getDayOfWeek" #{[]}
@@ -219,7 +240,8 @@
     "createXMLStreamWriter" #{["java.io.Writer"] ["java.io.OutputStream"]
                               ["java.io.OutputStream" "java.lang.String"] ["javax.xml.transform.Result"]}}
    Class
-   {"getMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}
+   {"forName" #{["java.lang.String"] ["java.lang.String" "boolean" "java.lang.ClassLoader"]}
+    "getMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}
     "getDeclaredMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}}
    Method
    {"getName" #{[]} "getReturnType" #{[]} "getDeclaringClass" #{[]}}
@@ -556,6 +578,7 @@
     ["java.lang.System" "getProperty" ["java.lang.String"]]
     ["java.util.Properties" "getProperty" ["java.lang.String"]]
     ["java.lang.Class" "getResource"]
+    ["java.lang.Class" "forName" ["java.lang.Module" "java.lang.String"]]
     ["java.lang.Thread" "getContextClassLoader"]
     ["java.lang.Thread" "getThreadGroup"]
     ["java.text.DateFormat" "parse" ["java.lang.String" "java.text.ParsePosition"]]

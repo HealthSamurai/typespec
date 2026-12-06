@@ -1402,16 +1402,23 @@
 
 (defn- expression-argument-forwarder [file form]
   (let [{[{params :params [quoted & body] :body} & more] :arities} (env/defn-parts form)
-        [ampersand tail & extra] (:children params)
-        [head & arguments] (:children (:syntax-template quoted))
-        splice (last arguments)
+        [fixed [ampersand tail & extra]] (split-with #(not= '& (:val %)) (:children params))
+        names (mapv binding-name fixed)
+        tail-name (binding-name tail)
+        [head & arguments] (:children (:syntax-template (env/clj-macro-body file quoted)))
+        splice (when ampersand (last arguments))
+        [prefix forwarded] (split-with #(#{:str :num :char :kw :bool :nil} (:op %))
+                                       (if ampersand (butlast arguments) arguments))
         target (when (= :sym (:op head)) (env/resolve-sym file (:val head)))]
-    (when (and target (empty? more) (empty? body) (empty? extra) (empty? (:meta params))
-               (= '& (:val ampersand)) (binding-name tail)
-               (= :unquote-splicing (:op splice)) (= 1 (count (:children splice)))
-               (= (:val tail) (binding-name (first (:children splice))))
-               (every? #(#{:str :num :char :kw :bool :nil} (:op %)) (butlast arguments)))
-      (if (qualified-symbol? target) target (symbol (str (:ns file)) (name target))))))
+    (when (and target (= :vector (:op params)) (empty? more) (empty? body) (empty? (:meta params))
+               (every? some? names) (= (count names) (count (distinct names)))
+               (= names (mapv (comp binding-name unquoted-node) forwarded))
+               (or (nil? ampersand)
+                   (and tail-name (empty? extra) (not (some #{tail-name} names))
+                        (= :unquote-splicing (:op splice)) (= 1 (count (:children splice)))
+                        (= tail-name (binding-name (first (:children splice)))))))
+      {:target (if (qualified-symbol? target) target (symbol (str (:ns file)) (name target)))
+       :arity (count names) :variadic? (some? ampersand) :prefix (count prefix)})))
 
 (defn- catch-nil-branch [form binder]
   (cond

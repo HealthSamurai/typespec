@@ -547,7 +547,9 @@
 
 (def potemkin-import-macros (into import-vars-heads single-var-imports))
 
-(defn- clj-macro-body [file body]
+(defn clj-macro-body
+  "Select the JVM branch of a literal Macrovich case in a source macro."
+  [file body]
   (if (and (= 'net.cgrand.macrovich/case (head file body))
            (not (contains? (:locals file) (:val (first (:children body))))))
     (let [options (rest (:children body))

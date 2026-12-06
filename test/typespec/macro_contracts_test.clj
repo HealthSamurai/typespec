@@ -279,6 +279,38 @@
         (pr-str (:diagnostics configured)))
     (is (= "t/unknown" (main/type-at configured "client.clj" 2 12)))))
 
+(deftest jvm-macro-branches-inherit-unchanged-expression-arguments
+  (let [source (parse/parse-string
+                "ui.cljc"
+                "(ns ui (:require [net.cgrand.macrovich :as m]))
+(defmacro render-clj [text & args] `(str ~text ~@args))
+(defmacro plural-clj [n text] `(str ~n ~text))
+(defmacro render [text & args]
+  (m/case :cljs (throw (Exception. \"skip\")) :clj `(render-clj ~text ~@args)))
+(defmacro plural [n text]
+  (m/case :clj `(plural-clj ~n ~text) :cljs nil))
+(defmacro alternate [x]
+  (m/case :cljs `(render-clj ~x) :clj nil))
+(defmacro order-changed [text n]
+  (m/case :clj `(plural-clj ~n ~text) :cljs nil))")
+        client (parse/parse-string
+                "client.clj"
+                "(ns client (:require [ui :as u]))
+(subs (u/render \"ok\" (inc 1)) 0)
+(u/render \"ok\" (inc \"bad\"))
+(subs (u/plural 1 \"label\") 0)
+(u/plural \"bad\" \"label\")
+(u/render)
+(u/alternate \"opaque\")
+(u/order-changed \"label\" 1)")
+        opts {:macro-contracts '{ui/render-clj {:shape :expression-args :ret string?}
+                                 ui/plural-clj {:shape :expression-args :sig [int? string? :-> string?]}}}
+        result (check/check-files [client source] opts)
+        issues (:diagnostics result)]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [6 "TSP7031"] [7 "TSP7031"] [8 "TSP7031"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest configured-setting-macros-index-generated-accessors-and-specs
   (let [framework (parse/parse-string "framework.clj" "(ns framework)
 (defmacro defsetting [& forms] (throw (Exception. \"checker must not run this macro\")))")

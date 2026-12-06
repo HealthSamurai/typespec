@@ -21437,14 +21437,17 @@
                :severity :warning)))
   t/unknown)
 
-(defn- forwarded-expression-contract [env target]
-  (loop [sym target, seen #{}]
-    (when (and sym (not (contains? seen sym)))
-      (let [origin (get-in env [:var-imports sym])
-            contract (or (get-in env [:macro-contracts sym]) (get-in env [:macro-contracts origin]))]
+(defn- forwarded-expression-contract [env forwarder argc]
+  (loop [{:keys [target arity variadic? prefix]} forwarder, argc argc, unchanged? true, seen #{}]
+    (when (and target (not (contains? seen target))
+               (if variadic? (<= arity argc) (= arity argc)))
+      (let [origin (get-in env [:var-imports target])
+            contract (or (get-in env [:macro-contracts target]) (get-in env [:macro-contracts origin]))
+            unchanged? (and unchanged? (zero? prefix))]
         (if contract
-          (when (and (= :expression-args (:shape contract)) (not (:sig contract))) contract)
-          (recur (get-in env [:expression-argument-forwarders (or origin sym)]) (conj seen sym)))))))
+          (when (and (= :expression-args (:shape contract)) (or unchanged? (not (:sig contract)))) contract)
+          (recur (get-in env [:expression-argument-forwarders (or origin target)])
+                 (+ argc prefix) unchanged? (conj seen target)))))))
 
 (defn- check-spec-macro [ctx node sym {:keys [spec index arity]} args]
   (if (= arity (count args))
@@ -21862,8 +21865,8 @@
                          (when origin
                            (let [original (get macro-contracts origin)]
                              (when (#{:binding-body :expression-args} (:shape original)) original)))
-                         (when-let [target (get (:expression-argument-forwarders env) (or origin contract-sym))]
-                           (forwarded-expression-contract env target)))
+                         (when-let [forwarder (get (:expression-argument-forwarders env) (or origin contract-sym))]
+                           (forwarded-expression-contract env forwarder (count args))))
             spec-contract (when-not (:guards-disabled? ctx)
                             (let [contracts (:spec-macro-contracts env)]
                               (or (get contracts contract-sym) (when origin (get contracts origin)))))

@@ -1879,3 +1879,30 @@
     (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest whole-argument-spec-alternatives-keep-their-positional-boundaries
+  (let [source (parse/parse-string "insert.clj" "(ns insert (:require [clojure.spec.alpha :as s]))
+(s/fdef insert!
+  :args (s/or :columns-and-rows
+              (s/and (s/cat :table keyword?
+                            :columns (s/coll-of keyword? :kind sequential?)
+                            :rows (s/coll-of (s/coll-of any? :kind sequential?) :kind sequential?))
+                     #(apply = (count (:columns %)) (map count (:rows %))))
+              :maps (s/cat :table keyword? :rows (s/coll-of map? :kind sequential?))))
+(defn insert! [& args] nil)
+(insert! :people [:id] [[1]])
+(insert! :people [{:id 1}])
+(insert! 123 [:id] [[1]])
+(insert! :people [:id] [:not-a-row])
+(insert! :people [:id :name] [[1]])
+(let [p (partial insert! :people [:id :name])]
+  (p [[1]])
+  (p [[1 \"Lee\"]]))
+(insert! :people [] [])
+(insert! :people [:id :name] [[1 \"Lee\"] [2]])
+(apply insert! [:people [:id] [[1 \"unexpected\"]]])")
+        result (check/check-files [source] {:levels '{TSP112-01 :warning}})]
+    (is (= [[4 "TSP112-01"] [12 "TSP2345"] [13 "TSP2345"] [14 "TSP330-01"]
+            [16 "TSP330-01"] [19 "TSP330-01"] [20 "TSP330-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))

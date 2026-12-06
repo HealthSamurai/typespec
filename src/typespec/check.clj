@@ -987,7 +987,7 @@
 (defn- optional-step-presence [member step]
   (when-let [index (optional-position-index step)]
     (when (or (= :vector (:kind member))
-              (and (:seq-index step) (= :seq (:kind member))))
+              (and (:seq-index step) (#{:seq :sequential} (:kind member))))
       (length/position member index))))
 
 (defn- projected-position [member step]
@@ -3701,6 +3701,24 @@
             :when (not= "TSP2353" code)]
         [tail-node problem]))))
 
+(defn- row-width-problems [ctx arity arg-nodes arg-types call-node]
+  (let [env (:env ctx)
+        captured (:captured-args arity)
+        inputs (into (vec captured) arg-types)]
+    (for [[columns rows] (::t/row-widths arity)
+          :let [columns-type (some->> (get inputs columns) (t/resolve-t env))
+                rows-type (some->> (get inputs rows) (t/resolve-t env))
+                [lower upper] (when (#{:seq :sequential :vector} (:kind columns-type)) (length/bounds columns-type))]
+          :when (and (some? lower) (= lower upper))
+          [index row] (map-indexed vector (:items rows-type))
+          :let [row-type (t/resolve-t env row)
+                [row-min row-max] (when (#{:seq :sequential :vector} (:kind row-type)) (length/bounds row-type))]
+          :when (and (some? row-min) (or (> row-min lower) (and row-max (< row-max lower))))]
+      [(nth arg-nodes (- rows (count captured)) call-node)
+       ["TSP330-01" (str "row " (inc index) " has length " (length/describe row-type)
+                         ", expected " lower " to match the columns")
+        {:type-path [index]}]])))
+
 (defn- arg-problems [ctx {:keys [params rest kwargs keyword-regex?] :as a} arg-nodes arg-types call-node]
   (let [check-arg (fn [n at pt origins]
                     (when at
@@ -3719,7 +3737,10 @@
                 0 nil
                 1 (when (seq arg-nodes) (check-arg (first arg-nodes) (first arg-types) (first params) (get origins 0)))
                 (mapcat (fn [i n actual expected] (check-arg n actual expected (get origins i)))
-                        (range) arg-nodes arg-types params))]
+                        (range) arg-nodes arg-types params))
+        fixed (if (::t/row-widths a)
+                (concat fixed (row-width-problems ctx a arg-nodes arg-types call-node))
+                fixed)]
     (if (or rest kwargs)
       (let [extra (map vector (drop k arg-nodes) (drop k arg-types))]
         (concat
@@ -6704,7 +6725,7 @@
                            (assoc (select-keys residual [:params :rest :rest-min :kwargs :keyword-regex?])
                                   :ret t/unknown)
                            (cond-> residual
-                             (or deferred? (::arithmetic-operator arity))
+                             (or deferred? (::arithmetic-operator arity) (::t/row-widths arity))
                              (assoc :captured-args (into (or (:captured-args arity) []) inputs))
                              (and deferred? (:composition arity)) (assoc :composition (:composition arity))
                              (and (not deferred?) (or (:map-edits arity) (:composition arity)))

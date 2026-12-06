@@ -2535,12 +2535,80 @@
     (when regex (regex-form-branches source regex))
     [{:params [(parse-type ctx form)] :rest nil}]))
 
+(defn- positional-spec-field [parameter? form]
+  (when (and (seq? form) (= 2 (count form)) (keyword? (first form)) (parameter? (second form)))
+    (first form)))
+
+(defn- sequential-spec-element [ctx form]
+  (when (and (seq? form) (= :s/coll-of (type-form-op ctx (first form))))
+    (let [options (spec-option-map (drop 2 form))]
+      (when (and (= 'sequential? (core-name ctx (:kind options))) (not (contains? options :into)))
+        (second form)))))
+
+(defn- spec-row-width-fields [ctx predicate]
+  (read-predicate-body
+   ctx predicate
+   (fn [context parameter? expression]
+     (when (seq? expression)
+       (let [[apply-op equal-op columns rows & extra] expression]
+         (when (and (empty? extra) (= 'apply (core-name context apply-op))
+                    (= '= (core-name context equal-op)) (seq? columns) (seq? rows))
+           (let [[count-op columns & more-columns] columns
+                 [map-op count-row-op rows & more-rows] rows
+                 columns (positional-spec-field parameter? columns)
+                 rows (positional-spec-field parameter? rows)]
+             (when (and columns rows (empty? more-columns) (empty? more-rows)
+                        (= 'count (core-name context count-op) (core-name context count-row-op))
+                        (= 'map (core-name context map-op)))
+               [columns rows]))))))))
+
+(defn- row-width-spec-positions [ctx argument-spec predicate]
+  (when (and (seq? argument-spec) (= :s/cat (type-form-op ctx (first argument-spec))))
+    (when-let [[columns rows] (spec-row-width-fields ctx predicate)]
+      (let [fields (mapv vec (partition 2 (rest argument-spec)))
+            names (mapv first fields)
+            specs (into {} fields)
+            col-index (.indexOf names columns)
+            row-index (.indexOf names rows)]
+        (when (and (<= 0 col-index) (< col-index row-index)
+                   (= (count names) (count specs))
+                   (sequential-spec-element ctx (get specs columns))
+                   (some->> (get specs rows) (sequential-spec-element ctx) (sequential-spec-element ctx))
+                   (every? (fn [[_ field-spec]]
+                             (and (or (not (qualified-keyword? field-spec))
+                                      (contains? (:spec-definitions ctx) field-spec))
+                                  (not (resolve-regex ctx field-spec false))))
+                           (subvec fields 0 (inc row-index))))
+          [col-index row-index])))))
+
+(defn- spec-argument-branches [ctx form]
+  (let [[head & operands] (when (seq? form) form)]
+    (case (type-form-op ctx head)
+      :s/or
+      (let [tags (take-nth 2 operands)]
+        (when (and (seq tags) (even? (count operands)) (every? keyword? tags) (apply distinct? tags))
+          (let [alternatives (mapv #(spec-argument-branches ctx %) (take-nth 2 (next operands)))]
+            (when (every? some? alternatives)
+              (bounded-branches (mapcat identity alternatives))))))
+
+      :s/and
+      (when-let [branches (when (seq operands) (spec-argument-branches ctx (first operands)))]
+        (when (next operands)
+          ((:spec-gap ctx (constantly nil)) form :unmodeled-conjunction)
+          (vreset! (:unchecked-regex ctx) true))
+        (let [widths (seq (keep (partial row-width-spec-positions ctx (first operands)) (next operands)))]
+          (if widths
+            (mapv #(update % ::row-widths (fnil into []) widths) branches)
+            branches)))
+
+      (let [{source :context regex :form} (resolve-regex ctx form true)]
+        (when regex (regex-form-branches source regex))))))
+
 (defn spec-args->arities [ctx args ret]
   (when (some? args)
     (let [unchecked (volatile! false)
-          ctx (assoc ctx :active-regex-specs #{} :regex-expansion-budget (volatile! 256) :unchecked-regex unchecked)
-          {source :context regex :form} (resolve-regex ctx args true)]
-      (if-let [branches (when regex (regex-form-branches source regex))]
+          ctx (assoc ctx :active-regex-specs #{} :regex-expansion-budget (volatile! 256) :unchecked-regex unchecked)]
+      (if-let [branches (spec-argument-branches ctx args)]
         (cond-> (mapv #(assoc % :ret ret) branches)
           @unchecked (with-meta {::unchecked-contract true}))
         (do ((:fail ctx) args) nil)))))

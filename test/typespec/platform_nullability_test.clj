@@ -344,3 +344,15 @@
     (is (= [["dates.clj" 8 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+
+(deftest clojure-bigint-conversions-preserve-present-results
+  (let [source (parse/parse-string "ratio.clj" "(ns ratio
+  (:import [java.math BigInteger] [clojure.lang BigInt Numbers]))
+(.longValue (Numbers/reduceBigInt (BigInt/fromBigInteger (BigInteger. \"42\"))))
+(.longValue (Numbers/reduceBigInt (BigInt/fromLong 2)))
+(Numbers/reduceBigInt \"wrong\")")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["ratio.clj" 5 "TSP2345" nil]]
+           (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

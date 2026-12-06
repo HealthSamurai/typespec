@@ -108,8 +108,12 @@
           arguments (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated))
     arguments))
 
-(def ^:private jdk-non-null-methods
-  {Runtime
+(def ^:private non-null-library-methods
+  {clojure.lang.BigInt
+   {"fromBigInteger" #{["java.math.BigInteger"]} "fromLong" #{["long"]}}
+   clojure.lang.Numbers
+   {"reduceBigInt" #{["clojure.lang.BigInt"]}}
+   Runtime
    {"getRuntime" #{[]}}
    Iterable
    {"iterator" #{[]}}
@@ -224,7 +228,7 @@
                              (.getAnnotatedReturnType method))
           return-nullness (when annotated-return
                             (or (generics/type-use-nullness annotated-return marked?)
-                                (when-let [methods (get jdk-non-null-methods (.getDeclaringClass method))]
+                                (when-let [methods (get non-null-library-methods (.getDeclaringClass method))]
                                   (when (contains? (get methods (.getName method)) (:params signature))
                                     :non-null))))
           argument-count (count (or (:argument-nullness signature) (:type-arguments signature)))

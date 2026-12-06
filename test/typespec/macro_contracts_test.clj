@@ -3007,3 +3007,26 @@ api/delayed")
     (is (= [[4 "TSP2322"] [4 "TSP2345"] [5 "TSP2345"] [8 "TSP2345"] [9 "TSP7032"] [10 "TSP7032"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest malli-endpoints-can-describe-coercion-of-absent-parameter-maps
+  (let [source "(ns api (:require [framework :as f] [schema.registry :as r]))
+(r/def ::sort-key [:map [:sort {:default \"name\"} :string]])
+(r/def ::tag [:map [:tag {:optional true} [:maybe :string]]])
+(f/defendpoint :get \"/list\" [_ {:keys [sort tag]} :- [:maybe [:merge ::sort-key ::tag]]]
+  [(subs sort 0) (subs tag 0)])
+(r/def ::transformed [:map {:decode/normalize (constantly nil)} [:sort :string]])
+(f/defendpoint :get \"/custom\" [_ {:keys [sort]} :- [:maybe ::transformed]]
+  (subs sort 0))
+(f/defendpoint :get \"/outer-custom\" [_ {:keys [sort]} :- [:maybe {:decode/normalize (constantly nil)} ::sort-key]]
+  (subs sort 0))"
+        contract '{:shape :malli-defendpoint :read-schemas? true :registry-def schema.registry/def}
+        checked (fn [opts]
+                  (check/check-files [(parse/parse-string "api.clj" source)]
+                                     {:macro-contracts {'framework/defendpoint opts}}))
+        before (checked contract)
+        after (checked (assoc contract :coerce-nil-maps? true))
+        locations (fn [result] (mapv (juxt :code (comp :row :pos) (comp :col :pos)) (:diagnostics result)))]
+    (is (= [["TSP2531" 5 10] ["TSP2531" 5 24] ["TSP2531" 8 9] ["TSP2531" 10 9]] (locations before))
+        (pr-str (:diagnostics before)))
+    (is (= [["TSP2531" 5 24] ["TSP2531" 8 9] ["TSP2531" 10 9]] (locations after))
+        (pr-str (:diagnostics after)))))

@@ -58,7 +58,8 @@
 (defn- endpoint-definition? [contract]
   (and (map? contract)
        (= :malli-defendpoint (:shape contract))
-       (every? #{:shape :read-schemas? :registry-def} (keys contract))
+       (every? #{:shape :read-schemas? :registry-def :coerce-nil-maps?} (keys contract))
+       (boolean? (:coerce-nil-maps? contract false))
        (malli-schema-options? contract)))
 
 (defn- keyword-options [nodes]
@@ -772,9 +773,38 @@
          :request (s/? ::endpoint-binding)
          :async (s/? (s/cat :respond endpoint-callback? :raise endpoint-callback?))))
 
+(defn- preserves-map-input? [registry context root]
+  (let [literals (::literal-schema-vars context)
+        budget (volatile! 64)]
+    (letfn [(known-schema? [context node seen]
+              (when (and node (empty? (:directives node)) (pos? (vswap! budget dec)))
+                (case (:op node)
+                  :kw (or (= :map (:val node)) (named-schema? registry (:val node) seen))
+                  :sym (named-schema? literals (source-schema-symbol context (:val node)) seen)
+                  :vector (let [[head & args] (:children node)
+                                args (malli-arguments args)
+                                properties (when (= :map (:op (first args))) (first args))
+                                options (if properties (schema-options properties) {})
+                                children (if properties (rest args) args)]
+                            (when (and options (= :kw (:op head)) (empty? (:directives head))
+                                       (every? #{:closed :description :title :error/message :error/fn :default :json-schema :api/regex}
+                                               (keys options)))
+                              (case (:val head)
+                                :map true
+                                :merge (and (seq children) (every? #(known-schema? context % seen) children))
+                                (:maybe :schema :ref) (and (= 1 (count children))
+                                                           (known-schema? context (first children) seen))
+                                false)))
+                  false)))
+            (named-schema? [entries key seen]
+              (when (and key (not (contains? seen key)))
+                (when-let [{:keys [context schema]} (get entries key)]
+                  (known-schema? context schema (conj seen key)))))]
+      (known-schema? context root #{}))))
+
 (defn endpoint-body
   "Read the method, route, bindings and body of a configured Malli endpoint."
-  [context {:keys [read-schemas?]} registry [method route & tail]]
+  [context {:keys [read-schemas? coerce-nil-maps?]} registry [method route & tail]]
   (when (and (= :kw (:op method)) (#{:get :post :put :delete :patch} (:val method))
              (endpoint-route? route))
     (let [response-schema (when (= :- (:val (first tail))) (second tail))
@@ -789,10 +819,14 @@
                   callbacks (when async (map (fn [k] {:binding (get async k)}) [:respond :raise]))
                   params (concat callbacks (keep parsed [:route :query :body :request]))]
               {:params (mapv (fn [{:keys [binding annotation]}]
-                               {:binding binding
-                                :type (or (when (and read-schema (:schema annotation))
-                                            (read-schema (:schema annotation)))
-                                          t/unknown)})
+                               (let [schema (:schema annotation)
+                                     type (or (when (and read-schema schema) (read-schema schema)) t/unknown)
+                                     type (if (and coerce-nil-maps? (= :union (:t type))
+                                                   (some #(= :nil (:t %)) (:types type))
+                                                   (preserves-map-input? registry context schema))
+                                            (t/remove-nil {} type)
+                                            type)]
+                                 {:binding binding :type type}))
                              params)
                :return-type (when (and read-schema response-schema) (read-schema response-schema))
                :body body})))))))
@@ -1088,7 +1122,7 @@
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :setting-accessors :read-types? boolean},"
-                                   " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol},"
+                                   " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol :coerce-nil-maps? boolean},"
                                    " or {:shape :expression-args :ret type} / {:shape :expression-args :sig signature},"
                                    " with optional :evaluation :eager or :conditional") {})))
             (catch Exception e

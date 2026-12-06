@@ -3219,3 +3219,49 @@ api/delayed")
         diagnostics (:diagnostics result)]
     (is (= [[7 "TSP330-01"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
+
+(deftest malli-map-utilities-preserve-schema-entry-constraints
+  (let [source (parse/parse-string
+                "api.clj"
+                "(ns api (:require [malli.experimental :as m] [malli.util :as u]
+                                   [demo.registry :as r]))
+(def retained [:name :count])
+(def ^:dynamic dynamic-keys [:name])
+(r/def ::settings [:map {:closed true} [:id :int] [:name :string] [:count {:optional true} :int]])
+(r/def ::writable (u/dissoc ::settings :id))
+(r/def ::sliced (u/select-keys ::settings retained))
+(m/defn writable [{:keys [name]} :- ::writable] (subs name 0))
+(m/defn sliced [options :- ::sliced] options)
+(m/defn none [options :- (u/select-keys ::settings [])] options)
+(m/defn open [options :- (malli.util/dissoc [:map [:id :int] [:name :string]] :id)] options)
+(m/defn dynamic [options :- (u/select-keys ::settings dynamic-keys)] options)
+(m/defn options [options :- (u/dissoc ::settings :id {})] options)
+(r/def ::shadowed (let [select-keys some-other-function] (select-keys ::settings [:name])))
+(m/defn shadowed [options :- ::shadowed] options)
+(m/defn predicate [options :- (u/dissoc [:and [:map [:name :string]] some?] :id)] options)")
+        client (parse/parse-string
+                "client.clj"
+                "(ns client (:require [api :as a]))
+(a/writable {:name \"x\"})
+(a/writable {:name \"x\" :id 3})
+(a/writable {:count 3})
+(a/sliced {:name \"x\" :count \"bad\"})
+(a/sliced {:name \"x\" :count 10})
+(a/none {})
+(a/none {:name \"x\"})
+(a/open {:name \"x\" :id \"allowed by the open schema\"})
+(a/dynamic {})
+(a/options {})
+(a/shadowed {})
+(a/predicate {})")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                          :registry-def demo.registry/def}}}
+        run (fn [files] (->> (:diagnostics (check/check-files files opts))
+                             (filter #(and (= "client.clj" (:file %)) (= :error (:severity %))))
+                             (mapv (juxt (comp :row :pos) :code))))]
+    (is (= [[3 "TSP2353"] [4 "TSP2741"] [5 "TSP2322"] [8 "TSP2353"]]
+           (run [client source])))
+    (let [override (parse/parse-string "dev.clj" "(ns dev (:require [malli.util :as u]))
+(defn with-custom-schema-operator []
+  (with-redefs [u/dissoc (fn [schema key] schema)] :done))")]
+      (is (= [[5 "TSP2322"] [8 "TSP2353"]] (run [client source override]))))))

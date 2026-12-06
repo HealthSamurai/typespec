@@ -1828,9 +1828,28 @@
         (when (and (every? some? literals) (not-any? (comp number? :val) literals))
           [subject (filter identity (map :val literals))])))))
 
-(defn- literal-set-contexts [ctx node]
-  (when-let [[subject values] (literal-set-guard node)]
-    ;; A set returns the found value, so nil and false both fall through.
+(defn- literal-map-guard [ctx node]
+  (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node))
+             (not (:guards-disabled? ctx)) (not (::opaque-root-redefs? ctx)))
+    (let [[operator subject & more] (:children node)]
+      (when (and subject (empty? more) (empty? (:directives operator)) (not (env/tag-node operator)))
+        (let [source (if (= :map (:op operator))
+                       operator
+                       (when-let [name (guard-symbol ctx operator)]
+                         (let [{:keys [collection-initializer constant]} (env/stable-var-initializer (:env ctx) name)]
+                           (or (:node collection-initializer)
+                               (when (:literal? constant) (:node constant))))))
+              entries (:children source)]
+          (when (and (= :map (:op source)) (<= (count entries) (* 2 map-path-budget))
+                     (every? literal-node? entries))
+            (let [pairs (partition 2 entries)
+                  keys (mapv (comp :val first) pairs)]
+              (when (and (every? keyword? keys) (= (count keys) (count (set keys))))
+                [subject (keep (fn [[key value]] (when (:val value) (:val key))) pairs)]))))))))
+
+(defn- literal-lookup-contexts [ctx test]
+  (when-let [[subject values] (or (literal-set-guard test) (literal-map-guard ctx test))]
+    ;; A lookup can only establish one of the keys with a truthy value.
     (short-circuit-contexts ctx values
                             (fn [active value]
                               (or (equality-contexts active subject value) [active active]))
@@ -1861,6 +1880,7 @@
                   (regex-guard-source ctx node head)
                   (and (= 'apply head) (applied-equality-source ctx node))
                   (literal-set-guard node)
+                  (literal-map-guard ctx node)
                   (env/predicate-combination-test (partial builtin-head ctx) node)
                   (#{'some? 'some 'nil? 'true? 'false? 'seq 'empty? 'boolean 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                      'every? 'not-every?
@@ -2410,7 +2430,7 @@
                 (when-let [[method value] (objects-null-test ctx test)]
                   (when-let [parts (some-contexts ctx value)]
                     (if (= "isNull" method) (vec (rseq parts)) parts)))
-                (literal-set-contexts ctx test)
+                (literal-lookup-contexts ctx test)
                 (when-let [expanded (env/predicate-combination-test (partial builtin-head ctx) test)]
                   (narrow ctx expanded))
                 (when-let [summary (guard-call ctx test)]
@@ -4590,6 +4610,15 @@
 (defn- quietly [ctx node]
   (probe ctx #(infer % node)))
 
+(defn- map-or-keyword-result? [result]
+  (when (= :union (:t result))
+    (let [variants (:types result)
+          map-result? #(case (:t %) (:map :map-of) true :prim (= :map (:name %)) false)
+          keyword-literal? #(and (= :lit (:t %)) (keyword? (:val %)))]
+      (and (<= (count variants) 16)
+           (some map-result? variants) (some keyword-literal? variants)
+           (every? #(or (map-result? %) (keyword-literal? %) (= :nil (:t %))) variants)))))
+
 (defn- widen
   ([ty] (widen ty false))
   ([ty preserve-qualification?]
@@ -4602,7 +4631,9 @@
                                     (and preserve-qualification? (ident? value))
                                     (assoc :qualified? (t/name-qualification ty)))]
                       (t/with-assumption widened (t/assumption ty))))
-             :union (apply t/union (map #(widen % preserve-qualification?) (:types ty)))
+             :union (if (map-or-keyword-result? ty)
+                      ty
+                      (apply t/union (map #(widen % preserve-qualification?) (:types ty))))
              ty)
      (:platform ty) (assoc :platform true))))
 
@@ -19392,7 +19423,8 @@
                 kept (when-let [positions (and keeping? (:positions checked-mapping))]
                        (keep-position-summary ctx positions))
                 mapped (case head
-                         map (when items (mapped-transducer-items ctx head f items))
+                         map (when-let [positions (or items (when (::map-source-entry-positions ctx) source-items))]
+                               (mapped-transducer-items ctx head f positions))
                          (map-indexed keep keep-indexed)
                          (if checked-mapping
                            (if keeping?
@@ -19837,19 +19869,46 @@
                   (t/with-assumption result
                                      (or (t/assumption source) (t/assumption (:element output))))))))))
 
+(defn- finite-transduced-map [ctx target element]
+  (when (and (= :map (:t target)) (:complete-keys? target) (not (:record target))
+             (empty? (:req target)) (empty? (:opt target)) (nil? (:map-index target)))
+    (let [env (:env ctx)
+          members (t/members env (eff ctx element))]
+      (when (<= (bounded-count 33 members) 32)
+        (let [entries (mapv (fn [member]
+                              (cond
+                                (= :nil (:t member)) []
+                                (and (vector-member? member) (= 2 (count (:items member))))
+                                (let [[key value] (:items member)
+                                      keys (finite-map-keys env key)]
+                                  (when (and (seq keys) (<= (count keys) 32) (every? keyword? keys))
+                                    (mapv #(vector % value) keys)))))
+                            members)]
+          (when (every? some? entries)
+            (let [fields (reduce (fn [fields [key value]] (update fields key (fnil t/union t/never) value))
+                                 {} (mapcat identity entries))]
+              (when (<= (count fields) 32)
+                ;; Any emitted entry can be omitted, but each key retains its own value type.
+                (-> target
+                    (dissoc :fresh :min-count :max-count :checked-map-count?)
+                    (assoc :opt fields))))))))))
+
 (defn- into-transformed-map [ctx target {:keys [node element lower items source-items]}]
   (if-let [positions (or items source-items)]
     (t/with-assumption (conj-map-values ctx target (repeat node) (map #(eff ctx %) positions) "into")
                        (or (t/assumption target) (t/assumption element)))
     (if (:record target)
       (into-record-elements ctx node target element lower)
-      (let [domain (map-conj-domain target)
-            result (conj-map-step ctx node domain [(eff ctx element)] "into")]
-        (cond
-          (= t/never result) (if (pos? lower) t/never (dissoc target :fresh))
-          (and (= :map-of (:t result)) (or (= :map-of (:t target)) (= t/never (:k domain))))
-          (t/with-assumption result (or (t/assumption target) (t/assumption element)))
-          :else (t/prim :map))))))
+      (let [assumption (or (t/assumption target) (t/assumption element))]
+        (if-let [shape (finite-transduced-map ctx target element)]
+          (t/with-assumption shape assumption)
+          (let [domain (map-conj-domain target)
+                result (conj-map-step ctx node domain [(eff ctx element)] "into")]
+            (cond
+              (= t/never result) (if (pos? lower) t/never (dissoc target :fresh))
+              (and (= :map-of (:t result)) (or (= :map-of (:t target)) (= t/never (:k domain))))
+              (t/with-assumption result assumption)
+              :else (t/prim :map))))))))
 
 (defn- into-transformed [ctx target out & [{:keys [node lower upper items source-items] :or {lower 0} :as output}]]
   (if (= t/never out)
@@ -19947,8 +20006,13 @@
                 (let [unwrapped-initial? (and (not (t/assumption target))
                                               (= t/never (second (ordered-reduction-parts ctx target))))
                       map-key-origin (keys-source-binding ctx from)
+                      transformer (transducer-head ctx second-arg)
                       context (cond-> (assoc ctx :transducer-consumer 'into :transducer-unwrapped-initial? unwrapped-initial?)
-                                (and map-key-origin (= 'filter (transducer-head ctx second-arg))
+                                (and unwrapped-initial? (= 'map transformer) (= :map (:t target))
+                                     (:complete-keys? target) (empty? (:req target)) (empty? (:opt target))
+                                     (not (:map-index target)) (not (:record target)))
+                                (assoc ::map-source-entry-positions true)
+                                (and map-key-origin (= 'filter transformer)
                                      (stable-collection-callable? ctx 'clojure.core/into)
                                      (stable-collection-callable? ctx 'clojure.core/transduce))
                                 (assoc ::map-key-callback [(second (:children second-arg)) map-key-origin]))

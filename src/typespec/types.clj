@@ -962,6 +962,12 @@
        (not (length/constrained? target))
        (every? #{unknown any} (vals (:opt target)))))
 
+(defn- map-with-unknown-entries-sub? [target]
+  (cond
+    (:checked-map-count? target) (inconclusive! :collection-length)
+    (unconstrained-inferred-map? target) true
+    (not *contract-subtyping*) (inconclusive! :map-entries)))
+
 (defn- closed-keys? [target]
   (or (:exact-keys? target) (and *preserve-map-keys* (:complete-keys? target))))
 
@@ -1343,10 +1349,7 @@
                                           (length/constrained? t) (inconclusive! :collection-length)
                                           *strict-shapes* (inconclusive! :unsupported)
                                           :else true))))
-                     :map (and (= :map (:name s))
-                               (if (:checked-map-count? t)
-                                 (inconclusive! :collection-length)
-                                 (unconstrained-inferred-map? t)))
+                     :map (and (= :map (:name s)) (map-with-unknown-entries-sub? t))
                      :map-of (and (= :map (:name s))
                                   (cond (length/constrained? t) (inconclusive! :collection-length)
                                         *strict-shapes* (inconclusive! :unsupported)
@@ -1364,7 +1367,7 @@
                       :atom (and (modeled-class-sub? env (:name s) "clojure.lang.Atom")
                                  (inconclusive! :atom-content))
                       :prim (and (class-is-prim? env (:name s) (:name t)) (string-length-sub? s t))
-                      :map (and (class-is-prim? env (:name s) :map) (unconstrained-inferred-map? t))
+                      :map (and (class-is-prim? env (:name s) :map) (map-with-unknown-entries-sub? t))
                       :map-of (and (length/constrained? t) (class-is-prim? env (:name s) :map)
                                    (inconclusive! :collection-length))
                       :coll (cond
@@ -1596,15 +1599,18 @@
   With ::track-bypasses? in env, :assumptions records trusted steps in a
   successful check. Reasons are gathered conservatively across alternatives."
   [env s t]
-  (or (some-> (recursive-result env s t) (update :reasons #(or % #{})))
-      (binding [*inconclusive* (atom #{})
-                *bypasses* (or *bypasses* (when (::track-bypasses? env) (volatile! #{})))]
-        (let [proved? (ordinary-sub? env s t)
-              reasons @*inconclusive*
-              assumptions (when *bypasses* (seq @*bypasses*))]
-          (cond-> {:status (cond proved? :proved (seq reasons) :inconclusive :else :mismatch)
-                   :reasons (if proved? #{} reasons)}
-            (and proved? assumptions) (assoc :assumptions (set assumptions)))))))
+  (let [result (or (some-> (recursive-result env s t) (update :reasons #(or % #{})))
+                   (binding [*inconclusive* (atom #{})
+                             *bypasses* (or *bypasses* (when (::track-bypasses? env) (volatile! #{})))]
+                     (let [proved? (ordinary-sub? env s t)
+                           reasons @*inconclusive*
+                           assumptions (when *bypasses* (seq @*bypasses*))]
+                       (cond-> {:status (cond proved? :proved (seq reasons) :inconclusive :else :mismatch)
+                                :reasons (if proved? #{} reasons)}
+                         (and proved? assumptions) (assoc :assumptions (set assumptions))))))]
+    (if (and (= #{:map-entries} (:reasons result)) (nilable? env s) (not (nilable? env t)))
+      {:status :mismatch :reasons #{}}
+      result)))
 
 (defn contract-sub-result
   "Directional containment for public contract shapes. any? admits every input,

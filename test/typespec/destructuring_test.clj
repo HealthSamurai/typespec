@@ -230,9 +230,10 @@
 (a/checked-limit {})
 (a/checked-limit {:limit \"bad\"})")
         issues (:diagnostics (check/check-files [client api] {}))]
-    (is (= [["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"] ["client.clj" 9 "TSP2322"]]
+    (is (= [["client.clj" 6 "TSP210-01"] ["client.clj" 7 "TSP210-01"] ["client.clj" 9 "TSP2322"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
-        (pr-str issues))))
+        (pr-str issues))
+    (is (= [#{:map-entries} #{:map-entries}] (mapv :reasons (take 2 issues))))))
 
 (deftest java-map-string-destructuring-preserves-the-value-type
   (let [api (parse/parse-string "api.clj" "(ns api)

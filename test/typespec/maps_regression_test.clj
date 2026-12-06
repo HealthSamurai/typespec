@@ -3271,3 +3271,91 @@
            (alternatives (infer-type "(if (some? x) :yes x)" locals))))
     (is (= #{t/nil-t (t/lit :no)}
            (alternatives (infer-type "(if (nil? x) x :no)" locals))))))
+
+(deftest maps-with-unknown-entries-have-incomplete-row-evidence
+  (let [source (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::value string?)
+(defn read-value [{:keys [value]}] value)
+(s/fdef read-value :args (s/cat :input (s/keys :req-un [::value])) :ret string?)
+(defn plain-map [] {})
+(s/fdef plain-map :args (s/cat) :ret map?)
+(read-value (plain-map))
+(read-value {:value 3})
+(read-value {})
+(read-value 7)")
+        issues (:diagnostics (check/check-files [source] {}))]
+    (is (= [[7 "TSP210-01"] [8 "TSP2322"] [9 "TSP2741"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= #{:map-entries} (:reasons (first issues))))
+    (let [row (map-type {:value (t/prim :string)} {})
+          optional-root (t/union (t/prim :map) t/nil-t)]
+      (is (= :mismatch (:status (t/contract-sub-result (t/prim :map) row))))
+      (is (= :mismatch (:status (t/sub-result {:strict-nil true} optional-root row)))))))
+
+(deftest literal-map-guards-narrow-the-lookup-key
+  (let [file (parse/parse-string "flags.clj" "(ns flags (:require [clojure.spec.alpha :as s]))
+(def flags {:a :a-active :b false :c nil})
+(def ^:dynamic dynamic-flags {:a :a-active})
+(def rebound-flags {:a :a-active})
+(s/def ::value #{:a :b :c})
+(defn need-a [x] x)
+(s/fdef need-a :args (s/cat :x #{:a}) :ret #{:a})
+(defn need-active [x] x)
+(s/fdef need-active :args (s/cat :x #{:a-active}) :ret #{:a-active})
+(defn use-flags [k]
+  (when (flags k) (need-a k) (need-active (flags k)))
+  (when ({:a true :b false} k) (need-a k))
+  (when-not (flags k) (need-a k))
+  (when (dynamic-flags k) (need-a k))
+  (with-redefs [rebound-flags {:b true}] (when (rebound-flags k) (need-a k))))
+(s/fdef use-flags :args (s/cat :k ::value) :ret any?)")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[13 "TSP2345"] [14 "TSP2345"] [15 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
+(deftest into-from-a-transducer-retains-value-types-for-each-key
+  (let [source (parse/parse-string "options.clj" "(ns options (:require [malli.experimental :as m]))
+(def flags {:a :a-active :b :b-active})
+(m/defn changed :- [:map {:closed true}
+                    [:a {:optional true} :nil] [:b {:optional true} :nil] [:c {:optional true} :nil]
+                    [:a-active {:optional true} :boolean] [:b-active {:optional true} :boolean]]
+  [keys :- [:sequential [:enum :a :b :c]]]
+  (into {} (mapcat (fn [k] (cond-> [[k nil]] (flags k) (conj [(flags k) false])))) keys))
+(m/defn wrong :- [:map {:closed true} [:a-active {:optional true} :boolean]]
+  [xs :- [:sequential :int]]
+  (into {} (map (fn [x] [:a-active (str x)])) xs))")
+        options {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        diagnostics (:diagnostics (check/check-files [source] options))
+        errors (filter #(= :error (:severity %)) diagnostics)]
+    (is (= [[10 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str diagnostics))))
+
+(deftest a-map-or-keyword-result-keeps-its-sentinel-at-call-sites
+  (let [source (parse/parse-string "types.clj" "(ns probe (:require [clojure.spec.alpha :as s]))
+(s/def ::size int?)
+(defn result [failed?]
+  (if failed? ::failed {:size 3}))
+(defn consume [m] (:size m))
+(s/fdef consume :args (s/cat :m (s/keys :req-un [::size])) :ret int?)
+(defn checked [failed?]
+  (let [r (result failed?)] (if (= ::failed r) 0 (consume r))))
+(defn unchecked [failed?] (consume (result failed?)))
+(defn across-vector [flags]
+  (let [results (mapv result flags)]
+    (mapv (fn [r] (if (= ::failed r) 0 (consume r))) results)))")
+        diagnostics (:diagnostics (check/check-files [source] {}))]
+    (is (= [[9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))))
+
+(deftest transducing-a-fixed-sequence-with-map-retains-required-fields
+  (let [source (parse/parse-string "histogram.clj" "(ns histogram)
+(def ^:private fixed-percentiles [[:q1 25] [:q3 75]])
+(defn estimates []
+  (into {} (map (fn [[key value]] [key (inc value)])) fixed-percentiles))
+(defn difference [] (let [values (estimates)] (- (:q3 values) (:q1 values))))")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))]
+    (is (empty? (filter #(= :error (:severity %)) diagnostics)) (pr-str diagnostics))))

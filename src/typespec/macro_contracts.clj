@@ -455,6 +455,36 @@
                  (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [prefix kind collection values]))
         (malli-enum-type (malli-schema-children (malli-arguments (into (vec args) (:children values)))))))))
 
+(def ^:private malli-map-utilities '#{malli.util/dissoc malli.util/select-keys})
+
+(defn- literal-schema-key? [node]
+  (and (= :kw (:op node)) (empty? (:directives node)) (not (env/tag-node node))))
+
+(defn- malli-map-utility [context read-schema node]
+  (let [[head source keys-node & extra] (:children node)]
+    (when (and source keys-node (empty? extra) (= :sym (:op head))
+               (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head keys-node]))
+      (let [operator (source-schema-symbol context (:val head))]
+        (when (and (malli-map-utilities operator) (not (contains? (::unstable-map-utilities context) operator)))
+          (let [transform
+                (case operator
+                  malli.util/dissoc (when (literal-schema-key? keys-node)
+                                     #(dissoc % (:val keys-node)))
+                  malli.util/select-keys
+                  (let [keys-node (if (= :sym (:op keys-node))
+                                    (source-schema-initializer context (:val keys-node))
+                                    keys-node)
+                        members (:children keys-node)]
+                    (when (and (#{:vector :set} (:op keys-node)) (empty? (:directives keys-node))
+                               (not (env/tag-node keys-node)) (<= (bounded-count 257 members) 256)
+                               (every? literal-schema-key? members))
+                      (let [keys (mapv :val members)]
+                        #(select-keys % keys)))))]
+            (when transform
+              (let [shape (read-schema source)]
+                (when (-> shape meta ::plain-map)
+                  (-> shape (update :req transform) (update :opt transform)))))))))))
+
 (defn- malli-regex-pattern? [context pattern]
   (when (empty? (:directives pattern))
     (case (:op pattern)
@@ -525,6 +555,7 @@
   (assoc (env/type-ctx file nil)
          :locals (:locals file)
          ::unstable-enum-into? (::unstable-enum-into? file)
+         ::unstable-map-utilities (::unstable-map-utilities file)
          ::instance-schema-builders (::instance-schema-builders file)
          ::literal-schema-vars (::literal-schema-vars file)))
 
@@ -633,7 +664,8 @@
                                (when-let [key (source-schema-symbol context (:val node))]
                                  (read-named key seen depth)))
                       :regex malli-regex-contract
-                      :list (or (malli-literal-enum context node) (instance-schema-call context node))
+                      :list (or (malli-literal-enum context node) (instance-schema-call context node)
+                                (malli-map-utility context #(read-schema context % seen (inc depth)) node))
                       :vector (let [read-child #(read-schema context % seen (inc depth))
                                     map-schema? #(when (pos? @shallow-budget)
                                                    (shallow-map-schema? registry literals context % seen shallow-budget))]
@@ -1126,6 +1158,7 @@
   (let [mutable? (partial mutable-source-var? namespace-env)
         selectors (into #{} (remove mutable?) selectors)
         unstable-enum-into? (mutable? 'clojure.core/into)
+        unstable-map-utilities (into #{} (filter mutable?) malli-map-utilities)
         candidates (for [file files, form (:forms file)
                          :let [target (second (:children form))]
                          :when (and (= :sym (:op target)) (simple-symbol? (:val target)))
@@ -1150,11 +1183,13 @@
                                               :context (malli-type-context
                                                         (-> file
                                                             (assoc ::instance-schema-builders builders
-                                                                   ::unstable-enum-into? unstable-enum-into?)
+                                                                   ::unstable-enum-into? unstable-enum-into?
+                                                                   ::unstable-map-utilities unstable-map-utilities)
                                                             (update :locals #(into (set %) locals))))}])))
                            stable)]
-        {:builders builders :literals literals :unstable-enum-into? unstable-enum-into?})
-      {:unstable-enum-into? unstable-enum-into?})))
+        {:builders builders :literals literals :unstable-enum-into? unstable-enum-into?
+         :unstable-map-utilities unstable-map-utilities})
+      {:unstable-enum-into? unstable-enum-into? :unstable-map-utilities unstable-map-utilities})))
 
 (defn- malli-registries [files definitions]
   (let [operators (into #{} (comp (filter :read-schemas?) (keep :registry-def)) (vals definitions))]
@@ -1198,11 +1233,12 @@
                     (let [operators (stable-integer-setting-operators namespace-env)]
                       (mapv #(assoc % ::integer-setting-operators operators) files))
                     files)
-            {:keys [builders literals unstable-enum-into?]}
+            {:keys [builders literals unstable-enum-into? unstable-map-utilities]}
             (when read-schemas? (source-schema-declarations files selectors namespace-env))
-            files (if (or (seq builders) (seq literals) unstable-enum-into?)
+            files (if (or (seq builders) (seq literals) unstable-enum-into? (seq unstable-map-utilities))
                     (mapv #(assoc % ::instance-schema-builders builders ::literal-schema-vars literals
-                                  ::unstable-enum-into? unstable-enum-into?) files)
+                                  ::unstable-enum-into? unstable-enum-into?
+                                  ::unstable-map-utilities unstable-map-utilities) files)
                     files)
             registries (malli-registries files definitions)]
         {:files

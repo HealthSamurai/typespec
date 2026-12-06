@@ -1002,6 +1002,7 @@
   (or (:tracks-root? entry) (seq (:initializers entry))
       (and (:root-may-change? entry) (contains? core/table sym))
       (and (or (literal-collection-constructors sym) (core-roots-used-by-inference sym)
+               ('#{malli.util/dissoc malli.util/select-keys} sym)
                (sequence-shape-vars sym) (empty-test-vars sym))
            (or (:root-may-change? entry) (:root-rebound? entry)))))
 

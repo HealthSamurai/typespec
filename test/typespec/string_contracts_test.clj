@@ -1651,3 +1651,36 @@
   \"\")")
         issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
     (is (= [[11 "TSP2554"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+
+(deftest successful-private-matches-keep-only-required-groups
+  (let [source (parse/parse-string "captures.clj" "(ns captures (:import [java.util.regex Matcher Pattern]))
+(def ^Pattern required-pattern #\"(x)y\")
+(def ^Pattern optional-pattern #\"(x)?y\")
+(defn- required [^Matcher m] (.length (.group m 1)))
+(defn right [^String input]
+  (let [m (.matcher required-pattern input)]
+    (when (.matches m) (required m))))
+(defn- optional [^Matcher m] (.length (.group m 1)))
+(defn maybe-group [^String input]
+  (let [m (.matcher optional-pattern input)]
+    (when (.matches m) (optional m))))
+(defn- changed [^Matcher m]
+  (.usePattern m #\"y\")
+  (.length (.group m 0)))
+(defn after-change [^String input]
+  (let [m (.matcher required-pattern input)]
+    (when (.matches m) (changed m))))
+(defn- shadowed [^Matcher m] (.length (.group m 1)))
+(defn from-shadow [^String input]
+  (let [required-pattern optional-pattern
+        m (.matcher required-pattern input)]
+    (when (.matches m) (shadowed m))))
+(defn- extra-arg [^Matcher m ignored] (.length (.group m 0)))
+(defn changed-at-call [^String input]
+  (let [m (.matcher required-pattern input)]
+    (when (.matches m) (extra-arg m (.usePattern m #\"y\")))))")
+        diagnostics (:diagnostics (check/check-files [source] {}))]
+    (is (= [8 14 18 23]
+           (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) diagnostics)))
+        (pr-str diagnostics))))

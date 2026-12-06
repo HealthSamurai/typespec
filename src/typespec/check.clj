@@ -8908,6 +8908,17 @@
           (cond-> (annotated-java-type ret :non-null nil)
             exact? (vary-meta assoc ::t/exact-jvm-class true)))))))
 
+(defn- matched-regex-group [ctx receiver method arg-types]
+  (when (and (= "java.util.regex.Matcher" (:declaring method)) (= "group" (:name method)))
+    (let [params (:params method)
+          group (cond (empty? params) 0
+                      (= ["int"] params) (let [{:keys [t val]} (first arg-types)]
+                                            (when (and (= :lit t) (integer? val)) val)))
+          members (remove #(= :nil (:t %)) (t/read-members (:env ctx) receiver))]
+      (when (and (some? group) (seq members)
+                 (every? #(contains? (:matched-regex-groups %) group) members))
+        (t/prim :string)))))
+
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class]}]]
   (let [member (when receiver (t/remove-nil (:env ctx) receiver))
@@ -9024,6 +9035,7 @@
                                                  (or (java-stream-method-result ctx member-node receiver owner method)
                                                      (java-stream-intermediate-result ctx member-node receiver owner method arg-nodes arg-types)))
                                   result (or future-value entry-value list-value optional-value map-value element-value exception-value stream-value
+                                             (when receiver (matched-regex-group ctx receiver method arg-types))
                                              (when-not static? (java-receiver-return ctx member method))
                                              (java-ret ctx member-node owner
                                                        (cond-> method
@@ -20860,7 +20872,8 @@
                   declared (reduce-kv (fn [arity index input]
                                         (let [expected (get (:params arity) index)]
                                           (if (or (= :unknown (:t expected))
-                                                  (and (array-component expected)
+                                                  (and (or (array-component expected)
+                                                           (= "java.util.regex.Matcher" (:name expected)))
                                                        (= :proved (:status (t/sub-result env input expected)))))
                                             (assoc-in arity [:params index] input)
                                             arity)))
@@ -22987,7 +23000,92 @@
                    (= :list (:op call)))
           (private-argument-site body-ctx reference {0 t/some-t} #{(count (args-of call))}))))))
 
-(defn- private-array-argument-sites [ctx params body targets]
+(defn- plain-proof-symbol [node]
+  (when (and (= :sym (:op node)) (empty? (:directives node)) (not (env/tag-node node)))
+    (:val node)))
+
+(defn- symbol-occurrences [node sym]
+  (filter #(and (= :sym (:op %)) (= sym (:val %))) (tree-seq :children :children node)))
+
+(defn- matcher-read-only? [ctx body parameter]
+  (let [sym (:val parameter)]
+    (letfn [(safe-positions [ctx form]
+              (let [op (stable-proof-head ctx form)
+                    args (args-of form)]
+                (case op
+                  clojure.core/.group
+                  (let [[receiver & positions] args]
+                    (when (and (= sym (plain-proof-symbol receiver)) (< (count positions) 2))
+                      [(:pos receiver)]))
+                  clojure.core/let
+                  (let [[bindings & forms] args]
+                    (when (= :vector (:op bindings))
+                      (let [pairs (partition 2 (:children bindings))
+                            [scope used] (reduce (fn [[scope used] [binding init]]
+                                                   [(update scope :locals into
+                                                            (map #(vector % t/unknown) (env/parameter-bindings binding)))
+                                                    (into used (safe-positions scope init))])
+                                                 [ctx []] pairs)]
+                        (into used (mapcat #(safe-positions scope %)) forms))))
+                  (clojure.core/if clojure.core/when clojure.core/do)
+                  (mapcat #(safe-positions ctx %) args)
+                  (cond
+                    (#{:set :vector :map} (:op form)) (mapcat #(safe-positions ctx %) (:children form))
+                    (and (= "clojure.core" (some-> op namespace))
+                         (.startsWith ^String (name op) ".") (not (#{'clojure.core/. 'clojure.core/..} op)))
+                    (mapcat #(safe-positions ctx %) args)))))]
+      (let [occurrences (mapcat #(symbol-occurrences % sym) body)]
+        (and (seq occurrences) (every? :pos occurrences)
+             (= (mapv :pos occurrences) (vec (mapcat #(safe-positions ctx %) body))))))))
+
+(defn- fresh-regex-pattern [ctx init]
+  (let [[_ pattern value & more] (:children init)
+        env (:env ctx)]
+    (when (and (#{'clojure.core/.matcher 'clojure.core/re-matcher} (stable-proof-head ctx init))
+               value (empty? more) (empty? (:directives pattern)) (not (env/tag-node pattern)))
+      (let [literal (case (:op pattern)
+                      :regex pattern
+                      :sym (when-let [sym (guard-symbol ctx pattern)]
+                             (get-in (env/stable-var-initializer env sym) [:regex-initializer :node]))
+                      nil)]
+        (when (= :regex (:op literal))
+          (regex/capture-facts (:pattern literal)))))))
+
+(defn- matched-private-argument-site [ctx let-node targets]
+  (let [[bindings branch & others] (args-of let-node)
+        [pattern init] (take-last 2 (:children bindings))
+        local (plain-proof-symbol pattern)
+        [test positive] (args-of branch)
+        [_ receiver & extra] (:children test)
+        [reference & args] (:children positive)
+        sym (plain-proof-symbol reference)
+        target (when (and sym (not (contains? (:locals ctx) sym))) (qualified-var (:file ctx) sym))]
+    (when (and (= :vector (:op bindings)) (even? (count (:children bindings))) (empty? others)
+               local (contains? targets target)
+               (#{'clojure.core/if 'clojure.core/when} (stable-proof-head ctx branch))
+               (= 'clojure.core/.matches (stable-proof-head ctx test))
+               (= local (plain-proof-symbol receiver)) (empty? extra) (= :list (:op positive))
+               (not-any? #{sym} (env/parameter-bindings bindings))
+               (empty? (:directives positive)) (not (env/tag-node positive)))
+      (let [outer-patterns (map first (partition 2 (drop-last 2 (:children bindings))))
+            outer-locals (mapcat env/parameter-bindings outer-patterns)
+            init-ctx (update ctx :locals into (map #(vector % t/unknown) outer-locals))
+            [use & others] (symbol-occurrences positive local)
+            index (when (and use (empty? others)) (first (keep-indexed #(when (identical? %2 use) %1) args)))
+            entry (get-in ctx [:env :vars target])
+            {{:keys [params body]} 0} (get-in entry [:parts :arities])
+            target-param (get (:fixed (env/split-params params)) index)
+            target-ctx (assoc ctx :file (:pfile entry)
+                                  :locals (zipmap (env/parameter-bindings params) (repeat t/unknown)))]
+        (when (and index (= :sym (:op target-param))
+                   (= "java.util.regex.Matcher" (:name (get-in entry [:type :arities 0 :params index])))
+                   (matcher-read-only? target-ctx body target-param))
+          (when-let [groups (:regex-required-groups (fresh-regex-pattern init-ctx init))]
+            (let [type (assoc (annotated-java-type "java.util.regex.Matcher" :non-null nil)
+                              :matched-regex-groups (conj groups 0))]
+              (private-argument-site ctx reference {index type} #{(count args)}))))))))
+
+(defn- private-lexical-argument-sites [ctx params body targets]
   ;; Follow executed bodies of known forms. References under other forms
   ;; still count in the source census, so they can invalidate the proof.
   (let [budget (volatile! 256)
@@ -23024,7 +23122,8 @@
                     (case op
                       (clojure.core/let clojure.core/loop)
                       (let [scope (with-bindings ctx (first args) (= 'clojure.core/let op))]
-                        (mapcat #(visit scope %) (next args)))
+                        (cond->> (mapcat #(visit scope %) (next args))
+                          (= 'clojure.core/let op) (concat (when-let [site (matched-private-argument-site ctx node targets)] [site]))))
                       clojure.core/letfn
                       (let [scope (reduce declare-local ctx (keep (comp :val first :children) (:children (first args))))]
                         (mapcat #(visit scope %) (next args)))
@@ -23035,7 +23134,7 @@
                       nil)))))]
       (mapcat #(visit (reduce declare-local ctx (env/parameter-bindings params)) %) body))))
 
-(defn- private-argument-sites [ctx form array-targets]
+(defn- private-argument-sites [ctx form lexical-targets]
   (let [operator (:val (first (:children form)))]
     (when (symbol? operator)
       (case (name operator)
@@ -23043,9 +23142,9 @@
         ("defn" "defn-") (when (#{'clojure.core/defn 'clojure.core/defn-} (stable-proof-head ctx form))
                           (let [arities (:arities (env/defn-parts form))]
                             (concat (keep #(nil-guarded-argument-site ctx %) arities)
-                                    (when (seq array-targets)
+                                    (when (seq lexical-targets)
                                       (mapcat (fn [{:keys [params body]}]
-                                                (private-array-argument-sites ctx params body array-targets))
+                                                (private-lexical-argument-sites ctx params body lexical-targets))
                                               arities)))))
         nil))))
 
@@ -23090,16 +23189,19 @@
 (defn- private-argument-inputs [files env]
   (let [context #(hash-map :file (env/with-source-class-imports % (:source-class-imports env))
                            :env env :locals {})
-        array-targets (reduce-kv (fn [targets sym entry]
+        lexical-targets (reduce-kv (fn [targets sym entry]
                                    (if (and (:private? entry) (= :hints (:source entry))
-                                            (some #(some array-component (:params %)) (get-in entry [:type :arities])))
+                                            (some #(some (fn [type] (or (array-component type)
+                                                                     (= "java.util.regex.Matcher" (:name type))))
+                                                          (:params %))
+                                                  (get-in entry [:type :arities])))
                                      (update targets (:file entry) (fnil conj #{}) sym)
                                      targets))
                                  {} (:vars env))
         sites (reduce (fn [sites [target site]] (update sites target (fnil conj []) site))
                       {} (mapcat (fn [file]
                                    (let [ctx (context file)
-                                         candidates (get array-targets (:file file))]
+                                         candidates (get lexical-targets (:file file))]
                                      (mapcat #(private-argument-sites ctx % candidates) (:forms file))))
                                  files))]
     (when (seq sites)

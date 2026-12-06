@@ -10103,6 +10103,8 @@
     clojure.core/symbol (named-constructor-result ctx inputs fallback :symbol symbol symbol-member-result)))
 
 (defmethod special 'do [ctx node _]
+  (when-let [[target operator] (::env/source-do-call node)]
+    (record-var-use! ctx target operator :call))
   (infer-body (dissoc ctx ::callback-result) (args-of node) (::callback-result ctx) (form-continuation ctx node)))
 
 (defmethod special 'time [ctx node _]
@@ -23436,6 +23438,14 @@
                                                              (when valid-selectors? instance-selectors))
         [env0 env-diags] (env/build files (:extern-contracts opts)
                                    (cond-> opts (::capture-references opts) (assoc ::env/capture-reference-declarations true)))
+        apply-source-expansions (when-let [index (not-empty (::env/expanded-source-forms env0))]
+                                  (fn [files]
+                                    (mapv (fn [file]
+                                            (if-let [forms (get index (:file file))]
+                                              (assoc file :forms forms)
+                                              file)) files)))
+        files (cond-> files apply-source-expansions apply-source-expansions)
+        source-files (cond-> source-files apply-source-expansions apply-source-expansions)
         all-files files
         files (if (seq dependency-paths) (filterv (complement dependency-site?) files) files)
         source-files (if (seq dependency-paths) (filterv (complement dependency-site?) source-files) source-files)

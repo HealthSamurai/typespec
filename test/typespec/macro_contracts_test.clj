@@ -3285,3 +3285,42 @@ api/delayed")
     (is (= [[10 "TSP2345"] [12 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) entries))
         (pr-str entries))))
+
+(deftest top-level-jvm-body-splicing-exposes-declared-vars
+  (let [wrappers (parse/parse-string "wrappers.cljc" "(ns wrappers)
+(defmacro jvm [& body] (when (not (:ns &env)) `(do ~@body)))
+(defmacro disabled [& body] (when (:ns &env) `(do ~@body)))
+(defmacro replaced [& body] `(do ~@body))
+(alter-var-root #'replaced (constantly (constantly nil)))")
+        source (parse/parse-string "provider.cljc" "(ns provider (:require [wrappers :as w]))
+(w/jvm
+  (defmacro expand [x] x)
+  (defn label ^String [s] (str s)))
+(w/disabled (defn never-defined [] 42))
+(w/replaced (defn also-absent [] 99))")
+        consumer (parse/parse-string "consumer.clj" "(ns consumer (:require [provider :as p]))
+(p/label 7)
+(p/label)
+(p/never-defined)
+(p/also-absent)")
+        files [wrappers source consumer]
+        diagnostics (:diagnostics (check/check-files files {}))
+        configured (:diagnostics (check/check-files files {:lint-as '{wrappers/jvm clojure.core/let}}))]
+    (is (= [[3 "TSP2554"] [4 "TSP2305"] [5 "TSP2305"]]
+           (mapv (juxt (comp :row :pos) :code)
+                 (filter #(and (= "consumer.clj" (:file %)) (= :error (:severity %))) diagnostics)))
+        (pr-str diagnostics))
+    (is (some #(and (= "consumer.clj" (:file %)) (= 2 (get-in % [:pos :row])) (= "TSP2305" (:code %)))
+              configured)
+        (pr-str configured))))
+
+(deftest body-wrappers-stop-when-their-bodies-change-the-macro-root
+  (let [file (parse/parse-string "wrappers.clj" "(ns wrappers)
+(defmacro body [& forms] `(do ~@forms))
+(body (alter-var-root #'body (constantly (constantly nil))))
+(body (defn absent [] :never))
+(wrappers/absent)")
+        diagnostics (:diagnostics (check/check-files [file] {}))]
+    (is (= [[5 "TSP2305"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))))

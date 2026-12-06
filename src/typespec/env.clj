@@ -801,7 +801,7 @@
 
 (def ^:private core-roots-used-by-inference
   '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
-     clojure.core/boolean clojure.core/class clojure.core/type
+     clojure.core/boolean clojure.core/class clojure.core/type clojure.core/when
      clojure.core/get-in clojure.core/assoc!
      clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
      clojure.core/min clojure.core/max
@@ -2658,6 +2658,95 @@
                         :when sym]
                     [sym (cond-> file (seq locals) (assoc :locals locals)) form])))
 
+(defn- jvm-macro-body [file form]
+  (let [[operator test result & extra] (:children form)
+        [negation lookup & test-extra] (:children test)
+        [keyword compiler-env & lookup-extra] (:children lookup)]
+    ;; The JVM compiler's &env has symbols for keys. :ns is a CLJS sentinel.
+    (when (and (= 'when (t/core-name file (:val operator)))
+               (= 'not (t/core-name file (:val negation)))
+               (= :kw (:op keyword)) (= :ns (:val keyword))
+               (= :sym (:op compiler-env)) (= '&env (:val compiler-env))
+               (= :list (:op form) (:op test) (:op lookup))
+               (empty? extra) (empty? test-extra) (empty? lookup-extra)
+               (every? plain-dispatch-node? [form operator test negation lookup keyword compiler-env]))
+      result)))
+
+(defn- body-splice-macro? [file form]
+  (let [[{:keys [params body]} & extra-arities] (:arities (defn-parts form))
+        [ampersand parameter & extra-params] (:children params)
+        [body & extra-body] body
+        expansion (or (:syntax-template body)
+                      (:syntax-template (jvm-macro-body file body)))
+        [operator splice & extra-forms] (:children expansion)
+        [argument & extra-splice] (:children splice)]
+    (and (= :vector (:op params)) (= :sym (:op ampersand) (:op parameter) (:op argument))
+         (= '& (:val ampersand)) (simple-symbol? (:val parameter))
+         (not (#{'& '&env '&form} (:val parameter)))
+         (= (:val parameter) (:val argument))
+         (= :list (:op expansion)) (= 'do (:val operator)) (= :unquote-splicing (:op splice))
+         (every? empty? [extra-arities extra-params extra-body extra-forms extra-splice])
+         (every? plain-dispatch-node? [form params ampersand parameter body expansion operator splice argument]))))
+
+(defn- stable-body-splice-macros [files definitions contracts opts]
+  (let [configured (into #{} (comp (filter map?) (mapcat keys))
+                         [(:macro-contracts opts) (:lint-as opts) (:typespec.check/imported-lint-as opts)])
+        candidates (into {} (keep (fn [[sym [[_ file form] & duplicates]]]
+                                     (when (and (empty? duplicates)
+                                                (not (str/ends-with? (str (:file file)) ".cljs"))
+                                                (not (contains? configured sym))
+                                                (body-splice-macro? file form))
+                                       [sym {:file (:file file) :position (:pos form)}]))) definitions)]
+    (when (seq candidates)
+      (let [declarations (var-declarations files (set (keys definitions)) false)
+            changed? (fn [sym]
+                       (let [{:keys [dynamic? root-may-change? root-rebound?]} (get declarations sym)]
+                         (or dynamic? root-may-change? root-rebound? (contains? (:vars contracts) sym))))]
+        (when-not (some changed? '[clojure.core/when clojure.core/not])
+          (into {} (remove (comp changed? key)) candidates))))))
+
+(defn- expand-source-do [file wrappers]
+  (let [source (:file file)
+        namespace (:ns file)
+        required (::parse/required-namespaces file)]
+    (letfn [(normalize [form depth]
+              (if (and (pos? depth) (= :list (:op form)) (plain-dispatch-node? form))
+                (let [[operator & body] (:children form)
+                      op (head file form)
+                      target (when (symbol? op) (if (qualified-symbol? op) op (symbol (str namespace) (name op))))
+                      {:keys [file position]} (get wrappers target)
+                      known? (and file (plain-dispatch-node? operator)
+                                  (if (= source file)
+                                    (neg? (compare ((juxt :row :col) position) ((juxt :row :col) (:pos form))))
+                                    (contains? required (symbol (clojure.core/namespace target)))))]
+                  (if (or known? (= 'do op))
+                    (let [children (into [(if known? (assoc operator :val 'do :synthetic true) operator)]
+                                         (map #(normalize % (dec depth))) body)]
+                      (cond-> (assoc form :children children)
+                        known? (assoc ::source-do-call [target operator])))
+                    form))
+                form))]
+      (when-not (str/ends-with? (str source) ".cljs")
+        (let [forms (mapv #(normalize % 16) (:forms file))]
+          (when (not= forms (:forms file))
+            forms))))))
+
+(defn- expanded-source-do-forms [files definitions contracts opts]
+  (when-let [wrappers (not-empty (stable-body-splice-macros files definitions contracts opts))]
+    (let [expand (fn [wrappers]
+                   (into {} (keep (fn [file]
+                                    (when-let [forms (expand-source-do file wrappers)]
+                                      [(:file file) forms]))) files))
+          initial (expand wrappers)]
+      (when (seq initial)
+        (let [expanded (mapv (fn [file]
+                               (if-let [forms (get initial (:file file))]
+                                 (assoc file :forms forms)
+                                 file)) files)
+              stable (stable-body-splice-macros expanded definitions contracts opts)]
+          ;; A previously opaque body may expose mutations of a macro root.
+          (if (= wrappers stable) initial (when (seq stable) (expand stable))))))))
+
 (defn lint-as-sources [files]
   (let [indexed (mapv index-load-time-declarations files)
         definitions (source-macro-definitions indexed)
@@ -2673,7 +2762,15 @@
   ([files contracts opts]
   (let [diags (atom [])
         files (mapv index-load-time-declarations (expand-wildcard-refers files))
-        macro-definitions (source-macro-definitions files)
+        preliminary-macros (source-macro-definitions files)
+        expanded-form-index (expanded-source-do-forms files preliminary-macros contracts opts)
+        files (if (seq expanded-form-index)
+                (mapv (fn [file]
+                        (if-let [forms (get expanded-form-index (:file file))]
+                          (index-load-time-declarations (assoc file :forms forms))
+                          file)) files)
+                files)
+        macro-definitions (if (seq expanded-form-index) (source-macro-definitions files) preliminary-macros)
         macros (set (keys macro-definitions))
         var-candidates (var-declarations files macros (::capture-reference-declarations opts))
         names (namespace-vars-from-declarations files macros var-candidates)
@@ -2737,6 +2834,7 @@
                    :protocol-gaps (:protocol-gaps acc)
                    :opaque-fdefs opaque-fdefs
                    :macros macros :macro-definitions macro-definitions :import-forwarders forwarders
+                   ::expanded-source-forms expanded-form-index
                    :root-definitions (:root-definitions acc)
                    :protocols (:protocols acc)
                    :associated-types (:registry slot-data)

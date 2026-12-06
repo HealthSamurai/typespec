@@ -739,7 +739,22 @@
              (or (nil? setting-type) (= :kw (:op setting-type))))
     (get setting-type :val :string)))
 
-(defn- setting-default-present? [kind {:keys [default user-local database-local]}]
+(def ^:private integer-setting-operators
+  '#{+ +' - -' * *' inc inc' dec dec'})
+
+(defn- integer-setting-default? [file node]
+  (let [operators (::integer-setting-operators file)
+        remaining (volatile! 64)]
+    (letfn [(integer-expression? [expression]
+              (when (and (pos? (vswap! remaining dec)) (empty? (:directives expression)))
+                (case (:op expression)
+                  :num (integer? (:val expression))
+                  :list (and (contains? operators (core-form-head file expression))
+                             (every? integer-expression? (rest (:children expression))))
+                  false)))]
+      (integer-expression? node))))
+
+(defn- setting-default-present? [file kind {:keys [default user-local database-local]}]
   (let [site-wide? #(or (nil? %) (= :never (:val %)))]
     (and (site-wide? user-local) (site-wide? database-local)
          ;; Site-wide overrides are nonempty strings. For these types their
@@ -748,12 +763,12 @@
          (case kind
            :string (= :str (:op default))
            :boolean (= :bool (:op default))
-           :integer (and (= :num (:op default)) (integer? (:val default)))
+           :integer (integer-setting-default? file default)
            :double (and (= :num (:op default)) (double? (:val default)))
            :keyword (= :kw (:op default))
            false))))
 
-(defn- setting-getter-type [{:keys [getter default] :as options}]
+(defn- setting-getter-type [file {:keys [getter default] :as options}]
   (when-not getter
     (let [kind (default-setting-kind options)
           raw-default? (and (some? default) (not= :nil (:op default))
@@ -769,7 +784,7 @@
                             :double (t/prim :double)
                             :keyword (t/prim :keyword)
                             nil)]
-          (if (setting-default-present? kind options)
+          (if (setting-default-present? file kind options)
             result
             (t/union result t/nil-t)))))))
 
@@ -797,7 +812,7 @@
         (let [description-fn {:op :list :pos (:pos description) :synthetic true
                               :children [{:op :sym :val 'clojure.core/fn :synthetic true}
                                          {:op :vector :children [] :synthetic true} description]}
-              getter-type (when read-types? (setting-getter-type settings))
+              getter-type (when read-types? (setting-getter-type file settings))
               getter (generated-accessor target (:pos target) false {:result getter-type})]
           (assoc form :children
                  (cond-> (conj (into [(assoc head :val 'clojure.core/do) description-fn] options) getter)
@@ -1007,12 +1022,20 @@
                               (every? #(#{:nil :num :str :kw :bool :quote :list} (:op %)) (:children node))))))
         {:schema node :locals locals}))))
 
-(defn- source-schema-declarations [files selectors]
-  (let [namespace-env (env/namespace-vars files #{})
-        mutable? (fn [sym]
-                   (let [{:keys [dynamic? root-may-change? root-rebound? initializers]}
-                         (get-in namespace-env [:var-declarations sym])]
-                     (or dynamic? root-may-change? root-rebound? (next initializers))))
+(defn- mutable-source-var? [namespace-env sym]
+  (let [{:keys [dynamic? root-may-change? root-rebound? initializers]}
+        (get-in namespace-env [:var-declarations sym])]
+    (or dynamic? root-may-change? root-rebound? (next initializers))))
+
+(defn- stable-integer-setting-operators [namespace-env]
+  (into #{} (remove (fn [operator]
+                      (let [sym (symbol "clojure.core" (name operator))]
+                        (or (mutable-source-var? namespace-env sym)
+                            (seq (get-in namespace-env [:var-declarations sym :initializers]))))))
+        integer-setting-operators))
+
+(defn- source-schema-declarations [files selectors namespace-env]
+  (let [mutable? (partial mutable-source-var? namespace-env)
         selectors (into #{} (remove mutable?) selectors)
         unstable-enum-into? (mutable? 'clojure.core/into)
         candidates (for [file files, form (:forms file)
@@ -1072,14 +1095,22 @@
                                                   (arglists-definition? contract)))))
                             config))]
     (if (seq definitions)
-      (let [defined-names (when (some :read-schemas? (vals definitions))
+      (let [read-schemas? (some :read-schemas? (vals definitions))
+            read-settings? (some #(and (= :setting-accessors (:shape %)) (:read-types? %)) (vals definitions))
+            defined-names (when (or read-schemas? read-settings?)
                             (reduce (fn [names file]
                                       (update names (:ns file) (fnil into #{}) (env/top-level-vars file)))
                                     {} files))
             files (if defined-names
                     (mapv #(update % :defined-symbols (fnil into #{}) (get defined-names (:ns %))) files)
                     files)
-            {:keys [builders literals unstable-enum-into?]} (when defined-names (source-schema-declarations files selectors))
+            namespace-env (when defined-names (env/namespace-vars files #{}))
+            files (if read-settings?
+                    (let [operators (stable-integer-setting-operators namespace-env)]
+                      (mapv #(assoc % ::integer-setting-operators operators) files))
+                    files)
+            {:keys [builders literals unstable-enum-into?]}
+            (when read-schemas? (source-schema-declarations files selectors namespace-env))
             files (if (or (seq builders) (seq literals) unstable-enum-into?)
                     (mapv #(assoc % ::instance-schema-builders builders ::literal-schema-vars literals
                                   ::unstable-enum-into? unstable-enum-into?) files)

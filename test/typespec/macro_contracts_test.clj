@@ -421,6 +421,34 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest setting-macros-recognize-integer-default-expressions
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [framework :refer [defsetting]]))
+(defsetting size \"Size\" :type :integer :default (* 10 1024 1024))
+(defsetting incremented \"Incremented\" :type :integer :default (inc (+ 2 3)))
+(defsetting mixed \"Mixed\" :type :integer :default (* 10 1.5))
+(defsetting per-user \"Per-user\" :type :integer :default (* 10 2) :user-local :allowed)")
+        shadow (parse/parse-string "shadow.clj" "(ns shadow
+  (:refer-clojure :exclude [*])
+  (:require [framework :refer [defsetting]]))
+(defn * [& _] nil)
+(defsetting size \"Size\" :type :integer :default (* 10 2))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [shadow :as s]))
+(inc (a/size))
+(inc (a/incremented))
+(inc (a/mixed))
+(inc (a/per-user))
+(inc (s/size))")
+        mutation (parse/parse-string "mutation.clj" "(ns mutation)
+(defn replace! [] (alter-var-root #'clojure.core/* (constantly (fn [& _] nil))))")
+        opts {:macro-contracts '{framework/defsetting {:shape :setting-accessors :read-types? true}}}
+        problems (fn [sources]
+                   (let [ds (:diagnostics (check/check-files sources opts))]
+                     (mapv (juxt (comp :row :pos) :code) (filter #(= "client.clj" (:file %)) ds))))]
+    (is (= [[4 "TSP2531"] [5 "TSP2531"] [6 "TSP2531"]]
+           (problems [client api shadow])))
+    (is (= [[2 "TSP2531"] [4 "TSP2531"] [5 "TSP2531"] [6 "TSP2531"]]
+           (problems [client api shadow mutation])))))
+
 (deftest setting-macros-read-default-setter-types-across-files
   (let [api (parse/parse-string "api.clj" "(ns api (:require [framework :refer [defsetting]] [clojure.spec.alpha :as s]))
 (defsetting port \"Port\" :type :positive-integer)

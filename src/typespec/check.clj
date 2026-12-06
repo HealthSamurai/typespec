@@ -46,6 +46,8 @@
 (def ^:dynamic ^:private *case-observations* nil)
 (def ^:dynamic *rets* nil)
 (def ^:dynamic ^:private *return-events* nil)
+(def ^:dynamic ^:private *ordered-reduction* false)
+(def ^:dynamic ^:private *nested-definition* nil)
 (def ^:dynamic ^:private *batch-returns* nil)
 
 (def ^:private map-path-budget 256)
@@ -857,7 +859,7 @@
   (when (and (not (:guards-disabled? ctx))
              (= :list (:op node))
              (empty? (:directives node)) (not (env/tag-node node)))
-    (when-let [summary (get-in ctx [:env :guards (guard-symbol ctx (first (:children node)))])]
+    (when-let [summary (guards/summary (:env ctx) (guard-symbol ctx (first (:children node))))]
       (when (= (inc (:arity summary 1)) (count (:children node)))
         summary))))
 
@@ -4602,7 +4604,7 @@
      (record-var-use! ctx full node kind)
      (when coverage/*state*
        (when (= :extern (:source entry)) (coverage/trusted! ctx :extern))
-       (when (and (= :call kind) (= :trusted (:mode (get (:guards env) full))))
+       (when (and (= :call kind) (= :trusted (:mode (guards/summary env full))))
          (coverage/trusted! ctx :trusted-guard)))
      (if (and (not (:private? resolved)) tracks-root? (not (root-initialized? ctx full initializers node)))
        (do (when-not (contains? (:possible-bindings ctx) sym)
@@ -5438,6 +5440,66 @@
                   false)))
       false)))
 
+(defn- same-return? [x y]
+  ;; Type evidence also lives in metadata. Preserve collection iteration order
+  ;; and representation when substituting one worker's result for another's.
+  (or (identical? x y)
+      (and (identical? (class x) (class y))
+           (same-return? (meta x) (meta y))
+           (if (coll? x)
+             (and (= (count x) (count y)) (every? true? (map same-return? x y)))
+             (and (some? x) (.equals ^Object x y))))))
+
+(defn- replay-return-events [returns events]
+  (reduce
+   (fn [values [op sym result provisional nested quiet?]]
+     (case op
+       :fork (if (replay-return-events values sym) values (reduced nil))
+       :read (if (same-return? (get values sym) result) values (reduced nil))
+       :infer
+       (if-let [prior (get values sym)]
+         ;; Serial inference would skip this whole subtree, including its writes.
+         (if (and quiet? (same-return? prior result)) values (reduced nil))
+         (if-let [next-values (replay-return-events (assoc values sym provisional) nested)]
+           (assoc next-values sym result)
+           (reduced nil)))))
+   returns events))
+
+(defn- memoized-return [entry ctx compute]
+  ;; The table is per declaration, plan, and check. Other caller state is
+  ;; discarded by function-context. A proof can only reuse a computation
+  ;; whose return reads, proof lookups, and observable context still match.
+  (if (or (not (::parallel-bodies (:opts ctx))) *types* *case-observations*
+          *var-uses* coverage/*state* *nested-definition* t/*inconclusive*)
+    (compute ctx)
+    (let [env (:env ctx)
+          opts (:opts ctx)
+          mode [(boolean (:strict opts)) (::strict-scope opts) (::transitive-strict opts)
+                *ordered-reduction* t/*strict-shapes*]
+          saved @entry
+          returns (when (and saved (= mode (:mode saved))
+                             (or (not (:printed? saved)) (= t/*cur-ns* (:ns saved)))
+                             (every? (fn [[k proof]] (identical? (guards/summary env k) proof)) (:proofs saved)))
+                    (replay-return-events @*rets* (:events saved)))]
+      (if returns
+        (do (reset! *rets* returns)
+            (when *return-events* (.addAll ^java.util.ArrayList *return-events* (:events saved)))
+            (:result saved))
+        (let [events (java.util.ArrayList.)
+              proofs (volatile! {})
+              printed? (volatile! false)
+              definition? (volatile! false)
+              before (observed-inference-state)
+              result (binding [*return-events* events *batch-returns* nil
+                               guards/*proof-reads* proofs t/*display-context-read* printed?
+                               *nested-definition* definition?]
+                       (compute ctx))]
+          (when *return-events* (.addAll ^java.util.ArrayList *return-events* events))
+          (when (and (not @definition?) (every? true? (map identical? before (observed-inference-state))))
+            (vreset! entry {:mode mode :printed? @printed? :ns t/*cur-ns*
+                            :proofs @proofs :events events :result result}))
+          result)))))
+
 (defn- function-type-plan [env sym v]
     (let [arities (get-in v [:type :arities])
           bodies (get-in v [:parts :arities])
@@ -5490,9 +5552,8 @@
         (not (or infer-return? verify-never? shape-candidate? inspect-string-tail?
                  (some some? reify-tails) inspect-java-tail? (some java-result-hint? arities))) fallback
         :else
-        (fn [ctx]
-          (inferred-var-result sym fallback
-           (fn []
+        (let [entry (volatile! nil)
+              compute (fn [ctx]
             (let [env (:env ctx)
                   fctx (function-context ctx v)
                   ars (mapv (fn [a fallback-arity {:keys [params body]} reify-tail]
@@ -5553,7 +5614,9 @@
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
                             arities (:arities fallback) (or spec-bodies bodies) (or reify-tails (repeat nil)))
                   ty (assoc (:type v) :arities ars)]
-              ty)))))))
+              ty))]
+          (fn [ctx]
+            (inferred-var-result sym fallback #(memoized-return entry ctx compute)))))))
 
 (defn- closed-return? [v]
   ;; These bodies can read only literals and their own unhinted parameters.
@@ -10956,7 +11019,7 @@
         (if (and (or (primitive-predicates head) (#{'nil? 'some?} head))
                  (= head (t/core-name (:file ctx) (:val predicate))))
           head
-          (let [summary (get-in ctx [:env :guards (guard-symbol ctx predicate)])]
+          (let [summary (guards/summary (:env ctx) (guard-symbol ctx predicate))]
             (when (and (= :checked (:mode summary)) (not (:projections summary))) summary)))))))
 
 (defn- match-pattern [ctx pattern]
@@ -17147,7 +17210,7 @@
               (partial predicate-conjunction-parts splits)))))
 
       :else
-      (if-let [summary (get-in env [:guards sym])]
+      (if-let [summary (guards/summary env sym)]
         (when-not (:projections summary)
           #(guards/apply-summary env summary %))
         (let [descriptor (deferred-callback ctx f)
@@ -18330,7 +18393,6 @@
                       (found-map-entry (:k source) (:v source) false))]
         (length/with-bounds {:t :coll :kind :seq :of element} lo hi)))))
 
-(def ^:dynamic ^:private *ordered-reduction* false)
 
 (defn- ordered-inline-branches [ctx f arity]
   (when (and (empty? (:directives f)) (not (env/tag-node f))
@@ -20981,6 +21043,7 @@
                    (next contexts) (dissoc :context))))))))
 
 (defn- check-defn [ctx node]
+  (when *nested-definition* (vreset! *nested-definition* true))
   (let [file (:file ctx) env (:env ctx)
         parts (env/defn-parts node)
         nm (:name parts)
@@ -23499,31 +23562,6 @@
 
 (defn- check-source-file! [file env opts]
   (visit-source-forms! file env opts infer))
-
-(defn- same-return? [x y]
-  ;; Type evidence also lives in metadata. Preserve collection iteration order
-  ;; and representation when substituting one worker's result for another's.
-  (or (identical? x y)
-      (and (identical? (class x) (class y))
-           (same-return? (meta x) (meta y))
-           (if (coll? x)
-             (and (= (count x) (count y)) (every? true? (map same-return? x y)))
-             (and (some? x) (.equals ^Object x y))))))
-
-(defn- replay-return-events [returns events]
-  (reduce
-   (fn [values [op sym result provisional nested quiet?]]
-     (case op
-       :fork (if (replay-return-events values sym) values (reduced nil))
-       :read (if (same-return? (get values sym) result) values (reduced nil))
-       :infer
-       (if-let [prior (get values sym)]
-         ;; Serial inference would skip this whole subtree, including its writes.
-         (if (and quiet? (same-return? prior result)) values (reduced nil))
-         (if-let [next-values (replay-return-events (assoc values sym provisional) nested)]
-           (assoc next-values sym result)
-           (reduced nil)))))
-   returns events))
 
 (defn- preview-source-file [file env opts prefix]
   (let [forms (java.util.ArrayList.)]

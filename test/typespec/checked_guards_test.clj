@@ -779,3 +779,16 @@
                   rejected (filter #(= "TSP250-01" (:code %)) (:diagnostics sequential))]]
       (is (= [4] (mapv (comp :row :pos) rejected)))
       (is (= sequential (report (assoc opts ::check/parallel-bodies true)))))))
+
+(deftest publishing-a-return-preserves-recursive-and-probe-writes
+  (let [provisional t/unknown
+        result (with-meta (t/prim :string) {::t/assumption :cast})
+        child [:infer 'b/g t/nil-t provisional [] true]
+        trace [[:infer 'a/f result provisional [[:read 'a/f provisional] child] true]]
+        replay #'check/replay-return-events]
+    (is (= {'a/f result 'b/g t/nil-t} (replay {} trace)))
+    ;; An earlier hit skips the nested write, as in sequential inference.
+    (is (= {'a/f result} (replay {'a/f result} trace)))
+    (is (nil? (replay {'a/f (t/prim :string)} trace)))
+    (is (nil? (replay {'a/f result} [(assoc (first trace) 5 false)])))
+    (is (= {} (replay {} [[:fork trace]])))))

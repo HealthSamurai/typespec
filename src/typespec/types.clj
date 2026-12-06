@@ -1752,8 +1752,10 @@
 ;; ---- printing ----
 
 (def ^:dynamic *cur-ns* nil)
+(def ^:dynamic *display-context-read* nil)
 
 (defn show-kw [k]
+  (when *display-context-read* (vreset! *display-context-read* true))
   (if (and *cur-ns* (= (namespace k) (str *cur-ns*))) (str "::" (name k)) (str k)))
 
 (def ^:private array-class-names

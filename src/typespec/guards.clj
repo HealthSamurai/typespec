@@ -30,6 +30,13 @@
 (defn- literal? [node]
   (#{:kw :str :num :bool :nil} (:op node)))
 
+(def ^:dynamic *proof-reads* nil)
+
+(defn summary [env sym]
+  (let [result (get (:guards env) sym)]
+    (when *proof-reads* (vswap! *proof-reads* assoc sym result))
+    result))
+
 (defn unary-type-test [head]
   (cond
     (= 'clojure.core/some? head) [:nil false]
@@ -694,7 +701,7 @@
                                                    (if and? [yes (t/union stopped no)] [no (t/union stopped yes)])))
                                                [ty t/never] a)]
                     (if and? [live stopped] [stopped live]))
-                  :call (if-let [{:keys [mode plan domain]} (get-in env [:guards a])]
+                  :call (if-let [{:keys [mode plan domain]} (summary env a)]
                           (if (and plan (= :checked mode) (not (active a))
                                    (or (= t/unknown domain) (proves? env ty domain)))
                             (run plan ty (conj active a)) [ty ty])

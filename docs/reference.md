@@ -413,6 +413,11 @@ growth in any tracked category, or a public contract change requiring review.
 
 ## 7. Configuration
 
+Choose an alternate checker configuration with `typespec check --root PROJECT --config FILE`.
+Relative configuration paths, source paths, externs, and baseline files resolve from the project root.
+The selected file replaces the root `typespec.edn` and explicit CLI flags take precedence.
+The same option is available for `baseline`, `coverage`, `fix`, `type-at`, `contracts`, `sig`, and `emit`.
+
 ```clojure
 ;; typespec.edn
 {:paths        ["src"]

@@ -39,14 +39,32 @@
     (sort (reduce (fn [files path] (source-tree/reduce-paths (.toPath (io/file path)) add-source files))
                   #{} paths))))
 
-(defn- config-snapshot [root]
-  (let [file (io/file root "typespec.edn")]
-    (if (.exists file)
-      (let [{:keys [text sha256]} (edits/read-source file)]
-        {:data (edn/read-string text) :sha256 sha256})
-      {:data {}})))
+(defn- local-file [root name]
+  (let [path (io/file name)] (if (.isAbsolute path) path (io/file root name))))
+
+(defn- config-snapshot
+  ([root] (config-snapshot root nil))
+  ([root path]
+   (let [file (local-file root (or path "typespec.edn"))
+         read-config (fn []
+                       (let [{:keys [text sha256]} (edits/read-source file)]
+                         {:data (edn/read-string text) :sha256 sha256 :file (str file)}))]
+     (if path
+       (try
+         (let [{:keys [data] :as snapshot} (read-config)]
+           (when-not (map? data)
+             (throw (ex-info "expected an EDN map" {})))
+           snapshot)
+         (catch Exception e
+           (throw (ex-info (str "cannot read config " file " (" (ex-message e) ")") {::usage-error true} e))))
+       (if (.exists file)
+         (read-config)
+         {:data {} :file (str file)})))))
 
 (defn load-config [root] (:data (config-snapshot root)))
+
+(defn- configured-options [root opts]
+  (merge (:data (config-snapshot root (:config-file opts))) (dissoc opts :config-file)))
 
 (defn- baseline-policy [root paths cfg externs]
   (let [entries (fn [entries]
@@ -57,7 +75,7 @@
                         entries))
         deps (io/file root "deps.edn")]
     (cond-> {:paths (vec (sort (distinct paths)))
-             :config (dissoc cfg :paths :baseline :audit-ignores :track-uses :incremental
+             :config (dissoc cfg :paths :baseline :audit-ignores :track-uses :incremental ::config-file
                              ::check/diagnostics-only ::check/capture-refinements ::check/capture-definitions
                              ::check/capture-callables ::capture-sources ::source-overrides ::edit-context ::dependency-fingerprints)
              :deps (when (.isFile deps) (baseline/fingerprint (slurp deps)))
@@ -108,9 +126,6 @@
            (catch clojure.lang.ExceptionInfo e (update contracts :diagnostics conj (schema/error-diagnostic e))))
       contracts)))
 
-(defn- local-file [root name]
-  (let [path (io/file name)] (if (.isAbsolute path) path (io/file root name))))
-
 (defn- source-roots [root paths cfg]
   (mapv #(local-file root %) (or (seq paths) (:paths cfg) ["src"])))
 
@@ -124,10 +139,11 @@
                              :let [file (:extern/path entry)]
                              :when (and (string? file) (not (str/starts-with? file "classpath:")))]
                          file)
-        policy-files (cond-> ["typespec.edn" "deps.edn"]
-                       (:clj-kondo-lint-as cfg) (conj ".clj-kondo/config.edn"))]
+        policy-files (cond-> ["deps.edn"]
+                       (:clj-kondo-lint-as cfg) (conj ".clj-kondo/config.edn"))
+        files (map #(local-file root %) (distinct (concat policy-files contract-files)))]
     {:policy (baseline-policy root paths cfg contracts)
-     :files (file-digests (map #(local-file root %) (distinct (concat policy-files contract-files))))}))
+     :files (file-digests (cons (or (::config-file cfg) (io/file root "typespec.edn")) files))}))
 
 (defn run-schema
   "Generate or verify the configured offline schema artifact."
@@ -421,7 +437,7 @@
         result))))
 
 (defn run-baseline [root paths opts]
-  (let [cfg (assoc (merge (load-config root) opts) ::check/diagnostics-only true)
+  (let [cfg (assoc (configured-options root opts) ::check/diagnostics-only true)
         checked (check-project root paths cfg :required)]
     (when (zero? (:files checked))
       (throw (ex-info "cannot snapshot a project without source files" {})))
@@ -429,13 +445,13 @@
         (throw (ex-info "cannot snapshot a project with incomplete source inputs" {})))))
 
 (defn run-coverage [root paths opts]
-  (:coverage (check-project root paths (assoc (merge (load-config root) opts)
+  (:coverage (check-project root paths (assoc (configured-options root opts)
                                              ::check/coverage true ::check/diagnostics-only true) nil)))
 
 (defn run-check
-  "Checks source files under `paths`, resolving relative paths from `root`. Options override typespec.edn."
+  "Checks paths relative to root. The :config-file option selects an alternate typespec.edn."
   [root paths opts]
-  (let [cfg (cond-> (assoc (merge (load-config root) opts) ::cli-report (true? (::cli-report opts)))
+  (let [cfg (cond-> (assoc (configured-options root opts) ::cli-report (true? (::cli-report opts)))
               (seq (::source-buffers opts)) (assoc :baseline nil :incremental false))
         path (:baseline cfg)
         checked (check-project root paths cfg (when (some? path) :compare))]
@@ -493,10 +509,11 @@
   [root paths id {:keys [apply? sha256] :as opts}]
   (let [out (fn [status fields] (assoc fields :version 1 :status status :id id))]
     (try
-      (let [{config :data config-sha :sha256} (config-snapshot root)
-            cfg (merge config (dissoc opts :apply? :sha256)
-                       {::capture-sources true ::edit-context true ::check/diagnostics-only true
-                        :incremental false :audit-ignores true})
+      (let [{config :data config-sha :sha256 config-file :file} (config-snapshot root (:config-file opts))
+            cfg (cond-> (merge config (dissoc opts :apply? :sha256 :config-file)
+                               {::capture-sources true ::edit-context true ::check/diagnostics-only true
+                                :incremental false :audit-ignores true})
+                  (:config-file opts) (assoc ::config-file config-file))
             before (check-project root paths cfg nil)
             diagnostic (first (filter #(= id (:id %)) (:diagnostics before)))
             file (:file diagnostic)
@@ -504,7 +521,7 @@
             fix (edits/safe-fix diagnostic)
             fields {:file file :file_sha (:sha256 target)}]
         (cond
-          (not= config-sha (get-in before [::edit-context :files (str (io/file root "typespec.edn"))]))
+          (not= config-sha (get-in before [::edit-context :files config-file]))
           (out :stale fields)
           (nil? diagnostic) (out :not-found {:message "diagnostic id is absent from the current check"})
           (nil? fix) (out :review (assoc fields :message "diagnostic has no unique safe fix"))
@@ -531,7 +548,9 @@
                   :else
                   (out (edits/publish! root (:file target) sha256 replacement) fields)))))))
       (catch Exception e
-        (out :rejected {:message (or (ex-message e) (.getSimpleName (class e)))})))))
+        (if (::usage-error (ex-data e))
+          (throw e)
+          (out :rejected {:message (or (ex-message e) (.getSimpleName (class e)))}))))))
 
 (defn- editor-fix [root paths opts buffers file id sha]
   (let [{config :data config-sha :sha256} (config-snapshot root)
@@ -557,7 +576,7 @@
           fix)))))
 
 (defn run-emit [root paths namespace opts]
-  (let [cfg (merge (load-config root) opts {:baseline nil :levels {} :suppress-warnings {} :audit-ignores true})
+  (let [cfg (merge (configured-options root opts) {:baseline nil :levels {} :suppress-warnings {} :audit-ignores true})
         checked (check-project root paths (assoc cfg ::check/diagnostics-only true) nil)
         diagnostics (concat (:diagnostics checked) (map :diagnostic (get-in checked [:ignore-audit :suppressed])))
         blocking (filterv #(or (= :error (:severity %))
@@ -775,6 +794,7 @@
           "--trust" (recur (rest args) (assoc opts :coverage-trust true) rest-args)
           "--show-suppressed-warnings" (recur (rest args) (assoc opts :suppress-warnings {}) rest-args)
           "--root" (recur (drop 2 args) (assoc opts :root (option-value args)) rest-args)
+          "--config" (recur (drop 2 args) (assoc opts :config-file (option-value args)) rest-args)
           (if (option? a)
             (throw (ex-info (str "unknown option " a) {::usage-error true}))
             (recur (rest args) opts (conj rest-args a))))))))
@@ -1094,8 +1114,11 @@
       (throw (ex-info "check accepts one of --json and --sarif" {::usage-error true}))))
   (when (and (:stdin opts) (not (#{"check" "type-at"} cmd)))
     (throw (ex-info "--stdin is supported by check and type-at" {::usage-error true})))
+  (when (and (:config-file opts)
+             (not (#{"check" "baseline" "coverage" "fix" "type-at" "contracts" "sig" "emit"} cmd)))
+    (throw (ex-info (str cmd " does not accept --config") {::usage-error true})))
   (let [root (.getCanonicalPath (io/file (:root opts ".")))
-        copts (select-keys opts [:strict :strict-nil :suppress-warnings :incremental :effects])]
+        copts (select-keys opts [:strict :strict-nil :suppress-warnings :incremental :effects :config-file])]
     (case cmd
       "check" (let [status (check-cli root more opts copts System/in)]
                 (shutdown-agents)
@@ -1119,6 +1142,8 @@
                                 (prn (run-baseline root more copts))
                                 0
                                 (catch Exception e
+                                  (when (::usage-error (ex-data e))
+                                    (throw e))
                                   (binding [*out* *err*]
                                     (println "TSP840-04" (.getMessage e)))
                                   2))]
@@ -1180,7 +1205,7 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--show-suppressed-warnings]")
+  (println "usage: typespec check [paths] [--json|--sarif] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
   (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")

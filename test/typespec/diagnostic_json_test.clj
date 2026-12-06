@@ -74,33 +74,36 @@
     (is (thrown? clojure.lang.ExceptionInfo (edits/apply-edits text [(replacement [3 1] [3 1])])))))
 
 (deftest an-edit-can-resolve-a-strict-error-and-reject-concurrent-config-changes
-  (let [root (.toFile (java.nio.file.Files/createTempDirectory
-                      "typespec-scoped-edit-" (make-array java.nio.file.attribute.FileAttribute 0)))
-        file (io/file root "src/scoped.clj")
-        config (io/file root "typespec.edn")
-        program "(ns scoped {:typespec/strict :local})
-(defn label {:t/sig '[java.io.File :-> String]} [f] (.getName f))
-"
-        policy "{:levels {TSP7023 :error}}"
-        apply-edits edits/apply-edits]
-    (try
-      (io/make-parents file)
-      (spit file program)
-      (spit config policy)
-      (let [before (main/run-check root nil {::main/capture-sources true})
-            issue (first (:diagnostics before))
-            args {:apply? true :sha256 (:file-sha issue)}]
-        (is (= [:checked] (mapv :status (:strict-namespaces before))))
-        (is (= ["TSP7023" :error] ((juxt :code :severity) issue)))
-        (with-redefs [edits/apply-edits (fn [text edits]
-                                         (spit config "{}")
-                                         (apply-edits text edits))]
-          (is (= :stale (:status (main/run-fix root nil (:id issue) args)))))
-        (is (= program (slurp file)))
+  (doseq [config-path [nil "profiles/fix.edn"]]
+    (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                        "typespec-scoped-edit-" (make-array java.nio.file.attribute.FileAttribute 0)))
+          file (io/file root "src/scoped.clj")
+          config (io/file root (or config-path "typespec.edn"))
+          options (cond-> {} config-path (assoc :config-file config-path))
+          program "(ns scoped {:typespec/strict :local})
+  (defn label {:t/sig '[java.io.File :-> String]} [f] (.getName f))
+  "
+          policy "{:levels {TSP7023 :error}}"
+          apply-edits edits/apply-edits]
+      (try
+        (io/make-parents file)
+        (spit file program)
+        (io/make-parents config)
         (spit config policy)
-        (is (= :applied (:status (main/run-fix root nil (:id issue) args))))
-        (is (= [:checked] (mapv :status (:strict-namespaces (main/run-check root nil {}))))))
-      (finally (doseq [item (reverse (file-seq root))] (.delete item))))))
+        (let [before (main/run-check root nil (assoc options ::main/capture-sources true))
+              issue (first (:diagnostics before))
+              args (assoc options :apply? true :sha256 (:file-sha issue))]
+          (is (= [:checked] (mapv :status (:strict-namespaces before))))
+          (is (= ["TSP7023" :error] ((juxt :code :severity) issue)))
+          (with-redefs [edits/apply-edits (fn [text edits]
+                                           (spit config "{}")
+                                           (apply-edits text edits))]
+            (is (= :stale (:status (main/run-fix root nil (:id issue) args)))))
+          (is (= program (slurp file)))
+          (spit config policy)
+          (is (= :applied (:status (main/run-fix root nil (:id issue) args))))
+          (is (= [:checked] (mapv :status (:strict-namespaces (main/run-check root nil options))))))
+        (finally (doseq [item (reverse (file-seq root))] (.delete item)))))))
 
 (deftest editor-refinements-identify-snapshots-branch-scope-and-trust
   (let [source "(ns evidence)

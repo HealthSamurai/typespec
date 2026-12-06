@@ -30,6 +30,45 @@
          (#'main/parse-args ["--root" "project" "check" "src" "--json" "--" "--literal" "--json"])))
   (is (= [{:help true} ["watch"]] (#'main/parse-args ["watch" "-h"]))))
 
+(deftest check-uses-an-explicit-config-with-the-project-root
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-explicit-config" (make-array FileAttribute 0))))
+        source (io/file root "src/project.clj")
+        default (io/file root "typespec.edn")
+        custom (io/file root "profiles/strict.edn")
+        default-text "{:paths [\"unused\"]}"
+        check (fn [options]
+                (let [result (volatile! nil)
+                      output (with-out-str (vreset! result (#'main/check-cli root [] {:json true} options nil)))]
+                  [@result (json/read-str output :key-fn keyword)]))]
+    (try
+      (io/make-parents source)
+      (io/make-parents custom)
+      (spit source "(ns project)\n(defn length [x] (.length ^String x))\n")
+      (spit default default-text)
+      (spit custom "{:paths [\"src\"] :strict-nil true :incremental true}")
+      (let [[opts args] (#'main/parse-args ["check" "--config" "profiles/strict.edn"])
+            [first-status first-report] (check opts)
+            [second-status second-report] (check {:config-file (.getPath custom)})]
+        (is (= ["check"] args))
+        (is (= [1 1] [first-status second-status]))
+        (is (= [["src/project.clj" "TSP2531"]] (mapv (juxt :file :code) (:diagnostics first-report))))
+        (is (= (:diagnostics first-report) (:diagnostics second-report)))
+        (is (= {:checked 1 :reused 0} (:incremental first-report)))
+        (is (= {:checked 0 :reused 1} (:incremental second-report)))
+        (is (= 0 (:files (main/run-check root [] {}))))
+        (is (= default-text (slurp default))))
+      (spit custom "{:paths [\"src\"] :strict-nil false :incremental true}")
+      (let [[status report] (check {:config-file "profiles/strict.edn"})]
+        (is (= 0 status))
+        (is (empty? (:diagnostics report)))
+        (is (= {:checked 1 :reused 0} (:incremental report))))
+      (spit custom "[:invalid]")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot read config .*strict.edn.*expected an EDN map"
+                            (check {:config-file "profiles/strict.edn"})))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot read config .*missing.edn"
+                            (check {:config-file "missing.edn"})))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest checking-many-files-keeps-reader-errors-and-file-order
   (let [root (.toFile (Files/createTempDirectory "typespec-many-files" (make-array FileAttribute 0)))
         directory (io/file root "src")]

@@ -255,6 +255,34 @@
                  (:incremental (second (with-redefs [parse/parse-string no-source-parse] (run {}))))))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
+(deftest cli-report-cache-hashes-source-bytes-before-decoding
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-report-source-bytes" (make-array java.nio.file.attribute.FileAttribute 0)))
+        file (io/file root "src/api.clj")
+        write-source (fn [byte]
+                       (write-file root "src/api.clj" "(ns api)\n;; ")
+                       (with-open [out (io/output-stream file :append true)]
+                         (.write ^java.io.OutputStream out (int byte))))
+        run (fn []
+              (:incremental
+               (json/read-str (with-out-str (#'main/check-cli root [] {:json true} {:incremental true} nil))
+                              :key-fn keyword)))]
+    (try
+      (write-source 0xFF)
+      (let [before (edits/read-source file)]
+        (is (= {:checked 1 :reused 0} (run)))
+        (is (= {:checked 0 :reused 1}
+               (with-redefs [edits/source-snapshot
+                             (fn [& _] (throw (ex-info "decoded unchanged source bytes" {})))]
+                 (run))))
+        (write-source 0xFE)
+        (let [after (edits/read-source file)]
+          (is (= (:text before) (:text after)))
+          (is (not= (:sha256 before) (:sha256 after)))
+          (is (= {:checked 1 :reused 0} (run)))
+          (is (= {:checked 0 :reused 1} (run)))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
 (deftest a-reader-error-keeps-other-diagnostics-and-preserves-the-cache
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-reader-errors" (make-array java.nio.file.attribute.FileAttribute 0)))

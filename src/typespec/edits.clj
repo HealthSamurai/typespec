@@ -17,15 +17,20 @@
   (let [[fix & others] (filter #(= "safe" (:risk %)) (:fixes diagnostic))]
     (when (and fix (empty? others)) fix)))
 
-(defn source-snapshot [^bytes bytes]
-  (let [text (String. bytes StandardCharsets/UTF_8)]
-    {:text text :sha256 (sha256 bytes)
-     ;; A decoded replacement character can also occur literally in valid UTF-8.
-     :lossless? (or (neg? (.indexOf text (int \uFFFD)))
-                    (Arrays/equals bytes (.getBytes text StandardCharsets/UTF_8)))}))
+(defn source-snapshot
+  ([^bytes bytes] (source-snapshot bytes (sha256 bytes)))
+  ([^bytes bytes sha]
+   (let [text (String. bytes StandardCharsets/UTF_8)]
+     {:text text :sha256 sha
+      ;; A decoded replacement character can also occur literally in valid UTF-8.
+      :lossless? (or (neg? (.indexOf text (int \uFFFD)))
+                     (Arrays/equals bytes (.getBytes text StandardCharsets/UTF_8)))})))
+
+(defn read-source-bytes ^bytes [file]
+  (Files/readAllBytes (.toPath (io/file file))))
 
 (defn read-source [file]
-  (source-snapshot (Files/readAllBytes (.toPath (io/file file)))))
+  (source-snapshot (read-source-bytes file)))
 
 (defn- lines [^String text limit]
   (let [matcher (re-matcher #"\r\n|\n|\r" text)]

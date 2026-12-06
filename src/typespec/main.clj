@@ -183,7 +183,10 @@
   (try
     (let [partial? (contains? partial-files file)]
       (if (or hash? capture-sources? partial?)
-        (let [{:keys [text sha256 lossless?]} (or override (edits/read-source file))
+        (let [snapshot (if-let [bytes (:bytes override)]
+                         (edits/source-snapshot bytes (:hash override))
+                         (or override (edits/read-source file)))
+              {:keys [text sha256 lossless?]} snapshot
               hash (when hash? (or sha256 (edits/text-sha text)))
               parsed (cond
                        (and previous (= hash (:hash previous))) {:file file :source (:source previous)}
@@ -244,8 +247,9 @@
   (try
     (mapv (fn [file]
             (cancellation/checkpoint!)
-            (let [snapshot (edits/read-source file)]
-              (assoc snapshot :file file :hash (:sha256 snapshot))))
+            (let [bytes (edits/read-source-bytes file)]
+              {:file file :bytes bytes
+               :hash (baseline/fingerprint-bytes bytes 0 (alength bytes))}))
           sources)
     (catch java.io.IOException _ nil)))
 

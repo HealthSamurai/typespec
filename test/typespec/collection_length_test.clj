@@ -5588,6 +5588,22 @@
     (is (= "(t/or (s/coll-of string? :kind vector? :min-count 1 :max-count 1) (s/coll-of string? :kind vector? :min-count 3 :max-count 3))"
            (main/type-at r "length.clj" 5 5)))))
 
+(deftest applying-equality-refines-the-count-on-normal-return
+  (let [r (checked "(s/def ::words (s/coll-of string? :kind vector?))
+(s/fdef choose :args (s/cat :words ::words) :ret string?)
+(defn choose [words]
+  (if (apply = words) (subs (first words) 0) (subs (second words) 0)))
+(s/fdef same :args (s/cat :words ::words) :ret string?)
+(defn same [words]
+  (let [equal? (apply clojure.core/= words)]
+    (if equal? (subs (first words) 0) (subs (second words) 0))))
+(s/fdef other :args (s/cat :words ::words) :ret string?)
+(defn other [words]
+  (let [= (fn [& _] false)]
+    (if (apply = words) \"unused\" (subs (second words) 0))))")
+        nil-checks (filter #(= "TSP2531" (:code %)) (:diagnostics r))]
+    (is (= [13] (mapv (comp :row :pos) nil-checks)) (pr-str (:diagnostics r)))))
+
 (deftest ordered-count-comparisons-refine-both-branches
   (doseq [opts [{} {:strict-nil true}]]
     (let [r (checked "(s/def ::names (s/coll-of string? :kind vector? :min-count 1 :max-count 3))

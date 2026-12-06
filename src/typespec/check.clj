@@ -61,7 +61,7 @@
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds subvec-result frequencies-result set-result
          set-union-result
-         fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result)
+         fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result vector-member?)
 
 (defn- static-map-key [node]
   (case (:op node)
@@ -1387,6 +1387,26 @@
   (when-let [source (and (integer? size) (count-source ctx expr))]
     (refine-path ctx source #(guards/count-parts size %))))
 
+(defn- applied-equality-source [ctx node]
+  (when (and (not (:guards-disabled? ctx)) (= :list (:op node)) (= 3 (count (:children node))))
+    (let [[head equality source] (:children node)]
+      (when (and (= 'clojure.core/apply (guard-symbol ctx head))
+                 (= 'clojure.core/= (guard-symbol ctx equality))
+                 (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head equality source])
+                 (stable-collection-callable? ctx 'clojure.core/apply)
+                 (stable-collection-callable? ctx 'clojure.core/=))
+        (when-let [local (plain-local ctx source)]
+          (when (every? #(or (#{:nil :never} (:t %)) (vector-member? %))
+                        (t/members (:env ctx) (get-in ctx [:locals local])))
+            source))))))
+
+(defn- applied-equality-contexts [ctx source]
+  ;; Equality needs at least one argument, and can only return false with two or more.
+  (or (refine-path ctx source (fn [member]
+                                [(second (guards/count-order-parts 1 member))
+                                 (second (guards/count-order-parts 2 member))]))
+      [ctx ctx]))
+
 (defn- count-order-contexts [ctx op a b]
   (let [[op measured bound] (if (= :list (:op b))
                               [({'< '> '> '< '<= '>= '>= '<=} op) b a]
@@ -1836,6 +1856,7 @@
                   (optional-test-operand ctx head (rest (:children node)))
                   (objects-null-test ctx node)
                   (regex-guard-source ctx node head)
+                  (and (= 'apply head) (applied-equality-source ctx node))
                   (literal-set-guard node)
                   (env/predicate-combination-test (partial builtin-head ctx) node)
                   (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'boolean 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
@@ -2161,7 +2182,8 @@
         [a b :as args] (vec (rest (:children test)))
         local (plain-local ctx test)
         {captured-test :test captured-head :head} (active-condition ctx local)
-        nilable-test? (or (= 'find captured-head) (regex-test-heads captured-head))]
+        nilable-test? (or (= 'find captured-head) (regex-test-heads captured-head))
+        equality-source (when (= 'apply h) (applied-equality-source ctx test))]
     (cond
       (and captured-test (not nilable-test?))
       (narrow ctx captured-test)
@@ -2230,6 +2252,8 @@
               [ctx ctx])))
       (= 'and h) (logical-contexts ctx args true)
       (= 'or h) (logical-contexts ctx args false)
+
+      equality-source (applied-equality-contexts ctx equality-source)
 
       (and (#{'= 'not=} h) (= 2 (count args)))
       (let [literal-a (equality-literal-type a)

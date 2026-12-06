@@ -12404,20 +12404,23 @@
     (reduce-kv
      (fn [shape new olds]
        (let [entries (keep (fn [old]
-                             (let [{:keys [status type]} (lookup-key ctx source old)]
+                             (let [{:keys [status type] :as entry} (lookup-key ctx source old)]
                                (when-not (or (= :absent status) (= t/never type))
-                                 [status (or type t/unknown)])))
+                                 entry)))
                            olds)
-             required? (some #(= :req (first %)) entries)
+             required? (some #(= :req (:status %)) entries)
              prior (when-not required?
                      (or (get (:req shape) new) (get (:opt shape) new)
                          (when-let [index (:map-index shape)]
                            (t/map-of-entry (:env ctx) index new))))
-             value (apply t/union (concat (map second entries) (when prior [prior])))]
+             value (apply t/union (concat (map #(or (:type %) t/unknown) entries) (when prior [prior])))]
          (cond
            (empty? entries) shape
            (or required? (contains? (:req shape) new)) (t/assoc-map-field shape new value)
-           :else (assoc-in shape [:opt new] value))))
+           :else (cond-> (assoc-in shape [:opt new] value)
+                   (or (recursive/presence-unchecked? shape new)
+                       (some #(or (= :unknown (:status %)) (:unchecked-presence? %)) entries))
+                   (update :unchecked-keys (fnil conj #{}) new)))))
      (remove-renamed-index-keys ctx (dissoc-map-keys source (keys renames) true) renames)
      (group-by renames (keys renames)))
     :else t/unknown))

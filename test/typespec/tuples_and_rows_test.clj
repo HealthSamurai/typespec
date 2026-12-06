@@ -201,6 +201,21 @@
   (is (= {:kept 3 :new 2} (clojure.set/rename-keys {:old 2 :new 1 :kept 3} {:old :new})))
   (is (nil? (get (clojure.set/rename-keys {:old nil} {:old :new}) :new :default))))
 
+(deftest renames-retain-unchecked-key-presence
+  (let [result (checked "(s/def ::old string?)
+(s/def ::new string?)
+(s/fdef accept :args (s/cat :m (s/keys :req-un [::new])) :ret string?)
+(defn accept [m] (:new m))
+(defn opaque [m] (accept (clojure.set/rename-keys (select-keys m [:old]) {:old :new})))
+(s/fdef optional :args (s/cat :m (s/keys :opt-un [::old])) :ret string?)
+(defn optional [m] (accept (clojure.set/rename-keys m {:old :new})))
+(accept (clojure.set/rename-keys {:old \"passed\"} {:old :new}))
+(accept (clojure.set/rename-keys {:old 42} {:old :new}))")
+        diagnostics (:diagnostics result)]
+    (is (= [[6 "TSP210-01"] [8 "TSP2741"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest map-invert-swaps-key-value-types-and-accounts-for-collisions
   (let [r (checked "(:ready (clojure.set/map-invert {:source :ready}))
 (:ready (clojure.set/map-invert {:left :ready :right :ready}))

@@ -22099,131 +22099,107 @@
       (guards/dependencies plan (map :plan (vals projections)))
       (guards/dependencies plan))))
 
-(defn- start-guard-validations [^ExecutorService pool candidates opts]
-  ;; Independent plans can still consult another guard in an earlier body
-  ;; expression. Such a read waits for this candidate's exact proof snapshot.
-  (into {}
-        (keep (fn [[sym {:keys [claim stable? unary? useful-plan? projections ctx definition] :as candidate}]]
-                (when (and stable? (or (nil? claim) (:valid? claim))
-                           (not= :trusted (:mode claim)) (or unary? projections)
-                           (or useful-plan? projections) (empty? (candidate-dependencies candidate)))
-                  (let [snapshot (promise)
-                        proofs (reify clojure.lang.ILookup
-                                 (valAt [_ k] (when (and (not= sym k) (contains? candidates k))
-                                                (get @snapshot k)))
-                                 (valAt [_ k absent]
-                                   (if (and (not= sym k) (contains? candidates k))
-                                     (get @snapshot k absent) absent)))
-                        task (FutureTask. ^Callable (bound-fn [] (guard-body-valid? ctx definition opts proofs)))]
-                    (.execute pool task)
-                    [sym [snapshot task]]))))
-        (sort-by key candidates)))
+(defn- prior-guard-table [tasks checked-only?]
+  ;; Only earlier visits can contribute. A lookup waits for the one proof it
+  ;; needs, even when other earlier bodies are still running.
+  (let [lookup (fn [sym absent]
+                 (if-let [task (get tasks sym)]
+                   (let [summary (:summary (worker-result task))]
+                     (if (and summary (or (not checked-only?) (= :checked (:mode summary))))
+                       summary absent))
+                   absent))]
+    (reify clojure.lang.ILookup
+      (valAt [_ sym] (lookup sym nil))
+      (valAt [_ sym absent] (lookup sym absent)))))
 
-(defn- solve-guards [env opts cache candidates validations]
-  (let [solved (atom {})
-        summaries (atom {})
-        checked-summaries (volatile! {})
-        diagnostics (atom [])
-        validation-results (when cache (volatile! (sorted-map)))]
-    (letfn [(finish [sym result]
-              (swap! solved assoc sym result)
-              result)
-            (record-checked [sym summary]
-              (swap! summaries assoc sym summary)
-              (vswap! checked-summaries assoc sym summary)
-              (finish sym :checked))
-            (record-projections [sym arity projections]
-              (record-checked sym {:mode :checked :arity arity :projections projections}))
-            (reject! [candidate code message reason]
-              (when-let [node (get-in candidate [:claim :node])]
-                (swap! diagnostics conj {:code code :severity :error :file (get-in candidate [:entry :file])
-                                         :pos (:pos node) :message message :reasons #{reason}})))
-            (body-valid? [sym {:keys [ctx definition]}]
-              (let [previous (get (:previous-guard-results cache) sym)
-                    valid? (if (boolean? previous)
-                             previous
-                             (if-let [[snapshot ^FutureTask task] (get validations sym)]
-                               (do (deliver snapshot @checked-summaries)
-                                   ;; The caller can run a queued task if the pool is
-                                   ;; waiting for snapshots later in proof order.
-                                   (.run task)
-                                   (worker-result task))
-                               (guard-body-valid? ctx definition opts @checked-summaries)))]
-                (when validation-results (vswap! validation-results assoc sym valid?))
-                valid?))
-            (visit [sym path]
+(defn- guard-rejection [candidate code message reason]
+  (when-let [node (get-in candidate [:claim :node])]
+    {:diagnostic {:code code :severity :error :file (get-in candidate [:entry :file])
+                  :pos (:pos node) :message message :reasons #{reason}}}))
+
+(defn- prove-guard [env candidate prior valid?]
+  (let [{:keys [claim arity projections domain plan]} candidate
+        {:keys [target two-sided]} claim]
+    (cond
+      (not valid?)
+      (let [leading (into (sorted-map)
+                          (keep (fn [[i projection]]
+                                  (when-let [prefix (guards/leading-truth-projection projection)]
+                                    [i prefix])))
+                          projections)]
+        (if (seq leading)
+          {:summary {:mode :checked :arity arity :projections leading}}
+          (guard-rejection candidate "TSP250-03" "guard body has type errors" :body-errors)))
+
+      projections {:summary {:mode :checked :arity arity :projections projections}}
+
+      :else
+      (let [proof-env (assoc env :guards (prior-guard-table prior false))
+            [yes no] (guards/split proof-env plan domain)]
+        (cond
+          (and claim (or (= t/never yes) (not (guards/proves? proof-env yes target))))
+          (guard-rejection candidate "TSP250-01" (str "truthy result does not prove " (t/show target)) :truthy)
+          (and two-sided (not= t/never no) (not= t/never (second (guards/split proof-env plan target))))
+          (guard-rejection candidate "TSP250-02" (str "falsy result does not exclude " (t/show target)) :falsy)
+          :else {:summary (cond-> {:mode :checked :domain domain :plan plan :truthy yes :falsy no}
+                            claim (assoc :target target))})))))
+
+(defn- evaluate-guard [env opts previous candidate prior issue]
+  (case issue
+    :invalid (guard-rejection candidate "TSP250-03" "invalid guard declaration or unsupported parameter list" :invalid-guard)
+    :unstable (guard-rejection candidate "TSP250-03" "guard Var can have a different definition" :unstable-var)
+    :trusted {:summary {:mode :trusted :domain (:domain candidate) :target (get-in candidate [:claim :target])}}
+    (:recursive :limit :unsupported-body)
+    (guard-rejection candidate "TSP250-03" "guard body cannot provide checked facts" issue)
+    (let [valid? (if (boolean? previous)
+                   previous
+                   (guard-body-valid? (:ctx candidate) (:definition candidate) opts (prior-guard-table prior true)))]
+      (assoc (prove-guard env candidate prior valid?) :valid? valid?))))
+
+(defn- solve-guards [env opts cache candidates ^ExecutorService pool]
+  (let [tasks (volatile! {})
+        issues (volatile! {})
+        order (java.util.ArrayList.)]
+    (letfn [(visit [sym path]
               (cond
                 (path sym) :recursive
                 (>= (count path) 64) :limit
-                (contains? @solved sym) (get @solved sym)
+                (contains? @tasks sym) (get @issues sym)
                 :else
-                (when-let [{:keys [claim unary? stable? domain plan useful-plan? arity projections] :as candidate} (get candidates sym)]
-                  (let [{:keys [valid? mode target two-sided]} claim
-                        deps (candidate-dependencies candidate)
-                        dependency-error (when (seq deps)
-                                           (let [path (conj path sym)]
-                                             (some #(#{:recursive :limit} (visit % path)) (sort deps))))]
-                    (cond
-                      (or (and claim (not valid?)) (not (or unary? projections)))
-                      (do (reject! candidate "TSP250-03" "invalid guard declaration or unsupported parameter list" :invalid-guard)
-                          (finish sym :invalid))
-
-                      (not stable?)
-                      (do (reject! candidate "TSP250-03" "guard Var can have a different definition" :unstable-var)
-                          (finish sym :invalid))
-
-                      (= :trusted mode)
-                      (do (swap! summaries assoc sym {:mode :trusted :domain domain :target target})
-                          (finish sym :trusted))
-
-                      (or dependency-error (not (or projections useful-plan?)))
-                      (do (reject! candidate "TSP250-03" "guard body cannot provide checked facts"
-                                   (or dependency-error :unsupported-body))
-                          (finish sym (or dependency-error :unsupported)))
-
-                      (not (body-valid? sym candidate))
-                      (let [leading (into (sorted-map)
-                                          (keep (fn [[i projection]]
-                                                  (when-let [prefix (guards/leading-truth-projection projection)]
-                                                    [i prefix])))
-                                          projections)]
-                        (if (seq leading)
-                          (record-projections sym arity leading)
-                          (do (reject! candidate "TSP250-03" "guard body has type errors" :body-errors)
-                              (finish sym :invalid))))
-
-                      projections
-                      (record-projections sym arity projections)
-
-                      :else
-                      (let [proof-env (assoc env :guards @summaries)
-                            [yes no] (guards/split proof-env plan domain)]
-                        (cond
-                          (and claim (or (= t/never yes) (not (guards/proves? proof-env yes target))))
-                          (do (reject! candidate "TSP250-01" (str "truthy result does not prove " (t/show target)) :truthy)
-                              (finish sym :invalid))
-
-                          (and two-sided (not= t/never no)
-                               (not= t/never (second (guards/split proof-env plan target))))
-                          (do (reject! candidate "TSP250-02" (str "falsy result does not exclude " (t/show target)) :falsy)
-                              (finish sym :invalid))
-
-                          :else
-                          (record-checked sym (cond-> {:mode :checked :domain domain :plan plan
-                                                      :truthy yes :falsy no}
-                                               claim (assoc :target target))))))))))]
+                (when-let [{:keys [claim unary? stable? useful-plan? projections] :as candidate} (get candidates sym)]
+                  (let [path (conj path sym)
+                        dependency-error (some #(#{:recursive :limit} (visit % path))
+                                               (sort (candidate-dependencies candidate)))
+                        issue (cond
+                                (or (and claim (not (:valid? claim))) (not (or unary? projections))) :invalid
+                                (not stable?) :unstable
+                                (= :trusted (:mode claim)) :trusted
+                                dependency-error dependency-error
+                                (not (or projections useful-plan?)) :unsupported-body)
+                        prior @tasks
+                        previous (get (:previous-guard-results cache) sym)
+                        task (FutureTask. ^Callable (bound-fn [] (evaluate-guard env opts previous candidate prior issue)))]
+                    (if pool (.execute pool task) (.run task))
+                    (vswap! tasks assoc sym task)
+                    (when issue (vswap! issues assoc sym issue))
+                    (.add order sym)
+                    issue))))]
       (run! #(visit % #{}) (sort (keys candidates)))
-      (cond-> {:guards @summaries :diagnostics @diagnostics}
-        validation-results (assoc :validation-results @validation-results)))))
+      (reduce (fn [result sym]
+                (let [{:keys [diagnostic summary valid?]} (worker-result (get @tasks sym))]
+                  (cond-> result
+                    diagnostic (update :diagnostics conj diagnostic)
+                    summary (assoc-in [:guards sym] summary)
+                    (and cache (boolean? valid?)) (assoc-in [:validation-results sym] valid?))))
+              (cond-> {:guards {} :diagnostics []} cache (assoc :validation-results (sorted-map)))
+              order))))
 
 (defn- compile-guards [env opts cache]
-  (let [candidates (into {} (keep #(guard-candidate env %)) (:vars env))]
-    (if (and (::parallel-bodies opts) (nil? cache) (>= (count candidates) 128))
-      (let [pool (Executors/newFixedThreadPool (min 8 (.availableProcessors (Runtime/getRuntime))))]
-        (try
-          (solve-guards env opts cache candidates (start-guard-validations pool candidates opts))
-          (finally (.shutdownNow pool))))
-      (solve-guards env opts cache candidates nil))))
+  (let [candidates (into {} (keep #(guard-candidate env %)) (:vars env))
+        pool (when (and (::parallel-bodies opts) (nil? cache) (>= (count candidates) 128))
+               (Executors/newFixedThreadPool (min 8 (.availableProcessors (Runtime/getRuntime)))))]
+    (try (solve-guards env opts cache candidates pool)
+         (finally (when pool (.shutdownNow pool))))))
 
 ;; ---- infer ----
 

@@ -5195,7 +5195,7 @@
             (dissoc :load-time? :pending-callbacks ::binding-stop)))
       fctx)))
 
-(declare ^:private sequence-with-kind)
+(declare ^:private sequence-with-kind ^:private stable-proof-head)
 
 (defn- plain-conditional-return? [expr]
   (not-any? #(or (:directives %) (= 'recur (:val %)))
@@ -5274,6 +5274,15 @@
             (let [reverse-type #(if (= t/never %) t/never (sequence-with-kind ctx % :seq (comp vec rseq)))]
               (-> summary (update :positive reverse-type) (update :negative reverse-type)))))))
     (forwarded-conditional-return ctx param expr)))
+
+(defn- hinted-conditional-return [ctx param expr hint]
+  (when (and (= 'clojure.core/when (stable-proof-head ctx expr))
+             (not= :extern (get-in ctx [:env :vars 'clojure.core/when :source])))
+    (when-let [summary (guard-truthy-return ctx param expr)]
+      (let [env (assoc (:env ctx) :strict-nil true)
+            hint (dissoc hint :platform)]
+        (when (t/sub? env (:positive summary) hint)
+          (assoc summary :hinted? true))))))
 
 (defn- java-collection-hint? [hint]
   (and (= :class (:t hint))
@@ -5487,11 +5496,16 @@
                                         edits (when (and shape-candidate? (not rest) (= :sym (:op param)) (= 1 (count body))
                                                          (not-any? :directives (tree-seq (comp seq :children) :children expr)))
                                                 (seq (infer-map-edits c (:val param) expr)))
-                                        guarded-result (when (and shape-candidate? inferred? (= :hints (:source v))
-                                                                  (= :sym (:op param)) (= 1 (count body))
-                                                                  (= :unknown (:t (first (:params a))))
-                                                                  (not (get-in env [:var-declarations sym :root-may-change?])))
-                                                         (inferred-conditional-return c (:val param) expr))]
+                                        guarded-result
+                                        (when (and shape-candidate? (= :hints (:source v))
+                                                   (= :sym (:op param)) (= 1 (count body))
+                                                   (= :unknown (:t (first (:params a)))))
+                                          (cond
+                                            inferred?
+                                            (when-not (get-in env [:var-declarations sym :root-may-change?])
+                                              (inferred-conditional-return c (:val param) expr))
+                                            (and (:strict-nil env) (:platform (:ret a)) (stable-proof-var? env sym))
+                                            (hinted-conditional-return c (:val param) expr (:ret a))))]
                                     (cond-> a
                                       edits (assoc :map-edits (vec edits))
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
@@ -5815,8 +5829,6 @@
 
 (defn- call-success-context [ctx node]
   (-> ctx (objects-success-context node) (java-success-context node) (checked-call-success-context node)))
-
-(declare ^:private stable-proof-head)
 
 (defn- conditional-non-nil-dependencies [ctx node]
   (when (and (= :list (:op node)) (not (:guards-disabled? ctx))
@@ -13319,6 +13331,7 @@
                          env (assoc (:env ctx) :strict-nil true)
                          input (first args)]
                      (if (and (not (:guards-disabled? ctx))
+                              (not (and (:hinted? descriptor) (::opaque-root-redefs? ctx)))
                               (or (::t/truthy? input) (boolean-cast-preserves-truth? env input)))
                        (t/with-assumption
                         (t/union (if (= t/never (truth-part env input true)) t/never positive)

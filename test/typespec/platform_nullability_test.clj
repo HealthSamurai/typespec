@@ -448,3 +448,20 @@
     (is (= [["xml.clj" 5 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+(deftest a-hinted-wrapper-can-return-present-only-for-truthy-inputs
+  (let [source (parse/parse-string "case.clj" "(ns casing (:import [java.util Locale]))
+(defn lower ^String [value] (when value (.toLowerCase (str value) Locale/US)))
+(.length (lower \"ID\"))
+(.length (lower nil))
+(.length (lower false))
+(defn nullable ^String [value] (when value (System/getProperty (str value))))
+(.length (nullable \"missing-property\"))
+(defn with-shadow [when]
+  (let [lower (fn ^String [x] (when x \"ignored\"))]
+    (.length (lower \"ID\"))))")
+        issues (:diagnostics (check/check-files [source] {:strict-nil true}))]
+    (is (= [["case.clj" 4 "TSP2531" nil] ["case.clj" 5 "TSP2531" nil]
+            ["case.clj" 7 "TSP2531" nil] ["case.clj" 10 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))

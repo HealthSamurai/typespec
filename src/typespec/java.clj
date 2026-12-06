@@ -196,7 +196,9 @@
    java.time.format.DateTimeFormatterBuilder
    {"toFormatter" #{[] ["java.util.Locale"]}}
    String
-   {"subSequence" #{["int" "int"]}}
+   {"subSequence" #{["int" "int"]}
+    "toLowerCase" #{[] ["java.util.Locale"]}
+    "toUpperCase" #{[] ["java.util.Locale"]}}
    javax.xml.parsers.SAXParserFactory
    {"newInstance" #{[] ["java.lang.String" "java.lang.ClassLoader"]}
     "newDefaultInstance" #{[]}

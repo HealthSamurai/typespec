@@ -310,6 +310,12 @@
                   :let [resolved (resolve-sym file val)]]
               (if (qualified-symbol? resolved) resolved (symbol (str (:ns file)) (name resolved))))))
 
+(defn implementation-method-name [method]
+  ;; Native implementation macros use the unqualified name inside each method group.
+  (when (= :sym (:op method))
+    (let [method-name (:val method)]
+      (if (qualified-symbol? method-name) (symbol (name method-name)) method-name))))
+
 (defn- source-class-protocol-methods [file declarations]
   (loop [[form & more] declarations, target nil, implementations {}]
     (if (nil? form)
@@ -319,11 +325,12 @@
           :sym (let [resolved (resolve-sym file (:val form))]
                  (recur more (if (qualified-symbol? resolved) resolved (symbol (str (:ns file)) (name resolved)))
                         implementations))
-          :list (let [{:keys [fixed rest]} (when (= :vector (:op parameters)) (split-params parameters))]
+          :list (let [{:keys [fixed rest]} (when (= :vector (:op parameters)) (split-params parameters))
+                      name (implementation-method-name method)]
                   (recur more target
                          (cond-> implementations
-                           (and target (= :sym (:op method)) (seq fixed) (nil? rest))
-                           (update target (fnil conj #{}) [(:val method) (count fixed)]))))
+                           (and target name (seq fixed) (nil? rest))
+                           (update target (fnil conj #{}) [name (count fixed)]))))
           (recur more target implementations))))))
 
 (defn- source-zero-arg-methods [declarations]

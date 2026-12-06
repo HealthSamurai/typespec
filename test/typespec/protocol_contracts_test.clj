@@ -16,6 +16,26 @@
                       (parse/parse-string "display.clj" provider)]
                      {:track-uses true}))
 
+(deftest native-method-qualifiers-do-not-affect-protocol-dispatch
+  (let [implementation (parse/parse-string
+                        "display.clj"
+                        (str provider "
+(defn object [] (reify Display (not-an-alias/render [_] \"ok\") (render [_ prefix] prefix)))
+(deftype Row [] Display (catalog.display/render [_] \"ok\") (render [_ prefix] prefix))
+(defrecord Item [] Display (catalog.display/render [_] \"ok\") (render [_ prefix] prefix))
+(reify Display (catalog.display/render [_] 42) (render [_ prefix] prefix))
+(reify Display (catalog.display/render [_] \"ok\") (render [_] \"again\") (render [_ prefix] prefix))
+(reify Display (catalog.display/render [_] \"ok\") (render [_ prefix] prefix) (catalog.display/toString [_] :bad))"))
+        client (parse/parse-string "client.clj" "(ns client (:require [catalog.display :as api]))
+(subs (api/render (api/object)) 0)
+(subs (api/render (api/->Row)) 0)
+(subs (api/render (api/->Item)) 0)")
+        ds (:diagnostics (check/check-files [client implementation] {}))]
+    (is (= [["display.clj" 8 "TSP2322"] ["display.clj" 9 "TSP430-01"] ["display.clj" 10 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code) ds))
+        (pr-str ds))
+    (is (re-find #"duplicate implementation" (:message (second ds) "")))))
+
 (deftest native-types-check-object-methods-next-to-protocol-methods
   (let [file (parse/parse-string "object-overrides.clj"
                                 "(ns object-overrides (:require [clojure.spec.alpha :as s]))

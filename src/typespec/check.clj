@@ -20610,9 +20610,7 @@
       (let [covered (volatile! #{})]
         (doseq [form methods
                 :let [{method :name arities :arities} (implementation-parts form)
-                      method-name (when (= :sym (:op method))
-                                    ;; extend-type and extend-protocol key the method by its name.
-                                    (if (#{:reify :record :deftype} form-kind) (:val method) (symbol (name (:val method)))))
+                      method-name (env/implementation-method-name method)
                       {:keys [var] allowed :arities :as declaration} (get declared method-name)
                       origin (contract-origin declaration "protocol method declaration")]]
           (if-not (and var (seq arities))
@@ -20721,12 +20719,13 @@
 (defn- declared-protocol-methods [methods]
   (into #{}
         (for [form methods
-              :let [{method :name arities :arities} (implementation-parts form)]
-              :when (and (= :sym (:op method)) (simple-symbol? (:val method)))
+              :let [{method :name arities :arities} (implementation-parts form)
+                    name (env/implementation-method-name method)]
+              :when name
               {:keys [params]} arities
               :let [{:keys [fixed rest]} (env/split-params params)]
               :when (nil? rest)]
-          [(:val method) (count fixed)])))
+          [name (count fixed)])))
 
 (defn- reify-result-type [ctx node]
   (let [declared (get-in ctx [:env :protocols])
@@ -20786,8 +20785,8 @@
                (.getDeclaredMethods Object))))
 
 (defn- check-object-override! [ctx method arities receiver]
-  (when (and (= :sym (:op method)) (= 1 (count arities)))
-    (when-let [overload (get @object-override-signatures (:val method))]
+  (when (= 1 (count arities))
+    (when-let [overload (get @object-override-signatures (env/implementation-method-name method))]
       (let [arity (first arities)
             {:keys [fixed rest]} (env/split-params (:params arity))]
         (when (and (seq fixed) (nil? rest)

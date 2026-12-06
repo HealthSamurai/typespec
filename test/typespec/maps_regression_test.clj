@@ -3385,3 +3385,19 @@
 (defn difference [] (let [values (estimates)] (- (:q3 values) (:q1 values))))")
         diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))]
     (is (empty? (filter #(= :error (:severity %)) diagnostics)) (pr-str diagnostics))))
+
+(deftest a-keyword-dictionary-can-also-validate-known-optional-entries
+  (let [api (parse/parse-string "options.clj" "(ns options (:require [clojure.spec.alpha :as s]))
+(s/def ::order-by (s/coll-of keyword? :kind vector? :min-count 1))
+(s/def ::options (s/and (s/map-of keyword? any?)
+                         (s/keys :opt-un [::order-by])))
+(s/fdef configure :args (s/cat :options ::options))
+(defn configure [options] options)
+(configure {:order-by [:id] :vendor-extension :valid})
+(configure {:vendor-extension true})
+(configure {:order-by \"id\"})
+(configure {\"unexpected-key-type\" true})")
+        issues (:diagnostics (check/check-files [api] {}))]
+    (is (= [[9 "TSP2322"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))

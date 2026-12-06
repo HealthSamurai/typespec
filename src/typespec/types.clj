@@ -2231,12 +2231,25 @@
             (with-meta combined
               {::referenced-specs (shape-references shapes)})))))))
 
+(defn- dictionary-key-conjunction [ctx forms]
+  (let [[dictionary fields & extra] forms]
+    (when (and (empty? extra) (seq? dictionary) (seq? fields)
+               (= :s/map-of (type-form-op ctx (first dictionary)))
+               (= :s/keys (type-form-op ctx (first fields)))
+               (= 3 (count dictionary))
+               (= 'keyword? (core-name ctx (second dictionary)))
+               (= 'any? (core-name ctx (nth dictionary 2))))
+      (let [shape (conjunction-input-shape ctx fields #{})]
+        (when (= :map (:t shape))
+          (assoc shape :map-index {:t :map-of :k (prim :keyword) :v any}))))))
+
 (defn- spec-conjunction [ctx forms]
   ;; The first transforming spec can still constrain the original input
   ;; when all earlier predicates preserve it.
   (let [prefix (seq (take-while some? (map #(transparent-predicate-type ctx % #{}) forms)))
         remaining (drop (count prefix) forms)
-        map-shape (map-conjunction ctx remaining)]
+        map-shape (or (dictionary-key-conjunction ctx remaining)
+                      (map-conjunction ctx remaining))]
     (if prefix
       (let [leading (first forms)
             refined (reduce refine-predicate-type prefix)

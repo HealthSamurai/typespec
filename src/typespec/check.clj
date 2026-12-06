@@ -2488,9 +2488,20 @@
       (mapv #(when % (if prior (assoc % ::test-evidence prior) (dissoc % ::test-evidence))) branches)
       branches)))
 
+(declare ^:private java-success-context)
+
+(defn- tested-branch-contexts [ctx test]
+  (let [[tc fc :as branches] (narrow (java-success-context ctx test) test)]
+    (if (get-in ctx [:env :strict-nil])
+      (case (builtin-head ctx test)
+        and [(when tc (java-success-context tc test true)) fc]
+        or [tc (when fc (java-success-context fc test false))]
+        branches)
+      branches)))
+
 (defn- condition-contexts [ctx test]
   (let [ty (eff ctx (infer ctx test))
-        [tc fc] (narrow ctx test)]
+        [tc fc] (tested-branch-contexts ctx test)]
     [(when-not (= :never (:t (truth-part (:env ctx) ty true))) tc)
      (when-not (= :never (:t (truth-part (:env ctx) ty false))) fc)]))
 
@@ -5571,10 +5582,30 @@
           ctx))
       ctx)))
 
+(def ^:private eager-java-proof-heads
+  '#{= not= < <= > >= int long short byte double float char boolean not zero? pos? neg?})
+
+(defn- java-success-context
+  ([ctx node] (java-success-context ctx node nil))
+  ([ctx node outcome]
+   (if (and (= :list (:op node)) (get-in ctx [:env :strict-nil]) (not (:guards-disabled? ctx)))
+     (letfn [(refine [ctx node outcome depth]
+               (if (and (< depth 4) (= :list (:op node)))
+                 (let [head (builtin-head ctx node)
+                       args (rest (:children node))]
+                   (cond
+                     (or (and (= 'and head) (true? outcome)) (and (= 'or head) (false? outcome)))
+                     (reduce #(refine %1 %2 outcome (inc depth)) ctx (take 16 args))
+                     (#{'and 'or} head) (refine ctx (first args) nil (inc depth))
+                     (eager-java-proof-heads head)
+                     (reduce #(refine %1 %2 nil (inc depth)) ctx (take 16 args))
+                     :else (java-instance-success-context ctx node)))
+                 ctx))]
+       (refine ctx node outcome 0))
+     ctx)))
+
 (defn- call-success-context [ctx node]
-  (let [ctx (objects-success-context ctx node)
-        ctx (if (get-in ctx [:env :strict-nil]) (java-instance-success-context ctx node) ctx)]
-    (checked-call-success-context ctx node)))
+  (-> ctx (objects-success-context node) (java-success-context node) (checked-call-success-context node)))
 
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
@@ -10023,9 +10054,21 @@
                                                                (env/hint-class (:file c) tag)))
                                                            (or (logical-compiler-class c init)
                                                                (compiler-instance-method-class c init))))]
-                                    [(bind-local (note-binding-stop c ty) p ty compiler-class)
+                                    [(bind-local (cond-> (note-binding-stop c ty)
+                                                  (not= t/never ty) (java-success-context init))
+                                                 p ty compiler-class)
                                      (conj slots [p ty compiler-class])]))
                                 [scope []] pairs)
+        scope (if (get-in ctx [:env :strict-nil])
+                (reduce-kv (fn [c sym type]
+                             ;; A recur can replace loop locals, but not a captured binding.
+                             (if-let [id (get-in scope [:binding-ids sym])]
+                               (if (identical? id (get-in initial [:binding-ids sym]))
+                                 (assoc-in c [:locals sym] type)
+                                 c)
+                               c))
+                           scope (:locals initial))
+                scope)
         bind-loop (fn [ts calls]
                     (reduce (fn [c [[p _ compiler-class] ty]] (bind-local c p ty compiler-class))
                             (assoc scope :recur-target {:arity (count ts) :calls calls}) (map vector slots ts)))
@@ -10278,7 +10321,7 @@
           ty (infer-with-expected ctx a (when (or (not and?) (empty? more)) expected))]
       (if (empty? more)
         ty
-        (let [branches (narrow ctx a)
+        (let [branches (tested-branch-contexts ctx a)
               [proceed stop] (if and? branches (reverse branches))
               ety (eff ctx ty)
               proceed-type (truth-part (:env ctx) ety and?)
@@ -10348,6 +10391,7 @@
         [test & clauses] (args-of node)
         env (:env ctx)
         tty (infer ctx test)
+        ctx (java-success-context ctx test)
         default? (odd? (count clauses))
         pairs (partition 2 clauses)
         labels (mapcat (comp case-labels first) pairs)

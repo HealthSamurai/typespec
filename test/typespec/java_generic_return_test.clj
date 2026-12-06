@@ -2324,3 +2324,28 @@
     (is (= [[13 "TSP2531"] [14 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) errors))
         (pr-str errors))))
+
+(deftest successful-java-dereferences-cross-branch-and-loop-entry
+  (let [file (parse/parse-string "flow.clj" "(ns flow)
+(defn comparison [^String text]
+  (if (= 1 (.length text)) (.trim text) (.strip text)))
+(defn short-circuit [flag ^String text]
+  (if (and flag (= 1 (.length text)))
+    (.trim text)
+    (.strip text)))
+(defn either [flag ^String text]
+  (if (or flag (= 1 (.length text)))
+    (.trim text)
+    (.strip text)))
+(defn same-argument [^String text]
+  (and (= 1 (.length text)) (= 0 (.indexOf text \"x\"))))
+(defn case-result [^String text]
+  (case (int (.length text)) 0 (.trim text) (.strip text)))
+(defn loop-entry [^String text]
+  (loop [n (.length text)] (if (pos? n) (recur (dec n)) (.trim text))))
+(defn loop-shadow [^String text]
+  (loop [n (.length text) text (if (zero? n) nil text)] (.trim text)))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [3 5 7 9 10 13 15 17 19 19]
+           (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) issues)))
+        (pr-str issues))))

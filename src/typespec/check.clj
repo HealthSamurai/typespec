@@ -5105,6 +5105,7 @@
                  arg-types)
         steps (:composition arity)]
     (cond
+      (and (::string-result arity) (not (:guards-disabled? ctx))) (::string-result arity)
       (:deferred-call arity) (let [result (run-deferred-call ctx node (:deferred-call arity) inputs)]
                                (if steps (run-composition ctx node steps result) result))
       (:record-fields arity)
@@ -5326,6 +5327,28 @@
           (symbol? operator) (str/starts-with? (name operator) ".")
           :else false)))))
 
+(defn- unchecked-char-sequence? [{:keys [ret]}]
+  (and (= :class (:t ret))
+       (= "java.lang.CharSequence" (:name ret))
+       (::t/unchecked-contract (meta ret))))
+
+(defn- string-result-tail? [env file node depth]
+  (when (and node (pos? depth) (empty? (:directives node)) (not (env/tag-node node)))
+    (case (:op node)
+      :str true
+      :list (let [[operator _ yes no & extra] (:children node)
+                  core (t/core-name file (:val operator))]
+              (when (and core (stable-proof-var? env (symbol "clojure.core" (name core))))
+                (case core
+                  (str format) true
+                  (let do) (string-result-tail? env file (peek (:children node)) (dec depth))
+                  (if if-not if-let if-some)
+                  (and (empty? extra)
+                       (string-result-tail? env file yes (dec depth))
+                       (string-result-tail? env file no (dec depth)))
+                  false)))
+      false)))
+
 (defn var-type
   "Type of a var. A function with no declared return type gets it inferred from its body, once."
   [ctx sym]
@@ -5351,16 +5374,19 @@
           infer-return? (and missing-return? (not (:generated-declaration? (:definition v)))
                              (or (= :hints (:source v)) (some some? spec-bodies)))
           java-return-hint? (fn [{:keys [ret]}] (and (= :class (:t ret)) (:platform ret)))
-          check-java-return? (and stable? (= :hints (:source v))
-                                  (not (:generated-declaration? (:definition v))))
+          stable-source-return? (and stable? (= :hints (:source v))
+                                     (not (:generated-declaration? (:definition v))))
+          inspect-string-tail? (and stable-source-return? (some unchecked-char-sequence? arities)
+                                    (stable-proof-var? env sym)
+                                    (some #(string-result-tail? env (:pfile v) (peek (:body %)) 5) bodies))
           java-result-hint? (fn [{:keys [ret] :as arity}]
-                              (and check-java-return? (java-return-hint? arity)
+                              (and stable-source-return? (java-return-hint? arity)
                                    (or (array-component ret)
                                        (#{"java.security.cert.CertificateFactory" "java.util.regex.Pattern"} (:name ret))
                                        (java/generic-class? (:name ret))
                                        (when-let [^Class cls (t/load-class (:name ret))]
                                          (.isAssignableFrom Throwable cls)))))
-          inspect-java-tail? (and (:strict-nil env) check-java-return?
+          inspect-java-tail? (and (:strict-nil env) stable-source-return?
                                   (stable-proof-var? env sym)
                                   (some java-return-hint? arities)
                                   (some #(java-tail-form? (:pfile v) (:body %)) bodies))
@@ -5373,7 +5399,8 @@
       (cond
         (and (not stable?) (#{:hints :sig} (:source v)) (get-in ctx [:env :var-declarations sym :conditional-function?]))
         t/unknown
-        (not (or infer-return? verify-never? shape-candidate? inspect-java-tail? (some java-result-hint? arities))) fallback
+        (not (or infer-return? verify-never? shape-candidate? inspect-string-tail?
+                 inspect-java-tail? (some java-result-hint? arities))) fallback
         (contains? @*rets* sym) (get @*rets* sym)
         :else
         (do (swap! *rets* assoc sym fallback)
@@ -5383,8 +5410,10 @@
                                                 (and inspect-java-tail? (java-return-hint? a)
                                                      (java-tail-form? (:pfile v) body)))
                                     inferred? (and infer-return? (= :unknown (:t (:ret a))))
-                                    verify? (and verify-never? (never-return? a))]
-                                (if (or (nil? params) (not (or verify? shape-candidate? inferred? hinted?)))
+                                    verify? (and verify-never? (never-return? a))
+                                    string-tail? (and inspect-string-tail? (unchecked-char-sequence? a)
+                                                      (string-result-tail? env (:pfile v) (peek body) 5))]
+                                (if (or (nil? params) (not (or verify? shape-candidate? inferred? hinted? string-tail?)))
                                   fallback-arity
                                   (let [{:keys [fixed rest]} (env/split-params params)
                                         c (reduce (fn [c [p ty]] (bind-pattern c p (env/parameter-body-type ty)))
@@ -5394,7 +5423,7 @@
                                                                        (arity-body-tail c (count fixed) a))
                                                                     (:kwargs a) t/unknown))
                                             c)
-                                        a (if (or inferred? hinted? verify?)
+                                        a (if (or inferred? hinted? verify? string-tail?)
                                             (let [{:keys [forms tests]} (env/function-conditions params body)
                                                   facts (when tests
                                                           (let [file (assoc (:pfile v) :locals (set (keys (:locals fctx))))]
@@ -5403,6 +5432,10 @@
                                                         (infer-body (apply-body-preconditions c facts tests) forms))]
                                               (cond
                                                 verify? (if (= :never (:t ret)) (assoc a :ret t/never) fallback-arity)
+                                                string-tail? (if (and (not (t/assumption ret))
+                                                                      (= :proved (:status (t/contract-sub-result env ret (t/prim :string)))))
+                                                               (assoc a ::string-result (with-meta (t/prim :string) (meta (:ret a))))
+                                                               fallback-arity)
                                                 inferred? (assoc a :ret (inferred-return-type c (last forms) ret) :inferred true)
                                                 :else (assoc a :ret (with-java-return-facts env ret (:ret a)))))
                                             fallback-arity)

@@ -3265,3 +3265,23 @@ api/delayed")
 (defn with-custom-schema-operator []
   (with-redefs [u/dissoc (fn [schema key] schema)] :done))")]
       (is (= [[5 "TSP2322"] [8 "TSP2353"]] (run [client source override]))))))
+
+(deftest regex-returns-use-the-implementation-string-type
+  (let [file (parse/parse-string "paths.clj" "(ns paths (:require [malli.experimental :as m]))
+(def Path [:re #\"^.*/$\"])
+(m/defn use-string [s :- :string] (subs s 0))
+(m/defn valid-path :- Path [x]
+  (if (nil? x) \"/default/\" (format \"/%s/\" x)))
+(m/defn builder-path :- Path [] (StringBuilder. \"/default/\"))
+(m/defn rebound-path :- Path [] (str \"/default/\"))
+(use-string (valid-path nil))
+(use-string (valid-path :project))
+(use-string (builder-path))
+(with-redefs [rebound-path builder-path]
+  (use-string (rebound-path)))")
+        entries (:diagnostics
+                 (check/check-files [file] {:macro-contracts
+                                           '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [[10 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) entries))
+        (pr-str entries))))

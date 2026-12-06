@@ -49,6 +49,12 @@
        (every? #{:shape :read-schemas? :registry-def} (keys contract))
        (malli-schema-options? contract)))
 
+(defn- deferred-body-definition? [contract]
+  (and (map? contract)
+       (= :deferred-body (:shape contract))
+       (every? #{:shape :ret :loop?} (keys contract))
+       (boolean? (:loop? contract false))))
+
 (defn- expression-args-definition? [contract]
   (and (map? contract) (= :expression-args (:shape contract))
        (every? #{:shape :ret :sig :evaluation} (keys contract))
@@ -1146,6 +1152,8 @@
                   (setting-definition? contract) (endpoint-definition? contract)
                   (arglists-definition? contract))
               (assoc acc sym contract)
+              (deferred-body-definition? contract)
+              (assoc acc sym (cond-> contract (contains? contract :ret) (update :ret parse)))
               (expression-args-definition? contract)
               (assoc acc sym
                      (if (contains? contract :sig)
@@ -1175,6 +1183,7 @@
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :setting-accessors :read-types? boolean},"
                                    " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol :coerce-nil-maps? boolean},"
+                                   " {:shape :deferred-body :ret type :loop? boolean},"
                                    " or {:shape :expression-args :ret type} / {:shape :expression-args :sig signature},"
                                    " with optional :evaluation :eager or :conditional") {})))
             (catch Exception e

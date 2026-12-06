@@ -21477,6 +21477,17 @@
              "macro arguments do not match a supported Methodical method declaration; body not checked"))
   t/unknown)
 
+(defn- check-deferred-body [ctx node args {:keys [ret loop?]}]
+  (if (and loop? (not (macros/lint-as-shape? 'loop args)))
+    (do (report! ctx node "TSP7032" "macro contract requires a vector of loop binding pairs")
+        t/unknown)
+    (let [body-ctx (dissoc ctx :load-time? :recur-target ::form-continuation)]
+      (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+      (if loop?
+        (special body-ctx node 'loop)
+        (infer-body body-ctx args))
+      (or ret t/unknown))))
+
 (defn- check-macro-expressions [ctx node sym args {:keys [sig ret evaluation]}]
   (when coverage/*state* (coverage/trusted! ctx :macro-contract))
   (let [ctx (dissoc ctx :load-time? :recur-target)
@@ -21953,7 +21964,7 @@
             contract (or (get macro-contracts contract-sym)
                          (when origin
                            (let [original (get macro-contracts origin)]
-                             (when (#{:binding-body :expression-args :methodical-defmethod} (:shape original)) original)))
+                             (when (#{:binding-body :expression-args :deferred-body :methodical-defmethod} (:shape original)) original)))
                          (when-let [forwarder (get (:expression-argument-forwarders env) (or origin contract-sym))]
                            (forwarded-expression-contract env forwarder (count args))))
             spec-contract (when-not (:guards-disabled? ctx)
@@ -21988,6 +21999,7 @@
                                  (str "macro " sym " expects a top-level function name and compatible parameter vectors"))
                         t/unknown)
                     (= :expression-args (:shape contract)) (check-macro-expressions ctx node sym args contract)
+                    (= :deferred-body (:shape contract)) (check-deferred-body ctx node args contract)
                     (= :methodical-defmethod (:shape contract)) (check-methodical-body ctx node args)
                     (= :vector-comprehension (:shape contract)) (check-vector-comprehension ctx node sym args)
                     (= :lint-as (:shape contract))

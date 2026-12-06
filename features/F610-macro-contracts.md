@@ -211,6 +211,21 @@ namespace.
 `:registry-def project.registry/def` тип результата берётся из схемы
 `:outputs/operation`. Тело создаваемой функции остаётся непрозрачным.
 
+## Тела макросов с отложенным выполнением
+
+`{:shape :deferred-body}` проверяет тело в области видимости вызова. Для
+`go-loop` укажите `:loop? true`. Первый аргумент задаёт локальные привязки
+цикла, а `recur` проверяется по их количеству.
+
+```clojure
+{:macro-contracts
+ {clojure.core.async/go      {:shape :deferred-body}
+  clojure.core.async/go-loop {:shape :deferred-body :loop? true}}}
+```
+
+Необязательный `:ret` задаёт тип значения, которое макрос возвращает сразу.
+Завершение или исключение внутри тела учитывается при проверке самого тела.
+
 ## Аргументы макроса как выражения
 
 `{:shape :expression-args}` в `:macro-contracts` проверяет каждую форму

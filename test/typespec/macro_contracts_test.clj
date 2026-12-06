@@ -24,6 +24,23 @@
                       {:macro-contracts cs})))
 (defn codes [r] (set (map :code (:diagnostics r))))
 
+(deftest deferred-body-macro-results-are-independent-of-the-delayed-body
+  (let [source "(ns app (:require [deferred.api :as d]))
+(let [^String value \"ready\"] (d/submit (inc value)))
+(d/repeat [n 0] (when (zero? n) (recur (inc n))))
+(d/repeat [n 0] (recur n n))
+(d/repeat [n] (inc \"hidden\"))
+(inc (d/submit (throw (Exception. \"later\"))))
+(inc (d/repeat [] (throw (Exception. \"later\"))))
+(let [submit identity] (submit 42))"
+        opts '{:macro-contracts {deferred.api/submit {:shape :deferred-body :ret string?}
+                                 deferred.api/repeat {:shape :deferred-body :ret string? :loop? true}}}
+        result (check/check-files [(parse/parse-string "app.clj" source)] opts)
+        diagnostics (:diagnostics result)]
+    (is (= [[2 "TSP2345"] [4 "TSP2554"] [5 "TSP7032"] [6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest lint-as-checks-original-forms-with-lexical-bindings
   (let [source "(ns app (:require [dsl :as d :refer [with-item]]))
 (d/with-item [n 1] (inc n))

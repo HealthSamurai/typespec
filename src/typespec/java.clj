@@ -157,10 +157,32 @@
     "ofHours" #{["long"]}
     "ofDays" #{["long"]}}
    java.io.File
-   {"createTempFile" #{["java.lang.String" "java.lang.String"]
+   {"toPath" #{[]}
+    "createTempFile" #{["java.lang.String" "java.lang.String"]
                      ["java.lang.String" "java.lang.String" "java.io.File"]}}
+   java.nio.file.Path
+   {"of" #{["java.lang.String" "[Ljava.lang.String;"] ["java.net.URI"]}
+    "toAbsolutePath" #{[]}
+    "normalize" #{[]}
+    "resolve" #{["java.nio.file.Path"] ["java.lang.String"]}
+    "toFile" #{[]}}
+   java.nio.file.Paths
+   {"get" #{["java.lang.String" "[Ljava.lang.String;"] ["java.net.URI"]}}
+   java.nio.file.DirectoryStream
+   {"iterator" #{[]}}
+   java.util.stream.BaseStream
+   {"iterator" #{[]}}
    java.nio.file.Files
-   {"createTempDirectory" #{["java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]
+   {"readAllBytes" #{["java.nio.file.Path"]}
+    "readString" #{["java.nio.file.Path"] ["java.nio.file.Path" "java.nio.charset.Charset"]}
+    "createDirectories" #{["java.nio.file.Path" "[Ljava.nio.file.attribute.FileAttribute;"]}
+    "newInputStream" #{["java.nio.file.Path" "[Ljava.nio.file.OpenOption;"]}
+    "newDirectoryStream" #{["java.nio.file.Path"] ["java.nio.file.Path" "java.lang.String"]
+                           ["java.nio.file.Path" "java.nio.file.DirectoryStream$Filter"]}
+    "list" #{["java.nio.file.Path"]}
+    "walk" #{["java.nio.file.Path" "[Ljava.nio.file.FileVisitOption;"]
+             ["java.nio.file.Path" "int" "[Ljava.nio.file.FileVisitOption;"]}
+    "createTempDirectory" #{["java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]
                             ["java.nio.file.Path" "java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]}
     "createTempFile" #{["java.lang.String" "java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]
                        ["java.nio.file.Path" "java.lang.String" "java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]}}

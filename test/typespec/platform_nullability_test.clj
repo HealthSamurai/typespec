@@ -356,3 +356,18 @@
     (is (= [["ratio.clj" 5 "TSP2345" nil]]
            (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+(deftest file-paths-and-streams-keep-successful-results-present
+  (let [source (parse/parse-string "paths.clj" "(ns paths
+  (:import [java.io File] [java.nio.file Files Path Paths OpenOption FileVisitOption]))
+(let [path (.toAbsolutePath (Path/of \"data.txt\" (make-array String 0)))]
+  (with-open [input (Files/newInputStream path (make-array OpenOption 0))]
+    (.read input)))
+(with-open [paths (Files/walk (.toPath (File. \".\")) (make-array FileVisitOption 0))]
+  (.hasNext (.iterator paths)))
+(.isAbsolute (Paths/get \"data.txt\" (make-array String 0)))
+(.isAbsolute (.getParent (Path/of \"data.txt\" (make-array String 0))))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["paths.clj" 9 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

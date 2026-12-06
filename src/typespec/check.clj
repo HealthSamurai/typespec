@@ -30,7 +30,7 @@
   (:import [clojure.lang Reflector]
            [java.lang.reflect Method Modifier]
            [java.util ArrayDeque IdentityHashMap]
-           [java.util.concurrent Callable ExecutionException ExecutorService Executors Future]
+           [java.util.concurrent Callable ExecutionException ExecutorService Executors Future FutureTask]
            [java.util.regex Pattern]))
 
 (def ^:dynamic *diags* nil)
@@ -5533,6 +5533,32 @@
                             arities (:arities fallback) (or spec-bodies bodies) (or reify-tails (repeat nil)))
                   ty (assoc (:type v) :arities ars)]
               ty)))))))
+
+(defn- closed-return? [v]
+  ;; These bodies can read only literals and their own unhinted parameters.
+  ;; There is no other Var, predicate proof, destructuring or lexical capture.
+  (and (= :hints (:source v)) (empty? (:bindings v))
+       (seq (get-in v [:parts :arities]))
+       (every? (fn [{:keys [params body]}]
+                 (let [names (mapv :val (:children params))]
+                   (and (= :vector (:op params)) (literal-node? params)
+                        (every? #(and (= :sym (:op %)) (literal-node? %)
+                                      (simple-symbol? (:val %)) (not= '& (:val %)))
+                                (:children params))
+                        (= 1 (count body))
+                        (let [node (first body)]
+                          (and (literal-node? node)
+                               (or (#{:num :str :kw :bool :nil :char} (:op node))
+                                   (and (= :sym (:op node)) (some #{(:val node)} names))))))))
+               (get-in v [:parts :arities]))))
+
+(defn- shared-function-plan [declarations opts sym v]
+  (let [plan (function-type-plan declarations sym v)]
+    (if (and (::parallel-bodies opts) (fn? plan) (closed-return? v))
+      (binding [*rets* (atom {}) *prior-rets* nil *types* nil *diags* (atom [])
+                *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
+        (plan {:env declarations :opts opts}))
+      plan)))
 
 (defn var-type
   "Resolve a declared signature or infer its return in the caller's checking context."
@@ -21970,9 +21996,38 @@
     (check-defn (-> ctx (assoc :opts (assoc opts :strict false)) (assoc-in [:env :guards] checked-summaries)) definition)
     (not-any? #(= :error (:severity %)) @*diags*)))
 
-(defn- compile-guards [env opts cache]
-  (let [candidates (into {} (keep #(guard-candidate env %)) (:vars env))
-        solved (atom {})
+(defn- worker-result [^Future worker]
+  (try (.get worker)
+       (catch ExecutionException e (throw (.getCause e)))))
+
+(defn- candidate-dependencies [{:keys [claim projections plan]}]
+  (when (not= :trusted (:mode claim))
+    (if projections
+      (guards/dependencies plan (map :plan (vals projections)))
+      (guards/dependencies plan))))
+
+(defn- start-guard-validations [^ExecutorService pool candidates opts]
+  ;; Independent plans can still consult another guard in an earlier body
+  ;; expression. Such a read waits for this candidate's exact proof snapshot.
+  (into {}
+        (keep (fn [[sym {:keys [claim stable? unary? useful-plan? projections ctx definition] :as candidate}]]
+                (when (and stable? (or (nil? claim) (:valid? claim))
+                           (not= :trusted (:mode claim)) (or unary? projections)
+                           (or useful-plan? projections) (empty? (candidate-dependencies candidate)))
+                  (let [snapshot (promise)
+                        proofs (reify clojure.lang.ILookup
+                                 (valAt [_ k] (when (and (not= sym k) (contains? candidates k))
+                                                (get @snapshot k)))
+                                 (valAt [_ k absent]
+                                   (if (and (not= sym k) (contains? candidates k))
+                                     (get @snapshot k absent) absent)))
+                        task (FutureTask. ^Callable (bound-fn [] (guard-body-valid? ctx definition opts proofs)))]
+                    (.execute pool task)
+                    [sym [snapshot task]]))))
+        (sort-by key candidates)))
+
+(defn- solve-guards [env opts cache candidates validations]
+  (let [solved (atom {})
         summaries (atom {})
         checked-summaries (volatile! {})
         diagnostics (atom [])
@@ -21994,7 +22049,13 @@
               (let [previous (get (:previous-guard-results cache) sym)
                     valid? (if (boolean? previous)
                              previous
-                             (guard-body-valid? ctx definition opts @checked-summaries))]
+                             (if-let [[snapshot ^FutureTask task] (get validations sym)]
+                               (do (deliver snapshot @checked-summaries)
+                                   ;; The caller can run a queued task if the pool is
+                                   ;; waiting for snapshots later in proof order.
+                                   (.run task)
+                                   (worker-result task))
+                               (guard-body-valid? ctx definition opts @checked-summaries)))]
                 (when validation-results (vswap! validation-results assoc sym valid?))
                 valid?))
             (visit [sym path]
@@ -22005,10 +22066,7 @@
                 :else
                 (when-let [{:keys [claim unary? stable? domain plan useful-plan? arity projections] :as candidate} (get candidates sym)]
                   (let [{:keys [valid? mode target two-sided]} claim
-                        deps (when (not= :trusted mode)
-                               (if projections
-                                 (guards/dependencies plan (map :plan (vals projections)))
-                                 (guards/dependencies plan)))
+                        deps (candidate-dependencies candidate)
                         dependency-error (when (seq deps)
                                            (let [path (conj path sym)]
                                              (some #(#{:recursive :limit} (visit % path)) (sort deps))))]
@@ -22064,6 +22122,15 @@
       (run! #(visit % #{}) (sort (keys candidates)))
       (cond-> {:guards @summaries :diagnostics @diagnostics}
         validation-results (assoc :validation-results @validation-results)))))
+
+(defn- compile-guards [env opts cache]
+  (let [candidates (into {} (keep #(guard-candidate env %)) (:vars env))]
+    (if (and (::parallel-bodies opts) (nil? cache) (>= (count candidates) 128))
+      (let [pool (Executors/newFixedThreadPool (min 8 (.availableProcessors (Runtime/getRuntime))))]
+        (try
+          (solve-guards env opts cache candidates (start-guard-validations pool candidates opts))
+          (finally (.shutdownNow pool))))
+      (solve-guards env opts cache candidates nil))))
 
 ;; ---- infer ----
 
@@ -23408,10 +23475,6 @@
                      form)]
           (infer (if (and without-evidence pos (not (position-covers? pos row col))) without-evidence ctx) form))))))
 
-(defn- completed-file [^Future worker]
-  (try (.get worker)
-       (catch ExecutionException e (throw (.getCause e)))))
-
 (defn- check-file-batch! [^ExecutorService pool files env opts-for]
   ;; Only a miss needs the complete prefix. Previously published signatures
   ;; never change. A probe inherits that prefix and forks only local writes.
@@ -23419,7 +23482,7 @@
         workers (reduce
                  (fn [workers file]
                    (let [previous (peek workers)
-                         prefix (delay (when previous (completed-file previous)) @published)
+                         prefix (delay (when previous (worker-result previous)) @published)
                          task (bound-fn []
                                 (binding [*diags* (atom []) *ignores* (atom [])
                                           *trust* (atom {:cast 0 :any 0 :ignore 0})
@@ -23431,7 +23494,7 @@
                      (conj workers (.submit pool ^Callable task))))
                  [] files)]
     (doseq [worker workers]
-      (let [[diagnostics escapes] (completed-file worker)]
+      (let [[diagnostics escapes] (worker-result worker)]
         (swap! *diags* into diagnostics)
         (when (seq escapes)
           (swap! *trust* update ::escape-sites #(merge-with into % escapes)))))))
@@ -23531,7 +23594,7 @@
         plans (into {} (for [strict-nil [false true]
                              :let [declarations (assoc guard-env :strict-nil strict-nil)]]
                          [strict-nil (into {} (map (fn [[sym v]]
-                                                    [sym (delay (function-type-plan declarations sym v))]))
+                                                    [sym (delay (shared-function-plan declarations opts sym v))]))
                                            (:vars declarations))]))
         guard-env (assoc guard-env ::function-type-plans plans)
         guard-result (compile-guards guard-env opts cache)

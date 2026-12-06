@@ -43,6 +43,11 @@
            (and (string? schema-ns) (not (str/blank? schema-ns)) (not (str/includes? schema-ns "/")))
            (nil? schema-ns)))))
 
+(defn- malli-function-definition? [contract]
+  (and (map? contract) (= :malli-fn (:shape contract))
+       (every? #{:shape :read-schemas? :registry-def} (keys contract))
+       (malli-schema-options? contract)))
+
 (defn- malli-method-definition? [contract]
   (and (map? contract)
        (= :malli-defmethod (:shape contract))
@@ -703,6 +708,22 @@
       (when (and (seq arities) (every? some? bodies))
         (cond-> bodies trailing (conj trailing))))))
 
+(defn malli-function-body [context {:keys [read-schemas?]} registry tail]
+  (let [tail (if (= :sym (:op (first tail))) (next tail) tail)
+        annotated? (= :- (:val (first tail)))
+        schema (when annotated? (second tail))
+        forms (if annotated? (drop 2 tail) tail)
+        read-schema (when read-schemas? (partial malli-schema-type registry context))
+        result (when (and read-schema schema) (read-schema schema))
+        arities (when (or (not annotated?) schema) (malli-arities read-schema forms))
+        attach (fn [params] (cond-> params result (assoc :declared-return-type result)))]
+    (when (seq arities)
+      (let [children (if (= :vector (:op (first arities)))
+                       (update (vec arities) 0 attach)
+                       (when (every? #(= :list (:op %)) arities)
+                         (mapv #(update-in % [:children 0] attach) arities)))]
+        (when (seq children) (into [{:op :sym :val 'clojure.core/fn}] children))))))
+
 (defn- malli-declaration [file form {:keys [private? read-schemas?]} registry]
   (let [[head name & tail] (:children form)
         read-schema (when read-schemas? (partial malli-schema-type registry (malli-type-context file)))
@@ -1143,7 +1164,7 @@
                                          (and (qualified-symbol? sym)
                                               (not= "clojure.core" (namespace sym))
                                               (or (malli-definition? contract) (malli-method-definition? contract)
-                                                  (setting-definition? contract) (endpoint-definition? contract)
+                                                  (malli-function-definition? contract) (setting-definition? contract) (endpoint-definition? contract)
                                                   (arglists-definition? contract)))))
                             config))]
     (if (seq definitions)
@@ -1232,7 +1253,7 @@
               (or (= {:shape :vector-comprehension} contract)
                   (= {:shape :methodical-defmethod} contract)
                   (malli-definition? contract) (malli-method-definition? contract)
-                  (setting-definition? contract) (endpoint-definition? contract)
+                  (malli-function-definition? contract) (setting-definition? contract) (endpoint-definition? contract)
                   (arglists-definition? contract) (named-function-body-definition? contract))
               (assoc acc sym contract)
               (deferred-body-definition? contract)
@@ -1264,6 +1285,7 @@
                                    ", {:shape :arglists-defn :read-schemas? boolean :return-schema-ns string :registry-def qualified/symbol}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
+                                   " {:shape :malli-fn :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :setting-accessors :read-types? boolean},"
                                    " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol :coerce-nil-maps? boolean},"
                                    " {:shape :deferred-body :ret type :loop? boolean},"

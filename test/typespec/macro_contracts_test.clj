@@ -45,6 +45,22 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest malli-functions-use-annotated-parameters-results-and-rest
+  (let [source "(ns app (:require [dsl :as d]))
+(let [f (d/fn :- :int [x :- :int] (inc x))] (f \"wrong\"))
+(d/fn :- :string [x :- :int] (inc x))
+(d/fn :- :int [& xs :- [:+ :int]] (first xs))
+((d/fn :- :int [& xs :- [:+ :int]] (first xs)))
+(let [named (clojure.core/fn [] :outer)]
+  ((d/fn named :- :keyword [] (named))))
+(d/fn :- :int [])"
+        config '{dsl/fn {:shape :malli-fn :read-schemas? true}}
+        result (check/check-files [(parse/parse-string "app.clj" source)]
+                                  {:macro-contracts config :strict-nil true})]
+    (is (= [[2 "TSP2345"] [3 "TSP2322"] [5 "TSP2554"] [8 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest deferred-body-macro-results-are-independent-of-the-delayed-body
   (let [source "(ns app (:require [deferred.api :as d]))
 (let [^String value \"ready\"] (d/submit (inc value)))

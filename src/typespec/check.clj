@@ -5750,7 +5750,7 @@
         ptypes (cond
                  (and single (= (count fixed) (count (:params single)))) (mapv t/union (:params single))
                  contracts (mapv (fn [i] (apply t/union (map #(nth (:params %) i) contracts))) (range (count fixed)))
-                 :else (mapv #(env/pattern-type env file %) fixed))
+                 :else (mapv #(or (:declared-parameter-type %) (env/pattern-type env file %)) fixed))
         c (reduce-kv (fn [c i p]
                        (let [ty (nth ptypes i)
                              bound (cond-> (dissoc (bind-pattern (assoc c ::declared-hint? (nil? contracts)) p ty)
@@ -5767,14 +5767,16 @@
               (update c ::present-map-keys (fnil into #{})
                       (map #(vector map-key-origin (get-in c [:binding-ids %])) names)))
             c)
+        declared-rest (:declared-rest-arity rest)
         rest-of (when (and rest (not kwargs))
                   (if (seq contracts)
                     (apply t/union (mapcat #(concat (drop (count fixed) (:params %))
                                                    (when-let [r (:rest %)] [r])) contracts))
-                    t/unknown))
+                    (or (:rest declared-rest) t/unknown)))
         tail {:t :coll :kind :seq :of rest-of :min-count 1}
         c (if rest
             (bind-pattern c rest (cond kwargs kwargs
+                                       declared-rest (arity-body-tail c (count fixed) declared-rest)
                                        (= t/never rest-of) t/nil-t
                                        (or (empty? contracts)
                                            (some #(= (count fixed) (t/arity-minimum %)) contracts))
@@ -5782,7 +5784,8 @@
                                        :else tail))
             c)
         return-hint (env/hint-type file params)
-        expected-result (or return-hint
+        declared-return (:declared-return-type params)
+        expected-result (or declared-return return-hint
                             (when (and contracts (not (identical? t/unknown (:ret single))))
                               (callback-signature ctx (if single (t/union (:ret single)) (apply t/union (map :ret contracts))))))
         {:keys [forms pre tests]} (env/function-conditions params body)
@@ -5792,14 +5795,17 @@
         c (assoc c :recur-target {:arity (+ (count fixed) (if rest 1 0))})
         result (infer-bound-body c forms expected-result)]
     (when return-hint
-      (coverage/hint! ctx (env/tag-node params) :declared :return result return-hint)
-      (when-let [result-node (last forms)]
-        (check-return! c result-node result return-hint)))
+      (coverage/hint! ctx (env/tag-node params) :declared :return result return-hint))
+    (if declared-return
+      (check-return! c (or (last forms) params) result declared-return "Malli function result")
+      (when (and return-hint (seq forms))
+        (check-return! c (last forms) result return-hint)))
     (cond-> {:params (if (seq contracts)
                        (mapv #(or (env/hint-type file %1) %2) fixed ptypes)
                        ptypes)
              :rest rest-of
-             :ret (or return-hint (if (seq contracts) (eff ctx result) result))}
+             :ret (or declared-return return-hint (if (seq contracts) (eff ctx result) result))}
+      (:rest-min declared-rest) (assoc :rest-min (:rest-min declared-rest))
       kwargs (assoc :kwargs kwargs))))
 
 (defn- callback-branch-shape [ctx {:keys [params fixed rest]}]
@@ -21611,6 +21617,18 @@
                  "macro contract requires a vector of comprehension bindings with :let, :when, or :while modifiers")
         t/unknown)))
 
+(defn- check-malli-function [ctx node args contract]
+  (let [file (:file ctx)
+        context (when (:read-schemas? contract)
+                  (macros/malli-type-context (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])
+                                                        :locals (set (keys (:locals ctx))))))
+        registry (get-in ctx [:env :malli-registries (:registry-def contract)])]
+    (if-let [body (macros/malli-function-body context contract registry args)]
+      (do (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+          (infer-fn ctx (assoc node :children body :synthetic true) nil))
+      (do (report! ctx node "TSP7032" "macro contract requires an optional name and Malli function parameter vectors")
+          t/unknown))))
+
 (defn- check-endpoint-body [ctx head args contract]
   (let [file (:file ctx)
         context (macros/malli-type-context (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])
@@ -22030,6 +22048,7 @@
                               :message "lint-as declaration"}])
           (t/unknown-from :unsupported-macro)))
     :malli-defendpoint (check-endpoint-body ctx head args contract)
+    :malli-fn (check-malli-function ctx node args contract)
     (check-macro-body ctx node args contract)))
 
 (defn- infer-list [ctx node]
@@ -22093,7 +22112,7 @@
                          (when origin
                            (let [original (get macro-contracts origin)]
                              (when (#{:binding-body :expression-args :deferred-body :named-function-body
-                                      :methodical-defmethod} (:shape original)) original)))
+                                      :malli-fn :methodical-defmethod} (:shape original)) original)))
                          (when-let [forwarder (get (:expression-argument-forwarders env) (or origin contract-sym))]
                            (forwarded-expression-contract env forwarder (count args))))
             spec-contract (when-not (:guards-disabled? ctx)

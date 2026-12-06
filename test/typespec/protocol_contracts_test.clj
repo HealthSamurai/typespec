@@ -16,7 +16,7 @@
                       (parse/parse-string "display.clj" provider)]
                      {:track-uses true}))
 
-(deftest reify-checks-object-methods-next-to-protocol-methods
+(deftest native-types-check-object-methods-next-to-protocol-methods
   (let [file (parse/parse-string "object-overrides.clj"
                                 "(ns object-overrides (:require [clojure.spec.alpha :as s]))
 (defprotocol Display (render [this]))
@@ -27,10 +27,18 @@
 (reify Display (render [_] \"ok\") (getClass [_] Object))
 (reify Display (render [_] \"ok\") (clone [_] (inc \"bad\")))
 (extend-type String Display (render [x] x) (toString [_] \"row\"))
-(reify Display (render [_] 42) (toString [_] \"row\"))")
+(reify Display (render [_] 42) (toString [_] \"row\"))
+(deftype Row [] Display (render [_] \"ok\") (toString [_] \"row\"))
+(deftype Bad [] Display (render [_] \"ok\") (toString [_] :bad))
+(defrecord Data [] Display (render [_] \"ok\") (toString [_] \"row\"))
+(defrecord Duplicate [] Display (render [_] \"ok\") (hashCode [_] 1))
+(defn describe [_] \"typed row\")
+(deftype Attached [] Display (render [_] \"ok\") (toString [this] (describe this)))
+(s/fdef describe :args (s/cat :row object_overrides.Attached) :ret string?)")
         diagnostics (:diagnostics (check/check-files [file] {}))]
     (is (= [[5 "TSP2322"] [6 "TSP430-01"] [7 "TSP430-01"]
-            [8 "TSP2345"] [9 "TSP430-01"] [10 "TSP2322"]]
+            [8 "TSP2345"] [9 "TSP430-01"] [10 "TSP2322"]
+            [12 "TSP2322"] [14 "TSP430-01"]]
            (mapv (juxt (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))
     (is (re-find #"Object\.toString" (:message (first diagnostics) "")))))

@@ -20554,7 +20554,7 @@
                                              (update :params #(mapv (fn [type] (solver/substitute type {id receiver})) %))
                                              (update :ret solver/substitute {id receiver}))))))))
 
-(declare ^:private check-reify-object-method!)
+(declare ^:private check-object-override!)
 
 (defn- check-protocol-group [ctx protocol methods receiver form-kind & [extension-class]]
   (let [full (qualified-var (:file ctx) (:val protocol))
@@ -20569,7 +20569,13 @@
                       {:keys [var] allowed :arities :as declaration} (get declared method-name)
                       origin (contract-origin declaration "protocol method declaration")]]
           (if-not (and var (seq arities))
-            (when-not (and (= :reify form-kind) (check-reify-object-method! ctx method arities receiver))
+            (when-not (and (#{:reify :record :deftype} form-kind)
+                           ;; defrecord generates these Object implementations itself.
+                           (not (and (= :record form-kind) (#{'equals 'hashCode} method-name)))
+                           (check-object-override! ctx method arities
+                                                   (or receiver
+                                                       (when (#{:record :deftype} form-kind)
+                                                         (some-> (:enclosing-source-class ctx) t/class-type)))))
               (report! ctx (or method form) "TSP430-01"
                        (str "invalid method " (parse/unparse method) " for protocol " full)))
             (do
@@ -20721,7 +20727,7 @@
     (check-protocol-body ctx method fixed body params expected receiver)
     (when callback (vreset! (:checked? callback) true))))
 
-(def ^:private reify-object-methods
+(def ^:private object-override-signatures
   (delay (into {}
                (keep (fn [^Method method]
                        (let [modifiers (.getModifiers method)]
@@ -20732,9 +20738,9 @@
                              :ret (.getName (.getReturnType method))}]))))
                (.getDeclaredMethods Object))))
 
-(defn- check-reify-object-method! [ctx method arities receiver]
+(defn- check-object-override! [ctx method arities receiver]
   (when (and (= :sym (:op method)) (= 1 (count arities)))
-    (when-let [overload (get @reify-object-methods (:val method))]
+    (when-let [overload (get @object-override-signatures (:val method))]
       (let [arity (first arities)
             {:keys [fixed rest]} (env/split-params (:params arity))]
         (when (and (seq fixed) (nil? rest)

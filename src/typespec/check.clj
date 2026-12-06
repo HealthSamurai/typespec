@@ -4740,7 +4740,7 @@
 
 (defn- inferred-return-type [ctx form result]
   (let [result (dissoc result :fresh)]
-    (if (and (= 'case (builtin-head ctx form))
+    (if (and (#{'case 'if 'if-not} (builtin-head ctx form))
              (finite-literal-type? result #(or (nil? %) (keyword? %))))
       result
       (widen result true))))

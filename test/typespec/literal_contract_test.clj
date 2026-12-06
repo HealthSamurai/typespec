@@ -111,3 +111,19 @@
         check #(check/check-files [file] {})]
     (is (= (select-keys (check) [:diagnostics :types :trust])
            (select-keys (check) [:diagnostics :types :trust])))))
+
+(deftest inferred-if-returns-retain-finite-keyword-alternatives
+  (let [result (checked "(defn permission [present] (if present :yes :no))
+(defn changed-permission [present] (if present :yes :unset))
+(s/fdef permissions :args (s/cat :present any?)
+  :ret (s/map-of #{:setting :monitoring} #{:yes :no}))
+(defn permissions [present]
+  {:setting (permission present) :monitoring (permission present)})
+(s/fdef invalid-permissions :args (s/cat :present any?)
+  :ret (s/map-of #{:setting :monitoring} #{:yes :no}))
+(defn invalid-permissions [present]
+  {:setting (changed-permission present) :monitoring (permission present)})")
+        diagnostics (:diagnostics result)]
+    (is (= [[14 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))

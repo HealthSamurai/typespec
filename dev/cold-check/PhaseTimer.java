@@ -21,6 +21,7 @@ public final class PhaseTimer implements ClassFileTransformer {
         Map.entry("typespec/check$private_argument_inputs", "private-inputs"),
         Map.entry("typespec/check$check_source_file_BANG_", "body-thread-time"),
         Map.entry("typespec/check$preview_source_file", "body-thread-time"),
+        Map.entry("typespec/check$preview_source_chunk", "body-thread-time"),
         Map.entry("typespec/check$check_files_parallel_BANG_", "parallel-body-wall"),
         Map.entry("typespec/main$check_report", "report"),
         Map.entry("clojure/data/json$write_str", "serialize"));

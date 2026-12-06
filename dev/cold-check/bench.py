@@ -32,6 +32,13 @@ src = a.root / a.source
 files = sorted(f for f in src.rglob("*") if f.suffix in (".clj", ".cljc")) if src.is_dir() else [src]
 if a.config and a.config.resolve() == Path(__file__).with_name("metabase.edn").resolve():
     head = subprocess.check_output(["git", "-C", str(a.root), "rev-parse", "HEAD"], text=True).strip()
+    tracked = subprocess.check_output(
+        ["git", "-C", str(a.root), "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", a.source]
+    ).decode().split("\0")
+    sources = {str(f.relative_to(a.root)) for f in files}
+    if sources != {path for path in tracked if path.endswith((".clj", ".cljc"))}:
+        raise ValueError("Source paths differ from the committed tree")
+    subprocess.run(["git", "-C", str(a.root), "diff", "--quiet", "HEAD", "--", a.source], check=True)
     if head != "41c8541962e84ce7e3202d01875c0c56ff8d407f" or len(files) != 1966:
         raise ValueError(f"Unexpected Metabase fixture: {head}, {len(files)} source files")
 manifest = {

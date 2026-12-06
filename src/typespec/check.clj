@@ -30,6 +30,7 @@
   (:import [clojure.lang Reflector]
            [java.lang.reflect Method Modifier]
            [java.util ArrayDeque IdentityHashMap]
+           [java.util.concurrent.atomic LongAdder]
            [java.util.concurrent Callable ExecutionException ExecutorService Executors Future FutureTask]
            [java.util.regex Pattern]))
 
@@ -48,6 +49,8 @@
 (def ^:dynamic ^:private *return-events* nil)
 (def ^:dynamic ^:private *ordered-reduction* false)
 (def ^:dynamic ^:private *nested-definition* nil)
+(def ^:dynamic ^:private *return-stats* nil)
+(def ^:dynamic ^:private *guard-validation* false)
 (def ^:dynamic ^:private *batch-returns* nil)
 
 (def ^:private map-path-budget 256)
@@ -5481,6 +5484,11 @@
                              (or (not (:printed? saved)) (= t/*cur-ns* (:ns saved)))
                              (every? (fn [[k proof]] (identical? (guards/summary env k) proof)) (:proofs saved)))
                     (replay-return-events @*rets* (:events saved)))]
+      (when *return-stats*
+        (let [counter (cond (not returns) :computed
+                            (and (not *guard-validation*) (:guard-validation saved)) :from-guard
+                            :else :reused)]
+          (.increment ^LongAdder (get *return-stats* counter))))
       (if returns
         (do (reset! *rets* returns)
             (when *return-events* (.addAll ^java.util.ArrayList *return-events* (:events saved)))
@@ -5497,7 +5505,7 @@
           (when *return-events* (.addAll ^java.util.ArrayList *return-events* events))
           (when (and (not @definition?) (every? true? (map identical? before (observed-inference-state))))
             (vreset! entry {:mode mode :printed? @printed? :ns t/*cur-ns*
-                            :proofs @proofs :events events :result result}))
+                            :proofs @proofs :events events :result result :guard-validation *guard-validation*}))
           result)))))
 
 (defn- function-type-plan [env sym v]
@@ -22076,7 +22084,7 @@
                   :useful-plan? useful-plan? :arity (count inputs) :projections (not-empty projections)}]))))))
 
 (defn- guard-body-valid? [ctx definition opts checked-summaries]
-  (binding [*diags* (atom []) *types* nil *ignores* (atom []) *rets* (atom {})
+  (binding [*guard-validation* true *diags* (atom []) *types* nil *ignores* (atom []) *rets* (atom {})
             *trust* (atom {:cast 0 :any 0 :ignore 0})]
     (check-defn (-> ctx (assoc :opts (assoc opts :strict false)) (assoc-in [:env :guards] checked-summaries)) definition)
     (not-any? #(= :error (:severity %)) @*diags*)))
@@ -23563,40 +23571,48 @@
 (defn- check-source-file! [file env opts]
   (visit-source-forms! file env opts infer))
 
-(defn- preview-source-file [file env opts prefix]
+(defn- source-chunks [file env opts]
   (let [forms (java.util.ArrayList.)]
-    (binding [*rets* (atom prefix) *batch-returns* prefix *ignores* (atom [])]
-      (visit-source-forms!
-       file env opts
-       (fn [ctx form]
-         (binding [*return-events* (java.util.ArrayList.) *diags* (atom [])
-                   *trust* (atom {:cast 0 :any 0 :ignore 0})]
-           (infer ctx form)
-           (.add forms [ctx form *return-events* @*diags* (::escape-sites @*trust*)])))))
-    forms))
+    (visit-source-forms! file env opts #(.add forms [%1 %2]))
+    (partition-all 12 forms)))
+
+(defn- preview-source-chunk [chunk prefix]
+  (binding [*rets* (atom prefix) *batch-returns* prefix *ignores* (atom [])
+            t/*cur-ns* (get-in (ffirst chunk) [:file :ns])]
+    (mapv (fn [[ctx form]]
+            (binding [*return-events* (java.util.ArrayList.) *diags* (atom [])
+                      *trust* (atom {:cast 0 :any 0 :ignore 0})]
+              (infer ctx form)
+              [ctx form *return-events* @*diags* (::escape-sites @*trust*)]))
+          chunk)))
+
+(defn- publish-chunk! [worker fallback-count]
+  (doseq [[ctx form events diagnostics escapes] (worker-result worker)]
+    (if-let [returns (replay-return-events @*rets* events)]
+      (do (reset! *rets* returns)
+          (swap! *diags* into diagnostics)
+          (when (seq escapes)
+            (swap! *trust* update ::escape-sites #(merge-with into % escapes))))
+      ;; A different recursive return or an observable cache miss needs the
+      ;; original sequential context for just this form.
+      (binding [t/*cur-ns* (get-in ctx [:file :ns])]
+        (vswap! fallback-count inc)
+        (infer ctx form)))))
 
 (defn- check-files-parallel! [files env opts-for]
   (let [threads (min 8 (.availableProcessors (Runtime/getRuntime)))
         pool (Executors/newFixedThreadPool threads)
+        window (* 8 threads)
+        pending (ArrayDeque.)
+        published *rets*
         fallback-count (volatile! 0)]
     (try
-      (doseq [batch (partition-all (* 4 threads) files)]
-        (let [prefix @*rets*
-              workers (mapv (fn [file]
-                              (let [^Callable task (bound-fn [] (preview-source-file file env (opts-for file) prefix))]
-                                (.submit pool task)))
-                            batch)]
-          (doseq [[file worker] (map vector batch workers)]
-            (binding [t/*cur-ns* (:ns file)]
-              (doseq [[ctx form events diagnostics escapes] (worker-result worker)]
-                (if-let [returns (replay-return-events @*rets* events)]
-                  (do (reset! *rets* returns)
-                      (swap! *diags* into diagnostics)
-                      (when (seq escapes)
-                        (swap! *trust* update ::escape-sites #(merge-with into % escapes))))
-                  ;; A different recursive return or an observable cache miss
-                  ;; needs the original sequential context for just this form.
-                  (do (vswap! fallback-count inc) (infer ctx form))))))))
+      (doseq [file files, chunk (source-chunks file env (opts-for file))]
+        (when (= window (.size pending))
+          (publish-chunk! (.removeFirst pending) fallback-count))
+        (let [^Callable task (bound-fn [] (preview-source-chunk chunk @published))]
+          (.addLast pending (.submit pool task))))
+      (doseq [worker pending] (publish-chunk! worker fallback-count))
       (when (Boolean/getBoolean "typespec.profile")
         (binding [*out* *err*] (println "Sequential fallback forms:" @fallback-count)))
       (finally (.shutdownNow pool)))))
@@ -23826,5 +23842,11 @@
 (defn check-files
   "Checks parsed files. With ::diagnostics-only, omit expression types and the signature index."
   [files opts]
-  (binding [t/*class-resolutions* (atom {})]
-    (check-files-with-class-resolutions files opts)))
+  (binding [t/*class-resolutions* (atom {})
+            *return-stats* (when (Boolean/getBoolean "typespec.profile")
+                             (into {} (map (fn [k] [k (LongAdder.)]) [:computed :reused :from-guard])))]
+    (let [result (check-files-with-class-resolutions files opts)]
+      (when *return-stats*
+        (binding [*out* *err*]
+          (println "Function inference:" (update-vals *return-stats* #(.sum ^LongAdder %)))))
+      result)))

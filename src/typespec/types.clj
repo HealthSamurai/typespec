@@ -1417,7 +1417,12 @@
                                    (map-sub? env {:map-index s} t)
                                    (and (empty? (:req t))
                                         (or (not (closed-keys? t))
-                                            (= 0 (:max-count s))))))
+                                            (= 0 (:max-count s))
+                                            (and (not (or *preserve-map-keys* *contract-subtyping*))
+                                                 (= unknown (:k s) (:v s))
+                                                 (<= (first (length/bounds s))
+                                                     (count (remove #{never} (vals (:opt t)))))
+                                                 (inconclusive! :map-entries))))))
                        :class (if-let [cname (:jvm-class s)]
                                 (class-sub? cname (:name t))
                                 (prim-is-class? :map (:name t)))

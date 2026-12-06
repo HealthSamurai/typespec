@@ -16652,6 +16652,19 @@
           [input t/never]
           splits))
 
+(defn- entry-projection-parts [env index split input]
+  (let [members (t/members env input)]
+    (if (<= (bounded-count (inc map-path-budget) members) map-path-budget)
+      (let [parts (map (fn [member]
+                         (if (:map-entry? member)
+                           (split-map-entry-position split index member)
+                           [member member]))
+                       members)]
+        (mapv (fn [position]
+                (t/with-assumption (apply t/union (map position parts)) (t/assumption input)))
+              [first second]))
+      [input input])))
+
 (defn- filter-splitter [ctx f]
   (let [env (:env ctx)
         sym (guard-symbol ctx f)
@@ -16662,6 +16675,17 @@
 
       (= :kw (:op f))
       (partial keyword-predicate-parts ctx (:val f))
+
+      (and (= :list (:op f)) (= 3 (count (:children f)))
+           (= 'clojure.core/comp (guard-symbol ctx combination))
+           (empty? (:directives combination)) (not (env/tag-node combination))
+           (stable-collection-callable? ctx 'clojure.core/comp)
+           (<= (bounded-count (inc map-path-budget) (tree-seq (comp seq :children) :children f))
+               map-path-budget))
+      (let [[predicate projection] (args-of f)]
+        (when-some [index (entry-callback-index ctx projection)]
+          (when-let [split (filter-splitter ctx predicate)]
+            (partial entry-projection-parts env index split))))
 
       (and (= :list (:op f))
            (= 'clojure.core/every-pred (guard-symbol ctx combination))

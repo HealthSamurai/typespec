@@ -3293,6 +3293,18 @@
       (is (= :mismatch (:status (t/contract-sub-result (t/prim :map) row))))
       (is (= :mismatch (:status (t/sub-result {:strict-nil true} optional-root row)))))))
 
+(deftest unclassified-dictionary-entries-do-not-prove-closed-row-mismatches
+  (let [row (assoc (map-type {} {:enabled (t/prim :boolean)})
+                   :complete-keys? true :exact-keys? true)
+        opaque {:t :map-of :k t/unknown :v t/unknown :min-count 1}]
+    (is (= {:status :inconclusive :reasons #{:map-entries}} (t/sub-result {} opaque row)))
+    (is (= :mismatch (:status (t/contract-sub-result opaque row))))
+    (is (= :mismatch (:status (t/sub-result {} (assoc opaque :min-count 2) row))))
+    (is (= :mismatch (:status (t/sub-result {} (assoc opaque :k (t/lit :other)) row))))
+    (is (= :mismatch (:status (t/sub-result {} (t/union opaque t/nil-t) row))))
+    (is (= :mismatch (:status (t/sub-result {} (t/union (assoc opaque :max-count 1) t/nil-t)
+                                           (assoc row :checked-map-count? true)))))))
+
 (deftest literal-map-guards-narrow-the-lookup-key
   (let [file (parse/parse-string "flags.clj" "(ns flags (:require [clojure.spec.alpha :as s]))
 (def flags {:a :a-active :b false :c nil})

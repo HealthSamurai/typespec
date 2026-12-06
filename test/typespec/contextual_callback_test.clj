@@ -2995,3 +2995,30 @@
   (is (every? nil? [(bases Object) (supers Runnable) (apply bases [nil]) (apply supers [nil])]))
   (is (thrown? ClassCastException (apply bases [:not-a-class])))
   (is (thrown? ClassCastException (apply supers ["not a class"]))))
+
+(deftest predicates-on-entry-projections-refine-filtered-map-types
+  (let [definitions "(s/def ::nullable-text (s/map-of keyword? (s/nilable string?)))
+(s/def ::text (s/map-of keyword? string?))
+(s/def ::earliest (s/nilable string?))
+(s/def ::raw-stats (s/keys :opt-un [::earliest]))
+(s/def :output/earliest string?)
+(s/def ::stats (s/keys :opt-un [:output/earliest]))
+(s/fdef clean-stats :args (s/cat :stats ::raw-stats) :ret (s/nilable ::stats))
+(s/fdef clean :args (s/cat :input ::nullable-text) :ret ::text)
+"
+        check (fn [body] (codes (check-source (str definitions body) {:strict-nil true})))]
+    (is (empty? (check "(defn clean-stats [stats]
+  (not-empty (into {} (remove (comp nil? val)) (select-keys stats [:earliest]))))
+(defn clean [input] (into {} (filter (comp some? val) input)))")))
+    (is (= ["TSP2322"] (check "(defn clean [input]
+  (into {} (remove (comp nil? key)) input))")))
+    (is (= ["TSP2322"] (check "(defn clean [input]
+  (let [val (constantly :value)] (into {} (remove (comp nil? val)) input)))")))
+    (is (= ["TSP210-01" "TSP210-01"] (check "(defn clean [input]
+  (with-redefs [clojure.core/val (constantly :value)]
+    (into {} (remove (comp nil? val)) input)))")))
+    (is (= ["TSP2322"] (check "(defn clean [input]
+  (let [comp (fn [& _] (constantly false))] (into {} (remove (comp nil? val)) input)))"))))
+  (is (= ["TSP2345"]
+         (codes (check-source "(mapv name (keys (into {} (remove (comp string? key)) {42 nil :ok false})))"))))
+  (is (= {:retained false} (into {} (remove (comp nil? val)) {:retained false :omitted nil}))))

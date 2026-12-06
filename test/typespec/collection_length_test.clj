@@ -5868,6 +5868,21 @@
         (pr-str issues))
     (is (= "1" (main/type-at result "client.clj" 11 1)))))
 
+(deftest coll-guard-skips-scalar-leaves-during-tree-traversal
+  (let [file (parse/parse-string "walk.clj" "(ns walk)
+(tree-seq coll? seq [\"leaf\" [1]])
+(map inc (filter coll? [1 \"leaf\"]))
+(tree-seq coll? (constantly 42) [\"leaf\"])
+(let [coll? (constantly true)] (tree-seq coll? seq [\"leaf\"]))")
+        result (check/check-files [file] {})
+        diagnostics (:diagnostics result)]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))
+    (is (= "(s/coll-of t/never :kind seq? :max-count 0)" (main/type-at result "walk.clj" 3 1))))
+  (is (= [["leaf" [1]] "leaf" [1] 1]
+         (vec (tree-seq coll? seq ["leaf" [1]])))))
+
 (deftest spec-count-uses-an-upper-bound-on-counted-inputs
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::one (s/coll-of int? :count 1))

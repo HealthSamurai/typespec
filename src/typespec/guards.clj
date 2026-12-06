@@ -34,6 +34,7 @@
   (cond
     (= 'clojure.core/some? head) [:nil false]
     (= 'clojure.core/nil? head) [:nil true]
+    (= 'clojure.core/coll? head) [:class "clojure.lang.IPersistentCollection"]
     (predicates head) [:predicate head]))
 
 (defn- supported-body? [body unsupported?]
@@ -497,7 +498,9 @@
       (= "java.lang.Object" class-name) [leaf (if (vague-tags (:t leaf)) t/nil-t t/never)]
       (and actual (.isAssignableFrom expected actual)) [leaf t/never]
       (and actual (or (= :lit (:t leaf)) (disjoint-guard-classes? actual expected))) [t/never leaf]
-      (and (or (= :class (:t leaf)) (#{:string :keyword :boolean :symbol} (:name target)))
+      (and (or (= :class (:t leaf))
+                (= "clojure.lang.IPersistentCollection" class-name)
+                (#{:string :keyword :boolean :symbol} (:name target)))
            (proves? env leaf target)) [leaf t/never]
       (#{:coll :map :map-of} (:t leaf)) [leaf leaf]
       :else [target leaf])))

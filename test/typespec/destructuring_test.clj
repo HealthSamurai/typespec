@@ -445,6 +445,32 @@
         issues (:diagnostics (check/check-files [api client] {}))]
     (is (= [[9 "TSP2345"] [12 "TSP2345"]] (locations issues)) (pr-str issues))))
 
+(deftest comprehension-guards-refine-saved-conditional-results
+  (let [source (parse/parse-string "flow.clj" "(ns flow (:require [clojure.spec.alpha :as s]))
+(s/def ::sources (s/coll-of (s/nilable string?)))
+(defn accept {:t/sig '[(t/or string? vector?) :-> any?]} [value] value)
+(s/fdef checked :args (s/cat :items ::sources :flag boolean?) :ret any?)
+(defn checked [items flag]
+  (for [item items :let [out (cond flag [item] :else item)] :when item] (accept out)))
+(s/fdef unchecked :args (s/cat :items ::sources :flag boolean?) :ret any?)
+(defn unchecked [items flag]
+  (for [item items :let [out (cond flag [item] :else item)] :when (some? flag)] (accept out)))
+(s/fdef shadowed :args (s/cat :items ::sources :flag boolean?) :ret any?)
+(defn shadowed [items flag]
+  (for [item items :let [out (if flag [item] item)
+                        item \"new\"] :when item] (accept out)))
+(s/fdef omitted :args (s/cat :items ::sources :flag boolean?) :ret any?)
+(defn omitted [items flag]
+  (for [item items :let [out (cond flag item)] :when item] (accept out)))
+(s/fdef wrong :args (s/cat :items ::sources :flag boolean?) :ret any?)
+(defn wrong [items flag]
+  (for [item items :let [out (if flag 42 item)] :when item] (accept out)))")]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [diagnostics (:diagnostics (check/check-files [source] opts))]
+        (is (= [[9 "TSP2531"] [13 "TSP2531"] [16 "TSP2531"] [19 "TSP2345"]]
+               (locations diagnostics))
+            (pr-str diagnostics))))))
+
 (deftest comprehensions-reject-proven-non-seqable-sources
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef source :args (s/cat :text? boolean?) :ret (s/or :values (s/coll-of string? :kind vector?) :invalid boolean?))

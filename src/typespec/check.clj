@@ -722,6 +722,21 @@
              (contains? (:locals ctx) (:val node)))
     (:val node)))
 
+(defn- local-type [ctx sym]
+  (let [type (get-in ctx [:locals sym])
+        dependencies (when (and (::conditional-non-nil ctx) (not (:guards-disabled? ctx)))
+                       (get (::conditional-non-nil ctx) (get-in ctx [:binding-ids sym])))]
+    ;; A saved conditional can only yield one of its original branch values.
+    (if (and dependencies
+             (let [env (assoc (:env ctx) :strict-nil true)]
+               (every? (fn [[local id]]
+                         (and (= id (get-in ctx [:binding-ids local]))
+                              (every? #(and (not (t/may-be-nil-leaf? %)) (t/sub? env % t/some-t))
+                                      (t/members env (get-in ctx [:locals local])))))
+                       dependencies)))
+      (t/non-nil-leaf (t/remove-nil (:env ctx) type))
+      type)))
+
 (defn- local-index-pair [ctx source index]
   (when-not (or (env/tag-node source) (env/tag-node index))
     (let [bindings (:binding-ids ctx)
@@ -1015,7 +1030,7 @@
 (defn- stable-path [ctx node]
   (when (and (empty? (:directives node)) (not (env/tag-node node)))
     (if-let [sym (plain-local ctx node)]
-      (let [ty (get-in ctx [:locals sym])
+      (let [ty (local-type ctx sym)
             {:keys [origin path type binding-id]} (get-in ctx [:projections sym])]
         (if (and origin (= type ty) (= binding-id (get-in ctx [:binding-ids sym])))
           {:origin origin :path path :type (get-in ctx [:origins origin])}
@@ -5681,6 +5696,40 @@
 (defn- call-success-context [ctx node]
   (-> ctx (objects-success-context node) (java-success-context node) (checked-call-success-context node)))
 
+(declare ^:private stable-proof-head)
+
+(defn- conditional-non-nil-dependencies [ctx node]
+  (when (and (= :list (:op node)) (not (:guards-disabled? ctx))
+             (not (::opaque-root-redefs? ctx)) (not (:enclosing-source-class ctx)))
+    (let [[operator & parts] (:children node)
+          raw (:val operator)
+          branches (when (symbol? raw)
+                     (case (name raw)
+                       "if" (when (and (= 3 (count parts)) (= 'if (builtin-head ctx node)))
+                              (rest parts))
+                       "cond" (let [size (count parts)]
+                                (when (and (<= 2 size 16) (even? size)
+                                           (= 'clojure.core/cond (stable-proof-head ctx node)))
+                                  (let [last-test (nth parts (- size 2))]
+                                    (when (and (literal-node? last-test) (:val last-test))
+                                      (take-nth 2 (rest parts))))))
+                       nil))
+          dependencies (reduce (fn [deps branch]
+                                 (cond
+                                   (or (and (literal-node? branch) (not= :nil (:op branch)))
+                                       (and (#{:vector :map :set} (:op branch))
+                                            (empty? (:directives branch)) (not (env/tag-node branch))))
+                                   deps
+                                   (not (env/tag-node branch))
+                                   (if-let [local (plain-local ctx branch)]
+                                     (if-let [id (get-in ctx [:binding-ids local])]
+                                       (assoc deps local id)
+                                       (reduced nil))
+                                     (reduced nil))
+                                   :else (reduced nil)))
+                               {} branches)]
+      (not-empty dependencies))))
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -5705,6 +5754,9 @@
                   _ (when on-init (on-init ctx p init ty))
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
+                  non-nil-deps (when (and sym (#{:union :unknown} (:t ty))
+                                          (empty? (:directives p)) (not (env/tag-node p)))
+                                 (conditional-non-nil-dependencies ctx init))
                   compiler-class (when (and sym (not (env/tag-node p))) (compiler-value-class ctx init))
                   scoped-class? (and compiler-class
                                      (or (logical-compiler-form? ctx init)
@@ -5716,6 +5768,7 @@
               (cond-> ctx'
                 (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
                 captured (assoc-in [:conditions sym] captured)
+                non-nil-deps (assoc-in [::conditional-non-nil (get-in ctx' [:binding-ids sym])] non-nil-deps)
                 compiler-class (assoc-in [:compiler-local-classes sym] compiler-class)
                 scoped-class? (update ::compiler-receiver-hints (fnil conj #{}) sym)
                 (and sym (compiler-knows? ctx init)) (update :hinted (fnil conj #{}) sym))))
@@ -22435,7 +22488,7 @@
     :sym (let [s (:val node)
                cname (java-static? ctx s)
                class-name (class-symbol-name ctx node)]
-           (cond (contains? (:locals ctx) s) (get-in ctx [:locals s])
+           (cond (contains? (:locals ctx) s) (local-type ctx s)
                  class-name (class-object-type class-name)
                  cname (let [{:keys [field reason]} (java/field-contract cname (name s) true)]
                          (when reason (unavailable-java-contract! ctx node cname reason))

@@ -3320,11 +3320,12 @@
          (some-> ^Class (t/load-class (:name right)) .isInterface))))
 
 (defn- hint-conflicts? [env actual hint]
-  (not-any? (fn [member]
-              (or (t/sub? env member hint)
-                  (and (not (::t/exact-jvm-class (meta member))) (t/sub? env hint member))
-                  (java-hint-overlap? member hint)))
-            (t/members env actual)))
+  (let [hint (dissoc hint :platform)]
+    (not-any? (fn [member]
+                (or (t/sub? env member hint)
+                    (and (not (::t/exact-jvm-class (meta member))) (t/sub? env hint member))
+                    (java-hint-overlap? member hint)))
+              (t/members env actual))))
 
 (defn- check-resolved-hint! [ctx tag h actual what role]
   (let [env (:env ctx)
@@ -3434,7 +3435,12 @@
                    (every? #(t/sub? env % hint) present)) original
               (and nil-member (= :any (:t hint))) original
               (and (nil? nil-member) (not (:platform original))
-                   (or (:non-nil? original) (::java-non-null (meta original))))
+                   (or (:non-nil? original) (::java-non-null (meta original))
+                       (and (:strict-nil env) (seq present)
+                            (every? #(case (:t %)
+                                       (:lit :prim :class :coll :map :map-of :fn :atom :volatile :some) true
+                                       false)
+                                    present))))
               (with-meta (dissoc hint :platform)
                 (cond-> (meta original) (not= (:name original) (:name hint)) (dissoc ::t/exact-jvm-class)))
               (nil? nil-member) hint

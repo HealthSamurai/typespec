@@ -2417,6 +2417,22 @@
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
         (pr-str issues))))
 
+(deftest a-narrower-jvm-tag-preserves-proven-presence
+  (let [file (parse/parse-string "narrow-hints.clj" "(ns narrow-hints)
+(defn present [^CharSequence x]
+  (when x (.length ^String x)))
+(defn unchecked [^CharSequence x]
+  (.length ^String x))
+(defn numeric [^java.sql.ResultSet rows value]
+  (when (and rows (number? value))
+    (let [^Integer i (inc value)] (.getObject rows i))))
+(defn incompatible [^CharSequence x]
+  (when x (.intValue ^Integer x)))")
+        errors (filter #(= :error (:severity %)) (:diagnostics (check/check-files [file] {:strict-nil true})))]
+    (is (= [[5 "TSP2531"] [10 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str errors))))
+
 (deftest stable-hinted-literal-vars-retain-non-nullness
   (let [provider (parse/parse-string "provider.clj" "(ns provider)
 (def ^String title \"Sample Database\")

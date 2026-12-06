@@ -2369,3 +2369,33 @@
     (is (= [[4 "TSP2345"] [5 "TSP2339"]]
            (mapv (juxt (comp :row :pos) :code) errors))
         (pr-str diagnostics))))
+
+(deftest jdbc-metadata-and-generated-keys-have-resource-results
+  (let [file (parse/parse-string "metadata.clj" "(ns metadata)
+(defn count-table-columns [^java.sql.DatabaseMetaData meta]
+  (when meta
+    (with-open [rows (.getTables meta nil nil \"ACCOUNTS\" nil)]
+      (.getColumnCount (.getMetaData rows)))))
+(defn generated [^java.sql.Statement stmt]
+  (when stmt (with-open [rs (.getGeneratedKeys stmt)] (.next rs))))
+(defn optional-current [^java.sql.Statement stmt]
+  (when stmt (.next (.getResultSet stmt))))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[9 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))
+
+(deftest stable-hinted-literal-vars-retain-non-nullness
+  (let [provider (parse/parse-string "provider.clj" "(ns provider)
+(def ^String title \"Sample Database\")
+(def ^String absent nil)
+(def ^String replaced \"original\")
+(defn replace-root [] (alter-var-root #'replaced (constantly nil)))")
+        consumer (parse/parse-string "consumer.clj" "(ns consumer (:require [provider :as p]))
+(.length p/title)
+(.length p/absent)
+(.length p/replaced)")
+        issues (:diagnostics (check/check-files [provider consumer] {:strict-nil true}))]
+    (is (= [[3 "TSP2531"] [4 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))

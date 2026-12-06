@@ -134,9 +134,19 @@
                     ["java.lang.String" "int" "int" "int"]}
     "getMetaData" #{[]}}
    java.sql.Statement
-   {"executeQuery" #{["java.lang.String"]}}
+   {"executeQuery" #{["java.lang.String"]}
+    "getGeneratedKeys" #{[]}}
    java.sql.PreparedStatement
-   {"executeQuery" #{[]}}})
+   {"executeQuery" #{[]}}
+   java.sql.DatabaseMetaData
+   {"getTables" #{["java.lang.String" "java.lang.String" "java.lang.String" "[Ljava.lang.String;"]}
+    "getPrimaryKeys" #{["java.lang.String" "java.lang.String" "java.lang.String"]}
+    "getIndexInfo" #{["java.lang.String" "java.lang.String" "java.lang.String" "boolean" "boolean"]}
+    "getCatalogs" #{[]}}
+   java.sql.ResultSet
+   {"getMetaData" #{[]}}
+   java.sql.Clob
+   {"getCharacterStream" #{[] ["long" "long"]}}})
 
 (defn- with-signature-nullness [signature ^Executable executable]
   (try

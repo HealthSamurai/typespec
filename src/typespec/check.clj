@@ -5309,6 +5309,10 @@
               (when-let [type (regex-initializer-type ctx sym regex-initializer)]
                 (if-let [expected (:type hint)] (with-java-return-facts (:env ctx) type expected) type)))
             (proven-java-root-type ctx sym hint)
+            (when (and (= :lit (:t literal-root)) (:platform (:type hint)) (:strict-nil (:opts ctx))
+                       (not (:guards-disabled? ctx)) (env/stable-var-initializer (:env ctx) sym)
+                       (t/sub? (:env ctx) literal-root (dissoc (:type hint) :platform)))
+              (dissoc (:type hint) :platform))
             (:type hint)
             (when (and (not rewritten?) (not (:guards-disabled? ctx)))
               (or literal-root

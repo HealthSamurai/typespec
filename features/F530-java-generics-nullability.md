@@ -114,6 +114,12 @@ Java `Stream<T>` тоже передаёт тип элемента через `.
 Для `Statement.getResultSet` и `Driver.connect` возможность `nil` сохраняется.
 [Контракт Connection](https://docs.oracle.com/en/java/javase/21/docs/api/java.sql/java/sql/Connection.html)
 [Контракт Statement](https://docs.oracle.com/en/java/javase/21/docs/api/java.sql/java/sql/Statement.html)
+Типы результатов `getTables`, `getPrimaryKeys`, `getIndexInfo`, `getCatalogs`,
+`ResultSet.getMetaData`, `Statement.getGeneratedKeys` и `Clob.getCharacterStream`
+также исключают `nil` после успешного вызова.
+Стабильный Var с JVM-подсказкой и совместимым ненулевым литералом сохраняет
+ненулевой тип при чтении из другого namespace.
+[Контракт DatabaseMetaData](https://docs.oracle.com/en/java/javase/21/docs/api/java.sql/java/sql/DatabaseMetaData.html)
 `Future.get()` и `Future.get(long, TimeUnit)` используют известный тип
 успешного результата `future` или `future-call`. Совместимый hint
 `^Future` сохраняет его при вызове из другого namespace.

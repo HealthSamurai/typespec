@@ -898,6 +898,25 @@
     (is (= [["TSP2345" [:user :active]]] (mapv (juxt :code :type-path) issues)) (pr-str issues))
     (is (re-find #"at \[:user :active\]" (:message (first issues))))))
 
+(deftest sourced-try-wrappers-check-body-and-catch-fallback
+  (let [file (parse/parse-string "wrapper.clj"
+                                "(ns wrapper)
+(defmacro safe [& body] `(try ~@body (catch Exception e# (if (ex-data e#) nil (throw e#)))))
+(safe :ok)
+(safe (inc :wrong))
+(let [e (Error.)] (safe (throw e)))
+(loop [] (safe (recur)))
+(defmacro other [& body] `(try ~@body (catch Exception e# :other)))
+(other (inc :wrong))
+(defmacro malformed [& body] `(try ~@body (catch Exception e nil)))
+(malformed :wrong)")
+        result (check/check-files [file] {})
+        issues (:diagnostics result)]
+    (is (= [[4 "TSP2345"] [6 "TSP420-02"] [8 "TSP7031"] [10 "TSP7031"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "(s/nilable :ok)" (main/type-at result "wrapper.clj" 3 1)))))
+
 (deftest malli-schema-and-ref-wrappers-preserve-cross-namespace-contracts
   (let [schemas (parse/parse-string "rules.clj"
                   "(ns rules (:require [demo.registry :as reg]))

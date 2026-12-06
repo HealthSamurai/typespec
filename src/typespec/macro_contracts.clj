@@ -1410,6 +1410,40 @@
                (every? #(#{:str :num :char :kw :bool :nil} (:op %)) (butlast arguments)))
       (if (qualified-symbol? target) target (symbol (str (:ns file)) (name target))))))
 
+(defn- catch-nil-branch [form binder]
+  (cond
+    (= :nil (:op form)) :nil
+    (and (= 'throw (call-head form 1))
+         (= binder (binding-name (second (:children form))))) :rethrow
+    (= 'if (call-head form 3))
+    (let [[_ _ yes no] (:children form)
+          yes (catch-nil-branch yes binder)
+          no (catch-nil-branch no binder)]
+      (when (and yes no)
+        (if (or (= :nil yes) (= :nil no)) :nil :rethrow)))))
+
+(defn- try-nil-template [file form]
+  (let [{[{params :params [quoted & body] :body} & more] :arities} (env/defn-parts form)
+        [ampersand tail & extra] (:children params)
+        tail-name (binding-name tail)
+        template (:syntax-template quoted)
+        [_ splice handler] (:children template)
+        [_ exception binding branch] (:children handler)
+        binder (binding-name binding)]
+    (when (and (= 'try (call-head template 2))
+               (empty? more) (empty? body) (empty? extra) (empty? (:meta params))
+               (= '& (:val ampersand)) tail-name
+               (= :unquote-splicing (:op splice)) (= 1 (count (:children splice)))
+               (= tail-name (binding-name (first (:children splice))))
+               (= 'catch (call-head handler 3)) (= :sym (:op exception))
+               binder (str/ends-with? (name binder) "#")
+               (= :nil (catch-nil-branch branch binder))
+               (not-any? #(#{:unquote :unquote-splicing} (:op %))
+                         (tree-seq :children :children handler)))
+      (when-let [name (t/resolve-class (:imports file) (:val exception))]
+        (when-let [^Class class (t/load-class name)]
+          (when (.isAssignableFrom Throwable class) name))))))
+
 (defn infer-source-contracts
   "Recognize supported syntax-quoted macro templates without evaluating source."
   [env]
@@ -1426,7 +1460,9 @@
                        (assoc-in contracts [:body-function-macros sym] forwarder))
                      (when-let [target (expression-argument-forwarder file form)]
                        (assoc-in contracts [:expression-argument-forwarders sym] target))
+                     (when-let [exception (try-nil-template file form)]
+                       (assoc-in contracts [:try-nil-macros sym] exception))
                      contracts)))
              {:spec-macro-contracts {} :let-result-macros {} :constructor-macros {}
-              :body-function-macros {} :expression-argument-forwarders {}}
+              :body-function-macros {} :expression-argument-forwarders {} :try-nil-macros {}}
              (:macro-definitions env)))

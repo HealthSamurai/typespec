@@ -21418,6 +21418,14 @@
                  (str (parse/unparse (first (:children node))) " expects at least " arity " argument(s)"))
         t/unknown)))
 
+(defn- check-try-nil-macro [ctx node exception args]
+  (let [handler {:op :list :synthetic true
+                 :children [{:op :sym :val 'catch}
+                            {:op :sym :val (symbol exception)}
+                            {:op :sym :val (gensym "exception__")}
+                            {:op :nil}]}]
+    (special ctx (assoc node :children (conj (into [{:op :sym :val 'try}] args) handler)) 'try)))
+
 (defn- check-unknown-call [ctx args reason]
   (let [binding-vector (first args)
         bindings (:children binding-vector)
@@ -21773,6 +21781,7 @@
             body-function-macros (:body-function-macros env)
             body-function (or (get body-function-macros contract-sym)
                               (when origin (get body-function-macros origin)))
+            try-nil-macro (get-in env [:try-nil-macros (or origin contract-sym)])
             import-forwarder? (contains? (:import-vars-forwarders env) contract-sym)
             _ (when (and (::transitive-strict (:opts ctx)) (not own?)
                          (#{'eval 'load 'load-file 'load-string 'require 'use 'alias 'refer 'requiring-resolve 'resolve 'ns-resolve}
@@ -21820,6 +21829,10 @@
                     let-result-binding (check-let-result-macro ctx node let-result-binding args)
                     constructor (check-constructor-macro ctx node constructor args)
                     body-function (check-body-function-macro ctx node body-function args)
+                    (and try-nil-macro (not (:guards-disabled? ctx))
+                         (stable-collection-callable? ctx contract-sym)
+                         (or (not origin) (stable-collection-callable? ctx origin)))
+                    (check-try-nil-macro ctx node try-nil-macro args)
                     ;; a macro of Clojure itself without a rule yet: its body is not checked
                     (and (not own?) (not extern?) (core/stdlib-macro? core-sym))
                     (do (coverage/uncovered! ctx node :skipped-macro) (t/unknown-from :unsupported-macro))

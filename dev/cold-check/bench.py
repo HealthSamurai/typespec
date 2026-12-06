@@ -1,0 +1,62 @@
+"""Compare packaged check commands in fresh JVMs. Run once per project and nil mode."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument("root", type=Path)
+p.add_argument("source")
+p.add_argument("baseline", type=Path)
+p.add_argument("candidate", type=Path)
+p.add_argument("output", type=Path)
+p.add_argument("--classpath-file", type=Path)
+p.add_argument("--config", type=Path)
+p.add_argument("--java", default="java")
+p.add_argument("--heap", default="3072m")
+p.add_argument("--strict-nil", action="store_true")
+a = p.parse_args()
+a.output.mkdir(parents=True, exist_ok=False)
+cp = a.classpath_file.read_text().strip() if a.classpath_file else ""
+java = shutil.which(a.java)
+version = subprocess.check_output([java, "-version"], stderr=subprocess.STDOUT, text=True)
+reference = None
+runs = []
+for label in ["baseline", "candidate", "candidate", "baseline"]:
+    jar = getattr(a, label).resolve()
+    cmd = [java, "-Xmx" + a.heap, "-cp", str(jar) + (os.pathsep + cp if cp else ""),
+           "typespec.main", "check", "--root", str(a.root.resolve()), a.source,
+           "--json", "--no-incremental"]
+    if a.config:
+        cmd.extend(["--config", str(a.config.resolve())])
+    if a.strict_nil:
+        cmd.append("--strict-nil")
+    name = f"{len(runs) + 1}-{label}"
+    report = a.output / (name + ".json")
+    with report.open("wb") as out, (a.output / (name + ".stderr")).open("wb") as err:
+        start = time.monotonic()
+        proc = subprocess.Popen(cmd, stdout=out, stderr=err)
+        _, status, usage = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        seconds = time.monotonic() - start
+    data = report.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    row = dict(label=label, java=version, command=cmd, seconds=seconds,
+               rss_bytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
+               exit=proc.returncode, sha256=digest, jar_sha256=hashlib.sha256(jar.read_bytes()).hexdigest())
+    runs.append(row)
+    (a.output / "runs.json").write_text(json.dumps(runs, indent=2))
+    assert proc.returncode in (0, 1) and isinstance(json.loads(data)["diagnostics"], list), row
+    current = digest, proc.returncode
+    if reference is None:
+        reference = current
+    assert current == reference, name
+    print(name, round(seconds, 3), row["rss_bytes"], flush=True)
+for label in ["baseline", "candidate"]:
+    print(label, statistics.median(r["seconds"] for r in runs if r["label"] == label))

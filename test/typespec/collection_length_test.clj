@@ -3774,6 +3774,20 @@
             ":missing" ":missing" "t/never"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest group-by-keeps-finite-key-domains-in-argument-contracts
+  (let [r (checked "(s/def ::groups (s/map-of #{:odd :even} (s/coll-of int? :kind vector?)))
+(s/fdef consume :args (s/cat :groups ::groups) :ret any?)
+(defn consume [groups] groups)
+(s/fdef valid :args (s/cat :items (s/coll-of int?)) :ret any?)
+(defn valid [items]
+  (consume (group-by (fn [x] (if (odd? x) :odd :even)) items)))
+(s/fdef invalid :args (s/cat :items (s/coll-of int?)) :ret any?)
+(defn invalid [items]
+  (consume (group-by (fn [x] (if (odd? x) :odd :unknown)) items)))")]
+    (is (= [[10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
 (deftest group-by-bounds-finite-domains-and-single-key-buckets
   (let [r (checked "(count (group-by str [1 2 3]))
 (count (group-by odd? [1 2 3]))

@@ -17316,7 +17316,7 @@
              single-key (when (= 1 key-count) (first key-types))
              bucket (length/with-bounds (coll-of :vector element)
                                         (if single-key (max 1 lower) 1) upper)
-             groups {:t :map-of :k (widen ret) :v bucket}]
+             groups {:t :map-of :k (if key-count (apply t/union key-types) (widen ret)) :v bucket}]
          (cond
            (literal-map-key-type? single-key) (singleton-key-map (:val single-key) bucket lower)
            (:guards-disabled? ctx) groups

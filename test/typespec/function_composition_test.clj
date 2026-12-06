@@ -617,7 +617,7 @@
     (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"] [10 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (re-find #"^\(s/map-of \(s/nilable keyword\?\)" (main/type-at r "client.clj" 2 1)))
+    (is (re-find #"^\(s/map-of \(s/nilable #\{:json :charset\}\)" (main/type-at r "client.clj" 2 1)))
     (is (= ["int?"
             "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
             "int?" "int?" "int?" ":json" "nil?" "nil?"]

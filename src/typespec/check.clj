@@ -29,7 +29,7 @@
             [typespec.macro-contracts :as macros])
   (:import [clojure.lang Reflector]
            [java.lang.reflect Method Modifier]
-           [java.util IdentityHashMap]
+           [java.util ArrayDeque IdentityHashMap]
            [java.util.regex Pattern]))
 
 (def ^:dynamic *diags* nil)
@@ -22757,6 +22757,24 @@
         (when (and ns-sym target (contains? names (name target)))
           (symbol (str ns-sym) (name target)))))))
 
+(defn- collect-private-argument-uses [uses ctx names sites]
+  (let [file (:file ctx)
+        pending (ArrayDeque.)]
+    (.addAll pending (:forms file))
+    (loop [uses uses]
+      (if-let [node (.pollLast pending)]
+        (let [target (case (:op node)
+                       :sym (extension-reference file names node)
+                       :list (resolved-extension-reference ctx names node)
+                       nil)
+              children (:children node)]
+          (when (seq children)
+            (.addAll pending children))
+          (recur (if (contains? sites target)
+                   (update uses target (fnil conj #{}) [(:file file) (:pos node)])
+                   uses)))
+        uses))))
+
 (defn- private-argument-inputs [files env]
   (let [context #(hash-map :file (env/with-source-class-imports % (:source-class-imports env))
                            :env env :locals {})
@@ -22770,14 +22788,7 @@
             uses (reduce
                   (fn [uses file]
                     (cancellation/checkpoint!)
-                    (let [ctx (context file)]
-                      (reduce (fn [uses node]
-                                (let [target (or (extension-reference file names node)
-                                                 (resolved-extension-reference ctx names node))]
-                                  (if (contains? sites target)
-                                    (update uses target (fnil conj #{}) [(:file file) (:pos node)])
-                                    uses)))
-                              uses (mapcat #(tree-seq (comp seq :children) :children %) (:forms file)))))
+                    (collect-private-argument-uses uses (context file) names sites))
                   {} files)]
         (reduce-kv (fn [proved target sites]
                      (let [entry (get-in env [:vars target])

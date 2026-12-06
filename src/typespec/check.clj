@@ -1382,13 +1382,41 @@
 (defn- count-source [ctx expr]
   (let [[source & extra] (rest (:children expr))]
     (when (and source (empty? extra) (not (:guards-disabled? ctx))
-               (stable-proof-var? (:env ctx) 'clojure.core/count)
-               (= 'count (builtin-head ctx expr)))
+               (= 'count (builtin-head ctx expr))
+               (stable-collection-callable? ctx 'clojure.core/count))
       source)))
 
+(defn- count-measurement [ctx expr]
+  (or (when-let [source (count-source ctx expr)] {:source source})
+      (when-let [local (when-not (env/tag-node expr) (plain-local ctx expr))]
+        (let [{:keys [head test]} (active-condition ctx local)]
+          (when (= 'count head)
+            (when-let [source (count-source ctx test)]
+              {:source source :snapshot? true}))))))
+
+(defn- stable-count-shape? [member]
+  (let [shape (t/count-shape member)]
+    (and (not (or (:platform member) (:java-map-classes member) (:java-map-content member)))
+         (or (#{:nil :map :map-of} (:t shape))
+             (and (= :coll (:t shape)) (#{:vector :set} (:kind shape)))
+             (= :string (:name shape))
+             (array-component member)))))
+
+(defn- measured-count-parts [snapshot? split zero-branch member]
+  ;; A saved size can become stale. A nonzero measurement still establishes
+  ;; that the source value was present.
+  (cond-> (if (and snapshot? (not (stable-count-shape? member)))
+            [member member]
+            (split member))
+    (some? zero-branch)
+    (update (- 1 zero-branch) (fn [part]
+                               (let [present (t/non-nil-leaf part)]
+                                 (when-not (= t/never present) present))))))
+
 (defn- count-equality-contexts [ctx expr size]
-  (when-let [source (and (integer? size) (count-source ctx expr))]
-    (refine-path ctx source #(guards/count-parts size %))))
+  (when-let [{:keys [source snapshot?]} (and (integer? size) (count-measurement ctx expr))]
+    (refine-path ctx source (partial measured-count-parts snapshot? (partial guards/count-parts size)
+                                    (if (zero? size) 0 1)))))
 
 (defn- applied-equality-source [ctx node]
   (when (and (not (:guards-disabled? ctx)) (= :list (:op node)) (= 3 (count (:children node))))
@@ -1411,10 +1439,11 @@
       [ctx ctx]))
 
 (defn- count-order-contexts [ctx op a b]
-  (let [[op measured bound] (if (= :list (:op b))
-                              [({'< '> '> '< '<= '>= '>= '<=} op) b a]
-                              [op a b])]
-    (when-let [source (count-source ctx measured)]
+  (let [left (count-measurement ctx a)
+        [op measurement bound] (if left
+                                 [op left b]
+                                 [({'< '> '> '< '<= '>= '>= '<=} op) (count-measurement ctx b) a])]
+    (when-let [{:keys [source snapshot?]} measurement]
       (let [bounds (cond
                      (and (literal-node? bound) (integer? (:val bound)))
                      [(:val bound) (:val bound)]
@@ -1426,15 +1455,16 @@
                        (let [offset (if (#{'<= '>} op) 1 0)
                              lower (+' lo offset)
                              upper (+' hi offset)
-                             branches (refine-path ctx source
-                                                   (if (= lower upper)
-                                                     #(guards/count-order-parts lower %)
-                                                     (fn [member]
-                                                       [(first (guards/count-order-parts upper member))
-                                                        (second (guards/count-order-parts lower member))])))]
+                             split (if (= lower upper)
+                                     (partial guards/count-order-parts lower)
+                                     (fn [member]
+                                       [(first (guards/count-order-parts upper member))
+                                        (second (guards/count-order-parts lower member))]))
+                             zero-branch (cond (pos? lower) 0 (not (pos? upper)) 1)
+                             branches (refine-path ctx source (partial measured-count-parts snapshot? split zero-branch))]
                          (if (#{'< '<=} op) branches (some-> branches rseq vec))))
             guard-branch ({'> 0 '<= 1} op)]
-        (if-let [pair (when guard-branch (local-index-pair ctx source bound))]
+        (if-let [pair (when (and guard-branch (not snapshot?)) (local-index-pair ctx source bound))]
           (update (or branches [ctx ctx]) guard-branch
                   (fn [branch] (when branch (update branch ::index-below-count (fnil conj #{}) pair))))
           branches)))))
@@ -1877,6 +1907,7 @@
                   (class-instance-operands ctx head (rest (:children node)))
                   (optional-test-operand ctx head (rest (:children node)))
                   (objects-null-test ctx node)
+                  (and (= 'count head) (count-source ctx node))
                   (regex-guard-source ctx node head)
                   (and (= 'apply head) (applied-equality-source ctx node))
                   (literal-set-guard node)
@@ -3402,7 +3433,8 @@
               (and (some #(or (= :brand (:t %)) (t/cell-classes (:t %)) (anonymous-java-parents? env %)) present)
                    (every? #(t/sub? env % hint) present)) original
               (and nil-member (= :any (:t hint))) original
-              (and (nil? nil-member) (not (:platform original)) (::java-non-null (meta original)))
+              (and (nil? nil-member) (not (:platform original))
+                   (or (:non-nil? original) (::java-non-null (meta original))))
               (with-meta (dissoc hint :platform)
                 (cond-> (meta original) (not= (:name original) (:name hint)) (dissoc ::t/exact-jvm-class)))
               (nil? nil-member) hint
@@ -5569,16 +5601,10 @@
 (defn- normal-guard-parts [env [operation bound :as plan] member]
   (case operation
     (:count-equal :count-less)
-    (let [shape (t/count-shape member)
-          stable? (and (not (or (:platform member) (:java-map-classes member) (:java-map-content member)))
-                       (or (#{:nil :map :map-of} (:t shape))
-                           (and (= :coll (:t shape)) (#{:vector :set} (:kind shape)))
-                           (= :string (:name shape))
-                           (array-component member)))]
-      ;; A callee can mutate a Java collection after checking its size.
-      (if stable?
-        ((if (= :count-equal operation) guards/count-parts guards/count-order-parts) bound member)
-        [member member]))
+    ;; A callee can mutate a Java collection after checking its size.
+    (if (stable-count-shape? member)
+      ((if (= :count-equal operation) guards/count-parts guards/count-order-parts) bound member)
+      [member member])
     (mapv #(when-not (= t/never %) %) (guards/split env plan member))))
 
 (defn- checked-call-success-context [ctx node]

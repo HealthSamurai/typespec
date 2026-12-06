@@ -5596,6 +5596,33 @@
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
     (is (= ":zero" (at r 14)))))
 
+(deftest saved-count-guards-refine-the-measured-binding
+  (let [r (checked "(s/fdef bumped :args (s/cat :words (s/nilable (s/coll-of string? :kind vector?))) :ret string?)
+(defn bumped [words]
+  (let [n (count words) size n]
+    (if (zero? size) \"empty\" (subs (first words) 0))))
+(s/fdef exact :args (s/cat :words (s/coll-of string? :kind vector?)) :ret string?)
+(defn exact [words]
+  (let [n (count words)]
+    (if (< 1 n) (subs (second words) 0) \"short\")))
+(defn iterable [items]
+  (let [n (count items)]
+    (when-not (zero? n) (.iterator ^Iterable items))))
+(defn wrong-branch [items]
+  (let [n (count items)]
+    (when (zero? n) (.iterator ^Iterable items))))
+(s/fdef shadowed :args (s/cat :old vector? :words (s/coll-of string? :kind vector?)) :ret string?)
+(defn shadowed [old words]
+  (let [n (count old) old words]
+    (if (= 2 n) (subs (second old) 0) \"short\")))
+(defn dynamic-count [items]
+  (let [count (constantly 1) n (count items)]
+    (when-not (zero? n) (.iterator ^Iterable items))))"
+                   {:strict-nil true})]
+    (is (= [[11 "TSP210-01"] [14 "TSP210-01"] [15 "TSP2531"] [19 "TSP2531"] [22 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
 (deftest count-refinement-retains-interior-gaps-and-element-nilability
   (let [r (checked "(s/fdef without-two :args (s/cat :xs (s/coll-of string? :kind vector? :min-count 1 :max-count 3)) :ret any?)
 (defn without-two [xs]

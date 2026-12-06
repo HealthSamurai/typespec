@@ -151,6 +151,21 @@
         merged (merge-member prior)]
     (if (identical? prior merged) members (assoc members i merged))))
 
+(defn- carry-union-metadata [result inputs nullable?]
+  (let [collect-origins? (#{:unknown :any} (:t result))]
+    (loop [remaining (seq inputs), trusted nil, origins nil, unchecked? false]
+      (if remaining
+        (let [data (meta (first remaining))
+              unknowns (when collect-origins? (::unknown-origins data))]
+          (recur (next remaining)
+                 (or trusted (::assumption data))
+                 (if unknowns (into (or origins #{}) unknowns) origins)
+                 (or unchecked? (::unchecked-contract data))))
+        (cond-> (with-assumption result trusted)
+          origins (vary-meta assoc ::unknown-origins origins)
+          (and nullable? (not (#{:any :unknown :nil :never} (:t result)))) (assoc :platform true)
+          unchecked? (vary-meta assoc ::unchecked-contract true))))))
+
 (defn- normalize-union [ts]
   (let [[flat nullable?]
         (loop [xs (seq ts) seen {} out [] nullable? false]
@@ -295,13 +310,7 @@
                        (and (not nullable?) (every? :non-nil? flat)) (assoc :non-nil? true))
                      (= 1 (count flat)) (first flat)
                      :else {:t :union :types flat})]
-    (cond-> (with-assumption result (some assumption ts))
-      (and (#{:unknown :any} (:t result)) (some unknown-origins ts))
-      (vary-meta assoc ::unknown-origins (into #{} (mapcat unknown-origins) ts))
-      (and nullable? (not (#{:any :unknown :nil :never} (:t result))))
-      (assoc :platform true)
-      (some #(-> % meta ::unchecked-contract) ts)
-      (vary-meta assoc ::unchecked-contract true))))
+    (carry-union-metadata result ts nullable?)))
 
 (defn union
   ([] never)

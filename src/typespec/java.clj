@@ -141,6 +141,27 @@
     "plusSeconds" #{["long"]}}
    java.util.Date
    {"from" #{["java.time.Instant"]}}
+   java.time.LocalDate
+   {"now" #{[] ["java.time.Clock"] ["java.time.ZoneId"]}
+    "getDayOfWeek" #{[]}
+    "getMonth" #{[]}}
+   java.time.Duration
+   {"between" #{["java.time.temporal.Temporal" "java.time.temporal.Temporal"]}
+    "ofMillis" #{["long"]}
+    "ofSeconds" #{["long"] ["long" "long"]}
+    "ofMinutes" #{["long"]}
+    "ofHours" #{["long"]}
+    "ofDays" #{["long"]}}
+   java.io.File
+   {"createTempFile" #{["java.lang.String" "java.lang.String"]
+                     ["java.lang.String" "java.lang.String" "java.io.File"]}}
+   java.nio.file.Files
+   {"createTempDirectory" #{["java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]
+                            ["java.nio.file.Path" "java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]}
+    "createTempFile" #{["java.lang.String" "java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]
+                       ["java.nio.file.Path" "java.lang.String" "java.lang.String" "[Ljava.nio.file.attribute.FileAttribute;"]}}
+   java.util.Locale
+   {"getDefault" #{[] ["java.util.Locale$Category"]}}
    java.time.format.DateTimeFormatter
    {"ofPattern" #{["java.lang.String"] ["java.lang.String" "java.util.Locale"]}
     "ofLocalizedTime" #{["java.time.format.FormatStyle"]}

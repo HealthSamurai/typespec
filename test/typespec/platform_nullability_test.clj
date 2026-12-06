@@ -330,3 +330,17 @@
         (is (= [["runtime.clj" 7 "TSP2531" nil] ["runtime.clj" 8 "TSP2531" nil]]
                (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
             (pr-str (:diagnostics result)))))))
+
+(deftest date-duration-and-temporary-file-methods-prove-their-results
+  (let [source (parse/parse-string "dates.clj" "(ns dates
+  (:import [java.io File] [java.time LocalDate Duration Instant]
+           [java.nio.file Files] [java.nio.file.attribute FileAttribute]))
+(.name (.getDayOfWeek (LocalDate/now)))
+(.getSeconds (Duration/between Instant/EPOCH (Instant/now)))
+(.getAbsolutePath (File/createTempFile \"data-\" nil))
+(.toFile (Files/createTempDirectory \"data-\" (make-array FileAttribute 0)))
+(.getAbsolutePath (.getParentFile (File. \"leaf\")))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["dates.clj" 8 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

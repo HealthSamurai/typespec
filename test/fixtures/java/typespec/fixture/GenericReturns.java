@@ -13,6 +13,12 @@ import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 
 public final class GenericReturns {
+    public enum Choice {
+        PRESENT;
+
+        public static final Choice ABSENT = null;
+    }
+
 
     public static String valueFromOptions(java.util.Properties options) {
         return "properties";

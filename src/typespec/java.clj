@@ -414,7 +414,9 @@
                  final? (Modifier/isFinal (.getModifiers field))
                  nullness (or nullness
                               (when (and static? final?
-                                         (contains? (get jdk-non-null-fields (.getDeclaringClass field)) (.getName field)))
+                                         (or (.isEnumConstant field)
+                                             (contains? (get jdk-non-null-fields (.getDeclaringClass field))
+                                                        (.getName field))))
                                 :non-null))]
              {:field (cond-> {:type type :final? final?
                               :descriptor (Type/getDescriptor type)

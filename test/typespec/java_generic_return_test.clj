@@ -645,6 +645,15 @@
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) diagnostics)))
         (pr-str diagnostics))))
 
+(deftest java-enum-constants-are-non-null
+  (let [file (parse/parse-string "enum.clj" "(ns fixture (:import typespec.fixture.GenericReturns$Choice))
+(.ordinal GenericReturns$Choice/PRESENT)
+(.ordinal GenericReturns$Choice/ABSENT)")
+        diagnostics (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[3 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest explicit-java-container-types-check-concrete-arguments-invariantly
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn append-valid {:t/sig '[(t/class java.util.List String) :-> boolean?]}

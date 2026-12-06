@@ -655,6 +655,45 @@
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))))
 
+(deftest source-forwarders-reexport-individual-vars-and-preserve-arity
+  (let [wrapper (parse/parse-string
+                 "wrapper.clj"
+                 "(ns wrapper (:require [potemkin :as p] [net.cgrand.macrovich :as m]))
+(defmacro emit
+  ([source] `(emit ~source nil))
+  ([source target] (m/case :clj `(p/import-fn ~source ~target) :cljs nil)))
+(defmacro declare-value [source] `(p/import-def ~source nil))
+(defmacro syntax [source] (m/case :cljs nil :clj `(p/import-macro ~source)))")
+        origin (parse/parse-string
+                "origin.clj"
+                "(ns origin (:require [clojure.spec.alpha :as s]))
+(s/fdef size :args (s/cat :value string?) :ret int?)
+(defn size [value] (count value))
+(def ^String label \"ready\")
+(defmacro twice [x] x)")
+        facade (parse/parse-string
+                "facade.clj"
+                "(ns facade (:require [wrapper :as w :refer [emit]] [origin :as impl]))
+(emit impl/size)
+(w/emit impl/size length)
+(w/declare-value impl/label)
+(w/syntax impl/twice)
+(w/emit impl/size unused extra)
+(w/emit impl/missing missing)")
+        client (parse/parse-string
+                "client.clj"
+                "(ns client (:require [facade :as f]))
+(inc (f/size \"ok\"))
+(f/length 42)
+(subs f/label 0)
+(f/twice 1)
+(f/unused \"ok\")")
+        issues (:diagnostics (check/check-files [client facade origin wrapper] {}))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP7031"] ["client.clj" 6 "TSP2305"]
+            ["facade.clj" 6 "TSP2554"] ["facade.clj" 7 "TSP2305"]]
+           (mapv (juxt :file (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-declaration-contracts-check-bodies-and-index-functions
   (let [api (parse/parse-string
              "api.clj"

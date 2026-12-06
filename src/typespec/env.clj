@@ -558,26 +558,67 @@
         (some (fn [[key branch]] (when (= :clj (:val key)) branch)) pairs)))
     body))
 
-(defn- import-vars-forwarder? [file form]
-  (let [[arity & other-arities] (:arities (defn-parts form))
-        {[ampersand parameter & extra] :children} (:params arity)
+(defn- bulk-import-forwarder [file arity]
+  (let [{[ampersand parameter & extra] :children} (:params arity)
         [body & more] (:body arity)
         template (:syntax-template (clj-macro-body file body))
+        operator (head file template)
         [_ splice & args] (:children template)
         [forwarded & splice-extra] (:children splice)]
-    (and (empty? other-arities) (empty? extra) (empty? more)
-         (= '& (:val ampersand)) (simple-symbol? (:val parameter))
-         (not (#{'& '&env '&form} (:val parameter)))
-         (import-vars-heads (head file template))
-         (= :unquote-splicing (:op splice))
-         (= :sym (:op forwarded)) (= (:val parameter) (:val forwarded))
-         (empty? args) (empty? splice-extra))))
+    (when (and (empty? extra) (empty? more)
+               (= '& (:val ampersand)) (simple-symbol? (:val parameter))
+               (not (#{'& '&env '&form} (:val parameter)))
+               (import-vars-heads operator)
+               (= :unquote-splicing (:op splice))
+               (= :sym (:op forwarded)) (= (:val parameter) (:val forwarded))
+               (empty? args) (empty? splice-extra))
+      {:head operator})))
 
-(defn- import-vars-forwarders [definitions]
-  (into #{}
-        (for [[sym [[_ file form] & more]] definitions
-              :when (and (empty? more) (import-vars-forwarder? file form))]
-          sym)))
+(defn- unquoted-import-parameter [node]
+  (let [[parameter & extra] (:children node)]
+    (when (and (= :unquote (:op node)) (= :sym (:op parameter)) (empty? extra))
+      (:val parameter))))
+
+(defn- single-import-branch [sym file {:keys [params body]}]
+  (let [parameters (:children params)
+        n (count parameters)
+        names (mapv :val parameters)
+        [body & more] body
+        template (:syntax-template (clj-macro-body file body))
+        operator (head file template)
+        args (rest (:children template))]
+    (when (and (#{1 2} n) (empty? more) (empty? (:meta params))
+               (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))
+                             (not (#{'& '&env '&form} (:val %)))
+                             (empty? (:meta %)) (empty? (:directives %))) parameters)
+               (= n (count (distinct names)))
+               (= names (mapv unquoted-import-parameter (take n args))))
+      (let [[target & extra] (drop n args)
+            default-target? (and (= n 1) (= :nil (:op target)) (empty? extra))]
+        (cond
+          (and (single-var-imports operator) (or (nil? target) default-target?)) [n operator]
+          (and default-target? (or (= operator sym) (= operator (symbol (name sym)))))
+          [n ::append-nil])))))
+
+(defn- import-forwarder [sym file form]
+  (let [[first-arity & more :as arities] (:arities (defn-parts form))]
+    (or (when (empty? more) (bulk-import-forwarder file first-arity))
+        (when (<= 1 (count arities) 2)
+          (let [branches (mapv #(single-import-branch sym file %) arities)
+                heads (into {} (keep identity) branches)
+                resolved (cond-> heads (= ::append-nil (get heads 1)) (assoc 1 (get heads 2)))]
+            (when (and (= (count heads) (count arities)) (every? some? (vals resolved)))
+              {:arities resolved}))))))
+
+(defn- import-forwarders [definitions]
+  (into {}
+        (keep (fn [[sym [[_ file form] & more]]]
+                (when (empty? more)
+                  (when-let [contract (import-forwarder sym file form)] [sym contract]))))
+        definitions))
+
+(defn import-forwarder-head [{:keys [head arities]} node]
+  (or head (get arities (dec (count (:children node))))))
 
 (defn- import-var-group [prefix node]
   (case (:op node)
@@ -611,7 +652,7 @@
   (if (contains? single-var-imports head)
     (let [[_ source target & extra] (:children node)]
       (when (and (= :sym (:op source)) (empty? extra)
-                 (or (#{nil :nil} (:op target))
+                 (or (contains? #{nil :nil} (:op target))
                      (and (= :sym (:op target)) (simple-symbol? (:val target)))))
         [{:source (:val source) :target (:val target) :node source
           :macro? (= "import-macro" (name head))}]))
@@ -623,9 +664,12 @@
               form (grouped-declaration-forms file)
               :let [op (head file form)
                     qualified (when op (if (qualified-symbol? op) op
-                                           (symbol (str (:ns file)) (name op))))]
-              :when (or (potemkin-import-macros op) (contains? forwarders qualified))
-              {:keys [source target macro?]} (imported-vars op form)
+                                           (symbol (str (:ns file)) (name op))))
+                    import-head (or (potemkin-import-macros op)
+                                    (when-let [forwarder (get forwarders qualified)]
+                                      (import-forwarder-head forwarder form)))]
+              :when import-head
+              {:keys [source target macro?]} (imported-vars import-head form)
               :let [source (resolve-sym file source)
                     local-names (get ns-defs (:ns file))
                     source (if (and (simple-symbol? source) (contains? local-names source))
@@ -2438,7 +2482,7 @@
         macros (set (keys definitions))]
     {:vars (var-declarations indexed macros false)
      :macros macros
-     :import-vars-forwarders (import-vars-forwarders definitions)}))
+     :import-forwarders (import-forwarders definitions)}))
 
 (defn build
   "Environment from parsed files: {:specs :vars :macros :key-nss}. Returns [env diagnostics]."
@@ -2451,7 +2495,7 @@
         macros (set (keys macro-definitions))
         var-candidates (var-declarations files macros (::capture-reference-declarations opts))
         names (namespace-vars-from-declarations files macros var-candidates)
-        forwarders (import-vars-forwarders macro-definitions)
+        forwarders (import-forwarders macro-definitions)
         imports (var-imports files (:ns-defs names) forwarders)
         origins (into {} (keep (fn [target]
                                  (when-let [source (import-origin imports target)]
@@ -2510,7 +2554,7 @@
                                                       (when (set? (:validated-specs opts)) (:validated-specs opts)))
                    :protocol-gaps (:protocol-gaps acc)
                    :opaque-fdefs opaque-fdefs
-                   :macros macros :macro-definitions macro-definitions :import-vars-forwarders forwarders
+                   :macros macros :macro-definitions macro-definitions :import-forwarders forwarders
                    :root-definitions (:root-definitions acc)
                    :protocols (:protocols acc)
                    :associated-types (:registry slot-data)

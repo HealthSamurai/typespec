@@ -21859,7 +21859,7 @@
             body-function (or (get body-function-macros contract-sym)
                               (when origin (get body-function-macros origin)))
             try-nil-macro (get-in env [:try-nil-macros (or origin contract-sym)])
-            import-forwarder? (contains? (:import-vars-forwarders env) contract-sym)
+            import-forwarder (get (:import-forwarders env) contract-sym)
             _ (when (and (::transitive-strict (:opts ctx)) (not own?)
                          (#{'eval 'load 'load-file 'load-string 'require 'use 'alias 'refer 'requiring-resolve 'resolve 'ns-resolve}
                           (t/core-name file sym))
@@ -21901,7 +21901,11 @@
                     has-rule? (do (when (and *callables* (selected-editor-node? ctx h) (not (core/stdlib-macro? core-sym)))
                                     (record-callable! ctx h core-sym (builtin-var-type ctx core-sym)))
                                   (special ctx node head))
-                    import-forwarder? (special ctx node 'potemkin/import-vars)
+                    import-forwarder
+                    (if-let [operator (env/import-forwarder-head import-forwarder node)]
+                      (special ctx node operator)
+                      (do (report! ctx h "TSP2554" (str sym " is called with " (count args) " argument(s)"))
+                          t/unknown))
                     spec-contract (check-spec-macro ctx node contract-sym spec-contract args)
                     let-result-binding (check-let-result-macro ctx node let-result-binding args)
                     constructor (check-constructor-macro ctx node constructor args)
@@ -22282,7 +22286,7 @@
         [env0 env-diags] (env/build files (:extern-contracts opts)
                                    (cond-> opts (::capture-references opts) (assoc ::env/capture-reference-declarations true)))
         _ (cancellation/checkpoint!)
-        built-in? #(or (contains? (:import-vars-forwarders env0) %) (built-in-special? %))
+        built-in? #(or (contains? (:import-forwarders env0) %) (built-in-special? %))
         compiled (macros/compile-contracts (get opts :macro-contracts {}) env0 built-in?)
         lint-as (macros/compile-lint-as (:lint-as opts) (::imported-lint-as opts)
                                         env0 (:contracts compiled) built-in?)

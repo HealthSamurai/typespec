@@ -1170,7 +1170,7 @@
                                        (symbol (namespace sym)))))
                              (keys aliases))
             index (update (env/lint-as-sources (filterv #(contains? namespaces (:ns %)) files)) :vars merge extern-vars)
-            known-built-in? #(or (contains? (:import-vars-forwarders index) %) (built-in? %))
+            known-built-in? #(or (contains? (:import-forwarders index) %) (built-in? %))
             lint-as (compile-lint-as direct imported index configured known-built-in?)]
         (into {} (keep (fn [[sym contract]]
                          (let [definition (dissoc contract :origin)]

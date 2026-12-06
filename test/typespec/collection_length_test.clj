@@ -5832,6 +5832,25 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest repeated-reductions-preserve-finite-keyword-states
+  (let [result (checked "(s/fdef status :args (s/cat :xs (s/coll-of (s/nilable boolean?) :kind seq?))
+                  :ret #{:none :accepted :rejected})
+(defn status [xs]
+  (reduce (fn [acc x]
+            (cond (nil? x) acc
+                  x :accepted
+                  :else (reduced :rejected)))
+          :none xs))
+(s/fdef narrow :args (s/cat :xs (s/coll-of (s/nilable boolean?) :kind seq?))
+                  :ret #{:none :accepted})
+(defn narrow [xs] (status xs))
+(s/fdef growing :args (s/cat :xs (s/coll-of int? :kind seq?)) :ret keyword?)
+(defn growing [xs]
+  (reduce (fn [acc _] (keyword (str (name acc) \"+\"))) :seed xs))")
+        diagnostics (:diagnostics result)]
+    (is (= [[12 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest tree-seq-checks-children-and-preserves-possible-node-types
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::label string?)

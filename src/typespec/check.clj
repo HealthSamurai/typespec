@@ -17500,6 +17500,10 @@
            (t/assumption source))
           t/never)))))
 
+(defn- finite-keyword-state? [type]
+  (and (#{:lit :nil :union} (:t type))
+       (finite-literal-type? type #(or (nil? %) (keyword? %)))))
+
 (defn- reduction-accumulator [ctx f seed inputs empty-call?]
   (loop [acc seed iterations 0]
     (let [args (into [acc] inputs)
@@ -17509,7 +17513,13 @@
         (t/sub-preserving-map-keys? (:env ctx) step acc) acc
         (= :unknown (:t step)) nil
         (= iterations 7) nil
-        :else (recur (join-accumulator ctx acc (widen (dissoc step :fresh))) (inc iterations))))))
+        :else (let [step (dissoc step :fresh)
+                    finite-state? (and (finite-keyword-state? acc) (finite-keyword-state? step))
+                    ;; Leave time to converge after widening a growing set of keyword states.
+                    next-acc (if (and finite-state? (< iterations 4))
+                               (t/union acc step)
+                               (join-accumulator ctx (if finite-state? (widen acc) acc) (widen step)))]
+                (recur next-acc (inc iterations)))))))
 
 (defn- iteration-element [ctx seed next-elements step-shape]
   (let [env (:env ctx)]
@@ -17804,7 +17814,8 @@
             may-be-singleton? (and (<= lower 1) (not= 0 upper))
             step? (or (nil? maximum-steps) (pos? maximum-steps))
             repeat? (or (nil? maximum-steps) (> maximum-steps 1))
-            start (reduction-start ctx f (if initial (widen (dissoc initial :fresh)) element))
+            seed (if initial (dissoc initial :fresh) element)
+            start (reduction-start ctx f (if (or (nil? initial) (finite-keyword-state? seed)) seed (widen seed)))
             empty-call? (and (not initial) may-be-empty?)
             invariant (if repeat? (reduction-accumulator ctx f start [element] empty-call?) start)
             step-args [(or invariant start) element]

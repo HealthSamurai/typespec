@@ -387,6 +387,26 @@
         (pr-str issues))
     (is (= "(s/nilable ::engine)" (main/type-at result "api.clj" 8 25)))))
 
+(deftest keyword-lookup-treats-a-vector-alternative-as-absent
+  (let [api (parse/parse-string "query.clj"
+              "(ns query (:require [clojure.spec.alpha :as s]))
+(s/def ::where string?)
+(s/def ::tuple (s/tuple #{:inline} map?))
+(s/def ::compiled (s/or :wrapped (s/keys :req-un [::where]) :inline ::tuple))
+(s/fdef where :args (s/cat :query ::compiled) :ret (s/nilable string?))
+(defn where [query] (:where query))
+(s/fdef with-default :args (s/cat :query ::compiled) :ret string?)
+(defn with-default [query] (subs (:where query \"fallback\") 0))
+(s/fdef requires-where :args (s/cat :query ::compiled) :ret string?)
+(defn requires-where [query] (subs (:where query) 0))
+(s/fdef vector-only :args (s/cat :query ::tuple))
+(defn vector-only [query] (:where query))")
+        result (check/check-files [api] {})
+        issues (:diagnostics result)]
+    (is (= [[10 "TSP2531"] [12 "TSP2339"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest nested-map-literal-mismatches-point-to-the-field
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [clojure.spec.alpha :as s]))

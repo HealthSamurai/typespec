@@ -323,6 +323,7 @@
                 :map-of (indexed-map-entry env m k)
                 :coll (cond
                         (= :set (:kind m)) (set-key-entry ctx m k)
+                        (and (= :vector (:kind m)) (keyword? k)) [:scalar-miss nil]
                         (and path? (nil? (:kind m))) loose
                         :else [:not-map nil])
                 :class (if-let [field (source-record-field env m k)]
@@ -338,7 +339,8 @@
                 :prim (cond
                         (= :set (:name m)) (set-key-entry ctx m k)
                         (or (= :map (:name m)) (and path? (= :coll (:name m)))) loose
-                        (guards/scalar-without-keys? m) [:scalar-miss nil]
+                        (or (and (= :vector (:name m)) (keyword? k))
+                            (guards/scalar-without-keys? m)) [:scalar-miss nil]
                         :else [:not-map nil])
                 :lit (if (guards/scalar-without-keys? m) [:scalar-miss nil] [:not-map nil])
                 [:not-map nil]))

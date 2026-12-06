@@ -10102,17 +10102,117 @@
                      (= 1 (count (take 2 (filter local? (mapcat #(tree-seq :children :children %) args))))))
             argument))))))
 
+;; Each call returns a fresh array filled with reflection descriptors.
+(def ^:private reflection-array-members
+  '{getConstructors "[Ljava.lang.reflect.Constructor;"
+    getDeclaredConstructors "[Ljava.lang.reflect.Constructor;"
+    getMethods "[Ljava.lang.reflect.Method;"
+    getDeclaredMethods "[Ljava.lang.reflect.Method;"})
+
+(defn- reflection-array-initializer [node]
+  (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node)))
+    (let [[head receiver member & extra] (:children node)
+          op (:val head)
+          method (cond
+                   (and (= '. op) (empty? extra) (= :sym (:op member))) (:val member)
+                   (and (= :sym (:op head)) (nil? member) (simple-symbol? op)
+                        (str/starts-with? (name op) "."))
+                   (symbol (subs (name op) 1)))]
+      (when-let [array-name (reflection-array-members method)]
+        (when (and receiver (empty? (:directives head)) (not (env/tag-node head)))
+          {:receiver receiver :array-name array-name})))))
+
+(def ^:private array-read-operators
+  '{clojure.core/count 1 clojure.core/alength 1 clojure.core/aget 2})
+
+(def ^:private array-read-names (into #{} (map (comp symbol name)) (keys array-read-operators)))
+
+(def ^:private array-reader-safe-macros
+  '#{clojure.core/let clojure.core/loop clojure.core/fn clojure.core/case clojure.core/cond
+     clojure.core/when clojure.core/when-not clojure.core/if-not clojure.core/if-let clojure.core/when-let
+     clojure.core/and clojure.core/or})
+
+(defn- array-reader-can-change? [ctx node]
+  (case (:op node)
+    (:vector :map)
+    (or (some array-read-names (env/parameter-bindings node))
+        (some (fn [item] (and (= :list (:op item))
+                              (array-read-names (:val (first (:children item))))))
+              (:children node)))
+    :list
+    (let [[head _ binding] (:children node)
+          op (:val head)]
+      (when (symbol? op)
+        (or (case (name op)
+              "catch" (array-read-names (:val binding))
+              ("with-redefs" "with-redefs-fn") true
+              false)
+            (when-let [target (guard-symbol ctx head)]
+              (and (not (array-reader-safe-macros target))
+                   (or (core/stdlib-macro? target)
+                       (contains? (:macros (:env ctx)) target)
+                       (contains? (:macro-contracts (:env ctx)) target)))))))
+    false))
+
+(defn- read-only-array-uses? [ctx sym remaining body]
+  (let [roots (concat (mapcat identity remaining) body)
+        nodes (take 257 (mapcat #(tree-seq (comp seq :children) :children %) roots))
+        local? #(and (= :sym (:op %)) (= sym (:val %)))]
+    (when (and (< (count nodes) 257)
+               (not-any? #(some array-read-names (env/parameter-bindings (first %))) remaining)
+               (not-any? #(array-reader-can-change? ctx %) nodes))
+      (let [uses (map :pos (filter local? nodes))
+            reads (into []
+                        (keep (fn [node]
+                                (when (= :list (:op node))
+                                  (let [[operator input & _] (:children node)]
+                                    (when (and (local? input) (empty? (:directives input))
+                                               (not (env/tag-node input)) (empty? (:directives node)))
+                                      (let [head (guard-symbol ctx operator)]
+                                        (when (and (= (count (args-of node)) (array-read-operators head))
+                                                   (stable-collection-callable? ctx head))
+                                          (:pos input))))))))
+                        nodes)]
+        ;; Every occurrence must be the array argument of a stable reader.
+        (and (seq uses) (every? some? uses) (= (frequencies uses) (frequencies reads)))))))
+
+(defn- read-only-reflection-bindings [ctx bindings body]
+  (when-not (:guards-disabled? ctx)
+    (let [pairs (partition 2 (:children bindings))]
+      (into {}
+            (keep (fn [remaining]
+                    (let [[pattern init] (first remaining)]
+                      (when (and (= :sym (:op pattern)) (:pos pattern) (not (:synthetic pattern))
+                                 (empty? (:directives pattern)) (not (env/tag-node pattern)))
+                        (when-let [info (reflection-array-initializer init)]
+                          (when (read-only-array-uses? ctx (:val pattern) (next remaining) body)
+                            [(:pos pattern) info]))))))
+            (take-while seq (iterate next (seq pairs)))))))
+
 (defmethod special 'let [ctx node _]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
         [bindings & body] (args-of node)
         pending (volatile! [])
         transducers (volatile! [])
+        reflection-bindings (not-empty (read-only-reflection-bindings ctx bindings body))
+        read-only-arrays (when reflection-bindings (volatile! #{}))
+        observe-array (when reflection-bindings
+                        (fn [context pattern init actual]
+                          (when-let [{:keys [receiver array-name]} (get reflection-bindings (:pos pattern))]
+                            (let [env (:env context)]
+                              (when (and (= (:val (first (:children init))) (builtin-head context init))
+                                         (= array-name (:name (t/remove-nil env actual)))
+                                         (= "java.lang.Class" (:name (t/remove-nil env (quietly context receiver)))))
+                                (vswap! read-only-arrays conj (:val pattern)))))))
         c (bind-pairs (assoc (dissoc ctx ::binding-stop) :pending-callbacks pending
-                            :pending-transducers transducers) bindings)
+                            :pending-transducers transducers) bindings observe-array)
         fresh-argument (fresh-let-java-argument c bindings body)
         analysis (cond-> (dissoc c :pending-callbacks :pending-transducers)
-                   fresh-argument (assoc ::fresh-java-argument fresh-argument))
+                   fresh-argument (assoc ::fresh-java-argument fresh-argument)
+                   (and read-only-arrays (seq @read-only-arrays))
+                   (update ::read-only-reflection-arrays (fnil into #{})
+                           (map #(get-in c [:binding-ids %]) @read-only-arrays)))
         result (infer-bound-body analysis body expected)]
     (doseq [{:keys [ctx node used?]} (rseq @transducers) :when (not @used?)]
       (transducer-construction ctx node))
@@ -13974,7 +14074,10 @@
 
 (defmethod special 'aget [ctx node _]
   (let [[array & indices :as args] (args-of node)
-        [source & index-types :as types] (mapv #(eff ctx (infer ctx %)) args)]
+        [source & index-types :as types] (mapv #(eff ctx (infer ctx %)) args)
+        known-array? (and (= 2 (count args)) (not (:guards-disabled? ctx))
+                          (when-let [local (plain-local ctx array)]
+                            (contains? (::read-only-reflection-arrays ctx) (get-in ctx [:binding-ids local]))))]
     (cond
       (< (count types) 2)
       (do (report! ctx node "TSP2554" "aget expects an array and at least one index") t/unknown)
@@ -13982,14 +14085,16 @@
       (some #{t/never} types) t/never
 
       :else
-      (let [indices (checked-array-indices ctx indices index-types (= 2 (count args)))]
+      (let [env (:env ctx)
+            source (if known-array? (t/remove-nil env source) source)
+            indices (checked-array-indices ctx indices index-types (= 2 (count args)))]
         (t/with-assumption
          (loop [current source, receiver array, [idx & more] indices]
            (let [members (checked-array-members ctx receiver 'aget current)
                  element (apply t/union (map array-read-type (checked-array-bounds ctx members idx)))]
              (if (and (seq more) (not (#{:unknown :any :never} (:t element))))
                (recur element (:node idx) more)
-               element)))
+               (if known-array? (t/remove-nil env element) element))))
          (or (t/assumption source) (some t/assumption index-types)))))))
 
 (defn- fixed-array-component? [^Class component]

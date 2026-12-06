@@ -2379,6 +2379,56 @@
            (mapv (juxt (comp :row :pos) :code) errors))
         (pr-str diagnostics))))
 
+(deftest unescaped-reflection-arrays-retain-initial-element-presence
+  (let [file (parse/parse-string "reflect-array.clj" "(ns reflect-array)
+(defn readers [^Class cls]
+  (when cls
+    (let [ctors (.getConstructors cls)
+          size (count ctors)]
+      (loop [i 0]
+        (when (< i size)
+          (.getParameterTypes ^java.lang.reflect.Constructor (aget ctors i))
+          (recur (inc i)))))))
+(defn observes-mutation [^Class cls]
+  (when cls
+    (let [ctors (.getConstructors cls)]
+      (when ctors
+        (aset ctors 0 nil)
+        (.getParameterTypes ^java.lang.reflect.Constructor (aget ctors 0))))))
+(defn observes-shadowing [^Class cls]
+  (when cls
+    (let [ctors (.getConstructors cls) aget (constantly nil)]
+      (.getParameterTypes ^java.lang.reflect.Constructor (aget ctors 0)))))
+(defn rejects-index [^Class cls]
+  (when cls
+    (let [ctors (.getConstructors cls)]
+      (.getParameterTypes ^java.lang.reflect.Constructor (aget ctors -1)))))
+(defn observes-mutation-through-shadowed-reader [^Class cls]
+  (when cls
+    (let [ctors (.getConstructors cls)]
+      (when ctors
+        (let [aget (fn [^objects a i] (aset a i nil))]
+          (aget ctors 0))
+        (.getParameterTypes ^java.lang.reflect.Constructor (aget ctors 0))))))
+(defn observes-escape [^Class cls f]
+  (when cls
+    (let [ctors (.getConstructors cls)]
+      (when ctors
+        (f ctors)
+        (.getParameterTypes ^java.lang.reflect.Constructor (aget ctors 0))))))
+(defmacro clear-through [read]
+  (let [[_ array i] read] (list 'clojure.core/aset array i nil)))
+(defn observes-mutation-through-macro [^Class cls]
+  (when cls
+    (let [ctors (.getConstructors cls)]
+      (when ctors
+        (clear-through (aget ctors 0))
+        (.getParameterTypes ^java.lang.reflect.Constructor (aget ctors 0))))))")
+        errors (filter #(= :error (:severity %)) (:diagnostics (check/check-files [file] {:strict-nil true})))]
+    (is (= [[15 "TSP2531"] [19 "TSP2531"] [23 "TSP330-02"] [30 "TSP2531"] [36 "TSP2531"] [44 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str errors))))
+
 (deftest class-and-method-reflection-retain-documented-nonnull-results
   (let [file (parse/parse-string "reflection.clj" "(ns reflection)
 (defn inspect [^Class cls ^java.lang.reflect.Method method]

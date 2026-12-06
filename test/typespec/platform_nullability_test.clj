@@ -268,3 +268,19 @@
     (api/consume settings)))"
         strict (:diagnostics (run-project source {:strict-nil true}))]
     (is (empty? strict) (pr-str strict))))
+
+(deftest sax-factory-results-are-present-through-stable-wrapper-hints
+  (let [source (parse/parse-string "xml.clj" "(ns xml (:import [javax.xml.parsers SAXParser SAXParserFactory]))
+(defn parser ^SAXParser []
+  (.. (doto (SAXParserFactory/newInstance) (.setNamespaceAware true))
+      (newSAXParser)))
+(.isNamespaceAware (parser))
+(defn optional-parser ^SAXParser [enabled?]
+  (when enabled? (.newSAXParser (SAXParserFactory/newDefaultInstance))))
+(.isNamespaceAware (optional-parser false))
+(.newValidator (.getSchema (SAXParserFactory/newDefaultInstance)))")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))
+        errors (filter #(= :error (:severity %)) diagnostics)]
+    (is (= [["xml.clj" 8 "TSP2531" nil] ["xml.clj" 9 "TSP2531" nil]]
+           (mapv issue errors))
+        (pr-str diagnostics))))

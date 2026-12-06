@@ -120,6 +120,12 @@
    {"toFormatter" #{[] ["java.util.Locale"]}}
    String
    {"subSequence" #{["int" "int"]}}
+   javax.xml.parsers.SAXParserFactory
+   {"newInstance" #{[] ["java.lang.String" "java.lang.ClassLoader"]}
+    "newDefaultInstance" #{[]}
+    "newNSInstance" #{[] ["java.lang.String" "java.lang.ClassLoader"]}
+    "newDefaultNSInstance" #{[]}
+    "newSAXParser" #{[]}}
    Class
    {"getMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}
     "getDeclaredMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}}

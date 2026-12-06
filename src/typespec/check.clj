@@ -5259,6 +5259,10 @@
       (compatible-array-hint? env (t/members env present) hint)
       (hinted-value-type env observed hint)
 
+      (and (:strict-nil env) (::java-non-null (meta observed)) (not (t/assumption observed))
+           (t/sub? env observed (dissoc hint :platform)))
+      (hinted-value-type env observed hint)
+
       (and (java-collection-hint? hint)
            (every? #(#{:coll :map :map-of} (:t %)) (t/members env present))
            (t/sub? env present hint)) observed
@@ -5290,6 +5294,17 @@
                  (t/sub? env observed (dissoc type :platform)))
         (hinted-value-type env observed type)))))
 
+(defn- java-tail-form? [file body]
+  (loop [node (peek body), depth 0]
+    (when (and (< depth 4) (= :list (:op node)))
+      (let [operator (:val (first (:children node)))
+            core (t/core-name file operator)]
+        (cond
+          (#{'let 'do} core) (recur (peek (:children node)) (inc depth))
+          (#{'. '.. 'new} core) true
+          (symbol? operator) (str/starts-with? (name operator) ".")
+          :else false)))))
+
 (defn var-type
   "Type of a var. A function with no declared return type gets it inferred from its body, once."
   [ctx sym]
@@ -5314,15 +5329,20 @@
                         (spec-inference-bodies v arities))
           infer-return? (and missing-return? (not (:generated-declaration? (:definition v)))
                              (or (= :hints (:source v)) (some some? spec-bodies)))
-          java-result-hint? (fn [{:keys [ret]}]
-                              (and stable? (= :hints (:source v))
-                                   (not (:generated-declaration? (:definition v)))
-                                   (= :class (:t ret)) (:platform ret)
+          java-return-hint? (fn [{:keys [ret]}] (and (= :class (:t ret)) (:platform ret)))
+          check-java-return? (and stable? (= :hints (:source v))
+                                  (not (:generated-declaration? (:definition v))))
+          java-result-hint? (fn [{:keys [ret] :as arity}]
+                              (and check-java-return? (java-return-hint? arity)
                                    (or (array-component ret)
                                        (#{"java.security.cert.CertificateFactory" "java.util.regex.Pattern"} (:name ret))
                                        (java/generic-class? (:name ret))
                                        (when-let [^Class cls (t/load-class (:name ret))]
                                          (.isAssignableFrom Throwable cls)))))
+          inspect-java-tail? (and (:strict-nil env) check-java-return?
+                                  (stable-proof-var? env sym)
+                                  (some java-return-hint? arities)
+                                  (some #(java-tail-form? (:pfile v) (:body %)) bodies))
           shape-candidate? (and (#{:hints :sig :fdef} (:source v))
                                 stable?
                                 (= 1 (count arities) (count bodies))
@@ -5332,13 +5352,15 @@
       (cond
         (and (not stable?) (#{:hints :sig} (:source v)) (get-in ctx [:env :var-declarations sym :conditional-function?]))
         t/unknown
-        (not (or infer-return? verify-never? shape-candidate? (some java-result-hint? arities))) fallback
+        (not (or infer-return? verify-never? shape-candidate? inspect-java-tail? (some java-result-hint? arities))) fallback
         (contains? @*rets* sym) (get @*rets* sym)
         :else
         (do (swap! *rets* assoc sym fallback)
             (let [fctx (function-context ctx v)
                   ars (mapv (fn [a fallback-arity {:keys [params body]}]
-                              (let [hinted? (java-result-hint? a)
+                              (let [hinted? (or (java-result-hint? a)
+                                                (and inspect-java-tail? (java-return-hint? a)
+                                                     (java-tail-form? (:pfile v) body)))
                                     inferred? (and infer-return? (= :unknown (:t (:ret a))))
                                     verify? (and verify-never? (never-return? a))]
                                 (if (or (nil? params) (not (or verify? shape-candidate? inferred? hinted?)))

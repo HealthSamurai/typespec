@@ -5413,13 +5413,9 @@
                   false)))
       false)))
 
-(defn var-type
-  "Type of a var. A function with no declared return type gets it inferred from its body, once."
-  [ctx sym]
-  (if-let [v (get (:vars (:env ctx)) sym)]
+(defn- function-type-plan [env sym v]
     (let [arities (get-in v [:type :arities])
           bodies (get-in v [:parts :arities])
-          env (:env ctx)
           stable? (and (= 1 (get (:root-definitions env) sym))
                        (not (dynamic-definition? v)))
           never-return? (fn [{:keys [ret]}]
@@ -5464,14 +5460,16 @@
                                 (not (get-in v [:type :arities 0 :kwargs]))
                                 (= 1 (count (get-in v [:type :arities 0 :params]))))]
       (cond
-        (and (not stable?) (#{:hints :sig} (:source v)) (get-in ctx [:env :var-declarations sym :conditional-function?]))
+        (and (not stable?) (#{:hints :sig} (:source v)) (get-in env [:var-declarations sym :conditional-function?]))
         t/unknown
         (not (or infer-return? verify-never? shape-candidate? inspect-string-tail?
                  (some some? reify-tails) inspect-java-tail? (some java-result-hint? arities))) fallback
         :else
-        (inferred-var-result sym fallback
-          (fn []
-            (let [fctx (function-context ctx v)
+        (fn [ctx]
+          (inferred-var-result sym fallback
+           (fn []
+            (let [env (:env ctx)
+                  fctx (function-context ctx v)
                   ars (mapv (fn [a fallback-arity {:keys [params body]} reify-tail]
                               (let [hinted? (or (java-result-hint? a)
                                                 (and inspect-java-tail? (java-return-hint? a)
@@ -5530,7 +5528,16 @@
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
                             arities (:arities fallback) (or spec-bodies bodies) (or reify-tails (repeat nil)))
                   ty (assoc (:type v) :arities ars)]
-              ty)))))
+              ty)))))))
+
+(defn var-type
+  "Resolve a declared signature or infer its return in the caller's checking context."
+  [ctx sym]
+  (if-let [v (get-in ctx [:env :vars sym])]
+    (let [plan (if-let [plans (::function-type-plans (:env ctx))]
+                 (force (get (get plans (:strict-nil (:env ctx))) sym))
+                 (function-type-plan (:env ctx) sym v))]
+      (if (fn? plan) (plan ctx) plan))
     (if-let [{:keys [file node]} (get-in ctx [:env :atom-initializers sym])]
       (inferred-var-result sym t/unknown
                            #(quietly {:env (:env ctx) :file file :opts (:opts ctx)
@@ -23479,6 +23486,14 @@
         type-query (::type-query opts)
         body-files (when (and type-query (not effects?)) (::body-files opts))
         cache (when-not effects? (::body-cache opts))
+        ;; Planning depends on declarations and strict-nil. A body calculation
+        ;; receives the live environment, including the current guard proofs.
+        plans (into {} (for [strict-nil [false true]
+                             :let [declarations (assoc guard-env :strict-nil strict-nil)]]
+                         [strict-nil (into {} (map (fn [[sym v]]
+                                                    [sym (delay (function-type-plan declarations sym v))]))
+                                           (:vars declarations))]))
+        guard-env (assoc guard-env ::function-type-plans plans)
         guard-result (compile-guards guard-env opts cache)
         private-inputs (private-argument-inputs all-files guard-env)
         env (cond-> (assoc guard-env :guards (:guards guard-result))
@@ -23570,7 +23585,7 @@
                            type-query (let [{:keys [file row col]} type-query]
                                         (filterv #(and (= file (:file %)) (position-covers? (:pos %) row col)) @*types*))
                            :else @*types*)]
-        (cond-> {:diagnostics (vec ds) :types observations :trust trust :env env
+        (cond-> {:diagnostics (vec ds) :types observations :trust trust :env (dissoc env ::function-type-plans)
                  :uses (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) :var :kind) (when *var-uses* @*var-uses*)))
                  :spec-uses (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) :spec) (when *spec-uses* @*spec-uses*)))
                  :sigs (if (or (::diagnostics-only opts) type-query)

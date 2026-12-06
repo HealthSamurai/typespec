@@ -45,8 +45,8 @@
 (def ^:dynamic *trust* nil)
 (def ^:dynamic ^:private *case-observations* nil)
 (def ^:dynamic *rets* nil)
-(def ^:dynamic ^:private *prior-rets* nil)
-(def ^:dynamic ^:private *published-rets* nil)
+(def ^:dynamic ^:private *return-events* nil)
+(def ^:dynamic ^:private *batch-returns* nil)
 
 (def ^:private map-path-budget 256)
 (def ^:private empty-map-shape {:t :map :req {} :opt {} :inferred true :complete-keys? true})
@@ -4701,10 +4701,20 @@
         (when-let [^Class cls (t/load-class (:val class-name))]
           (when-not (.isPrimitive cls) cls))))))
 
+(defmacro ^:private with-return-fork [& body]
+  `(let [parent# *return-events*
+         events# (when parent# (java.util.ArrayList.))
+         result# (binding [*rets* (atom (some-> *rets* deref))
+                           *return-events* events#]
+                   ~@body)]
+     (when (and parent# (pos? (.size ^java.util.ArrayList events#)))
+       (.add ^java.util.ArrayList parent# [:fork events#]))
+     result#))
+
 (defn- probe [ctx f]
   (binding [*types* nil *diags* (atom []) *trust* (atom {:cast 0 :any 0 :ignore 0})
-            *ignores* (atom []) *rets* (atom (when *rets* @*rets*))]
-    (f (assoc ctx :quiet true))))
+            *ignores* (atom [])]
+    (with-return-fork (f (assoc ctx :quiet true)))))
 
 (defn- quietly [ctx node]
   (probe ctx #(infer % node)))
@@ -5177,17 +5187,28 @@
     (= prefix (count params)) t/nil-t
     :else (assoc (t/tuple (subvec params prefix)) :kind :seq)))
 
+(defn- compute-var-result [sym provisional compute]
+  (when *rets* (swap! *rets* assoc sym provisional))
+  (let [result (compute)]
+    (when *rets* (swap! *rets* assoc sym result))
+    result))
+
+(defn- observed-inference-state []
+  (mapv #(when % @%) [*diags* *types* *trust* *ignores* *case-observations*]))
+
 (defn- inferred-var-result [sym provisional compute]
-  ;; A recursive lookup sees the declared signature (or unknown for a root
-  ;; initializer). Probes fork the table so their provisional results stay local.
-  (if-let [result (or (get (some-> *rets* deref) sym)
-                      (when *prior-rets* (or (get @*published-rets* sym) (get @*prior-rets* sym))))]
-    result
-    (do
-      (when *rets* (swap! *rets* assoc sym provisional))
-      (let [result (compute)]
-        (when *rets* (swap! *rets* assoc sym result))
-        result))))
+  (if-let [result (get (some-> *rets* deref) sym)]
+    (do (when (and *return-events* (not (identical? result (get *batch-returns* sym))))
+          (.add ^java.util.ArrayList *return-events* [:read sym result]))
+        result)
+    (if *return-events*
+      (let [nested (java.util.ArrayList.)
+            before (observed-inference-state)
+            result (binding [*return-events* nested] (compute-var-result sym provisional compute))
+            quiet? (every? true? (map identical? before (observed-inference-state)))]
+        (.add ^java.util.ArrayList *return-events* [:infer sym result provisional nested quiet?])
+        result)
+      (compute-var-result sym provisional compute))))
 
 (defn- regex-initializer-type [ctx sym {:keys [file node]}]
   (let [literal? (= :regex (:op node))
@@ -5555,7 +5576,7 @@
 (defn- shared-function-plan [declarations opts sym v]
   (let [plan (function-type-plan declarations sym v)]
     (if (and (::parallel-bodies opts) (fn? plan) (closed-return? v))
-      (binding [*rets* (atom {}) *prior-rets* nil *types* nil *diags* (atom [])
+      (binding [*rets* (atom {}) *return-events* nil *types* nil *diags* (atom [])
                 *trust* (atom {:cast 0 :any 0 :ignore 0}) *ignores* (atom [])]
         (plan {:env declarations :opts opts}))
       plan)))
@@ -10534,8 +10555,9 @@
         stable (when-not stopped
                  (binding [*types* nil *diags* (atom [])
                            *trust* (atom {:cast 0 :any 0 :ignore 0})
-                           *ignores* (atom []) *rets* (atom @*rets*)]
-                   (loop [ts (mapv second slots) n 0]
+                           *ignores* (atom [])]
+                   (with-return-fork
+                    (loop [ts (mapv second slots) n 0]
                      (let [calls (atom [])
                            _ (infer-body (assoc (bind-loop ts calls) :quiet true) body)
                            next-ts (mapv (fn [i ty]
@@ -10547,7 +10569,7 @@
                                          (range (count ts)) ts)]
                        (cond (= ts next-ts) ts
                              (>= n 7) (vec (repeat (count ts) t/unknown))
-                             :else (recur next-ts (inc n)))))))]
+                             :else (recur next-ts (inc n))))))))]
     (if stopped
       (infer-bound-body initial body nil)
       (infer-body (bind-loop stable nil) body))))
@@ -23456,7 +23478,7 @@
                          proved)))
                    {} sites)))))
 
-(defn- check-source-file! [file env opts]
+(defn- visit-source-forms! [file env opts visit!]
   (binding [t/*cur-ns* (:ns file)]
     (let [ctx {:env env :file (env/with-source-class-imports file (:source-class-imports env))
                :opts opts :locals {} :load-time? true}
@@ -23473,38 +23495,72 @@
                      ;; This declaration runs before its own refer-clojure changes.
                      (assoc-in form [:children 0 :val] 'clojure.core/ns)
                      form)]
-          (infer (if (and without-evidence pos (not (position-covers? pos row col))) without-evidence ctx) form))))))
+          (visit! (if (and without-evidence pos (not (position-covers? pos row col))) without-evidence ctx) form))))))
 
-(defn- check-file-batch! [^ExecutorService pool files env opts-for]
-  ;; Only a miss needs the complete prefix. Previously published signatures
-  ;; never change. A probe inherits that prefix and forks only local writes.
-  (let [published *rets*
-        workers (reduce
-                 (fn [workers file]
-                   (let [previous (peek workers)
-                         prefix (delay (when previous (worker-result previous)) @published)
-                         task (bound-fn []
-                                (binding [*diags* (atom []) *ignores* (atom [])
-                                          *trust* (atom {:cast 0 :any 0 :ignore 0})
-                                          *rets* (atom {}) *prior-rets* prefix *published-rets* published]
-                                  (check-source-file! file env (opts-for file))
-                                  @prefix
-                                  (swap! published into @*rets*)
-                                  [@*diags* (::escape-sites @*trust*)]))]
-                     (conj workers (.submit pool ^Callable task))))
-                 [] files)]
-    (doseq [worker workers]
-      (let [[diagnostics escapes] (worker-result worker)]
-        (swap! *diags* into diagnostics)
-        (when (seq escapes)
-          (swap! *trust* update ::escape-sites #(merge-with into % escapes)))))))
+(defn- check-source-file! [file env opts]
+  (visit-source-forms! file env opts infer))
+
+(defn- same-return? [x y]
+  ;; Type evidence also lives in metadata. Preserve collection iteration order
+  ;; and representation when substituting one worker's result for another's.
+  (or (identical? x y)
+      (and (identical? (class x) (class y))
+           (same-return? (meta x) (meta y))
+           (if (coll? x)
+             (and (= (count x) (count y)) (every? true? (map same-return? x y)))
+             (and (some? x) (.equals ^Object x y))))))
+
+(defn- replay-return-events [returns events]
+  (reduce
+   (fn [values [op sym result provisional nested quiet?]]
+     (case op
+       :fork (if (replay-return-events values sym) values (reduced nil))
+       :read (if (same-return? (get values sym) result) values (reduced nil))
+       :infer
+       (if-let [prior (get values sym)]
+         ;; Serial inference would skip this whole subtree, including its writes.
+         (if (and quiet? (same-return? prior result)) values (reduced nil))
+         (if-let [next-values (replay-return-events (assoc values sym provisional) nested)]
+           (assoc next-values sym result)
+           (reduced nil)))))
+   returns events))
+
+(defn- preview-source-file [file env opts prefix]
+  (let [forms (java.util.ArrayList.)]
+    (binding [*rets* (atom prefix) *batch-returns* prefix *ignores* (atom [])]
+      (visit-source-forms!
+       file env opts
+       (fn [ctx form]
+         (binding [*return-events* (java.util.ArrayList.) *diags* (atom [])
+                   *trust* (atom {:cast 0 :any 0 :ignore 0})]
+           (infer ctx form)
+           (.add forms [ctx form *return-events* @*diags* (::escape-sites @*trust*)])))))
+    forms))
 
 (defn- check-files-parallel! [files env opts-for]
   (let [threads (min 8 (.availableProcessors (Runtime/getRuntime)))
-        pool (Executors/newFixedThreadPool threads)]
+        pool (Executors/newFixedThreadPool threads)
+        fallback-count (volatile! 0)]
     (try
       (doseq [batch (partition-all (* 4 threads) files)]
-        (check-file-batch! pool batch env opts-for))
+        (let [prefix @*rets*
+              workers (mapv (fn [file]
+                              (let [^Callable task (bound-fn [] (preview-source-file file env (opts-for file) prefix))]
+                                (.submit pool task)))
+                            batch)]
+          (doseq [[file worker] (map vector batch workers)]
+            (binding [t/*cur-ns* (:ns file)]
+              (doseq [[ctx form events diagnostics escapes] (worker-result worker)]
+                (if-let [returns (replay-return-events @*rets* events)]
+                  (do (reset! *rets* returns)
+                      (swap! *diags* into diagnostics)
+                      (when (seq escapes)
+                        (swap! *trust* update ::escape-sites #(merge-with into % escapes))))
+                  ;; A different recursive return or an observable cache miss
+                  ;; needs the original sequential context for just this form.
+                  (do (vswap! fallback-count inc) (infer ctx form))))))))
+      (when (Boolean/getBoolean "typespec.profile")
+        (binding [*out* *err*] (println "Sequential fallback forms:" @fallback-count)))
       (finally (.shutdownNow pool)))))
 
 (defn- check-with-cache! [file env opts key previous cache]

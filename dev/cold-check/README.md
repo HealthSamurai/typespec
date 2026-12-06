@@ -32,7 +32,8 @@ printf 'Premain-Class: PhaseTimer\n' > /tmp/phase-manifest
 jar cfm /tmp/phases.jar /tmp/phase-manifest -C /tmp/phase-classes .
 ```
 
-Times go to stderr. Subtract guard-validation from guards-inclusive to isolate
-candidate compilation and proof solving. body-thread-time sums elapsed file
+Times go to stderr. guard-candidates measures plan construction. guards-inclusive covers compilation,
+validation and proof solving. guard-validation-thread-time sums validation
+time over workers, including waits. body-thread-time sums elapsed file
 checks across threads, including waits. Use parallel-body-wall for the elapsed
 parallel phase. Serialization and conversion to the CLI report are separate.

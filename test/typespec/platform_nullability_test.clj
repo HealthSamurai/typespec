@@ -553,3 +553,44 @@
     (is (= 2 (count (filter #(and (= :error (:severity %)) (= 6 (get-in % [:pos :row])))
                             after-override)))
         (pr-str after-override))))
+
+(deftest documented-buffer-lock-and-factory-results-are-present
+  (let [source (parse/parse-string "java-results.clj" "(ns java-results
+  (:import [java.io File] [java.net URL] [java.nio ByteBuffer]
+           [java.util.concurrent ExecutorService Future]
+           [java.util.concurrent.locks ReentrantReadWriteLock] [java.util.zip ZipEntry ZipFile]
+           [javax.net.ssl TrustManagerFactory]))
+(.capacity (.asFloatBuffer (ByteBuffer/wrap (byte-array 4))))
+(.capacity (ByteBuffer/allocate 4))
+(.lock (.readLock (ReentrantReadWriteLock.)))
+(defn done? [^ExecutorService executor]
+  (when executor (.isDone (.submit executor ^Runnable (fn [] nil)))))
+(.length (.getPath (File. \"leaf\")))
+(.length (.getName (ZipEntry. \"leaf\")))
+(.getName (.getDeclaredField Integer \"MAX_VALUE\"))
+(.getAlgorithm (TrustManagerFactory/getInstance \"PKIX\"))
+(defn matcher [^java.nio.file.FileSystem fs]
+  (when fs (.matches (.getPathMatcher fs \"glob:*\") (java.nio.file.Paths/get \"leaf\" (into-array String [])))))
+(.length (.getParent (File. \"leaf\")))
+(defn checked-result [^Future pending]
+  (.length ^String (.get pending)))
+(defn checked-url [^URL url] (.length (.getFile url)))
+(defn missing-entry [^ZipFile file]
+  (when file
+    (.getName (.getEntry file \"missing\"))))")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))
+        errors (filter #(= :error (:severity %)) diagnostics)]
+    (is (= #{17 19 20 23} (set (map #(get-in % [:pos :row]) errors)))
+        (pr-str errors))))
+
+(deftest stack-frame-names-and-file-names-preserve-nullability
+  (let [source (parse/parse-string "names.clj" "(ns names (:import [java.io File]))
+(let [frame (StackTraceElement. \"sample.Code\" \"run\" nil -1)]
+  (.length (.getClassName frame))
+  (.length (.getMethodName frame))
+  (.length (.getFileName frame)))
+(.length (.getName (File. \"/\")))")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))]
+    (is (= [["names.clj" 5 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))))

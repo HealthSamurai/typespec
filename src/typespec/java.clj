@@ -125,12 +125,19 @@
    {"newFixedThreadPool" #{["int"] ["int" "java.util.concurrent.ThreadFactory"]}
     "newCachedThreadPool" #{[] ["java.util.concurrent.ThreadFactory"]}
     "newSingleThreadScheduledExecutor" #{[] ["java.util.concurrent.ThreadFactory"]}}
+   java.util.concurrent.ExecutorService
+   {"submit" #{["java.lang.Runnable"] ["java.lang.Runnable" "java.lang.Object"] ["java.util.concurrent.Callable"]}}
+   java.util.concurrent.locks.ReentrantReadWriteLock
+   {"readLock" #{[]} "writeLock" #{[]}}
    java.util.concurrent.ThreadLocalRandom
    {"current" #{[]}}
    javax.crypto.Cipher
    {"getInstance" #{["java.lang.String"] ["java.lang.String" "java.lang.String"]
                     ["java.lang.String" "java.security.Provider"]}}
    javax.crypto.Mac
+   {"getInstance" #{["java.lang.String"] ["java.lang.String" "java.lang.String"]
+                    ["java.lang.String" "java.security.Provider"]}}
+   javax.net.ssl.TrustManagerFactory
    {"getInstance" #{["java.lang.String"] ["java.lang.String" "java.lang.String"]
                     ["java.lang.String" "java.security.Provider"]}}
    java.security.MessageDigest
@@ -146,6 +153,8 @@
    {"valueOf" #{["int"] ["java.lang.String"] ["java.lang.String" "int"]}}
    Thread
    {"currentThread" #{[]} "getStackTrace" #{[]}}
+   StackTraceElement
+   {"getClassName" #{[]} "getMethodName" #{[]}}
    java.time.Clock
    {"systemUTC" #{[]}
     "systemDefaultZone" #{[]}
@@ -178,9 +187,18 @@
     "ofHours" #{["long"]}
     "ofDays" #{["long"]}}
    java.io.File
-   {"toPath" #{[]}
+   {"toPath" #{[]} "getPath" #{[]} "getName" #{[]}
     "createTempFile" #{["java.lang.String" "java.lang.String"]
                      ["java.lang.String" "java.lang.String" "java.io.File"]}}
+   java.util.zip.ZipEntry
+   {"getName" #{[]}}
+   java.nio.ByteBuffer
+   {"wrap" #{["[B"] ["[B" "int" "int"]}
+    "allocate" #{["int"]}
+    "allocateDirect" #{["int"]}
+    "asFloatBuffer" #{[]}}
+   java.nio.file.FileSystem
+   {"getPathMatcher" #{["java.lang.String"]}}
    java.nio.file.Path
    {"of" #{["java.lang.String" "[Ljava.lang.String;"] ["java.net.URI"]}
     "toAbsolutePath" #{[]}
@@ -241,6 +259,7 @@
                               ["java.io.OutputStream" "java.lang.String"] ["javax.xml.transform.Result"]}}
    Class
    {"forName" #{["java.lang.String"] ["java.lang.String" "boolean" "java.lang.ClassLoader"]}
+    "getDeclaredField" #{["java.lang.String"]}
     "getMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}
     "getDeclaredMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}}
    Method

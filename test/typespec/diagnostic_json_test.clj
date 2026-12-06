@@ -44,7 +44,7 @@
             col (inc (str/index-of (second (str/split-lines body)) "(.getName"))
             info (main/type-info-at result "src/editor.clj" 2 col)]
         (is (= (edits/text-sha body) file_sha))
-        (is (= {:file "src/editor.clj" :type "String" :file_sha file_sha}
+        (is (= {:file "src/editor.clj" :type "string?" :file_sha file_sha}
                (select-keys info [:file :type :file_sha])))
         (is (= [2 col] (get-in info [:range :start])))
         (is (= 1 (get-in info [:range :base])))

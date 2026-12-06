@@ -464,8 +464,12 @@
   (let [cfg (cond-> (assoc (configured-options root opts) ::cli-report (true? (::cli-report opts)))
               (seq (::source-buffers opts)) (assoc :baseline nil :incremental false))
         _ (when (and (::cli-report cfg) (empty? paths)
-                     (not (seq (::source-buffers opts))) (seq (:paths cfg)))
-            (validate-check-paths! root (:paths cfg)))
+                     (not (seq (::source-buffers opts))) (some? (:paths cfg)))
+            (let [configured (:paths cfg)]
+              (when-not (and (or (sequential? configured) (set? configured))
+                             (every? string? configured))
+                (throw (ex-info "configured :paths must be a collection of path strings" {::usage-error true})))
+              (validate-check-paths! root configured)))
         path (:baseline cfg)
         checked (check-project root paths cfg (when (some? path) :compare))]
     (cond-> (dissoc checked ::snapshot)

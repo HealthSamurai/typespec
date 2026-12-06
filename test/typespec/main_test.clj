@@ -1152,3 +1152,26 @@
             (spit source small)
             (is (= {:checked 0 :reused 1} (:incremental (main/run-check root nil options)))))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
+(deftest cli-validates-the-configured-source-path-shape
+  (let [root (.toFile (Files/createTempDirectory "typespec-source-config" (make-array FileAttribute 0)))
+        source (io/file root "src/example.clj")
+        config (io/file root "typespec.edn")
+        run-cli (fn [args]
+                  (let [status (volatile! nil)
+                        output (with-out-str (vreset! status (#'main/check-cli root args {:json true} {} nil)))]
+                    [@status (json/read-str output)]))]
+    (try
+      (io/make-parents source)
+      (spit source "(ns example)\n(subs :invalid 0)")
+      (spit config "{:paths [\"src\"]}")
+      (let [[status :as vector-result] (run-cli [])]
+        (is (= 1 status))
+        (spit config "{:paths #{\"src\"}}")
+        (is (= vector-result (run-cli [])))
+        (doseq [invalid ["\"src\"" ":src" "[\"src\" 7]" "{:sources \"src\"}"]]
+          (spit config (str "{:paths " invalid "}"))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"configured :paths must be a collection of path strings"
+                                (run-cli [])))
+          (is (= vector-result (run-cli ["src"])))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

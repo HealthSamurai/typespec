@@ -1,5 +1,7 @@
 # Cold packaged check
 
+The Metabase and data.json measurements are in [RESULTS.md](RESULTS.md).
+
 Build each revision with `clojure -T:build uber` and save target/typespec.jar
 under a separate name. Check out Metabase at
 41c8541962e84ce7e3202d01875c0c56ff8d407f. Use the same clean checkout for

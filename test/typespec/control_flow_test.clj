@@ -18,6 +18,19 @@
 (defn- effect-diagnostics [result]
   (filterv #(re-matches #"TSP450-\d+" (:code %)) (:diagnostics result)))
 
+(deftest truthy-unknown-values-refine-truth-guarded-function-results
+  (let [result (checked "(ns prefixes)
+(defn prefix [x] (when x (subs x 0 (min 2 (count x)))))
+(defn same [x] (when x (subs (prefix x) 0)))
+(defn non-nil [x] (when (some? x) (subs (prefix x) 0)))
+(defn rebound [x] (when x (let [x false] (subs (prefix x) 0))))
+(defn aliased [x] (when x (let [alias x] (subs (prefix alias) 0))))
+(defn maybe [x switch] (when x (subs (prefix (when switch x)) 0)))
+(defn both [x y switch] (when (and x y) (subs (prefix (if switch x y)) 0)))")
+        diagnostics (:diagnostics result)]
+    (is (= [4 5 7] (into [] (comp (filter #(= "TSP2531" (:code %))) (map (comp :row :pos))) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest pure-contracts-distinguish-state-io-unknown-and-throwing
   (let [result (checked
                 "(ns flow)

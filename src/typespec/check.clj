@@ -1239,12 +1239,14 @@
       (apply t/union
              (for [m members
                    :let [falsy? (or (= :nil (:t m)) (false-literal? m))]
-                   :when (if (= :brand (:t m))
-                           (not= t/never (truth-part env (t/brand-base env m) truthy?))
-                           (or (opaque? m) (boolean? m) (= :some (:t m))
-                               (= truthy? (not falsy?))))]
+                   :when (and (or truthy? (not (::t/truthy? m)))
+                              (if (= :brand (:t m))
+                                (not= t/never (truth-part env (t/brand-base env m) truthy?))
+                                (or (opaque? m) (boolean? m) (= :some (:t m))
+                                    (= truthy? (not falsy?)))))]
                (cond
                  (boolean? m) (t/lit truthy?)
+                 (and truthy? (= :unknown (:t m))) (assoc m :non-nil? true ::t/truthy? true)
                  (and truthy? (opaque? m)) (t/non-nil-leaf m)
                  (and (= :some (:t m)) (not truthy?)) (t/lit false)
                  :else m))))))
@@ -12814,7 +12816,8 @@
     :truthy-return (let [{:keys [positive negative fallback]} descriptor
                          env (assoc (:env ctx) :strict-nil true)
                          input (first args)]
-                     (if (and (not (:guards-disabled? ctx)) (boolean-cast-preserves-truth? env input))
+                     (if (and (not (:guards-disabled? ctx))
+                              (or (::t/truthy? input) (boolean-cast-preserves-truth? env input)))
                        (t/with-assumption
                         (t/union (if (= t/never (truth-part env input true)) t/never positive)
                                  (if (= t/never (truth-part env input false)) t/never negative))

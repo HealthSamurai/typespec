@@ -307,7 +307,8 @@
                      (some #(= :unknown (:t %)) flat)
                      (cond-> unknown
                        bound (assoc :upper-bound bound)
-                       (and (not nullable?) (every? :non-nil? flat)) (assoc :non-nil? true))
+                       (and (not nullable?) (every? :non-nil? flat)) (assoc :non-nil? true)
+                       (and (not nullable?) (every? ::truthy? flat)) (assoc ::truthy? true))
                      (= 1 (count flat)) (first flat)
                      :else {:t :union :types flat})]
     (carry-union-metadata result ts nullable?)))

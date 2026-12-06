@@ -41,7 +41,7 @@
 (def ^:dynamic *spec-uses* nil)
 (def ^:dynamic *ignores* nil)
 (def ^:dynamic *trust* nil)
-(def ^:dynamic ^:private *positional-cases* nil)
+(def ^:dynamic ^:private *case-observations* nil)
 (def ^:dynamic *rets* nil)
 
 (def ^:private map-path-budget 256)
@@ -5416,7 +5416,9 @@
 
 (defn- local-callback [ctx node]
   {:ctx ctx :node node :bodies (fn-bodies node)
-   :types (atom {}) :checked-branches (volatile! #{})})
+   :types (atom {}) :checked-branches (volatile! #{})
+   :case-observations (or *case-observations* (volatile! {}))
+   :owns-case-observations? (nil? *case-observations*)})
 
 (defn- callback-local-type [callback]
   (with-meta {:t :fn} {::deferred-callback callback}))
@@ -5843,13 +5845,14 @@
     (:guards-disabled? ctx) (assoc :guards-disabled? true)
     (::opaque-root-redefs? ctx) (assoc ::opaque-root-redefs? true)))
 
-(defn- infer-deferred-callback [analysis {:keys [node active?] :as callback} expected]
-  (if active?
-    (do (vreset! active? true)
-        (try
-          (infer-callback analysis node expected callback)
-          (finally (vreset! active? false))))
-    (infer-callback analysis node expected callback)))
+(defn- infer-deferred-callback [analysis {:keys [node active? case-observations] :as callback} expected]
+  (binding [*case-observations* case-observations]
+    (if active?
+      (do (vreset! active? true)
+          (try
+            (infer-callback analysis node expected callback)
+            (finally (vreset! active? false))))
+      (infer-callback analysis node expected callback))))
 
 (defn- force-callback [ctx {:keys [node types active? bodies] :as callback} expected]
   (let [analysis (callback-analysis-context ctx callback)
@@ -5883,6 +5886,15 @@
       (force-callback ctx callback nil)
       (infer-deferred-callback (callback-analysis-context ctx callback)
                                (assoc callback :finishing? true) nil))))
+
+(declare ^:private report-case-observations!)
+
+(defn- finish-callbacks! [ctx callbacks]
+  (run! #(finish-callback! ctx %) callbacks)
+  (when-not (:quiet ctx)
+    (doseq [{:keys [case-observations owns-case-observations?]} callbacks
+            :when owns-case-observations?]
+      (report-case-observations! case-observations))))
 
 (defn- return-type-without-arity [{:keys [t arities ret]}]
   (when (and (= :fn t) (empty? arities) ret (not= :unknown (:t ret)))
@@ -9821,8 +9833,7 @@
     (doseq [{:keys [ctx node used?]} (rseq @transducers) :when (not @used?)]
       (transducer-construction ctx node))
     ;; Later bindings may provide context for earlier callbacks.
-    (doseq [callback (rseq @pending)]
-      (finish-callback! ctx callback))
+    (finish-callbacks! ctx (rseq @pending))
     result))
 
 (defmethod special 'letfn [ctx node _]
@@ -9845,8 +9856,7 @@
                          ctx callbacks)]
     (vreset! scope (dissoc analysis :pending-callbacks))
     (let [result (infer-body analysis body expected)]
-      (doseq [[_ callback] (rseq callbacks)]
-        (finish-callback! ctx callback))
+      (finish-callbacks! ctx (map second (rseq callbacks)))
       result)))
 
 (defn- compiler-instance-method-class [ctx node]
@@ -10194,16 +10204,21 @@
                                     (hint-suffix (:val label) (map :val members))))))
 
 (defn- check-case-labels! [ctx node type labels members closed?]
-  (if *positional-cases*
+  (if (and *case-observations* (:pos node))
     (when-not (:quiet ctx)
       ;; A label is impossible only if none of the callback invocations can reach it.
-      (vswap! *positional-cases* update [(:file (:file ctx)) (:pos node)]
+      (vswap! *case-observations* update [(:file (:file ctx)) (:pos node)]
               (fn [previous]
                 (cond
                   (or (not closed?) (= ::open previous)) ::open
                   previous (-> previous (update :type t/union type) (update :members into members))
                   :else {:ctx ctx :type type :labels labels :members (vec members)}))))
     (when closed? (report-impossible-case-labels! ctx type labels members))))
+
+(defn- report-case-observations! [cases]
+  (doseq [{:keys [ctx type labels members]} (filter map? (vals @cases))]
+    (report-impossible-case-labels! ctx type labels (distinct members)))
+  (vreset! cases {}))
 
 (defmethod special 'case [ctx node _]
   (let [expected (::callback-result ctx)
@@ -18768,12 +18783,13 @@
                   results)}))
 
 (defn- observe-ordered-cases [analysis]
-  (let [cases (volatile! {})
-        result (binding [*positional-cases* cases]
-                 (observe-ordered-reduction analysis))]
-    (doseq [{:keys [ctx type labels members]} (filter map? (vals @cases))]
-      (report-impossible-case-labels! ctx type labels (distinct members)))
-    result))
+  (if *case-observations*
+    (observe-ordered-reduction analysis)
+    (let [cases (volatile! {})
+          result (binding [*case-observations* cases]
+                   (observe-ordered-reduction analysis))]
+      (report-case-observations! cases)
+      result)))
 
 (defn- observe-callback-positions [ctx items callback-results]
   (let [before-trust (some-> *trust* deref)

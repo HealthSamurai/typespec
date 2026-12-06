@@ -283,6 +283,19 @@
     (is (empty? (diagnostics "(s/def :text/kind (s/nilable #{:text})) (s/def ::event ::text)
                                (defn render [event] (case (:kind event) nil \"none\" :text \"text\"))")))))
 
+(deftest local-callback-case-labels-reflect-all-checked-invocations
+  (let [file (parse/parse-string "dispatch.clj" "(ns dispatch)
+(let [choose (fn [tag] (case tag :read (inc \"bad\") :write 2 :typo 3))]
+  [(choose :read) (choose :write)])
+(letfn [(use-it [] (choose :read)) (choose [tag] (case tag :read 1 :write 2))]
+  [(use-it) (choose :write)])
+(defn with-unknown [tag]
+  (let [choose (fn [key] (case key :read 1 :write 2))]
+    [(choose :read) (choose tag)]))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= ["TSP2345" "TSP2678"] (mapv :code issues)) (pr-str issues))
+    (is (str/includes? (:message (second issues)) ":typo"))))
+
 (deftest equality-refines-both-branches-and-cond-residue
   (doseq [body ["(if (= :count (:kind event))
                     (str (inc (:payload event)))

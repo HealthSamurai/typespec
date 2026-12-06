@@ -758,3 +758,24 @@
     (testing "Changing the helper does not retain an old spec fact"
       (let [result (check/check-files [(library "(map? x)") consumer] {:strict-nil true})]
         (is (some #(= "reader.clj" (:file %)) (:diagnostics result)))))))
+
+(deftest ordered-full-check-preserves-recursion-and-guard-diagnostics
+  (let [files (into [(parse/parse-string "a.clj" "(ns a {:typespec/strict :local} (:require b))
+(defn left [x] (if x (b/right x) 1))
+(defn good? {:t/guard '{:type string? :mode :checked}} [x] (string? x))
+(defn bad? {:t/guard '{:type string? :mode :checked}} [x] (keyword? x))")
+                     (parse/parse-string "b.clj" "(ns b (:require a))
+(defn right [x] (if x (a/left nil) 2))
+(defn label [] \"ok\")
+(defn label [] 3)")]
+                    (for [i (range 32)]
+                      (parse/parse-string (str i ".clj")
+                                          (str "(ns use" i " (:require a b))"
+                                               "(a/left true) (inc (b/label))"))))
+        report #(select-keys (check/check-files files %) [:diagnostics :trust :strict-namespaces])]
+    (doseq [strict-nil [false true]
+            :let [opts {::check/diagnostics-only true :strict-nil strict-nil}
+                  sequential (report opts)
+                  rejected (filter #(= "TSP250-01" (:code %)) (:diagnostics sequential))]]
+      (is (= [4] (mapv (comp :row :pos) rejected)))
+      (is (= sequential (report (assoc opts ::check/parallel-bodies true)))))))

@@ -30,6 +30,7 @@
   (:import [clojure.lang Reflector]
            [java.lang.reflect Method Modifier]
            [java.util ArrayDeque IdentityHashMap]
+           [java.util.concurrent Callable ExecutionException ExecutorService Executors Future]
            [java.util.regex Pattern]))
 
 (def ^:dynamic *diags* nil)
@@ -44,6 +45,8 @@
 (def ^:dynamic *trust* nil)
 (def ^:dynamic ^:private *case-observations* nil)
 (def ^:dynamic *rets* nil)
+(def ^:dynamic ^:private *prior-rets* nil)
+(def ^:dynamic ^:private *published-rets* nil)
 
 (def ^:private map-path-budget 256)
 (def ^:private empty-map-shape {:t :map :req {} :opt {} :inferred true :complete-keys? true})
@@ -5177,7 +5180,8 @@
 (defn- inferred-var-result [sym provisional compute]
   ;; A recursive lookup sees the declared signature (or unknown for a root
   ;; initializer). Probes fork the table so their provisional results stay local.
-  (if-let [result (get (some-> *rets* deref) sym)]
+  (if-let [result (or (get (some-> *rets* deref) sym)
+                      (when *prior-rets* (or (get @*published-rets* sym) (get @*prior-rets* sym))))]
     result
     (do
       (when *rets* (swap! *rets* assoc sym provisional))
@@ -23404,6 +23408,42 @@
                      form)]
           (infer (if (and without-evidence pos (not (position-covers? pos row col))) without-evidence ctx) form))))))
 
+(defn- completed-file [^Future worker]
+  (try (.get worker)
+       (catch ExecutionException e (throw (.getCause e)))))
+
+(defn- check-file-batch! [^ExecutorService pool files env opts-for]
+  ;; Only a miss needs the complete prefix. Previously published signatures
+  ;; never change. A probe inherits that prefix and forks only local writes.
+  (let [published *rets*
+        workers (reduce
+                 (fn [workers file]
+                   (let [previous (peek workers)
+                         prefix (delay (when previous (completed-file previous)) @published)
+                         task (bound-fn []
+                                (binding [*diags* (atom []) *ignores* (atom [])
+                                          *trust* (atom {:cast 0 :any 0 :ignore 0})
+                                          *rets* (atom {}) *prior-rets* prefix *published-rets* published]
+                                  (check-source-file! file env (opts-for file))
+                                  @prefix
+                                  (swap! published into @*rets*)
+                                  [@*diags* (::escape-sites @*trust*)]))]
+                     (conj workers (.submit pool ^Callable task))))
+                 [] files)]
+    (doseq [worker workers]
+      (let [[diagnostics escapes] (completed-file worker)]
+        (swap! *diags* into diagnostics)
+        (when (seq escapes)
+          (swap! *trust* update ::escape-sites #(merge-with into % escapes)))))))
+
+(defn- check-files-parallel! [files env opts-for]
+  (let [threads (min 8 (.availableProcessors (Runtime/getRuntime)))
+        pool (Executors/newFixedThreadPool threads)]
+    (try
+      (doseq [batch (partition-all (* 4 threads) files)]
+        (check-file-batch! pool batch env opts-for))
+      (finally (.shutdownNow pool)))))
+
 (defn- check-with-cache! [file env opts key previous cache]
   (if (and (= key (:key previous)) (vector? (:diagnostics previous)) (map? (:escapes previous)))
     (do (swap! *diags* into (:diagnostics previous))
@@ -23512,6 +23552,10 @@
                   (baseline/fingerprint
                    [(sort (keys (:specs env)))
                     (mapv (fn [[namespace names]] [namespace (sort names)]) (sort-by key (:ns-defs env)))]))
+        scoped-opts (fn [f]
+                      (cond-> opts
+                        (contains? (:strict-ns scope) (:ns f)) (assoc :strict true ::strict-scope true)
+                        (contains? (:transitive-ns scope) (:ns f)) (assoc ::transitive-strict true)))
         guard-trust (count (filter #(= :trusted (:mode %)) (vals (:guards env))))]
     (binding [*diags* (atom (vec (map #(merge {:severity :error} %)
                                       (concat env-diags (:diagnostics guard-result) (:issues scope)))))
@@ -23533,22 +23577,23 @@
       (when (and *definitions* spec-entry)
         (add-definition! :spec selected-key spec-entry))
       (check-multimethod-snapshots! env (cond-> opts (seq dependency-paths) (assoc ::dependency-paths dependency-paths)))
-      (doseq [f files
-              :when (or (nil? body-files) (contains? body-files (:file f)))]
-        (cancellation/checkpoint!)
-        (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
-              file-opts (cond-> opts
-                          (contains? (:strict-ns scope) (:ns f)) (assoc :strict true ::strict-scope true)
-                          (contains? (:transitive-ns scope) (:ns f)) (assoc ::transitive-strict true)
-                          (not observe?) (dissoc ::capture-refinements))]
-          (if-let [dependency-key (get-in cache [:keys (:file f)])]
-            (let [key (cond-> {:dependency-key dependency-key :catalog catalog
-                               :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}
-                        (contains? private-inputs (:file f)) (assoc :private-arguments (get private-inputs (:file f))))]
-              (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
-            (if observe?
-              (check-source-file! f env file-opts)
-              (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts))))))
+      (if (and (::parallel-bodies opts) (>= (count files) 32)
+               (not (or cache effects? type-query *types* *var-uses* coverage/*state*)))
+        (check-files-parallel! files env scoped-opts)
+        (doseq [f files
+                :when (or (nil? body-files) (contains? body-files (:file f)))]
+          (cancellation/checkpoint!)
+          (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
+                file-opts (cond-> (scoped-opts f)
+                            (not observe?) (dissoc ::capture-refinements))]
+            (if-let [dependency-key (get-in cache [:keys (:file f)])]
+              (let [key (cond-> {:dependency-key dependency-key :catalog catalog
+                                 :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}
+                          (contains? private-inputs (:file f)) (assoc :private-arguments (get private-inputs (:file f))))]
+                (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
+              (if observe?
+                (check-source-file! f env file-opts)
+                (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts)))))))
       (cancellation/checkpoint!)
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
             _ (when effect-result (swap! *diags* into (remove dependency-site?) (:diagnostics effect-result)))

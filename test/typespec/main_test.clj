@@ -1128,3 +1128,27 @@
           (is (= saved (slurp file)))
           (is (not (.exists (io/file root ".typespec/check-cache.edn"))))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest oversized-cache-preserves-the-last-usable-snapshot
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-cache-cap" (make-array FileAttribute 0))))
+        source (io/file root "src/data.clj")
+        cache (io/file root ".typespec/check-cache.edn")
+        small "(ns data)\n(defn greet [] \"hello\")\n"
+        large (str "(ns data)\n" (str/join "\n" (repeat 120 "(subs :invalid 0)")))
+        options {:incremental true ::check/diagnostics-only true}]
+    (try
+      (io/make-parents source)
+      (spit source small)
+      (with-redefs-fn {#'incremental/cache-size-limit 8192}
+        (fn []
+          (is (= {:checked 1 :reused 0} (:incremental (main/run-check root nil options))))
+          (let [snapshot (slurp cache)]
+            (spit source large)
+            (let [changed (main/run-check root nil options)
+                  fresh (main/run-check root nil (assoc options :incremental false))]
+              (is (= 120 (count (filter #(= :error (:severity %)) (:diagnostics changed)))))
+              (is (= (:diagnostics fresh) (:diagnostics changed)))
+              (is (= snapshot (slurp cache))))
+            (spit source small)
+            (is (= {:checked 0 :reused 1} (:incremental (main/run-check root nil options)))))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))

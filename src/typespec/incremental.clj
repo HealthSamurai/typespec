@@ -370,12 +370,17 @@
 
 (defn- cache-payload [manifest entries guard-results report]
   (let [^bytes body (cache-bytes {:entries entries :guard-results guard-results})
-        manifest (assoc manifest :body-size (alength body))
-        ^bytes result (when report (cache-bytes (:result report)))
-        ^bytes with-report (when result (cache-bytes (assoc manifest :report (dissoc report :result))))]
-    (if (and with-report (< (+ header-size (alength with-report) (alength body) (alength result)) cache-size-limit))
-      [with-report body result]
-      [(cache-bytes manifest) body])))
+        body-size (alength body)
+        manifest (assoc manifest :body-size body-size)
+        ^bytes body-manifest (cache-bytes manifest)]
+    (when (< (+ header-size (alength body-manifest) body-size) cache-size-limit)
+      (if report
+        (let [^bytes report-manifest (cache-bytes (assoc manifest :report (dissoc report :result)))
+              ^bytes result (cache-bytes (:result report))]
+          (if (< (+ header-size (alength report-manifest) body-size (alength result)) cache-size-limit)
+            [report-manifest body result]
+            [body-manifest body]))
+        [body-manifest body]))))
 
 (defn- payload-checksum [sections]
   (let [digest (MessageDigest/getInstance "SHA-256")]
@@ -389,18 +394,18 @@
                  (or (nil? report)
                      (and (= (dissoc report :result) previous-report)
                           (= (:result report) (force previous-report-result)))))
-    (try
-      (io/make-parents file)
-      (let [path (.toPath file)
-            manifest {:version cache-version :fingerprint policy :source-key source-key}
-            sections (cache-payload manifest entries guard-results report)
-            header (.getBytes ^String (checksum-line (payload-checksum sections)) StandardCharsets/US_ASCII)
-            temporary (Files/createTempFile (.getParent path) ".typespec-check-" ".edn" (make-array FileAttribute 0))]
+    (let [manifest {:version cache-version :fingerprint policy :source-key source-key}]
+      (when-let [sections (cache-payload manifest entries guard-results report)]
         (try
-          (with-open [stream (Files/newOutputStream temporary (make-array OpenOption 0))]
-            (.write stream header)
-            (doseq [^bytes section sections] (.write stream section)))
-          (Files/move temporary path (into-array StandardCopyOption [StandardCopyOption/ATOMIC_MOVE
-                                                                    StandardCopyOption/REPLACE_EXISTING]))
-          (finally (Files/deleteIfExists temporary))))
-      (catch java.io.IOException _ nil))))
+          (io/make-parents file)
+          (let [path (.toPath file)
+                header (.getBytes ^String (checksum-line (payload-checksum sections)) StandardCharsets/US_ASCII)
+                temporary (Files/createTempFile (.getParent path) ".typespec-check-" ".edn" (make-array FileAttribute 0))]
+            (try
+              (with-open [stream (Files/newOutputStream temporary (make-array OpenOption 0))]
+                (.write stream header)
+                (doseq [^bytes section sections] (.write stream section)))
+              (Files/move temporary path (into-array StandardCopyOption [StandardCopyOption/ATOMIC_MOVE
+                                                                        StandardCopyOption/REPLACE_EXISTING]))
+              (finally (Files/deleteIfExists temporary))))
+          (catch java.io.IOException _ nil))))))

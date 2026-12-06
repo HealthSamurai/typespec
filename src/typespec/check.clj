@@ -5174,6 +5174,17 @@
     (= prefix (count params)) t/nil-t
     :else (assoc (t/tuple (subvec params prefix)) :kind :seq)))
 
+(defn- inferred-var-result [sym provisional compute]
+  ;; A recursive lookup sees the declared signature (or unknown for a root
+  ;; initializer). Probes fork the table so their provisional results stay local.
+  (if-let [result (get (some-> *rets* deref) sym)]
+    result
+    (do
+      (when *rets* (swap! *rets* assoc sym provisional))
+      (let [result (compute)]
+        (when *rets* (swap! *rets* assoc sym result))
+        result))))
+
 (defn- regex-initializer-type [ctx sym {:keys [file node]}]
   (let [literal? (= :regex (:op node))
         init-ctx {:env (:env ctx) :file file :opts (:opts ctx) :locals {} :load-time? true}
@@ -5182,21 +5193,17 @@
     (when (or literal? (= 're-pattern head)
               (and (symbol? source-head) (= "compile" (name source-head))
                    (= "java.util.regex.Pattern" (java-static? init-ctx source-head))))
-      (or (some-> *rets* deref (get sym))
-          (do (when *rets* (swap! *rets* assoc sym t/unknown))
-              (let [type (if literal? (regex-literal-type node) (quietly init-ctx node))]
-                (when *rets* (swap! *rets* assoc sym type))
-                type))))))
+      (inferred-var-result sym t/unknown
+                           #(if literal? (regex-literal-type node) (quietly init-ctx node))))))
 
 (defn- initializer-type [ctx sym {:keys [file node literal?]}]
-  (or (get @*rets* sym)
-      (do (swap! *rets* assoc sym t/unknown)
-          (let [context {:env (:env ctx) :file file :opts (:opts ctx)
-                         :locals {} :preserve-literals? true :load-time? true}
-                type (dissoc (quietly context node) :fresh)
-                type (cond-> type literal? (vary-meta assoc ::known-map-fields true))]
-            (swap! *rets* assoc sym type)
-            type))))
+  (inferred-var-result
+   sym t/unknown
+   (fn []
+     (let [context {:env (:env ctx) :file file :opts (:opts ctx)
+                    :locals {} :preserve-literals? true :load-time? true}
+           type (dissoc (quietly context node) :fresh)]
+       (cond-> type literal? (vary-meta assoc ::known-map-fields true))))))
 
 (defn- function-context [ctx {:keys [pfile bindings]}]
   (let [fctx {:env (:env ctx) :file pfile :opts (:opts ctx) :locals {} :quiet true}]
@@ -5461,9 +5468,9 @@
         t/unknown
         (not (or infer-return? verify-never? shape-candidate? inspect-string-tail?
                  (some some? reify-tails) inspect-java-tail? (some java-result-hint? arities))) fallback
-        (contains? @*rets* sym) (get @*rets* sym)
         :else
-        (do (swap! *rets* assoc sym fallback)
+        (inferred-var-result sym fallback
+          (fn []
             (let [fctx (function-context ctx v)
                   ars (mapv (fn [a fallback-arity {:keys [params body]} reify-tail]
                               (let [hinted? (or (java-result-hint? a)
@@ -5523,14 +5530,11 @@
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
                             arities (:arities fallback) (or spec-bodies bodies) (or reify-tails (repeat nil)))
                   ty (assoc (:type v) :arities ars)]
-              (swap! *rets* assoc sym ty)
-              ty))))
+              ty)))))
     (if-let [{:keys [file node]} (get-in ctx [:env :atom-initializers sym])]
-      (or (get @*rets* sym)
-          (do (swap! *rets* assoc sym t/unknown)
-              (let [ty (quietly {:env (:env ctx) :file file :opts (:opts ctx) :locals {} :load-time? true} node)]
-                (swap! *rets* assoc sym ty)
-                ty)))
+      (inferred-var-result sym t/unknown
+                           #(quietly {:env (:env ctx) :file file :opts (:opts ctx)
+                                      :locals {} :load-time? true} node))
       (let [{:keys [constant hint hinted-function literal-root collection-initializer
                     conversion-initializer regex-initializer]}
             (env/unique-var-initializer (:env ctx) sym)

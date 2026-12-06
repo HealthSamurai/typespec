@@ -228,9 +228,8 @@
 (def ^:private source-input-pool
   (delay (ForkJoinPool. (min 8 (.availableProcessors (Runtime/getRuntime))))))
 
-(defn- read-check-inputs [sources overrides previous opts]
-  (let [read-input #(read-check-input % (get overrides %) (get previous %) opts)
-        file-count (count sources)]
+(defn- read-ordered-sources [sources read-input]
+  (let [file-count (count sources)]
     (if (and (>= file-count 128) (< 1 (.availableProcessors (Runtime/getRuntime))))
       (let [^ForkJoinPool pool @source-input-pool
             batch-count (* 4 (.getParallelism pool))
@@ -241,6 +240,9 @@
           (into [] (mapcat (fn [^Future result] (.get result))) (.invokeAll pool tasks))
           (catch ExecutionException exception (throw (.getCause exception)))))
       (mapv read-input sources))))
+
+(defn- read-check-inputs [sources overrides previous opts]
+  (read-ordered-sources sources #(read-check-input % (get overrides %) (get previous %) opts)))
 
 (defn- find-source-path [sources path]
   (or (some #{path} sources)
@@ -263,12 +265,12 @@
 
 (defn- read-source-snapshots [sources]
   (try
-    (mapv (fn [file]
-            (cancellation/checkpoint!)
-            (let [bytes (edits/read-source-bytes file)]
-              {:file file :bytes bytes
-               :hash (baseline/fingerprint-bytes bytes 0 (alength bytes))}))
-          sources)
+    (read-ordered-sources sources
+                          (fn [file]
+                            (cancellation/checkpoint!)
+                            (let [bytes (edits/read-source-bytes file)]
+                              {:file file :bytes bytes
+                               :hash (baseline/fingerprint-bytes bytes 0 (alength bytes))})))
     (catch java.io.IOException _ nil)))
 
 (defn- check-project [root paths cfg snapshot-mode]

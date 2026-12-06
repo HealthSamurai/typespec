@@ -620,17 +620,55 @@
     :kw (when (= :as (:val node)) node)
     nil))
 
+(defn- scalar-malli-repetition? [type]
+  (let [members (remove #(= :nil (:t %)) (t/members {} type))
+        kinds (into #{} (map (fn [member]
+                             (case (:t member)
+                               :lit (:name (t/lit-prim (:val member)))
+                               :prim (when-not (#{:coll :vector :map :set :seq :fn} (:name member)) (:name member))
+                               :any :any
+                               nil))) members)]
+    (and (<= (count kinds) 1) (not (contains? kinds nil)))))
+
+(defn- malli-rest-arity [read-schema node]
+  (when (and (= :vector (:op node)) (empty? (:directives node)) (not (env/tag-node node)))
+    (let [[head & args] (:children node)
+          kind (:val head)
+          args (malli-arguments args)
+          [properties schemas] (if (= :map (:op (first args))) [(first args) (rest args)] [nil args])
+          [child & extra] schemas
+          options (if properties (schema-options properties) {})
+          [lower upper] (case kind
+                          :* [0 nil]
+                          :+ [1 nil]
+                          :repeat (malli-length-bounds {} properties)
+                          nil)]
+      (when (and (= :kw (:op head)) (empty? (:directives head)) (some? lower) (nil? upper)
+                 child (empty? extra) options
+                 (every? #(or (#{:min :max} %) (schema-metadata-key? %)) (keys options))
+                 (not (and (= :vector (:op child))
+                           (#{:cat :catn :alt :altn :* :+ :? :repeat :&} (get-in child [:children 0 :val])))))
+        (when-let [type (read-schema child)]
+          (when (and (not (::sequence-expression (meta type))) (scalar-malli-repetition? type))
+            (cond-> {:rest type}
+              (pos? lower) (assoc :rest-min lower))))))))
+
 (defn- strip-malli-bindings [params read-schema]
   (loop [[binding & more] (:children params) result []]
     (if binding
       (let [[separator schema & tail] more
             annotated? (= :- (:val separator))
             pattern (strip-malli-pattern binding)
-            type (when (and annotated? read-schema (not (#{'& :as} (:val (peek result)))))
-                   (read-schema schema))]
+            previous (:val (peek result))
+            type (when (and annotated? read-schema (not (#{'& :as} previous)))
+                   (read-schema schema))
+            rest-arity (when (and annotated? read-schema (= '& previous) (not= :map (:op pattern)))
+                         (malli-rest-arity read-schema schema))]
         (when (and pattern (or (not annotated?) (and schema (not (#{'& :as} (:val pattern))))))
           (recur (if annotated? tail more)
-                 (conj result (cond-> pattern type (assoc :declared-parameter-type type))))))
+                 (conj result (cond-> pattern
+                                type (assoc :declared-parameter-type type)
+                                rest-arity (assoc :declared-rest-arity rest-arity))))))
       (assoc params :children result))))
 
 (defn- malli-arity [read-schema [params & body]]

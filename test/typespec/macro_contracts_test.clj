@@ -1808,6 +1808,29 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-homogeneous-rest-annotations-check-callers
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn total :- :int [label :- :string & numbers :- [:* {:min 1} :int]]
+  (apply + numbers))
+(m/defn first-number :- :int [label :- :string & numbers :- [:repeat {:min 1} :int]]
+  (first numbers))
+(m/defn first-label :- :string [& [label] :- [:+ :string]] label)
+(m/defn packed [label :- :string & pairs :- [:* [:cat :int :keyword]]] pairs)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/total \"label\")
+(a/total \"label\" 7 9)
+(a/total \"label\" 7 :invalid)
+(a/first-number \"label\")
+(a/first-number \"label\" 7)
+(a/first-label)
+(a/first-label \"label\" \"extra\")
+(a/packed \"label\" 7 :key)")
+        opts '{:macro-contracts {malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        diagnostics (:diagnostics (check/check-files [client api] opts))]
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"] ["client.clj" 7 "TSP2554"]]
+           (mapv (juxt :file (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest malli-named-arrow-arguments-are-positional
   (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
 (m/defn run :- :int [f :- [:=> [:catn [:label :string] [:offset nil :int]] :int]] (f \"sample\" 1))

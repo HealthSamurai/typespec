@@ -1680,7 +1680,8 @@
                               (apply-precondition-fields
                                env (precondition-map-fields env rest (pattern-type env file rest) pre)
                                (get field-facts (:val (attr-get rest :as))) 0 conflict!))
-                       (and rest (not= :map (:op rest))) (assoc :rest t/unknown))))}))
+                       (and rest (not= :map (:op rest)))
+                       (merge (or (:declared-rest-arity rest) {:rest t/unknown})))))}))
 
 (defn- note [diags file node code msg & [details]]
   (swap! diags conj (merge {:code code :file (:file file) :pos (:pos node) :message msg} details)))

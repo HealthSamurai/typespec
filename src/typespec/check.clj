@@ -20257,7 +20257,7 @@
                     (cond
                       (and (:kwargs declared) (= :map (:op rest))) (:kwargs declared)
                       (:tail declared) (:tail declared)
-                      (:rest declared) (t/union {:t :coll :kind :seq :of (:rest declared)} t/nil-t)
+                      (:rest declared) (arity-body-tail ctx (count fixed) declared)
                       :else t/unknown))
         body-ctx (if rest (bind-pattern body-ctx rest rest-type) body-ctx)
         {ret-tag :tag ret-hint :type} (env/return-hint file name params)

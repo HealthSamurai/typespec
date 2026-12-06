@@ -20856,10 +20856,15 @@
         :else
         (do (when (> (count contracts) 8)
               (overload-gap! ctx params :overload-budget "the implementation has more than eight overloads to check"))
-            (let [input (get-in env [::private-argument-inputs (:file file) sym])
-                  declared (if (and input (= :unknown (get-in declared [:params 0 :t])))
-                             (assoc-in declared [:params 0] input)
-                             declared)]
+            (let [inputs (get-in env [::private-argument-inputs (:file file) sym])
+                  declared (reduce-kv (fn [arity index input]
+                                        (let [expected (get (:params arity) index)]
+                                          (if (or (= :unknown (:t expected))
+                                                  (and (array-component expected)
+                                                       (= :proved (:status (t/sub-result env input expected)))))
+                                            (assoc-in arity [:params index] input)
+                                            arity)))
+                                      declared inputs)]
               (check-defn-body! ctx v nm params body declared nil)))))
     t/unknown))
 
@@ -22927,7 +22932,7 @@
             [[] 0] diagnostics)
     [diagnostics 0]))
 
-(defn- private-argument-site [ctx reference input supported-arities]
+(defn- private-argument-site [ctx reference inputs supported-arities]
   (let [env (:env ctx) file (:file ctx)
         target (when (and (= :sym (:op reference)) (empty? (:directives reference))
                           (not (env/tag-node reference)) (not (contains? (:locals ctx) (:val reference))))
@@ -22935,13 +22940,14 @@
         entry (get-in env [:vars target])
         [{:keys [params]} & other] (get-in entry [:parts :arities])
         {:keys [fixed rest]} (env/split-params params)]
-    (when (and target input (:private? entry) (= (:file file) (get-in entry [:pfile :file]))
+    (when (and target (seq inputs) (:private? entry) (= (:file file) (get-in entry [:pfile :file]))
                (= :hints (:source entry)) (not (:sidecar? entry))
                (stable-proof-var? env target) (= 1 (get-in env [:root-definitions target]))
-               (empty? other) (nil? rest) (= :sym (:op (first fixed)))
+               (empty? other) (nil? rest)
                (contains? supported-arities (count fixed))
+               (every? #(= :sym (:op (get fixed %))) (keys inputs))
                (:pos reference))
-      [target [[(:file file) (:pos reference)] input]])))
+      [target [[(:file file) (:pos reference)] inputs]])))
 
 (defn- private-extension-sites [ctx form]
   (when (= 'clojure.core/extend (stable-proof-head ctx form))
@@ -22957,7 +22963,7 @@
               :when protocol
               [key implementation] (literal-extension-methods method-map)
               :let [method (get-in ctx [:env :protocols protocol (symbol (name (:val key)))])
-                    site (private-argument-site ctx implementation receiver (set (:arities method)))]
+                    site (private-argument-site ctx implementation {0 receiver} (set (:arities method)))]
               :when site]
           site)))))
 
@@ -22979,15 +22985,68 @@
                    (contains? parameters (:val checked)) (= (:val checked) (:val input))
                    (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [call checked input])
                    (= :list (:op call)))
-          (private-argument-site body-ctx reference t/some-t #{(count (args-of call))}))))))
+          (private-argument-site body-ctx reference {0 t/some-t} #{(count (args-of call))}))))))
 
-(defn- private-argument-sites [ctx form]
+(defn- private-array-argument-sites [ctx params body targets]
+  ;; Follow executed bodies of known forms. References under other forms
+  ;; still count in the source census, so they can invalidate the proof.
+  (let [budget (volatile! 256)
+        declare-local (fn [ctx sym] (-> ctx (assoc-in [:locals sym] t/unknown)
+                                         (update ::array-arguments dissoc sym)))]
+    (letfn [(allocated-array [ctx node]
+              (when (and (= :list (:op node)) (= 1 (count (args-of node))))
+                (when-let [operator (stable-proof-head ctx node)]
+                  (when (= "clojure.core" (namespace operator))
+                    (when-let [class (array-constructors (symbol (name operator)))]
+                      (assoc (annotated-java-type class :non-null nil) :exact-array? true))))))
+            (with-bindings [ctx bindings allocate?]
+              (reduce (fn [ctx [pattern init]]
+                        (let [array (when (and allocate? (= :sym (:op pattern)))
+                                      (allocated-array ctx init))
+                              ctx (reduce declare-local ctx (env/parameter-bindings pattern))]
+                          (cond-> ctx array (assoc-in [::array-arguments (:val pattern)] array))))
+                      ctx (partition 2 (:children bindings))))
+            (visit [ctx node]
+              (when (and (= :list (:op node)) (not (neg? (vswap! budget dec)))
+                         (empty? (:directives node)) (not (env/tag-node node)))
+                (let [[reference & args] (:children node)
+                      op (stable-proof-head ctx node)
+                      target (when (and (= :sym (:op reference)) (not (contains? (:locals ctx) (:val reference))))
+                               (qualified-var (:file ctx) (:val reference)))]
+                  (if (contains? targets target)
+                    (let [inputs (into {} (keep-indexed (fn [index arg]
+                                                        (when (and (= :sym (:op arg)) (empty? (:directives arg))
+                                                                   (not (env/tag-node arg)))
+                                                          (when-let [type (get-in ctx [::array-arguments (:val arg)])]
+                                                            [index type]))))
+                                       args)]
+                      (when-let [site (private-argument-site ctx reference inputs #{(count args)})] [site]))
+                    (case op
+                      (clojure.core/let clojure.core/loop)
+                      (let [scope (with-bindings ctx (first args) (= 'clojure.core/let op))]
+                        (mapcat #(visit scope %) (next args)))
+                      clojure.core/letfn
+                      (let [scope (reduce declare-local ctx (keep (comp :val first :children) (:children (first args))))]
+                        (mapcat #(visit scope %) (next args)))
+                      (clojure.core/if clojure.core/when clojure.core/when-not)
+                      (mapcat #(visit ctx %) (next args))
+                      (clojure.core/do clojure.core/recur clojure.core/int clojure.core/long)
+                      (mapcat #(visit ctx %) args)
+                      nil)))))]
+      (mapcat #(visit (reduce declare-local ctx (env/parameter-bindings params)) %) body))))
+
+(defn- private-argument-sites [ctx form array-targets]
   (let [operator (:val (first (:children form)))]
     (when (symbol? operator)
       (case (name operator)
         "extend" (private-extension-sites ctx form)
         ("defn" "defn-") (when (#{'clojure.core/defn 'clojure.core/defn-} (stable-proof-head ctx form))
-                          (keep #(nil-guarded-argument-site ctx %) (:arities (env/defn-parts form))))
+                          (let [arities (:arities (env/defn-parts form))]
+                            (concat (keep #(nil-guarded-argument-site ctx %) arities)
+                                    (when (seq array-targets)
+                                      (mapcat (fn [{:keys [params body]}]
+                                                (private-array-argument-sites ctx params body array-targets))
+                                              arities)))))
         nil))))
 
 (defn- extension-reference [file names node]
@@ -23031,10 +23090,17 @@
 (defn- private-argument-inputs [files env]
   (let [context #(hash-map :file (env/with-source-class-imports % (:source-class-imports env))
                            :env env :locals {})
+        array-targets (reduce-kv (fn [targets sym entry]
+                                   (if (and (:private? entry) (= :hints (:source entry))
+                                            (some #(some array-component (:params %)) (get-in entry [:type :arities])))
+                                     (update targets (:file entry) (fnil conj #{}) sym)
+                                     targets))
+                                 {} (:vars env))
         sites (reduce (fn [sites [target site]] (update sites target (fnil conj []) site))
                       {} (mapcat (fn [file]
-                                   (let [ctx (context file)]
-                                     (mapcat #(private-argument-sites ctx %) (:forms file))))
+                                   (let [ctx (context file)
+                                         candidates (get array-targets (:file file))]
+                                     (mapcat #(private-argument-sites ctx % candidates) (:forms file))))
                                  files))]
     (when (seq sites)
       (let [names (into #{} (map name) (keys sites))
@@ -23049,7 +23115,12 @@
                            definition (get-in entry [:parts :name :pos])]
                        (if (and definition (= (get uses target)
                                               (into #{[file definition]} (map first) sites)))
-                         (assoc-in proved [file target] (apply t/union (map second sites)))
+                         (let [inputs (map second sites)
+                               common (reduce set/intersection (map #(set (keys %)) inputs))]
+                           (if (seq common)
+                             (assoc-in proved [file target]
+                                       (into {} (map (fn [i] [i (apply t/union (map #(get % i) inputs))])) common))
+                             proved))
                          proved)))
                    {} sites)))))
 

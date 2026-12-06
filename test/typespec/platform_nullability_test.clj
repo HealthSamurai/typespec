@@ -371,3 +371,45 @@
     (is (= [["paths.clj" 9 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+
+(deftest private-array-inputs-are-proved-at-every-reference
+  (let [source (parse/parse-string "arrays.clj" "(ns arrays)
+(defn- store [k ^objects elements ^longs counts]
+  (aset elements 0 k)
+  (aset counts 0 1))
+(defn collect [k]
+  (letfn [(label [] k)]
+    (let [elements (object-array 1), counts (long-array 1)]
+      (loop [i 0]
+        (when (zero? i)
+          (store (label) elements counts)
+          (recur (long 1)))))))
+(defn- shadowed [^objects elements] (aset elements 0 :bad))
+(defn shadow [input]
+  (let [input (object-array 1)]
+    (shadowed input)
+    (let [input nil] (shadowed input))))
+(defn- escaped [^objects elements] (aset elements 0 :bad))
+(defn escape []
+  (let [elements (object-array 1)]
+    (escaped elements)
+    #'escaped))
+(defn- replaced [^objects elements] (aset elements 0 :bad))
+(defn moving []
+  (let [elements (object-array 1)]
+    (loop [elements elements, first? true]
+      (if first? (recur nil false) (replaced elements)))))
+(defn- mixed [^objects elements ^longs counts]
+  (aset elements 0 :ok)
+  (aset counts 0 1))
+(defn select [a]
+  (let [elements (object-array 1), counts (long-array 1)]
+    (if a (mixed elements counts) (mixed elements nil))))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["arrays.clj" 12 "TSP2531" nil]
+            ["arrays.clj" 17 "TSP2531" nil]
+            ["arrays.clj" 22 "TSP2531" nil]
+            ["arrays.clj" 29 "TSP2531" nil]]
+           (mapv issue (filter #(= "TSP2531" (:code %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

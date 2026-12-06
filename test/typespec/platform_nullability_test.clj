@@ -531,3 +531,25 @@
     (is (= [["files.clj" 7 "TSP2531" nil] ["files.clj" 10 "TSP2531" nil] ["files.clj" 14 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+(deftest class-vector-multimethods-refine-present-dispatch-arguments
+  (let [source (parse/parse-string "dispatch.clj" "(ns dispatch (:import [java.util.regex Pattern]))
+(defmulti direct (fn [x y] [(type x) (class y)]))
+(defmethod direct [String String] [_ ^String value] (.length value))
+(defmulti conditional (fn [x y] (if (vector? x) [(mapv type x) (type y)] [(type x) (type y)])))
+(defmethod conditional [[Class Pattern] Throwable] [[klass pattern] ^Throwable value]
+  (.length (.getMessage value)))
+(defmethod conditional :default [_ ^Throwable value] (.getMessage value))
+(defmulti custom (fn [x] [(type x)]) :hierarchy (atom (make-hierarchy)))
+(defmethod custom [String] [^String value] (.length value))")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))
+        overridden (parse/parse-string "override.clj" "(ns override)
+(with-redefs [clojure.core/type (constantly Throwable)] (identity nil))")
+        after-override (:diagnostics (check/check-files [source overridden] {:strict-nil true}))]
+    (is (= [["dispatch.clj" 6 "TSP2531" nil] ["dispatch.clj" 7 "TSP2531" nil]
+            ["dispatch.clj" 9 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))
+    (is (= 2 (count (filter #(and (= :error (:severity %)) (= 6 (get-in % [:pos :row])))
+                            after-override)))
+        (pr-str after-override))))

@@ -21018,7 +21018,7 @@
     :nil (if normalize-keyword? nil ::nonliteral-dispatch)
     ::nonliteral-dispatch))
 
-(defn- dispatch-argument-types [ctx types {:keys [arity index path default kind normalize-keyword?]} dispatch]
+(defn- project-dispatch-argument [ctx types {:keys [arity index path default kind normalize-keyword?]} dispatch]
   (let [class? (= :class kind)
         literal-kind (if normalize-keyword?
                        (when (and (simple-keyword? (:val dispatch)) (not (:guards-disabled? ctx))
@@ -21043,8 +21043,35 @@
           types))
       types)))
 
+(defn- dispatch-argument-types [ctx types {:keys [arity kind positions] :as selector} dispatch]
+  (if (= :class-vector kind)
+    (if (and (not (:guards-disabled? ctx)) (= arity (count types))
+             (= :vector (:op dispatch)) (empty? (:directives dispatch))
+             (not (env/tag-node dispatch)) (= (count positions) (count (:children dispatch))))
+      (reduce (fn [args [position value]]
+                (let [{:keys [index operator]} position
+                      sym (case operator class 'clojure.core/class type 'clojure.core/type nil)]
+                  (if (and sym (stable-collection-callable? ctx sym))
+                    (case operator
+                      class (or (project-dispatch-argument ctx args {:arity arity :index index :kind :class
+                                                                     :default ::no-default} value)
+                                args)
+                      ;; type can use metadata instead of the actual JVM class.
+                      type (let [class-name (class-symbol-name ctx value)]
+                             (if-let [^Class klass (and class-name (t/load-class class-name))]
+                               (let [actual (get args index)
+                                     present (t/remove-nil (assoc (:env ctx) :strict-nil true) actual)]
+                                 (if (or (.isPrimitive klass) (= t/never present))
+                                   args
+                                   (assoc args index (t/non-nil-leaf present))))
+                               args)))
+                    args)))
+              types (map vector positions (:children dispatch)))
+      types)
+    (project-dispatch-argument ctx types selector dispatch)))
+
 (defn- finite-multimethod-inputs [env signature {:keys [arity index path kind normalize-keyword?]}]
-  (when (and (not= :class kind) (seq (:arities signature))
+  (when (and (not (#{:class :class-vector} kind)) (seq (:arities signature))
              (or (not normalize-keyword?) (stable-proof-var? env 'clojure.core/keyword)))
     (let [ctx {:env (assoc env :strict-nil true)}
           choices (map (fn [{:keys [params rest kwargs]}]
@@ -21117,7 +21144,9 @@
         {contracts :arities return-only :ret} (or (when (or (#{:fdef :extern} (:source shared)) (:sidecar? shared))
                                                    (:type shared))
                                                  (get core/table core-target))
-        selector (get-in env [:multimethod-dispatches sym])
+        selector (when-let [selector (get-in env [:multimethod-dispatches sym])]
+                   (when (or (not= :class-vector (:kind selector)) (stable-proof-var? env sym))
+                     selector))
         plans (implementation-plans ctx arities contracts :partial)
         by-params (group-by (comp :node first) (mapcat identity plans))
         description (when (or contracts return-only)
@@ -21134,7 +21163,7 @@
     (doseq [{:keys [params body]} arities
             :let [{:keys [fixed rest]} (env/split-params params)
                   choices (map second (get by-params params))
-                  choices (if (and selector (not= :class (:kind selector)) (nil? rest) (next choices))
+                  choices (if (and selector (not (#{:class :class-vector} (:kind selector))) (nil? rest) (next choices))
                             (or (seq (filter #(dispatch-argument-types ctx (:params %) selector dispatch) choices))
                                 choices)
                             choices)
@@ -21146,7 +21175,7 @@
                                   (or (:declared-parameter-type param) shared-type (env/pattern-type env file param))))
                               fixed (concat (:params expected) (repeat nil)))
                   types (if (and selector (nil? rest)
-                                 (or (:params expected) (= :class (:kind selector))
+                                 (or (:params expected) (#{:class :class-vector} (:kind selector))
                                      (:declared-parameter-type (get fixed (:index selector)))))
                           (or (dispatch-argument-types ctx types selector dispatch) types)
                           types)

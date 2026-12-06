@@ -801,7 +801,7 @@
 
 (def ^:private core-roots-used-by-inference
   '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
-     clojure.core/boolean
+     clojure.core/boolean clojure.core/class clojure.core/type
      clojure.core/get-in clojure.core/assoc!
      clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
      clojure.core/min clojure.core/max
@@ -1991,7 +1991,7 @@
     (let [[head params body & extra] (:children dispatch)]
       (when (and (#{'fn 'fn*} (t/core-name file (:val head)))
                  (= :vector (:op params)) (plain-dispatch-node? params)
-                 (empty? extra) (#{:sym :list} (:op body)))
+                 (empty? extra) (#{:sym :list :vector} (:op body)))
         (dispatch-function-parameters (:children params) body false)))))
 
 (defn- dispatch-parameter [{:keys [bindings reader?]} target]
@@ -2062,13 +2062,41 @@
             (cond-> {:kind :class :index index :arity (count parameters)}
               (seq path) (assoc :path path))))))))
 
+(defn- class-vector-dispatch-projection [file dispatch]
+  (when-let [{:keys [bindings parameters body] :as function} (dispatch-function file dispatch)]
+    (let [scope (update file :locals #(into (set %) (keys bindings)))
+          [head test then else & extra] (:children body)
+          branches (cond
+                     (= :vector (:op body)) [body]
+                     (and (= :list (:op body)) (= 'if (t/core-name scope (:val head)))
+                          (every? plain-dispatch-node? [head test]) (empty? extra)
+                          (= :vector (:op then) (:op else))) [then else])
+          size (count (:children (first branches)))]
+      (when (and (<= 1 size 8) (plain-dispatch-node? body)
+                 (every? #(and (plain-dispatch-node? %) (= size (count (:children %)))) branches))
+        (let [projection (fn [node]
+                           (let [[op value & more] (:children node)
+                                 operator (t/core-name scope (:val op))]
+                             (when (and (= :list (:op node)) (#{'class 'type} operator) (empty? more)
+                                        (every? plain-dispatch-node? [node op value]))
+                               (when-let [{:keys [index path]} (dispatch-parameter function value)]
+                                 (when (empty? path)
+                                   {:index index :operator operator})))))
+              projected (map #(mapv projection (:children %)) branches)
+              positions (apply mapv (fn [position & alternatives]
+                                      (when (every? #{position} alternatives) position))
+                               projected)]
+          (when (some some? positions)
+            {:kind :class-vector :arity (count parameters) :positions positions}))))))
+
 (defn- class-dispatch-projection [file dispatch]
   (when (plain-dispatch-node? dispatch)
     (case (:op dispatch)
       :sym (when (= 'class (t/core-name file (:val dispatch)))
              {:kind :class :index 0 :arity 1})
-      :fn-lit (class-function-projection file dispatch)
+      :fn-lit (or (class-function-projection file dispatch) (class-vector-dispatch-projection file dispatch))
       :list (or (class-function-projection file dispatch)
+                (class-vector-dispatch-projection file dispatch)
                 (let [[head f key & more] (:children dispatch)]
                   (when (and (= 'comp (t/core-name file (:val head)))
                              (= :sym (:op f)) (= 'class (t/core-name file (:val f)))

@@ -1289,7 +1289,15 @@
       (and (= :class tt) (seq (:interfaces t)))
       (every? #(sub1? env s {:t :class :name %}) (cons (:name t) (:interfaces t)))
       (and (= :class tt) (contains? (:source-class-names env) (:name t)))
-      (= (:name t) (if (= :class st) (:name s) (get-in s [:record :class])))
+      (let [source (if (= :class st) (:name s) (get-in s [:record :class]))
+            target (:name t)]
+        (or (= target source)
+            (some #{target} (:interfaces s))
+            (some #{target} (get-in env [:source-class-imports :interfaces source]))
+            (when (and source (contains? (get-in env [:source-class-imports :interface-names]) target))
+              (when-let [^Class actual (load-class source)]
+                (when-let [^Class expected (load-class target)]
+                  (.isAssignableFrom expected actual))))))
       (= :lit st) (if (= :lit tt)
                     (= (:val s) (:val t))
                     (and (numeric-literal-fits? s (:numeric-predicates t))

@@ -69,6 +69,59 @@
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) diagnostics)))
         (pr-str diagnostics))))
 
+(deftest source-interface-methods-check-without-classfiles
+  (let [provider (parse/parse-string "provider.clj" "(ns interface-provider)
+(definterface Parser (^int readCode []) (^int step [^int n]))
+(deftype ParserImpl [] Parser
+  (readCode [_] (int 7))
+  (step [_ n] (int (inc n))))
+(defn read-code [^Parser parser] (.readCode parser))
+(defn bad-method [^Parser parser] (.missing parser))")
+        consumer (parse/parse-string "consumer.clj" "(ns interface-consumer (:require [interface-provider :as p])
+  (:import [interface_provider Parser]))
+(inc (p/read-code (p/->ParserImpl)))
+(inc (Parser/.readCode (p/->ParserImpl)))
+(p/read-code \"wrong\")
+(defn wrong-argument [^Parser parser] (.step parser \"wrong\"))
+(Parser.)")
+        result (check/check-files [provider consumer] {})
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (nil? (t/load-class "interface_provider.Parser")))
+    (is (= [["consumer.clj" 5 "TSP2345"] ["consumer.clj" 6 "TSP2345"]
+            ["consumer.clj" 7 "TSP2339"] ["provider.clj" 7 "TSP2339"]]
+           (mapv (juxt :file (comp :row :pos) :code) errors))
+        (pr-str (:diagnostics result)))
+    (is (= "int?" (main/type-at result "consumer.clj" 4 1)))))
+
+(deftest successful-java-dereferences-refine-the-same-local-afterwards
+  (let [file (parse/parse-string "flow.clj" "(ns flow (:import java.lang.Integer))
+(defn chain [^String text]
+  (.length text)
+  (.trim text))
+(defn binding [^String text]
+  (let [count (. text length)] (.trim text)))
+(defn caught [^String text]
+  (try (.length text) (catch Exception _ nil))
+  (.trim text))
+(defn static [^String Integer]
+  (. Integer parseInt \"1\")
+  (.trim Integer))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [3 6 8 9 12]
+           (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) issues)))
+        (pr-str issues))))
+
+(deftest string-subsequence-retains-the-concrete-jvm-result
+  (let [file (parse/parse-string "text.clj" "(ns text (:import java.io.StringReader))
+(defn string-reader [^String text]
+  (when text (StringReader. (.subSequence text 0 1))))
+(defn arbitrary-reader [^CharSequence text]
+  (when text (StringReader. (.subSequence text 0 1))))")
+        errors (filter #(= :error (:severity %)) (:diagnostics (check/check-files [file] {:strict-nil true})))]
+    (is (= [[5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str errors))))
+
 (deftest return-hints-can-narrow-platform-references-with-an-incomplete-proof
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn hinted ^java.util.AbstractList []

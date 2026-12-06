@@ -5552,8 +5552,29 @@
           ctx))
       ctx)))
 
+(defn- java-instance-success-context [ctx node]
+  (let [[operator receiver member] (:children node)
+        sym (:val operator)
+        n (when (and (= :sym (:op operator)) (simple-symbol? sym)) (name sym))]
+    (if (and (not (:guards-disabled? ctx)) (= :list (:op node))
+             n (.startsWith ^String n ".") (not= ".." n) (empty? (:directives operator))
+             (= sym (builtin-head ctx node))
+             (or (not= "." n) (and member (not (dot-static-class ctx receiver)))))
+      (let [local (plain-local ctx receiver)
+            type (get-in ctx [:locals local])
+            field (when-let [owner (and local (:enclosing-source-class ctx))]
+                    (get-in ctx [:env :source-class-imports :instance-fields owner (munge (name local))]))]
+        (if (and local (or (nil? field) (:final? field))
+                 (or (:platform type) (#{:nil :union :unknown} (:t type))))
+          (let [present (t/non-nil-leaf (t/remove-nil (:env ctx) type))]
+            (if (= t/never present) ctx (assoc-in ctx [:locals local] present)))
+          ctx))
+      ctx)))
+
 (defn- call-success-context [ctx node]
-  (-> ctx (objects-success-context node) (checked-call-success-context node)))
+  (let [ctx (objects-success-context ctx node)
+        ctx (if (get-in ctx [:env :strict-nil]) (java-instance-success-context ctx node) ctx)]
+    (checked-call-success-context ctx node)))
 
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
@@ -8642,6 +8663,7 @@
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class]}]]
   (let [member (when receiver (t/remove-nil (:env ctx) receiver))
+        source-interface (when-not static? (get-in ctx [:env :source-class-imports :java-interfaces cname]))
         static-returns (when static? (get-in ctx [:env :java-static-returns]))
         return-contract-for (when (seq static-returns)
                               (fn [method]
@@ -8684,7 +8706,9 @@
                       (update :generic-inputs dissoc 1)
                       inputs (assoc :callback-input-types {0 inputs})
                       generic-inputs (assoc :generic-inputs generic-inputs))))
-                (or overloads (java/methods-named cname mname static? receiver-type)))
+                (or overloads (seq (java/methods-named cname mname static? receiver-type))
+                    (get-in source-interface [:methods mname])
+                    (when source-interface (java/methods-named "java.lang.Object" mname false))))
         field (when (and (empty? arg-nodes)
                                (case field-fallback
                                  :no-methods (empty? ms)
@@ -8695,12 +8719,13 @@
         label (str shown "." mname)
         methods (when (and (not field) (seq ms)) (if tags (tagged-java-overload ctx tags label ms) ms))
         arg-types (infer-java-arguments ctx arg-nodes methods)
-        failure (when (and (not source-class) (not field) (empty? ms))
+        failure (when (and (not (or source-class source-interface)) (not field) (empty? ms))
                   (java/method-resolution-failure cname))
         result
         (cond
           failure (do (unavailable-java-contract! ctx member-node cname failure) (t/unknown-from :unresolved-java))
-          (not (java/has-class? cname)) t/unknown
+          (not (or (java/has-class? cname) (:complete? source-interface)
+                   (and (or source-class source-interface) (seq ms)))) t/unknown
           field (java-field-type field)
           (empty? ms) (do (report! ctx member-node "TSP2339"
                                    (str shown " has no " (when static? "static ") "method " mname
@@ -8978,9 +9003,13 @@
           (report! ctx target "TSP2345" "Cannot assign to the result of a Java method")
           (lookup-java-field ctx target cname field-name static? receiver-type))))))
 
-(defn- interface-overloads [interfaces mname]
+(defn- java-instance-methods [env owner mname]
+  (or (seq (java/methods-named owner mname false))
+      (get-in env [:source-class-imports :java-interfaces owner :methods mname])))
+
+(defn- interface-overloads [env interfaces mname]
   (->> (for [owner interfaces
-             method (java/methods-named owner mname false)]
+             method (java-instance-methods env owner mname)]
          (assoc method :lookup-class owner))
        (group-by :params)
        vals
@@ -9052,8 +9081,8 @@
         generated-parents (when (and multiple-parents? (not hinted-arity?))
                             (cons inferred interfaces))
         overloads (cond
-                    source-class (interface-overloads interfaces mname)
-                    generated-parents (interface-overloads generated-parents mname))
+                    source-class (interface-overloads env interfaces mname)
+                    generated-parents (interface-overloads env generated-parents mname))
         multiple-owners? (and generated-parents (< 1 (count (distinct (map :lookup-class overloads)))))
         source-field? (and (empty? arg-nodes) field-fallback
                            (contains? (get-in env [:source-class-imports :instance-fields inferred]) (munge mname)))
@@ -20777,6 +20806,7 @@
 (defn- java-implementation-class [ctx interface]
   (when-let [class-name (class-symbol-name ctx interface)]
     (when (or (= "java.lang.Object" class-name)
+              (get-in ctx [:env :source-class-imports :java-interfaces class-name])
               (some-> ^Class (t/load-class class-name) .isInterface))
       class-name)))
 
@@ -20863,7 +20893,7 @@
     (doseq [form methods
             :let [{method :name arities :arities} (implementation-parts form)]
             :when (= :sym (:op method))
-            :let [overloads (java/methods-named class-name (name (:val method)) false)]
+            :let [overloads (java-instance-methods (:env ctx) class-name (name (:val method)))]
             arity arities
             :let [{:keys [fixed rest]} (env/split-params (:params arity))]
             :when (and (seq fixed) (nil? rest))

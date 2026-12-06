@@ -292,7 +292,8 @@
         (comp (filter #(= :sym (:op %)))
               (remove #(contains? (:refers file) (:val %)))
               (keep #(t/resolve-class (:imports file) (:val %)))
-              (filter #(some-> ^Class (t/load-class %) .isInterface))
+              (filter #(or (contains? (::source-interface-names file) %)
+                           (some-> ^Class (t/load-class %) .isInterface)))
               (distinct))
         declarations))
 
@@ -450,12 +451,22 @@
              form)))
        (:forms file)))
 
-(defn- collect-source-class-imports [files]
+(defn with-source-class-imports
+  "Resolve source class names in type positions without loading generated classes."
+  [file {:keys [qualified local interface-names]}]
+  (let [local (get local (:ns file))]
+    (cond-> file
+      (seq qualified) (update :imports #(merge qualified local %))
+      (seq local) (assoc :local-source-class-names (set (keys local)))
+      (seq interface-names) (assoc ::source-interface-names interface-names))))
+
+(defn- collect-native-class-imports [files initial]
   (reduce (fn [imports [file target fields declarations operator]]
             (if (= 'defprotocol operator)
               (let [class-name (str (munge (namespace-munge (:ns file))) "." (munge (:val target)))]
                 (assoc-in imports [:qualified (symbol class-name)] class-name))
-              (let [class-name (source-class-name file target)
+              (let [file (if (seq initial) (with-source-class-imports file initial) file)
+                    class-name (source-class-name file target)
                     interfaces (source-class-interfaces file operator declarations)]
                 (cond-> (-> imports
                             (assoc-in [:qualified (symbol class-name)] class-name)
@@ -467,7 +478,7 @@
                             (assoc-in [:zero-arg-methods class-name] (source-zero-arg-methods declarations))
                             (assoc-in [:local (:ns file) (:val target)] class-name))
                   (= 'defrecord operator) (update :records (fnil conj #{}) class-name)))))
-          {} (for [file files
+          initial (for [file files
                    form (declaration-forms file)
                    :let [operator (head file form)
                          [callee target fields & declarations] (:children form)]
@@ -479,13 +490,53 @@
                            false)]
                [file target fields declarations operator])))
 
-(defn with-source-class-imports
-  "Resolve source class names in type positions without loading generated classes."
-  [file {:keys [qualified local]}]
-  (let [local (get local (:ns file))]
-    (cond-> file
-      (seq qualified) (update :imports #(merge qualified local %))
-      (seq local) (assoc :local-source-class-names (set (keys local))))))
+(defn- interface-method-type [qualified node]
+  (if-let [tag (tag-node node)]
+    (hint-class {:imports qualified} tag)
+    (when-not (some-> (raw-tag-node node) parse/node->data) "java.lang.Object")))
+
+(defn- source-interface-method [qualified class-name form]
+  (let [[method parameters & extra] (:children form)
+        method-name (when (simple-symbol? (:val method)) (name (:val method)))]
+    (when (and (= :list (:op form)) (= :sym (:op method)) method-name (= method-name (munge method-name))
+               (= :vector (:op parameters)) (empty? extra)
+               (every? #(and (= :sym (:op %)) (simple-symbol? (:val %)) (not= '& (:val %))) (:children parameters)))
+      (let [parameters (mapv #(interface-method-type qualified %) (:children parameters))
+            result (interface-method-type qualified method)]
+        (when (and result (every? #(and % (not= "void" %)) parameters))
+          {:name method-name :params parameters :ret result :declaring class-name :lookup-class class-name})))))
+
+(defn- collect-source-interface-declarations [files]
+  (reduce (fn [index [file target methods]]
+            (let [class-name (source-class-name file target)]
+              (-> index
+                  (assoc-in [:qualified (symbol class-name)] class-name)
+                  (assoc-in [:local (:ns file) (:val target)] class-name)
+                  (assoc-in [:interfaces class-name] [])
+                  (assoc-in [:constructors class-name] [])
+                  (update :interface-names (fnil conj #{}) class-name)
+                  (update-in [:interface-declarations class-name] (fnil conj []) methods))))
+          {} (for [file files :when (not (str/ends-with? (str (:file file)) ".cljs"))
+                   :let [rename (get-in file [:refer-clojure :rename 'definterface])]
+                   form (declaration-forms file)
+                   :let [[callee target & methods] (:children form)
+                         sym (:val callee)]
+                   :when (and (= :list (:op form)) (= :sym (:op callee)) (symbol? sym)
+                              (or (= "definterface" (name sym)) (= rename sym))
+                              (= 'definterface (t/core-name file sym))
+                              (= :sym (:op target)) (simple-symbol? (:val target)))]
+               [file target methods])))
+
+(defn- collect-source-class-imports [files]
+  (let [initial (collect-source-interface-declarations files)
+        index (collect-native-class-imports files initial)
+        interfaces (into {} (keep (fn [[class-name [forms & duplicates]]]
+                                    (when-not (seq duplicates)
+                                      (let [methods (mapv (partial source-interface-method (:qualified index) class-name) forms)]
+                                        [class-name {:complete? (every? some? methods)
+                                                     :methods (group-by :name (keep identity methods))}]))))
+                         (:interface-declarations index))]
+    (assoc (dissoc index :interface-declarations) :java-interfaces interfaces)))
 
 (defn- grouped-declaration-forms [file]
   (letfn [(forms [form]
@@ -2559,7 +2610,7 @@
                      origins)
         files (mapv #(assoc % :defined-symbols (get-in names [:ns-defs (:ns %)])) files)
         source-class-imports (collect-source-class-imports files)
-        source-class-names (set (keys (:constructors source-class-imports)))
+        source-class-names (into (set (keys (:constructors source-class-imports))) (:interface-names source-class-imports))
         literal-var-values (stable-literal-var-values names)
         files (mapv #(assoc (with-source-class-imports % source-class-imports)
                             :literal-var-values literal-var-values)

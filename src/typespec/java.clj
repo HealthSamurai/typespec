@@ -117,7 +117,9 @@
     "withLocale" #{["java.util.Locale"]}
     "withZone" #{["java.time.ZoneId"]}}
    java.time.format.DateTimeFormatterBuilder
-   {"toFormatter" #{[] ["java.util.Locale"]}}})
+   {"toFormatter" #{[] ["java.util.Locale"]}}
+   String
+   {"subSequence" #{["int" "int"]}}})
 
 (defn- with-signature-nullness [signature ^Executable executable]
   (try
@@ -144,6 +146,9 @@
           parameter-nullness (when (= (count annotated-params) (count (:params signature)))
                                (mapv #(generics/type-use-nullness % parameter-marked?) annotated-params))]
       (cond-> (dissoc signature :argument-nullness)
+        (and method (= String (.getDeclaringClass method)) (= "subSequence" (.getName method))
+             (= ["int" "int"] (:params signature)))
+        (assoc :ret "java.lang.String")
         (some map? (:type-arguments signature))
         (update :type-arguments annotated-type-arguments annotated-return marked?)
         (and (or (:type-arguments signature) (:callback-result-template signature)) (some some? arguments-nullness))

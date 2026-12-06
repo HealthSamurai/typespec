@@ -24,6 +24,22 @@ p.add_argument("--strict-nil", action="store_true")
 a = p.parse_args()
 a.output.mkdir(parents=True, exist_ok=False)
 cp = a.classpath_file.read_text().strip() if a.classpath_file else ""
+def digest_file(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+src = a.root / a.source
+files = sorted(f for f in src.rglob("*") if f.suffix in (".clj", ".cljc")) if src.is_dir() else [src]
+if a.config and a.config.resolve() == Path(__file__).with_name("metabase.edn").resolve():
+    head = subprocess.check_output(["git", "-C", str(a.root), "rev-parse", "HEAD"], text=True).strip()
+    if head != "41c8541962e84ce7e3202d01875c0c56ff8d407f" or len(files) != 1966:
+        raise ValueError(f"Unexpected Metabase fixture: {head}, {len(files)} source files")
+manifest = {
+    "sources": {str(f.relative_to(a.root)): digest_file(f) for f in files},
+    "classpath": {p: digest_file(Path(p)) for p in cp.split(os.pathsep) if p},
+    "config": digest_file(a.config) if a.config else None,
+}
+(a.output / "inputs.json").write_text(json.dumps(manifest, indent=2))
 java = shutil.which(a.java)
 version = subprocess.check_output([java, "-version"], stderr=subprocess.STDOUT, text=True)
 reference = None
@@ -52,11 +68,13 @@ for label in ["baseline", "candidate", "candidate", "baseline"]:
                exit=proc.returncode, sha256=digest, jar_sha256=hashlib.sha256(jar.read_bytes()).hexdigest())
     runs.append(row)
     (a.output / "runs.json").write_text(json.dumps(runs, indent=2))
-    assert proc.returncode in (0, 1) and isinstance(json.loads(data)["diagnostics"], list), row
+    if proc.returncode not in (0, 1) or not isinstance(json.loads(data)["diagnostics"], list):
+        raise ValueError(f"Invalid CLI report in {name}")
     current = digest, proc.returncode
     if reference is None:
         reference = current
-    assert current == reference, name
+    if current != reference:
+        raise ValueError(f"Exit status or report differs in {name}")
     print(name, round(seconds, 3), row["rss_bytes"], flush=True)
 for label in ["baseline", "candidate"]:
     print(label, statistics.median(r["seconds"] for r in runs if r["label"] == label))

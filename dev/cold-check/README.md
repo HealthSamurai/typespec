@@ -19,3 +19,20 @@ separate root and pass that root and src, omitting --config. Each observation
 starts a JVM and includes startup and writing stdout. Filesystem caches remain
 warm. runs.json records commands, JDK, heap, jar and report hashes, wall time,
 peak RSS in bytes and exit status. stdout and stderr are saved for each run.
+
+For phase timings build the optional Java agent against either uberjar. This
+also measures direct-linked methods. Run the same Java command shown in
+runs.json with -javaagent:/tmp/phases.jar before -cp. Keep these measurements
+separate from the uninstrumented timings.
+
+```sh
+mkdir -p /tmp/phase-classes
+javac --release 11 -cp /tmp/base.jar -d /tmp/phase-classes dev/cold-check/PhaseTimer.java
+printf 'Premain-Class: PhaseTimer\n' > /tmp/phase-manifest
+jar cfm /tmp/phases.jar /tmp/phase-manifest -C /tmp/phase-classes .
+```
+
+Times go to stderr. Subtract guard-validation from guards-inclusive to isolate
+candidate compilation and proof solving. body-thread-time sums elapsed file
+checks across threads, including waits. Use parallel-body-wall for the elapsed
+parallel phase. Serialization and conversion to the CLI report are separate.

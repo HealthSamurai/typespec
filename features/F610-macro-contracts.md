@@ -264,6 +264,22 @@ namespace.
 вызова макроса — `t/unknown`. Тела проверяются по правилам `fn`,
 включая аннотации на векторах параметров.
 
+## Макросы с символьными метками `case`
+
+`{:shape :literal-codepoint}` выводит тип целочисленного литерала из
+символа или целочисленного литерала в диапазоне JVM `int`.
+`{:shape :codepoint-case}` проверяет ветки `case`, преобразуя символьные
+метки и списки меток в целые числа. `:label-groups` задаёт именованные
+группы меток. Группы используются при проверке `clojure.data.json`.
+
+```clojure
+{:macro-contracts
+ {clojure.data.json/codepoint {:shape :literal-codepoint}
+  clojure.data.json/codepoint-case
+  {:shape :codepoint-case
+   :label-groups {:whitespace [9 10 13 32] :js-separators [8232 8233]}}}}
+```
+
 ## Аргументы макроса как выражения
 
 `{:shape :expression-args}` в `:macro-contracts` проверяет каждую форму

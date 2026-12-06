@@ -45,6 +45,22 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest codepoint-case-contract-checks-branches-with-integer-labels
+  (let [source "(ns app (:require [dsl :as d]))
+(defn direct [c]
+  (d/choose c (\\a \\b) (inc c) :space (inc \"wrong\") 0))
+(defn number {:t/sig '[:-> int?]} []
+  (d/codepoint \\a))
+(d/codepoint \"wrong\")
+(d/choose 97 \\a 0 97 1)
+(d/choose 97 :unknown 0)"
+        contracts '{dsl/choose {:shape :codepoint-case :label-groups {:space [9 32]}}
+                    dsl/codepoint {:shape :literal-codepoint}}
+        result (check/check-files [(parse/parse-string "app.clj" source)] {:macro-contracts contracts})]
+    (is (= [[3 "TSP2345"] [6 "TSP7032"] [7 "TSP7032"] [8 "TSP7032"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest malli-functions-use-annotated-parameters-results-and-rest
   (let [source "(ns app (:require [dsl :as d]))
 (let [f (d/fn :- :int [x :- :int] (inc x))] (f \"wrong\"))

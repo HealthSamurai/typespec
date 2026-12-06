@@ -21575,6 +21575,19 @@
     (report! ctx node "TSP7032" "macro contract requires a name followed by function parameter vectors and bodies"))
   t/unknown)
 
+(defn- check-codepoint-macro [ctx node args {:keys [shape label-groups]}]
+  (if (= :literal-codepoint shape)
+    (if-let [value (when (= 1 (count args)) (macros/literal-codepoint (first args)))]
+      (do (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+          (infer ctx value))
+      (do (report! ctx node "TSP7032" "macro contract requires one character or int literal")
+          t/unknown))
+    (if-let [arguments (macros/codepoint-case-arguments args label-groups)]
+      (do (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+          (special ctx (update node :children #(into [(first %)] arguments)) 'case))
+      (do (report! ctx node "TSP7032" "macro contract requires a test and distinct codepoint case labels")
+          t/unknown))))
+
 (defn- check-deferred-body [ctx node args {:keys [ret loop?]}]
   (if (and loop? (not (macros/lint-as-shape? 'loop args)))
     (do (report! ctx node "TSP7032" "macro contract requires a vector of loop binding pairs")
@@ -22049,6 +22062,7 @@
           (t/unknown-from :unsupported-macro)))
     :malli-defendpoint (check-endpoint-body ctx head args contract)
     :malli-fn (check-malli-function ctx node args contract)
+    (:literal-codepoint :codepoint-case) (check-codepoint-macro ctx node args contract)
     (check-macro-body ctx node args contract)))
 
 (defn- infer-list [ctx node]
@@ -22112,7 +22126,7 @@
                          (when origin
                            (let [original (get macro-contracts origin)]
                              (when (#{:binding-body :expression-args :deferred-body :named-function-body
-                                      :malli-fn :methodical-defmethod} (:shape original)) original)))
+                                      :malli-fn :literal-codepoint :codepoint-case :methodical-defmethod} (:shape original)) original)))
                          (when-let [forwarder (get (:expression-argument-forwarders env) (or origin contract-sym))]
                            (forwarded-expression-contract env forwarder (count args))))
             spec-contract (when-not (:guards-disabled? ctx)

@@ -60,6 +60,17 @@
        (every? #{:shape :ret :loop?} (keys contract))
        (boolean? (:loop? contract false))))
 
+(defn- int-case-label? [value]
+  (and (integer? value) (<= Integer/MIN_VALUE value Integer/MAX_VALUE)))
+
+(defn- codepoint-case-definition? [contract]
+  (and (map? contract) (= :codepoint-case (:shape contract))
+       (every? #{:shape :label-groups} (keys contract))
+       (map? (get contract :label-groups {}))
+       (every? (fn [[key values]]
+                 (and (keyword? key) (vector? values) (seq values) (every? int-case-label? values)))
+               (:label-groups contract))))
+
 (defn- named-function-body-definition? [contract]
   (and (map? contract) (= :named-function-body (:shape contract))
        (every? #{:shape :namespace-prefix? :option-keys} (keys contract))
@@ -1251,6 +1262,7 @@
               (throw (ex-info "this form already has a built-in rule" {})))
             (cond
               (or (= {:shape :vector-comprehension} contract)
+                  (= {:shape :literal-codepoint} contract) (codepoint-case-definition? contract)
                   (= {:shape :methodical-defmethod} contract)
                   (malli-definition? contract) (malli-method-definition? contract)
                   (malli-function-definition? contract) (setting-definition? contract) (endpoint-definition? contract)
@@ -1290,6 +1302,7 @@
                                    " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol :coerce-nil-maps? boolean},"
                                    " {:shape :deferred-body :ret type :loop? boolean},"
                                    " {:shape :named-function-body :namespace-prefix? boolean :option-keys #{keywords}},"
+                                   " {:shape :literal-codepoint}, {:shape :codepoint-case :label-groups {keyword [integers]}},"
                                    " or {:shape :expression-args :ret type} / {:shape :expression-args :sig signature},"
                                    " with optional :evaluation :eager or :conditional") {})))
             (catch Exception e
@@ -1329,6 +1342,31 @@
        :patterns patterns
        :options (drop binding-count forms)
        :body (drop (inc leading-count) args)})))
+
+(defn literal-codepoint [node]
+  (when (and (empty? (:directives node)) (not (env/tag-node node)))
+    (let [value (:val node)]
+      (when (or (and (= :char (:op node)) (char? value))
+                (and (= :num (:op node)) (int-case-label? value)))
+        (assoc node :op :num :val (int value))))))
+
+(defn- codepoint-label [node groups]
+  (case (:op node)
+    :kw (when-let [values (get groups (:val node))]
+          (assoc node :op :list :children (mapv #(hash-map :op :num :val (int %) :pos (:pos node)) values)))
+    :list (let [labels (mapv literal-codepoint (:children node))]
+            (when (and (seq labels) (every? some? labels))
+              (assoc node :children labels)))
+    (literal-codepoint node)))
+
+(defn codepoint-case-arguments [[test & clauses] groups]
+  (when test
+    (let [labels (mapv #(codepoint-label (first %) groups) (partition 2 clauses))
+          values (mapcat (fn [label]
+                           (if (= :list (:op label)) (map :val (:children label)) [(:val label)])) labels)]
+      (when (and (every? some? labels) (= (count values) (count (distinct values))))
+        (cond-> (into [test] (interleave labels (take-nth 2 (rest clauses))))
+          (odd? (count clauses)) (conj (last clauses)))))))
 
 (defn named-function-body
   "Read the lexical function and evaluated options of a macro with a separate public result."

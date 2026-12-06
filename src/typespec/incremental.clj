@@ -10,6 +10,8 @@
            [java.nio.charset StandardCharsets]
            [java.nio.file FileVisitOption Files LinkOption OpenOption Path StandardCopyOption]
            [java.nio.file.attribute FileAttribute]
+           [java.security MessageDigest]
+           [java.util HexFormat]
            [java.util.concurrent Callable ExecutionException FutureTask]
            [java.util.jar JarFile]))
 
@@ -228,13 +230,35 @@
                 (reduced nil))))
           {} snapshots))
 
-(def ^:private cache-version 6)
-(def ^:private checksum-prefix ";; sha256 ")
+(def ^:private cache-version 7)
+(def ^:private checksum-prefix (str ";; sha256 v" cache-version " "))
 (def ^:private header-size (+ (count checksum-prefix) 64 1))
 (def ^:private cache-size-limit (* 64 1024 1024))
 
-(defn- checksum-line [bytes offset size]
-  (str checksum-prefix (baseline/fingerprint-bytes bytes offset size) "\n"))
+(defn- checksum-line [hash]
+  (str checksum-prefix hash "\n"))
+
+(defn- decode-cache-section [^bytes bytes offset length]
+  (try
+    (edn/read-string (String. bytes (int offset) (int length) StandardCharsets/UTF_8))
+    (catch Exception _ nil)))
+
+(defn- manifest-end [^bytes bytes]
+  (loop [offset (long header-size)]
+    (when (< offset (alength bytes))
+      (if (= 10 (aget bytes offset)) offset (recur (unchecked-inc offset))))))
+
+(defn- cache-sections [^bytes bytes]
+  (when-let [end (manifest-end bytes)]
+    (let [{:keys [version fingerprint source-key body-size report] :as manifest}
+          (decode-cache-section bytes header-size (- end header-size))
+          start (inc end)
+          size (- (alength bytes) start)]
+      (when (and (= cache-version version) (string? fingerprint) (string? source-key)
+                 (pos-int? body-size) (<= body-size size)
+                 (if report (and (map? report) (< body-size size)) (= body-size size)))
+        (cond-> (assoc manifest ::body (delay (decode-cache-section bytes start body-size)))
+          report (assoc ::report-result (delay (decode-cache-section bytes (+ start body-size) (- size body-size)))))))))
 
 (defn- verified-cache-data [^java.io.File file decoded-cache]
   (let [bytes (Files/readAllBytes (.toPath file))
@@ -242,22 +266,18 @@
     (when (pos? size)
       (let [header (String. bytes 0 (int header-size) StandardCharsets/US_ASCII)]
         (when (and (str/starts-with? header checksum-prefix)
-                   (= header (checksum-line bytes header-size size)))
+                   (= header (checksum-line (baseline/fingerprint-bytes bytes header-size size))))
           (let [previous (some-> decoded-cache deref)]
             (if (= header (:header previous))
               (:data previous)
-              (let [data (edn/read-string (String. bytes (int header-size) (int size) StandardCharsets/UTF_8))]
+              (let [data (cache-sections bytes)]
                 (when decoded-cache (reset! decoded-cache {:header header :data data}))
                 data))))))))
 
 (defn- read-cache [^java.io.File file decoded-cache]
   (try
     (when (and (.isFile file) (< (.length file) cache-size-limit))
-      (let [{:keys [version fingerprint source-key entries guard-results] :as cached}
-            (verified-cache-data file decoded-cache)]
-        (when (and (= cache-version version) (string? fingerprint) (string? source-key)
-                   (map? entries) (map? guard-results))
-          cached)))
+      (verified-cache-data file decoded-cache))
     (catch Exception _ nil)))
 
 (defn read-candidate
@@ -300,10 +320,9 @@
 (defn report-inputs
   "Selects the namespace index of a saved CLI report matching the source paths and output mode."
   [{:keys [stored]} root sources capture-shas?]
-  (let [{:keys [files result] :as report} (:report stored)]
+  (let [{:keys [files] :as report} (:report stored)]
     (when (and (= (str root) (:root report)) (= capture-shas? (:capture-shas? report))
-               (vector? files) (= sources (mapv :file files)) (= (count files) (:files result))
-               (vector? (:diagnostics result)) (map? (:trust result)))
+               (vector? files) (= sources (mapv :file files)))
       files)))
 
 (defn same-snapshot? [{:keys [stored]} snapshots]
@@ -311,11 +330,19 @@
 
 (defn cached-report [{:keys [stored]} opts contracts module-prefetch]
   (when (= (:fingerprint stored) (cache-policy opts contracts module-prefetch))
-    (:result (:report stored))))
+    (let [result (force (::report-result stored))]
+      (when (and (= (count (get-in stored [:report :files])) (:files result))
+                 (vector? (:diagnostics result)) (map? (:trust result)))
+        result))))
+
+(defn- cached-body [stored]
+  (let [{:keys [entries guard-results] :as body} (force (::body stored))]
+    (when (and (map? entries) (map? guard-results)) body)))
 
 (defn open-candidate [{:keys [file stored]} snapshots opts contracts module-prefetch scan-cache]
   (when-let [policy (when file (cache-policy opts contracts module-prefetch))]
-    (let [{:keys [entries guard-results report] :as cached} (when (= policy (:fingerprint stored)) stored)
+    (let [cached (when (= policy (:fingerprint stored)) stored)
+          {:keys [entries guard-results]} (when cached (cached-body cached))
           ;; Dependency groups can change when any file is added, deleted, or edited.
           ;; Guard validation can likewise depend on any source contract.
           source-key (snapshots-key snapshots)
@@ -325,7 +352,8 @@
                  (dependency-keys snapshots (assoc opts :extern-contracts contracts) scan-cache))
        :source-key source-key :previous entries
        :previous-guard-results (when same-snapshot? guard-results)
-       :previous-report (when same-snapshot? report)})))
+       :previous-report (when same-snapshot? (:report cached))
+       :previous-report-result (when same-snapshot? (::report-result cached))})))
 
 (defn open-cache
   ([root path snapshots opts contracts]
@@ -340,25 +368,38 @@
 (defn- cache-bytes ^bytes [data]
   (.getBytes (str (baseline/edn-string data) "\n") StandardCharsets/UTF_8))
 
-(defn publish-cache! [{:keys [file policy source-key previous previous-guard-results previous-report]}
+(defn- cache-payload [manifest entries guard-results report]
+  (let [^bytes body (cache-bytes {:entries entries :guard-results guard-results})
+        manifest (assoc manifest :body-size (alength body))
+        ^bytes result (when report (cache-bytes (:result report)))
+        ^bytes with-report (when result (cache-bytes (assoc manifest :report (dissoc report :result))))]
+    (if (and with-report (< (+ header-size (alength with-report) (alength body) (alength result)) cache-size-limit))
+      [with-report body result]
+      [(cache-bytes manifest) body])))
+
+(defn- payload-checksum [sections]
+  (let [digest (MessageDigest/getInstance "SHA-256")]
+    (doseq [^bytes section sections] (.update digest section))
+    (.formatHex (HexFormat/of) (.digest digest))))
+
+(defn publish-cache! [{:keys [file policy source-key previous previous-guard-results
+                             previous-report previous-report-result]}
                       {:keys [entries guard-results report]}]
   (when-not (and (= entries previous) (= guard-results previous-guard-results)
-                 (or (nil? report) (= report previous-report)))
+                 (or (nil? report)
+                     (and (= (dissoc report :result) previous-report)
+                          (= (:result report) (force previous-report-result)))))
     (try
       (io/make-parents file)
       (let [path (.toPath file)
-            data {:version cache-version :fingerprint policy :source-key source-key
-                  :entries entries :guard-results guard-results}
-            with-report (when report (cache-bytes (assoc data :report report)))
-            bytes (if (and with-report (< (+ header-size (alength ^bytes with-report)) cache-size-limit))
-                    with-report
-                    (cache-bytes data))
-            header (.getBytes ^String (checksum-line bytes 0 (alength bytes)) StandardCharsets/US_ASCII)
+            manifest {:version cache-version :fingerprint policy :source-key source-key}
+            sections (cache-payload manifest entries guard-results report)
+            header (.getBytes ^String (checksum-line (payload-checksum sections)) StandardCharsets/US_ASCII)
             temporary (Files/createTempFile (.getParent path) ".typespec-check-" ".edn" (make-array FileAttribute 0))]
         (try
           (with-open [stream (Files/newOutputStream temporary (make-array OpenOption 0))]
             (.write stream header)
-            (.write stream bytes))
+            (doseq [^bytes section sections] (.write stream section)))
           (Files/move temporary path (into-array StandardCopyOption [StandardCopyOption/ATOMIC_MOVE
                                                                     StandardCopyOption/REPLACE_EXISTING]))
           (finally (Files/deleteIfExists temporary))))

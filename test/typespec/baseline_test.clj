@@ -139,9 +139,9 @@
                    #(run opts))
             read-edn edn/read-string
             same-session (with-redefs [edn/read-string (fn [text & args]
-                                                        (when (and (str/starts-with? text "{:version")
-                                                                   (str/includes? text ":guard-results"))
-                                                          (throw (ex-info "decoded an unchanged cache" {})))
+                                                        (when (or (str/starts-with? text "{:version")
+                                                                  (str/starts-with? text "{:entries"))
+                                                          (throw (AssertionError. "decoded an unchanged cache")))
                                                         (apply read-edn text args))]
                            (run opts))]
         (is (= {:checked 12 :reused 0} (:incremental cold)))
@@ -253,6 +253,31 @@
           (write-file root "src/client.clj" source)
           (is (= {:checked 0 :reused 2}
                  (:incremental (second (with-redefs [parse/parse-string no-source-parse] (run {}))))))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest incremental-report-and-body-decode-only-the-needed-sections
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-cache-sections" (make-array java.nio.file.attribute.FileAttribute 0)))
+        run (fn []
+              (json/read-str (with-out-str (#'main/check-cli root [] {:json true} {:incremental true} nil))
+                             :key-fn keyword))
+        read-edn edn/read-string
+        without-section (fn [prefix]
+                          (fn [text & args]
+                            (when (str/starts-with? text prefix)
+                              (throw (AssertionError. (str "read unused cache section " prefix))))
+                            (apply read-edn text args)))]
+    (try
+      (write-file root "src/api.clj" "(ns api)\n(inc :bad)")
+      (write-file root "src/independent.clj" "(ns independent)\n(inc 1)")
+      (let [cold (run)
+            warm (with-redefs [edn/read-string (without-section "{:entries")] (run))]
+        (is (= {:checked 0 :reused 2} (:incremental warm)))
+        (is (= (dissoc cold :incremental) (dissoc warm :incremental))))
+      (write-file root "src/api.clj" "(ns api)\n(inc 1)")
+      (let [edited (with-redefs [edn/read-string (without-section "{:diagnostics")] (run))]
+        (is (= {:checked 1 :reused 1} (:incremental edited)))
+        (is (empty? (:diagnostics edited))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
 (deftest cli-report-cache-hashes-source-bytes-before-decoding

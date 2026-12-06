@@ -437,3 +437,14 @@
             ["resource.clj" 13 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+(deftest stax-factories-return-readers-and-writers-on-success
+  (let [source (parse/parse-string "xml.clj" "(ns xml
+  (:import [java.io StringReader StringWriter] [javax.xml.stream XMLInputFactory XMLOutputFactory]))
+(.getEventType (.createXMLStreamReader (XMLInputFactory/newInstance) (StringReader. \"<tag/>\")))
+(.writeStartDocument (.createXMLStreamWriter (XMLOutputFactory/newInstance) (StringWriter.)))
+(.resolveEntity (.getXMLResolver (XMLInputFactory/newInstance)) nil nil nil nil)")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["xml.clj" 5 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

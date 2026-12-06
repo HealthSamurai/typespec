@@ -203,6 +203,19 @@
     "newNSInstance" #{[] ["java.lang.String" "java.lang.ClassLoader"]}
     "newDefaultNSInstance" #{[]}
     "newSAXParser" #{[]}}
+   javax.xml.stream.XMLInputFactory
+   {"newDefaultFactory" #{[]}
+    "newFactory" #{[] ["java.lang.String" "java.lang.ClassLoader"]}
+    "newInstance" #{[] ["java.lang.String" "java.lang.ClassLoader"]}
+    "createXMLStreamReader" #{["java.io.Reader"] ["java.io.InputStream"]
+                              ["java.io.InputStream" "java.lang.String"] ["javax.xml.transform.Source"]
+                              ["java.lang.String" "java.io.InputStream"] ["java.lang.String" "java.io.Reader"]}}
+   javax.xml.stream.XMLOutputFactory
+   {"newDefaultFactory" #{[]}
+    "newFactory" #{[] ["java.lang.String" "java.lang.ClassLoader"]}
+    "newInstance" #{[] ["java.lang.String" "java.lang.ClassLoader"]}
+    "createXMLStreamWriter" #{["java.io.Writer"] ["java.io.OutputStream"]
+                              ["java.io.OutputStream" "java.lang.String"] ["javax.xml.transform.Result"]}}
    Class
    {"getMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}
     "getDeclaredMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}}

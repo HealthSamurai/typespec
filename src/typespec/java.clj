@@ -216,6 +216,38 @@
          (mapv (fn [[method parameters]] (method-description receiver method parameters receiver-type))
                (erased-overloads c all mname (boolean static?))))))))
 
+(defn- static-return-problem [target params contract]
+  (let [label (str target " " (pr-str params))
+        class (:class contract)
+        nullability (:nullability contract)]
+    (if-not (and (qualified-symbol? target) (vector? params) (every? string? params)
+                 (map? contract) (every? #{:class :nullability} (keys contract))
+                 (string? class) (or (nil? nullability) (#{:nullable :non-null} nullability)))
+      (str "invalid Java static return contract for " label)
+      (let [owner (namespace target)
+            signature (some #(when (and (= owner (:declaring %)) (= params (:params %))) %)
+                            (methods-named owner (name target) true))
+            ^Class declared (some-> signature :ret t/load-class)
+            ^Class replacement (when declared (t/load-class class))]
+        (cond
+          (nil? signature) (str "no declared public static JVM signature for " label)
+          (not (and declared replacement (not (.isPrimitive declared))
+                    (.isAssignableFrom declared replacement)))
+          (str "return class " class " cannot refine " (:ret signature) " for " label))))))
+
+(defn compile-static-return-contracts [data]
+  (let [initial {:contracts {} :issues []}]
+    (if-not (map? data)
+      (assoc initial :issues [":java-static-returns must be a map of methods to return contracts"])
+      (reduce (fn [result [target params contract]]
+                (if-let [issue (static-return-problem target params contract)]
+                  (update result :issues conj issue)
+                  (assoc-in result [:contracts [(namespace target) (name target) params]] contract)))
+              initial
+              (for [[target signatures] data
+                    [params contract] (if (map? signatures) signatures [[nil signatures]])]
+                [target params contract])))))
+
 (defn method-names [cname]
   (when-let [methods (:methods (public-methods cname))]
     (distinct (map #(.getName ^Method %) methods))))

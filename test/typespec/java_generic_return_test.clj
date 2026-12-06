@@ -56,6 +56,46 @@
     (is (= ["String" "int" "String" "String"]
            (mapv #(main/type-at result "client.clj" % 1) [4 5 6 7])))))
 
+(deftest static-return-contracts-select-an-erased-overload
+  (let [file (parse/parse-string "calendar.clj"
+               "(ns calendar (:require [clojure.spec.alpha :as s]))
+(s/fdef with-locale :args (s/cat) :ret java.util.GregorianCalendar)
+(defn with-locale [] (java.util.Calendar/getInstance java.util.Locale/US))
+(s/fdef without-locale :args (s/cat) :ret java.util.GregorianCalendar)
+(defn without-locale [] (java.util.Calendar/getInstance))
+(s/fdef either :args (s/cat :arg (t/or java.util.Locale java.util.TimeZone)) :ret (s/nilable java.util.Calendar))
+(defn either [arg] (java.util.Calendar/getInstance arg))")
+        contract {:class "java.util.GregorianCalendar" :nullability :non-null}
+        result (check/check-files [file] {:strict-nil true
+                                         :java-static-returns
+                                         {'java.util.Calendar/getInstance
+                                          {["java.util.Locale"] contract}}})
+        issues (:diagnostics result)]
+    (is (= [[5 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= "java.util.GregorianCalendar" (main/type-at result "calendar.clj" 3 22)))
+    (is (instance? java.util.GregorianCalendar (java.util.Calendar/getInstance java.util.Locale/US)))))
+
+(deftest static-return-contracts-preserve-known-nullability
+  (let [file (parse/parse-string "nullable.clj"
+                                "(ns nullable)
+(System/getenv \"TYPESPEC_TEST_KEY\")")
+        result (check/check-files [file] {:java-static-returns
+                                         {'java.lang.System/getenv
+                                          {["java.lang.String"] {:class "java.lang.String"}}}})]
+    (is (= "(s/nilable string?)" (main/type-at result "nullable.clj" 2 1)))))
+
+(deftest static-return-contracts-check-the-declared-signature
+  (let [file (parse/parse-string "calendar.clj" "(ns calendar)")
+        opts {:java-static-returns {'java.util.Calendar/getInstance
+                                    {["java.lang.String"] {:class "java.util.GregorianCalendar"}
+                                     ["java.util.Locale"] {:class "java.lang.String"}
+                                     [] '(broken shape here)}}}
+        issues (:diagnostics (check/check-files [file] opts))]
+    (is (= ["TSP9004" "TSP9004" "TSP9004"] (mapv :code issues)) (pr-str issues))
+    (is (every? #(= "typespec.edn" (:file %)) issues))
+    (is (some #(re-find #"cannot refine java.util.Calendar" (:message %)) issues))
+    (is (some #(re-find #"no declared public static JVM signature" (:message %)) issues))))
+
 (deftest reduce-kv-uses-java-map-key-and-value-classes
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn variables [] (System/getenv))")

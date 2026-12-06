@@ -8513,9 +8513,25 @@
         candidates)
       candidates)))
 
+(defn- configured-static-result [ctx method label result {:keys [class nullability]}]
+  (coverage/trusted! ctx :java-return-contract)
+  (let [nullness (or nullability
+                     (:return-nullness method)
+                     (when (t/nilable? (dissoc (:env ctx) :strict-nil) result) :nullable)
+                     (when (::java-non-null (meta result)) :non-null))]
+    (t/with-assumption
+     (if nullness
+       (annotated-java-type class nullness (str label " may return null"))
+       (t/platform (jvm-value-type class) (java/short-name class)))
+     :java-return-contract)))
+
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class]}]]
   (let [member (when receiver (t/remove-nil (:env ctx) receiver))
+        static-returns (when static? (get-in ctx [:env :java-static-returns]))
+        return-contract-for (when (seq static-returns)
+                              (fn [method]
+                                (get static-returns [(:declaring method) mname (:params method)])))
         receiver-type (when (and (not static?) (= :class (:t member)))
                         (t/java-receiver-arguments member))
         ms (map (fn [method]
@@ -8585,6 +8601,7 @@
                 rets (distinct
                       (for [method candidates
                             :let [owner (:lookup-class method cname)
+                                  return-contract (when return-contract-for (return-contract-for method))
                                   x509? (and (= "java.security.cert.CertificateFactory" (:declaring method))
                                              (= ["java.io.InputStream"] (:params method))
                                              (#{"generateCertificate" "generateCertificates"} mname)
@@ -8625,6 +8642,9 @@
                                                          (and element-nullness (nil? (:return-nullness method)))
                                                          (assoc :return-nullness element-nullness))
                                                        arg-nodes arg-types))
+                                  result (if (and return-contract (not= t/never result))
+                                           (configured-static-result ctx method label result return-contract)
+                                           result)
                                   result (cond-> result
                                            fields (with-java-class-facts {:java-entry-fields fields})
                                            argument (with-java-class-facts (nested-java-argument-facts argument))
@@ -8681,8 +8701,9 @@
                        (some #(java-map-default-method? ctx cname %) candidates)
                        (not (java-map-content-members ctx receiver)))
                   (t/union (second arg-types))))
-              ;; The overloads still share these return contracts.
+              ;; A configured subtype can differ from the erased return of an alternative.
               (cond
+                (and return-contract-for (some return-contract-for candidates)) (apply t/union rets)
                 (and (seq candidates) (every? java-list-of? candidates)) (annotated-java-type "java.util.List" :non-null nil)
                 (and (seq candidates) (every? java-stream-factory? candidates)) (annotated-java-type "java.util.stream.Stream" :non-null nil)
                 index-check? (apply t/union rets)
@@ -22218,12 +22239,17 @@
         compiled (macros/compile-contracts (get opts :macro-contracts {}) env0 built-in?)
         lint-as (macros/compile-lint-as (:lint-as opts) (::imported-lint-as opts)
                                         env0 (:contracts compiled) built-in?)
+        java-returns (when (contains? opts :java-static-returns)
+                       (java/compile-static-return-contracts (:java-static-returns opts)))
         env-diags (concat (::reader-diagnostics opts) env-diags (:diagnostics compiled) (::lint-as-diagnostics opts) (:diagnostics lint-as)
+                          (map (fn [message] {:code "TSP9004" :file "typespec.edn" :pos externs/position
+                                              :message message}) (:issues java-returns))
                           (when-not valid-selectors?
                             [{:code "TSP9004" :file "typespec.edn" :pos externs/position
                               :message ":malli-instance-selectors must be a set of qualified symbols"}]))
         guard-env (assoc (merge env0 (macros/infer-source-contracts env0))
                          :macro-contracts (merge (:contracts compiled) (:contracts lint-as))
+                         :java-static-returns (:contracts java-returns)
                          :malli-registries malli-registries
                          :assert-mode (:assert-mode opts)
                          :strict-nil (boolean (:strict-nil opts))

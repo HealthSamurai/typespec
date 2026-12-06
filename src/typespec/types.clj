@@ -74,8 +74,13 @@
     :var-symbols :fixed-int? ::identifier-namespace ::identifier-name})
 
 (defn strip [type]
-  (reduce-kv (fn [shape key _] (if (strip-keys key) (dissoc shape key) shape))
-             type type))
+  (if (and (:t type)
+           (let [fields (count type)]
+             (or (= 1 fields)
+                 (and (= 2 fields) (or (contains? type :name) (contains? type :val))))))
+    type
+    (reduce-kv (fn [shape key _] (if (strip-keys key) (dissoc shape key) shape))
+               type type)))
 
 (defn- join-java-nullness [left right]
   (if (= left right) left (some #{:nullable} [left right])))
@@ -182,7 +187,10 @@
                 :never (recur more seen out nullable?)
                 (cond
                   (nil? i) (recur more (assoc seen shape (count out)) (conj out x) nullable?)
-                  (and (= :lit tag) (same-plain-literal-type? (nth out i) x))
+                  (or (and (= :lit tag) (same-plain-literal-type? (nth out i) x))
+                      ;; Structurally plain repeated members carry no JVM facts to reconcile.
+                      (and (not= :class tag) (identical? shape x) (identical? (nth out i) x)
+                           (not (::sampled-spec (meta x)))))
                   (recur more seen out nullable?)
                   :else
                   ;; Equal values can have different JVM types, including inside a collection.

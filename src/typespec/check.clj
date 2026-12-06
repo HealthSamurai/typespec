@@ -21996,6 +21996,42 @@
                            (or (t/assumption result) (t/assumption source)))
         result))))
 
+(defn- check-macro-contract [ctx node head sym args contract]
+  (case (:shape contract)
+    (:malli-defn :malli-defmethod)
+    (do (report! ctx head "TSP7031"
+                 (str "macro " sym " does not match the supported top-level Malli declaration")
+                 :severity :warning)
+        t/unknown)
+    :setting-accessors
+    (do (report! ctx head "TSP7031"
+                 (str "macro " sym " does not match the supported top-level setting declaration")
+                 :severity :warning)
+        t/unknown)
+    :arglists-defn
+    (do (report! ctx head "TSP610-02"
+                 (str "macro " sym " expects a top-level function name and compatible parameter vectors"))
+        t/unknown)
+    :expression-args (check-macro-expressions ctx node sym args contract)
+    :deferred-body (check-deferred-body ctx node args contract)
+    :named-function-body (check-named-function-body ctx node args contract)
+    :methodical-defmethod (check-methodical-body ctx node args)
+    :vector-comprehension (check-vector-comprehension ctx node sym args)
+    :lint-as
+    (if (macros/lint-as-shape? (:target contract) args)
+      (do (when coverage/*state* (coverage/trusted! ctx :lint-as))
+          (special ctx node (:target contract)))
+      (do (coverage/uncovered! ctx node :unsupported-macro-shape)
+          (report! ctx head "TSP610-02"
+                   (str "macro " sym " does not match the shape of " (:target contract))
+                   :reasons #{:unsupported-macro-shape}
+                   :related [{:file (:origin contract)
+                              :pos {:row 1 :col 1 :end-row 1 :end-col 1}
+                              :message "lint-as declaration"}])
+          (t/unknown-from :unsupported-macro)))
+    :malli-defendpoint (check-endpoint-body ctx head args contract)
+    (check-macro-body ctx node args contract)))
+
 (defn- infer-list [ctx node]
   (let [h (first (:children node))
         args (args-of node)
@@ -22077,39 +22113,9 @@
                           (t/core-name file sym))
                          (not (contains? (::parse/literal-loader-sites file) (:pos node))))
                 (report! ctx h "TSP730-03" (str "strict scope cannot resolve the dependencies of " sym)))
-            r (cond (#{:malli-defn :malli-defmethod} (:shape contract))
-                    (do (report! ctx h "TSP7031"
-                                 (str "macro " sym " does not match the supported top-level Malli declaration")
-                                 :severity :warning)
-                        t/unknown)
-                    (= :setting-accessors (:shape contract))
-                    (do (report! ctx h "TSP7031"
-                                 (str "macro " sym " does not match the supported top-level setting declaration")
-                                 :severity :warning)
-                        t/unknown)
-                    (= :arglists-defn (:shape contract))
-                    (do (report! ctx h "TSP610-02"
-                                 (str "macro " sym " expects a top-level function name and compatible parameter vectors"))
-                        t/unknown)
-                    (= :expression-args (:shape contract)) (check-macro-expressions ctx node sym args contract)
-                    (= :deferred-body (:shape contract)) (check-deferred-body ctx node args contract)
-                    (= :named-function-body (:shape contract)) (check-named-function-body ctx node args contract)
-                    (= :methodical-defmethod (:shape contract)) (check-methodical-body ctx node args)
-                    (= :vector-comprehension (:shape contract)) (check-vector-comprehension ctx node sym args)
-                    (= :lint-as (:shape contract))
-                    (if (macros/lint-as-shape? (:target contract) args)
-                      (do (when coverage/*state* (coverage/trusted! ctx :lint-as))
-                          (special ctx node (:target contract)))
-                      (do (coverage/uncovered! ctx node :unsupported-macro-shape)
-                          (report! ctx h "TSP610-02"
-                                   (str "macro " sym " does not match the shape of " (:target contract))
-                                   :reasons #{:unsupported-macro-shape}
-                                   :related [{:file (:origin contract)
-                                              :pos {:row 1 :col 1 :end-row 1 :end-col 1}
-                                              :message "lint-as declaration"}])
-                          (t/unknown-from :unsupported-macro)))
-                    (= :malli-defendpoint (:shape contract)) (check-endpoint-body ctx h args contract)
-                    contract (check-macro-body ctx node args contract)
+            r (if contract
+                (check-macro-contract ctx node h sym args contract)
+                (cond
                     (and has-rule? (env/sequence-shape-vars core-sym)
                          (not (stable-collection-callable? ctx core-sym)))
                     (if (some #{t/never} (mapv #(infer ctx %) args)) t/never t/unknown)
@@ -22132,7 +22138,7 @@
                     ;; a macro of Clojure itself without a rule yet: its body is not checked
                     (and (not own?) (not extern?) (core/stdlib-macro? core-sym))
                     (do (coverage/uncovered! ctx node :skipped-macro) (t/unknown-from :unsupported-macro))
-                    :else ::none)
+                    :else ::none))
             cname (when (= ::none r) (java-static? ctx sym))
             constructor-sym (when (= ::none r) (dotted-constructor-symbol sym))]
         (cond

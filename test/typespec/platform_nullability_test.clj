@@ -511,3 +511,23 @@
     (is (= [["temporal.clj" 8 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) diagnostics)))
         (pr-str diagnostics))))
+
+(deftest a-saved-when-result-is-present-after-the-same-local-tests-truthy
+  (let [source (parse/parse-string "files.clj" "(ns files (:require [clojure.java.io :as io]))
+(defn check-path [root ensure]
+  (let [target (when ensure (io/file root ensure))]
+    (and ensure (not (.exists ^java.io.File target)))))
+(defn inverted [root ensure]
+  (let [target (when ensure (io/file root ensure))]
+    (and (not ensure) (.exists ^java.io.File target))))
+(defn nullable [ensure]
+  (let [target (when ensure (io/resource \"path\"))]
+    (and ensure (.getPath ^java.net.URL target))))
+(defn shadowed [root ensure]
+  (let [target (when ensure (io/file root ensure))
+        ensure true]
+    (and ensure (.exists ^java.io.File target))))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["files.clj" 7 "TSP2531" nil] ["files.clj" 10 "TSP2531" nil] ["files.clj" 14 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

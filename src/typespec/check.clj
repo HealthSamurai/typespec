@@ -728,13 +728,16 @@
                        (get (::conditional-non-nil ctx) (get-in ctx [:binding-ids sym])))]
     ;; A saved conditional can only yield one of its original branch values.
     (if (and dependencies
-             (let [env (assoc (:env ctx) :strict-nil true)]
+             (let [env (assoc (:env ctx) :strict-nil true)
+                   satisfies? (if (::requires-truthy? (meta dependencies))
+                                #(and (not (t/assumption %))
+                                      (or (::t/truthy? %) (and (= :lit (:t %)) (:val %))))
+                                #(and (not (t/may-be-nil-leaf? %)) (t/sub? env % t/some-t)))]
                (every? (fn [[local id]]
                          (and (= id (get-in ctx [:binding-ids local]))
-                              (every? #(and (not (t/may-be-nil-leaf? %)) (t/sub? env % t/some-t))
-                                      (t/members env (get-in ctx [:locals local])))))
+                              (every? satisfies? (t/members env (get-in ctx [:locals local])))))
                        dependencies)))
-      (t/non-nil-leaf (t/remove-nil (:env ctx) type))
+      (t/with-assumption (t/non-nil-leaf (t/remove-nil (:env ctx) type)) (t/assumption type))
       type)))
 
 (defn- local-index-pair [ctx source index]
@@ -5871,6 +5874,18 @@
                                {} branches)]
       (not-empty dependencies))))
 
+(defn- saved-when-test [ctx init]
+  (let [[operator test] (:children init)
+        raw (:val operator)]
+    (when (and (= :list (:op init)) (symbol? raw) (= "when" (name raw))
+               (not (:guards-disabled? ctx)) (not (::opaque-root-redefs? ctx))
+               (not (:enclosing-source-class ctx)) (not (env/tag-node test))
+               (= 'clojure.core/when (stable-proof-head ctx init))
+               (not= :extern (get-in ctx [:env :vars 'clojure.core/when :source])))
+      (when-let [local (plain-local ctx test)]
+        (when-let [id (get-in ctx [:binding-ids local])]
+          [local id])))))
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -5885,19 +5900,26 @@
                                      callback))))
                   transducer (when (and defer? (not callback) (:pending-transducers ctx))
                                (capture-transducer ctx init (:pending-transducers ctx)))
+                  when-test (when (and sym (not callback) (not transducer)
+                                       (empty? (:directives p)) (not (env/tag-node p)))
+                              (saved-when-test ctx init))
+                  when-result (when when-test (volatile! false))
                   ty (cond
                        callback (callback-local-type callback)
                        transducer (record! ctx init (:type transducer))
-                       :else (let [inferred (infer ctx init)]
+                       :else (let [analysis (cond-> ctx when-result (assoc ::saved-when [init when-result]))
+                                   inferred (infer analysis init)]
                                (cond-> (dissoc inferred :fresh)
                                  (and (= :map (:t inferred)) (:fresh inferred) (not (:record inferred)))
                                  (assoc :plain-map? true))))
                   _ (when on-init (on-init ctx p init ty))
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
-                  non-nil-deps (when (and sym (#{:union :unknown} (:t ty))
-                                          (empty? (:directives p)) (not (env/tag-node p)))
-                                 (conditional-non-nil-dependencies ctx init))
+                  non-nil-deps (if (and when-result @when-result)
+                                 (with-meta (apply hash-map when-test) {::requires-truthy? true})
+                                 (when (and sym (#{:union :unknown} (:t ty))
+                                            (empty? (:directives p)) (not (env/tag-node p)))
+                                   (conditional-non-nil-dependencies ctx init)))
                   compiler-class (when (and sym (not (env/tag-node p))) (compiler-value-class ctx init))
                   scoped-class? (and compiler-class
                                      (or (logical-compiler-form? ctx init)
@@ -10603,10 +10625,15 @@
         ctx (dissoc ctx ::callback-result)
         [test & body] (args-of node)
         branches (condition-contexts ctx test)
-        [tc fc] (if inverted? (reverse branches) branches)]
-    (conditional-result ctx node [tc fc]
-                        [(if tc (infer-body tc body expected) t/never)
-                         (if fc t/nil-t t/never)])))
+        [tc fc] (if inverted? (reverse branches) branches)
+        success (if tc (infer-body tc body expected) t/never)
+        [tracked present] (::saved-when ctx)]
+    (when (and tc fc (identical? tracked node) (not= t/never success) (not (t/assumption success))
+               (let [env (assoc (:env ctx) :strict-nil true)]
+                 (every? #(and (not (t/may-be-nil-leaf? %)) (t/sub? env % t/some-t))
+                         (t/members env success))))
+      (vreset! present true))
+    (conditional-result ctx node [tc fc] [success (if fc t/nil-t t/never)])))
 
 (defmethod special 'when [ctx node _] (when-form ctx node false))
 (defmethod special 'when-not [ctx node _] (when-form ctx node true))

@@ -3736,8 +3736,17 @@
         fixed (case k
                 0 nil
                 1 (when (seq arg-nodes) (check-arg (first arg-nodes) (first arg-types) (first params) (get origins 0)))
-                (mapcat (fn [i n actual expected] (check-arg n actual expected (get origins i)))
-                        (range) arg-nodes arg-types params))
+                (if (and (vector? arg-nodes) (vector? arg-types) (vector? params)
+                         (not coverage/*state*) (not (::compatibility-bypasses ctx)))
+                  (let [limit (min k (count arg-nodes) (count arg-types))]
+                    (loop [i 0, issues nil]
+                      (if (= i limit)
+                        issues
+                        (let [found (check-arg (nth arg-nodes i) (nth arg-types i)
+                                               (nth params i) (get origins i))]
+                          (recur (inc i) (if found (into (or issues []) found) issues))))))
+                  (mapcat (fn [i n actual expected] (check-arg n actual expected (get origins i)))
+                          (range) arg-nodes arg-types params)))
         fixed (if (::t/row-widths a)
                 (concat fixed (row-width-problems ctx a arg-nodes arg-types call-node))
                 fixed)]

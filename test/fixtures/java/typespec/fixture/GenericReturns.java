@@ -38,6 +38,37 @@ public final class GenericReturns {
         }
     }
 
+    public static class Fluent {
+        static {
+            if (Boolean.parseBoolean("true")) {
+                throw new AssertionError("Reading class bytes must leave the class uninitialized");
+            }
+        }
+
+        public Fluent again() {
+            return this;
+        }
+
+        public final Fluent finalAgain() {
+            return this;
+        }
+
+        public Fluent maybe(boolean missing) {
+            return missing ? null : this;
+        }
+
+        public int size() {
+            return 1;
+        }
+    }
+
+    public static final class NullFluent extends Fluent {
+        @Override
+        public Fluent again() {
+            return null;
+        }
+    }
+
     public interface Provider<T> {
         default T fromInterface() {
             return null;

@@ -20,6 +20,7 @@
             [typespec.contract-sources :as contracts]
             [typespec.externs :as externs]
             [typespec.java :as java]
+            [typespec.java-bytecode :as java-bytecode]
             [typespec.core-types :as core]
             [typespec.guards :as guards]
             [typespec.strict-namespaces :as strict-namespaces]
@@ -8590,6 +8591,17 @@
        (t/platform (jvm-value-type class) (java/short-name class)))
      :java-return-contract)))
 
+(defn- java-receiver-return [ctx member {:keys [declaring descriptor modifiers name ret return-nullness]}]
+  (when (and (get-in ctx [:env :strict-nil]) member (not return-nullness)
+             (string? descriptor) (= declaring ret))
+    (when-let [^Class owner (t/load-class declaring)]
+      (let [exact? (and (= declaring (:name member)) (::t/exact-jvm-class (meta member)))]
+        ;; An exact receiver or final implementation establishes which method runs.
+        (when (and (or exact? (Modifier/isFinal (or modifiers 0)) (Modifier/isFinal (.getModifiers owner)))
+                   (java-bytecode/returns-receiver? owner name descriptor))
+          (cond-> (annotated-java-type ret :non-null nil)
+            exact? (vary-meta assoc ::t/exact-jvm-class true)))))))
+
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class]}]]
   (let [member (when receiver (t/remove-nil (:env ctx) receiver))
@@ -8699,6 +8711,7 @@
                                                  (or (java-stream-method-result ctx member-node receiver owner method)
                                                      (java-stream-intermediate-result ctx member-node receiver owner method arg-nodes arg-types)))
                                   result (or future-value entry-value list-value optional-value map-value element-value exception-value stream-value
+                                             (when-not static? (java-receiver-return ctx member method))
                                              (java-ret ctx member-node owner
                                                        (cond-> method
                                                          element (assoc :ret element)

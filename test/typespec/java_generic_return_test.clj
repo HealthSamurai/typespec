@@ -541,6 +541,20 @@
                                           (str "(ns interop (:import " owner "))\n" source))]
                       opts)))
 
+(deftest classfile-proofs-follow-the-exact-jvm-receiver
+  (let [source (parse/parse-string "fluent.clj" "(ns fluent
+  (:import [typespec.fixture GenericReturns$Fluent GenericReturns$NullFluent]))
+(.. (GenericReturns$Fluent.) again again size)
+(.size (.finalAgain (GenericReturns$NullFluent.)))
+(.size (.again (GenericReturns$NullFluent.)))
+(.size (.maybe (GenericReturns$Fluent.) true))
+(defn inherited [^GenericReturns$Fluent value]
+  (when value (.size (.again value))))")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))]
+    (is (= [[5 "TSP2531"] [6 "TSP2531"] [8 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))))
+
 (deftest explicit-java-container-types-check-concrete-arguments-invariantly
   (let [api (parse/parse-string "api.clj" "(ns api (:import typespec.fixture.GenericReturns))
 (defn append-valid {:t/sig '[(t/class java.util.List String) :-> boolean?]}

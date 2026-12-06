@@ -20,10 +20,14 @@ p.add_argument("--classpath-file", type=Path)
 p.add_argument("--config", type=Path)
 p.add_argument("--java", default="java")
 p.add_argument("--heap", default="3072m")
+p.add_argument("--baseline-jvm-arg", action="append", default=[])
+p.add_argument("--candidate-jvm-arg", action="append", default=[])
 p.add_argument("--strict-nil", action="store_true")
 a = p.parse_args()
 a.output.mkdir(parents=True, exist_ok=False)
 cp = a.classpath_file.read_text().strip() if a.classpath_file else ""
+
+
 def digest_file(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -31,6 +35,10 @@ def digest_file(path):
 src = a.root / a.source
 files = sorted(f for f in src.rglob("*") if f.suffix in (".clj", ".cljc")) if src.is_dir() else [src]
 if a.config and a.config.resolve() == Path(__file__).with_name("metabase.edn").resolve():
+    artifacts = Path(__file__).with_name("classpath.txt").read_text().splitlines()
+    classpath = cp.split(os.pathsep)
+    if len(artifacts) != len(classpath) or any(not Path(jar).match(suffix) for jar, suffix in zip(classpath, artifacts)):
+        raise ValueError("Expected the ordered Metabase partial classpath in classpath.txt")
     head = subprocess.check_output(["git", "-C", str(a.root), "rev-parse", "HEAD"], text=True).strip()
     tracked = subprocess.check_output(
         ["git", "-C", str(a.root), "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", a.source]
@@ -53,7 +61,8 @@ reference = None
 runs = []
 for label in ["baseline", "candidate", "candidate", "baseline"]:
     jar = getattr(a, label).resolve()
-    cmd = [java, "-Xmx" + a.heap, "-cp", str(jar) + (os.pathsep + cp if cp else ""),
+    vm_args = getattr(a, label + "_jvm_arg")
+    cmd = [java, *vm_args, "-Xmx" + a.heap, "-cp", str(jar) + (os.pathsep + cp if cp else ""),
            "typespec.main", "check", "--root", str(a.root.resolve()), a.source,
            "--json", "--no-incremental"]
     if a.config:

@@ -300,3 +300,17 @@
         (is (= [["factories.clj" 9 "TSP2531" nil]]
                (mapv issue (:diagnostics result)))
             (pr-str (:diagnostics result)))))))
+
+(deftest java-iterator-contract-proves-the-container-only
+  (let [source (parse/parse-string "iterators.clj" "(ns iterators)
+(defn has-items? [^Iterable items]
+  (when items (.hasNext (.iterator items))))
+(let [items (java.util.LinkedList.)]
+  (.hasNext (.iterator items)))
+(defn maybe-has-items? [enabled?]
+  (let [items (when enabled? (java.util.LinkedList.))]
+    (.hasNext (.iterator items))))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["iterators.clj" 8 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

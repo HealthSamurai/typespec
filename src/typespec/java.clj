@@ -111,6 +111,10 @@
 (def ^:private jdk-non-null-methods
   {Runtime
    {"getRuntime" #{[]}}
+   Iterable
+   {"iterator" #{[]}}
+   java.util.AbstractSequentialList
+   {"iterator" #{[]}}
    java.util.concurrent.Executors
    {"newFixedThreadPool" #{["int"] ["int" "java.util.concurrent.ThreadFactory"]}}
    java.util.concurrent.ThreadLocalRandom

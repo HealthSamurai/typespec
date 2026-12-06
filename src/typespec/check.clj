@@ -20932,17 +20932,24 @@
 (defmethod special 'defmethod [ctx node _]
   (let [{:keys [target dispatch local-name arities]} (env/defmethod-parts node)
         {:keys [env file]} ctx
-        sym (when (and (= :sym (:op target)) (not (contains? (:locals ctx) (:val target))))
-              (qualified-var file (:val target)))
+        core-target (when (= 'clojure.core/print-method (guard-symbol ctx target)) 'clojure.core/print-method)
+        sym (or core-target
+                (when (and (= :sym (:op target)) (not (contains? (:locals ctx) (:val target))))
+                  (qualified-var file (:val target))))
         shared (get-in env [:vars sym])
-        {contracts :arities return-only :ret} (when (or (#{:fdef :extern} (:source shared)) (:sidecar? shared))
-                                               (:type shared))
+        {contracts :arities return-only :ret} (or (when (or (#{:fdef :extern} (:source shared)) (:sidecar? shared))
+                                                   (:type shared))
+                                                 (get core/table core-target))
         selector (get-in env [:multimethod-dispatches sym])
         plans (implementation-plans ctx arities contracts :partial)
         by-params (group-by (comp :node first) (mapcat identity plans))
         description (when (or contracts return-only)
                       (str "defmethod " sym " " (parse/unparse dispatch) ", "
-                           (cond (:sidecar? shared) "sidecar" (= :extern (:source shared)) "extern" :else "s/fdef")))
+                           (cond
+                             (:sidecar? shared) "sidecar"
+                             (= :extern (:source shared)) "extern"
+                             core-target "core"
+                             :else "s/fdef")))
         malli-return (::macros/malli-method-return-type node)
         ctx (cond-> (dissoc ctx :recur-target :load-time?)
               local-name (bind (:val local-name) t/unknown :declaration local-name))]

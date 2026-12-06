@@ -579,7 +579,8 @@
         (mapcat (fn [form]
                   (let [[h nm & forms] (:children form)]
                     (when (and (= :list (:op form)) (= :sym (:op h)) (= :sym (:op nm))
-                               (.startsWith (name (:val h)) "def"))
+                               (.startsWith (name (:val h)) "def")
+                               (not= 'defmethod (t/core-name file (:val h))))
                       (cons (:val nm)
                             (when (or (protocol-declaration? (head file form)) (potemkin-interface-macros (head file form)))
                               (keys (protocol-methods file forms))))))))

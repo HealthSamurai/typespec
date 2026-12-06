@@ -553,3 +553,20 @@
     (is (empty? (:diagnostics (check/check-files [file] {}))))
     (is (= [["demo.clj" 6 "TSP2322"]] (locations strict)) (pr-str (:diagnostics strict)))
     (is (= [:parent] (get-in strict [:diagnostics 0 :type-path])))))
+
+(deftest print-method-shares-its-writer-contract-with-implementations
+  (let [file (parse/parse-string "print.clj" "(ns print (:import [java.io StringWriter Writer]))
+(defmethod print-method ::example [value ^Writer writer]
+  (.write writer (str value)))
+(print-method ^{:type ::example} {} (StringWriter.))
+(print-method ^{:type ::example} {} nil)
+(print-method ^{:type ::example} {} 1)")
+        custom (parse/parse-string "custom-print.clj" "(ns custom-print (:refer-clojure :exclude [print-method]))
+(defmulti print-method (fn [value _] value))
+(defmethod print-method :own [value format] (str format value))
+(print-method :own nil)")
+        result (check/check-files [file custom] {:strict-nil true})
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [["print.clj" 5 "TSP2345"] ["print.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) errors))
+        (pr-str (:diagnostics result)))))

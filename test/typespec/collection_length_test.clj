@@ -6027,3 +6027,16 @@
 (head [])")]
     (is (= 1 (count (:diagnostics r))) (pr-str (:diagnostics r)))
     (is (= 5 (get-in r [:diagnostics 0 :pos :row])))))
+
+(deftest private-reducers-learn-nonempty-inputs-from-all-call-sites
+  (let [result (checked "(defn- combine [xs] (not-empty (reduce (fn [x y] x) xs)))
+(defn good [] (-> (combine [{:label \"x\"}]) count))
+(defn- combine-maybe-empty [xs] (not-empty (reduce (fn [x y] x) xs)))
+(defn bad [] (combine-maybe-empty []))
+(defn- combine-escaped [xs] (not-empty (reduce (fn [x y] x) xs)))
+(defn escaped [] (combine-escaped [{:label \"x\"}]))
+(def escapes #'combine-escaped)")
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [[4 "TSP2554"] [6 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str (:diagnostics result)))))

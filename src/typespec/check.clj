@@ -23237,11 +23237,15 @@
                       target (when (and (= :sym (:op reference)) (not (contains? (:locals ctx) (:val reference))))
                                (qualified-var (:file ctx) (:val reference)))]
                   (if (contains? targets target)
-                    (let [inputs (into {} (keep-indexed (fn [index arg]
-                                                        (when (and (= :sym (:op arg)) (empty? (:directives arg))
-                                                                   (not (env/tag-node arg)))
-                                                          (when-let [type (get-in ctx [::array-arguments (:val arg)])]
-                                                            [index type]))))
+                    (let [nonempty-reduction? (get targets target)
+                          inputs (into {} (keep-indexed (fn [index arg]
+                                                          (when (and (empty? (:directives arg)) (not (env/tag-node arg)))
+                                                            (case (:op arg)
+                                                              :sym (when-let [type (get-in ctx [::array-arguments (:val arg)])]
+                                                                     [index type])
+                                                              :vector (when (and nonempty-reduction? (zero? index) (seq (:children arg)))
+                                                                        [index {:t :coll :kind :vector :of t/unknown :min-count 1}])
+                                                              nil))))
                                        args)]
                       (when-let [site (private-argument-site ctx reference inputs #{(count args)})] [site]))
                     (case op
@@ -23256,6 +23260,7 @@
                       (mapcat #(visit ctx %) (next args))
                       (clojure.core/do clojure.core/recur clojure.core/int clojure.core/long)
                       (mapcat #(visit ctx %) args)
+                      (clojure.core/-> clojure.core/->>) (visit ctx (first args))
                       nil)))))]
       (mapcat #(visit (reduce declare-local ctx (env/parameter-bindings params)) %) body))))
 
@@ -23311,16 +23316,32 @@
                    uses)))
         uses))))
 
+(defn- private-reduction-input? [{:keys [pfile parts]}]
+  (let [[{:keys [params body]} & others] (:arities parts)
+        [parameter & more] (:children params)]
+    (when (and (empty? others) (empty? more) (plain-proof-symbol parameter))
+      (let [tail (peek body)]
+        (when (some (fn [candidate]
+                      (let [[operator _ source & extra] (:children candidate)]
+                        (and (= :list (:op candidate)) (empty? extra)
+                             (= 'reduce (t/core-name pfile (:val operator)))
+                             (= (:val parameter) (plain-proof-symbol source)))))
+                    [tail (second (:children tail))])
+          (not-any? #(= 'recur (:val %)) (mapcat #(tree-seq :children :children %) body)))))))
+
 (defn- private-argument-inputs [files env]
   (let [context #(hash-map :file (env/with-source-class-imports % (:source-class-imports env))
                            :env env :locals {})
         lexical-targets (reduce-kv (fn [targets sym entry]
-                                   (if (and (:private? entry) (= :hints (:source entry))
-                                            (some #(some (fn [type] (or (array-component type)
-                                                                     (= "java.util.regex.Matcher" (:name type))))
-                                                          (:params %))
-                                                  (get-in entry [:type :arities])))
-                                     (update targets (:file entry) (fnil conj #{}) sym)
+                                   (if (and (:private? entry) (= :hints (:source entry)))
+                                     (let [reduction? (private-reduction-input? entry)]
+                                       (if (or reduction?
+                                               (some #(some (fn [type] (or (array-component type)
+                                                                        (= "java.util.regex.Matcher" (:name type))))
+                                                            (:params %))
+                                                     (get-in entry [:type :arities])))
+                                         (assoc-in targets [(:file entry) sym] (boolean reduction?))
+                                         targets))
                                      targets))
                                  {} (:vars env))
         sites (reduce (fn [sites [target site]] (update sites target (fnil conj []) site))

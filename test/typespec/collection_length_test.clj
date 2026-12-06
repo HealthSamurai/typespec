@@ -4896,6 +4896,18 @@
            (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest stable-java-array-vars-preserve-length-and-nullness
+  (let [r (checked "(def ^shorts table (let [items (short-array 4)] (aset-short items 0 (short 1)) items))
+(aget table 0)
+(aget table 4)
+(def ^shorts optional (when (pos? (rand-int 2)) (short-array 4)))
+(aget optional 0)
+(def ^shorts replacement (short-array 4))
+(with-redefs [replacement (short-array 8)] (aget replacement 7))")]
+    (is (= [[4 "TSP330-02"] [6 "TSP2531"] [8 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) (:diagnostics r))))
+        (pr-str (:diagnostics r)))))
+
 (deftest bounded-jvm-array-sizes-refine-lengths-and-definite-index-failures
   (let [r (checked "(defn primitive-size {:t/sig '[(s/int-in 2 5) :-> (s/int-in 2 5)]} [n]
   (alength (int-array n)))

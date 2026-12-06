@@ -5175,15 +5175,18 @@
 
       :else hint)))
 
-(defn- proven-java-root-type [ctx sym hint]
-  (when (and (:strict-nil (:opts ctx)) (:java-initializer hint) (not (:guards-disabled? ctx))
+(defn- proven-java-root-type [ctx sym {:keys [type java-initializer]}]
+  (when (and java-initializer (not (:guards-disabled? ctx))
+             (or (:strict-nil (:opts ctx)) (str/starts-with? (:name type) "["))
              (env/stable-var-initializer (:env ctx) sym))
     (let [env (:env ctx)
-          expected (:type hint)
-          observed (initializer-type ctx sym (:java-initializer hint))]
-      (when (and (::java-non-null (meta observed)) (not (t/assumption observed))
-                 (t/sub? env observed (dissoc expected :platform)))
-        (hinted-value-type env observed expected)))))
+          observed (initializer-type ctx sym java-initializer)]
+      (when (and (not (:platform observed)) (not (t/assumption observed))
+                 (or (::java-non-null (meta observed))
+                     (and (array-component observed)
+                          (or (:exact-array? observed) (:array-length observed) (length/constrained? observed))))
+                 (t/sub? env observed (dissoc type :platform)))
+        (hinted-value-type env observed type)))))
 
 (defn var-type
   "Type of a var. A function with no declared return type gets it inferred from its body, once."

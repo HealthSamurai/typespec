@@ -2223,6 +2223,18 @@
                 (boolean-cast-preserves-truth? (:env ctx) type))))
     (narrow ctx node)))
 
+(defn- local-truth-branch [ctx local truthy?]
+  (let [env (:env ctx)
+        type (eff ctx (get-in ctx [:locals local]))
+        narrowed (truth-part env type truthy?)]
+    (when-not (= t/never narrowed)
+      (let [branch (remember-refinement ctx (assoc-in ctx [:locals local] narrowed)
+                                        {:local local :type type :path []}
+                                        (if truthy? :truthy :falsey))]
+        (if (and (not truthy?) (= t/nil-t narrowed))
+          (clear-absent-bindings branch local)
+          branch)))))
+
 (defn- narrow-test [ctx test h]
   (let [env (:env ctx)
         [a b :as args] (vec (rest (:children test)))
@@ -2232,24 +2244,19 @@
         equality-source (when (= 'apply h) (applied-equality-source ctx test))]
     (cond
       (and captured-test (not nilable-test?))
-      (narrow ctx captured-test)
+      ;; Replay explains the operands of the initializer. The saved result
+      ;; itself also has a known truth value on each branch.
+      (let [[tc fc] (narrow ctx captured-test)]
+        [(when tc (local-truth-branch tc local true))
+         (when fc (local-truth-branch fc local false))])
 
       (literal-node? test)
       (if (:val test) [ctx nil] [nil ctx])
 
       local
-      (let [ty (eff ctx (get-in ctx [:locals local]))
-            positive (truth-part env ty true)
-            negative (truth-part env ty false)
-            subject {:local local :type ty :path []}
-            update-type (fn [ty polarity]
-                          (when-not (= :never (:t ty))
-                            (remember-refinement ctx (assoc-in ctx [:locals local] ty) subject polarity)))
-            fc (update-type negative :falsey)]
-        (or (when (or nilable-test? (get-in ctx [:projections local]))
-              (truth-contexts ctx test))
-            [(update-type positive :truthy)
-             (if (= t/nil-t negative) (clear-absent-bindings fc local) fc)]))
+      (or (when (or nilable-test? (get-in ctx [:projections local]))
+            (truth-contexts ctx test))
+          [(local-truth-branch ctx local true) (local-truth-branch ctx local false)])
 
       (#{'some? 'nil?} h)
       (if-let [branches (when (and (= 1 (count args))

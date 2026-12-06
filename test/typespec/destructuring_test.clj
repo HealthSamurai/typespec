@@ -424,6 +424,27 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest comprehension-guards-narrow-saved-map-lookups-and-their-keys
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
+(def models {:card :model/Card :other false})
+(s/def ::entity #{:card :other :unknown})
+(s/fdef lookup :args (s/cat :model keyword? :entity #{:card}) :ret any?)
+(defn lookup [model entity] [model entity])")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [clojure.spec.alpha :as s]))
+(s/fdef checked :args (s/cat :entities (s/coll-of :api/entity)) :ret any?)
+(defn checked [entities]
+  (for [entity entities :let [model (a/models entity)] :when model
+        :let [rows [(a/lookup model entity)]] row rows] row))
+(s/fdef unchecked :args (s/cat :entities (s/coll-of :api/entity)) :ret any?)
+(defn unchecked [entities]
+  (for [entity entities :let [model (a/models entity)] :when (= entity :unknown)]
+    (a/lookup model :card)))
+(s/fdef false-branch :args (s/cat :entity :api/entity) :ret any?)
+(defn false-branch [entity]
+  (let [model (a/models entity)] (when-not model (a/lookup model :card))))")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [[9 "TSP2345"] [12 "TSP2345"]] (locations issues)) (pr-str issues))))
+
 (deftest comprehensions-reject-proven-non-seqable-sources
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef source :args (s/cat :text? boolean?) :ret (s/or :values (s/coll-of string? :kind vector?) :invalid boolean?))

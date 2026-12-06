@@ -21447,6 +21447,26 @@
   ;; The body contract describes checks inside the macro, not its expression type.
   t/unknown)
 
+(defn- check-methodical-body [ctx node args]
+  (if-let [{:keys [target dispatch unique-key qualifier bodies]} (macros/methodical-method args)]
+    (let [body-ctx (cond-> (dissoc ctx :load-time? :recur-target)
+                     (contains? #{nil :around} qualifier) (bind 'next-method t/unknown))]
+      (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+      (when (qualified-ident? (:val unique-key))
+        (report! ctx unique-key "TSP7032" "a qualified Methodical auxiliary key would generate an invalid function name"))
+      (when-let [name (qualified-var (:file ctx) (:val target))]
+        (record-var-use! ctx name target :implementation))
+      (infer ctx dispatch)
+      (when unique-key (infer ctx unique-key))
+      (doseq [[params & body] bodies]
+        (let [{:keys [fixed rest]} (env/split-params params)
+              clause (reduce #(bind-pattern %1 %2 t/unknown) body-ctx fixed)
+              clause (if rest (bind-pattern clause rest t/unknown) clause)]
+          (infer-body clause body))))
+    (report! ctx node "TSP7032"
+             "macro arguments do not match a supported Methodical method declaration; body not checked"))
+  t/unknown)
+
 (defn- check-macro-expressions [ctx node sym args {:keys [sig ret evaluation]}]
   (when coverage/*state* (coverage/trusted! ctx :macro-contract))
   (let [ctx (dissoc ctx :load-time? :recur-target)
@@ -21923,7 +21943,7 @@
             contract (or (get macro-contracts contract-sym)
                          (when origin
                            (let [original (get macro-contracts origin)]
-                             (when (#{:binding-body :expression-args} (:shape original)) original)))
+                             (when (#{:binding-body :expression-args :methodical-defmethod} (:shape original)) original)))
                          (when-let [forwarder (get (:expression-argument-forwarders env) (or origin contract-sym))]
                            (forwarded-expression-contract env forwarder (count args))))
             spec-contract (when-not (:guards-disabled? ctx)
@@ -21958,6 +21978,7 @@
                                  (str "macro " sym " expects a top-level function name and compatible parameter vectors"))
                         t/unknown)
                     (= :expression-args (:shape contract)) (check-macro-expressions ctx node sym args contract)
+                    (= :methodical-defmethod (:shape contract)) (check-methodical-body ctx node args)
                     (= :vector-comprehension (:shape contract)) (check-vector-comprehension ctx node sym args)
                     (= :lint-as (:shape contract))
                     (if (macros/lint-as-shape? (:target contract) args)

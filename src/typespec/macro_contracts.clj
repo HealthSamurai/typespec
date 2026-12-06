@@ -1090,6 +1090,7 @@
               (throw (ex-info "this form already has a built-in rule" {})))
             (cond
               (or (= {:shape :vector-comprehension} contract)
+                  (= {:shape :methodical-defmethod} contract)
                   (malli-definition? contract) (malli-method-definition? contract)
                   (setting-definition? contract) (endpoint-definition? contract)
                   (arglists-definition? contract))
@@ -1117,7 +1118,7 @@
                                (contains? contract :options) (update :options #(mapv parse %))))
               :else
               (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type} with optional :leading, :options, :min-bindings and :destructure?"
-                                   ", {:shape :vector-comprehension}"
+                                   ", {:shape :vector-comprehension}, {:shape :methodical-defmethod}"
                                    ", {:shape :arglists-defn :read-schemas? boolean :return-schema-ns string :registry-def qualified/symbol}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :malli-defmethod :read-schemas? boolean :registry-def qualified/symbol},"
@@ -1162,6 +1163,25 @@
        :patterns patterns
        :options (drop binding-count forms)
        :body (drop (inc leading-count) args)})))
+
+(defn methodical-method
+  "Parse the default Methodical primary and auxiliary method declarations."
+  [[target first-argument & args]]
+  (let [qualifier (when (and (= :kw (:op first-argument)) (#{:before :after :around} (:val first-argument)))
+                    (:val first-argument))
+        [dispatch & forms] (if qualifier args (cons first-argument args))
+        unique-key (when (and qualifier (first forms) (not (#{:str :list :vector :fn-lit} (:op (first forms)))))
+                     (first forms))
+        forms (if unique-key (rest forms) forms)
+        forms (if (= :str (:op (first forms))) (rest forms) forms)
+        bodies (if (= :vector (:op (first forms))) [forms] (map :children forms))]
+    (when (and (= :sym (:op target)) dispatch (seq forms)
+               (or (= :vector (:op (first forms))) (every? #(= :list (:op %)) forms))
+               (every? (fn [[params]]
+                         (and (= :vector (:op params))
+                              (s/valid? :clojure.core.specs.alpha/param-list (parse/node->data params))))
+                       bodies))
+      {:qualifier qualifier :dispatch dispatch :unique-key unique-key :target target :bodies bodies})))
 
 (def ^:private lint-as-targets
   '#{clojure.core/let clojure.core/loop clojure.core/binding clojure.core/with-open

@@ -3030,3 +3030,19 @@ api/delayed")
         (pr-str (:diagnostics before)))
     (is (= [["TSP2531" 5 24] ["TSP2531" 8 9] ["TSP2531" 10 9]] (locations after))
         (pr-str (:diagnostics after)))))
+
+(deftest configured-methodical-method-bodies-respect-lexical-bindings
+  (let [source "(ns app (:require [methodical.core :as m]))
+(m/defmethod render :primary [^String value]
+  (if next-method (next-method value) (subs value 0)))
+(m/defmethod render :around :primary :logging \"log nested\"
+  ([^String value] (next-method (subs value 0)))
+  ([^String value ^long n] (inc value)))
+(m/defmethod render :after :primary [^String value]
+  (subs value 0))
+(m/defmethod render :primary [42] (inc \"not checked\"))
+(m/defmethod render :around :primary ::invalid-key [value] value)"
+        options '{:macro-contracts {methodical.core/defmethod {:shape :methodical-defmethod}}}
+        result (check/check-files [(parse/parse-string "app.clj" source)] options)]
+    (is (= [[6 "TSP2345"] [9 "TSP7032"] [10 "TSP7032"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))

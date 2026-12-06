@@ -243,16 +243,20 @@
                  :else member))))
     branch))
 
-(defn- malli-multi-type [read-schema [properties & entries]]
+(defn- malli-multi-options [properties]
   (when-let [options (schema-options properties)]
     (when (and (#{:sym :kw :list :set :map :var :fn-lit :vector} (:op (:dispatch options)))
                (every? #(or (= :dispatch %) (schema-metadata-key? %)) (keys options)))
-      (let [branches (mapv (partial malli-multi-branch read-schema) entries)]
-        (when (and (seq branches) (every? some? branches) (apply distinct? (map first branches)))
-          (let [dispatch (when (= :kw (:op (:dispatch options))) (:val (:dispatch options)))]
-            (-> (apply t/union (map (partial malli-dispatch-branch dispatch) branches))
-                (vary-meta dissoc ::plain-map)
-                (vary-meta assoc ::t/unchecked-contract true))))))))
+      options)))
+
+(defn- malli-multi-type [read-schema [properties & entries]]
+  (when-let [options (malli-multi-options properties)]
+    (let [branches (mapv (partial malli-multi-branch read-schema) entries)]
+      (when (and (seq branches) (every? some? branches) (apply distinct? (map first branches)))
+        (let [dispatch (when (= :kw (:op (:dispatch options))) (:val (:dispatch options)))]
+          (-> (apply t/union (map (partial malli-dispatch-branch dispatch) branches))
+              (vary-meta dissoc ::plain-map)
+              (vary-meta assoc ::t/unchecked-contract true)))))))
 
 (defn- source-schema-symbol [context sym]
   (when-not (contains? (:locals context) sym)
@@ -292,15 +296,20 @@
             (t/fixed-int-range lower (inc' upper)))
           t/fixed-integer-type)))))
 
-(defn- malli-collection-type [context kind read-schema args]
+(defn- malli-collection-type [context kind read-schema map-schema? args]
   (let [[properties schemas] (if (= :map (:op (first args))) [(first args) (rest args)] [nil args])
         [lower upper] (malli-length-bounds context properties)
         map-of? (= kind :map-of)]
     (when (and (some? lower) (= (if map-of? 2 1) (count schemas)))
-      (let [[element value] (map #(or (read-schema %) t/unknown) schemas)
-            type (if map-of?
-                   {:t :map-of :k element :v value}
-                   {:t :coll :kind kind :of element})]
+      (let [type (if map-of?
+                   (let [[key value] (map #(or (read-schema %) t/unknown) schemas)]
+                     {:t :map-of :k key :v value})
+                   (let [schema (first schemas)
+                         element (or (read-schema schema) t/unknown)]
+                     ;; A shallow proof can inform reads without replacing the opaque contract.
+                     (cond-> {:t :coll :kind kind :of element}
+                       (and (= :unknown (:t element)) (not (:non-nil? element)) (map-schema? schema))
+                       (assoc :seqable-element (t/non-nil-leaf element)))))]
         (length/with-bounds type lower upper)))))
 
 (defn- malli-positional-arrow [alternatives ret]
@@ -417,7 +426,7 @@
                  (= 2 (count (:children pattern))))
       false)))
 
-(defn- malli-vector-type [context read-schema read-conjuncts node]
+(defn- malli-vector-type [context read-schema read-conjuncts map-schema? node]
   (let [[head & args] (:children node)
         kind (:val head)
         args (malli-arguments args)
@@ -461,7 +470,7 @@
         :tuple (when children
                  (t/tuple-contract (mapv #(or (read-schema %) t/unknown) children)))
         (:map-of :sequential :vector :set)
-        (malli-collection-type context kind read-schema args)
+        (malli-collection-type context kind read-schema map-schema? args)
         (when (and children (empty? children)) (malli-builtin-types kind))))))
 
 (defn- malli-predicate-type [context sym]
@@ -492,9 +501,49 @@
         (let [types (mapv #(t/instance-predicate-type context (:val %)) classes)]
           (when (every? some? types) (apply t/union types)))))))
 
+(defn- shallow-map-schema? [registry literals context node seen budget]
+  (letfn [(named-map? [entries key seen]
+            (when (and key (not (contains? seen key)))
+              (when-let [{:keys [context schema]} (get entries key)]
+                (map-schema? context schema (conj seen key)))))
+          (map-schema? [context node seen]
+            (when (and node (empty? (:directives node)) (pos? (vswap! budget dec)))
+              (case (:op node)
+                :kw (or (= :map (:val node)) (named-map? registry (:val node) seen))
+                :sym (or (= :map (:name (malli-predicate-type context (:val node))))
+                         (named-map? literals (source-schema-symbol context (:val node)) seen))
+                :vector (let [[head & args] (:children node)
+                              args (malli-arguments args)
+                              children (case (:val head)
+                                         :multi (when (malli-multi-options (first args)) (rest args))
+                                         :map (if (= :map (:op (first args)))
+                                                (when-let [properties (schema-options (first args))]
+                                                  (when (every? schema-metadata-key? (keys (dissoc properties :closed)))
+                                                    (rest args)))
+                                                args)
+                                         (malli-schema-children args))
+                              map-child? #(map-schema? context % seen)]
+                          (when (and (= :kw (:op head)) (empty? (:directives head)) (some? children))
+                            (case (:val head)
+                              :map true
+                              :and (boolean (some map-child? children))
+                              (:merge :or) (and (seq children) (every? map-child? children))
+                              (:ref :schema) (let [[schema & more] children]
+                                               (and schema (empty? more)
+                                                    (or (= :schema (:val head))
+                                                        (and (= :kw (:op schema)) (qualified-keyword? (:val schema))))
+                                                    (map-child? schema)))
+                              :multi (let [branches (mapv (partial malli-multi-branch map-child?) children)]
+                                       (and (seq branches) (every? second branches)
+                                            (apply distinct? (map first branches))))
+                              false)))
+                false)))]
+    (map-schema? context node seen)))
+
 (defn- malli-schema-type [registry context root]
   (let [budget (volatile! 512)
         conjunct-budget (volatile! 64)
+        shallow-budget (volatile! 64)
         cutoffs (volatile! 0)
         named-types (volatile! {})
         literals (::literal-schema-vars context)]
@@ -545,8 +594,10 @@
                                  (read-named key seen depth)))
                       :regex malli-regex-contract
                       :list (or (malli-literal-enum context node) (instance-schema-call context node))
-                      :vector (let [read-child #(read-schema context % seen (inc depth))]
-                                (malli-vector-type context read-child (partial read-conjuncts read-child) node))
+                      :vector (let [read-child #(read-schema context % seen (inc depth))
+                                    map-schema? #(when (pos? @shallow-budget)
+                                                   (shallow-map-schema? registry literals context % seen shallow-budget))]
+                                (malli-vector-type context read-child (partial read-conjuncts read-child) map-schema? node))
                       nil)))))]
       (read-schema context root #{} 0))))
 

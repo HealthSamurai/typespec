@@ -3046,3 +3046,21 @@ api/delayed")
         result (check/check-files [(parse/parse-string "app.clj" source)] options)]
     (is (= [[6 "TSP2345"] [9 "TSP7032"] [10 "TSP7032"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest incomplete-malli-dispatch-retains-proved-non-nil-elements
+  (let [large-union (apply str (repeat 520 " :int"))
+        row (str "[:merge [:map [:payload [:or " large-union "]]] [:map [:kind [:= :data]]]]")
+        variant (fn [other]
+                  (str "[:multi {:dispatch :kind} [:data " row "] " other "]"))
+        source (str "(ns app (:require [malli.experimental :as m]))\n"
+                    "(m/defn retain-first :- [:vector {:min 1} :any]\n"
+                    "  [rows :- [:sequential {:min 1} " (variant "[:other [:map [:kind [:= :other]]]]") "]]\n"
+                    "  (into [] (keep-indexed (fn [index row] (when (zero? index) row))) rows))\n"
+                    "(m/defn nullable-first :- [:vector {:min 1} :any]\n"
+                    "  [rows :- [:sequential {:min 1} " (variant "[nil :nil]") "]]\n"
+                    "  (into [] (keep-indexed (fn [index row] (when (zero? index) row))) rows))")
+        opts '{:macro-contracts {malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        result (check/check-files [(parse/parse-string "app.clj" source)] opts)
+        diagnostics (:diagnostics result)]
+    (is (= [[7 "TSP330-01"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))

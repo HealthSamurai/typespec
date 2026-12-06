@@ -120,6 +120,11 @@
    {"toFormatter" #{[] ["java.util.Locale"]}}
    String
    {"subSequence" #{["int" "int"]}}
+   Class
+   {"getMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}
+    "getDeclaredMethod" #{["java.lang.String" "[Ljava.lang.Class;"]}}
+   Method
+   {"getName" #{[]} "getReturnType" #{[]} "getDeclaringClass" #{[]}}
    java.sql.DriverManager
    {"getConnection" #{["java.lang.String"] ["java.lang.String" "java.util.Properties"]
                       ["java.lang.String" "java.lang.String" "java.lang.String"]}}
@@ -135,16 +140,21 @@
     "getMetaData" #{[]}}
    java.sql.Statement
    {"executeQuery" #{["java.lang.String"]}
-    "getGeneratedKeys" #{[]}}
+    "getGeneratedKeys" #{[]}
+    "getConnection" #{[]}}
    java.sql.PreparedStatement
    {"executeQuery" #{[]}}
    java.sql.DatabaseMetaData
    {"getTables" #{["java.lang.String" "java.lang.String" "java.lang.String" "[Ljava.lang.String;"]}
     "getPrimaryKeys" #{["java.lang.String" "java.lang.String" "java.lang.String"]}
     "getIndexInfo" #{["java.lang.String" "java.lang.String" "java.lang.String" "boolean" "boolean"]}
-    "getCatalogs" #{[]}}
+    "getCatalogs" #{[]}
+    "getConnection" #{[]}}
    java.sql.ResultSet
    {"getMetaData" #{[]}}
+   java.sql.ResultSetMetaData
+   {"getColumnLabel" #{["int"]} "getColumnName" #{["int"]}
+    "getTableName" #{["int"]} "getSchemaName" #{["int"]} "getCatalogName" #{["int"]}}
    java.sql.Clob
    {"getCharacterStream" #{[] ["long" "long"]}}})
 

@@ -2370,6 +2370,23 @@
            (mapv (juxt (comp :row :pos) :code) errors))
         (pr-str diagnostics))))
 
+(deftest class-and-method-reflection-retain-documented-nonnull-results
+  (let [file (parse/parse-string "reflection.clj" "(ns reflection)
+(defn inspect [^Class cls ^java.lang.reflect.Method method]
+  (when (and cls method)
+    [(.length (.getName (.getMethod cls \"toString\" (make-array Class 0))))
+     (.length (.getName (.getReturnType method)))
+     (.length (.getName (.getDeclaringClass method)))
+     (.length (.getName method))]))
+(defn optional [^Class cls]
+  (when cls
+    (.getName (.getSuperclass cls))
+    (alength (.getEnumConstants cls))))")
+        errors (filter #(= :error (:severity %)) (:diagnostics (check/check-files [file] {:strict-nil true})))]
+    (is (= [[10 "TSP2531"] [11 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str errors))))
+
 (deftest jdbc-metadata-and-generated-keys-have-resource-results
   (let [file (parse/parse-string "metadata.clj" "(ns metadata)
 (defn count-table-columns [^java.sql.DatabaseMetaData meta]
@@ -2380,6 +2397,21 @@
   (when stmt (with-open [rs (.getGeneratedKeys stmt)] (.next rs))))
 (defn optional-current [^java.sql.Statement stmt]
   (when stmt (.next (.getResultSet stmt))))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[9 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))
+
+(deftest jdbc-labels-and-owning-connections-are-nonnull
+  (let [file (parse/parse-string "labels.clj" "(ns labels)
+(defn label [^java.sql.ResultSetMetaData metadata]
+  (when metadata
+    (keyword (.getTableName metadata (int 1)) (.getColumnLabel metadata (int 1)))))
+(defn owning-connection [^java.sql.Statement stmt ^java.sql.DatabaseMetaData db]
+  (when (and stmt db)
+    [(.isClosed (.getConnection stmt)) (.isClosed (.getConnection db))]))
+(defn optional [^java.sql.ResultSet result]
+  (when result (.getConnection (.getStatement result))))")
         issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
     (is (= [[9 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))

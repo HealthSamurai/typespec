@@ -21405,18 +21405,24 @@
               (apply report! ctx (or (get-in fields [field role]) node) code message
                      (mapcat identity (cond-> details (= "TSP210-01" code) (assoc :severity :error)))))))))))
 
-(defn- check-macro-body [ctx node contract]
-  (if-not (macros/valid-bindings? node contract)
+(defn- check-macro-body [ctx node args contract]
+  (if-let [{:keys [leading patterns options body]} (macros/binding-body-invocation args contract)]
+    (let [ctx (dissoc ctx :load-time? :recur-target)]
+      (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+      (doseq [[expression expected] (concat (map vector leading (:leading contract))
+                                            (map vector options (:options contract)))]
+        (assignable! ctx expression (infer ctx expression) expected))
+      (let [body-ctx (reduce (fn [c [pattern type]]
+                               (record! ctx pattern type)
+                               (bind-pattern c pattern type))
+                             ctx (map vector patterns (:bindings contract)))
+            actual (infer-body body-ctx body)]
+        (check-return! body-ctx (or (last body) node) actual (:ret contract))))
     (report! ctx node "TSP7032"
-             "macro contract requires a first-argument vector of distinct simple symbols matching :bindings; body not checked")
-    (let [[_ bindings & body] (:children node)
-          body-ctx (reduce (fn [c [p ty]]
-                             (record! ctx p ty)
-                             (bind-pattern c p ty))
-                           ctx (map vector (:children bindings) (:bindings contract)))
-          actual (infer-body body-ctx body)]
-      (check-return! body-ctx (or (last body) node) actual (:ret contract))))
-  ;; A trusted body contract says nothing about the expansion's expression type.
+             (if (some #(contains? contract %) [:leading :options :min-bindings :destructure?])
+               "macro arguments do not match the binding-body contract; body not checked"
+               "macro contract requires a first-argument vector of distinct simple symbols matching :bindings; body not checked")))
+  ;; The body contract describes checks inside the macro, not its expression type.
   t/unknown)
 
 (defn- check-macro-expressions [ctx node sym args {:keys [sig ret evaluation]}]
@@ -21944,7 +21950,7 @@
                                               :message "lint-as declaration"}])
                           (t/unknown-from :unsupported-macro)))
                     (= :malli-defendpoint (:shape contract)) (check-endpoint-body ctx h args contract)
-                    contract (check-macro-body ctx node contract)
+                    contract (check-macro-body ctx node args contract)
                     (and has-rule? (env/sequence-shape-vars core-sym)
                          (not (stable-collection-callable? ctx core-sym)))
                     (if (some #{t/never} (mapv #(infer ctx %) args)) t/never t/unknown)

@@ -160,6 +160,20 @@ origin: Typespec
 
 Форма `(target ~arg (fn [~binding] ~@body))` берёт привязку из вызова макроса. Она может быть именем или шаблоном деструктуризации. Параметр макроса может разбирать литеральный вектор или список на позиционные части, как в `[[binding arg] & body]`. При отсутствии привязки или неверной её форме `check` сообщает `TSP7032`.
 
+Явный контракт `:binding-body` также описывает макросы с аргументами перед вектором привязок и с параметрами внутри этого вектора.
+
+```edn
+{:macro-contracts
+ {toucan2.connection/with-transaction
+  {:shape :binding-body :bindings [t/unknown] :min-bindings 0
+   :options [any? (s/nilable map?)] :ret t/unknown}
+  toucan2.tools.before-insert/define-before-insert
+  {:shape :binding-body :leading [any?] :bindings [map?]
+   :destructure? true :ret t/unknown}}}
+```
+
+`:leading` задаёт тип каждого обязательного выражения перед вектором. `:options` задаёт типы необязательных выражений после имён в векторе. `:min-bindings` задаёт число обязательных привязок, по умолчанию длину `:bindings`. `:destructure? true` разрешает векторные и маповые шаблоны. `:ret` задаёт тип последнего выражения тела.
+
 ## Аксессоры из макросов настроек
 
 Форма `{:shape :setting-accessors}` описывает верхнеуровневый `(defsetting name description :option value ...)`. Чекер регистрирует `name` с нулевой арностью и `name!` с одним аргументом, когда сеттер следует из литеральных опций. `:setter :none` и неопределённый `:base` без явного сеттера не создают `name!`. Поддерживается мапа в конце опций. `check` проверяет выражения описания и опций, а типы параметра и результата берёт из `s/fdef`, если он есть. Для Metabase настройка применяется к `metabase.settings.core/defsetting` и `metabase.settings.models.setting/defsetting`.

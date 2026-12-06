@@ -4,8 +4,8 @@
   body bindings, or the shape of function declarations.
   :macro-contracts {qualified/macro {:shape :binding-body
                                    :bindings [type-at-index-0 ...] :ret type}}.
-  Only a first argument vector of distinct simple symbols is supported; remaining
-  arguments are body forms. Destructuring, rest bindings and other shapes fail closed."
+  By default a vector of distinct simple symbols precedes the body. Contracts
+  can also describe leading expressions and optional expressions in that vector."
   (:require [clojure.core.specs.alpha]
             [clojure.spec.alpha :as s]
             [clojure.string :as str]
@@ -1047,15 +1047,20 @@
                            (throw (ex-info "macro :sig must declare a callable signature" {})))
                          (assoc contract :sig type))
                        (cond-> contract (contains? contract :ret) (update :ret parse))))
-              (and (map? contract)
-                   (= #{:shape :bindings :ret} (set (keys contract)))
-                   (= :binding-body (:shape contract))
-                   (vector? (:bindings contract)))
-              (assoc acc sym {:shape :binding-body
-                              :bindings (mapv parse (:bindings contract))
-                              :ret (parse (:ret contract))})
+              (and (= :binding-body (:shape contract))
+                   (every? #{:shape :bindings :ret :leading :options :min-bindings :destructure?} (keys contract))
+                   (contains? contract :ret)
+                   (vector? (:bindings contract))
+                   (vector? (:leading contract []))
+                   (vector? (:options contract []))
+                   (nat-int? (:min-bindings contract (count (:bindings contract))))
+                   (<= (:min-bindings contract (count (:bindings contract))) (count (:bindings contract)))
+                   (boolean? (:destructure? contract false)))
+              (assoc acc sym (cond-> (-> contract (update :bindings #(mapv parse %)) (update :ret parse))
+                               (contains? contract :leading) (update :leading #(mapv parse %))
+                               (contains? contract :options) (update :options #(mapv parse %))))
               :else
-              (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type}"
+              (throw (ex-info (str "expected {:shape :binding-body :bindings [types...] :ret type} with optional :leading, :options, :min-bindings and :destructure?"
                                    ", {:shape :vector-comprehension}"
                                    ", {:shape :arglists-defn :read-schemas? boolean :return-schema-ns string :registry-def qualified/symbol}"
                                    ", {:shape :malli-defn :private? boolean :read-schemas? boolean :registry-def qualified/symbol},"
@@ -1083,18 +1088,24 @@
                      false))
                  (partition 2 forms)))))
 
-(defn valid-bindings?
-  "Whether a parsed invocation matches the fixed, simple-symbol binder vector."
-  [node contract]
-  (let [bindings (second (:children node))
-        names (map :val (:children bindings))
-        ;; _ may repeat in Clojure binding vectors: it is never read.
-        used (remove #{'_} names)]
-    (and (= :vector (:op bindings))
-         (= (count (:bindings contract)) (count names))
-         (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))
-                       (not= '& (:val %))) (:children bindings))
-         (= (count used) (count (distinct used))))))
+(defn binding-body-invocation
+  "Split literal argument syntax into leading expressions, binding patterns, options, and body forms."
+  [args {:keys [bindings leading options min-bindings destructure?]}]
+  (let [leading-count (count leading)
+        vector-node (get args leading-count)
+        forms (:children vector-node)
+        binding-count (count bindings)
+        patterns (take binding-count forms)
+        names (keep #(when (and (= :sym (:op %)) (not= '_ (:val %))) (:val %)) patterns)]
+    (when (and (= :vector (:op vector-node)) (empty? (:directives vector-node))
+               (<= (or min-bindings binding-count) (count forms) (+ binding-count (count options)))
+               (every? #(or (and (= :sym (:op %)) (simple-symbol? (:val %)) (not= '& (:val %)))
+                            (and destructure? (#{:map :vector} (:op %)))) patterns)
+               (= (count names) (count (distinct names))))
+      {:leading (take leading-count args)
+       :patterns patterns
+       :options (drop binding-count forms)
+       :body (drop (inc leading-count) args)})))
 
 (def ^:private lint-as-targets
   '#{clojure.core/let clojure.core/loop clojure.core/binding clojure.core/with-open

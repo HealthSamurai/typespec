@@ -2942,3 +2942,24 @@ api/delayed")
       (let [result (check/check-files [client (parse/parse-string "provider.clj" source)] {})]
         (is (= ["TSP7031"] (mapv :code (:diagnostics result))) (pr-str (:diagnostics result)))
         (is (empty? (get-in result [:env :spec-macro-contracts])))))))
+
+(deftest binding-body-contracts-check-leading-and-optional-expressions
+  (let [source "(ns app (:require [db :as db] [clojure.spec.alpha :as s]))
+(s/def :app/text string?)
+(db/hook :user [{:keys [text]}] (subs text 0))
+(db/hook :user [{:keys [text]}] (inc text))
+(db/hook 12 [{:keys [text]}] (subs text 0))
+(db/transaction [conn] (subs conn 0))
+(db/transaction [conn 12 {:strict true}] (subs conn 0))
+(db/transaction [conn \"wrong\"] (subs conn 0))
+(db/transaction [conn 12 {} :extra] (inc \"not checked\"))
+(db/hook :user [37] (inc \"not checked\"))
+(db/transaction [] \"implicit connection\")"
+        opts '{:macro-contracts
+               {db/hook {:shape :binding-body :leading [keyword?] :bindings [(s/keys :req-un [:app/text])]
+                         :destructure? true :ret string?}
+                db/transaction {:shape :binding-body :bindings [string?] :options [int? map?] :min-bindings 0 :ret string?}}}
+        result (check/check-files [(parse/parse-string "app.clj" source)] opts)]
+    (is (= [[4 "TSP2322"] [4 "TSP2345"] [5 "TSP2345"] [8 "TSP2345"] [9 "TSP7032"] [10 "TSP7032"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))

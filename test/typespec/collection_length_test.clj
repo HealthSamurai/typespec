@@ -46,6 +46,27 @@
            (mapv (juxt (comp :row :pos) :code :reasons) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest successful-some-guards-a-reduction-without-an-initial-value
+  (let [result (checked "(defn direct [& values]
+  (when (some identity values) (reduce (fn [a _] a) values)))
+(defn captured [& values]
+  (let [found (some identity values)]
+    (when found (reduce (fn [a _] a) values))))
+(defn present [& values]
+  (when-some [found (some identity values)] (reduce (fn [a _] a) values)))
+(defn no-match [& values]
+  (when-not (some identity values) (reduce (fn [a _] a) values)))
+(defn shadowed [some & values]
+  (when (some identity values) (reduce (fn [a _] a) values)))")
+        rebound (checked "(defn rebound [& values]
+  (with-redefs [clojure.core/some (constantly true)]
+    (when (clojure.core/some identity values) (reduce (fn [a _] a) values))))")]
+    (is (= [[10 "TSP2554"] [12 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code)
+                 (filter #(= "TSP2554" (:code %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))
+    (is (some #{"TSP2554"} (codes rebound)) (pr-str (:diagnostics rebound)))))
+
 (deftest concat-retains-small-keyword-domains-across-optional-sources
   (let [result (checked "(defn accept {:t/sig '[(s/coll-of #{:distinct :sum :avg} :kind sequential?) :-> any?]} [xs] xs)
 (defn valid {:t/sig '[boolean? :-> any?]} [flag]

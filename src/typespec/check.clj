@@ -1862,7 +1862,7 @@
                   (and (= 'apply head) (applied-equality-source ctx node))
                   (literal-set-guard node)
                   (env/predicate-combination-test (partial builtin-head ctx) node)
-                  (#{'some? 'nil? 'true? 'false? 'seq 'empty? 'boolean 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
+                  (#{'some? 'some 'nil? 'true? 'false? 'seq 'empty? 'boolean 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                      'every? 'not-every?
                      'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?
                      'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
@@ -1918,6 +1918,27 @@
   (or (regex-call-contexts ctx node)
       (captured-nilable-contexts ctx node regex-test-heads regex-call-contexts)))
 
+(defn- some-call-contexts [ctx node]
+  (when (and (= 'some (builtin-head ctx node)) (= 3 (count (:children node)))
+             (not (:guards-disabled? ctx))
+             (empty? (:directives node)) (not (env/tag-node node))
+             (= 'clojure.core/some (guard-symbol ctx (first (:children node))))
+             (stable-collection-callable? ctx 'clojure.core/some)
+             (stable-collection-callable? ctx 'clojure.core/seq))
+    (refine-path ctx (nth (:children node) 2)
+                 (fn [member]
+                   ;; A match requires an element. Failure also allows a nonempty source.
+                   [(if (or (#{:nil :never} (:t member))
+                            (and (= :coll (:t member)) (#{:seq :list :vector :set} (:kind member))
+                                 (not (:platform member))))
+                      (second (guards/count-order-parts 1 member))
+                      member)
+                    member]))))
+
+(defn- some-result-contexts [ctx node]
+  (or (some-call-contexts ctx node)
+      (captured-nilable-contexts ctx node #{'some} some-call-contexts)))
+
 (defn- namespace-member-result [member]
   (if-some [scope (::t/identifier-namespace member)]
     (t/lit scope)
@@ -1948,6 +1969,7 @@
 (defn- truth-contexts [ctx node]
   (or (find-contexts ctx node)
       (regex-contexts ctx node)
+      (some-result-contexts ctx node)
       (namespace-contexts ctx node)
       (refine-path ctx node (fn [leaf]
                              (for [truthy? [true false]
@@ -1966,6 +1988,7 @@
   (when-let [branches
              (or (find-contexts ctx node)
                  (regex-contexts ctx node)
+                 (some-result-contexts ctx node)
                  (namespace-contexts ctx node)
                  (refine-path ctx node (fn [leaf]
                                          (let [present (t/non-nil-leaf leaf)]
@@ -2185,7 +2208,7 @@
         [a b :as args] (vec (rest (:children test)))
         local (plain-local ctx test)
         {captured-test :test captured-head :head} (active-condition ctx local)
-        nilable-test? (or (= 'find captured-head) (regex-test-heads captured-head))
+        nilable-test? (or (#{'find 'some} captured-head) (regex-test-heads captured-head))
         equality-source (when (= 'apply h) (applied-equality-source ctx test))]
     (cond
       (and captured-test (not nilable-test?))

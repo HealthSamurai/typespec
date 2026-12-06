@@ -1035,3 +1035,17 @@
     (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues)))
   (is (= \w (char (.charAt "word" 0)))))
+
+(deftest constructor-tags-do-not-replace-the-compiler-class
+  (let [file "constructor-tags.clj"
+        source "(ns constructor-tags (:import (java.io Reader) (java.util Scanner)))
+(.next (Scanner. \"ready\") ^Reader (String. \"ready\"))
+(.next (Scanner. \"ready\") ^Reader (new String \"ready\"))
+(.next (Scanner. \"ready\") ^Object (String. \"ready\"))
+(.next (Scanner. \"ready\") ^Reader (StringBuilder. \"ready\"))
+(.next ^Reader (Scanner. \"ready\"))
+(let [^Reader value (String. \"ready\")] (.read value))"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (= [[2 "TSP2322"] [3 "TSP2322"] [5 "TSP2322"] [5 "TSP2345"] [6 "TSP2322"] [7 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))

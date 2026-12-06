@@ -5291,6 +5291,16 @@
       (when (and (> (count text) 1) (str/ends-with? text ".") (not (str/starts-with? text ".")))
         (symbol (subs text 0 (dec (count text))))))))
 
+(defn- constructor-form-class [ctx node]
+  (when (= :list (:op node))
+    (let [[head target] (:children node)
+          name (:val head)
+          class-symbol (if (= 'new name)
+                         (when (= :sym (:op target)) (:val target))
+                         (dotted-constructor-symbol name))]
+      (when (and class-symbol (not (contains? (:locals ctx) name)))
+        (t/resolve-class (get-in ctx [:file :imports]) class-symbol)))))
+
 (defn- proxy-parents [ctx node]
   (let [[parents arguments] (args-of node)]
     (when (and (= :vector (:op parents) (:op arguments)) (seq (:children parents)))
@@ -5401,7 +5411,7 @@
 
 (defn- compiler-value-class [ctx node]
   (if-let [tag (env/tag-node node)]
-    (env/hint-class (:file ctx) tag)
+    (or (constructor-form-class ctx node) (env/hint-class (:file ctx) tag))
     (cond
       (literal-var-reference? ctx node) "clojure.lang.Var"
       (= :sym (:op node))
@@ -8804,7 +8814,8 @@
 
 (defn- java-receiver-type [ctx target]
   (let [actual (java-expression-type target (infer ctx target))
-        hinted (env/hint-type (:file ctx) target)
+        hinted (when (and (env/tag-node target) (not (constructor-form-class ctx target)))
+                 (env/hint-type (:file ctx) target))
         env (:env ctx)]
     ;; Compatible hints must not erase known nullability or its provenance.
     (eff ctx (if (and hinted
@@ -8954,7 +8965,7 @@
                       (get-in ctx [:compiler-local-classes (:val target)]))
         logical-class (logical-compiler-class ctx target)
         hinted (if-let [tag (env/tag-node target)]
-                 (env/hint-class (:file ctx) tag)
+                 (or (constructor-form-class ctx target) (env/hint-class (:file ctx) tag))
                  (case (:op target)
                    :sym (or local-class (compiler-var-class ctx (:val target)))
                    :vector (compiler-vector-class ctx target)
@@ -22132,7 +22143,9 @@
              (if callback-arity (infer-callback ctx node callback-arity) (infer* ctx node)))
         ty (if (seq (:meta node))
              (if-let [h (check-hint! ctx node ty "type of the expression" :expression)]
-               (if (= :sym (:op node)) ty (hinted-expression-type (:env ctx) ty h))
+               (if (or (= :sym (:op node)) (constructor-form-class ctx node))
+                 ty
+                 (hinted-expression-type (:env ctx) ty h))
                ty)
              ty)
         ty (if-let [cast (when dirs (some #(when (= 't/cast (directive-head %)) %) dirs))]

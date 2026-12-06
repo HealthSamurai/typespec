@@ -413,3 +413,27 @@
             ["arrays.clj" 29 "TSP2531" nil]]
            (mapv issue (filter #(= "TSP2531" (:code %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+(deftest a-hinted-factory-preserves-all-interfaces-of-its-reify-result
+  (let [source (parse/parse-string "resource.clj" "(ns resource (:import [java.io Closeable] [clojure.lang IDeref]))
+(defn open ^Closeable [value]
+  (let [saved value] (reify IDeref (deref [_] saved) Closeable (close [_]))))
+(with-open [resource (open {:a 1})] @resource)
+(defn single ^Closeable [] (reify Closeable (close [_])))
+(with-open [resource (single)] @resource)
+(defn rebindable ^Closeable [] (reify IDeref (deref [_] 1) Closeable (close [_])))
+(with-redefs [rebindable single] (with-open [resource (rebindable)] @resource))
+(defn shadowed ^Closeable []
+  (let [reify (fn [& _] nil)] (reify Closeable IDeref)))
+(with-open [resource (shadowed)] @resource)
+(with-redefs-fn (identity {#'open single})
+  (fn [] (with-open [resource (open {})] @resource)))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [["resource.clj" 6 "TSP2345" nil]
+            ["resource.clj" 8 "TSP2531" nil]
+            ["resource.clj" 8 "TSP2345" nil]
+            ["resource.clj" 11 "TSP2531" nil]
+            ["resource.clj" 11 "TSP2345" nil]
+            ["resource.clj" 13 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

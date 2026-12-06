@@ -5105,6 +5105,8 @@
                  arg-types)
         steps (:composition arity)]
     (cond
+      (and (::reify-result arity) (not (:guards-disabled? ctx)) (not (::opaque-root-redefs? ctx)))
+      (::reify-result arity)
       (and (::string-result arity) (not (:guards-disabled? ctx))) (::string-result arity)
       (:deferred-call arity) (let [result (run-deferred-call ctx node (:deferred-call arity) inputs)]
                                (if steps (run-composition ctx node steps result) result))
@@ -5327,6 +5329,37 @@
           (symbol? operator) (str/starts-with? (name operator) ".")
           :else false)))))
 
+(declare ^:private reify-result-type)
+
+(defn- reify-return-tail [env file {:keys [params body]}]
+  (loop [node (peek body), file (update file :locals (fnil into #{}) (env/parameter-bindings params)), remaining 4]
+    (when (and (pos? remaining) (= :list (:op node))
+               (empty? (:directives node)) (not (env/tag-node node)))
+      (let [[head bindings] (:children node)
+            core (t/core-name file (:val head))]
+        (when (and (#{'let 'do 'reify} core) (empty? (:directives head)) (not (env/tag-node head)))
+          (let [sym (symbol "clojure.core" (name core))]
+            (when (and (stable-proof-var? env sym) (not= :extern (get-in env [:vars sym :source])))
+              (case core
+                reify node
+                do (recur (peek (:children node)) file (dec remaining))
+                let (when (and (= :vector (:op bindings)) (even? (count (:children bindings))))
+                      (let [patterns (take-nth 2 (:children bindings))]
+                        (recur (peek (:children node))
+                               (update file :locals (fnil into #{}) (mapcat env/parameter-bindings patterns))
+                               (dec remaining))))))))))))
+
+(defn- retain-reify-return-interfaces [ctx arity node]
+  (let [hint (:ret arity)
+        type (reify-result-type ctx node)
+        hinted-class (:name hint)
+        directly-implemented (cons (:name type) (:interfaces type))]
+    (if (and (= :class (:t type)) (some #{hinted-class} directly-implemented))
+      (assoc arity ::reify-result
+             (assoc type :name hinted-class :exact-reify? true
+                    :interfaces (into [] (remove #{hinted-class}) directly-implemented)))
+      arity)))
+
 (defn- unchecked-char-sequence? [{:keys [ret]}]
   (and (= :class (:t ret))
        (= "java.lang.CharSequence" (:name ret))
@@ -5386,6 +5419,9 @@
                                        (java/generic-class? (:name ret))
                                        (when-let [^Class cls (t/load-class (:name ret))]
                                          (.isAssignableFrom Throwable cls)))))
+          reify-tails (when (and stable-source-return? (some java-return-hint? arities)
+                                 (stable-proof-var? env sym))
+                        (mapv #(reify-return-tail env (:pfile v) %) bodies))
           inspect-java-tail? (and (:strict-nil env) stable-source-return?
                                   (stable-proof-var? env sym)
                                   (some java-return-hint? arities)
@@ -5400,12 +5436,12 @@
         (and (not stable?) (#{:hints :sig} (:source v)) (get-in ctx [:env :var-declarations sym :conditional-function?]))
         t/unknown
         (not (or infer-return? verify-never? shape-candidate? inspect-string-tail?
-                 inspect-java-tail? (some java-result-hint? arities))) fallback
+                 (some some? reify-tails) inspect-java-tail? (some java-result-hint? arities))) fallback
         (contains? @*rets* sym) (get @*rets* sym)
         :else
         (do (swap! *rets* assoc sym fallback)
             (let [fctx (function-context ctx v)
-                  ars (mapv (fn [a fallback-arity {:keys [params body]}]
+                  ars (mapv (fn [a fallback-arity {:keys [params body]} reify-tail]
                               (let [hinted? (or (java-result-hint? a)
                                                 (and inspect-java-tail? (java-return-hint? a)
                                                      (java-tail-form? (:pfile v) body)))
@@ -5413,8 +5449,12 @@
                                     verify? (and verify-never? (never-return? a))
                                     string-tail? (and inspect-string-tail? (unchecked-char-sequence? a)
                                                       (string-result-tail? env (:pfile v) (peek body) 5))]
-                                (if (or (nil? params) (not (or verify? shape-candidate? inferred? hinted? string-tail?)))
+                                (cond
+                                  (and reify-tail (java-return-hint? a))
+                                  (retain-reify-return-interfaces fctx fallback-arity reify-tail)
+                                  (or (nil? params) (not (or verify? shape-candidate? inferred? hinted? string-tail?)))
                                   fallback-arity
+                                  :else
                                   (let [{:keys [fixed rest]} (env/split-params params)
                                         c (reduce (fn [c [p ty]] (bind-pattern c p (env/parameter-body-type ty)))
                                                   fctx (map vector fixed (:params a)))
@@ -5452,7 +5492,7 @@
                                     (cond-> a
                                       edits (assoc :map-edits (vec edits))
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
-                            arities (:arities fallback) (or spec-bodies bodies))
+                            arities (:arities fallback) (or spec-bodies bodies) (or reify-tails (repeat nil)))
                   ty (assoc (:type v) :arities ars)]
               (swap! *rets* assoc sym ty)
               ty))))
@@ -20488,18 +20528,20 @@
 (defn- check-deref-target! [ctx target type members timed?]
   (let [^Class reference (if timed? clojure.lang.IBlockingDeref clojure.lang.IDeref)
         future java.util.concurrent.Future
+        expected (t/union (t/class-type (.getName reference)) (t/class-type (.getName future)))
         literal-collection? (and (#{:vector :map :set} (:op target))
                                  (empty? (:directives target))
                                  (not (env/tag-node target)))
         invalid (some (fn [member]
                         (when (or literal-collection?
                                   (and timed? (t/cell-classes (:t member)))
+                                  (and (:exact-reify? member)
+                                       (= :mismatch (:status (t/sub-result (:env ctx) member expected))))
                                   (when-let [^Class cls (known-object-class ctx nil member)]
                                     (and (not (.isAssignableFrom reference cls))
                                          (not (.isAssignableFrom future cls)))))
                           member))
-                      members)
-        expected (t/union (t/class-type (.getName reference)) (t/class-type (.getName future)))]
+                      members)]
     (when invalid
       (assignable! ctx target (if (= :nil (:t invalid)) type invalid) expected))))
 

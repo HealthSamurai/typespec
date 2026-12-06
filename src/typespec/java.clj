@@ -109,8 +109,20 @@
     arguments))
 
 (def ^:private jdk-non-null-methods
-  {java.util.concurrent.Executors
+  {Runtime
+   {"getRuntime" #{[]}}
+   java.util.concurrent.Executors
    {"newFixedThreadPool" #{["int"] ["int" "java.util.concurrent.ThreadFactory"]}}
+   java.util.concurrent.ThreadLocalRandom
+   {"current" #{[]}}
+   javax.crypto.Cipher
+   {"getInstance" #{["java.lang.String"] ["java.lang.String" "java.lang.String"]
+                    ["java.lang.String" "java.security.Provider"]}}
+   javax.crypto.Mac
+   {"getInstance" #{["java.lang.String"] ["java.lang.String" "java.lang.String"]
+                    ["java.lang.String" "java.security.Provider"]}}
+   java.text.DateFormat
+   {"parse" #{["java.lang.String"]}}
    java.time.format.DateTimeFormatter
    {"ofPattern" #{["java.lang.String"] ["java.lang.String" "java.util.Locale"]}
     "ofLocalizedTime" #{["java.time.format.FormatStyle"]}
@@ -464,6 +476,7 @@
     ["java.lang.System" "getProperty" ["java.lang.String"]]
     ["java.util.Properties" "getProperty" ["java.lang.String"]]
     ["java.lang.Class" "getResource"]
+    ["java.text.DateFormat" "parse" ["java.lang.String" "java.text.ParsePosition"]]
     ["java.util.regex.Matcher" "group"]})
 
 (defn nullable-return? [cname mname params]

@@ -284,3 +284,19 @@
     (is (= [["xml.clj" 8 "TSP2531" nil] ["xml.clj" 9 "TSP2531" nil]]
            (mapv issue errors))
         (pr-str diagnostics))))
+
+(deftest runtime-factories-and-date-parsing-follow-documented-returns
+  (let [source (parse/parse-string "factories.clj" "(ns factories
+  (:import [java.text ParsePosition SimpleDateFormat]
+           [java.util.concurrent ThreadLocalRandom] [javax.crypto Cipher Mac]))
+(.availableProcessors (Runtime/getRuntime))
+(.nextInt (ThreadLocalRandom/current) 3)
+(.getMacLength (Mac/getInstance \"HmacSHA256\"))
+(.getBlockSize (Cipher/getInstance \"AES\"))
+(.getTime (.parse (SimpleDateFormat. \"yyyy-MM-dd\") \"2026-12-06\"))
+(.getTime (.parse (SimpleDateFormat. \"yyyy-MM-dd\") \"bad\" (ParsePosition. 0)))")]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [result (check/check-files [source] opts)]
+        (is (= [["factories.clj" 9 "TSP2531" nil]]
+               (mapv issue (:diagnostics result)))
+            (pr-str (:diagnostics result)))))))

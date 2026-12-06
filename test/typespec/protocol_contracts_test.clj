@@ -464,3 +464,46 @@
     (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2554"] ["client.clj" 8 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest private-protocol-implementations-can-use-the-registered-receiver
+  (let [file (parse/parse-string "extensions.clj" "(ns extensions)
+(defprotocol Rendering (render [x]) (other [x]) (unsafe [x]))
+(defn- only-rendered [x] (.isArray (class x)))
+(defn- escapes [x] (.isArray (class x)))
+(defn- accepts-nil [x] (.isArray (class x)))
+(extend Object Rendering {:render only-rendered :other escapes})
+(extend nil Rendering {:unsafe accepts-nil})
+(escapes nil)")
+        external (parse/parse-string "external.clj" "(ns external (:require [extensions :as x]))
+(#'x/only-rendered nil)")
+        resolved (parse/parse-string "resolved.clj" "(ns resolved)
+((ns-resolve 'extensions 'only-rendered) nil)")
+        errors (fn [files]
+                 (->> (:diagnostics (check/check-files files {:strict-nil true}))
+                      (filter #(and (= "extensions.clj" (:file %)) (= :error (:severity %))))
+                      (mapv (juxt (comp :row :pos) :code))))
+        expected [[4 "TSP2531"] [5 "TSP2531"]]]
+    (is (= expected (errors [file])))
+    (doseq [client [external resolved]]
+      (is (= (into [[3 "TSP2531"]] expected) (errors [client file]))))))
+
+
+(deftest private-functions-use-non-nil-arguments-on-guarded-terminal-paths
+  (let [file (parse/parse-string "guards.clj" "(ns guards)
+(defn- covered [x] (.isArray (class x)))
+(defn- mismatched [x] (.isArray (class x)))
+(defn- alternate [x] (.isArray (class x)))
+(defn dispatch [x y]
+  (cond
+    (nil? x) nil
+    (vector? x) (seq x)
+    :else (covered x)))
+(defn passes-other [x y]
+  (cond (nil? x) nil :else (mismatched y)))
+(defn passes-same [x y]
+  (cond (nil? x) nil :else (alternate x)))
+(alternate nil)")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[3 "TSP2531"] [4 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))

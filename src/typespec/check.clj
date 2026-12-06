@@ -20610,7 +20610,11 @@
         :else
         (do (when (> (count contracts) 8)
               (overload-gap! ctx params :overload-budget "the implementation has more than eight overloads to check"))
-            (check-defn-body! ctx v nm params body declared nil))))
+            (let [input (get-in env [::private-argument-inputs (:file file) sym])
+                  declared (if (and input (= :unknown (get-in declared [:params 0 :t])))
+                             (assoc-in declared [:params 0] input)
+                             declared)]
+              (check-defn-body! ctx v nm params body declared nil)))))
     t/unknown))
 
 (defmethod special 'defn [ctx node _] (check-defn ctx node))
@@ -22670,6 +22674,121 @@
             [[] 0] diagnostics)
     [diagnostics 0]))
 
+(defn- private-argument-site [ctx reference input supported-arities]
+  (let [env (:env ctx) file (:file ctx)
+        target (when (and (= :sym (:op reference)) (empty? (:directives reference))
+                          (not (env/tag-node reference)) (not (contains? (:locals ctx) (:val reference))))
+                 (qualified-var file (:val reference)))
+        entry (get-in env [:vars target])
+        [{:keys [params]} & other] (get-in entry [:parts :arities])
+        {:keys [fixed rest]} (env/split-params params)]
+    (when (and target input (:private? entry) (= (:file file) (get-in entry [:pfile :file]))
+               (= :hints (:source entry)) (not (:sidecar? entry))
+               (stable-proof-var? env target) (= 1 (get-in env [:root-definitions target]))
+               (empty? other) (nil? rest) (= :sym (:op (first fixed)))
+               (contains? supported-arities (count fixed))
+               (:pos reference))
+      [target [[(:file file) (:pos reference)] input]])))
+
+(defn- private-extension-sites [ctx form]
+  (when (= 'clojure.core/extend (stable-proof-head ctx form))
+    (let [[target & groups] (args-of form)
+          receiver (case (:op target)
+                     :nil (when (literal-node? target) t/nil-t)
+                     :sym (when-let [class (class-symbol-name ctx target)]
+                            (when (t/load-class class) (annotated-java-type class :non-null nil)))
+                     nil)]
+      (when (and receiver (even? (count groups)))
+        (for [[form method-map] (partition 2 groups)
+              :let [protocol (stable-protocol-name ctx form)]
+              :when protocol
+              [key implementation] (literal-extension-methods method-map)
+              :let [method (get-in ctx [:env :protocols protocol (symbol (name (:val key)))])
+                    site (private-argument-site ctx implementation receiver (set (:arities method)))]
+              :when site]
+          site)))))
+
+(defn- nil-guarded-argument-site [ctx {:keys [params body]}]
+  (let [tail (last body)]
+    (when (= 'clojure.core/cond (stable-proof-head ctx tail))
+      (let [clauses (args-of tail)
+            nil-test (first clauses)
+            condition (nth clauses (- (count clauses) 2) nil)
+            call (peek clauses)
+            [checked & extra] (args-of nil-test)
+            [reference input] (:children call)
+            parameters (set (env/parameter-bindings params))
+            body-ctx (assoc ctx :locals (zipmap parameters (repeat t/unknown)))]
+        (when (and (<= 4 (count clauses)) (even? (count clauses))
+                   (literal-node? condition) (:val condition)
+                   (= 'clojure.core/nil? (stable-proof-head body-ctx nil-test))
+                   (= :sym (:op checked) (:op input)) (empty? extra)
+                   (contains? parameters (:val checked)) (= (:val checked) (:val input))
+                   (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [call checked input])
+                   (= :list (:op call)))
+          (private-argument-site body-ctx reference t/some-t #{(count (args-of call))}))))))
+
+(defn- private-argument-sites [ctx form]
+  (let [operator (:val (first (:children form)))]
+    (when (symbol? operator)
+      (case (name operator)
+        "extend" (private-extension-sites ctx form)
+        ("defn" "defn-") (when (#{'clojure.core/defn 'clojure.core/defn-} (stable-proof-head ctx form))
+                          (keep #(nil-guarded-argument-site ctx %) (:arities (env/defn-parts form))))
+        nil))))
+
+(defn- extension-reference [file names node]
+  (let [value (:val node)]
+    (when (and (= :sym (:op node)) (symbol? value) (contains? names (name value)))
+      (qualified-var file value))))
+
+(defn- quoted-extension-name [node]
+  (let [data (parse/node->data node)]
+    (when (and (seq? data) (= 'quote (first data)) (symbol? (second data)))
+      (second data))))
+
+(defn- resolved-extension-reference [ctx names node]
+  (let [[head ns-node name-node & extra] (:children node)]
+    (when (and (= :list (:op node)) (= :sym (:op head))
+               (= "ns-resolve" (name (:val head))) (empty? extra)
+               (= 'clojure.core/ns-resolve (guard-symbol ctx head)))
+      (let [ns-sym (quoted-extension-name ns-node)
+            target (quoted-extension-name name-node)]
+        (when (and ns-sym target (contains? names (name target)))
+          (symbol (str ns-sym) (name target)))))))
+
+(defn- private-argument-inputs [files env]
+  (let [context #(hash-map :file (env/with-source-class-imports % (:source-class-imports env))
+                           :env env :locals {})
+        sites (reduce (fn [sites [target site]] (update sites target (fnil conj []) site))
+                      {} (mapcat (fn [file]
+                                   (let [ctx (context file)]
+                                     (mapcat #(private-argument-sites ctx %) (:forms file))))
+                                 files))]
+    (when (seq sites)
+      (let [names (into #{} (map name) (keys sites))
+            uses (reduce
+                  (fn [uses file]
+                    (cancellation/checkpoint!)
+                    (let [ctx (context file)]
+                      (reduce (fn [uses node]
+                                (let [target (or (extension-reference file names node)
+                                                 (resolved-extension-reference ctx names node))]
+                                  (if (contains? sites target)
+                                    (update uses target (fnil conj #{}) [(:file file) (:pos node)])
+                                    uses)))
+                              uses (mapcat #(tree-seq (comp seq :children) :children %) (:forms file)))))
+                  {} files)]
+        (reduce-kv (fn [proved target sites]
+                     (let [entry (get-in env [:vars target])
+                           file (:file entry)
+                           definition (get-in entry [:parts :name :pos])]
+                       (if (and definition (= (get uses target)
+                                              (into #{[file definition]} (map first) sites)))
+                         (assoc-in proved [file target] (apply t/union (map second sites)))
+                         proved)))
+                   {} sites)))))
+
 (defn- check-source-file! [file env opts]
   (binding [t/*cur-ns* (:ns file)]
     (let [ctx {:env env :file (env/with-source-class-imports file (:source-class-imports env))
@@ -22757,8 +22876,10 @@
         body-files (when (and type-query (not effects?)) (::body-files opts))
         cache (when-not effects? (::body-cache opts))
         guard-result (compile-guards guard-env opts cache)
+        private-inputs (private-argument-inputs all-files guard-env)
         env (cond-> (assoc guard-env :guards (:guards guard-result))
-              (seq dependency-paths) (assoc ::dependency-paths dependency-paths))
+              (seq dependency-paths) (assoc ::dependency-paths dependency-paths)
+              (seq private-inputs) (assoc ::private-argument-inputs private-inputs))
         selected-key (when (and type-query (or (::capture-definitions opts) (::capture-references opts)))
                        (let [{:keys [file row col]} type-query
                              source (some #(when (= file (:file %)) %) source-files)]
@@ -22802,8 +22923,9 @@
                           (contains? (:transitive-ns scope) (:ns f)) (assoc ::transitive-strict true)
                           (not observe?) (dissoc ::capture-refinements))]
           (if-let [dependency-key (get-in cache [:keys (:file f)])]
-            (let [key {:dependency-key dependency-key :catalog catalog
-                       :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}]
+            (let [key (cond-> {:dependency-key dependency-key :catalog catalog
+                               :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}
+                        (contains? private-inputs (:file f)) (assoc :private-arguments (get private-inputs (:file f))))]
               (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
             (if observe?
               (check-source-file! f env file-opts)

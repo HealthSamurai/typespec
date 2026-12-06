@@ -73,8 +73,12 @@
 
 (defn- named-function-body-definition? [contract]
   (and (map? contract) (= :named-function-body (:shape contract))
-       (every? #{:shape :namespace-prefix? :option-keys} (keys contract))
+       (every? #{:shape :namespace-prefix? :option-keys :malli? :read-schemas? :registry-def} (keys contract))
        (boolean? (get contract :namespace-prefix? false))
+       (boolean? (get contract :malli? false))
+       (if (:malli? contract)
+         (malli-schema-options? contract)
+         (not-any? #(contains? contract %) [:read-schemas? :registry-def]))
        (set? (get contract :option-keys #{}))
        (every? keyword? (:option-keys contract))))
 
@@ -1176,7 +1180,8 @@
                                               (not= "clojure.core" (namespace sym))
                                               (or (malli-definition? contract) (malli-method-definition? contract)
                                                   (malli-function-definition? contract) (setting-definition? contract) (endpoint-definition? contract)
-                                                  (arglists-definition? contract)))))
+                                                  (arglists-definition? contract)
+                                                  (and (:malli? contract) (named-function-body-definition? contract))))))
                             config))]
     (if (seq definitions)
       (let [read-schemas? (some :read-schemas? (vals definitions))
@@ -1301,7 +1306,8 @@
                                    " {:shape :setting-accessors :read-types? boolean},"
                                    " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol :coerce-nil-maps? boolean},"
                                    " {:shape :deferred-body :ret type :loop? boolean},"
-                                   " {:shape :named-function-body :namespace-prefix? boolean :option-keys #{keywords}},"
+                                   " {:shape :named-function-body :namespace-prefix? boolean :option-keys #{keywords}"
+                                   " :malli? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :literal-codepoint}, {:shape :codepoint-case :label-groups {keyword [integers]}},"
                                    " or {:shape :expression-args :ret type} / {:shape :expression-args :sig signature},"
                                    " with optional :evaluation :eager or :conditional") {})))
@@ -1370,9 +1376,11 @@
 
 (defn named-function-body
   "Read the lexical function and evaluated options of a macro with a separate public result."
-  [[target & forms] {:keys [namespace-prefix? option-keys]}]
+  [context {:keys [namespace-prefix? option-keys malli?] :as contract} registry [target & forms]]
   (when (and (= :sym (:op target)) (simple-symbol? (:val target)))
-    (let [forms (if (= :str (:op (first forms))) (next forms) forms)
+    (let [annotation (when (and malli? (= :- (:val (first forms)))) (take 2 forms))
+          forms (if annotation (drop 2 forms) forms)
+          forms (if (= :str (:op (first forms))) (next forms) forms)
           prefix (first forms)
           forms (if (and namespace-prefix? (= :sym (:op prefix)) (simple-symbol? (:val prefix)))
                   (next forms) forms)
@@ -1381,16 +1389,21 @@
                              (if (and (= :kw (:op key)) (contains? option-keys (:val key)) value)
                                (recur more (conj options value))
                                [options remaining])))
-          clause-params (if (= :vector (:op (first body)))
-                          [(first body)]
-                          (when (every? #(= :list (:op %)) body)
-                            (map (comp first :children) body)))]
+          function (if malli?
+                     (when (or (nil? annotation) (= 2 (count annotation)))
+                       (malli-function-body context contract registry (concat [target] annotation body)))
+                     (into [{:op :sym :val 'clojure.core/fn} target] body))
+          clauses (drop (if malli? 1 2) function)
+          clause-params (if (= :vector (:op (first clauses)))
+                          [(first clauses)]
+                          (when (every? #(= :list (:op %)) clauses)
+                            (map (comp first :children) clauses)))]
       (when (and (seq clause-params)
                  (every? (fn [params]
                            (and (= :vector (:op params))
                                 (s/valid? :clojure.core.specs.alpha/param-list (parse/node->data params))))
                          clause-params))
-        {:options options :function (into [{:op :sym :val 'clojure.core/fn} target] body)}))))
+        {:options options :function function}))))
 
 (defn methodical-method
   "Parse the default Methodical primary and auxiliary method declarations."

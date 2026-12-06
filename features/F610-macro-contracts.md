@@ -280,6 +280,11 @@ namespace.
    :label-groups {:whitespace [9 10 13 32] :js-separators [8232 8233]}}}}
 ```
 
+Для `metabase.premium-features.defenterprise/defenterprise-schema` добавьте
+`:malli? true`, `:read-schemas? true` и при необходимости `:registry-def`.
+Чекер использует схемы параметров и результата реализации и проверяет её `recur`.
+Переданное имя в этой форме обозначает функцию в сообщениях инструментации.
+
 ## Аргументы макроса как выражения
 
 `{:shape :expression-args}` в `:macro-contracts` проверяет каждую форму

@@ -21614,13 +21614,20 @@
              "macro arguments do not match a supported Methodical method declaration; body not checked"))
   t/unknown)
 
+(defn- source-malli-context [ctx]
+  (let [file (:file ctx)]
+    (macros/malli-type-context (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])
+                                          :locals (set (keys (:locals ctx)))))))
+
 (defn- check-named-function-body [ctx node args contract]
-  (if-let [{:keys [options function]} (macros/named-function-body args contract)]
-    (do
-      (when coverage/*state* (coverage/trusted! ctx :macro-contract))
-      (run! #(infer ctx %) options)
-      (infer-fn ctx (assoc node :children function :synthetic true) nil))
-    (report! ctx node "TSP7032" "macro contract requires a name followed by function parameter vectors and bodies"))
+  (let [context (when (:read-schemas? contract) (source-malli-context ctx))
+        registry (get-in ctx [:env :malli-registries (:registry-def contract)])]
+    (if-let [{:keys [options function]} (macros/named-function-body context contract registry args)]
+      (do
+        (when coverage/*state* (coverage/trusted! ctx :macro-contract))
+        (run! #(infer ctx %) options)
+        (infer-fn ctx (assoc node :children function :synthetic true) nil))
+      (report! ctx node "TSP7032" "macro contract requires a name followed by function parameter vectors and bodies")))
   t/unknown)
 
 (defn- check-codepoint-macro [ctx node args {:keys [shape label-groups]}]
@@ -21679,10 +21686,7 @@
         t/unknown)))
 
 (defn- check-malli-function [ctx node args contract]
-  (let [file (:file ctx)
-        context (when (:read-schemas? contract)
-                  (macros/malli-type-context (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])
-                                                        :locals (set (keys (:locals ctx))))))
+  (let [context (when (:read-schemas? contract) (source-malli-context ctx))
         registry (get-in ctx [:env :malli-registries (:registry-def contract)])]
     (if-let [body (macros/malli-function-body context contract registry args)]
       (do (when coverage/*state* (coverage/trusted! ctx :macro-contract))

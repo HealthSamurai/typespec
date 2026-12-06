@@ -45,6 +45,20 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest named-functions-with-malli-bodies-use-the-registry
+  (let [source "(ns app (:require [dsl :as d] [registry :as r]))
+(r/def ::quantity :int)
+(d/define wrong :- :string \"Documentation.\" remote.ns :feature :test
+  [x :- ::quantity] (inc x))
+(d/define good :- ::quantity [] 1)
+(d/define plain \"Documentation.\" [x :- :int] (inc x))"
+        contracts '{dsl/define {:shape :named-function-body :malli? true :namespace-prefix? true
+                                :option-keys #{:feature} :read-schemas? true :registry-def registry/def}}
+        result (check/check-files [(parse/parse-string "app.clj" source)] {:macro-contracts contracts})]
+    (is (= [[4 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest codepoint-case-contract-checks-branches-with-integer-labels
   (let [source "(ns app (:require [dsl :as d]))
 (defn direct [c]

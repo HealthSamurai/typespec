@@ -763,7 +763,11 @@
   (let [files (into [(parse/parse-string "a.clj" "(ns a {:typespec/strict :local} (:require b))
 (defn left [x] (if x (b/right x) 1))
 (defn good? {:t/guard '{:type string? :mode :checked}} [x] (string? x))
-(defn bad? {:t/guard '{:type string? :mode :checked}} [x] (keyword? x))")
+(defn bad? {:t/guard '{:type string? :mode :checked}} [x] (keyword? x))
+(defn accepted [] 1)
+(defn rejected [] \"one\")
+(inc (accepted))
+(inc (rejected))")
                      (parse/parse-string "b.clj" "(ns b (:require a))
 (defn right [x] (if x (a/left nil) 2))
 (defn label [] \"ok\")
@@ -771,13 +775,21 @@
                     (for [i (range 32)]
                       (parse/parse-string (str i ".clj")
                                           (str "(ns use" i " (:require a b))"
+                                               ;; Four candidates per file activate parallel guard proofs.
+                                               "(defn p0? [x] (a/good? x))"
+                                               "(defn p1? [x] (p0? x))"
+                                               "(defn p2? [x] (string? x))"
+                                               "(defn p3? [x] (p2? x))"
                                                "(a/left true) (inc (b/label))"))))
         report #(select-keys (check/check-files files %) [:diagnostics :trust :strict-namespaces])]
     (doseq [strict-nil [false true]
             :let [opts {::check/diagnostics-only true :strict-nil strict-nil}
                   sequential (report opts)
-                  rejected (filter #(= "TSP250-01" (:code %)) (:diagnostics sequential))]]
+                  rejected (filter #(= "TSP250-01" (:code %)) (:diagnostics sequential))
+                  argument-errors (filter #(and (= "a.clj" (:file %)) (= "TSP2345" (:code %)))
+                                          (:diagnostics sequential))]]
       (is (= [4] (mapv (comp :row :pos) rejected)))
+      (is (= [8] (mapv (comp :row :pos) argument-errors)))
       (is (= sequential (report (assoc opts ::check/parallel-bodies true)))))))
 
 (deftest publishing-a-return-preserves-recursive-and-probe-writes

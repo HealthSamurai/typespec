@@ -20359,38 +20359,48 @@
               (when-not (and receiver (disjoint-dispatch-classes? target receiver))
                 (first (instance-parts ctx class-name leaf))))))))))
 
-(defn- dispatch-argument-types [ctx types {:keys [arity index path default kind]} dispatch]
+(defn- dispatch-literal [normalize-keyword? leaf]
+  (case (:t leaf)
+    :lit (if normalize-keyword? (keyword (:val leaf)) (:val leaf))
+    :nil (if normalize-keyword? nil ::nonliteral-dispatch)
+    ::nonliteral-dispatch))
+
+(defn- dispatch-argument-types [ctx types {:keys [arity index path default kind normalize-keyword?]} dispatch]
   (let [class? (= :class kind)
-        literal-kind (case (:op dispatch)
-                       :str string?
-                       :kw (when (simple-keyword? (:val dispatch)) keyword?)
-                       nil)
+        literal-kind (if normalize-keyword?
+                       (when (and (simple-keyword? (:val dispatch)) (not (:guards-disabled? ctx))
+                                  (stable-collection-callable? ctx 'clojure.core/keyword))
+                         #(or (nil? %) (simple-keyword? %)))
+                       (case (:op dispatch)
+                         :str string?
+                         :kw (when (simple-keyword? (:val dispatch)) keyword?)
+                         nil))
         narrow (when (and (= arity (count types)) (not= default (:val dispatch)))
                  (if class?
                    (class-dispatch-filter ctx dispatch)
                    (when (and literal-kind (literal-node? dispatch))
-                     #(when (= (:val dispatch) (:val %)) %))))]
+                     #(when (= (:val dispatch) (dispatch-literal normalize-keyword? %)) %))))]
     (if narrow
       (let [original (nth types index)
             alternatives (path-alternatives ctx original path class?)
-            exact-leaf? (fn [[leaf]] (and (= :lit (:t leaf)) (literal-kind (:val leaf))))]
+            exact-leaf? (fn [[leaf]] (literal-kind (dispatch-literal normalize-keyword? leaf)))]
         (if (and (seq alternatives) (or class? (every? exact-leaf? alternatives)))
           (when-let [matches (seq (keep (fn [[leaf rebuild]] (some-> (narrow leaf) rebuild)) alternatives))]
             (assoc types index (t/with-assumption (apply t/union matches) (t/assumption original))))
           types))
       types)))
 
-(defn- finite-multimethod-inputs [env signature {:keys [arity index path kind]}]
-  (when (and (not= :class kind) (seq (:arities signature)))
+(defn- finite-multimethod-inputs [env signature {:keys [arity index path kind normalize-keyword?]}]
+  (when (and (not= :class kind) (seq (:arities signature))
+             (or (not normalize-keyword?) (stable-proof-var? env 'clojure.core/keyword)))
     (let [ctx {:env (assoc env :strict-nil true)}
           choices (map (fn [{:keys [params rest kwargs]}]
                          (when (and (nil? rest) (nil? kwargs) (= arity (count params)) (< index arity))
                            (when-let [paths (seq (path-alternatives ctx (nth params index) path))]
-                             (let [leaves (map first paths)]
-                               (when (every? #(and (= :lit (:t %))
-                                                   (or (string? (:val %)) (simple-keyword? (:val %))))
-                                             leaves)
-                                 (map :val leaves))))))
+                             (let [values (map #(dispatch-literal normalize-keyword? (first %)) paths)]
+                               (when (every? #(or (string? %) (simple-keyword? %)
+                                                  (and normalize-keyword? (nil? %))) values)
+                                 values)))))
                        (:arities signature))]
       (when (every? some? choices)
         (let [keys (into #{} cat choices)]
@@ -20476,7 +20486,8 @@
                                   (or (:declared-parameter-type param) shared-type (env/pattern-type env file param))))
                               fixed (concat (:params expected) (repeat nil)))
                   types (if (and selector (nil? rest)
-                                 (or (:params expected) (= :class (:kind selector))))
+                                 (or (:params expected) (= :class (:kind selector))
+                                     (:declared-parameter-type (get fixed (:index selector)))))
                           (or (dispatch-argument-types ctx types selector dispatch) types)
                           types)
                   method-ctx (reduce (fn [c [param type]]

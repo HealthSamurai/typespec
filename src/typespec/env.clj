@@ -1828,28 +1828,55 @@
           (recur more seen gaps)))
       gaps)))
 
+(defn- plain-dispatch-node? [node]
+  (and (empty? (:directives node)) (not (tag-node node))))
+
+(defn- dispatch-local [node]
+  (when (and (= :sym (:op node)) (simple-symbol? (:val node)) (not= '& (:val node))
+             (plain-dispatch-node? node))
+    (:val node)))
+
+(defn- dispatch-map-binding-paths [[key value]]
+  (when (every? plain-dispatch-node? [key value])
+    (case (:val key)
+      :as (when-let [local (dispatch-local value)] [[local []]])
+      :keys (when (= :vector (:op value))
+              (let [locals (mapv dispatch-local (:children value))]
+                (when (every? some? locals)
+                  (mapv #(vector % [(keyword %)]) locals))))
+      (when (= :kw (:op value))
+        (when-let [local (dispatch-local key)] [[local [(:val value)]]])))))
+
+(defn- dispatch-binding-paths [parameter]
+  (if-let [local (dispatch-local parameter)]
+    [[local []]]
+    (when (and (= :map (:op parameter)) (plain-dispatch-node? parameter)
+               (even? (count (:children parameter))))
+      (let [paths (mapv dispatch-map-binding-paths (partition 2 (:children parameter)))]
+        (when (every? some? paths) (into [] cat paths))))))
+
+(defn- dispatch-function-parameters [parameters body reader?]
+  (let [paths (mapv dispatch-binding-paths parameters)
+        bindings (for [[i paths] (map-indexed vector paths), [local path] paths]
+                   [local {:index i :path path}])
+        by-name (into {} bindings)]
+    (when (and (every? some? paths) (= (count by-name) (count bindings)))
+      {:bindings by-name :parameters parameters :reader? reader? :body body})))
+
 (defn- dispatch-function [file dispatch]
   (if (= :fn-lit (:op dispatch))
     (let [{:keys [fixed rest]} (parse/reader-fn-parameters dispatch)]
       (when (and (seq fixed) (nil? rest))
-        {:names (mapv :val fixed) :parameters fixed :reader? true
-         :body (assoc dispatch :op :list)}))
-    (let [[head params body & extra] (:children dispatch)
-          parameters (:children params)
-          names (mapv :val parameters)]
+        (dispatch-function-parameters fixed (assoc dispatch :op :list) true)))
+    (let [[head params body & extra] (:children dispatch)]
       (when (and (#{'fn 'fn*} (t/core-name file (:val head)))
-                 (= :vector (:op params)) (every? simple-symbol? names)
-                 (not-any? #{'&} names) (= (count names) (count (distinct names)))
+                 (= :vector (:op params)) (plain-dispatch-node? params)
                  (empty? extra) (#{:sym :list} (:op body)))
-        {:names names :parameters parameters :body body}))))
+        (dispatch-function-parameters (:children params) body false)))))
 
-(defn- dispatch-parameter-index [{:keys [names reader?]} target]
+(defn- dispatch-parameter [{:keys [bindings reader?]} target]
   (when (= :sym (:op target))
-    (let [parameter (if (and reader? (= '% (:val target))) '%1 (:val target))]
-      (first (keep-indexed #(when (= %2 parameter) %1) names)))))
-
-(defn- plain-dispatch-node? [node]
-  (and (empty? (:directives node)) (not (tag-node node))))
+    (get bindings (if (and reader? (= '% (:val target))) '%1 (:val target)))))
 
 (defn- dispatch-position [op key]
   (case op
@@ -1884,31 +1911,36 @@
                (when-some [position (dispatch-position op nil)]
                  {:index 0 :path [position] :arity 1}))))
     (:list :fn-lit)
-    (when-let [{:keys [names parameters body] :as function} (dispatch-function file dispatch)]
+    (when-let [{:keys [bindings parameters body] :as function} (dispatch-function file dispatch)]
       (let [[head value & extra] (:children body)
-            ctx (update file :locals #(into (set %) names))
-            access (dispatch-access ctx body)
+            ctx (update file :locals #(into (set %) (keys bindings)))
+            operator (when (and (= :sym (:op head)) (empty? extra)) (t/core-name ctx (:val head)))
+            normalize? (= 'keyword operator)
+            access (dispatch-access ctx (if normalize? value body))
             target (cond
                      (= :sym (:op body)) body
                      access (:target access)
-                     (and (empty? extra) (= 'identity (t/core-name ctx (:val head)))) value)]
-        (when (every? plain-dispatch-node? (into parameters [body head target]))
-          (when-let [index (dispatch-parameter-index function target)]
-            (cond-> {:index index :arity (count names)}
-              access (assoc :path (:path access)))))))
+                     (#{'identity 'keyword} operator) value)]
+        (when (every? plain-dispatch-node? [body head target])
+          (when-let [{:keys [index path]} (dispatch-parameter function target)]
+            (let [path (into path (:path access))]
+              (cond-> {:index index :arity (count parameters)}
+                (seq path) (assoc :path path)
+                normalize? (assoc :normalize-keyword? true)))))))
     nil))
 
 (defn- class-function-projection [file dispatch]
-  (when-let [{:keys [names parameters body] :as function} (dispatch-function file dispatch)]
+  (when-let [{:keys [bindings parameters body] :as function} (dispatch-function file dispatch)]
     (let [[head value & more] (:children body)
-          ctx (update file :locals #(into (set %) names))
+          ctx (update file :locals #(into (set %) (keys bindings)))
           access (dispatch-access ctx value)
           target (or (:target access) value)]
       (when (and (= 'class (t/core-name ctx (:val head))) (empty? more)
                  (every? plain-dispatch-node? (into parameters [body head value target])))
-        (when-let [index (dispatch-parameter-index function target)]
-          (cond-> {:kind :class :index index :arity (count names)}
-            access (assoc :path (:path access))))))))
+        (when-let [{:keys [index path]} (dispatch-parameter function target)]
+          (let [path (into path (:path access))]
+            (cond-> {:kind :class :index index :arity (count parameters)}
+              (seq path) (assoc :path path))))))))
 
 (defn- class-dispatch-projection [file dispatch]
   (when (plain-dispatch-node? dispatch)

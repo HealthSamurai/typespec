@@ -210,6 +210,11 @@
       (:quote :list) (some-> (parse/quoted-symbol node) t/lit)
       nil)))
 
+(defn- malli-enum-type [children]
+  (let [members (mapv malli-literal-type children)]
+    (when (and (seq members) (every? some? members))
+      (apply t/union members))))
+
 (defn- malli-multi-branch [read-schema entry]
   (let [[tag & data] (:children entry)
         [schema & extra] (malli-schema-children data)]
@@ -390,6 +395,18 @@
                (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head]))
       (t/core-name file (:val head)))))
 
+(defn- malli-literal-enum [context node]
+  (when (and (not (::unstable-enum-into? context)) (= 'into (core-form-head context node)))
+    (let [[_ prefix collection & extra] (:children node)
+          [kind & args] (:children prefix)
+          values (if (= :sym (:op collection))
+                   (source-schema-initializer context (:val collection))
+                   collection)]
+      (when (and (empty? extra) (= :vector (:op prefix)) (= :kw (:op kind)) (= :enum (:val kind))
+                 (#{:vector :set} (:op values))
+                 (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [prefix kind collection values]))
+        (malli-enum-type (malli-schema-children (malli-arguments (into (vec args) (:children values)))))))))
+
 (defn- malli-regex-pattern? [context pattern]
   (when (empty? (:directives pattern))
     (case (:op pattern)
@@ -438,9 +455,7 @@
         :or (malli-alternatives read-schema children)
         :orn (malli-alternatives read-schema (malli-named-children children))
         := (when (= 1 (count children)) (malli-literal-type (first children)))
-        :enum (let [members (mapv malli-literal-type children)]
-                (when (and (seq members) (every? some? members))
-                  (apply t/union members)))
+        :enum (malli-enum-type children)
         :map (malli-map-type read-schema args)
         :tuple (when children
                  (t/tuple-contract (mapv #(or (read-schema %) t/unknown) children)))
@@ -461,6 +476,7 @@
   [file]
   (assoc (env/type-ctx file nil)
          :locals (:locals file)
+         ::unstable-enum-into? (::unstable-enum-into? file)
          ::instance-schema-builders (::instance-schema-builders file)
          ::literal-schema-vars (::literal-schema-vars file)))
 
@@ -527,7 +543,7 @@
                                (when-let [key (source-schema-symbol context (:val node))]
                                  (read-named key seen depth)))
                       :regex malli-regex-contract
-                      :list (instance-schema-call context node)
+                      :list (or (malli-literal-enum context node) (instance-schema-call context node))
                       :vector (let [read-child #(read-schema context % seen (inc depth))]
                                 (malli-vector-type context read-child (partial read-conjuncts read-child) node))
                       nil)))))]
@@ -895,7 +911,9 @@
       (when (and (empty? (:directives node)) (not (env/tag-node node))
                  (or (#{:kw :regex :sym} (:op node))
                      (and (= :num (:op node)) (integer? (:val node)))
-                     (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))))
+                     (and (#{:vector :set} (:op node))
+                          (or (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))
+                              (every? #(#{:nil :num :str :kw :bool :quote :list} (:op %)) (:children node))))))
         {:schema node :locals locals}))))
 
 (defn- source-schema-declarations [files selectors]
@@ -905,6 +923,7 @@
                          (get-in namespace-env [:var-declarations sym])]
                      (or dynamic? root-may-change? root-rebound? (next initializers))))
         selectors (into #{} (remove mutable?) selectors)
+        unstable-enum-into? (mutable? 'clojure.core/into)
         candidates (for [file files, form (:forms file)
                          :let [target (second (:children form))]
                          :when (and (= :sym (:op target)) (simple-symbol? (:val target)))
@@ -913,7 +932,7 @@
                                                              (memoized-instance-source file form)))]
                          :when (or literal builder)]
                      [(symbol (str (:ns file)) (name (:val target))) file (:pos form) literal builder])]
-    (when-let [candidates (seq candidates)]
+    (if-let [candidates (seq candidates)]
       (let [stable (filter (fn [[sym file position]]
                              (let [initializer (env/stable-var-initializer namespace-env sym)]
                                (and (= (:file file) (:file initializer)) (= position (:pos initializer)))))
@@ -928,10 +947,12 @@
                                         [sym {:schema schema
                                               :context (malli-type-context
                                                         (-> file
-                                                            (assoc ::instance-schema-builders builders)
+                                                            (assoc ::instance-schema-builders builders
+                                                                   ::unstable-enum-into? unstable-enum-into?)
                                                             (update :locals #(into (set %) locals))))}])))
                            stable)]
-        {:builders builders :literals literals}))))
+        {:builders builders :literals literals :unstable-enum-into? unstable-enum-into?})
+      {:unstable-enum-into? unstable-enum-into?})))
 
 (defn- malli-registries [files definitions]
   (let [operators (into #{} (comp (filter :read-schemas?) (keep :registry-def)) (vals definitions))]
@@ -967,9 +988,10 @@
             files (if defined-names
                     (mapv #(update % :defined-symbols (fnil into #{}) (get defined-names (:ns %))) files)
                     files)
-            {:keys [builders literals]} (when defined-names (source-schema-declarations files selectors))
-            files (if (or (seq builders) (seq literals))
-                    (mapv #(assoc % ::instance-schema-builders builders ::literal-schema-vars literals) files)
+            {:keys [builders literals unstable-enum-into?]} (when defined-names (source-schema-declarations files selectors))
+            files (if (or (seq builders) (seq literals) unstable-enum-into?)
+                    (mapv #(assoc % ::instance-schema-builders builders ::literal-schema-vars literals
+                                  ::unstable-enum-into? unstable-enum-into?) files)
                     files)
             registries (malli-registries files definitions)]
         {:files

@@ -2152,6 +2152,50 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-enums-can-use-literal-collections-with-into
+  (let [api (parse/parse-string "api.clj"
+                               "(ns api (:require [malli.experimental :as m] [demo.registry :as r]))
+(def choices #{:alpha :beta})
+(def ^:dynamic mutable-choices #{:old})
+(r/def ::choice (into [:enum {:decode/api keyword}] choices))
+(m/defn choose :- ::choice [x :- ::choice] x)
+(m/defn fixed [x :- (into [:enum :custom] [:alpha :beta])] x)
+(m/defn unstable [x :- (into [:enum] mutable-choices)] x)")
+        client (parse/parse-string "client.clj"
+                                  "(ns client (:require [api :as a]))
+(a/choose :alpha)
+(a/choose :missing)
+(a/fixed :custom)
+(a/fixed :missing)
+(a/unstable :new)")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                          :registry-def demo.registry/def}}}
+        issues (:diagnostics (check/check-files [client api] opts))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))
+
+(deftest keyword-dispatch-narrows-a-declared-malli-method-input
+  (let [file (parse/parse-string
+              "models.clj"
+              "(ns models (:require [demo.malli :as m] [demo.registry :as r]))
+(r/def ::tag [:or [:map [:type [:= :table]] [:table-id :int]]
+                 [:map [:type [:enum \"query\" 'card]] [:url :string]]])
+(defmulti render (fn [{tag :type :as _record}] (keyword tag)))
+(m/defmethod render :table :- :int [{:keys [table-id]} :- ::tag] (inc table-id))
+(m/defmethod render :query :- :string [{:keys [url]} :- ::tag] (subs url 0))
+(m/defmethod render :card :- :string [{:keys [url]} :- ::tag] (subs url 0))
+(defmulti explicit #(keyword (:type %)))
+(m/defmethod explicit :table :- :int [{:keys [table-id]} :- ::tag] (inc table-id))
+(defmulti opaque (fn [{:keys [keyword type]}] (keyword type)))
+(m/defmethod opaque :table :- :int [{:keys [table-id]} :- ::tag] (inc table-id))")
+        opts {:macro-contracts '{demo.malli/defmethod {:shape :malli-defmethod :read-schemas? true
+                                                      :registry-def demo.registry/def}}}
+        issues (:diagnostics (check/check-files [file] opts))]
+    (is (= [[11 "TSP210-01"] [11 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-preserve-min-and-max
   (let [source (parse/parse-string
                  "api.clj"

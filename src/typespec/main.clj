@@ -450,11 +450,20 @@
   (:coverage (check-project root paths (assoc (configured-options root opts)
                                              ::check/coverage true ::check/diagnostics-only true) nil)))
 
+(defn- validate-check-paths! [root paths]
+  (when-not (.isDirectory (io/file root))
+    (throw (ex-info (str "project root is not a directory: " root) {::usage-error true})))
+  (when-let [missing (first (remove #(.exists ^java.io.File (local-file root %)) paths))]
+    (throw (ex-info (str "source path does not exist: " missing) {::usage-error true}))))
+
 (defn run-check
   "Checks paths relative to root. The :config-file option selects an alternate typespec.edn."
   [root paths opts]
   (let [cfg (cond-> (assoc (configured-options root opts) ::cli-report (true? (::cli-report opts)))
               (seq (::source-buffers opts)) (assoc :baseline nil :incremental false))
+        _ (when (and (::cli-report cfg) (empty? paths)
+                     (not (seq (::source-buffers opts))) (seq (:paths cfg)))
+            (validate-check-paths! root (:paths cfg)))
         path (:baseline cfg)
         checked (check-project root paths cfg (when (some? path) :compare))]
     (cond-> (dissoc checked ::snapshot)
@@ -879,12 +888,6 @@
           (println (json/write-str {:version 1 :error message}))
           (binding [*out* *err*] (println message))))))
   (flush))
-
-(defn- validate-check-paths! [root paths]
-  (when-not (.isDirectory (io/file root))
-    (throw (ex-info (str "project root is not a directory: " root) {::usage-error true})))
-  (when-let [missing (first (remove #(.exists ^java.io.File (local-file root %)) paths))]
-    (throw (ex-info (str "source path does not exist: " missing) {::usage-error true}))))
 
 (defn- check-cli [root args opts copts ^InputStream input]
   (let [stdin? (:stdin opts)

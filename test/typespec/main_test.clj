@@ -62,6 +62,15 @@
         (is (= 0 status))
         (is (empty? (:diagnostics report)))
         (is (= {:checked 1 :reused 0} (:incremental report))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"source path does not exist: unused"
+                            (check {})))
+      (spit custom "{:paths [\"src\" \"not-checked\"]}")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"source path does not exist: not-checked"
+                            (check {:config-file "profiles/strict.edn"})))
+      (let [status (volatile! nil)]
+        (with-out-str
+          (vreset! status (#'main/check-cli root ["src"] {:json true} {:config-file "profiles/strict.edn"} nil)))
+        (is (= 0 @status)))
       (spit custom "[:invalid]")
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot read config .*strict.edn.*expected an EDN map"
                             (check {:config-file "profiles/strict.edn"})))
@@ -116,6 +125,10 @@
         (is (= saved (slurp provider)))
         (is (= stored (slurp cache)))
         (is (not (.exists (io/file root "src/draft.cljc")))))
+      (spit config "{:paths [\"src/draft.cljc\"]}")
+      (let [[status report] (run ["src/draft.cljc"] "(ns draft)\n(inc :wrong)")]
+        (is (= 1 status))
+        (is (= [["src/draft.cljc" "TSP2345"]] (mapv (juxt :file :code) (:diagnostics report)))))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"check --stdin requires a .clj or .cljc file name"
                             (run [] "")))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))

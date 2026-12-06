@@ -1692,6 +1692,20 @@
                (when (seq origins) [index (vec (distinct origins))])))))
         params))
 
+(defn compiler-argument-type
+  "The call input type accepted by a primitive Clojure parameter hint."
+  [file node type]
+  (if (and (= "double" (:as type)) (= :sym (:op node))
+           (not (:declared-parameter-type node))
+           (= "double" (hint-class file (tag-node node))))
+    (with-meta (t/prim :number) (assoc (meta type) ::parameter-body-type type))
+    type))
+
+(defn parameter-body-type
+  "The value bound after a compiler-generated primitive argument conversion."
+  [call-type]
+  (or (::parameter-body-type (meta call-type)) call-type))
+
 (defn- hints-sig [env file parts conflict!]
   (let [delegated-nil (delegated-nil-positions env file parts)
         target (var-name file (:name parts))
@@ -1713,8 +1727,11 @@
                                                               nil)
                                                        type (or (when (= :sym (:op node)) (get pre name))
                                                                 (precondition-map-fields
-                                                                 env node (positional-pattern-type env file params node body (forwarded? index)) pre))]
-                                                   (apply-precondition-fields env type (get field-facts name) 0 conflict!))))
+                                                                 env node (positional-pattern-type env file params node body (forwarded? index)) pre))
+                                                       type (apply-precondition-fields env type (get field-facts name) 0 conflict!)]
+                                                   (if (contains? pre name)
+                                                     type
+                                                     (compiler-argument-type file node type)))))
                                            (range) fixed)
                                conditions (when stable? (function-conditions params body))
                                conditional-nil (when (and stable? (not rest) (not (:pre conditions)) (not (:post conditions)))

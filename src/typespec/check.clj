@@ -5387,7 +5387,8 @@
                                 (if (or (nil? params) (not (or verify? shape-candidate? inferred? hinted?)))
                                   fallback-arity
                                   (let [{:keys [fixed rest]} (env/split-params params)
-                                        c (reduce (fn [c [p ty]] (bind-pattern c p ty)) fctx (map vector fixed (:params a)))
+                                        c (reduce (fn [c [p ty]] (bind-pattern c p (env/parameter-body-type ty)))
+                                                  fctx (map vector fixed (:params a)))
                                         c (if rest
                                             (bind-pattern c rest (or (when (or spec-bodies (:rest a))
                                                                        (arity-body-tail c (count fixed) a))
@@ -5954,7 +5955,11 @@
                  :else (mapv #(or (:declared-parameter-type %) (env/pattern-type env file %)) fixed))
         c (reduce-kv (fn [c i p]
                        (let [ty (nth ptypes i)
-                             bound (cond-> (dissoc (bind-pattern (assoc c ::declared-hint? (nil? contracts)) p ty)
+                             primitive (when (and contracts (= 'double (:val (env/tag-node p)))
+                                                  (not (:declared-parameter-type p)))
+                                         (env/hint-type file p))
+                             bound (cond-> (dissoc (bind-pattern (assoc c ::declared-hint? (or primitive (nil? contracts)))
+                                                                p (or primitive ty))
                                                    ::declared-hint?)
                                      (and contracts (= :sym (:op p)))
                                      (assoc-in [:contextual-params (:val p)] {:source :callback :parameter (inc i) :type ty}))]
@@ -6001,13 +6006,16 @@
       (check-return! c (or (last forms) params) result declared-return "Malli function result")
       (when (and return-hint (seq forms))
         (check-return! c (last forms) result return-hint)))
-    (cond-> {:params (if (seq contracts)
-                       (mapv #(or (env/hint-type file %1) %2) fixed ptypes)
-                       ptypes)
-             :rest rest-of
-             :ret (or declared-return return-hint (if (seq contracts) (eff ctx result) result))}
-      (:rest-min declared-rest) (assoc :rest-min (:rest-min declared-rest))
-      kwargs (assoc :kwargs kwargs))))
+    (let [inputs (if (seq contracts)
+                   (mapv #(or (env/hint-type file %1) %2) fixed ptypes)
+                   ptypes)]
+      (cond-> {:params (if (and (empty? tests) (some #(= "double" (:as %)) inputs))
+                         (mapv (partial env/compiler-argument-type file) fixed inputs)
+                         inputs)
+               :rest rest-of
+               :ret (or declared-return return-hint (if (seq contracts) (eff ctx result) result))}
+        (:rest-min declared-rest) (assoc :rest-min (:rest-min declared-rest))
+        kwargs (assoc :kwargs kwargs)))))
 
 (defn- callback-branch-shape [ctx {:keys [params fixed rest]}]
   (let [{:keys [env file]} ctx
@@ -20715,6 +20723,7 @@
                                       "parameter contract")
         body-ctx (reduce (fn [c [i p ty]]
                            (let [sites (or input-origin (get (::env/precondition-origins (meta declared)) i))
+                                 ty (env/parameter-body-type ty)
                                  bound (dissoc (bind-pattern (assoc c ::expected-origins sites ::declared-hint? (empty? sites)) p ty)
                                                ::expected-origins ::declared-hint?)]
                              (record! ctx p ty)

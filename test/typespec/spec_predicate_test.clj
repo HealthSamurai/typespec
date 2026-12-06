@@ -2793,3 +2793,24 @@
         (pr-str diagnostics))
     (is (every? #(and (= "TSP210-01" (:code %)) (= #{:unknown} (:reasons %)))
                 diagnostics))))
+
+(deftest primitive-double-hints-convert-numeric-call-arguments
+  (let [api (parse/parse-string "tiles.clj" "(ns tiles)
+(defn coord [^double x ^double y ^long zoom]
+  {:x (* x zoom) :y (* y zoom)})
+(defn boxed {:t/sig '[double? :-> double?]} [x] x)
+(coord 1 2 3)
+(coord 1/2 1M 3)
+(apply coord [1 2 3])
+(coord :bad 2 3)
+(coord nil 2 3)
+(boxed 1)
+((fn [^double x] x) 1)
+((fn [^double x] x) :bad)
+(let [coordinate (fn [^double x] x)] (apply coordinate [1]))")
+        result (check/check-files [api] {})
+        issues (:diagnostics result)]
+    (is (= [[8 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "double" (main/type-at result "tiles.clj" 3 10)))))

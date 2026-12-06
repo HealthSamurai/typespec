@@ -20440,7 +20440,9 @@
   (if (and (= "clojure.lang.IObj" (:name ty)) (seq (:protocols ty)))
     t/unknown
     (case (:t ty)
-      :map (t/prim :map)
+      :map (if-let [class (get-in ty [:record :class])]
+             (t/class-type class)
+             (t/prim :map))
       :map-of (dissoc ty :min-count :max-count :fresh)
       :coll (if (and (= :never (:t (:of ty))) (:kind ty))
               (t/prim (:kind ty))
@@ -22577,7 +22579,7 @@
       (infer ctx h))
     (cond
       (::macros/malli-schema-declaration node) t/unknown
-      (nil? h) {:t :coll :kind :seq :of t/never :jvm-class "clojure.lang.IPersistentList"}
+      (nil? h) {:t :coll :kind :seq :of t/never :jvm-class "clojure.lang.PersistentList$EmptyList"}
       (= :kw (:op h))
       (let [[source default :as inputs] (mapv #(infer ctx %) args)]
         (cond

@@ -1059,3 +1059,12 @@
     (is (= [[4 "TSP2339"]]
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
         (pr-str issues))))
+
+(deftest the-empty-list-literal-is-a-java-collection
+  (let [source "(ns empty-list)
+(let [^java.util.Collection empty ()] (.iterator empty))
+(let [^java.util.Collection wrong {}] (.iterator wrong))"
+        result (check/check-files [(parse/parse-string "empty_list.clj" source)] {})]
+    (is (= [[3 "TSP2322"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))

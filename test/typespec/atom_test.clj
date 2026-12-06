@@ -232,3 +232,16 @@
             ["state.clj" 12 "TSP2554"] ["state.clj" 13 "TSP2554"] ["state.clj" 14 "TSP2345"]]
            (locations r))
         (pr-str (:diagnostics r)))))
+
+(deftest inferred-record-cell-content-preserves-the-record-class
+  (let [result (checked "(defrecord Cursor [^long index])
+(defn advance [^Cursor cursor ^long n] (Cursor. (+ (.-index cursor) n)))
+(let [state (atom (Cursor. 0))]
+  (swap! state advance 1)
+  (swap! state assoc :index 2)
+  (advance @state 3)
+  (reset! state {:index 4}))
+(swap! (atom {:index 0}) advance 1)")]
+    (is (= [["state.clj" 8 "TSP2345"] ["state.clj" 9 "TSP2345"]]
+           (locations result))
+        (pr-str (:diagnostics result)))))

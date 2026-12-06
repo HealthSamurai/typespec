@@ -32,6 +32,43 @@
     (is (= [[12 "TSP7023"] [12 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest date-formatters-and-constants-are-non-null
+  (let [file (parse/parse-string "formatting.clj" "(ns formatting
+  (:import [java.time ZoneId]
+           [java.time.format DateTimeFormatter DateTimeFormatterBuilder FormatStyle]
+           [java.util Locale]))
+(.getZone (.withZone (DateTimeFormatter/ofPattern \"yyyy-MM-dd\") (ZoneId/of \"UTC\")))
+(.getLocale (.withLocale (DateTimeFormatter/ofLocalizedTime FormatStyle/SHORT) Locale/US))
+(.getLocale (DateTimeFormatter/ofPattern \"yyyy-MM-dd\" Locale/US))
+(.getLocale (.toFormatter (DateTimeFormatterBuilder.)))
+(.getLocale (.toFormatter (DateTimeFormatterBuilder.) Locale/US))
+(.getLocale DateTimeFormatter/ISO_LOCAL_DATE_TIME)
+(.getId (.getZone DateTimeFormatter/ISO_LOCAL_DATE_TIME))")
+        diagnostics (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[11 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))))
+
+(deftest stable-java-var-initializers-provide-checked-nullness
+  (let [file (parse/parse-string "roots.clj" "(ns roots
+  (:import [java.time ZoneId]
+           [java.time.format DateTimeFormatter DateTimeFormatterBuilder]))
+(defonce ^DateTimeFormatter configured
+  (-> (DateTimeFormatter/ofPattern \"yyyy-MM-dd\") (.withZone (ZoneId/of \"UTC\"))))
+(def ^DateTimeFormatter builder (-> (DateTimeFormatterBuilder.) (.appendPattern \"yyyy-MM-dd\") .toFormatter))
+(.getLocale configured)
+(.getLocale builder)
+(def ^DateTimeFormatter nullable (when (pos? (rand-int 2)) (DateTimeFormatter/ofPattern \"yyyy-MM-dd\")))
+(.getLocale nullable)
+(def ^DateTimeFormatter mutable (DateTimeFormatter/ofPattern \"yyyy-MM-dd\"))
+(with-redefs [mutable nil] (.getLocale mutable))
+(def ^:dynamic ^DateTimeFormatter *dynamic* (DateTimeFormatter/ofPattern \"yyyy-MM-dd\"))
+(binding [*dynamic* nil] (.getLocale *dynamic*))")
+        diagnostics (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[10 "TSP2531"] [12 "TSP2531"] [14 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))))
+
 (deftest return-hints-can-narrow-platform-references-with-an-incomplete-proof
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn hinted ^java.util.AbstractList []

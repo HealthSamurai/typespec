@@ -108,6 +108,17 @@
           arguments (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated))
     arguments))
 
+(def ^:private jdk-non-null-methods
+  {java.util.concurrent.Executors
+   {"newFixedThreadPool" #{["int"] ["int" "java.util.concurrent.ThreadFactory"]}}
+   java.time.format.DateTimeFormatter
+   {"ofPattern" #{["java.lang.String"] ["java.lang.String" "java.util.Locale"]}
+    "ofLocalizedTime" #{["java.time.format.FormatStyle"]}
+    "withLocale" #{["java.util.Locale"]}
+    "withZone" #{["java.time.ZoneId"]}}
+   java.time.format.DateTimeFormatterBuilder
+   {"toFormatter" #{[] ["java.util.Locale"]}}})
+
 (defn- with-signature-nullness [signature ^Executable executable]
   (try
     (let [^Method method (when (instance? Method executable) executable)
@@ -117,10 +128,9 @@
                              (.getAnnotatedReturnType method))
           return-nullness (when annotated-return
                             (or (generics/type-use-nullness annotated-return marked?)
-                                (when (and (= java.util.concurrent.Executors (.getDeclaringClass method))
-                                           (= "newFixedThreadPool" (.getName method))
-                                           (#{["int"] ["int" "java.util.concurrent.ThreadFactory"]} (:params signature)))
-                                  :non-null)))
+                                (when-let [methods (get jdk-non-null-methods (.getDeclaringClass method))]
+                                  (when (contains? (get methods (.getName method)) (:params signature))
+                                    :non-null))))
           argument-count (count (or (:argument-nullness signature) (:type-arguments signature)))
           declared-arguments (when (pos? argument-count)
                                (type-arguments-nullness annotated-return marked?))
@@ -337,6 +347,12 @@
   ([cls] (constructors cls false))
   ([cls proxy?] (:constructors (constructor-contracts cls proxy?))))
 
+(def ^:private jdk-non-null-fields
+  {java.time.format.DateTimeFormatter
+   #{"BASIC_ISO_DATE" "ISO_DATE" "ISO_DATE_TIME" "ISO_INSTANT" "ISO_LOCAL_DATE"
+     "ISO_LOCAL_DATE_TIME" "ISO_LOCAL_TIME" "ISO_OFFSET_DATE" "ISO_OFFSET_DATE_TIME" "ISO_OFFSET_TIME"
+     "ISO_ORDINAL_DATE" "ISO_TIME" "ISO_WEEK_DATE" "ISO_ZONED_DATE_TIME" "RFC_1123_DATE_TIME"}})
+
 (defn field-contract
   "The declared public field or the cause of unavailable class metadata."
   ([cname fname static?] (field-contract cname fname static? nil))
@@ -352,8 +368,13 @@
                                                 (catch TypeNotPresentException _ nil)
                                                 (catch MalformedParameterizedTypeException _ nil)
                                                 (catch AnnotationFormatError _ nil)
-                                                (catch LinkageError _ nil)))]
-             {:field (cond-> {:type type :final? (Modifier/isFinal (.getModifiers field))
+                                                (catch LinkageError _ nil)))
+                 final? (Modifier/isFinal (.getModifiers field))
+                 nullness (or nullness
+                              (when (and static? final?
+                                         (contains? (get jdk-non-null-fields (.getDeclaringClass field)) (.getName field)))
+                                :non-null))]
+             {:field (cond-> {:type type :final? final?
                               :descriptor (Type/getDescriptor type)
                               :origin (.get class-origins (.getDeclaringClass field))
                               :declaring (.getName (.getDeclaringClass field))

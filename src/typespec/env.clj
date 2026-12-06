@@ -915,6 +915,9 @@
                   initializer (cond-> {:file (:file file) :pos (:pos form)}
                                 hinted-function (assoc :hinted-function hinted-function)
                                 hint (assoc :hint {:type hint :class (hint-class file (tag-node target))})
+                                (and nondynamic-root? (= :class (:t hint)) (#{:list :sym} (:op value))
+                                     (empty? (:directives value)) (not (raw-tag-node value)))
+                                (assoc-in [:hint :java-initializer] {:node value :file file})
                                 constant (assoc :constant constant)
                                 literal-root (assoc :literal-root literal-root)
                                 collection-initializer (assoc :collection-initializer collection-initializer)

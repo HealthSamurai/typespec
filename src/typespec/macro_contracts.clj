@@ -137,11 +137,15 @@
         closed (:closed options)]
     (when (and options (every? #(or (= :closed %) (schema-metadata-key? %)) (keys options))
                (contains? #{nil :nil :bool} (:op closed)))
-      (let [fields (mapv (partial malli-map-entry read-schema) entries)]
-        (when (and (every? some? fields) (= (count fields) (count (into #{} (map second) fields))))
-          (cond-> (reduce (fn [shape [section key type]] (assoc-in shape [section key] type))
-                          malli-open-map fields)
-            closed (malli-map-closure (:val closed))))))))
+      (when-let [shape (reduce (fn [shape entry]
+                                 ;; Visit siblings even in an invalid map to preserve the schema reader budget.
+                                 (let [[section key type] (malli-map-entry read-schema entry)]
+                                   (when (and shape section
+                                              (not (contains? (:req shape) key))
+                                              (not (contains? (:opt shape) key)))
+                                     (update shape section assoc key type))))
+                               malli-open-map entries)]
+        (cond-> shape closed (malli-map-closure (:val closed)))))))
 
 (defn- malli-map-prefix [type]
   (or (-> type meta ::map-prefix)

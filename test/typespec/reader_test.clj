@@ -289,3 +289,13 @@
     (is (= [["client.clj" 4 31 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) ds))
         (pr-str ds))))
+
+(deftest an-initial-namespace-form-precedes-its-own-core-exclusions
+  (let [source (parse/parse-string "shadow.clj" "(ns shadow (:refer-clojure :exclude [ns]))
+(defn ns [x] x)
+(ns :ok)
+(ns :wrong :arity)")
+        result (check/check-files [source] {})]
+    (is (= [[4 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

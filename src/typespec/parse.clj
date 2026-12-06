@@ -300,6 +300,10 @@
         core-clause (some #(when (= :refer-clojure (first %)) (rest %)) clauses)]
     (cond-> {:ns nm
              :refer-clojure (apply hash-map core-clause)
+             ::required-namespaces (into #{}
+                                         (keep (fn [[lib opts]]
+                                                 (when (and (symbol? lib) (not (:as-alias opts))) lib)))
+                                         libraries)
              :aliases (into {} (for [[lib opts] libraries
                                      a [(:as opts) (:as-alias opts)] :when a]
                                  [a lib]))
@@ -487,7 +491,8 @@
         prelude (if ns-node (next ns-and-prelude) nodes)
         info (prelude-bindings info prelude)
         forms (convert-seq nodes (reader-options info) true)]
-    (assoc info :file file :forms forms :imports (top-level-imports info forms))))
+    (cond-> (assoc info :file file :forms forms :imports (top-level-imports info forms))
+      ns-node (assoc ::namespace-declaration (npos ns-node)))))
 
 (defn parse-string
   "Returns {:file :ns :aliases :refers :imports :forms}."

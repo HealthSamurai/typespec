@@ -1049,3 +1049,13 @@
     (is (= [[2 "TSP2322"] [3 "TSP2322"] [5 "TSP2322"] [5 "TSP2345"] [6 "TSP2322"] [7 "TSP2322"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest a-required-clojure-namespace-takes-precedence-over-its-aot-class
+  (let [source (parse/parse-string "repl.clj" "(ns repl (:require clojure.main))
+(clojure.main/root-cause (Exception.))
+(java.lang.String/valueOf 1)
+(java.lang.String/noSuchStaticMember 1)")
+        issues (:diagnostics (check/check-files [source] {}))]
+    (is (= [[4 "TSP2339"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))

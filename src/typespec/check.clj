@@ -4603,8 +4603,11 @@
   "Class name when `Foo/bar` refers to a Java class and not to a Clojure namespace."
   [ctx sym]
   (when-let [n (some-> (namespace sym) symbol)]
-    (when-not (or (contains? (:aliases (:file ctx)) n) (known-ns? ctx n))
-      (t/resolve-class (:imports (:file ctx)) n))))
+    (let [file (:file ctx)]
+      (when-not (or (contains? (:aliases file) n)
+                    (contains? (::parse/required-namespaces file) n)
+                    (known-ns? ctx n))
+        (t/resolve-class (:imports file) n)))))
 
 (defn- compiler-static-field-class [ctx sym]
   (when-let [cname (java-static? ctx sym)]
@@ -23273,12 +23276,19 @@
     (let [ctx {:env env :file (env/with-source-class-imports file (:source-class-imports env))
                :opts opts :locals {} :load-time? true}
           {:keys [row col] :as position} *observed-position*
+          namespace-pos (when (or (contains? (get-in env [:ns-defs (:ns file)]) 'ns)
+                                  (not= 'ns (t/core-name file 'ns)))
+                          (::parse/namespace-declaration file))
           ;; Branch evidence belongs to the top-level form the cursor is in.
           without-evidence (when (and position (::capture-refinements opts))
                              (update ctx :opts dissoc ::capture-refinements))]
       (doseq [{:keys [pos] :as form} (:forms file)]
         (cancellation/checkpoint!)
-        (infer (if (and without-evidence pos (not (position-covers? pos row col))) without-evidence ctx) form)))))
+        (let [form (if (and namespace-pos (= namespace-pos pos))
+                     ;; This declaration runs before its own refer-clojure changes.
+                     (assoc-in form [:children 0 :val] 'clojure.core/ns)
+                     form)]
+          (infer (if (and without-evidence pos (not (position-covers? pos row col))) without-evidence ctx) form))))))
 
 (defn- check-with-cache! [file env opts key previous cache]
   (if (and (= key (:key previous)) (vector? (:diagnostics previous)) (map? (:escapes previous)))

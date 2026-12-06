@@ -1367,7 +1367,11 @@
                       :atom (and (modeled-class-sub? env (:name s) "clojure.lang.Atom")
                                  (inconclusive! :atom-content))
                       :prim (and (class-is-prim? env (:name s) (:name t)) (string-length-sub? s t))
-                      :map (and (class-is-prim? env (:name s) :map) (map-with-unknown-entries-sub? t))
+                      :map (and (or (class-is-prim? env (:name s) :map)
+                                    (and (:transient-lookup? t)
+                                         (every? #{unknown} (vals (:opt t)))
+                                         (modeled-class-sub? env (:name s) "clojure.lang.ITransientMap")))
+                                (map-with-unknown-entries-sub? t))
                       :map-of (and (length/constrained? t) (class-is-prim? env (:name s) :map)
                                    (inconclusive! :collection-length))
                       :coll (cond

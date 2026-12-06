@@ -802,7 +802,7 @@
 (def ^:private core-roots-used-by-inference
   '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
      clojure.core/boolean
-     clojure.core/get-in
+     clojure.core/get-in clojure.core/assoc!
      clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
      clojure.core/min clojure.core/max
      clojure.core/byte clojure.core/short clojure.core/int clojure.core/long
@@ -1594,14 +1594,49 @@
                             (partition 2 steps))))
              false)))))
 
-(defn- positional-pattern-type [env file params node body delegated-nil?]
+(defn- transient-alias-input [env file params pattern body]
+  (let [alias (attr-get pattern :as)
+        name (:val alias)
+        locals (parameter-bindings params)
+        declaration (get-in env [:var-declarations 'clojure.core/assoc!])]
+    (when (and (= :sym (:op alias)) (empty? (:directives alias)) (not (tag-node alias))
+               (= 1 (count (filter #{name} locals)))
+               (not (or (:root-may-change? declaration) (:root-rebound? declaration)))
+               (not= :extern (get-in env [:vars 'clojure.core/assoc! :source])))
+      (loop [tail (peek body), scope (update file :locals (fnil into #{}) locals), steps 4]
+        (when (and (pos? steps) (not (tag-node tail)))
+          (let [[operator receiver & kvs] (:children tail)
+                op (precondition-head scope tail)]
+            (when-not (tag-node operator)
+              (case op
+                assoc! (when (and (= :sym (:op receiver)) (= name (:val receiver))
+                                  (not (tag-node receiver)) (empty? (:directives receiver))
+                                  (seq kvs) (even? (count kvs)))
+                         (t/class-type
+                          (if (some #(and (= :kw (:op %)) (empty? (:directives %)) (not (tag-node %)))
+                                    (take-nth 2 kvs))
+                            "clojure.lang.ITransientMap"
+                            "clojure.lang.ITransientAssociative")))
+                do (recur (peek (:children tail)) scope (dec steps))
+                let (when (and (= :vector (:op receiver)) (even? (count (:children receiver))))
+                      (let [bindings (mapcat parameter-bindings (take-nth 2 (:children receiver)))]
+                        (when-not (some #{name} bindings)
+                          (recur (peek (:children tail))
+                                 (update scope :locals into bindings) (dec steps)))))
+                nil))))))))
+
+(defn- positional-pattern-type [env file params node body delegated-nil? stable?]
   (let [type (pattern-type env file node)]
     (if (and (= :map (:t type)) (:inferred type) (empty? (:req type))
-             (not (seq (:tests (function-conditions params body))))
-             (or delegated-nil? (not (uses-map-alias? node body))
-                 (nil-safe-map-alias? file params node body)
-                 (guard-skips-map-alias-on-nil? file params node body)))
-      (t/union type t/nil-t)
+             (not (seq (:tests (function-conditions params body)))))
+      (let [type (cond-> type
+                   (not (attr-get node :as)) (assoc :transient-lookup? true))]
+        (or (when stable? (transient-alias-input env file params node body))
+            (when (or delegated-nil? (not (uses-map-alias? node body))
+                      (nil-safe-map-alias? file params node body)
+                      (guard-skips-map-alias-on-nil? file params node body))
+              (t/union type t/nil-t))
+            type))
       type)))
 
 (defn- literal-default-type [node]
@@ -1709,9 +1744,10 @@
 (defn- hints-sig [env file parts conflict!]
   (let [delegated-nil (delegated-nil-positions env file parts)
         target (var-name file (:name parts))
+        declaration (get-in env [:var-declarations target])
         stable? (and (= 1 (get-in env [:root-definitions target]))
                      (not (dynamic-var? (:name parts)))
-                     (not (get-in env [:var-declarations target :root-may-change?])))]
+                     (not (:root-may-change? declaration)))]
     {:t :fn
      :arities (vec (for [{:keys [params body]} (:arities parts)
                          :let [{:keys [fixed rest]} (split-params params)
@@ -1727,7 +1763,10 @@
                                                               nil)
                                                        type (or (when (= :sym (:op node)) (get pre name))
                                                                 (precondition-map-fields
-                                                                 env node (positional-pattern-type env file params node body (forwarded? index)) pre))
+                                                                 env node (positional-pattern-type
+                                                                           env file params node body (forwarded? index)
+                                                                           (and stable? (not (:root-rebound? declaration))))
+                                                                 pre))
                                                        type (apply-precondition-fields env type (get field-facts name) 0 conflict!)]
                                                    (if (contains? pre name)
                                                      type

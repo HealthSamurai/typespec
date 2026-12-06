@@ -3401,3 +3401,22 @@
     (is (= [[9 "TSP2322"] [10 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest transient-assoc-infers-the-destructured-alias-input
+  (let [source (parse/parse-string "transient.clj" "(ns scratch-transient (:require [clojure.core :as core]))
+(defn replace-entry! [{:keys [data] :as tx} value]
+  (let [value (or value data)] (core/assoc! tx :data value)))
+(replace-entry! (transient {:data 1}) 2)
+(replace-entry! {:data 1} 2)
+(defn wrong-vector [^clojure.lang.ITransientVector tx] (replace-entry! tx 2))
+(defn untouched [{:keys [data] :as tx}]
+  (let [tx (transient {})] (core/assoc! tx :data data)))
+(untouched {:data 1})
+(defn read-entry [{:keys [data]}] data)
+(read-entry (replace-entry! (transient {:data 1}) 3))
+(defn alias-needs-map [{:keys [data] :as tx}] (dissoc tx :data))
+(alias-needs-map (transient {:data 1}))")
+        issues (:diagnostics (check/check-files [source] {}))]
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))

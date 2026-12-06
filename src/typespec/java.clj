@@ -115,7 +115,12 @@
           parameter-marked? (if (record-equals? method (:params signature)) (delay false) marked?)
           annotated-return (when (and method (not (.isPrimitive (.getReturnType method))))
                              (.getAnnotatedReturnType method))
-          return-nullness (when annotated-return (generics/type-use-nullness annotated-return marked?))
+          return-nullness (when annotated-return
+                            (or (generics/type-use-nullness annotated-return marked?)
+                                (when (and (= java.util.concurrent.Executors (.getDeclaringClass method))
+                                           (= "newFixedThreadPool" (.getName method))
+                                           (#{["int"] ["int" "java.util.concurrent.ThreadFactory"]} (:params signature)))
+                                  :non-null)))
           argument-count (count (or (:argument-nullness signature) (:type-arguments signature)))
           declared-arguments (when (pos? argument-count)
                                (type-arguments-nullness annotated-return marked?))

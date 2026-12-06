@@ -15,6 +15,23 @@
 (def ^:private builder (str owner "$Builder"))
 (def ^:private product (str owner "$Product"))
 
+(deftest fixed-thread-pool-factories-have-non-null-results
+  (let [file (parse/parse-string "pool.clj" "(ns pool
+  (:import [java.util.concurrent Executors]))
+(defn one []
+  (let [executor (Executors/newFixedThreadPool 2)] (.isShutdown executor)))
+(defn two []
+  (let [factory (reify java.util.concurrent.ThreadFactory
+                  (newThread [_ runnable] (Thread. ^Runnable runnable)))
+        executor (Executors/newFixedThreadPool 2 factory)]
+    (.isShutdown executor)))
+(defn conditional [enabled?]
+  (let [executor (when enabled? (Executors/newFixedThreadPool 2))]
+    (.isShutdown executor)))")
+        diagnostics (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[12 "TSP7023"] [12 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics))))
+
 (deftest return-hints-can-narrow-platform-references-with-an-incomplete-proof
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn hinted ^java.util.AbstractList []

@@ -159,6 +159,23 @@
       (let [[fixed more] (split-with #(not (and (= :sym (:op %)) (= '& (:val %)))) children)]
         {:fixed (vec fixed) :rest (second more)}))))
 
+(defn compiler-return-class
+  "Reference return class from the metadata of an ordinary source function."
+  [file {:keys [name attr final-attr arities]} argc]
+  (when-not (or (attr-get attr :arglists) (attr-get final-attr :arglists)
+                (metadata-attribute name :arglists))
+    (let [matches (keep (fn [{:keys [params]}]
+                          (let [{:keys [fixed rest]} (split-params params)]
+                            (when (if rest (<= (count fixed) argc) (= (count fixed) argc))
+                              [(some? rest) params])))
+                        arities)
+          params (or (some (fn [[variadic? params]] (when-not variadic? params)) matches)
+                     (second (first matches)))
+          tag (or (tag-node params) (tag-node name))]
+      ;; A reference tag on the selected arglist takes precedence over the Var tag.
+      (when (and params tag (not (primitive-tag? tag)))
+        (hint-class file tag)))))
+
 (defn hinted-var-function
   "A function contract from a class hint and literal :arglists metadata on def."
   [file target]

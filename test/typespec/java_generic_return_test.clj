@@ -38,6 +38,24 @@
         (pr-str issues))
     (is (= #{:java-downcast} (:reasons (first issues))))))
 
+(deftest source-return-hints-select-the-java-overload-for-the-called-arity
+  (let [provider (parse/parse-string "option_provider.clj" "(ns option-provider)
+(defn ^java.util.Map options
+  (^java.util.Properties [] (java.util.Properties.))
+  ([key] (java.util.Properties.)))
+(defn variadic ^java.util.Properties [key & args] (java.util.Properties.))")
+        client (parse/parse-string "client.clj" "(ns client
+  (:require [option-provider :as provider])
+  (:import typespec.fixture.GenericReturns))
+(GenericReturns/valueFromOptions (provider/options))
+(GenericReturns/valueFromOptions (provider/options :key))
+(let [opts (provider/options)] (GenericReturns/valueFromOptions opts))
+(GenericReturns/valueFromOptions (provider/variadic :key 1))")
+        result (check/check-files [client provider] {})]
+    (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
+    (is (= ["String" "int" "String" "String"]
+           (mapv #(main/type-at result "client.clj" % 1) [4 5 6 7])))))
+
 (deftest reduce-kv-uses-java-map-key-and-value-classes
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn variables [] (System/getenv))")

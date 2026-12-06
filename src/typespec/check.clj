@@ -5367,6 +5367,14 @@
       false "clojure.lang.IPersistentVector"
       nil)))
 
+(defn- compiler-call-return-class [ctx callee argc]
+  (when-let [sym (guard-symbol ctx callee)]
+    (or (core/stdlib-return-class sym)
+        (let [env (:env ctx)
+              {:keys [parts pfile tagged?]} (get-in env [:vars sym])]
+          (when (and tagged? (stable-proof-var? env sym))
+            (env/compiler-return-class pfile parts argc))))))
+
 (defn- compiler-value-class [ctx node]
   (if-let [tag (env/tag-node node)]
     (env/hint-class (:file ctx) tag)
@@ -5404,8 +5412,7 @@
                       sym (:val callee)]
                   (if-let [class-sym (dotted-constructor-symbol sym)]
                     (t/resolve-class imports class-sym)
-                    (when (and (= :sym (:op callee)) (not (contains? (:locals ctx) sym)))
-                      (core/stdlib-return-class (env/resolve-sym (:file ctx) sym))))))))))))
+                    (compiler-call-return-class ctx callee (dec (count (:children node)))))))))))))
 
 (defn- local-callback [ctx node]
   {:ctx ctx :node node :bodies (fn-bodies node)

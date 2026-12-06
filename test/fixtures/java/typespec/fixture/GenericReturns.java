@@ -13,6 +13,15 @@ import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 
 public final class GenericReturns {
+
+    public static String valueFromOptions(java.util.Properties options) {
+        return "properties";
+    }
+
+    public static int valueFromOptions(java.util.Map<?, ?> options) {
+        return 42;
+    }
+
     public static @Nullable String nullableText;
     public static @NonNull String presentText = "ready";
     public @Nullable String nullableLabel;

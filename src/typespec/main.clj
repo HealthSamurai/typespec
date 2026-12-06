@@ -45,21 +45,23 @@
 (defn- config-snapshot
   ([root] (config-snapshot root nil))
   ([root path]
-   (let [file (local-file root (or path "typespec.edn"))
-         read-config (fn []
-                       (let [{:keys [text sha256]} (edits/read-source file)]
-                         {:data (edn/read-string text) :sha256 sha256 :file (str file)}))]
-     (if path
+   (let [file (local-file root (or path "typespec.edn"))]
+     (if (or path (.exists file))
        (try
-         (let [{:keys [data] :as snapshot} (read-config)]
+         (let [{:keys [text sha256]} (edits/read-source file)
+               eof (Object.)
+               reader (java.io.PushbackReader. (java.io.StringReader. text))
+               opts {:eof eof}
+               form (edn/read opts reader)
+               data (if (and (nil? path) (identical? eof form)) {} form)]
            (when-not (map? data)
              (throw (ex-info "expected an EDN map" {})))
-           snapshot)
+           (when-not (identical? eof (edn/read opts reader))
+             (throw (ex-info "expected a single EDN map" {})))
+           {:data data :sha256 sha256 :file (str file)})
          (catch Exception e
            (throw (ex-info (str "cannot read config " file " (" (ex-message e) ")") {::usage-error true} e))))
-       (if (.exists file)
-         (read-config)
-         {:data {} :file (str file)})))))
+       {:data {} :file (str file)}))))
 
 (defn load-config [root] (:data (config-snapshot root)))
 

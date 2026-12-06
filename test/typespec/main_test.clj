@@ -76,6 +76,14 @@
                             (check {:config-file "profiles/strict.edn"})))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot read config .*missing.edn"
                             (check {:config-file "missing.edn"})))
+      (spit default "[:invalid]")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot read config .*typespec.edn.*expected an EDN map"
+                            (check {})))
+      (spit default "{:paths [\"src\"]} []")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot read config .*typespec.edn.*expected a single EDN map"
+                            (check {})))
+      (spit default "; use default paths\n")
+      (is (= 0 (first (check {}))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
 (deftest checking-many-files-keeps-reader-errors-and-file-order

@@ -55,6 +55,13 @@
        (every? #{:shape :ret :loop?} (keys contract))
        (boolean? (:loop? contract false))))
 
+(defn- named-function-body-definition? [contract]
+  (and (map? contract) (= :named-function-body (:shape contract))
+       (every? #{:shape :namespace-prefix? :option-keys} (keys contract))
+       (boolean? (get contract :namespace-prefix? false))
+       (set? (get contract :option-keys #{}))
+       (every? keyword? (:option-keys contract))))
+
 (defn- expression-args-definition? [contract]
   (and (map? contract) (= :expression-args (:shape contract))
        (every? #{:shape :ret :sig :evaluation} (keys contract))
@@ -1219,7 +1226,7 @@
                   (= {:shape :methodical-defmethod} contract)
                   (malli-definition? contract) (malli-method-definition? contract)
                   (setting-definition? contract) (endpoint-definition? contract)
-                  (arglists-definition? contract))
+                  (arglists-definition? contract) (named-function-body-definition? contract))
               (assoc acc sym contract)
               (deferred-body-definition? contract)
               (assoc acc sym (cond-> contract (contains? contract :ret) (update :ret parse)))
@@ -1253,6 +1260,7 @@
                                    " {:shape :setting-accessors :read-types? boolean},"
                                    " {:shape :malli-defendpoint :read-schemas? boolean :registry-def qualified/symbol :coerce-nil-maps? boolean},"
                                    " {:shape :deferred-body :ret type :loop? boolean},"
+                                   " {:shape :named-function-body :namespace-prefix? boolean :option-keys #{keywords}},"
                                    " or {:shape :expression-args :ret type} / {:shape :expression-args :sig signature},"
                                    " with optional :evaluation :eager or :conditional") {})))
             (catch Exception e
@@ -1292,6 +1300,30 @@
        :patterns patterns
        :options (drop binding-count forms)
        :body (drop (inc leading-count) args)})))
+
+(defn named-function-body
+  "Read the lexical function and evaluated options of a macro with a separate public result."
+  [[target & forms] {:keys [namespace-prefix? option-keys]}]
+  (when (and (= :sym (:op target)) (simple-symbol? (:val target)))
+    (let [forms (if (= :str (:op (first forms))) (next forms) forms)
+          prefix (first forms)
+          forms (if (and namespace-prefix? (= :sym (:op prefix)) (simple-symbol? (:val prefix)))
+                  (next forms) forms)
+          [options body] (loop [remaining forms options []]
+                           (let [[key value & more] remaining]
+                             (if (and (= :kw (:op key)) (contains? option-keys (:val key)) value)
+                               (recur more (conj options value))
+                               [options remaining])))
+          clause-params (if (= :vector (:op (first body)))
+                          [(first body)]
+                          (when (every? #(= :list (:op %)) body)
+                            (map (comp first :children) body)))]
+      (when (and (seq clause-params)
+                 (every? (fn [params]
+                           (and (= :vector (:op params))
+                                (s/valid? :clojure.core.specs.alpha/param-list (parse/node->data params))))
+                         clause-params))
+        {:options options :function (into [{:op :sym :val 'clojure.core/fn} target] body)}))))
 
 (defn methodical-method
   "Parse the default Methodical primary and auxiliary method declarations."

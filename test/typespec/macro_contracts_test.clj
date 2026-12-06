@@ -24,6 +24,27 @@
                       {:macro-contracts cs})))
 (defn codes [r] (set (map :code (:diagnostics r))))
 
+(deftest named-function-macro-contract-checks-lexical-implementations
+  (let [implementation (parse/parse-string "dispatch/api.clj" "(ns dispatch.api) (defmacro define [& forms] nil)")
+        facade (parse/parse-string "dispatch/facade.clj" "(ns dispatch.facade (:require [dispatch.api] [potemkin :as p]))
+(p/import-vars [dispatch.api define])")
+        source "(ns app (:require [dispatch.facade :as d]))
+(d/define local-step \"Two arities.\" enterprise.steps
+  ([] (local-step 1))
+  ([n] (if (int? n) (recur (inc n)) (inc \"wrong\"))))
+(d/define with-options :feature :test :fallback (inc \"wrong option\")
+  ([{:keys [x]}] (if (int? x) (inc x) 0)))
+(d/define malformed :unknown :test [n] (inc \"opaque\"))
+(d/define invalid-tail foo (inc \"opaque\"))
+(let [define str] (define 42))"
+        config '{dispatch.api/define {:shape :named-function-body :namespace-prefix? true
+                                      :option-keys #{:feature :fallback}}}
+        result (check/check-files [(parse/parse-string "app.clj" source) implementation facade]
+                                  {:macro-contracts config})]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [7 "TSP7032"] [8 "TSP7032"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
 (deftest deferred-body-macro-results-are-independent-of-the-delayed-body
   (let [source "(ns app (:require [deferred.api :as d]))
 (let [^String value \"ready\"] (d/submit (inc value)))

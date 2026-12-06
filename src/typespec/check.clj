@@ -5641,7 +5641,7 @@
 
 (declare ^:private check-return!)
 
-(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader?]} contracts]
+(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? ::map-key-origin]} contracts]
   (binding-syntax! ctx params true)
   (check-primitive-arity! ctx params fixed rest)
   (check-tag-resolution! ctx params :return)
@@ -5665,6 +5665,11 @@
                          bound))
                      (dissoc ctx ::binding-stop) fixed)
         c (cond-> c (and reader? (seq ptypes)) (bind '% (first ptypes)))
+        c (if map-key-origin
+            (let [names (cond-> [(:val (first fixed))] reader? (conj '%))]
+              (update c ::present-map-keys (fnil into #{})
+                      (map #(vector map-key-origin (get-in c [:binding-ids %])) names)))
+            c)
         rest-of (when (and rest (not kwargs))
                   (if (seq contracts)
                     (apply t/union (mapcat #(concat (drop (count fixed) (:params %))
@@ -5793,9 +5798,12 @@
 
 (defn- infer-callback [ctx node expected & [options]]
   (let [[prepared-node prepared-bodies] (::callback-bodies ctx)
+        [key-callback map-key-origin] (::map-key-callback ctx)
         prepared (when (identical? node prepared-node) prepared-bodies)
         bodies (or (:bodies options) prepared (fn-bodies node))
-        ctx (if prepared (dissoc ctx ::callback-bodies) ctx)
+        ctx (cond-> ctx
+              prepared (dissoc ::callback-bodies)
+              key-callback (dissoc ::map-key-callback))
         targets (:arities expected)
         target (first targets)
         branch (first bodies)]
@@ -5804,7 +5812,16 @@
              (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node)))))
              (nil? (:rest branch)) (nil? (:rest target))
              (= (count (:fixed branch)) (count (:params target))))
-      (let [arity (infer-fn-branch (dissoc ctx :recur-target :load-time?) branch [target])]
+      (let [parameter (first (:fixed branch))
+            map-key-origin (when (and (identical? node key-callback) (= 1 (count (:fixed branch)))
+                                      (= :sym (:op parameter)) (empty? (:directives parameter))
+                                      (not (env/tag-node parameter))
+                                      ;; recur can bind the callback parameter to an unrelated key.
+                                      (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
+                                                (tree-seq (comp seq :children) :children node)))
+                             map-key-origin)
+            branch (cond-> branch map-key-origin (assoc ::map-key-origin map-key-origin))
+            arity (infer-fn-branch (dissoc ctx :recur-target :load-time?) branch [target])]
         (with-meta {:t :fn :arities [arity]} {::t/dispatch true ::t/native-closure true}))
       (infer-dispatched-callback ctx node expected bodies options))))
 
@@ -11204,6 +11221,12 @@
         (unsupported-lookup-member? member get-lookup-classes)) :fallback
     :else :other))
 
+(defn- persistent-map-of-members? [members]
+  (and (some #(= :map-of (:t %)) members)
+       (every? #(or (#{:nil :never} (:t %))
+                    (and (= :map-of (:t %)) (not (:java-map-classes %))))
+               members)))
+
 (defn- checked-get [ctx source-node key-node source-type key-type not-found]
   (let [env (:env ctx)
         source (eff ctx source-type)
@@ -11213,6 +11236,10 @@
     (t/with-assumption
      (cond
        (some #{t/never} [source key-type not-found]) t/never
+       (and (seq (::present-map-keys ctx)) (not (:guards-disabled? ctx))
+            (contains? (::present-map-keys ctx) (local-index-pair ctx source-node key-node))
+            (persistent-map-of-members? members))
+       (read-map-of ctx source key-type t/never)
        (= #{:indexed} kinds)
        (or (read-indexed-position-ranges ctx 'clojure.core/get source-node key-node key-type members not-found)
            (read-indexed-get ctx members key-type not-found))
@@ -16445,6 +16472,17 @@
                                                 (:body branch))))))]
           (when (guards/useful? plan) #(guards/split env plan %)))))))
 
+(defn- keys-source-binding [ctx node]
+  (when (and (= :list (:op node)) (= 2 (count (:children node)))
+             (not (:guards-disabled? ctx)) (empty? (:directives node)) (not (env/tag-node node)))
+    (let [[head source] (:children node)]
+      (when (and (= 'clojure.core/keys (guard-symbol ctx head))
+                 (empty? (:directives head)) (not (env/tag-node head)) (not (env/tag-node source))
+                 (stable-collection-callable? ctx 'clojure.core/keys))
+        (when-let [map-local (plain-local ctx source)]
+          (when (persistent-map-of-members? (t/members (:env ctx) (get-in ctx [:locals map-local])))
+            (get-in ctx [:binding-ids map-local])))))))
+
 (defn- apply-predicate
   ([ctx f el narrow?] (apply-predicate ctx f el narrow? nil))
   ([ctx f el narrow? prepared-split]
@@ -16545,7 +16583,11 @@
                   t/unknown)
               (let [normalize (if (:guards-disabled? ctx) identity #(or (map-entry-sequence %) %))
                     members (map normalize (t/members (:env ctx) source))
-                    summary (sequence-summary ctx source (fn [context member] (elem-type context (normalize member))))]
+                    summary (sequence-summary ctx source (fn [context member] (elem-type context (normalize member))))
+                    map-key-origin (when (#{'filter 'filterv} head) (keys-source-binding ctx coll))
+                    ctx (cond-> ctx
+                          (and map-key-origin (stable-collection-callable? ctx (symbol "clojure.core" (name head))))
+                          (assoc ::map-key-callback [f map-key-origin]))]
                 (filtered-result ctx kind source (not= 'remove head) members summary f)))))))))
 
 (defmethod special 'clojure.set/select [ctx node _]
@@ -19702,7 +19744,12 @@
                 (do (infer-transducer-construction ctx second-arg) t/never)
                 (let [unwrapped-initial? (and (not (t/assumption target))
                                               (= t/never (second (ordered-reduction-parts ctx target))))
-                      context (assoc ctx :transducer-consumer 'into :transducer-unwrapped-initial? unwrapped-initial?)
+                      map-key-origin (keys-source-binding ctx from)
+                      context (cond-> (assoc ctx :transducer-consumer 'into :transducer-unwrapped-initial? unwrapped-initial?)
+                                (and map-key-origin (= 'filter (transducer-head ctx second-arg))
+                                     (stable-collection-callable? ctx 'clojure.core/into)
+                                     (stable-collection-callable? ctx 'clojure.core/transduce))
+                                (assoc ::map-key-callback [(second (:children second-arg)) map-key-origin]))
                       input (transducer-source ctx from (eff ctx source) unwrapped-initial?)
                       output (some-> (apply-transducer context second-arg input)
                                      (assoc :node second-arg))

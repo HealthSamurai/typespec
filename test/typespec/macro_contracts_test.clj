@@ -2057,6 +2057,30 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest filters-can-look-up-keys-from-the-same-persistent-map
+  (let [source (parse/parse-string
+                "api.clj"
+                "(ns api (:require [malli.experimental :as m]))
+(m/defn matching [labels :- [:map-of [:maybe :keyword] :string]]
+  [(filter (fn [k] (subs (get labels k) 0)) (keys labels))
+   (filterv #(subs (get labels %1) 0) (keys labels))
+   (into #{} (filter #(subs (get labels %) 0)) (keys labels))
+   (filter (fn [k] (let [labels (dissoc labels k)] (subs (get labels k) 0))) (keys labels))
+   (filter (fn [k] (let [k :unrelated] (subs (get labels k) 0))) (keys labels))
+   (filter (fn [k] (if k (recur nil) (subs (get labels k) 0))) (keys labels))
+   (into #{} (comp (map (constantly :unrelated)) (filter #(subs (get labels %) 0))) (keys labels))])
+(m/defn nullable [labels :- [:map-of :keyword [:maybe :string]]]
+  (filter #(subs (get labels % \"fallback\") 0) (keys labels)))
+(m/defn different-maps [wanted :- [:map-of :keyword :string] inputs :- [:map-of :keyword :string]]
+  (filter #(subs (get wanted %) 0) (keys inputs)))")
+        opts {:strict-nil true
+              :macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        issues (:diagnostics (check/check-files [source] opts))]
+    (is (= [[6 "TSP2531"] [7 "TSP2531"] [8 "TSP2531"] [9 "TSP2531"]
+            [11 "TSP2531"] [13 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-collection-annotations-preserve-min-and-max
   (let [source (parse/parse-string
                  "api.clj"

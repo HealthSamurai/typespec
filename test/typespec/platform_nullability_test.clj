@@ -314,3 +314,19 @@
     (is (= [["iterators.clj" 8 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+
+(deftest java-time-and-current-thread-prove-only-documented-results
+  (let [source (parse/parse-string "runtime.clj" "(ns runtime
+  (:import [java.time Clock Instant Duration ZoneOffset] [java.util Date]))
+(.isInterrupted (Thread/currentThread))
+(.getTime (Date/from (.plusSeconds (Instant/now) 10)))
+(.getEpochSecond (.plus (Instant/now (Clock/systemUTC)) (Duration/ofSeconds 1)))
+(.getEpochSecond (.instant (Clock/fixed Instant/EPOCH ZoneOffset/UTC)))
+(.getName (.getThreadGroup (Thread.)))
+(.getResource (.getContextClassLoader (Thread/currentThread)) \"config.edn\")")]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [result (check/check-files [source] opts)]
+        (is (= [["runtime.clj" 7 "TSP2531" nil] ["runtime.clj" 8 "TSP2531" nil]]
+               (mapv issue (filter #(= :error (:severity %)) (:diagnostics result))))
+            (pr-str (:diagnostics result)))))))

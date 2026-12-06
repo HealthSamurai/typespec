@@ -127,6 +127,20 @@
                     ["java.lang.String" "java.security.Provider"]}}
    java.text.DateFormat
    {"parse" #{["java.lang.String"]}}
+   Thread
+   {"currentThread" #{[]}}
+   java.time.Clock
+   {"systemUTC" #{[]}
+    "systemDefaultZone" #{[]}
+    "system" #{["java.time.ZoneId"]}
+    "fixed" #{["java.time.Instant" "java.time.ZoneId"]}
+    "instant" #{[]}}
+   java.time.Instant
+   {"now" #{[] ["java.time.Clock"]}
+    "plus" #{["java.time.temporal.TemporalAmount"] ["long" "java.time.temporal.TemporalUnit"]}
+    "plusSeconds" #{["long"]}}
+   java.util.Date
+   {"from" #{["java.time.Instant"]}}
    java.time.format.DateTimeFormatter
    {"ofPattern" #{["java.lang.String"] ["java.lang.String" "java.util.Locale"]}
     "ofLocalizedTime" #{["java.time.format.FormatStyle"]}
@@ -480,6 +494,8 @@
     ["java.lang.System" "getProperty" ["java.lang.String"]]
     ["java.util.Properties" "getProperty" ["java.lang.String"]]
     ["java.lang.Class" "getResource"]
+    ["java.lang.Thread" "getContextClassLoader"]
+    ["java.lang.Thread" "getThreadGroup"]
     ["java.text.DateFormat" "parse" ["java.lang.String" "java.text.ParsePosition"]]
     ["java.util.regex.Matcher" "group"]})
 

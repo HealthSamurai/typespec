@@ -106,7 +106,8 @@
     (when (empty? public)
       (export-error! nil (str "namespace " namespace " has no public signatures to export")))
     (doseq [[sym entry] public]
-      (when-not (and (:parts entry) (not= false (:complete? entry)) (empty? (:contract-gaps entry)))
+      (when-not (and (:parts entry) (not= false (:complete? entry)) (empty? (:contract-gaps entry))
+                     (not (contains? (:typespec.check/dependency-paths env) (:file entry))))
         (export-error! entry (str "public declaration " sym " has no complete checked implementation"))))
     (let [entries (concat public (map #(vector % (get specs %)) used))
           serialized (mapv (fn [[name entry]]

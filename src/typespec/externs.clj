@@ -6,6 +6,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [typespec.classpath-resources :as resources]
             [typespec.contract-exports :as exports]
             [typespec.parse :as parse]
             [typespec.types :as t]
@@ -67,45 +68,6 @@
                         (partition 2 (:children form)))]
     [entries locations]))
 
-(defn- valid-resource? [resource]
-  (and (string? resource)
-       (boolean (re-matches #"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*" resource))
-       (not-any? #{"." ".."} (.split ^String resource "/"))))
-
-(defn- local-file [uri]
-  (let [uri (java.net.URI. uri)]
-    (when-not (and (= "file" (.getScheme uri))
-                   (nil? (.getAuthority uri)) (nil? (.getQuery uri))
-                   (nil? (.getFragment uri)))
-      (throw (ex-info "extern resource must be a local file or local JAR" {})))
-    (io/file uri)))
-
-(defn- read-resource [resource]
-  ;; Enumerate, never take the classloader's first match. Do not invoke URL handlers:
-  ;; even a jar: URL can wrap an HTTP URL or a custom protocol.
-  (let [urls (vec (enumeration-seq (.getResources (clojure.lang.RT/baseLoader) resource)))]
-    (when-not (= 1 (count urls))
-      (throw (ex-info (if (empty? urls) "extern resource not found on classpath"
-                         (str "duplicate extern resource: " (count urls) " classpath entries")) {})))
-    (let [^java.net.URL url (first urls)
-          address (.toExternalForm url)]
-      (case (.getProtocol url)
-        "file" (read-map (local-file address))
-        "jar" (let [separator (.indexOf address "!/")]
-                (when (neg? separator) (throw (ex-info "invalid local JAR resource URL" {})))
-                (let [jar (local-file (subs address 4 separator))
-                      entry (.getPath (java.net.URI. (str "file:/" (subs address (+ separator 2)))))]
-                  (when-not (= (str "/" resource) entry)
-                    (throw (ex-info "JAR resource entry does not match requested name" {})))
-                  (with-open [jf (java.util.jar.JarFile. jar)]
-                    (let [entries (filter #(= resource (.getName ^java.util.jar.JarEntry %))
-                                          (enumeration-seq (.entries jf)))]
-                      (when-not (= 1 (count entries))
-                        (throw (ex-info "missing or duplicate entry in extern JAR" {})))
-                      (with-open [stream (.getInputStream jf (first entries))]
-                        (read-map stream))))))
-        (throw (ex-info "extern resource must be a local file or local JAR" {}))))))
-
 (defn- project-file [root path]
   (let [file (io/file path)]
     (if (.isAbsolute file) file (io/file root path))))
@@ -153,7 +115,7 @@
         resources (:extern-resources cfg [])
         policy (:externs-core cfg :error)
         files-valid? (and (vector? paths) (every? string? paths))
-        resources-valid? (and (vector? resources) (every? valid-resource? resources))
+        resources-valid? (and (vector? resources) (every? resources/relative-name? resources))
         valid? (and files-valid? resources-valid?)
         sidecars (namespace-sidecars root files)
         inputs (when valid?
@@ -180,7 +142,7 @@
                    (throw (ex-info (str "sidecar has several namespace owners " (pr-str (sort owners))) {})))
                  (let [[wire locations] (case kind
                                              :sidecar (read-sidecar f)
-                                             :resource [(read-resource name)]
+                                             :resource [(resources/read-local name "extern" read-map)]
                                              [(read-map f)])
                        bundle (checked-bundle wire cfg path)
                        entries (if bundle (:declarations bundle) wire)

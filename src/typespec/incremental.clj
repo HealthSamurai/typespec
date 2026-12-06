@@ -102,7 +102,7 @@
 
 (defn- global-dependencies? [files opts]
   (or (some #(let [value (get opts %)] (if (coll? value) (seq value) value))
-            [:macro-contracts :lint-as :guards :validated-specs :associated-types :externs :extern-resources])
+            [:macro-contracts :lint-as :guards :validated-specs :associated-types :externs :extern-resources :dependency-sources])
       ;; Automatically loaded sidecars can refer to source Specs without any
       ;; corresponding namespace token in the source files.
       (some #(seq (get-in opts [:extern-contracts %])) [:vars :specs :schema-specs])

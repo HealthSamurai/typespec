@@ -370,6 +370,14 @@ Use `:extern-pins` to require an expected SHA-256 and optionally a target Clojur
 
 Set `:externs ["typespec/externs/db.edn"]` in `typespec.edn` to load this file as EDN. `:extern-resources` loads a named classpath resource. [Externs and exports](../features/F710-externs-and-exports.md)
 
+When a dependency ships Clojure source, `:dependency-sources` makes its declarations available to project callers.
+
+```edn
+{:dependency-sources ["next/jdbc.clj" "next/jdbc/specs.clj"]}
+```
+
+Each name selects one local `.clj` or `.cljc` resource on the checker's JVM classpath. Typespec reads its namespace, Vars, types, and macro declarations without loading the namespace. A local project namespace takes precedence. The check reports diagnostics for project code and errors reading the selected resources. Dependency function bodies are outside the project check. Incremental reports are invalidated when the selected resource bytes change.
+
 ---
 
 ## 6. Escape hatches and trust

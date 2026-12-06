@@ -55,8 +55,8 @@
 (defn- compute-checker-version []
   (fingerprint
    [(mapv checker-resource-fingerprint
-          ["baseline.clj" "check.clj" "contract_diff.clj" "contract_exports.clj" "contract_sources.clj"
-           "core_types.clj" "coverage.clj" "destructuring.clj" "env.clj" "associated.clj" "edits.clj"
+          ["baseline.clj" "check.clj" "classpath_resources.clj" "contract_diff.clj" "contract_exports.clj" "contract_sources.clj"
+           "core_types.clj" "coverage.clj" "dependency_sources.clj" "destructuring.clj" "env.clj" "associated.clj" "edits.clj"
            "effects.clj" "externs.clj" "guards.clj" "incremental.clj" "java.clj" "length.clj"
            "literals.clj" "macro_contracts.clj" "main.clj" "parse.clj" "project_contracts.clj"
            "recursive_types.clj" "refinements.clj" "schema_provider.clj" "solver.clj" "source_tree.clj" "spec_conform.clj"

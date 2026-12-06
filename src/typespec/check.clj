@@ -20397,10 +20397,11 @@
           (when (<= 1 (count keys) 64) keys))))))
 
 (defn- multimethod-snapshot-issue! [opts site code reason message related]
-  (let [ctx {:opts opts :file {:file (:file site)}}]
-    (coverage/uncovered! ctx site reason)
-    (when (#{:warning :error} (get-in opts [:levels (symbol code)]))
-      (report! ctx site code message :severity :warning :reasons #{reason} :related related))))
+  (when-not (contains? (::dependency-paths opts) (:file site))
+    (let [ctx {:opts opts :file {:file (:file site)}}]
+      (coverage/uncovered! ctx site reason)
+      (when (#{:warning :error} (get-in opts [:levels (symbol code)]))
+        (report! ctx site code message :severity :warning :reasons #{reason} :related related)))))
 
 (defn- check-multimethod-snapshots! [env opts]
   (when (or coverage/*state*
@@ -22312,7 +22313,10 @@
 (defn- check-files-with-class-resolutions
   [files opts]
   (cancellation/checkpoint!)
-  (let [source-files (env/expand-wildcard-refers files)
+  (let [dependency-files (::dependency-files opts)
+        dependency-paths (into #{} (map :file) dependency-files)
+        dependency-site? (comp dependency-paths :file)
+        source-files (env/expand-wildcard-refers (if (seq dependency-files) (into (vec files) dependency-files) files))
         validations (when (set? (:validated-specs opts)) (:validated-specs opts))
         files (cond->> source-files
                 (true? (:brands opts)) (mapv #(assoc % :brands true))
@@ -22334,6 +22338,10 @@
                                                              (when valid-selectors? instance-selectors))
         [env0 env-diags] (env/build files (:extern-contracts opts)
                                    (cond-> opts (::capture-references opts) (assoc ::env/capture-reference-declarations true)))
+        all-files files
+        files (if (seq dependency-paths) (filterv (complement dependency-site?) files) files)
+        source-files (if (seq dependency-paths) (filterv (complement dependency-site?) source-files) source-files)
+        env-diags (if (seq dependency-paths) (remove dependency-site? env-diags) env-diags)
         _ (cancellation/checkpoint!)
         built-in? #(or (contains? (:import-forwarders env0) %) (built-in-special? %))
         compiled (macros/compile-contracts (get opts :macro-contracts {}) env0 built-in?)
@@ -22353,14 +22361,15 @@
                          :malli-registries malli-registries
                          :assert-mode (:assert-mode opts)
                          :strict-nil (boolean (:strict-nil opts))
-                         :nss (set (map :ns files)))
+                         :nss (set (map :ns all-files)))
         guard-env (assoc guard-env :normal-guards (compile-normal-guards guard-env))
         effects? (effects/active? files opts)
         type-query (::type-query opts)
         body-files (when (and type-query (not effects?)) (::body-files opts))
         cache (when-not effects? (::body-cache opts))
         guard-result (compile-guards guard-env opts cache)
-        env (assoc guard-env :guards (:guards guard-result))
+        env (cond-> (assoc guard-env :guards (:guards guard-result))
+              (seq dependency-paths) (assoc ::dependency-paths dependency-paths))
         selected-key (when (and type-query (or (::capture-definitions opts) (::capture-references opts)))
                        (let [{:keys [file row col]} type-query
                              source (some #(when (= file (:file %)) %) source-files)]
@@ -22394,7 +22403,7 @@
               *rets* (atom {})]
       (when (and *definitions* spec-entry)
         (add-definition! :spec selected-key spec-entry))
-      (check-multimethod-snapshots! env opts)
+      (check-multimethod-snapshots! env (cond-> opts (seq dependency-paths) (assoc ::dependency-paths dependency-paths)))
       (doseq [f files
               :when (or (nil? body-files) (contains? body-files (:file f)))]
         (cancellation/checkpoint!)
@@ -22412,7 +22421,7 @@
               (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts))))))
       (cancellation/checkpoint!)
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
-            _ (when effect-result (swap! *diags* into (:diagnostics effect-result)))
+            _ (when effect-result (swap! *diags* into (remove dependency-site?) (:diagnostics effect-result)))
             forbidden (into #{} (map str) (:forbid-ignore opts))
             {:keys [valid invalid] ignore-count :count} (collect-ignores files forbidden)
             {::keys [escape-sites] :as trust} @*trust*
@@ -22462,11 +22471,17 @@
                                                                          (::include-reference-declaration opts)))
           (and *callables* (= 1 (count @*callables*))) (assoc ::callable (first @*callables*))
           (pos? suppressed) (assoc :suppressed-warnings suppressed)
-          effect-result (assoc :effects (:report effect-result))
+          effect-result (assoc :effects (if (seq dependency-paths)
+                                           (update (:report effect-result) :functions #(filterv (complement dependency-site?) %))
+                                           (:report effect-result)))
           (seq scopes) (assoc :strict-namespaces scopes)
           cache-result (assoc ::body-cache @cache-result)
           coverage/*state* (assoc :coverage
-                                  (coverage/report @coverage/*state* env
+                                  (coverage/report @coverage/*state*
+                                                   (cond-> env
+                                                     (seq dependency-paths)
+                                                     (-> (update :spec-gaps #(remove dependency-site? %))
+                                                         (update :protocol-gaps #(remove dependency-site? %))))
                                                    (cond-> {:strict (boolean (:strict opts)) :strict-nil (boolean (:strict-nil opts))
                                                             :strict-namespaces (mapv #(select-keys % [:namespace :mode]) scopes)}
                                                      (#{:enabled :disabled} (:assert-mode opts)) (assoc :assert-mode (:assert-mode opts))

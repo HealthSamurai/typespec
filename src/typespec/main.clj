@@ -6,6 +6,7 @@
             [clojure.string :as str]
             [typespec.baseline :as baseline]
             [typespec.cancellation :as cancellation]
+            [typespec.dependency-sources :as dependency-sources]
             [typespec.edits :as edits]
             [typespec.effects :as effects]
             [typespec.parse :as parse]
@@ -55,13 +56,14 @@
                                           :type t/stable-binder-ids)]))
                         entries))
         deps (io/file root "deps.edn")]
-    {:paths (vec (sort (distinct paths)))
-     :config (dissoc cfg :paths :baseline :audit-ignores :track-uses :incremental
-                     ::check/diagnostics-only ::check/capture-refinements ::check/capture-definitions
-                     ::check/capture-callables ::capture-sources ::source-overrides ::edit-context)
-     :deps (when (.isFile deps) (baseline/fingerprint (slurp deps)))
-     :externs (baseline/fingerprint (cond-> [(entries (:vars externs)) (entries (:specs externs))]
-                                     (seq (:schema-specs externs)) (conj (entries (:schema-specs externs)))))}))
+    (cond-> {:paths (vec (sort (distinct paths)))
+             :config (dissoc cfg :paths :baseline :audit-ignores :track-uses :incremental
+                             ::check/diagnostics-only ::check/capture-refinements ::check/capture-definitions
+                             ::check/capture-callables ::capture-sources ::source-overrides ::edit-context ::dependency-fingerprints)
+             :deps (when (.isFile deps) (baseline/fingerprint (slurp deps)))
+             :externs (baseline/fingerprint (cond-> [(entries (:vars externs)) (entries (:specs externs))]
+                                              (seq (:schema-specs externs)) (conj (entries (:schema-specs externs)))))}
+      (seq (::dependency-fingerprints cfg)) (assoc :dependency-sources (::dependency-fingerprints cfg)))))
 
 (defn- parse-coverage-file [file]
   (try
@@ -282,6 +284,10 @@
                           (not snapshot?) (not (:track-uses cfg)) (not coverage-files))
         report-cache? (and cli-report? incremental? (not buffers) (not location) (not parsed-sources)
                            (empty? overrides) (not (::edit-context cfg)) (not (effects/active? [] cfg)))
+        dependency-snapshots (dependency-sources/snapshots cfg)
+        dependency-fingerprints (dependency-sources/fingerprints dependency-snapshots)
+        cfg (cond-> cfg
+              (seq dependency-fingerprints) (assoc ::dependency-fingerprints dependency-fingerprints))
         cache-opts (dissoc cfg ::capture-sources)
         read-opts {:hash? (or incremental? (some? parsed-sources))
                    :capture-sources? capture-sources?
@@ -289,7 +295,7 @@
                                     (cond-> (if type-file #{type-file} #{})
                                       editor-query? (into (keys buffer-snapshots))))
                    :recover? (not (or (= :required snapshot-mode) (::edit-context cfg)))}
-        {:keys [inputs files contracts cache reader-diagnostics report]}
+        {:keys [inputs files contracts cache reader-diagnostics dependency-inputs report]}
         (incremental/with-module-fingerprint
          (and incremental? (not (effects/active? [] cfg)))
          (fn [module-prefetch]
@@ -314,20 +320,23 @@
                      reader-diagnostics (into [] (keep :diagnostic) inputs)
                      files (into [] (keep :source) (or coverage-files inputs))
                      _ (cancellation/checkpoint!)
+                     dependency-inputs (when (seq dependency-snapshots)
+                                         (dependency-sources/read-sources dependency-snapshots files))
                      contracts (or saved-contracts (load-project-contracts root cfg files))
-                     cache (when (and incremental? (empty? reader-diagnostics) (not (effects/active? files cfg)))
+                     cache (when (and incremental? (empty? reader-diagnostics) (empty? (:diagnostics dependency-inputs))
+                                      (not (effects/active? files cfg)))
                              (if report-cache?
                                (incremental/open-candidate candidate inputs cache-opts contracts module-prefetch
                                                            dependency-scan-cache)
                                (incremental/open-cache root check-cache-path inputs cache-opts contracts module-prefetch
                                                        decoded-cache dependency-scan-cache)))]
                  {:inputs inputs :files files :contracts contracts :cache cache
-                  :reader-diagnostics reader-diagnostics})))))]
+                  :reader-diagnostics reader-diagnostics :dependency-inputs dependency-inputs})))))]
     (cancellation/checkpoint!)
     (if report
       report
       (let [rel (project-relative root)
-              complete-snapshot? (and snapshot? (empty? reader-diagnostics))
+              complete-snapshot? (and snapshot? (empty? reader-diagnostics) (empty? (:diagnostics dependency-inputs)))
               policy-paths (when (or complete-snapshot? (::edit-context cfg)) (mapv rel roots))
               source-inputs (when capture-sources?
                               (into {} (keep (fn [{:keys [file source] :as input}]
@@ -341,14 +350,18 @@
                               (incremental/focused-component inputs (assoc cfg :extern-contracts contracts)
                                                              type-file dependency-scan-cache))
               checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
+                                                 (seq (:files dependency-inputs)) (assoc ::check/dependency-files (:files dependency-inputs))
                                                  location (assoc ::check/type-query (assoc location :file type-file))
                                                  focused-files (assoc ::check/body-files focused-files)
                                                  cache (assoc ::check/body-cache
                                                               (select-keys cache [:keys :previous :previous-guard-results]))
-                                                 (seq reader-diagnostics) (assoc ::check/reader-diagnostics reader-diagnostics)
+                                                 (or (seq reader-diagnostics) (seq (:diagnostics dependency-inputs)))
+                                                 (assoc ::check/reader-diagnostics (into reader-diagnostics (:diagnostics dependency-inputs)))
                                                  complete-snapshot? (assoc ::check/capture-trust-sites true)
                                                  coverage-files (assoc ::check/coverage-gaps
                                                                        (concat (keep :gap coverage-files)
+                                                                               (for [{:keys [file pos]} (:diagnostics dependency-inputs)]
+                                                                                 {:file file :pos pos :reason :unreadable-dependency-source})
                                                                                (for [path roots :when (not (.exists path))]
                                                                                  {:file (str path) :reason :missing-path})))))
               {:keys [reused] :as cache-result} (when cache (::check/body-cache checked))
@@ -412,7 +425,8 @@
         checked (check-project root paths cfg :required)]
     (when (zero? (:files checked))
       (throw (ex-info "cannot snapshot a project without source files" {})))
-    (::snapshot checked)))
+    (or (::snapshot checked)
+        (throw (ex-info "cannot snapshot a project with incomplete source inputs" {})))))
 
 (defn run-coverage [root paths opts]
   (:coverage (check-project root paths (assoc (merge (load-config root) opts)

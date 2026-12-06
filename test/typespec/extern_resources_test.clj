@@ -11,21 +11,23 @@
 
 (def resource "vendor/types.edn")
 
-(defn with-project [texts f]
-  (let [root (.toFile (Files/createTempDirectory "extern-resources-" (make-array FileAttribute 0)))
-        jars (mapv (fn [i text]
-                     (let [file (io/file root (str i ".jar"))]
-                       (with-open [out (JarOutputStream. (io/output-stream file))]
-                         (.putNextEntry out (JarEntry. resource))
-                         (.write out (.getBytes ^String text "UTF-8"))
-                         (.closeEntry out))
-                       file)) (range) texts)]
-    (try
-      ;; All data lives outside cwd; only these real JARs are visible to the loader.
-      (with-open [loader (URLClassLoader. (into-array URL (map #(.toURL (.toURI %)) jars)) nil)]
-        (with-bindings {clojure.lang.Compiler/LOADER loader}
-          (f root)))
-      (finally (doseq [file (reverse (file-seq root))] (.delete file))))))
+(defn with-project
+  ([texts f] (with-project resource texts f))
+  ([entry-name texts f]
+   (let [root (.toFile (Files/createTempDirectory "extern-resources-" (make-array FileAttribute 0)))
+         jars (mapv (fn [i text]
+                      (let [file (io/file root (str i ".jar"))]
+                        (with-open [out (JarOutputStream. (io/output-stream file))]
+                          (.putNextEntry out (JarEntry. entry-name))
+                          (.write out (.getBytes ^String text "UTF-8"))
+                          (.closeEntry out))
+                        file)) (range) texts)]
+     (try
+       ;; All data lives outside cwd; only these real JARs are visible to the loader.
+       (with-open [loader (URLClassLoader. (into-array URL (map #(.toURL (.toURI %)) jars)) nil)]
+         (with-bindings {clojure.lang.Compiler/LOADER loader}
+           (f root)))
+       (finally (doseq [file (reverse (file-seq root))] (.delete file)))))))
 
 (defn load-resource [root & [cfg]]
   (externs/load-contracts root (merge {:extern-resources [resource]} cfg)))
@@ -723,3 +725,53 @@
             (let [res (load-resource root)]
               (is (errors? res))
               (is (re-find #"duplicate entry" (-> res :diagnostics first :message))))))))))
+
+(deftest dependency-source-declarations-check-project-callers
+  (let [resource "vendor/dependency.cljc"
+        config {:dependency-sources [resource]}
+        vendor "(ns vendor.dependency (:require [clojure.spec.alpha :as s]))
+(throw (Exception. \"dependency namespace ran\"))
+#?(:clj (s/fdef label :args (s/cat :text string?) :ret string?))
+(defn label [text] (inc text))"
+        client "(ns app (:require [vendor.dependency :as dep]))
+(subs (dep/label \"okay\") 0)
+(dep/label :wrong)"]
+    (with-project resource [vendor]
+      (fn [root]
+        (let [src (io/file root "src/app.clj")]
+          (io/make-parents src)
+          (spit src client)
+          (let [result (main/run-check root nil config)]
+            (is (= 1 (:files result)))
+            (is (= [["src/app.clj" 3 "TSP2345"]]
+                   (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+                (pr-str (:diagnostics result)))
+            (is (= (str "classpath:" resource) (get-in result [:env :vars 'vendor.dependency/label :file])))
+            (is (nil? (find-ns 'vendor.dependency))))
+          (spit src "(ns app)")
+          (is (= ["TSP710-04"] (mapv :code (:diagnostics (main/run-emit root nil 'vendor.dependency config)))))
+          (spit src client)
+          (let [local (io/file root "src/vendor/dependency.cljc")]
+            (io/make-parents local)
+            (spit local "(ns vendor.dependency)
+(defn label {:t/sig '[keyword? :-> string?]} [text] (name text))")
+            (let [result (main/run-check root nil config)]
+              (is (= 2 (:files result)))
+              (is (= [["src/app.clj" 2 "TSP2345"]]
+                     (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
+                  (pr-str (:diagnostics result))))))))))
+
+(deftest dependency-source-input-errors
+  (let [resource "vendor/dependency.clj"
+        cases [[[] [resource] "TSP9006"]
+               [["(ns vendor.dependency)" "(ns vendor.dependency)"] [resource] "TSP9006"]
+               [["(ns vendor.dependency"] [resource] "TSP9005"]
+               [["(ns some.other)"] [resource] "TSP9005"]
+               [[] [resource resource] "TSP9004"]
+               [[] ["../dependency.clj"] "TSP9004"]]]
+    (doseq [[texts selected code] cases]
+      (with-project resource texts
+        (fn [root]
+          (let [{:keys [files diagnostics]} (main/run-check root nil {:dependency-sources selected})]
+            (is (zero? files))
+            (is (= [code] (mapv :code diagnostics)) (pr-str diagnostics))))))))

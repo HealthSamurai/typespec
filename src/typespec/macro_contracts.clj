@@ -62,10 +62,13 @@
        (malli-schema-options? contract)))
 
 (defn- keyword-options [nodes]
-  (when (even? (count nodes))
-    (let [pairs (partition 2 nodes)]
-      (when (every? #(= :kw (:op (first %))) pairs)
-        (into {} (map (fn [[key value]] [(:val key) value])) pairs)))))
+  (loop [remaining (seq nodes) options {}]
+    (if remaining
+      (let [key (first remaining)
+            values (next remaining)]
+        (when (and values (= :kw (:op key)))
+          (recur (next values) (assoc options (:val key) (first values)))))
+      options)))
 
 (defn- schema-options [node]
   (when (and (= :map (:op node)) (empty? (:directives node))

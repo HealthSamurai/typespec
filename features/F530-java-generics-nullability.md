@@ -107,6 +107,13 @@ Java `Stream<T>` тоже передаёт тип элемента через `.
 сохраняют проверенный индекс и его границы. Заведомо невозможный
 индекс или диапазон даёт `TSP330-02`, включая переполнение суммы.
 [Контракты Objects в JDK 21](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Objects.html)
+В строгом режиме результат успешных JDBC-вызовов `DataSource.getConnection`,
+`DriverManager.getConnection`, `Connection.createStatement`,
+`Connection.prepareStatement`, `Connection.prepareCall`, `Connection.getMetaData`
+и обоих вариантов `executeQuery` считается ненулевым.
+Для `Statement.getResultSet` и `Driver.connect` возможность `nil` сохраняется.
+[Контракт Connection](https://docs.oracle.com/en/java/javase/21/docs/api/java.sql/java/sql/Connection.html)
+[Контракт Statement](https://docs.oracle.com/en/java/javase/21/docs/api/java.sql/java/sql/Statement.html)
 `Future.get()` и `Future.get(long, TimeUnit)` используют известный тип
 успешного результата `future` или `future-call`. Совместимый hint
 `^Future` сохраняет его при вызове из другого namespace.

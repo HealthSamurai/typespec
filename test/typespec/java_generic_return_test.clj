@@ -2304,3 +2304,23 @@
     (is (every? #(= "client.clj" (:file %)) issues))
     (is (re-find #"java\.util\.zip\.ZipEntry" (:message (first errors))))
     (is (= "any?" (main/type-at result "client.clj" 8 34)))))
+
+(deftest documented-jdbc-methods-return-non-null-resources
+  (let [file (parse/parse-string "queries.clj" "(ns queries)
+(defn parameter-query [^javax.sql.DataSource source]
+  (when source
+    (with-open [conn (.getConnection source)
+                stmt (.prepareStatement conn \"SELECT 1\")
+                rows (.executeQuery stmt)]
+      (.getInt rows (int 1)))))
+(defn direct-query [^java.sql.Connection conn]
+  (when conn
+    (with-open [stmt (.createStatement conn) rows (.executeQuery stmt \"SELECT 1\")]
+      (.next rows))))
+(defn nullable-resources [^java.sql.Statement stmt ^java.sql.Driver driver]
+  (when stmt (.next (.getResultSet stmt)))
+  (when driver (.close (.connect driver \"jdbc:unknown\" (java.util.Properties.)))))")
+        errors (filter #(= :error (:severity %)) (:diagnostics (check/check-files [file] {:strict-nil true})))]
+    (is (= [[13 "TSP2531"] [14 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str errors))))

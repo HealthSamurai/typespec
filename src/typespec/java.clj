@@ -119,7 +119,24 @@
    java.time.format.DateTimeFormatterBuilder
    {"toFormatter" #{[] ["java.util.Locale"]}}
    String
-   {"subSequence" #{["int" "int"]}}})
+   {"subSequence" #{["int" "int"]}}
+   java.sql.DriverManager
+   {"getConnection" #{["java.lang.String"] ["java.lang.String" "java.util.Properties"]
+                      ["java.lang.String" "java.lang.String" "java.lang.String"]}}
+   javax.sql.DataSource
+   {"getConnection" #{[] ["java.lang.String" "java.lang.String"]}}
+   java.sql.Connection
+   {"createStatement" #{[] ["int" "int"] ["int" "int" "int"]}
+    "prepareStatement" #{["java.lang.String"] ["java.lang.String" "int"]
+                         ["java.lang.String" "[I"] ["java.lang.String" "[Ljava.lang.String;"]
+                         ["java.lang.String" "int" "int"] ["java.lang.String" "int" "int" "int"]}
+    "prepareCall" #{["java.lang.String"] ["java.lang.String" "int" "int"]
+                    ["java.lang.String" "int" "int" "int"]}
+    "getMetaData" #{[]}}
+   java.sql.Statement
+   {"executeQuery" #{["java.lang.String"]}}
+   java.sql.PreparedStatement
+   {"executeQuery" #{[]}}})
 
 (defn- with-signature-nullness [signature ^Executable executable]
   (try

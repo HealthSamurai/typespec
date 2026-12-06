@@ -1905,6 +1905,26 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str (:diagnostics result)))))
 
+(deftest malli-bare-positional-schemas-accept-zero-arguments
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn run :- :int [f :- [:=> :cat :int]] (f))
+(m/defn wrong [f :- [:=> :catn :int]] (f 1))
+(m/defn factory :- [:function [:=> :cat :string] [:=> [:cat :int] :int]]
+  [] (fn ([] \"none\") ([value] (inc value))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/run (constantly 8))
+(a/run (fn [value] value))
+(subs ((a/factory)) 0)
+(inc ((a/factory) 1))
+((a/factory) \"wrong\")")
+        result (check/check-files [client api]
+                                  {:macro-contracts
+                                   '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}})
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [["api.clj" 3 "TSP2554"] ["client.clj" 3 "TSP2554"] ["client.clj" 6 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) errors))
+        (pr-str (:diagnostics result)))))
+
 (deftest malli-fixed-arrow-types-check-callbacks-and-returned-functions
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [malli.experimental :as m]))

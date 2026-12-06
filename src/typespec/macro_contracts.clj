@@ -344,8 +344,13 @@
       (when (and (every? some? entries) (apply distinct? (map first entries)))
         (mapv second entries)))))
 
+(def ^:private malli-positional-tags #{:cat :catn})
+
 (defn- malli-sequence-expression? [node]
-  (and (= :vector (:op node)) (#{:cat :catn} (:val (first (:children node))))))
+  (case (:op node)
+    :kw (malli-positional-tags (:val node))
+    :vector (malli-positional-tags (:val (first (:children node))))
+    false))
 
 (defn- malli-position-types [read-schema elements]
   (when (some? elements)
@@ -601,7 +606,9 @@
                     (vswap! budget dec)
                     (case (:op node)
                       :kw (let [key (:val node)]
-                            (or (malli-builtin-types key) (read-named key seen depth)))
+                            (or (malli-builtin-types key)
+                                (when (malli-positional-tags key) (malli-positional-shape [[]]))
+                                (read-named key seen depth)))
                       :sym (or (malli-predicate-type context (:val node))
                                (when-let [key (source-schema-symbol context (:val node))]
                                  (read-named key seen depth)))

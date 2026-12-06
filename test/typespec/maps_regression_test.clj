@@ -3293,6 +3293,20 @@
       (is (= :mismatch (:status (t/contract-sub-result (t/prim :map) row))))
       (is (= :mismatch (:status (t/sub-result {:strict-nil true} optional-root row)))))))
 
+(deftest dictionaries-check-optional-row-fields-when-their-keys-overlap
+  (let [source (parse/parse-string "retries.clj" "(ns retries (:require [clojure.spec.alpha :as s]))
+(s/def ::retries nat-int?)
+(s/fdef call :args (s/cat :options (s/keys :opt-un [::retries])) :ret nat-int?)
+(defn call [options] (get options :retries 0))
+(s/fdef wrong :args (s/cat :options (s/map-of keyword? string?)) :ret nat-int?)
+(defn wrong [options] (call options))
+(s/fdef unrelated :args (s/cat :options (s/map-of string? string?)) :ret nat-int?)
+(defn unrelated [options] (call options))
+(s/fdef valid :args (s/cat :options (s/map-of keyword? nat-int?)) :ret nat-int?)
+(defn valid [options] (call options))")
+        errors (filter #(= :error (:severity %)) (:diagnostics (check/check-files [source] {})))]
+    (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) errors)) (pr-str errors))))
+
 (deftest unclassified-dictionary-entries-do-not-prove-closed-row-mismatches
   (let [row (assoc (map-type {} {:enabled (t/prim :boolean)})
                    :complete-keys? true :exact-keys? true)

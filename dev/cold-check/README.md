@@ -69,3 +69,29 @@ the following flags to the benchmark command.
 --baseline-jvm-arg=-XX:+UnlockExperimentalVMOptions --baseline-jvm-arg=-XX:-UseJVMCICompiler \
 --candidate-jvm-arg=-XX:+UnlockExperimentalVMOptions --candidate-jvm-arg=-XX:+UseJVMCICompiler
 ```
+
+Corretto 26.0.2.1 also supports a separate HotSpot AOT-cache comparison.
+Train the archive with the same absolute JAR and ordered classpath that
+the timed runs will use. Keep training outside the measurement series.
+
+```sh
+CP=$(cat /tmp/metabase.cp)
+"$JAVA_HOME/bin/java" -Xmx3072m -XX:AOTCacheOutput="$AOT" -cp "$JAR:$CP" \
+  typespec.main check --root "$METABASE" src/metabase --json --no-incremental \
+  --config dev/cold-check/metabase.edn > training.stdout 2> training.stderr
+```
+
+Use absolute paths for `JAR` and `AOT`. The training command exits with
+the checker status and prints archive assembly messages after the JSON.
+Compare the same JAR on both sides and enable the archive only for the
+candidate runs.
+
+```sh
+python3 dev/cold-check/bench.py "$METABASE" src/metabase "$JAR" "$JAR" /tmp/aot-run \
+  --config dev/cold-check/metabase.edn --classpath-file /tmp/metabase.cp --java "$JAVA_HOME/bin/java" \
+  --candidate-jvm-arg="-XX:AOTCache=$AOT" --candidate-jvm-arg=-XX:AOTMode=on
+```
+
+Repeat with a new output directory and `--strict-nil`. Each observation
+still starts a JVM and performs the full check. Rebuild the archive when
+the JAR, classpath, or Java installation changes.

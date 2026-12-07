@@ -318,6 +318,45 @@ JFR samples during those calls were concentrated in subtype checks of the
 `reduce` accumulator, especially required map fields and their collection
 types.
 
+### Structural subtype experiments
+
+Each trial compared with a fresh `94b914f` JAR and preserved the full CLI
+report and exit codes in both modes on both corpora.
+
+| Experiment | Metabase default, base → trial (s) | Metabase strict nil, base → trial (s) |
+|---|---:|---:|
+| Walk structural child sequences once | 19.27 → 20.04 | 19.50 → 19.57 |
+| Skip isolated proof reasons for a boolean result | 19.39 → 19.18 | 19.47 → 19.83 |
+| Reuse the per-field reason accumulator | 19.29 → 19.65 | 19.38 → 19.38 |
+
+The first trial slowed default checking. The other trials showed no paired
+speedup across modes. The diagnostic proof test distinguished a field with
+unknown type from the same map with an incompatible known sibling field.
+
+The input reader spent 2.49 s elapsed and 19.30 elapsed worker-seconds
+reading the 1,966 Metabase files. All eight workers were active for 2.27 s.
+A simulation holding per-file durations fixed estimated 2.484 s at the
+current batch size and 2.468 s with eight files per batch. This leaves
+little time to gain through changing the batch size alone.
+
+### HotSpot AOT-cache experiment
+
+Both sides used the same `94b914f` JAR on Corretto 26.0.2.1 with
+`-Xmx3072m`. The candidate loaded an 83 MiB AOT archive trained once on
+Metabase default. Archive generation took 22.98 s, outside the
+measurement series. Each timed process ran `check --json --no-incremental`.
+
+| Input | Mode | Default JVM (s) | AOT cache (s) | Default RSS (MiB) | AOT RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 20.16 | 15.34 | 2661 | 2702 |
+| Metabase | Strict nil | 20.06 | 15.12 | 2665 | 2704 |
+| data.json 2.5.2 | Default | 1.661 | 0.827 | 274 | 274 |
+| data.json 2.5.2 | Strict nil | 1.653 | 0.860 | 267 | 284 |
+
+Both modes on both corpora produced the same report bytes and exit codes.
+The archive stores JVM class and linkage data and method training profiles.
+It is tied to the trained JAR, ordered classpath and Java installation.
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar

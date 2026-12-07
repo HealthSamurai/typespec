@@ -108,3 +108,85 @@ The benchmark README gives the build, classpath and command lines. Keep each
 output directory. It contains the complete stdout and stderr per JVM,
 individual timings, peak RSS, exit codes, JDK, exact commands, JAR and
 report digests, and a manifest of all source and classpath inputs.
+
+## Checkpoint reproduction and body profile
+
+A fresh JAR from `f3625679c5cb4e4a640cb3ffe44f0349ea1a2b44` was built with
+Corretto 26.0.2.1. The Metabase revision, 1,966 source files, 21 classpath JARs
+and macro contracts matched the checkpoint inputs. The following ABBA runs
+used the historical `0ba835f` JAR and the rebuilt checkpoint at a 3072 MiB
+maximum heap.
+
+| Input | Mode | Historical (s) | f362567 (s) | Historical RSS (MiB) | f362567 RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Metabase | Default | 32.57 | 23.11 | 2679 | 2420 | 21,643 | 1 |
+| Metabase | Strict nil | 44.71 | 28.17 | 2718 | 2473 | 23,324 | 1 |
+| data.json 2.5.2 | Default | 2.28 | 2.06 | 282 | 275 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 2.08 | 1.97 | 293 | 277 | 91 | 1 |
+
+All reports matched byte for byte within their project and mode. The strict
+Metabase observations ranged from 23.35 to 55.59 s. Compare candidate
+performance with the checkpoint in the same measurement series.
+
+The phase agent on the unmodified checkpoint measured 12.36 s for the body
+phase and 73.43 elapsed worker-seconds. Reading and parsing took 2.72 s,
+environment building 1.34 s, and predicate proofs 2.29 s. The memo counters
+were 13,438 computations, 2,189 same-phase reuses and 737 reuses from guard
+validation.
+
+A separate instrumented JAR attributed 74.36 elapsed worker-seconds to chunks.
+The coordinator spent 9.34 s waiting for the next ordered chunk, 2.90 s replaying
+return events, and 0.18 s merging results and running publication bookkeeping
+outside those calls. Two forms took the sequential fallback, at 0.003 s
+combined. These intervals overlap the workers. The main thread ran 12,561
+non-identity comparisons in 2.31 s. Of those comparisons, 6,182 repeated the
+same ordered identity pair and took 1.34 s. That time measures the candidate
+work to remove from replay. The end-to-end effect depends on overlap and worker
+availability.
+
+| Function or arity | `var-type` in body phase | `var-type` in proof phase | Direct proof body | Regular body |
+|---|---:|---:|---:|---:|
+| `slackbot.streaming/collect-viz-blocks` | 3 | 0 | 0 | 1 |
+| `slackbot.streaming/send-dm-response` | 3 | 0 | 0 | 1 |
+| `agent-api.api/evaluate-external-query-to-live-query` | 2 | 0 | 0 | 1 |
+| `util.performance/reduce`, 6 parameters | 7 | 51 | 0 | 1 |
+| `serialization.protocol.mp/field-path` | 27 | 9 | 0 | 1 |
+| `metabot.tools.construct/field-ref-for-error` | 2 | 0 | 1 | 1 |
+
+The three quiet `collect-viz-blocks` evaluations took 1.26 exclusive
+worker-seconds (1.33 s including nested evaluations). The regular body took
+0.47 s. The six-parameter `reduce` body used 0.55 exclusive worker-seconds
+across 58 quiet inferences, mostly during guard validation. For
+`evaluate-external-query-to-live-query`, the 1.00 s regular evaluation
+included about 1.00 s of nested work. The coordinator waited 0.73 s for its
+chunk while an average of 6.07 of eight workers remained active. The next
+longest wait was 0.62 s for the chunk beginning at `slackbot/api.clj:151`,
+with 4.93 workers active on average. The longest individual form was
+`initial-page-state` at 1.15 s.
+
+### Publication experiment
+
+The experimental JAR cached successful comparisons by ordered object identity,
+only on the coordinator. It kept the comparison of class, metadata and
+iteration order and reused the answers across replay forks. The cache was
+local to one check and bounded at 8,192 pairs. The replay test also exercised
+an equal pair with distinct identities and a pair with the same type fields
+and different evidence. `clojure -M:test` passed 2,094 tests and 6,629
+assertions.
+
+| Metabase mode | Series | f362567 (s) | Cache (s) | f362567 RSS (MiB) | Cache RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Default | First | 22.04 | 21.99 | 2625 | 2595 |
+| Strict nil | First | 21.63 | 21.35 | 2672 | 2678 |
+| Default | Repeat | 21.02 | 20.59 | 2666 | 2676 |
+| Strict nil | Repeat | 21.62 | 21.16 | 2670 | 2671 |
+
+The first series also compared the data.json JARs in both modes. The default
+medians were 1.553 and 1.578 s, and the strict-nil medians were 1.529 and 1.536 s,
+respectively. The reports matched the checkpoint byte for byte and all exit codes agreed.
+
+In the detailed default profile, the new comparisons took 1.00 s, including
+0.003 s for repeated pairs. Total replay took 1.69 s compared with 2.90 s.
+The two sequential fallback forms remained. The CLI medians moved by
+0.06–0.46 s across the four Metabase ABBA series, within the observed timing
+spread. The checker source remains at the checkpoint for this experiment.

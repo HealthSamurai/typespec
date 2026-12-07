@@ -861,3 +861,44 @@
             :let [opts {::check/parallel-bodies true ::check/diagnostics-only true :strict-nil strict-nil}]]
       (is (= [] (codes (check/check-files [(program "1")] opts))))
       (is (= ["TSP2345"] (codes (check/check-files [(program "\"one\"")] opts)))))))
+
+(deftest nested-return-memo-validates-only-observed-display-namespaces
+  (let [inner (volatile! nil)
+        first-outer (volatile! nil)
+        second-outer (volatile! nil)
+        computes (atom 0)
+        compute (fn [_]
+                  (swap! computes inc)
+                  (t/lit (t/show (t/ref-t :display-owner/item))))
+        run (fn [entry source-ns]
+              (binding [check/*rets* (atom {}) t/*cur-ns* source-ns]
+                (#'check/memoized-return entry
+                                         {:opts {::check/parallel-bodies true}}
+                                         #(#'check/memoized-return inner % compute))))]
+    (is (= (t/lit ":display-owner/item") (run first-outer 'first-consumer)))
+    (is (= (t/lit ":display-owner/item") (run second-outer 'second-consumer)))
+    (is (= 1 @computes))
+    (is (= (t/lit "::item") (run second-outer 'display-owner)))
+    (is (= 2 @computes))
+    (is (= (t/lit ":display-owner/item") (run first-outer 'third-consumer)))
+    (is (= 2 @computes))))
+
+(deftest nested-returns-carry-namespaced-contracts-to-the-caller
+  (let [reader (parse/parse-string "consumer.clj" "(ns display-consumer (:require [display-owner :as owner]))
+(defn middle [] (owner/leaf))
+(inc (middle))")
+        fillers (mapv #(parse/parse-string (str % ".clj") (str "(ns display-filler" % ")")) (range 32))
+        program (fn [result]
+                  (let [library (parse/parse-string
+                                 "library.clj"
+                                 (str "(ns display-owner (:require [clojure.spec.alpha :as s]))
+(s/def ::value string?)
+(s/fdef accept :args (s/cat :fields (s/keys :req [::value])) :ret int?)
+(defn accept [fields] (count (::value fields)))
+(defn leaf [] (accept {::value \"ready\"}) " result ")"))]
+                    (check/check-files (into [library reader] fillers)
+                                       {::check/parallel-bodies true ::check/diagnostics-only true
+                                        :strict-nil true})))]
+    (is (empty? (:diagnostics (program "1"))))
+    (is (= [["consumer.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics (program "\"one\"")))))))

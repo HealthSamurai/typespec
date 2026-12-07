@@ -5482,7 +5482,7 @@
                 *ordered-reduction* t/*strict-shapes*]
           saved @entry
           returns (when (and saved (= mode (:mode saved))
-                             (or (not (:printed? saved)) (= t/*cur-ns* (:ns saved)))
+                             (t/same-display-context? (:display-namespaces saved) (:ns saved) t/*cur-ns*)
                              (every? (fn [[k proof]] (identical? (guards/summary env k) proof)) (:proofs saved)))
                     (replay-return-events @*rets* (:events saved)))]
       (when *return-stats*
@@ -5493,16 +5493,16 @@
       (if returns
         (do (reset! *rets* returns)
             (when *return-events* (.addAll ^java.util.ArrayList *return-events* (:events saved)))
-            (when (and t/*display-context-read* (:printed? saved))
-              (vreset! t/*display-context-read* true))
+            (when (and t/*display-namespaces* (seq (:display-namespaces saved)))
+              (vswap! t/*display-namespaces* into (:display-namespaces saved)))
             (:result saved))
         (let [events (java.util.ArrayList.)
               proofs (volatile! {})
-              printed? (volatile! false)
+              display-namespaces (volatile! #{})
               definition? (volatile! false)
               before (observed-inference-state)
               result (binding [*return-events* events *batch-returns* nil
-                               guards/*proof-reads* proofs t/*display-context-read* printed?
+                               guards/*proof-reads* proofs t/*display-namespaces* display-namespaces
                                *nested-definition* definition?]
                        (compute ctx))]
           (when *return-events* (.addAll ^java.util.ArrayList *return-events* events))
@@ -5510,12 +5510,12 @@
           ;; nested inferences as well as observations made by its own body.
           (when (and guards/*proof-reads* (seq @proofs))
             (vswap! guards/*proof-reads* merge @proofs))
-          (when (and t/*display-context-read* @printed?)
-            (vreset! t/*display-context-read* true))
+          (when (and t/*display-namespaces* (seq @display-namespaces))
+            (vswap! t/*display-namespaces* into @display-namespaces))
           (when (and *nested-definition* @definition?)
             (vreset! *nested-definition* true))
           (when (and (not @definition?) (every? true? (map identical? before (observed-inference-state))))
-            (vreset! entry {:mode mode :printed? @printed? :ns t/*cur-ns*
+            (vreset! entry {:mode mode :display-namespaces @display-namespaces :ns t/*cur-ns*
                             :proofs @proofs :events events :result result :guard-validation *guard-validation*}))
           result)))))
 

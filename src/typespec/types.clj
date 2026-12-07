@@ -1752,11 +1752,24 @@
 ;; ---- printing ----
 
 (def ^:dynamic *cur-ns* nil)
-(def ^:dynamic *display-context-read* nil)
+(def ^:dynamic *display-namespaces* nil)
+(def ^:private unrecognized-display-name (Object.))
+
+(defn same-display-context? [observed before after]
+  (or (empty? observed)
+      (= before after)
+      (not (or (contains? observed unrecognized-display-name)
+               (contains? observed (some-> before str))
+               (contains? observed (some-> after str))))))
 
 (defn show-kw [k]
-  (when *display-context-read* (vreset! *display-context-read* true))
-  (if (and *cur-ns* (= (namespace k) (str *cur-ns*))) (str "::" (name k)) (str k)))
+  (let [n (cond
+            (or *cur-ns* (and *display-namespaces* (instance? clojure.lang.Named k))) (namespace k)
+            *display-namespaces* unrecognized-display-name)]
+    ;; Only names in the displayed namespace are abbreviated with ::.
+    (when (and *display-namespaces* n)
+      (vswap! *display-namespaces* conj n))
+    (if (and *cur-ns* (= n (str *cur-ns*))) (str "::" (name k)) (str k))))
 
 (def ^:private array-class-names
   ["[Z" "[B" "[C" "[S" "[I" "[J" "[F" "[D" "[Ljava.lang.Object;"])

@@ -434,6 +434,45 @@ reader on CR input. Its Metabase medians were 20.12 → 19.93 s in default
 mode and 19.62 → 19.71 s in strict nil. The full matrix matched and the
 reader remains unchanged.
 
+### Namespace dependencies in return inference
+
+Commit `88ed871` records the namespaces of the names rendered during
+inference, including names rendered by nested computations. A name is
+abbreviated only when its namespace matches the display context. Moving
+between two namespaces keeps a memo entry valid when neither namespace
+affected the rendered names. Predicate lookups and return traces still
+have to validate in the current context.
+
+| Metabase mode | Baseline | Baseline median (s) | `88ed871` median (s) | Baseline RSS (MiB) | `88ed871` RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Default | `94b914f` | 19.73 | 17.36 | 2665 | 2665 |
+| Strict nil | `94b914f` | 19.32 | 17.48 | 2666.0 | 2665.5 |
+| Default | `f362567`, rebuilt `88ed871` | 21.78 | 17.42 | 2666 | 2658 |
+| Strict nil | `f362567`, rebuilt `88ed871` | 21.86 | 17.51 | 2674 | 2670 |
+
+Both series match the report bytes and exit codes on both corpora in both
+modes. The rebuilt JAR changed data.json medians from 1.725 to 1.750 s
+and from 1.808 to 1.729 s against `f362567`. The suite passes 2,100 tests
+and 6,649 assertions. A nested memo test exercises reuse between two
+unrelated namespaces and revalidation in the namespace that abbreviates
+the name. A paired program exercises a namespaced contract across calls
+and emits `TSP2345` for the string return passed to `inc`.
+
+Against `94b914f`, the first data.json series moved from 1.604 to 1.671 s
+and from 1.670 to 1.718 s. The repeat moved from 1.741 to 1.671 s and from
+1.709 to 1.639 s. Both comparisons kept the same report and exit code.
+
+The phase agent on the rebuilt JAR recorded 8.58 s in the body phase.
+Coordinator replay fell from 2.17 to 0.20 s, and waiting for ordered
+worker results was 8.23 s. The coordinator retried two forms. The memo
+recorded 17,724 computations, 8,291 same-phase hits and 2,926 hits from
+guard validation. The body run still accumulated 62.37 worker-seconds,
+which overlap and include waits.
+
+The detailed run recorded 4,136 non-identity comparisons in 0.187 s.
+The 2,281 repeated pairs accounted for 0.049 s of that total. Ordered
+worker results account for most of the remaining body phase.
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar

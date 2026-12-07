@@ -281,3 +281,45 @@ quiet evaluations and one ordinary check. Its quiet evaluations took
 the `agent_api/api.clj:250` chunk to `slackbot/api.clj:151` at 0.60 s.
 Replay made 5,248 non-identity comparisons, including 2,668 repeated
 pairs that took 1.27 s.
+
+### Parallel macro normalization
+
+Commit `94b914f` normalizes declarations across source files after it has
+collected the macro definitions, literal schemas and registries. It uses
+the ordered batch helper already used for reading source files. Results
+retain source order, caller bindings, and the context class loader.
+
+| Metabase mode | Series | `2b0ec0e` (s) | Parallel normalization (s) | `2b0ec0e` RSS (MiB) | Parallel RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Default | First | 20.35 | 19.06 | 2668 | 2656 |
+| Strict nil | First | 20.31 | 19.84 | 2669 | 2666 |
+| Default | Repeat | 20.15 | 19.21 | 2668 | 2662 |
+| Strict nil | Repeat | 20.09 | 19.48 | 2663 | 2667 |
+
+Both Metabase modes and both data.json modes produced byte-identical
+reports and matching exit codes. The test suite passes 2,098 tests and
+6,640 assertions. The clean phase profile measured 1.67 s in macro
+preparation, down from 2.31 s before this change.
+
+Rebuilding the commit and comparing the complete CLI against `f362567`
+gave 21.89 → 19.11 s in default mode and 21.58 → 19.72 s in strict nil.
+Peak RSS was 2,673 → 2,665 MiB and 2,674 → 2,667 MiB, respectively.
+The same series measured 1.620 → 1.692 s and 1.730 → 1.705 s on data.json.
+The diagnostics and exit codes matched the checkpoint in all four cases.
+Restricting nested memoization to projects with parallel body workers
+gave 1.741 → 1.691 s and 1.717 → 1.740 s on data.json in a separate ABBA.
+The size restriction stayed out of the checker.
+
+In a separate trace, all three quiet `collect-viz-blocks` calls started
+within 13 ms on separate workers. The declaration memo was empty at each
+lookup and the workers had different snapshots. The regular body took
+0.48 s and the quiet bodies took 0.45–0.46 s each while overlapping. The
+JFR samples during those calls were concentrated in subtype checks of the
+`reduce` accumulator, especially required map fields and their collection
+types.
+
+The local archive `target/cold-check/f362567-continuation.tar.gz` retains
+complete CLI outputs, commands, input digests, per-process times and peak
+RSS for the reproduction and experiments. Its repeated reports are tar
+hard links to identical contents. The separately rebuilt checkpoint JAR
+is `target/cold-check/f362567.jar`.

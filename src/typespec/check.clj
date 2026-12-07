@@ -23571,9 +23571,13 @@
             (swap! *trust* update ::escape-sites #(merge-with into % escapes))))
       ;; A different recursive return or an observable cache miss needs the
       ;; original sequential context for just this form.
-      (binding [t/*cur-ns* (get-in ctx [:file :ns])]
+      (let [returns (atom @*rets*)]
         (vswap! fallback-count inc)
-        (infer ctx form)))))
+        ;; Workers can start during the retry. Publish only after recursive
+        ;; provisional returns have been replaced by their final values.
+        (binding [*rets* returns t/*cur-ns* (get-in ctx [:file :ns])]
+          (infer ctx form))
+        (reset! *rets* @returns)))))
 
 (defn- check-files-parallel! [files env opts-for]
   (let [threads (min 8 (.availableProcessors (Runtime/getRuntime)))

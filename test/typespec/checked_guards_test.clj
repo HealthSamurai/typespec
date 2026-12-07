@@ -4,7 +4,8 @@
             [typespec.guards :as guards]
             [typespec.main :as main]
             [typespec.parse :as parse]
-            [typespec.types :as t]))
+            [typespec.types :as t])
+  (:import [java.util.concurrent CompletableFuture]))
 
 (defn- check-source [source]
   (check/check-files
@@ -804,3 +805,22 @@
     (is (nil? (replay {'a/f (t/prim :string)} trace)))
     (is (nil? (replay {'a/f result} [(assoc (first trace) 5 false)])))
     (is (= {} (replay {} [[:fork trace]])))))
+
+(deftest sequential-retry-publishes-only-completed-returns
+  (let [before {'lib/f (t/prim :string)}
+        published (atom before)
+        events [[:read 'lib/f (t/prim :keyword)]]
+        worker (CompletableFuture/completedFuture [[{:file {:ns 'lib}} nil events [] nil]])
+        retries (volatile! 0)]
+    (with-redefs [check/infer
+                  (fn [_ _]
+                    (#'check/inferred-var-result
+                     'lib/recursive t/unknown
+                     (fn []
+                       (is (= t/unknown (get @check/*rets* 'lib/recursive)))
+                       (is (= before @published))
+                       (t/prim :string))))]
+      (binding [check/*rets* published]
+        (#'check/publish-chunk! worker retries)))
+    (is (= 1 @retries))
+    (is (= (assoc before 'lib/recursive (t/prim :string)) @published))))

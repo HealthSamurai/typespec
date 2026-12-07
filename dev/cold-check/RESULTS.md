@@ -357,6 +357,38 @@ Both modes on both corpora produced the same report bytes and exit codes.
 The archive stores JVM class and linkage data and method training profiles.
 It is tied to the trained JAR, ordered classpath and Java installation.
 
+### Display memo and reader experiments
+
+The function memo trace attributed 2,142 misses to the display namespace.
+Those computations used 4.65 exclusive worker-seconds. A memo retaining up
+to four display namespaces still validated the guard and return reads.
+The default Metabase ABBA changed from 20.25 to 19.51 s and then from
+19.14 to 19.41 s in the repeat. Strict nil changed from 19.74 to 19.58 s
+and from 19.86 to 19.61 s. The first default baseline included a 21.12 s run.
+The repeat failed to establish a gain across both modes.
+
+A reader variant bypassed line-ending normalization for files without CR
+characters. A regression test compared reader positions and prefix recovery
+for LF, CRLF, CR and CR followed by form feed. The read phase took 2.61 s
+compared with 2.49 s. The default CLI median went from 19.57 to 19.73 s and
+strict nil from 19.67 to 19.84 s. Both trials preserved report bytes and
+exit codes across the full corpus matrix. The checker retains the existing
+memo and reader.
+
+### HotSpot runtime flag experiments
+
+Each ABBA used the same `94b914f` JAR and Corretto 26.0.2.1 on both sides.
+All four reports and exit codes matched for each flag.
+
+| JVM flag | Metabase default (s) | Metabase strict nil (s) | data.json default (s) | data.json strict nil (s) |
+|---|---:|---:|---:|---:|
+| `-XX:+UseCompactObjectHeaders` | 19.39 → 19.21 | 19.60 → 19.31 | 1.652 → 1.683 | 1.813 → 1.714 |
+| `-XX:TieredStopAtLevel=1` | 18.90 → 20.91 | 19.53 → 21.20 | 1.733 → 1.239 | 1.700 → 1.255 |
+
+Compact object headers moved the larger corpus within the run-to-run
+spread and kept its peak RSS near 2,670 MiB. Restricting compilation to
+tier 1 helped data.json but slowed Metabase in both modes.
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar

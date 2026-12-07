@@ -86,7 +86,7 @@ for label in ["baseline", "candidate", "candidate", "baseline"]:
     (a.output / "runs.json").write_text(json.dumps(runs, indent=2))
     if proc.returncode not in (0, 1) or not isinstance(json.loads(data)["diagnostics"], list):
         raise ValueError(f"Invalid CLI report in {name}")
-    current = digest, proc.returncode
+    current = data, proc.returncode
     if reference is None:
         reference = current
     if current != reference:

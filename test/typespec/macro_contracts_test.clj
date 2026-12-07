@@ -5,6 +5,7 @@
             [typespec.check :as check]
             [typespec.main :as main]
             [typespec.parse :as parse]
+            [typespec.parallel :as parallel]
             [typespec.types :as t])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
@@ -3324,3 +3325,20 @@ api/delayed")
     (is (= [[5 "TSP2305"]]
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) diagnostics)))
         (pr-str diagnostics))))
+
+
+(def ^:dynamic ^:private *work-context* nil)
+
+(deftest ordered-work-keeps-context-and-input-order
+  (let [thread (Thread/currentThread)
+        original (.getContextClassLoader thread)
+        loader (proxy [ClassLoader] [original])
+        inputs (range 128)]
+    (try
+      (.setContextClassLoader thread loader)
+      (binding [*work-context* :caller]
+        (is (= (mapv (fn [i] [i :caller loader]) inputs)
+               (parallel/ordered-mapv
+                (fn [i] [i *work-context* (.getContextClassLoader (Thread/currentThread))])
+                inputs))))
+      (finally (.setContextClassLoader thread original)))))

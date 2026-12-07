@@ -10,6 +10,7 @@
             [typespec.edits :as edits]
             [typespec.effects :as effects]
             [typespec.parse :as parse]
+            [typespec.parallel :as parallel]
             [typespec.sarif :as sarif]
             [typespec.types :as t]
             [typespec.check :as check]
@@ -27,8 +28,7 @@
   (:import [java.io InputStream]
            [java.nio.charset StandardCharsets]
            [java.nio.file Path]
-           [java.util Locale]
-           [java.util.concurrent ExecutionException ForkJoinPool Future])
+           [java.util Locale])
   (:gen-class))
 
 (defn source-files [paths]
@@ -227,24 +227,8 @@
           (source-input-diagnostic file "TSP9006" :unreadable-file message nil))
         (throw e)))))
 
-(def ^:private source-input-pool
-  (delay (ForkJoinPool. (min 8 (.availableProcessors (Runtime/getRuntime))))))
-
-(defn- read-ordered-sources [sources read-input]
-  (let [file-count (count sources)]
-    (if (and (>= file-count 128) (< 1 (.availableProcessors (Runtime/getRuntime))))
-      (let [^ForkJoinPool pool @source-input-pool
-            batch-count (* 4 (.getParallelism pool))
-            batch-size (quot (+ file-count (dec batch-count)) batch-count)
-            tasks (mapv (fn [files] (bound-fn [] (mapv read-input files)))
-                        (partition-all batch-size sources))]
-        (try
-          (into [] (mapcat (fn [^Future result] (.get result))) (.invokeAll pool tasks))
-          (catch ExecutionException exception (throw (.getCause exception)))))
-      (mapv read-input sources))))
-
 (defn- read-check-inputs [sources overrides previous opts]
-  (read-ordered-sources sources #(read-check-input % (get overrides %) (get previous %) opts)))
+  (parallel/ordered-mapv #(read-check-input % (get overrides %) (get previous %) opts) sources))
 
 (defn- find-source-path [sources path]
   (or (some #{path} sources)
@@ -267,12 +251,13 @@
 
 (defn- read-source-snapshots [sources]
   (try
-    (read-ordered-sources sources
-                          (fn [file]
-                            (cancellation/checkpoint!)
-                            (let [bytes (edits/read-source-bytes file)]
-                              {:file file :bytes bytes
-                               :hash (baseline/fingerprint-bytes bytes 0 (alength bytes))})))
+    (parallel/ordered-mapv
+     (fn [file]
+       (cancellation/checkpoint!)
+       (let [bytes (edits/read-source-bytes file)]
+         {:file file :bytes bytes
+          :hash (baseline/fingerprint-bytes bytes 0 (alength bytes))}))
+     sources)
     (catch java.io.IOException _ nil)))
 
 (defn- check-project [root paths cfg snapshot-mode]

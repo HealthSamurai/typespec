@@ -13,6 +13,7 @@
             [typespec.env :as env]
             [typespec.length :as length]
             [typespec.parse :as parse]
+            [typespec.parallel :as parallel]
             [typespec.types :as t]))
 
 (defn- malli-schema-options? [contract]
@@ -1242,23 +1243,24 @@
                     files)
             registries (malli-registries files definitions)]
         {:files
-         (mapv (fn [file]
-                 (update file :forms
-                         (fn [forms]
-                           (mapv (fn [form]
-                                   (let [sym (declaration-symbol file form)
-                                         contract (get definitions sym)
-                                         registry (get registries (:registry-def contract))]
-                                     (case (:shape contract)
-                                       :malli-defn (or (malli-declaration file form contract registry) form)
-                                       :malli-defmethod (or (malli-method-declaration file form contract registry) form)
-                                       :arglists-defn (or (arglists-declaration file form contract registry) form)
-                                       :setting-accessors (or (setting-declaration file form contract) form)
-                                       (if (and (contains? registries sym) (malli-registry-entry form))
-                                         (assoc form ::malli-schema-declaration true)
-                                         form))))
-                                 forms))))
-               files)
+         (parallel/ordered-mapv
+          (fn [file]
+            (update file :forms
+                    (fn [forms]
+                      (mapv (fn [form]
+                              (let [sym (declaration-symbol file form)
+                                    contract (get definitions sym)
+                                    registry (get registries (:registry-def contract))]
+                                (case (:shape contract)
+                                  :malli-defn (or (malli-declaration file form contract registry) form)
+                                  :malli-defmethod (or (malli-method-declaration file form contract registry) form)
+                                  :arglists-defn (or (arglists-declaration file form contract registry) form)
+                                  :setting-accessors (or (setting-declaration file form contract) form)
+                                  (if (and (contains? registries sym) (malli-registry-entry form))
+                                    (assoc form ::malli-schema-declaration true)
+                                    form))))
+                            forms))))
+          files)
          :malli-registries registries})
       {:files files})))
 

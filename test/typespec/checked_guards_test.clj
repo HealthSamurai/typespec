@@ -824,3 +824,40 @@
         (#'check/publish-chunk! worker retries)))
     (is (= 1 @retries))
     (is (= (assoc before 'lib/recursive (t/prim :string)) @published))))
+
+(deftest nested-return-memo-validates-guard-lookups-on-misses-and-hits
+  (let [inner (volatile! nil)
+        outer (volatile! nil)
+        next-outer (volatile! nil)
+        computes (atom 0)
+        proved {'lib/ready? {:mode :checked}}
+        no-proof {}
+        resolve-inner (fn [ctx]
+                        (swap! computes inc)
+                        (t/prim (if (guards/summary (:env ctx) 'lib/ready?) :string :keyword)))
+        run (fn [entry summaries]
+              (binding [check/*rets* (atom {})]
+                (#'check/memoized-return entry
+                                         {:env {:guards summaries} :opts {::check/parallel-bodies true}}
+                                         #(#'check/memoized-return inner % resolve-inner))))]
+    (is (= (t/prim :string) (run outer proved)))
+    (is (= (t/prim :string) (run next-outer proved)))
+    (is (= 1 @computes))
+    (is (= (t/prim :keyword) (run next-outer no-proof)))
+    (is (= 2 @computes))
+    (is (= (t/prim :keyword) (run outer no-proof)))
+    (is (= 2 @computes))))
+
+(deftest nested-return-inference-preserves-call-diagnostics
+  (let [program (fn [result]
+                  (parse/parse-string "nested.clj"
+                                      (str "(ns nested)
+(defn leaf [] " result ")
+(defn inner [] (leaf))
+(defn middle [] (inner))
+(defn outer [] (middle))
+(inc (outer))")))]
+    (doseq [strict-nil [false true]
+            :let [opts {::check/parallel-bodies true ::check/diagnostics-only true :strict-nil strict-nil}]]
+      (is (= [] (codes (check/check-files [(program "1")] opts))))
+      (is (= ["TSP2345"] (codes (check/check-files [(program "\"one\"")] opts)))))))

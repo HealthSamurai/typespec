@@ -5473,7 +5473,8 @@
   ;; discarded by function-context. A proof can only reuse a computation
   ;; whose return reads, proof lookups, and observable context still match.
   (if (or (not (::parallel-bodies (:opts ctx))) *types* *case-observations*
-          *var-uses* coverage/*state* *nested-definition* t/*inconclusive*)
+          *var-uses* coverage/*state* t/*inconclusive*
+          (and *nested-definition* @*nested-definition*))
     (compute ctx)
     (let [env (:env ctx)
           opts (:opts ctx)
@@ -5492,6 +5493,8 @@
       (if returns
         (do (reset! *rets* returns)
             (when *return-events* (.addAll ^java.util.ArrayList *return-events* (:events saved)))
+            (when (and t/*display-context-read* (:printed? saved))
+              (vreset! t/*display-context-read* true))
             (:result saved))
         (let [events (java.util.ArrayList.)
               proofs (volatile! {})
@@ -5503,6 +5506,14 @@
                                *nested-definition* definition?]
                        (compute ctx))]
           (when *return-events* (.addAll ^java.util.ArrayList *return-events* events))
+          ;; The enclosing cache entry must validate observations made by
+          ;; nested inferences as well as observations made by its own body.
+          (when (and guards/*proof-reads* (seq @proofs))
+            (vswap! guards/*proof-reads* merge @proofs))
+          (when (and t/*display-context-read* @printed?)
+            (vreset! t/*display-context-read* true))
+          (when (and *nested-definition* @definition?)
+            (vreset! *nested-definition* true))
           (when (and (not @definition?) (every? true? (map identical? before (observed-inference-state))))
             (vreset! entry {:mode mode :printed? @printed? :ns t/*cur-ns*
                             :proofs @proofs :events events :result result :guard-validation *guard-validation*}))

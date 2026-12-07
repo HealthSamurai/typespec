@@ -473,6 +473,47 @@ The detailed run recorded 4,136 non-identity comparisons in 0.187 s.
 The 2,281 repeated pairs accounted for 0.049 s of that total. Ordered
 worker results account for most of the remaining body phase.
 
+### Special-form dispatch
+
+A trace on `94b914f` attributed 4.02 elapsed thread-seconds to 110,839
+lookups that found no special rule outside guard validation. Another
+8,642 such lookups took 1.75 elapsed thread-seconds during validation.
+Exact rule lookups took 0.21 and 0.01 elapsed thread-seconds, respectively.
+
+The trial used the exact method table for direct lookups and retained
+multimethod lookup for inherited dispatch. It passed 2,101 tests with
+6,653 assertions, including a derived operator and its replacement rule.
+Each ABBA preserved report bytes and exit codes in both modes.
+
+| Mode | Series | `88ed871` (s) | Dispatch trial (s) |
+|---|---|---:|---:|
+| Default | First | 16.91 | 16.98 |
+| Strict nil | First | 18.28 | 17.01 |
+| Default | Repeat | 16.93 | 16.80 |
+| Strict nil | Repeat | 18.63 | 18.41 |
+
+The first strict baseline included an 18.92 s run. The repeat moved both
+Metabase medians within their run-to-run spread. The data.json default
+median increased by 0.125 s and 0.103 s in the two series. The trial
+stayed out of the checker.
+
+### HotSpot AOT cache on `88ed871`
+
+The later ABBA used `target/cold-check/88ed871.jar` for both sides.
+Metabase default trained an 83 MiB archive in 21.54 s outside the series.
+The new process on each candidate run loaded the archive and checked the
+entire source tree.
+
+| Input | Mode | Default JVM (s) | AOT cache (s) | Default RSS (MiB) | AOT RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.72 | 12.59 | 2665 | 2687 |
+| Metabase | Strict nil | 17.94 | 12.16 | 2672 | 2699 |
+| data.json 2.5.2 | Default | 1.641 | 0.851 | 276 | 280 |
+| data.json 2.5.2 | Strict nil | 1.653 | 0.832 | 273 | 284 |
+
+All four report and exit-code comparisons matched. The local cache is
+`target/cold-check/88ed871-corretto26.aot`.
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar

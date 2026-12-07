@@ -241,3 +241,43 @@ Var scanning accounted for 0.43 s of macro preparation, source schema discovery
 for 0.10 s, and registry collection for 0.03 s. Environment building took
 1.27 s, separate from macro preparation. The two declaration scans together
 took 0.61 s.
+
+### Nested return inference
+
+Commit `2b0ec0e` allows nested quiet inference to use the declaration's
+return memo. A nested computation adds the predicate proofs, display
+context reads, and definitions it observed to the enclosing calculation.
+A cached result still has to replay its recursive reads and writes in the
+current return table. The tests verify both fresh and cached nested proof
+lookups. A nested call chain ending in an integer passes. The same chain
+ending in a string produces `TSP2345` at `inc`.
+
+| Input | Mode | Series | f362567 (s) | Nested memo (s) | f362567 RSS (MiB) | Nested RSS (MiB) |
+|---|---|---|---:|---:|---:|---:|
+| Metabase | Default | First | 22.04 | 19.49 | 2669 | 2667 |
+| Metabase | Strict nil | First | 22.59 | 20.20 | 2673 | 2673 |
+| Metabase | Default | Rebuilt from commit | 21.54 | 19.06 | 2670 | 2672 |
+| Metabase | Strict nil | Rebuilt from commit | 22.22 | 20.67 | 2670 | 2676 |
+| data.json 2.5.2 | Default | Rebuilt from commit | 1.737 | 1.654 | 286 | 274 |
+| data.json 2.5.2 | Strict nil | Rebuilt from commit | 1.634 | 1.733 | 271 | 270 |
+
+All reports and exit codes match `f362567`. The suite passes 2,097 tests
+and 6,639 assertions. Across three small-corpus comparisons, the default
+median changed direction and the strict median moved by 0.05–0.10 s.
+
+The phase agent measured 9.60 s in the body phase, 56.05 elapsed
+worker-seconds, 7.22 s waiting for ordered chunks, and 2.23 s in replay.
+The guard phase took 1.40 s and accumulated 8.41 worker-seconds in guard
+validation. The memo counters now include nested inferences. They recorded
+19,823 computations, 8,505 same-phase reuses and 3,233 reuses from guard
+validation. The checker again retried two individual forms.
+
+In the detailed trace, body-phase Var inference evaluated 18,554 function
+bodies, compared with 31,485 at the checkpoint. The guard phase evaluated
+2,919, compared with 6,042. Exclusive body-phase Var inference fell from
+38.08 to 26.14 elapsed worker-seconds. `collect-viz-blocks` still ran three
+quiet evaluations and one ordinary check. Its quiet evaluations took
+1.48 exclusive worker-seconds. The longest coordinator wait moved from
+the `agent_api/api.clj:250` chunk to `slackbot/api.clj:151` at 0.60 s.
+Replay made 5,248 non-identity comparisons, including 2,668 repeated
+pairs that took 1.27 s.

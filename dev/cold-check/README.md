@@ -54,7 +54,11 @@ Times go to stderr. guard-candidates measures plan construction. guards-inclusiv
 validation and proof solving. guard-validation-thread-time sums validation
 time over workers, including waits. body-thread-time sums elapsed body checks
 across workers. Use parallel-body-wall for the elapsed body phase. Serialization
-and conversion to the CLI report are separate. Add -Dtypespec.profile=true to
+and conversion to the CLI report are separate. publish-inclusive measures
+the coordinator's ordered publication calls. publish-await measures waiting
+for the next worker result, and publish-replay measures validation of the
+return trace. Both are included in publish-inclusive and can overlap worker
+activity. Add -Dtypespec.profile=true to
 print counts of sequential fallback forms and reused return inferences.
 
 To isolate the Graal compiler in a separate ABBA, use the same candidate JAR

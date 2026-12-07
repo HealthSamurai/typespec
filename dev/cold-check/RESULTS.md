@@ -190,3 +190,54 @@ In the detailed default profile, the new comparisons took 1.00 s, including
 The two sequential fallback forms remained. The CLI medians moved by
 0.06–0.46 s across the four Metabase ABBA series, within the observed timing
 spread. The checker source remains at the checkpoint for this experiment.
+
+### Worker window experiment
+
+The default trace showed 8.07 s with all eight workers active and 1.85 s
+with no chunks running between the start of the first chunk and finish of
+the last. A scheduling model using the observed chunk and publication
+durations estimated 1.55 s less time to publish the final chunk with
+192 pending chunks instead of 64. The model held chunk
+cost fixed. In a real run, lead time can change the number of Var returns
+already present in a worker's starting snapshot.
+
+| Metabase mode | Series | f362567 (s) | 192 pending chunks (s) |
+|---|---|---:|---:|
+| Default | First | 22.49 | 21.84 |
+| Strict nil | First | 22.34 | 22.37 |
+| Default | Repeat | 21.43 | 21.43 |
+| Strict nil | Repeat | 21.98 | 21.80 |
+
+The complete matrix and repeat produced identical reports and exit codes.
+The phase agent measured the wait falling from 9.11 to 8.02 s, while
+elapsed worker time rose from 68.14 to 72.33 worker-seconds and replay rose
+from 2.47 to 2.77 s. The expanded window was left out after the repeat.
+
+### GraalVM experiment
+
+Both sides used the rebuilt `f362567` JAR and Oracle GraalVM JDK
+21.0.11+9.1 at a 3072 MiB maximum heap. On Metabase default, C2 and JVMCI
+produced identical JSON and exit status 1. The report also matched the
+Corretto report. In ABBA order the runs took 31.07, 27.14, 26.86 and 30.67 s.
+The C2 median was 30.87 s at 2,036 MiB peak RSS. The JVMCI median was
+27.00 s at 2,121 MiB peak RSS, a 12.5% time reduction within this JDK.
+
+### Sequential retry isolation
+
+The ordered retry now runs with a private return table and publishes it
+after the form finishes. A worker starting during the retry therefore
+gets a completed snapshot. The regression test observed a provisional
+recursive return in the shared table at `f362567`. The same test passes
+with the private table, and the suite passes 2,095 tests and 6,628 assertions.
+
+The four Corretto ABBA comparisons produced the same JSON and exit status
+as `f362567`. Metabase medians were 21.47 and 21.59 s in default mode and
+22.36 and 23.02 s in strict nil. The strict checkpoint runs spanned
+21.29–23.44 s. This change fixes publication consistency.
+
+On the fixed JAR, the phase agent measured 21.27 s in the CLI check function,
+including 11.77 s in the body phase and 2.20 s preparing macros. Preliminary
+Var scanning accounted for 0.43 s of macro preparation, source schema discovery
+for 0.10 s, and registry collection for 0.03 s. Environment building took
+1.27 s, separate from macro preparation. The two declaration scans together
+took 0.61 s.

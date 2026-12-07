@@ -357,6 +357,11 @@ Both modes on both corpora produced the same report bytes and exit codes.
 The archive stores JVM class and linkage data and method training profiles.
 It is tied to the trained JAR, ordered classpath and Java installation.
 
+A separate JFR run used an archive trained with `jdk.jfr` in the module
+graph. The sum of recorded compilation intervals fell from 26.53 to
+15.27 compiler-thread seconds. Recorded coordinator parks fell from
+7.35 to 3.93 s. Recorded GC pauses were 0.83 and 0.80 s, respectively.
+
 ### Display memo and reader experiments
 
 The function memo trace attributed 2,142 misses to the display namespace.
@@ -388,6 +393,46 @@ All four reports and exit codes matched for each flag.
 Compact object headers moved the larger corpus within the run-to-run
 spread and kept its peak RSS near 2,670 MiB. Restricting compilation to
 tier 1 helped data.json but slowed Metabase in both modes.
+
+### Repeated union proofs in a reduction
+
+Each of the four overlapping `collect-viz-blocks` evaluations made 77,194
+subtype calls inside reduction-invariant proofs with reason and bypass
+tracking off. More than 76,300 calls per evaluation repeated the same
+ordered operand identities, environment, depth and proof mode. Repeated
+subtrees accounted for 0.17–0.30 elapsed worker-seconds per evaluation
+when measured with instrumentation. Union-to-union proofs accounted for
+most of this time. The largest individual invariant contained 111 distinct
+union comparisons keyed by operand identity and recursion depth.
+
+A trial cached up to 256 pairs within one invariant comparison. The four
+`collect-viz-blocks` evaluations fell from 0.45–0.48 s to 0.36–0.41 s
+in separate targeted traces. The packaged CLI kept the same reports and
+exit codes across both corpora and modes. The suite passed 2,100 tests
+and 6,645 assertions.
+
+| Metabase mode | Series | `94b914f` (s) | Scoped union memo (s) |
+|---|---|---:|---:|
+| Default | First | 20.01 | 19.33 |
+| Strict nil | First | 19.40 | 19.69 |
+| Default | Repeat | 19.21 | 19.63 |
+| Strict nil | Repeat | 19.50 | 19.97 |
+
+The local proof became faster and the repeated CLI comparison favored
+the existing checker. Separately, a scheduling model using the nested
+inference trace found no gain from splitting chunks by line span or
+prioritizing longer chunks within a bounded window.
+
+An `infer-list` trial memoized source head resolution by file and symbol
+within the same checking environment. It left arity checks, macro
+forwarding and live Var reads on the existing path. The Metabase median
+moved from 19.43 to 19.32 s in default mode and from 19.22 to 19.93 s in
+strict nil. The JSON and exit codes matched across both corpora and modes.
+
+A fused string reader kept the existing parser and used the original
+reader on CR input. Its Metabase medians were 20.12 → 19.93 s in default
+mode and 19.62 → 19.71 s in strict nil. The full matrix matched and the
+reader remains unchanged.
 
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak

@@ -4,6 +4,9 @@ The default check fell from 28.67 s to 19.62 s (32%) on the same Apple M1.
 Strict nil fell from 30.66 s to 20.57 s (33%). The first target is 10 s.
 Body checking still took 10.14 s in the instrumented run.
 
+The rebuilt CLI measurements and the separate AOT series are in the
+[final verification](#final-verification).
+
 ## End-to-end measurements
 
 Base `0ba835f1128e238625466f2b9d784afd13e98924` and candidate `9316683`
@@ -1202,8 +1205,79 @@ repeat, so the checker retains its existing stripping path.
 | data.json 2.5.2 | Default | 1.620 → 1.713 | 1.692 → 1.656 |
 | data.json 2.5.2 | Strict nil | 1.665 → 1.707 | 1.627 → 1.671 |
 
+## Final verification
+
+The final JAR was rebuilt from `4282227` after `clojure -M:test` passed
+2,107 tests and 6,675 assertions. Each row is a fresh four-process ABBA
+of `check --json --no-incremental` on the same Apple M1 and Corretto
+26.0.2.1, with the default JVM settings and a 3072 MiB maximum heap.
+All JSON reports matched the independently rebuilt `f362567` JAR byte
+for byte, including diagnostic order and trust counts. Exit codes and
+source, classpath and configuration manifests also matched.
+
+| Input | Mode | f362567 (s) | Final (s) | f362567 RSS (MiB) | Final RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Metabase, 1,966 files | Default | 21.808 | 16.649 | 2672.6 | 2659.4 | 21,643 | 1 |
+| Metabase, 1,966 files | Strict nil | 22.521 | 17.762 | 2673.2 | 2667.3 | 23,324 | 1 |
+| data.json 2.5.2 | Default | 1.665 | 1.709 | 280.2 | 287.8 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 1.726 | 1.651 | 273.9 | 292.7 | 91 | 1 |
+
+Separate phase runs of the final JAR matched both Metabase reports and
+exit codes. Body checking remains the longest phase. Waiting for the next
+ordered chunk accounts for most of the coordinator's time in that phase.
+
+| Measurement | Default (s) | Strict nil (s) |
+|---|---:|---:|
+| Read and parse wall time | 2.245 | 2.572 |
+| Macro preparation wall time | 1.260 | 1.186 |
+| Environment build wall time | 1.291 | 1.219 |
+| Guard compilation and validation wall time | 1.531 | 1.599 |
+| Body wall time | 7.096 | 7.738 |
+| Coordinator waiting for chunks | 6.750 | 7.275 |
+| Coordinator replaying return events | 0.197 | 0.310 |
+| Summed elapsed body worker time | 51.859 | 57.154 |
+| Summed return memo wait time across workers | 3.979 | 3.823 |
+
+The sequential path rechecked two forms in each profile. Coordinator
+waiting and replay are included in the body wall time. The worker times
+can overlap one another and the coordinator.
+
+A separate ABBA used the final JAR on both sides. The candidate loaded a
+Corretto archive trained on default Metabase with six processors and
+Parallel GC. Both sides used the same 3072 MiB maximum heap. Each JVM
+ran the full check and emitted the checkpoint report with its original
+exit code. A separate startup log confirmed AOT-linked classes were in use.
+
+| Input | Mode | Default JVM (s) | AOT with six processors (s) | Default RSS (MiB) | AOT RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 16.099 | 10.977 | 2661.6 | 1734.2 |
+| Metabase | Strict nil | 16.356 | 11.334 | 2667.8 | 1752.4 |
+| data.json 2.5.2 | Default | 1.631 | 0.779 | 276.0 | 210.6 |
+| data.json 2.5.2 | Strict nil | 1.655 | 0.755 | 277.4 | 210.2 |
+
+Two more ABBA series compared six and seven processors using that same
+JAR and archive. All four reports and exits matched in both series.
+
+| Input | Mode | First six → seven (s) | Repeat six → seven (s) |
+|---|---|---:|---:|
+| Metabase | Default | 11.090 → 10.881 | 11.177 → 10.902 |
+| Metabase | Strict nil | 11.653 → 11.083 | 11.261 → 11.308 |
+| data.json 2.5.2 | Default | 0.704 → 0.699 | 0.725 → 0.718 |
+| data.json 2.5.2 | Strict nil | 0.768 → 0.791 | 0.740 → 0.766 |
+
+Seven processors sped up each default Metabase run relative to the controls.
+Strict-nil time moved in opposite directions across the two Metabase series.
+The table comparing the final JAR with and without AOT uses six processors
+on the tuned side for both modes.
+
+The 10 s Metabase median and the subsequent 5 s target remain open.
+The final JAR and its trained archive are `target/cold-check/final.jar`
+and `target/cold-check/final-corretto26.aot`.
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar
-hard links to identical contents. The separately rebuilt checkpoint JAR
-is `target/cold-check/f362567.jar`.
+hard links to identical contents. An archive check verified the input
+manifests, full reports, exit codes and checkpoint and final JAR hashes
+recorded for the reproduction and final matrices. The separately rebuilt
+checkpoint JAR is `target/cold-check/f362567.jar`.

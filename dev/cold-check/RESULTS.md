@@ -1281,3 +1281,30 @@ hard links to identical contents. An archive check verified the input
 manifests, full reports, exit codes and checkpoint and final JAR hashes
 recorded for the reproduction and final matrices. The separately rebuilt
 checkpoint JAR is `target/cold-check/f362567.jar`.
+
+## Follow-up on the type checker
+
+The control is the packaged CLI from `f9356d6`. A fresh default-mode JFR
+run matched the Metabase checkpoint report and exit code. The nearest
+Typespec frame during body visits was `infer-list` in 81 samples,
+`sub1?` in 55 and the union normalizer's reduction function in 27.
+The subtype comparison `ordinary-sub?` appeared on 245 visit stacks.
+
+### Comparing types with a single alternative
+
+The trial sent comparisons directly to the existing subtype check when
+both operands had one member. Structural comparisons still charged a
+proof depth level. References, computed members and strict platform
+nullability retained their existing paths. The suite passed 2,109 tests
+and 6,682 assertions, including a paired map return with `TSP2322`.
+All four ABBA series matched the reports and exit codes for both corpora.
+
+| Runtime | Mode | First control → candidate (s) | Repeat control → candidate (s) |
+|---|---|---:|---:|
+| Standard | Default | 15.408 → 15.262 | 14.576 → 14.934 |
+| Standard | Strict nil | 15.971 → 16.487 | 14.822 → 15.089 |
+| AOT | Default | 10.950 → 10.848 | 10.033 → 10.172 |
+| AOT | Strict nil | 11.463 → 11.227 | 10.529 → 11.824 |
+
+Both Metabase modes slowed in the repeat on both runtimes. The checker
+keeps the existing subtype traversal.

@@ -671,6 +671,45 @@ On the rebuilt JAR, a separate profile measured 7.61 s body wall time,
 and parsing took 2.72 s, macro preparation 1.65 s, environment construction
 1.17 s, and guard compilation and validation 1.53 s.
 
+A more detailed run after the change recorded one `var-type` evaluation
+of `collect-viz-blocks`. It used 0.48 CPU s. The report and exit code
+still matched the checkpoint.
+
+### Further HotSpot AOT experiments
+
+For `88ed871`, both timed sides used six processors and Parallel GC.
+The control archive was trained on Metabase default. The trial archive
+was trained on both corpora in both modes in one JVM with six processors
+and Parallel GC. Training took 31.96 s and produced an 86 MiB archive.
+All training reports and CLI ABBA reports matched. Metabase default
+changed from 11.30 to 11.95 s and strict nil from 11.88 to 12.30 s.
+The single-workload archive was faster in this comparison.
+
+The `7d3681e` experiment used one stable JAR on both sides. The candidate
+loaded an archive trained in 20.33 s on Metabase default and used six
+processors and Parallel GC. The control used the default JVM settings.
+Both sides used a 3 GiB maximum heap. Every report matched byte for byte
+and all exit codes matched.
+
+| Input | Mode | Default JVM (s) | Tuned AOT JVM (s) | Default RSS (MiB) | Tuned AOT RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.321 | 12.419 | 2658 | 1767 |
+| Metabase | Strict nil | 17.777 | 12.459 | 2669 | 1765 |
+| data.json 2.5.2 | Default | 1.672 | 0.732 | 290 | 207 |
+| data.json 2.5.2 | Strict nil | 1.706 | 0.743 | 290 | 213 |
+
+The local JAR and its archive are `target/cold-check/7d3681e.jar` and
+`target/cold-check/7d3681e-corretto26.aot`.
+
+### Malli options parsed by the consuming form
+
+A trial skipped the preliminary option parse for schema forms that
+already validate their options. It passed 2,104 tests and 6,668
+assertions, including a closed map that emits `TSP2353` for an extra field.
+Reports and exit codes matched `7d3681e`. Metabase changed from 16.79 to
+16.97 s in default mode and from 16.89 to 17.02 s in strict nil. Both
+data.json medians increased. The trial stayed out of the checker.
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar

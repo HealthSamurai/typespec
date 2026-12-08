@@ -674,6 +674,19 @@
                       nil)))))]
       (read-schema context root #{} 0))))
 
+(defn- prepared-schema-type
+  [registry context [cached-registry literals ^java.util.concurrent.ConcurrentHashMap types] node]
+  (let [key (:val node)]
+    (if (and types (= :kw (:op node)) (qualified-keyword? key) (empty? (:directives node))
+             (identical? registry cached-registry) (identical? literals (::literal-schema-vars context))
+             (contains? registry key))
+      ;; A root reference starts with fresh budgets and resolves from the
+      ;; registry entry's namespace. Nested reads keep their own active path.
+      (or (.get types key)
+          (when-let [type (malli-schema-type registry context node)]
+            (or (.putIfAbsent types key type) type)))
+      (malli-schema-type registry context node))))
+
 (declare ^:private strip-malli-bindings)
 
 (defn- strip-malli-pattern [node]
@@ -772,9 +785,9 @@
                          (mapv #(update-in % [:children 0] attach) arities)))]
         (when (seq children) (into [{:op :sym :val 'clojure.core/fn}] children))))))
 
-(defn- malli-declaration [file form {:keys [private? read-schemas?]} registry]
+(defn- malli-declaration [file form {:keys [private? read-schemas?]} registry root-types]
   (let [[head name & tail] (:children form)
-        read-schema (when read-schemas? (partial malli-schema-type registry (malli-type-context file)))
+        read-schema (when read-schemas? (partial prepared-schema-type registry (malli-type-context file) root-types))
         return-type (when (and read-schema (= :- (:val (first tail))))
                       (read-schema (second tail)))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
@@ -787,9 +800,9 @@
             prefix (cond-> [head name] doc (conj doc) attr (conj attr))]
         (assoc form :children (into prefix arities))))))
 
-(defn- malli-method-declaration [file form {:keys [read-schemas?]} registry]
+(defn- malli-method-declaration [file form {:keys [read-schemas?]} registry root-types]
   (let [[head target dispatch & tail] (:children form)
-        read-schema (when read-schemas? (partial malli-schema-type registry (malli-type-context file)))
+        read-schema (when read-schemas? (partial prepared-schema-type registry (malli-type-context file) root-types))
         return-type (when (and read-schema (= :- (:val (first tail))))
                       (read-schema (second tail)))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
@@ -800,7 +813,7 @@
         (cond-> (assoc form :children (into [(assoc head :val 'clojure.core/defmethod) target dispatch] arities))
           return-type (assoc ::malli-method-return-type return-type))))))
 
-(defn- arglists-declaration [file form {:keys [return-schema-ns]} registry]
+(defn- arglists-declaration [file form {:keys [return-schema-ns]} registry root-types]
   (let [[head target & arglists] (:children form)]
     (when (and (= :sym (:op target)) (simple-symbol? (:val target)) (seq arglists)
                (every? (fn [params]
@@ -816,8 +829,8 @@
                    (every? #(<= % (or variadic-arity 20)) fixed-arities)
                    (<= (or variadic-arity 0) 20))
           (let [result (when return-schema-ns
-                         (malli-schema-type registry (malli-type-context file)
-                                            {:op :kw :val (keyword return-schema-ns (name (:val target))) :pos (:pos target)}))
+                         (prepared-schema-type registry (malli-type-context file) root-types
+                                               {:op :kw :val (keyword return-schema-ns (name (:val target))) :pos (:pos target)}))
                 head (assoc head :val 'clojure.core/defn)
                 target (cond-> target result (assoc :declared-return-type result))
                 parameters (if (next arglists)
@@ -1241,7 +1254,9 @@
                                   ::unstable-enum-into? unstable-enum-into?
                                   ::unstable-map-utilities unstable-map-utilities) files)
                     files)
-            registries (malli-registries files definitions)]
+            registries (malli-registries files definitions)
+            root-types (update-vals registries
+                                    #(vector % literals (java.util.concurrent.ConcurrentHashMap.)))]
         {:files
          (parallel/ordered-mapv
           (fn [file]
@@ -1250,11 +1265,12 @@
                       (mapv (fn [form]
                               (let [sym (declaration-symbol file form)
                                     contract (get definitions sym)
-                                    registry (get registries (:registry-def contract))]
+                                    types (get root-types (:registry-def contract))
+                                    registry (first types)]
                                 (case (:shape contract)
-                                  :malli-defn (or (malli-declaration file form contract registry) form)
-                                  :malli-defmethod (or (malli-method-declaration file form contract registry) form)
-                                  :arglists-defn (or (arglists-declaration file form contract registry) form)
+                                  :malli-defn (or (malli-declaration file form contract registry types) form)
+                                  :malli-defmethod (or (malli-method-declaration file form contract registry types) form)
+                                  :arglists-defn (or (arglists-declaration file form contract registry types) form)
                                   :setting-accessors (or (setting-declaration file form contract) form)
                                   (if (and (contains? registries sym) (malli-registry-entry form))
                                     (assoc form ::malli-schema-declaration true)

@@ -3342,3 +3342,25 @@ api/delayed")
                 (fn [i] [i *work-context* (.getContextClassLoader (Thread/currentThread))])
                 inputs))))
       (finally (.setContextClassLoader thread original)))))
+
+(deftest repeated-malli-roots-keep-their-registries
+  (let [schemas (parse/parse-string "roots.clj" "(ns roots
+  (:require [numeric.registry :as numeric] [text.registry :as text]))
+(numeric/def :schema/value :int)
+(text/def :schema/value :string)")
+        api (parse/parse-string "values.clj" "(ns values
+  (:require [numeric.dsl :as numeric] [text.dsl :as text]))
+(numeric/defn number-value :- :schema/value [value :- :schema/value] value)
+(text/defn text-value :- :schema/value [value :- :schema/value] value)")
+        opts {:macro-contracts
+              '{numeric.dsl/defn {:shape :malli-defn :read-schemas? true :registry-def numeric.registry/def}
+                text.dsl/defn {:shape :malli-defn :read-schemas? true :registry-def text.registry/def}}}
+        report (fn [text]
+                 (let [client (parse/parse-string "client.clj"
+                                                   (str "(ns client (:require [values :as v]))\n"
+                                                        "(inc (v/number-value 1))\n"
+                                                        "(v/text-value " text ")"))]
+                   (:diagnostics (check/check-files [client api schemas] opts))))]
+    (is (empty? (report "\"value\"")))
+    (is (= [["client.clj" 3 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (report "1"))))))

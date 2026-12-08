@@ -97,3 +97,12 @@ python3 dev/cold-check/bench.py "$METABASE" src/metabase "$JAR" "$JAR" /tmp/aot-
 Repeat with a new output directory and `--strict-nil`. Each observation
 still starts a JVM and performs the full check. Rebuild the archive when
 the JAR, classpath, or Java installation changes.
+
+For the six-processor comparison using Parallel GC, add
+`-XX:ActiveProcessorCount=6 -XX:+UseParallelGC` to the training JVM.
+For an AOT-only comparison, pass both flags to each benchmark side using
+`--baseline-jvm-arg` and `--candidate-jvm-arg`. Use the same JAR on both
+sides and pass the AOT flags to the candidate. For a source comparison
+with AOT, train an archive for each JAR and give both sides the same JVM
+flags apart from the archive paths. Use a separate startup run with
+`-Xlog:aot=info` to confirm that the JVM opened the intended archive.

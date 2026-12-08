@@ -1058,12 +1058,80 @@ archive for each official JAR, the follow-up ABBA gave these results.
 | data.json 2.5.2 | Strict nil | 0.773 | 0.738 | 210.8 | 211.7 |
 
 The same `2564599` JAR and archive were also tested with five processors
-instead of six. Metabase default moved from 11.783 to 11.719 s and strict
-nil from 12.409 to 12.245 s. These changes were within the run-to-run
-spread. The data.json medians were 0.768 → 0.733 s and 0.791 → 0.751 s.
-All four reports and exit codes matched. A separate six-processor GC
-trace measured 47 pauses totaling 0.998 s, of which 0.501 s fell within
-the first three seconds of the process.
+instead of six. The first series fell within the timing spread. In the
+repeat, both Metabase default runs favored five processors and both
+strict-nil runs favored six. All reports and exit codes matched.
+
+| Input | Mode | First six → five (s) | Repeat six → five (s) |
+|---|---|---:|---:|
+| Metabase | Default | 11.783 → 11.719 | 11.364 → 11.219 |
+| Metabase | Strict nil | 12.409 → 12.245 | 11.248 → 11.613 |
+| data.json 2.5.2 | Default | 0.768 → 0.733 | 0.795 → 0.741 |
+| data.json 2.5.2 | Strict nil | 0.791 → 0.751 | 0.790 → 0.741 |
+
+A separate six-processor GC trace measured 47 pauses totaling 0.998 s,
+of which 0.501 s fell within the first three seconds of the process.
+
+### Results after a pending return is published
+
+A separate trace counted whether workers reused the return after a wait
+and kept both Metabase reports byte identical to `f362567`. Workers in
+default mode reused the result after 188 of 234 waits, covering 3.652
+summed worker-seconds. The 46 waits followed by fresh inference accounted
+for 0.657 worker-seconds. In strict nil these figures were 189 of 222 and
+3.096 worker-seconds for reuse, plus 33 waits and 0.491 worker-seconds
+before fresh inference. Reuse followed the longest waits for
+`slackbot.streaming/send-response`, `slackbot.streaming/collect-viz-blocks`
+and `metabot.tools.construct/execute-representations-query` in both modes.
+The intervals measure worker waits. The coordinator and other workers
+can make progress during those intervals.
+
+The scheduling trial ran each ordered chunk on a virtual thread. A fair
+semaphore retained the existing concurrency limit, and a worker released
+its permit while waiting for an in-progress return. A queued chunk could
+use that slot, and the original worker reacquired a permit before inference
+continued. The suite passed 2,108 tests and 6,679 assertions, including a
+case with two waiting workers and a queued chunk. Both full CLI series
+preserved every report byte and exit code.
+
+| Input | Mode | First control → candidate (s) | Repeat control → candidate (s) |
+|---|---|---:|---:|
+| Metabase | Default | 16.596 → 16.814 | 17.270 → 17.382 |
+| Metabase | Strict nil | 17.102 → 16.630 | 17.708 → 17.577 |
+| data.json 2.5.2 | Default | 1.672 → 1.780 | 1.679 → 1.716 |
+| data.json 2.5.2 | Strict nil | 1.789 → 1.669 | 1.684 → 1.658 |
+
+Both default medians rose. In strict nil the controls and candidates
+overlapped in both series. The checker retains the fixed worker pool.
+
+### Initial young generation with Corretto AOT
+
+Both sides ran the same `2564599` JAR and AOT archive with six processors
+and Parallel GC. The candidate added `-XX:NewSize=512m`. All reports and
+exit codes matched.
+
+| Input | Mode | First control → candidate (s) | Repeat control → candidate (s) |
+|---|---|---:|---:|
+| Metabase | Default | 11.240 → 11.187 | 11.484 → 11.311 |
+| Metabase | Strict nil | 11.787 → 11.391 | 11.887 → 12.218 |
+| data.json 2.5.2 | Default | 0.740 → 0.730 | 0.730 → 0.687 |
+| data.json 2.5.2 | Strict nil | 0.741 → 0.738 | 0.773 → 0.791 |
+
+In the separate default GC trace the setting reduced the pause count
+from 47 to 28. Total paused time went from 0.998 to 1.158 s. In the
+first three seconds it went from 0.501 to 0.605 s. Peak RSS on data.json
+rose by 112–123 MiB across the two series. The six-processor setup used
+for the final comparison uses the JVM's default young-generation sizing.
+
+### Compact object headers with Corretto AOT
+
+The experiment trained a separate cache for `-XX:+UseCompactObjectHeaders`
+using the same `2564599` JAR, six processors and Parallel GC. Both sides
+produced the same JSON and exit codes. The Metabase medians moved from
+11.611 to 11.200 s in default and 11.228 to 11.680 s in strict nil. Peak
+RSS moved from 1,742.4 to 1,709.2 MiB and from 1,736.5 to 1,721.3 MiB,
+respectively. The data.json medians moved from 0.748 to 0.734 s in
+default and 0.774 to 0.702 s in strict nil.
 
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak

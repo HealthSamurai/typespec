@@ -30,8 +30,8 @@
   (:import [clojure.lang Reflector]
            [java.lang.reflect Method Modifier]
            [java.util ArrayDeque IdentityHashMap]
-           [java.util.concurrent.atomic LongAdder]
-           [java.util.concurrent Callable ExecutionException ExecutorService Executors Future FutureTask]
+           [java.util.concurrent.atomic AtomicReference LongAdder]
+           [java.util.concurrent Callable CountDownLatch ExecutionException ExecutorService Executors Future FutureTask]
            [java.util.regex Pattern]))
 
 (def ^:dynamic *diags* nil)
@@ -52,6 +52,7 @@
 (def ^:dynamic ^:private *return-stats* nil)
 (def ^:dynamic ^:private *guard-validation* false)
 (def ^:dynamic ^:private *batch-returns* nil)
+(def ^:dynamic ^:private *return-waits* nil)
 
 (def ^:private map-path-budget 256)
 (def ^:private empty-map-shape {:t :map :req {} :opt {} :inferred true :complete-keys? true})
@@ -5468,56 +5469,107 @@
            (reduced nil)))))
    returns events))
 
-(defn- memoized-return [entry ctx compute]
-  ;; The table is per declaration, plan, and check. Other caller state is
-  ;; discarded by function-context. A proof can only reuse a computation
-  ;; whose return reads, proof lookups, and observable context still match.
-  (if (or (not (::parallel-bodies (:opts ctx))) *types* *case-observations*
-          *var-uses* coverage/*state* t/*inconclusive*
-          (and *nested-definition* @*nested-definition*))
-    (compute ctx)
-    (let [env (:env ctx)
-          opts (:opts ctx)
-          mode [(boolean (:strict opts)) (::strict-scope opts) (::transitive-strict opts)
-                *ordered-reduction* t/*strict-shapes*]
-          saved @entry
-          returns (when (and saved (= mode (:mode saved))
-                             (t/same-display-context? (:display-namespaces saved) (:ns saved) t/*cur-ns*)
-                             (every? (fn [[k proof]] (identical? (guards/summary env k) proof)) (:proofs saved)))
-                    (replay-return-events @*rets* (:events saved)))]
-      (when *return-stats*
-        (let [counter (cond (not returns) :computed
-                            (and (not *guard-validation*) (:guard-validation saved)) :from-guard
-                            :else :reused)]
-          (.increment ^LongAdder (get *return-stats* counter))))
-      (if returns
-        (do (reset! *rets* returns)
-            (when *return-events* (.addAll ^java.util.ArrayList *return-events* (:events saved)))
-            (when (and t/*display-namespaces* (seq (:display-namespaces saved)))
-              (vswap! t/*display-namespaces* into (:display-namespaces saved)))
-            (:result saved))
-        (let [events (java.util.ArrayList.)
-              proofs (volatile! {})
-              display-namespaces (volatile! #{})
-              definition? (volatile! false)
-              before (observed-inference-state)
-              result (binding [*return-events* events *batch-returns* nil
-                               guards/*proof-reads* proofs t/*display-namespaces* display-namespaces
-                               *nested-definition* definition?]
-                       (compute ctx))]
-          (when *return-events* (.addAll ^java.util.ArrayList *return-events* events))
-          ;; The enclosing cache entry must validate observations made by
-          ;; nested inferences as well as observations made by its own body.
-          (when (and guards/*proof-reads* (seq @proofs))
-            (vswap! guards/*proof-reads* merge @proofs))
-          (when (and t/*display-namespaces* (seq @display-namespaces))
-            (vswap! t/*display-namespaces* into @display-namespaces))
-          (when (and *nested-definition* @definition?)
-            (vreset! *nested-definition* true))
-          (when (and (not @definition?) (every? true? (map identical? before (observed-inference-state))))
-            (vreset! entry {:mode mode :display-namespaces @display-namespaces :ns t/*cur-ns*
-                            :proofs @proofs :events events :result result :guard-validation *guard-validation*}))
-          result)))))
+(defn- memoized-return-entry [entry ctx compute mode]
+  (let [env (:env ctx)
+        saved @entry
+        returns (when (and saved (= mode (:mode saved))
+                           (t/same-display-context? (:display-namespaces saved) (:ns saved) t/*cur-ns*)
+                           (every? (fn [[k proof]] (identical? (guards/summary env k) proof)) (:proofs saved)))
+                  (replay-return-events @*rets* (:events saved)))]
+    (when *return-stats*
+      (let [counter (cond (not returns) :computed
+                          (and (not *guard-validation*) (:guard-validation saved)) :from-guard
+                          :else :reused)]
+        (.increment ^LongAdder (get *return-stats* counter))))
+    (if returns
+      (do (reset! *rets* returns)
+          (when *return-events* (.addAll ^java.util.ArrayList *return-events* (:events saved)))
+          (when (and t/*display-namespaces* (seq (:display-namespaces saved)))
+            (vswap! t/*display-namespaces* into (:display-namespaces saved)))
+          (:result saved))
+      (let [events (java.util.ArrayList.)
+            proofs (volatile! {})
+            display-namespaces (volatile! #{})
+            definition? (volatile! false)
+            before (observed-inference-state)
+            result (binding [*return-events* events *batch-returns* nil
+                             guards/*proof-reads* proofs t/*display-namespaces* display-namespaces
+                             *nested-definition* definition?]
+                     (compute ctx))]
+        (when *return-events* (.addAll ^java.util.ArrayList *return-events* events))
+        ;; The enclosing cache entry must validate observations made by
+        ;; nested inferences as well as observations made by its own body.
+        (when (and guards/*proof-reads* (seq @proofs))
+          (vswap! guards/*proof-reads* merge @proofs))
+        (when (and t/*display-namespaces* (seq @display-namespaces))
+          (vswap! t/*display-namespaces* into @display-namespaces))
+        (when (and *nested-definition* @definition?)
+          (vreset! *nested-definition* true))
+        (when (and (not @definition?) (every? true? (map identical? before (observed-inference-state))))
+          (vreset! entry {:mode mode :display-namespaces @display-namespaces :ns t/*cur-ns*
+                          :proofs @proofs :events events :result result :guard-validation *guard-validation*}))
+        result))))
+
+(defn- begin-return-wait! [^IdentityHashMap waits current owner]
+  (locking waits
+    (loop [thread owner]
+      (cond
+        (identical? current thread) false
+        thread (recur (.get waits thread))
+        :else (do (.put waits current owner) true)))))
+
+(defn- await-return! [^IdentityHashMap waits current owner ^CountDownLatch ready]
+  (when (begin-return-wait! waits current owner)
+    (let [start (when *return-stats* (System/nanoTime))]
+      (try
+        (.await ready)
+        (finally
+          (locking waits (.remove waits current))
+          (when start
+            (.increment ^LongAdder (:waits *return-stats*))
+            (.add ^LongAdder (:wait-nanos *return-stats*) (- (System/nanoTime) start))))))))
+
+(defn- coalesced-return [^AtomicReference pending entry ctx compute mode]
+  (let [current (Thread/currentThread)
+        env (:env ctx)]
+    (loop []
+      (if-let [[owner ^CountDownLatch ready owner-env owner-mode] (.get pending)]
+        (do
+          ;; The wait graph prevents mutually recursive workers from blocking
+          ;; each other. The memo still validates the completed return trace.
+          (when (and (identical? env owner-env) (= mode owner-mode))
+            (await-return! *return-waits* current owner ready))
+          (memoized-return-entry entry ctx compute mode))
+        (if (some? @entry)
+          (memoized-return-entry entry ctx compute mode)
+          (let [ready (CountDownLatch. 1)]
+            (if (.compareAndSet pending nil [current ready env mode])
+              (try
+                (memoized-return-entry entry ctx compute mode)
+                (finally
+                  (.set pending nil)
+                  (.countDown ready)))
+              (recur))))))))
+
+(defn- memoized-return
+  ([entry ctx compute] (memoized-return entry ctx compute nil))
+  ([entry ctx compute pending]
+   ;; Other caller state is discarded by function-context. Reuse still
+   ;; depends on the observed returns, predicate proofs and display scope.
+   (if (or (not (::parallel-bodies (:opts ctx))) *types* *case-observations*
+           *var-uses* coverage/*state* t/*inconclusive*
+           (and *nested-definition* @*nested-definition*))
+     (compute ctx)
+     (let [opts (:opts ctx)
+           mode [(boolean (:strict opts)) (::strict-scope opts) (::transitive-strict opts)
+                 *ordered-reduction* t/*strict-shapes*]]
+       (if (and pending *return-waits* (nil? @entry))
+         (coalesced-return pending entry ctx compute mode)
+         (memoized-return-entry entry ctx compute mode))))))
+
+(defn- large-function-body? [definition]
+  (let [{:keys [row end-row]} (:pos definition)]
+    (and row end-row (>= (- end-row row) 16))))
 
 (defn- function-type-plan [env sym v]
     (let [arities (get-in v [:type :arities])
@@ -5572,6 +5624,7 @@
                  (some some? reify-tails) inspect-java-tail? (some java-result-hint? arities))) fallback
         :else
         (let [entry (volatile! nil)
+              pending (when (large-function-body? (:definition v)) (AtomicReference.))
               compute (fn [ctx]
             (let [env (:env ctx)
                   fctx (function-context ctx v)
@@ -5635,7 +5688,7 @@
                   ty (assoc (:type v) :arities ars)]
               ty))]
           (fn [ctx]
-            (inferred-var-result sym fallback #(memoized-return entry ctx compute)))))))
+            (inferred-var-result sym fallback #(memoized-return entry ctx compute pending)))))))
 
 (defn- closed-return? [v]
   ;; These bodies can read only literals and their own unhinted parameters.
@@ -23596,12 +23649,15 @@
         window (* 8 threads)
         pending (ArrayDeque.)
         published *rets*
+        return-waits (IdentityHashMap.)
         fallback-count (volatile! 0)]
     (try
       (doseq [file files, chunk (source-chunks file env (opts-for file))]
         (when (= window (.size pending))
           (publish-chunk! (.removeFirst pending) fallback-count))
-        (let [^Callable task (bound-fn [] (preview-source-chunk chunk @published))]
+        (let [^Callable task (bound-fn []
+                                (binding [*return-waits* return-waits]
+                                  (preview-source-chunk chunk @published)))]
           (.addLast pending (.submit pool task))))
       (doseq [worker pending] (publish-chunk! worker fallback-count))
       (when (Boolean/getBoolean "typespec.profile")
@@ -23835,7 +23891,7 @@
   [files opts]
   (binding [t/*class-resolutions* (atom {})
             *return-stats* (when (Boolean/getBoolean "typespec.profile")
-                             (into {} (map (fn [k] [k (LongAdder.)]) [:computed :reused :from-guard])))]
+                             (into {} (map (fn [k] [k (LongAdder.)]) [:computed :reused :from-guard :waits :wait-nanos])))]
     (let [result (check-files-with-class-resolutions files opts)]
       (when *return-stats*
         (binding [*out* *err*]

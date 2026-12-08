@@ -5,7 +5,9 @@
             [typespec.main :as main]
             [typespec.parse :as parse]
             [typespec.types :as t])
-  (:import [java.util.concurrent CompletableFuture]))
+  (:import [java.util IdentityHashMap]
+           [java.util.concurrent CompletableFuture CountDownLatch TimeUnit]
+           [java.util.concurrent.atomic AtomicReference]))
 
 (defn- check-source [source]
   (check/check-files
@@ -902,3 +904,66 @@
     (is (empty? (:diagnostics (program "1"))))
     (is (= [["consumer.clj" 3 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics (program "\"one\"")))))))
+
+(deftest waiting-for-a-return-keeps-each-workers-dependencies
+  (doseq [second-name [:int :string]]
+    (let [entered (CountDownLatch. 1)
+          waiting (CountDownLatch. 1)
+          release (CountDownLatch. 1)
+          waits (IdentityHashMap.)
+          pending (AtomicReference.)
+          entry (volatile! nil)
+          computes (atom 0)
+          ctx {:env {} :opts {::check/parallel-bodies true}}
+          register (deref #'check/begin-return-wait!)
+          compute (fn [_]
+                    (when (= 1 (swap! computes inc))
+                      (.countDown entered)
+                      (.await release 5 TimeUnit/SECONDS))
+                    (#'check/inferred-var-result 'lib/input t/unknown (constantly t/unknown)))
+          run (fn [name]
+                (with-bindings {#'check/*return-waits* waits
+                                #'check/*rets* (atom {'lib/input (t/prim name)})}
+                  (#'check/memoized-return entry ctx compute pending)))]
+      (with-redefs [check/begin-return-wait!
+                    (fn [graph current owner]
+                      (let [started? (register graph current owner)]
+                        (when started? (.countDown waiting))
+                        started?))]
+        (let [owner (future (run :int))]
+          (try
+            (is (.await entered 5 TimeUnit/SECONDS))
+            (let [contender (future (run second-name))]
+              (is (.await waiting 5 TimeUnit/SECONDS))
+              (.countDown release)
+              (is (= (t/prim :int) (deref owner 5000 :timeout)))
+              (is (= (t/prim second-name) (deref contender 5000 :timeout)))
+              (is (= (if (= :int second-name) 1 2) @computes)))
+            (finally (.countDown release))))))))
+
+(deftest return-waits-reject-a-cycle
+  (let [waits (IdentityHashMap.)
+        a (Object.)
+        b (Object.)
+        c (Object.)
+        wait! #'check/begin-return-wait!]
+    (is (wait! waits a b))
+    (is (wait! waits b c))
+    (is (false? (wait! waits c a)))
+    (is (false? (wait! waits c c)))
+    (is (= 2 (.size waits)))))
+
+(deftest concurrent-long-return-inference-preserves-argument-errors
+  (let [consumer (parse/parse-string "a.clj" "(ns a (:require [lib :as l]))
+(inc (l/value))")
+        reader (parse/parse-string "b.clj" "(ns b (:require [lib :as l]))
+(str (l/value))")
+        fillers (mapv #(parse/parse-string (str % ".clj") (str "(ns concurrent-return-filler" % ")")) (range 32))
+        check (fn [value]
+                (let [source (str "(ns lib)\n(defn value []\n" (apply str (repeat 17 "  nil\n")) value ")")
+                      library (parse/parse-string "lib.clj" source)]
+                  (:diagnostics (check/check-files (into [consumer reader library] fillers)
+                                                   {::check/parallel-bodies true ::check/diagnostics-only true}))))]
+    (is (empty? (check "1")))
+    (is (= [["a.clj" 2 "TSP2345"]]
+           (mapv (juxt :file (comp :row :pos) :code) (check "\"one\""))))))

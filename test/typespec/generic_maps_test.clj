@@ -37,3 +37,15 @@
   (let [r (checked "(defn f {:t/sig '[::item :-> string?]} [x]
                     (apply-item x (fn [item] (subs (:title item) \"wrong-index\"))))")]
     (is (some #(= :error (:severity %)) (:diagnostics r)) (pr-str (:diagnostics r)))))
+
+(deftest explicit-any-in-a-branch-keeps-the-trusted-escape
+  (let [report (fn [escape]
+                 (checked (str "\n(defn f [choose?] (inc (if choose? " escape " \"wrong\" 1)))")))
+        accepted (report "#_(t/any)")
+        rejected (report "")
+        bad-branch (checked "\n(defn f [choose?] (if choose? #_(t/any) 1 (inc \"wrong\")))")
+        diagnostic-sites #(mapv (juxt (comp :row :pos) :code) (:diagnostics %))]
+    (is (empty? (:diagnostics accepted)))
+    (is (= 1 (get-in accepted [:trust :any])))
+    (is (= [[6 "TSP2345"]] (diagnostic-sites rejected)))
+    (is (= [[6 "TSP2345"]] (diagnostic-sites bad-branch)))))

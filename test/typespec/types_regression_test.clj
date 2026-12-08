@@ -58,6 +58,16 @@
            (t/union {:t :union :types [t/never int-t int-t] :platform true}))))
   (is (= t/never (t/union))))
 
+(deftest union-branches-retains-the-right-branch-evidence-after-any
+  (let [left (t/with-assumption t/any :any)
+        right (with-meta (t/union int-t string-t)
+                {::t/assumption :cast ::t/unknown-origins #{:missing-extern} ::t/unchecked-contract true})
+        result (t/union-branches left right)]
+    (is (= t/any result))
+    (is (= :any (t/assumption result)))
+    (is (= #{:missing-extern} (t/unknown-origins result)))
+    (is (true? (::t/unchecked-contract (meta result))))))
+
 (deftest bottom-requires-evidence-even-with-a-type-escape
   (let [tracked {::t/track-bypasses? true}
         explicit (t/with-assumption t/any :any)]

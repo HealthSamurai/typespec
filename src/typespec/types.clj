@@ -350,6 +350,15 @@
          type))))
   ([type & more] (normalize-union (cons type more))))
 
+(defn union-branches
+  "Join the types of two branches that have already been checked."
+  [left right]
+  (if (and (= :any (:t left)) (= :union (:t right)))
+    ;; The leading any absorbs the alternatives of the right branch. Both
+    ;; branches still contribute their evidence in order.
+    (carry-union-metadata any [left right] false)
+    (union left right)))
+
 (defn- join-java-map-content [left right]
   (let [before (:entries left)
         after (:entries right)]

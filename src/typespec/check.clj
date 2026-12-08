@@ -10794,7 +10794,7 @@
             (= t/never (nil-part env ty)) (t/lit (= head 'some?))
             :else (t/prim :boolean)))))))
 
-(defn- conditional-result [ctx node contexts types]
+(defn- conditional-result [ctx node contexts [left right :as types]]
   (when-let [continuation (form-continuation ctx node)]
     (let [[surviving & others] (keep identity (map (fn [branch type]
                                                    (when (or (not= :never (:t type)) (t/assumption type))
@@ -10802,7 +10802,7 @@
                                                  contexts types))]
       (when (and surviving (empty? others))
         (vreset! continuation surviving))))
-  (apply t/union types))
+  (t/union-branches left right))
 
 (defn- if-form [ctx node inverted?]
   (let [expected (::callback-result ctx)

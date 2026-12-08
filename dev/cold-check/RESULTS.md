@@ -1902,3 +1902,79 @@ contains the full benchmark reports and stderr, commands, run times,
 peak RSS, input digests, paired test logs, trial patches, fixtures and
 phase and JFR recordings. The archive audit verified 272 measured
 runs and 14 profile reports.
+
+## AOT body and reader follow-up
+
+The control is the `7366f74` JAR. The phase recorder used its own JAR
+and trained cache, six processors, Parallel GC and a 3072 MiB maximum
+heap. Both modes reproduced the Metabase report and exit. A separate
+JFR archive for the control included `jdk.jfr` in the module graph
+at training and runtime.
+
+| AOT phase | Default (s) | Strict nil (s) |
+|---|---:|---:|
+| Read and parse | 2.643 | 2.448 |
+| Macro preparation | 1.254 | 1.245 |
+| Environment build | 1.225 | 1.262 |
+| Compile and prove guards | 1.320 | 1.270 |
+| Construct return plans | 0.013 | 0.008 |
+| Body wall time | 5.344 | 5.609 |
+| Coordinator waiting for chunks | 4.689 | 4.903 |
+| Coordinator replaying returns | 0.186 | 0.287 |
+| Summed body worker CPU | 18.409 | 19.270 |
+
+The ordered checker retried two forms in each mode. The worker CPU
+time sums across threads. Coordinator waits and replay are intervals
+inside body wall time. In the JFR captures, C2 spent about 0.54 summed
+compiler-thread seconds in `specialize-call-return` in each mode.
+The reader captures attributed about 5 GiB of sampled allocation
+weight to the rewrite-clj parser under `parse-string`.
+
+The exact-report GC trace of the stable JAR and cache recorded 47
+pauses totaling 0.990 s, with 0.471 s in the first three seconds.
+
+### Call returns with a plain arity
+
+A separate AOT trace counted 140,337 call returns in default mode and
+140,127 in strict nil. The plain arity path accepted 10,897 and 10,242
+of those calls, with 0.074 and 0.072 summed CPU s in the existing
+specializer. Every counted result was the same object as the declared
+return type. Both reports and exits matched the control. The cost
+measurement favored moving on to the reader and declaration passes.
+
+### Initial heap with the same AOT archive
+
+The candidate used `-Xms256m` with the stable JAR and cache. Both
+sides used Parallel GC and six processors. All four reports and exits
+matched. The first Metabase series moved in opposite directions by
+mode. The data.json medians fell and peak RSS rose about 64 MiB.
+
+| Input | Mode | Default initial heap (s) | 256 MiB initial heap (s) | Default RSS (MiB) | 256 MiB RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.650 | 11.907 | 1739.3 | 1741.4 |
+| Metabase | Strict nil | 11.874 | 11.619 | 1750.1 | 1744.0 |
+| data.json 2.5.2 | Default | 0.765 | 0.712 | 209.5 | 273.4 |
+| data.json 2.5.2 | Strict nil | 0.800 | 0.719 | 211.9 | 275.7 |
+
+### Reading top-level forms
+
+The trial uses the existing rewrite-clj reader to collect top-level
+forms in a vector, dropping comments and whitespace that the conversion
+pass already skips. Reader conditionals and discarded forms still
+reach the converter. The paired test uses a comment and CRLF before
+a directive target and checks the exact `TSP2345` position when the
+directive is absent. The suite passed 2,113 tests and 6,693 assertions.
+
+Every report and exit matched in the first standard and AOT series.
+The standard timings moved from 18.147 to 18.368 s and from 17.494 to
+17.316 s on Metabase. Data.json moved from 1.695 to 1.729 s and from
+1.712 to 1.688 s. With separately trained AOT caches and the same
+six-processor Parallel GC settings, both candidate Metabase runs beat
+both controls in each mode.
+
+| Input | Mode | AOT control (s) | AOT reader trial (s) | AOT control RSS (MiB) | AOT trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.475 | 11.213 | 1735.5 | 1723.5 |
+| Metabase | Strict nil | 11.791 | 11.377 | 1744.2 | 1720.8 |
+| data.json 2.5.2 | Default | 0.768 | 0.750 | 215.4 | 208.8 |
+| data.json 2.5.2 | Strict nil | 0.786 | 0.741 | 211.2 | 211.9 |

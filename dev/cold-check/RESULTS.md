@@ -514,6 +514,81 @@ entire source tree.
 All four report and exit-code comparisons matched. The local cache is
 `target/cold-check/88ed871-corretto26.aot`.
 
+An instrumented build of the same revision was trained and run separately
+to measure wall and worker CPU time. Both processes produced the same
+Metabase default JSON and exit code as the checkpoint.
+
+| Measurement | Default JVM (s) | AOT cache (s) |
+|---|---:|---:|
+| Process wall time | 17.41 | 12.46 |
+| Read and parse | 2.37 | 2.01 |
+| Prepare macros | 1.72 | 1.38 |
+| Build environment | 1.22 | 1.08 |
+| Compile and prove guards | 1.45 | 1.14 |
+| Body wall time | 7.91 | 5.08 |
+| Body coordinator waits | 7.14 | 4.40 |
+| Body return replay | 0.23 | 0.24 |
+| Body worker elapsed time, summed | 58.41 | 36.52 |
+| Body worker CPU time, summed | 29.42 | 19.37 |
+
+Coordinator waits and replay are intervals within the body phase. Worker
+intervals overlap each other and include time off CPU. The archive saved
+2.83 s of body wall time in this run.
+
+### Processor count and garbage collection with AOT
+
+Both sides used the same `88ed871` JAR and the same AOT archive. With
+`-XX:ActiveProcessorCount=6`, the default Metabase median fell in each
+of three ABBA series. In strict nil, the second series included a
+13.47 s candidate run. Both candidate runs in the third series were
+faster than both controls.
+
+| Experiment | Metabase default (s) | Metabase strict nil (s) | data.json default (s) | data.json strict nil (s) |
+|---|---:|---:|---:|---:|
+| Six processors, first | 11.79 → 11.40 | 12.10 → 11.61 | 0.833 → 0.738 | 0.819 → 0.784 |
+| Six processors, second | 12.19 → 11.41 | 12.19 → 12.59 | 0.791 → 0.738 | 0.865 → 0.769 |
+| Six processors, third | 11.85 → 11.51 | 12.22 → 11.89 | 0.810 → 0.784 | 0.812 → 0.741 |
+| Two compiler threads | 11.64 → 12.42 | 12.01 → 12.00 | 0.809 → 0.697 | 0.845 → 0.649 |
+| Parallel GC, six processors | 11.56 → 11.29 | 11.78 → 11.47 | 0.750 → 0.742 | 0.771 → 0.722 |
+| Parallel GC, repeat | 12.33 → 12.16 | 11.78 → 11.60 | 0.741 → 0.767 | 0.769 → 0.765 |
+| Four vs six processors with Parallel GC | 11.80 → 12.08 | 12.01 → 12.51 | 0.739 → 0.717 | 0.718 → 0.765 |
+| 3 GiB initial heap, six processors | 11.66 → 12.14 | 11.78 → 11.69 | 0.739 → 0.703 | 0.757 → 0.751 |
+
+Every report matched byte for byte and exit codes matched. Parallel GC
+reduced median Metabase peak RSS from 2,674 to 1,744 MiB in default mode
+and from 2,676 to 1,749 MiB in strict nil. The repeat measured 1,748 and
+1,749 MiB for the two modes. The Metabase speed difference was within
+the timing spread. A 3 GiB initial heap increased peak RSS for data.json
+by around 63 MiB and slowed default Metabase.
+
+### Parallel Var declaration collection
+
+The trial collected declarations per file and folded initializer sites
+and visibility in file order. The suite passed 2,101 tests and 6,654
+assertions, including a Var made public or private by the last file.
+Metabase default changed from 18.15 to 17.79 s and from 17.29 to 17.01 s
+in the repeat. Strict nil changed from 17.36 to 17.22 s and from 17.17 to
+17.35 s. Reports and exit codes matched. The speed differences fell
+within the timing spread and the trial stayed out of the checker.
+
+### Contextual checking by expected type
+
+The trial skipped contextual preparation for expected types that cannot
+describe a function or a cell. A paired case retained the argument error
+for a callback reached through a nilable spec reference. The suite passed
+2,101 tests and 6,651 assertions. Reports and exit codes matched, and the
+Metabase medians rose from 17.44 to 18.15 s and from 17.53 to 17.97 s.
+The trial stayed out of the checker.
+
+### Leaf handling in the Var scan
+
+A trial skipped leaf forms in the Var declaration scan. It passed
+2,100 tests and 6,649 assertions. Reports and exit codes matched.
+Metabase default changed from 17.38 to 17.60 s and data.json default
+from 1.605 to 1.728 s. Strict Metabase changed from 18.43 to 17.64 s
+with one 19.42 s control, and strict data.json stayed near 1.67 s.
+The trial stayed out of the checker.
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar

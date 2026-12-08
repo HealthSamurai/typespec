@@ -5,7 +5,8 @@
             [typespec.java-generics :as generics]
             [typespec.length :as length]
             [typespec.recursive-types :as recursive])
-  (:import [java.lang.reflect ParameterizedType TypeVariable]))
+  (:import [java.lang.reflect ParameterizedType TypeVariable]
+           [java.util IdentityHashMap]))
 
 (def any {:t :any})
 (def unknown {:t :unknown})
@@ -1012,17 +1013,24 @@
           {:status :inconclusive :reasons reasons}
           {:status :proved :reasons #{}}))))
 
+(def ^:dynamic ^:private *invariant-field-proof* nil)
+
+(defn- field-sub? [env source target]
+  (if (and *invariant-field-proof* (= :union (:t source) (:t target)))
+    (*invariant-field-proof* env source target)
+    (sub? env source target)))
+
 (defn- map-sub? [env s t]
   (let [required (fn [[k tv]]
                    (if-let [sv (get (:req s) k)]
-                     (sub? env sv tv)
+                     (field-sub? env sv tv)
                      (when (and (recursive/presence-unchecked? s k) (sub? env (get (:opt s) k unknown) tv))
                        (inconclusive! :key-presence))))
         optional (fn [[k tv]]
                    (if-let [sv (or (get (:req s) k) (get (:opt s) k)
                                    (when-let [index (:map-index s)]
                                      (or (map-of-entry env index k) never)))]
-                     (sub? env sv tv)
+                     (field-sub? env sv tv)
                      (or (:complete-keys? s) (not *contract-subtyping*) (sub? env any tv))))]
     (if (or *contract-subtyping* (:unchecked-extra-keys? s) (seq (:unchecked-keys s)))
       ;; Isolate the reasons from each field. An incompatible field is decisive
@@ -1621,11 +1629,45 @@
         (= :proved (:status result)))
     (ordinary-sub? env s t)))
 
+(defn- invariant-field-proof [env]
+  (let [pairs (IdentityHashMap.)
+        remaining (volatile! 256)
+        depth (inc *depth*)
+        budget recursive/*max-obligations*
+        classes *class-resolutions*]
+    (fn [current source target]
+      (if (and (identical? env current) (= depth *depth*)
+               (= budget recursive/*max-obligations*) (identical? classes *class-resolutions*)
+               (not (or *inconclusive* *bypasses* *strict-shapes* *contract-subtyping*)))
+        (let [^IdentityHashMap targets (.get pairs source)]
+          (if-some [saved (when targets (.get targets target))]
+            saved
+            (let [answer (sub? current source target)]
+              (when (pos? @remaining)
+                (let [^IdentityHashMap targets (or targets (IdentityHashMap.))]
+                  (.put targets target answer)
+                  (when-not (.containsKey pairs source)
+                    (.put pairs source targets))
+                  (vswap! remaining dec)))
+              answer)))
+        (sub? current source target)))))
+
+(defn- wide-map-union? [type]
+  (and (= :union (:t type)) (>= (count (:types type)) 4)
+       (every? #(= :map (:t %)) (:types type))))
+
 (defn sub-preserving-map-keys?
   "Containment that retains known key absence when proving a loop invariant."
   [env source target]
   (binding [*preserve-map-keys* true]
-    (sub? env source target)))
+    (if (and *class-resolutions* (not (or *inconclusive* *bypasses* *strict-shapes* *contract-subtyping*))
+             (wide-map-union? source) (wide-map-union? target)
+             (identical? (ClassLoader/getSystemClassLoader) (.getContextClassLoader (Thread/currentThread))))
+      ;; Branch pairs within one proof can reach the same union-valued fields.
+      ;; Keep their boolean results only for the immediate map comparisons.
+      (binding [*invariant-field-proof* (invariant-field-proof env)]
+        (sub? env source target))
+      (sub? env source target))))
 
 (defn sub-result
   "Companion to sub?: {:status :proved|:mismatch|:inconclusive :reasons #{...}}.

@@ -6040,3 +6040,18 @@
     (is (= [[4 "TSP2554"] [6 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) errors))
         (pr-str (:diagnostics result)))))
+
+(deftest reduce-preserves-nested-map-value-diagnostics
+  (let [program (fn [value]
+                  (checked
+                   (str "(s/def ::rows (s/coll-of (s/tuple string? string? int?)))\n"
+                        "(s/def ::index (s/map-of string? (s/map-of string? int?)))\n"
+                        "(s/fdef index-files :args (s/cat :rows ::rows) :ret ::index)\n"
+                        "(defn index-files [rows]\n"
+                        "  (reduce (fn [acc [name ext bytes]]\n"
+                        "            (if (contains? #{\"json\" \"xml\" \"edn\" \"csv\"} ext)\n"
+                        "              (assoc-in acc [name ext] bytes) acc)) {} rows))\n"
+                        "(index-files [[\"item\" \"csv\" " value "]])")))]
+    (is (= [] (codes (program "4"))))
+    (is (= [[9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics (program "\"four\"")))))))

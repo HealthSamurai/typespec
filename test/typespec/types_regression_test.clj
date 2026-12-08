@@ -134,3 +134,17 @@
     (is (= :proved (:status (t/sub-result {} f f))))
     (is (= {:status :inconclusive :reasons #{:unsupported-function}}
            (t/sub-result {} f (ft (ar [] string-t)))))))
+
+(deftest repeated-union-fields-retain-their-invariant-proof
+  (let [rows (fn [payload]
+               (apply t/union (map (fn [tag]
+                                     {:t :map :req (array-map :payload payload :kind (t/lit tag)) :opt {}})
+                                   [:a :b :c :d])))
+        target (rows (t/union number-t string-t))
+        valid (rows (t/union int-t string-t))
+        invalid (rows (t/union (t/prim :keyword) string-t))]
+    (binding [t/*class-resolutions* (atom {})]
+      (is (true? (t/sub-preserving-map-keys? {} valid target)))
+      (is (false? (t/sub-preserving-map-keys? {} invalid target)))
+      (binding [t/*depth* 12]
+        (is (false? (t/sub-preserving-map-keys? {} valid target)))))))

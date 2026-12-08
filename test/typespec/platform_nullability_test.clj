@@ -120,6 +120,19 @@
     (is (= [["client.clj" 3 "TSP2531" nil]] (mapv issue strict))
         (pr-str strict))))
 
+(deftest java-builder-returns-keep-the-receiver-non-null
+  (let [opts {:strict-nil true}
+        append "(.append (StringBuilder.) \"value\")"
+        valid (str "(.length " append ")\n"
+                   "(.. (java.time.format.DateTimeFormatterBuilder.) "
+                   "parseCaseInsensitive (appendPattern \"yyyy-MM-dd\") toFormatter)")
+        nullable (str "(.length ^StringBuilder (when (System/getProperty \"typespec.test\") "
+                      append "))")
+        diagnostics (:diagnostics (run-project nullable opts))]
+    (is (empty? (:diagnostics (run-project valid opts))))
+    (is (= [["client.clj" 2 "TSP2531" nil]] (mapv issue diagnostics))
+        (pr-str diagnostics))))
+
 (deftest java-methods-report-receivers-proved-to-be-nil
   (let [source "(.length \"ok\")
 (.length nil)

@@ -58,6 +58,16 @@
            (t/union {:t :union :types [t/never int-t int-t] :platform true}))))
   (is (= t/never (t/union))))
 
+(deftest duplicate-primitive-members-preserve-platform-evidence
+  (let [duplicate (into {} int-t)
+        platform (assoc duplicate :platform true)
+        plain (t/union int-t duplicate)
+        nullable (t/union int-t platform)]
+    (is (identical? int-t plain))
+    (is (false? (t/nilable? {:strict-nil true} plain)))
+    (is (= platform nullable))
+    (is (true? (t/nilable? {:strict-nil true} nullable)))))
+
 (deftest union-branches-retains-the-right-branch-evidence-after-any
   (let [left (t/with-assumption t/any :any)
         right (with-meta (t/union int-t string-t)

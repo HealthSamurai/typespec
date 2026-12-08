@@ -133,6 +133,17 @@
     (is (= [["client.clj" 2 "TSP2531" nil]] (mapv issue diagnostics))
         (pr-str diagnostics))))
 
+(deftest string-branch-joins-keep-the-nil-receiver-diagnostic
+  (let [source (fn [alternate]
+                 (str "(defn size-of [flag]\n"
+                      "  (let [target (if flag (str \"ready\") " alternate ")]\n"
+                      "    (.length ^String target)))"))
+        opts {:strict-nil true}
+        valid (:diagnostics (run-project (source "(str \"ready\")") opts))
+        invalid (:diagnostics (run-project (source "nil") opts))]
+    (is (empty? valid) (pr-str valid))
+    (is (= [["client.clj" 4 "TSP2531" nil]] (mapv issue invalid)) (pr-str invalid))))
+
 (deftest java-methods-report-receivers-proved-to-be-nil
   (let [source "(.length \"ok\")
 (.length nil)

@@ -313,7 +313,10 @@
                   (or (and (= :lit tag) (same-plain-literal-type? (nth out i) x))
                       ;; Structurally plain repeated members carry no JVM facts to reconcile.
                       (and (not= :class tag) (identical? shape x) (identical? (nth out i) x)
-                           (not (::sampled-spec (meta x)))))
+                           (not (::sampled-spec (meta x))))
+                      (and (= :prim tag) (= 2 (count x)) (contains? x :name) (nil? (meta x))
+                           (let [prior (nth out i)]
+                             (and (nil? (meta prior)) (= prior x)))))
                   (recur more seen out nullable?)
                   :else
                   ;; Equal values can have different JVM types, including inside a collection.

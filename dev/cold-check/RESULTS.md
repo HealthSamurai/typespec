@@ -1956,6 +1956,22 @@ mode. The data.json medians fell and peak RSS rose about 64 MiB.
 | data.json 2.5.2 | Default | 0.765 | 0.712 | 209.5 | 273.4 |
 | data.json 2.5.2 | Strict nil | 0.800 | 0.719 | 211.9 | 275.7 |
 
+The repeat preserved every report and exit. The Metabase default
+median moved in the opposite direction from the first series and
+strict nil observations overlapped. Both data.json medians fell
+again, with peak RSS increasing by 57–59 MiB. In a separate default
+Metabase trace the setting reduced the pause count from 47 to 31 and
+total paused time from 0.990 to 0.954 s. Through the first three
+seconds the paused time went from 0.471 to 0.455 s. The benchmark
+continues to use the default initial heap for the source comparison.
+
+| Input | Mode | Default initial heap (s) | 256 MiB initial heap (s) | Default RSS (MiB) | 256 MiB RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.684 | 11.394 | 1735.3 | 1747.6 |
+| Metabase | Strict nil | 11.462 | 11.447 | 1743.0 | 1746.3 |
+| data.json 2.5.2 | Default | 0.728 | 0.695 | 210.7 | 267.4 |
+| data.json 2.5.2 | Strict nil | 0.777 | 0.704 | 215.7 | 275.1 |
+
 ### Reading top-level forms
 
 The trial uses the existing rewrite-clj reader to collect top-level
@@ -1978,3 +1994,157 @@ both controls in each mode.
 | Metabase | Strict nil | 11.791 | 11.377 | 1744.2 | 1720.8 |
 | data.json 2.5.2 | Default | 0.768 | 0.750 | 215.4 | 208.8 |
 | data.json 2.5.2 | Strict nil | 0.786 | 0.741 | 211.2 | 211.9 |
+
+The AOT repeat reused both caches and matched all four reports and
+exit codes. The strict Metabase candidates again finished before
+both controls. The default observations overlapped. Peak Metabase
+RSS fell by 18–25 MiB across the two modes in the repeat.
+
+| Input | Mode | AOT control (s) | AOT reader trial (s) | AOT control RSS (MiB) | AOT trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.367 | 11.426 | 1737.7 | 1719.8 |
+| Metabase | Strict nil | 11.750 | 11.404 | 1744.0 | 1719.1 |
+| data.json 2.5.2 | Default | 0.722 | 0.751 | 212.3 | 210.6 |
+| data.json 2.5.2 | Strict nil | 0.764 | 0.772 | 212.9 | 215.2 |
+
+The standard JVM repeat also matched all four reports and exits.
+The strict Metabase candidate median fell in both series, with
+non-overlapping runs in the repeat. The default observations overlapped.
+On default data.json the candidate median rose by 34 ms in the first
+series and 65 ms in the repeat, with overlapping runs in both series.
+
+| Input | Mode | Standard control (s) | Standard reader trial (s) | Standard control RSS (MiB) | Standard trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.093 | 17.063 | 2589.1 | 2651.3 |
+| Metabase | Strict nil | 17.968 | 17.490 | 2668.9 | 2658.4 |
+| data.json 2.5.2 | Default | 1.621 | 1.687 | 269.6 | 271.8 |
+| data.json 2.5.2 | Strict nil | 1.690 | 1.659 | 277.8 | 265.6 |
+
+A generated fixture put 64 top-level values with comments, commas
+and blank lines in each of 256 files. The final file contains a call
+that produces one `TSP2345`. The standard ABBA preserved that report
+and exit 1 in both modes. Default time moved from 1.661 to 1.720 s
+and strict nil from 1.674 to 1.642 s. Peak RSS moved from 394.3 to
+390.0 MiB and from 409.3 to 379.5 MiB, respectively.
+
+### Registry-site traversal by file
+
+The trial runs the registry-site walk in the existing ordered worker
+pool and combines the per-file results in source order. A paired
+test uses two differently ordered registrar files and 128 padding
+files. The quoted registrar leaves the checked `s/valid?` proof in
+place. The actual registrar produces `TSP260-02` followed by
+`TSP210-01`, with the related position in `z-mutation.clj`. The suite
+passed 2,113 tests and 6,694 assertions.
+
+The standard ABBA matched all four reports and exits. The Metabase
+default runs favored the candidate. The strict observations overlapped.
+
+| Input | Mode | Control (s) | Registry trial (s) | Control RSS (MiB) | Registry trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.031 | 16.676 | 2564.7 | 2665.6 |
+| Metabase | Strict nil | 17.104 | 16.981 | 2664.7 | 2663.3 |
+| data.json 2.5.2 | Default | 1.663 | 1.720 | 278.1 | 286.0 |
+| data.json 2.5.2 | Strict nil | 1.731 | 1.688 | 289.1 | 272.3 |
+
+The separate phase runs on the standard JVM also matched both
+Metabase reports. The registry walk itself went from 0.184 to
+0.200 s in default and from 0.179 to 0.230 s in strict nil. The scan
+includes dispatch and collection of the ordered worker results.
+
+With separately trained AOT caches, the Metabase observations
+overlapped in both modes. Each report and exit matched the control.
+
+| Input | Mode | AOT control (s) | AOT registry trial (s) | AOT control RSS (MiB) | AOT trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.510 | 11.398 | 1738.5 | 1733.6 |
+| Metabase | Strict nil | 11.755 | 11.574 | 1740.8 | 1747.7 |
+| data.json 2.5.2 | Default | 0.736 | 0.795 | 211.9 | 211.7 |
+| data.json 2.5.2 | Strict nil | 0.760 | 0.750 | 212.1 | 213.3 |
+
+The repeat used the same caches and reproduced every report and
+exit. The default Metabase median moved in the opposite direction.
+The strict runs still overlapped. Together with the measured cost of
+the walk, the repeat favors keeping the existing sequential scan.
+
+| Input | Mode | AOT control (s) | AOT registry trial (s) | AOT control RSS (MiB) | AOT trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.438 | 11.468 | 1732.8 | 1742.4 |
+| Metabase | Strict nil | 11.760 | 11.556 | 1739.6 | 1724.7 |
+| data.json 2.5.2 | Default | 0.737 | 0.744 | 210.8 | 211.6 |
+| data.json 2.5.2 | Strict nil | 0.758 | 0.765 | 210.8 | 214.3 |
+
+### Rebuilt `b9758e8` checkpoint
+
+The checkpoint includes direct top-level form collection. The
+source passed 2,113 tests and 6,693 assertions under `clojure -M:test`.
+The standard comparisons used the independently rebuilt `f362567`
+and the immediate `7366f74` control with a 3072 MiB maximum heap.
+The AOT comparison used a separately trained archive and the same
+six-processor Parallel GC settings for each side.
+
+Both Metabase modes took about 24–25% less time than the original
+`f362567` JAR. Each report and exit matched.
+
+| Input | Mode | f362567 (s) | b9758e8 (s) | f362567 RSS (MiB) | b9758e8 RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Metabase | Default | 22.586 | 17.091 | 2655.8 | 2658.4 | 21,643 | 1 |
+| Metabase | Strict nil | 22.645 | 17.058 | 2605.1 | 2662.4 | 23,324 | 1 |
+| data.json 2.5.2 | Default | 1.732 | 1.720 | 295.3 | 268.4 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 1.671 | 1.715 | 272.7 | 276.8 | 91 | 1 |
+
+Against `7366f74`, both candidate Metabase observations finished
+before both controls in each mode of this series. The earlier reader
+series also favored strict nil, with overlapping default observations.
+Each report and exit matched.
+
+| Input | Mode | 7366f74 (s) | b9758e8 (s) | 7366f74 RSS (MiB) | b9758e8 RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Metabase | Default | 17.194 | 16.627 | 2655.6 | 2658.1 | 21,643 | 1 |
+| Metabase | Strict nil | 17.443 | 17.127 | 2660.2 | 2669.6 | 23,324 | 1 |
+| data.json 2.5.2 | Default | 1.662 | 1.643 | 278.8 | 265.5 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 1.724 | 1.651 | 293.0 | 269.1 | 91 | 1 |
+
+The standard phase runs of the rebuilt JAR preserved both Metabase
+reports and exits. Body evaluation still dominates wall time. The
+coordinator's wait and replay intervals are inside body wall time.
+Worker elapsed times overlap. Two forms used the sequential fallback
+in each mode.
+
+| Phase | Default (s) | Strict nil (s) |
+|---|---:|---:|
+| Read and parse | 2.269 | 2.468 |
+| Macro preparation | 1.233 | 1.279 |
+| Environment build | 1.279 | 1.282 |
+| Guard compilation and validation | 1.508 | 1.515 |
+| Body wall time | 7.413 | 7.718 |
+| Coordinator waiting for chunks | 6.962 | 7.336 |
+| Coordinator replaying return events | 0.231 | 0.199 |
+| Summed body worker elapsed time | 53.688 | 55.849 |
+
+With AOT, both rebuilt candidate Metabase observations finished
+before both controls in each mode of this series. Strict nil also
+improved in both earlier AOT series. All sources, classpath entries
+and macro configuration matched the controls, as did the report
+bytes and exit codes.
+
+| Input | Mode | 7366f74 AOT (s) | b9758e8 AOT (s) | 7366f74 RSS (MiB) | b9758e8 RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Metabase | Default | 11.886 | 11.618 | 1734.2 | 1727.6 | 21,643 | 1 |
+| Metabase | Strict nil | 12.179 | 11.939 | 1734.8 | 1733.0 | 23,324 | 1 |
+| data.json 2.5.2 | Default | 0.766 | 0.722 | 209.6 | 209.4 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 0.745 | 0.733 | 211.4 | 212.8 | 91 | 1 |
+
+The rebuilt JAR is `target/cold-check/b9758e8.jar`. A separate startup
+run confirmed AOT-linked classes from
+`target/cold-check/b9758e8-corretto26.aot` with the exact Metabase
+default report and exit. The 10 s Metabase median remains open.
+
+`target/cold-check/typechecking-aot-reader-b9758e8.tar.gz` contains
+the full JSON reports, stderr, commands, times, peak RSS, input
+manifests, trial patches, test logs, GC logs and JFR recordings.
+The archive audit verified 200 measured runs and 19 profile reports.
+
+The next body profile will correlate exclusive work by form on the
+rebuilt JAR with intervals when the coordinator is waiting and workers
+have no work queued.

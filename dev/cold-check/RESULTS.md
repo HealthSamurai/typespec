@@ -701,6 +701,42 @@ and all exit codes matched.
 The local JAR and its archive are `target/cold-check/7d3681e.jar` and
 `target/cold-check/7d3681e-corretto26.aot`.
 
+An alternate archive trained the same JAR with G1 and eight processors.
+Both archives were tested with Parallel GC and six processors. Compared
+with the original archive, the alternate archive moved Metabase from
+11.720 to 11.706 s in default mode and from 11.864 to 11.975 s in strict
+nil. Reports and exit codes matched. The Metabase differences were within
+the spread of the individual runs.
+
+### JDK 28 early-access machine-code cache
+
+On the same machine, Temurin `28-beta+26-ea` trained one AOT archive with
+`-XX:+AOTCodeCaching` from the stable `7d3681e` JAR. The training run
+matched the Corretto 26 Metabase default report and exit code. The
+archive included 1,551 Tier 5 compilation entries, and the separate
+startup trace reported loading 1,541 of them.
+[JDK 28 EA Java command reference](https://download.java.net/java/early_access/jdk28/docs/specs/man/java.html)
+
+Each ABBA side loaded that archive with six processors, Parallel GC and
+a 3 GiB heap. The control disabled loading cached machine code and the
+candidate enabled it. Within each row, all four reports and exit codes
+matched.
+
+| Input | Mode | Code cache off (s) | Code cache on (s) | Off RSS (MiB) | On RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.751 | 11.334 | 1739.5 | 1813.0 |
+| Metabase | Strict nil | 12.296 | 11.724 | 1748.1 | 1806.3 |
+| data.json 2.5.2 | Default | 0.732 | 0.646 | 217.2 | 286.9 |
+| data.json 2.5.2 | Strict nil | 0.788 | 0.640 | 216.7 | 290.0 |
+
+Against the Corretto 26 checkpoint, JDK 28 matched the Metabase default
+report and both data.json reports. Strict Metabase emitted 23,343
+diagnostics, including 19 extra `TSP2531` warnings on fluent calls in
+`src/metabase/sql_parsing/core.clj` and `src/metabase/upload/parsing.clj`.
+The exit remained 1. A direct read of the JDK 28 `StringBuilder` class
+confirmed that the bundled ASM 9.9.1 rejects class file version 72. The
+checker consequently falls back to platform nullability for those calls.
+
 ### Malli options parsed by the consuming form
 
 A trial skipped the preliminary option parse for schema forms that
@@ -709,6 +745,34 @@ assertions, including a closed map that emits `TSP2353` for an extra field.
 Reports and exit codes matched `7d3681e`. Metabase changed from 16.79 to
 16.97 s in default mode and from 16.89 to 17.02 s in strict nil. Both
 data.json medians increased. The trial stayed out of the checker.
+
+### Local symbols before Java lookup
+
+A trial returned the local type before attempting Java owner resolution
+for a symbol. It passed 2,104 tests with 6,668 assertions, including a
+local `String` binding that shadows the Java class. All reports and exit
+codes matched `7d3681e`. Metabase changed from 17.69 to 17.71 s in default
+mode and from 17.20 to 16.98 s in strict nil. The data.json medians
+increased by 0.063 s and 0.032 s. The trial stayed out of the checker.
+
+### Direct normalization for two union operands
+
+A trial passed two non-union operands directly to union normalization
+and used the general normalization path when an operand was itself a
+union. The suite passed 2,105 tests and 6,672 assertions, including
+adjacent cases for two string branches and a nil branch that produces
+`TSP2531`. Both series matched every `7d3681e` report and exit code.
+
+| Input | Mode | First control (s) | First trial (s) | Repeat control (s) | Repeat trial (s) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.201 | 16.684 | 16.966 | 16.915 |
+| Metabase | Strict nil | 17.265 | 16.893 | 17.179 | 17.150 |
+| data.json 2.5.2 | Default | 1.633 | 1.661 | 1.650 | 1.688 |
+| data.json 2.5.2 | Strict nil | 1.712 | 1.677 | 1.708 | 1.724 |
+
+The repeat reduced the apparent Metabase gains to 51 ms and 29 ms,
+within the observed spread. Both data.json medians increased in the
+repeat. This result leaves `7d3681e` as the performance baseline.
 
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak

@@ -14,6 +14,15 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest only-the-load-time-definition-initializes-a-declared-var
+  (let [declaration "(declare value)\n"
+        valid (checked (str declaration "(do (def value \"ready\"))") "p/value")
+        invalid (checked (str declaration "(defn initialize! [] (def value \"ready\"))") "p/value")]
+    (is (empty? (codes valid)) (pr-str (:diagnostics valid)))
+    (is (= [["consumer.clj" 2 "TSP721-01"]]
+           (mapv (juxt :file (comp :row :pos) :code) (:diagnostics invalid)))
+        (pr-str (:diagnostics invalid)))))
+
 (deftest vars-supply-their-root-contract-to-callback-arguments
   (let [provider (parse/parse-string "provider.clj" "(ns provider (:require [clojure.spec.alpha :as s]))
 (s/fdef length-of :args (s/cat :value string?) :ret int?)

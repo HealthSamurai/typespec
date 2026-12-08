@@ -912,8 +912,7 @@
 (defn- var-declarations [files macros capture-references?]
   (letfn [(collect [by-name file form at-load?]
             (let [[head-node target] (:children form)
-                  name (var-name file target)
-                  operator (when-not (contains? macros (var-name file head-node))
+                  operator (when-not (and (pos? (count macros)) (contains? macros (var-name file head-node)))
                              (let [core-name (when (seq (get-in file [:refer-clojure :rename]))
                                                (t/core-name (assoc file :defined-symbols (::top-level-vars file))
                                                             (:val head-node)))]
@@ -930,6 +929,8 @@
                   function-init? (and (#{'defn 'defn-} operator) (not conditional-function?)
                                       (or at-load? wrapped-function))
                   multimethod-init? (and at-load? (= 'defmulti operator))
+                  name (when (or data? function-init? multimethod-init? conditional-function? factories)
+                         (var-name file target))
                   names (cond
                           (seq factories) (map first factories)
                           (and data? (= 'declare operator)) (keep #(var-name file %) (rest (:children form)))
@@ -964,18 +965,19 @@
                                                      (= "java.util.regex.Pattern" (t/resolve-class (:imports file) owner)))))
                                           (not (dynamic-var? target)) (empty? (:directives value))
                                           (not (tag-node value)))
-                  initializer (cond-> {:file (:file file) :pos (:pos form)}
-                                hinted-function (assoc :hinted-function hinted-function)
-                                hint (assoc :hint {:type hint :class (hint-class file (tag-node target))})
-                                (and nondynamic-root? (= :class (:t hint)) (#{:list :sym} (:op value))
-                                     (empty? (:directives value)) (not (raw-tag-node value)))
-                                (assoc-in [:hint :java-initializer] {:node value :file file})
-                                constant (assoc :constant constant)
-                                literal-root (assoc :literal-root literal-root)
-                                collection-initializer (assoc :collection-initializer collection-initializer)
-                                set-root (assoc :set-root set-root)
-                                (and conversion (not constant)) (assoc :conversion-initializer conversion)
-                                regex-initializer? (assoc :regex-initializer {:node value :file file}))
+                  initializer (when init?
+                                (cond-> {:file (:file file) :pos (:pos form)}
+                                  hinted-function (assoc :hinted-function hinted-function)
+                                  hint (assoc :hint {:type hint :class (hint-class file (tag-node target))})
+                                  (and nondynamic-root? (= :class (:t hint)) (#{:list :sym} (:op value))
+                                       (empty? (:directives value)) (not (raw-tag-node value)))
+                                  (assoc-in [:hint :java-initializer] {:node value :file file})
+                                  constant (assoc :constant constant)
+                                  literal-root (assoc :literal-root literal-root)
+                                  collection-initializer (assoc :collection-initializer collection-initializer)
+                                  set-root (assoc :set-root set-root)
+                                  (and conversion (not constant)) (assoc :conversion-initializer conversion)
+                                  regex-initializer? (assoc :regex-initializer {:node value :file file})))
                   by-name (reduce #(assoc-in %1 [%2 :root-may-change?] true) by-name later-writes)
                   by-name (reduce #(assoc-in %1 [%2 :root-rebound?] true) by-name
                                   (literal-root-overrides file operator target))

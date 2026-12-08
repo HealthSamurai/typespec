@@ -758,6 +758,22 @@ reports and exits. These timings characterize the compatibility change.
 | data.json 2.5.2 | Default | 1.590 | 1.774 | 1.653 | 1.709 |
 | data.json 2.5.2 | Strict nil | 1.761 | 1.685 | 1.707 | 1.700 |
 
+A separate native-cache comparison used one stable `f028f58` JAR and
+an archive trained with Temurin `28-beta+26-ea`. All four reports
+and exit codes matched within the series and with Corretto 26,
+including strict Metabase.
+
+| Input | Mode | Code cache off (s) | Code cache on (s) | Off RSS (MiB) | On RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 12.367 | 12.284 | 1716.1 | 1793.3 |
+| Metabase | Strict nil | 12.175 | 12.224 | 1716.7 | 1797.2 |
+| data.json 2.5.2 | Default | 0.734 | 0.640 | 211.5 | 299.6 |
+| data.json 2.5.2 | Strict nil | 0.742 | 0.700 | 216.0 | 299.5 |
+
+The Metabase differences were within the timing spread. Both
+data.json modes spent less time and used more peak memory with cached
+machine code.
+
 ### Malli options parsed by the consuming form
 
 A trial skipped the preliminary option parse for schema forms that
@@ -871,6 +887,87 @@ The coordinator was waiting for its next chunk during 1.844 s of that
 interval. The 0.495 s wait on `collect-viz-blocks` occurred before its
 contending chunk reached ordered publication. The `dev-handler` wait
 overlapped the head of the publication queue for 0.152 s.
+
+### Validation of automatic guards on demand
+
+A trial started inferred guard validation on its first lookup in a
+large cold CLI check. An explicit claim continued through eager
+validation. The trial passed 2,107 tests and 6,681 assertions. The
+paired case checked a transitive inferred predicate with either a valid
+string projection or `TSP2345`. It also verified the diagnostic for
+an uncalled explicit claim. Both corpora and modes kept the same JSON
+and exit codes as `f028f58`.
+
+| Input | Mode | Control (s) | On demand (s) |
+|---|---|---:|---:|
+| Metabase | Default | 16.892 | 17.435 |
+| Metabase | Strict nil | 17.263 | 17.999 |
+| data.json 2.5.2 | Default | 1.651 | 1.682 |
+| data.json 2.5.2 | Strict nil | 1.665 | 1.672 |
+
+The separate default trace reduced guard preparation from 1.520 to
+0.294 s and increased body checking from 7.283 to 9.439 s. Coordinator
+waits increased from 6.945 to 9.094 s. The body phase reused 38 return
+inferences from the guard phase, compared with 2,906 on the control.
+The runtime cost of moving this work into body checking exceeded the
+preparation savings.
+
+### Reusing diagnostic results from guard validation
+
+A trace compared each early definition check to its ordinary body
+check. Of 1,269 definitions, 1,174 matched the recorded proof reads,
+return observations, namespace display context and checking options.
+They differed in file fields and had used 2.472 guard CPU s. Another
+92 differed in both file fields and proof reads, accounting for 1.383
+guard CPU s.
+
+The trial recorded diagnostics and validated the saved return events,
+predicate reads, display and file context before using them in a
+body worker. The paired test observed one definition check for a
+valid integer call and one for the same call with a string, which
+retained the original `TSP2345`. The suite passed 2,107 tests and
+6,679 assertions. All four reports and exit codes matched `f028f58`.
+
+| Input | Mode | Control (s) | Reused guard diagnostics (s) |
+|---|---|---:|---:|
+| Metabase | Default | 17.456 | 17.356 |
+| Metabase | Strict nil | 16.744 | 17.313 |
+| data.json 2.5.2 | Default | 1.703 | 1.649 |
+| data.json 2.5.2 | Strict nil | 1.688 | 1.731 |
+
+Both strict Metabase candidate runs took longer than both controls.
+The retained optimization is the field-proof memo in `f028f58`.
+
+### Body workers while another return is pending
+
+A trial used a ForkJoinPool with up to four additional workers for
+managed waits. A regression test exercises queued work that releases
+two waiting workers. The suite passed 2,107 tests and 6,676 assertions.
+All four reports and exit codes matched `f028f58`.
+
+| Input | Mode | Control (s) | Managed waits (s) |
+|---|---|---:|---:|
+| Metabase | Default | 16.918 | 16.488 |
+| Metabase | Strict nil | 17.155 | 17.885 |
+| data.json 2.5.2 | Default | 1.611 | 1.688 |
+| data.json 2.5.2 | Strict nil | 1.701 | 1.657 |
+
+The separate default trace recorded 241 waits with a peak of seven
+waiting workers. Waits accumulated 5.074 worker-seconds. Its body
+phase took 7.290 s and still used the sequential path for two forms.
+The full CLI comparison favored the managed pool in default mode and
+the fixed pool in strict nil. Both strict candidate runs exceeded
+both strict controls.
+
+### Repeated named Malli schemas
+
+The `f028f58` macro preparation trace recorded 4,359 root reads of named
+keyword schemas with 2.264 summed CPU s. In the preparation workers,
+508 named roots were read repeatedly with the same registry entry and
+literal Var table. Reads after the first accounted for 2.130 CPU s,
+including both keyword and symbol roots. The largest case was
+`:metabase.lib.schema/query`, with 871 reads and 0.968 CPU s after the
+first read. The trace kept the Metabase default JSON and exit code.
 
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak

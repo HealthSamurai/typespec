@@ -1702,6 +1702,11 @@ Metabase was within the timing spread in each mode.
 | Failed-call fixture | Default | 1.669 | 1.598 | 453.7 | 400.2 |
 | Failed-call fixture | Strict nil | 1.661 | 1.602 | 463.6 | 390.8 |
 
+Another data.json ABBA moved the medians from 1.676 to 1.720 s in
+default and 1.648 to 1.695 s in strict nil, with equal reports and
+exits. The default data.json median rose in all three comparisons, so
+the failed-call shortcut stayed experimental.
+
 ## Duplicate nominal union members
 
 A separate trace on the same checker measured reconciliation for
@@ -1712,3 +1717,188 @@ recorded 30,464 primitive duplicates using 0.245 summed CPU s and
 4,753 class duplicates using 0.027 s. Strict nil recorded 30,628
 primitive duplicates using 0.237 s and 10,725 class duplicates using
 0.049 s. Both complete Metabase reports and exits matched.
+
+The trial returns the first such member directly. The two inputs must
+have the same tag and name, two fields each, and no metadata. Platform
+facts and JVM arrays go through the normal merge. The paired test
+checks both a duplicate nominal member and the same member joined with
+a platform value that is nullable in strict nil. All 2,110 tests and
+6,691 assertions passed.
+
+The first real-project ABBA matched all four reports and exit codes.
+Metabase moved from 17.284 to 17.376 s in default mode and from 17.182
+to 17.166 s in strict nil. Data.json moved from 1.782 to 1.707 s and
+from 1.806 to 1.715 s. The fixture checks 640 vectors of 96 strings
+each plus one invalid call. It retained one `TSP2345` and exit
+status 1 in both modes. The fixture runs used 1.920 → 1.775 s and
+499.6 → 473.0 MiB in default, and 1.930 → 1.804 s and 498.4 → 468.8
+MiB in strict nil.
+
+The repeat confirmed the fixture improvement. Its medians moved from
+1.935 to 1.810 s in default and from 1.899 to 1.822 s in strict nil.
+Both candidate observations beat both controls in each mode. Metabase
+moved from 16.825 to 17.384 s and from 17.225 to 17.129 s in the
+repeat. Data.json default moved from 1.632 to 1.745 s and strict nil
+from 1.641 to 1.717 s. The reports and exits matched. The next trial
+limits the shortcut to metadata-free primitive types, which accounted
+for most of the measured merge CPU.
+
+The primitive-only trial passed 2,111 tests and 6,689 assertions,
+including a program whose two string branches typecheck and a close
+variant whose nil branch yields `TSP2531`. Its first reports and
+exit codes matched across Metabase and data.json. Metabase moved from
+17.391 to 17.194 s in default and from 16.973 to 17.547 s in strict
+nil. The vector fixture moved from 1.892 to 1.814 s and from 1.863
+to 1.796 s, with both candidates faster than both controls in each mode.
+
+The repeat matched every report and exit. On Metabase default, both
+candidate observations beat both controls in both series. The strict
+Metabase median was within the control range in the repeat. Both
+vector fixture series favored the shortcut in both modes.
+
+| Input | Mode | aa30b37 (s) | Primitive-only trial (s) | aa30b37 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.053 | 16.755 | 2665.4 | 2650.5 |
+| Metabase | Strict nil | 17.201 | 17.168 | 2662.3 | 2665.1 |
+| data.json 2.5.2 | Default | 1.713 | 1.705 | 270.9 | 270.6 |
+| data.json 2.5.2 | Strict nil | 1.643 | 1.705 | 274.6 | 273.8 |
+| Vector fixture | Default | 1.868 | 1.815 | 498.1 | 479.1 |
+| Vector fixture | Strict nil | 1.894 | 1.827 | 494.4 | 478.9 |
+
+Commit `bdc29b8` retains the primitive-only shortcut. It returns the
+existing member when both types have equal tag and name and lack
+metadata and other fields. Joins with platform or JVM evidence still
+use the original merge.
+
+## Var declaration scan
+
+The same JFR recordings attributed Metabase environment and macro
+preparation samples to the Var declaration collector. The trial constructs
+qualified target names only for declarations and creates initializer
+records only when an initializer is recorded. The preliminary macro
+scan also skips qualifying the head for the empty macro set. The paired
+program checks a declared Var initialized at load time and the same
+assignment inside a function, which leaves the use with `TSP721-01`.
+
+The suite passed 2,110 tests and 6,685 assertions. The first packaged
+ABBA matched the reports and exits on both corpora in both modes.
+Metabase medians moved from 17.465 to 16.699 s in default and from
+17.518 to 17.160 s in strict nil. Both candidate observations were
+shorter than both controls. The slower control was 18.211 s in
+default and 17.854 s in strict nil. Data.json moved from 1.681 to
+1.714 s and from 1.742 to 1.647 s.
+
+The repeat also favored the trial in both Metabase modes. Both
+candidate observations beat both strict-nil controls. The two
+data.json medians differed by less than 0.010 s. Every report and
+exit code matched.
+
+| Input | Mode | aa30b37 (s) | Var scan trial (s) | aa30b37 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.269 | 16.912 | 2664.3 | 2659.9 |
+| Metabase | Strict nil | 17.556 | 17.088 | 2592.8 | 2666.8 |
+| data.json 2.5.2 | Default | 1.695 | 1.688 | 275.8 | 277.4 |
+| data.json 2.5.2 | Strict nil | 1.695 | 1.687 | 282.3 | 271.3 |
+
+Commit `7366f74` retains the Var scan change. Qualified target names
+and initializer records still reach the same ordered declaration
+reduction.
+
+In separate phase runs the preliminary Var scan took 0.454 → 0.401 s
+in default and 0.476 → 0.413 s in strict nil. Summed time in the
+declaration collector took 0.701 → 0.688 s and 0.717 → 0.667 s.
+The preliminary scan includes one of those collector invocations.
+The generated declaration fixture measured 2.344 → 2.348 s in
+default and 2.369 → 2.448 s in strict nil. It retained one `TSP2345`
+and exit status 1 in both modes.
+
+## Rebuilt `7366f74` checkpoint
+
+The combined source passed 2,112 tests and 6,691 assertions. The final
+JAR was built with Corretto 26.0.2.1. Each timed process ran
+`check --json --no-incremental` with a 3072 MiB maximum heap.
+
+The independent `f362567` reference produced the same JSON bytes and
+exit codes for all four inputs and modes.
+
+| Input | Mode | f362567 (s) | 7366f74 (s) | f362567 RSS (MiB) | 7366f74 RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Metabase, 1,966 files | Default | 22.956 | 17.163 | 2628.4 | 2661.1 | 21,643 | 1 |
+| Metabase, 1,966 files | Strict nil | 22.861 | 16.958 | 2660.3 | 2654.7 | 23,324 | 1 |
+| data.json 2.5.2 | Default | 1.667 | 1.665 | 283.3 | 268.8 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 1.663 | 1.669 | 269.7 | 274.7 | 91 | 1 |
+
+The first direct comparison against `aa30b37` also matched all four
+reports and exits. The timing differences were within the spread of
+the two observations per side.
+
+| Input | Mode | aa30b37 (s) | 7366f74 (s) | aa30b37 RSS (MiB) | 7366f74 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.855 | 17.865 | 2661.3 | 2657.2 |
+| Metabase | Strict nil | 17.551 | 17.302 | 2664.1 | 2604.0 |
+| data.json 2.5.2 | Default | 1.704 | 1.692 | 283.9 | 276.4 |
+| data.json 2.5.2 | Strict nil | 1.667 | 1.681 | 269.9 | 275.3 |
+
+The repeat favored the combined JAR on Metabase default. Both candidate
+observations were shorter than both controls. Strict nil remained
+within the observed spread. Every report and exit matched again.
+
+| Input | Mode | aa30b37 (s) | 7366f74 (s) | aa30b37 RSS (MiB) | 7366f74 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.808 | 17.223 | 2544.3 | 2668.5 |
+| Metabase | Strict nil | 17.569 | 17.495 | 2666.3 | 2660.0 |
+| data.json 2.5.2 | Default | 1.738 | 1.782 | 289.1 | 277.1 |
+| data.json 2.5.2 | Strict nil | 1.788 | 1.754 | 262.0 | 284.0 |
+
+Separate phase runs of the rebuilt JAR matched the Metabase reports
+and exits. Both followed the sequential fallback for two forms.
+Body checking still took the largest share of wall time. The table
+reports coordinator waits and replay within that phase, alongside the
+sum of elapsed worker time.
+
+| Phase | Default (s) | Strict nil (s) |
+|---|---:|---:|
+| Read and parse | 2.306 | 2.441 |
+| Macro preparation | 1.272 | 1.390 |
+| Environment build | 1.313 | 1.319 |
+| Guard compilation and validation | 1.574 | 1.699 |
+| Body wall time | 7.473 | 8.391 |
+| Coordinator waiting for chunks | 7.084 | 8.016 |
+| Coordinator replaying return events | 0.240 | 0.195 |
+| Summed elapsed body worker time | 55.834 | 60.408 |
+
+### Corretto AOT
+
+Each side used its own cache trained on Metabase default. The timed
+processes used six processors, Parallel GC and the same 3072 MiB
+maximum heap. All four reports and exits matched. Both candidate
+Metabase observations beat both controls in each mode.
+
+| Input | Mode | aa30b37 (s) | 7366f74 (s) | aa30b37 RSS (MiB) | 7366f74 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.909 | 11.739 | 1749.7 | 1739.5 |
+| Metabase | Strict nil | 12.105 | 11.944 | 1742.7 | 1742.4 |
+| data.json 2.5.2 | Default | 0.757 | 0.745 | 207.6 | 214.2 |
+| data.json 2.5.2 | Strict nil | 0.773 | 0.816 | 212.4 | 211.5 |
+
+The repeat reused both caches. The strict Metabase candidates again
+finished before both controls. The default observations overlapped.
+Every report and exit matched.
+
+| Input | Mode | aa30b37 (s) | 7366f74 (s) | aa30b37 RSS (MiB) | 7366f74 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.878 | 11.906 | 1733.9 | 1736.3 |
+| Metabase | Strict nil | 11.998 | 11.930 | 1740.6 | 1742.8 |
+| data.json 2.5.2 | Default | 0.782 | 0.753 | 208.7 | 209.7 |
+| data.json 2.5.2 | Strict nil | 0.774 | 0.773 | 210.5 | 210.8 |
+
+The rebuilt JAR is `target/cold-check/7366f74.jar`. A separate startup
+check loaded AOT-linked classes from
+`target/cold-check/7366f74-corretto26.aot` and preserved the Metabase
+report and exit. The 10 s median remains open.
+
+The archive `target/cold-check/typechecking-hotpaths-7366f74.tar.gz`
+contains the full benchmark reports and stderr, commands, run times,
+peak RSS, input digests, paired test logs, trial patches, fixtures and
+phase and JFR recordings. The archive audit verified 272 measured
+runs and 14 profile reports.

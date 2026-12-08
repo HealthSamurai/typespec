@@ -1133,6 +1133,75 @@ RSS moved from 1,742.4 to 1,709.2 MiB and from 1,736.5 to 1,721.3 MiB,
 respectively. The data.json medians moved from 0.748 to 0.734 s in
 default and 0.774 to 0.702 s in strict nil.
 
+The repeat reused both archives. The Metabase medians were 11.272 →
+11.274 s in default and 11.315 → 11.206 s in strict nil. Peak RSS was
+1,731.9 → 1,708.1 MiB and 1,740.0 → 1,710.7 MiB, respectively. The
+data.json medians were 0.736 → 0.729 s and 0.744 → 0.765 s. All report
+bytes and exit codes matched. The repeat confirmed the Metabase RSS
+reduction. The speed differences varied across the two series.
+
+### Caching unavailable Malli roots
+
+An additional trial cached nil outcomes for repeated root schema reads
+using the same registry and literal definitions. A paired test exercised
+an unsupported root alongside a supported root with the same keyword in
+another registry and checked its `TSP2345` diagnostic. The suite passed
+2,108 tests and 6,677 assertions. Separate standard and six-processor AOT
+series both kept the report bytes and exit codes.
+
+| Input | Mode | Standard control → candidate (s) | AOT control → candidate (s) |
+|---|---|---:|---:|
+| Metabase | Default | 16.369 → 16.656 | 11.695 → 12.136 |
+| Metabase | Strict nil | 16.896 → 16.221 | 12.392 → 12.063 |
+| data.json 2.5.2 | Default | 1.636 → 1.753 | 0.745 → 0.724 |
+| data.json 2.5.2 | Strict nil | 1.691 → 1.669 | 0.764 → 0.735 |
+
+The default Metabase median rose in both series. The checker keeps the
+cache for successfully expanded roots.
+
+### Compiler threads with Corretto AOT
+
+The same `2564599` JAR and AOT archive ran with Parallel GC and six
+processors on both sides. `-XX:CICompilerCount=4` replaced the default
+three compiler threads on the candidate. All reports and exits matched.
+Metabase moved from 11.303 to 11.193 s in default and from 11.324 to
+11.435 s in strict nil. The data.json medians were 0.747 → 0.813 s and
+0.785 → 0.840 s. These results favor the default compiler-thread setting.
+
+### Nominal type stripping
+
+A separate Metabase trace recorded 1,316,477 calls through the generic
+field-stripping path. Of those, 1,004,175 repeated a recently seen object
+identity for a combined 1.170 CPU s in the measured path. Most of that
+time was spent scanning collection and map types whose fields were already
+nominal. The trace preserved the full report and exit code.
+
+A worker-local identity cache was tested against `2564599`. The suite
+passed 2,109 tests with 6,681 assertions, including metadata, identity
+collisions and a paired field type diagnostic. The CLI reports and codes
+were identical. Metabase medians rose in both modes.
+
+| Input | Mode | 2564599 (s) | Worker-local cache (s) |
+|---|---|---:|---:|
+| Metabase | Default | 16.564 | 17.114 |
+| Metabase | Strict nil | 16.664 | 16.935 |
+| data.json 2.5.2 | Default | 1.661 | 1.721 |
+| data.json 2.5.2 | Strict nil | 1.710 | 1.685 |
+
+A second trial skipped the walk when the field count and known nominal
+keys accounted for every field in a small structural type. The tests
+covered metadata, a platform flag and the same paired field diagnostic.
+The suite passed 2,109 tests and 6,693 assertions. Both CLI series returned
+the exact reports and exit codes. The strict-nil timing reversed in the
+repeat, so the checker retains its existing stripping path.
+
+| Input | Mode | First control → candidate (s) | Repeat control → candidate (s) |
+|---|---|---:|---:|
+| Metabase | Default | 16.216 → 16.129 | 16.712 → 16.453 |
+| Metabase | Strict nil | 16.970 → 16.686 | 16.979 → 17.205 |
+| data.json 2.5.2 | Default | 1.620 → 1.713 | 1.692 → 1.656 |
+| data.json 2.5.2 | Strict nil | 1.665 → 1.707 | 1.627 → 1.671 |
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar

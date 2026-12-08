@@ -1451,3 +1451,88 @@ The artifacts are `target/cold-check/aa30b37.jar`,
 contains full reports, exit codes, wall times, RSS, input manifests and
 the generated fixture. Its checkpoint reports and run records were
 verified against the saved JARs.
+
+## Literal checks and body scheduling
+
+This follow-up uses the `aa30b37` JAR shipped with `af7996c` as the
+control. A separately instrumented JAR reproduced both Metabase reports
+and exits. The extra map checks after proved assignments performed 2,155
+field proofs in default mode and 2,175 in strict nil. Those proofs used
+0.028 and 0.031 summed CPU s, respectively. In the same runs, the
+coordinator waited 6.961 and 7.207 s for the next body chunk.
+
+The first candidate looked only for extra keys in the outer literal when
+its type was already proved compatible. The paired test used an accepted
+call and one with a misspelled key, checking the `TSP2353` location and
+code. All 2,110 tests and 6,684 assertions passed. Metabase and data.json
+matched all report bytes and exit codes. The ordinary Metabase series
+included a 27.627 s candidate observation during high host load.
+
+Code review found that a map-valued field also uses the `TSP2353` code
+when its structural mismatch has an unexpected key. The first candidate
+discarded that check. The revised candidate checks every map-valued field
+as before and skips the checks for absent required keys and other field
+types, whose diagnostic codes are filtered after the outer proof.
+
+The generated map fixture checks 385 calls with 48 collection-valued
+fields each. The final call produces one `TSP2353` for a misspelled key.
+The first default ABBA measured 2.374 → 2.267 s, and strict nil measured
+2.499 → 2.352 s. The four JVMs per mode produced identical reports and
+exit status 1.
+
+A second candidate handled undecorated scalar literals directly when
+expression observations and coverage were disabled. The tests exercised
+directives and `type-at`. All 2,110 tests and 6,687 assertions passed,
+and the real-project reports and exits matched. Metabase default moved
+from 21.765 to 22.739 s and strict nil from 20.230 to 19.497 s. The
+results varied by mode and do not establish a general speedup.
+
+The repeat on wide maps measured 2.408 → 2.237 s in default and
+2.323 → 2.259 s in strict nil. Both candidate measurements beat both
+controls in each mode and the JSON remained identical. The actual
+Metabase trace counted 180,408 visits eligible for the scalar path in
+default mode and 181,250 in strict nil. A separate count of second
+return proofs after a successful check found 2,016 and 2,005 eligible
+checks. They used about 0.043 summed CPU s in each mode.
+
+The scheduler trace captured the 4,035 chunks in each Metabase mode.
+Both reports and exits matched the checkpoint. Workers used 28.304 and
+30.443 actual CPU seconds during body checking. The coordinator waited
+7.548 and 8.158 s elapsed. In those intervals, a worker slot was idle
+with an empty queue and additional chunks yet to be submitted for 1.095
+and 0.986 s, respectively. Queued work and a worker parked on an
+in-progress return overlapped coordinator waits for 1.998 and 1.991 s.
+
+The longest wait in the default trace was 0.613 s for `slackbot.api`
+lines 151–288. The worker used 0.027 CPU s and spent 0.555 s waiting
+for `slackbot.streaming/send-response`. In strict nil the same chunk
+delayed the coordinator by 0.538 s and used 0.430 CPU s without a memo
+wait. A FIFO simulation holding measured chunk durations fixed estimated
+8.102 → 7.744 s in default and 8.656 → 8.329 s in strict nil for 64 → 96
+pending chunks. The simulation keeps memo waits and CPU times fixed.
+
+The same chunk also accounted for the largest single period with idle
+slots and additional unsubmitted work, 0.461 s in default and 0.376 s
+in strict nil. The first ABBA changed only the window on one JAR and
+matched all four reports and exits.
+
+| Input | Mode | 64 pending chunks (s) | 96 pending chunks (s) |
+|---|---|---:|---:|
+| Metabase | Default | 18.140 | 18.131 |
+| Metabase | Strict nil | 18.971 | 18.326 |
+| data.json 2.5.2 | Default | 1.780 | 1.778 |
+| data.json 2.5.2 | Strict nil | 1.750 | 1.785 |
+
+### Indexing known keys on wide maps
+
+A separate trial built a key set when both maps had more than eight
+keys. It retained the original key order for suggestions. All 2,111
+tests and 6,686 assertions passed. The packaged checker matched all
+real-project reports and exits, with Metabase moving from 18.679 to
+18.714 s in default and from 18.874 to 19.404 s in strict nil. On the
+wide-map fixture, the version with a key set and the first candidate
+above measured 2.397 → 2.216 s in default and 2.404 → 2.230 s in
+strict nil against `aa30b37`. Isolating the key set against the first
+candidate gave 2.491 → 2.406 s and 2.229 → 2.282 s, respectively,
+with identical JSON and exit codes. The default and strict timings
+moved in different directions.

@@ -23646,7 +23646,7 @@
 (defn- check-files-parallel! [files env opts-for]
   (let [threads (min 8 (.availableProcessors (Runtime/getRuntime)))
         pool (Executors/newFixedThreadPool threads)
-        window (* 12 threads)
+        window (* 8 threads)
         pending (ArrayDeque.)
         published *rets*
         return-waits (IdentityHashMap.)

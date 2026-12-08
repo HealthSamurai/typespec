@@ -1489,8 +1489,25 @@ results varied by mode and do not establish a general speedup.
 
 The repeat on wide maps measured 2.408 → 2.237 s in default and
 2.323 → 2.259 s in strict nil. Both candidate measurements beat both
-controls in each mode and the JSON remained identical. The actual
-Metabase trace counted 180,408 visits eligible for the scalar path in
+controls in each mode and the JSON remained identical.
+
+The revised map candidate retained the byte-identical reports and exit
+codes across both real projects, and its 2,110 tests and 6,684 assertions
+passed. It beat both controls on the wide-map fixture in both modes
+while preserving the expected `TSP2353` and exit status 1. Metabase was
+slower in that series. Other processes were active during the measurement
+and the strict-nil controls ranged from 20.822 to 24.811 s.
+
+| Input | Mode | aa30b37 (s) | Revised map checks (s) | aa30b37 RSS (MiB) | Revised map checks RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 18.394 | 19.591 | 2645.1 | 2658.9 |
+| Metabase | Strict nil | 22.816 | 25.846 | 2545.6 | 2588.7 |
+| data.json 2.5.2 | Default | 2.214 | 2.205 | 276.2 | 278.4 |
+| data.json 2.5.2 | Strict nil | 2.152 | 2.211 | 279.3 | 277.1 |
+| Wide-map fixture | Default | 2.835 | 2.763 | 477.9 | 478.6 |
+| Wide-map fixture | Strict nil | 2.923 | 2.755 | 499.6 | 481.3 |
+
+The Metabase trace counted 180,408 visits eligible for the scalar path in
 default mode and 181,250 in strict nil. A separate count of second
 return proofs after a successful check found 2,016 and 2,005 eligible
 checks. They used about 0.043 summed CPU s in each mode.
@@ -1523,6 +1540,22 @@ matched all four reports and exits.
 | data.json 2.5.2 | Default | 1.780 | 1.778 |
 | data.json 2.5.2 | Strict nil | 1.750 | 1.785 |
 
+The repeat used the same JAR and changed only the submission window
+again. With 96 pending chunks, both Metabase strict-nil runs finished
+before both controls in each series. The strict-nil median fell by
+3.4% in the first series and 8.1% in the second. The default and
+data.json differences were within the variation of the series. An
+eight-worker run now allows 96 pending chunks in `d8cca82`. The
+coordinator still publishes results in source order and replays each
+preview against the published return table.
+
+| Input | Mode | 64 pending chunks (s) | 96 pending chunks (s) | 64 RSS (MiB) | 96 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 23.928 | 23.635 | 2534.0 | 2659.1 |
+| Metabase | Strict nil | 21.376 | 19.645 | 2665.7 | 2660.4 |
+| data.json 2.5.2 | Default | 1.768 | 1.792 | 270.0 | 275.9 |
+| data.json 2.5.2 | Strict nil | 1.805 | 1.843 | 286.5 | 289.8 |
+
 ### Indexing known keys on wide maps
 
 A separate trial built a key set when both maps had more than eight
@@ -1536,3 +1569,87 @@ strict nil against `aa30b37`. Isolating the key set against the first
 candidate gave 2.491 → 2.406 s and 2.229 → 2.282 s, respectively,
 with identical JSON and exit codes. The default and strict timings
 moved in different directions.
+
+### Rebuilt `d8cca82` checkpoint
+
+The committed source passed 2,109 tests and 6,683 assertions. A new JAR
+ran the same four cold CLI comparisons against the independently
+rebuilt `f362567` control with Corretto 26.0.2.1 and a 3072 MiB heap.
+The report bytes and exit codes matched on every run.
+
+| Input | Mode | f362567 (s) | d8cca82 (s) | f362567 RSS (MiB) | d8cca82 RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Metabase, 1,966 files | Default | 24.906 | 18.656 | 2577.9 | 2666.0 | 21,643 | 1 |
+| Metabase, 1,966 files | Strict nil | 24.368 | 19.196 | 2674.3 | 2664.5 | 23,324 | 1 |
+| data.json 2.5.2 | Default | 1.792 | 1.841 | 273.5 | 276.7 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 1.781 | 1.829 | 268.1 | 278.7 | 91 | 1 |
+
+The first comparison against `aa30b37` used the rebuilt JAR and the
+same standard JVM settings. All four reports and exits matched.
+Default Metabase was effectively unchanged and strict nil rose by
+0.153 s, within the 0.680 s control range.
+
+| Input | Mode | aa30b37 (s) | d8cca82 (s) | aa30b37 RSS (MiB) | d8cca82 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 18.291 | 18.286 | 2664.6 | 2665.3 |
+| Metabase | Strict nil | 18.830 | 18.983 | 2658.6 | 2666.3 |
+| data.json 2.5.2 | Default | 1.794 | 1.902 | 268.9 | 274.7 |
+| data.json 2.5.2 | Strict nil | 1.880 | 1.771 | 275.9 | 279.3 |
+
+The rebuilt comparison was repeated with the same JARs. Strict nil was
+0.345 s slower in the repeat and default fell within the control range.
+Commit `1a12c29` restored the 64-chunk window on eight processors after
+the two rebuilt strict-nil medians rose.
+
+| Input | Mode | aa30b37 (s) | d8cca82 (s) | aa30b37 RSS (MiB) | d8cca82 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 19.204 | 19.040 | 2551.5 | 2660.4 |
+| Metabase | Strict nil | 18.980 | 19.325 | 2662.0 | 2648.8 |
+| data.json 2.5.2 | Default | 1.737 | 1.838 | 265.1 | 278.2 |
+| data.json 2.5.2 | Strict nil | 1.845 | 1.810 | 282.7 | 274.8 |
+
+Separate phase runs of the rebuilt JAR preserved both Metabase reports
+and exits. The coordinator replay was under a quarter second in both
+modes. The two sequential fallbacks remained in each mode.
+
+| Phase | Default (s) | Strict nil (s) |
+|---|---:|---:|
+| Read and parse | 2.526 | 2.470 |
+| Macro preparation | 1.407 | 1.412 |
+| Environment build | 1.408 | 1.421 |
+| Guard compilation and validation | 1.664 | 1.690 |
+| Body wall time | 8.631 | 8.787 |
+| Coordinator waiting for chunks | 8.288 | 8.398 |
+| Coordinator replaying return events | 0.172 | 0.236 |
+| Summed elapsed body worker time | 65.556 | 66.859 |
+
+The detailed trace with 96 pending chunks also kept both reports and
+exit codes. Compared with the earlier 64-chunk traces, the coordinator
+spent less time waiting while a worker was idle and the work queue
+was empty. Worker CPU time and the periods with a parked worker
+alongside queued work increased in these individual traces.
+
+| Body trace measurement | Default, 64 → 96 | Strict nil, 64 → 96 |
+|---|---:|---:|
+| Coordinator wait (s) | 7.548 → 7.883 | 8.158 → 8.371 |
+| Coordinator wait with an idle worker and work yet to submit (s) | 1.095 → 0.498 | 0.986 → 0.516 |
+| Coordinator wait with a parked worker and queued work (s) | 1.998 → 2.250 | 1.991 → 2.572 |
+| Summed worker CPU (s) | 28.304 → 29.623 | 30.443 → 31.178 |
+
+### Publishing a ready chunk
+
+A follow-up kept the 64-chunk window and let the coordinator publish the
+first pending chunk as soon as it was ready. The single-JAR ABBA retained
+source order and matched all report bytes and exit codes. The Metabase
+median moved from 19.452 to 19.049 s in default and from 19.374 to
+20.020 s in strict nil. Data.json moved from 1.848 to 1.808 s and from
+1.848 to 1.844 s. The Metabase results varied by mode, so this option
+stayed experimental.
+
+The local archive `target/cold-check/typechecking-schedule-d8cca82.tar.gz`
+contains the full JSON and stderr, runtime and peak RSS records, input
+manifests, the wide-map fixture, trial patches, and both schedule traces.
+The archive audit verified 200 measured CLI runs and eight profile reports.
+`target/cold-check/d8cca82.jar` is the rebuilt 96-chunk trial.
+`target/cold-check/aa30b37.jar` is the retained checker. The 10 s
+Metabase median remains open.

@@ -60,6 +60,8 @@ for the next worker result, and publish-replay measures validation of the
 return trace. Both are included in publish-inclusive and can overlap worker
 activity. Add -Dtypespec.profile=true to
 print counts of sequential fallback forms and reused return inferences.
+The return memo's `:wait-nanos` counter sums elapsed waits across workers.
+Use parallel-body-wall to measure the effect on completion time.
 
 To isolate the Graal compiler in a separate ABBA, use the same candidate JAR
 in both positions and the same GraalVM JDK 21 java executable. Append

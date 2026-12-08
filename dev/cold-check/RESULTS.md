@@ -589,6 +589,88 @@ from 1.605 to 1.728 s. Strict Metabase changed from 18.43 to 17.64 s
 with one 19.42 s control, and strict data.json stayed near 1.67 s.
 The trial stayed out of the checker.
 
+### Shared primitive type maps
+
+Reusing immutable maps for the common primitive types passed 2,100 tests
+and 6,649 assertions. Metabase went from 18.00 to 17.87 s in default mode
+and from 18.19 to 18.29 s in strict nil. Both data.json medians stayed
+within 0.01 s. The reports and exit codes matched. The timing spread
+covered the changes, so the trial stayed out of the checker.
+
+### Unavailable return memo entries
+
+A further Metabase default run of an instrumented `88ed871` build
+classified the outcome of each memo lookup. Reports and exit codes
+matched the checkpoint. The body phase took 9.03 s wall time.
+The coordinator waited for 8.67 s and replayed events for 0.21 s.
+
+| Decision | Body calls | Exclusive body CPU (s) | Guard calls | Exclusive guard CPU (s) |
+|---|---:|---:|---:|---:|
+| No completed entry | 14,226 | 11.015 | 2,641 | 3.068 |
+| Reuse disabled in the current context | 1,303 | 0.833 | 202 | 0.270 |
+| Return reads differed | 711 | 0.573 | 54 | 0.070 |
+| Predicate proofs differed | 190 | 0.183 | 16 | 0.023 |
+| Checking mode or display scope differed | 13 | 0.020 | 0 | 0 |
+| Reused | 10,032 | 0.310 | 1,307 | 0.097 |
+
+The CPU totals exclude nested memo calls. An empty entry can be the
+first use of its plan, so the first row includes required computation.
+The three overlapping `collect-viz-blocks` calls all saw empty entries,
+each produced a reusable result, and together used 1.45 CPU s.
+
+### Reuse while a return is being inferred
+
+Commit `7d3681e` lets a body worker wait for an in-progress memo entry
+when the same long definition is being inferred under the same
+environment and checking mode. The per-check wait graph rejects cycles.
+After a wait, the checker validates the completed entry's return reads,
+predicate proofs and display scope before reusing it. A mismatch still
+runs inference in the caller's context.
+
+All four CLI reports and exit codes matched `88ed871` in both series.
+The suite passed 2,103 tests with 6,666 assertions. Tests covered
+concurrent reuse with compatible reads, recomputation with a different
+read, rejection of a wait cycle, and the `TSP2345` argument error for
+a long function returning a string where its caller needs an integer.
+
+| Input | Mode | Series | `88ed871` (s) | `7d3681e` (s) |
+|---|---|---|---:|---:|
+| Metabase | Default | First | 18.51 | 17.05 |
+| Metabase | Strict nil | First | 18.39 | 17.48 |
+| Metabase | Default | Repeat | 17.21 | 16.36 |
+| Metabase | Strict nil | Repeat | 17.57 | 17.39 |
+| data.json 2.5.2 | Default | First | 1.664 | 1.697 |
+| data.json 2.5.2 | Strict nil | First | 1.622 | 1.672 |
+| data.json 2.5.2 | Default | Repeat | 1.720 | 1.673 |
+| data.json 2.5.2 | Strict nil | Repeat | 1.727 | 1.728 |
+
+The first default control included a 19.51 s run. Both candidate runs
+were faster than both controls in the repeat in each Metabase mode.
+The data.json timing differences were within the observed spread.
+
+In a separate default phase run, the candidate took 7.23 s in body
+checking with 6.83 s of coordinator waiting and 0.25 s of replay.
+Its workers accumulated 52.30 elapsed worker-seconds including 3.81 s
+across 235 memo waits. The preceding stored profile had 8.58 s body wall
+time and 62.37 elapsed worker-seconds. Both runs retried two forms.
+
+The rebuilt `7d3681e` JAR was compared with the independently rebuilt
+`f362567` JAR in a fresh ABBA on Corretto 26.0.2.1 with a 3 GiB heap.
+Each pair had byte-identical JSON and identical exit codes.
+
+| Input | Mode | `f362567` (s) | `7d3681e` (s) | `f362567` RSS (MiB) | `7d3681e` RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 22.850 | 17.542 | 2605 | 2667 |
+| Metabase | Strict nil | 22.159 | 17.597 | 2674 | 2662 |
+| data.json 2.5.2 | Default | 1.628 | 1.674 | 283 | 279 |
+| data.json 2.5.2 | Strict nil | 1.768 | 1.646 | 285 | 271 |
+
+On the rebuilt JAR, a separate profile measured 7.61 s body wall time,
+7.18 s of coordinator waiting and 0.25 s of replay. Workers accumulated
+55.77 elapsed worker-seconds, with 3.86 s across 199 memo waits. Reading
+and parsing took 2.72 s, macro preparation 1.65 s, environment construction
+1.17 s, and guard compilation and validation 1.53 s.
+
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak
 RSS for the reproduction and experiments. Its repeated reports are tar

@@ -222,6 +222,16 @@ Corretto report. In ABBA order the runs took 31.07, 27.14, 26.86 and 30.67 s.
 The C2 median was 30.87 s at 2,036 MiB peak RSS. The JVMCI median was
 27.00 s at 2,121 MiB peak RSS, a 12.5% time reduction within this JDK.
 
+The follow-up used the same `f362567` JAR, JVM and flags for strict
+Metabase and both data.json runs. Every row matched within the
+compiler comparison and with the Corretto 26 checkpoint.
+
+| Input | Mode | C2 (s) | JVMCI (s) | C2 RSS (MiB) | JVMCI RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Strict nil | 32.124 | 29.244 | 1972.5 | 2006.5 |
+| data.json 2.5.2 | Default | 2.594 | 2.388 | 233.4 | 266.2 |
+| data.json 2.5.2 | Strict nil | 2.547 | 2.406 | 240.3 | 267.0 |
+
 ### Sequential retry isolation
 
 The ordered retry now runs with a private return table and publishes it
@@ -968,6 +978,92 @@ literal Var table. Reads after the first accounted for 2.130 CPU s,
 including both keyword and symbol roots. The largest case was
 `:metabase.lib.schema/query`, with 871 reads and 0.968 CPU s after the
 first read. The trace kept the Metabase default JSON and exit code.
+
+Commit `2564599` caches complete qualified keyword schema reads within
+one preparation pass. A hit requires the same registry and literal Var
+table. Recursive reads inside a root retain their original budget and
+active references. The paired test exercises one key in two registries
+and the `TSP2345` for the wrong declared argument type. The suite
+passed 2,107 tests and 6,675 assertions.
+
+The instrumented candidate expanded 1,518 named keyword roots, taking
+0.717 CPU s, compared with 4,359 expansions and 2.264 CPU s on the
+control. The full macro preparation phase moved from 1.936 to 1.188 s
+in these traces.
+
+| Input | Mode | First control → candidate (s) | Second control → candidate (s) | Third control → candidate (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 17.107 → 16.666 | 17.263 → 17.770 | 16.843 → 16.363 |
+| Metabase | Strict nil | 17.298 → 16.767 | 17.809 → 17.272 | 16.879 → 17.404 |
+| data.json 2.5.2 | Default | 1.684 → 1.679 | 1.707 → 1.686 | 1.635 → 1.732 |
+| data.json 2.5.2 | Strict nil | 1.687 → 1.632 | 1.652 → 1.719 | 1.633 → 1.668 |
+
+The default JVM series varied in both Metabase modes. Two additional
+ABBA series used Corretto AOT with a separate archive trained for each
+JAR, six processors and Parallel GC on both sides. Both candidate runs
+beat both controls in both Metabase modes in each series. Every
+comparison across the five series matched the JSON bytes and exit
+codes.
+
+| Input | Mode | AOT control → candidate (s) | AOT repeat control → candidate (s) |
+|---|---|---:|---:|
+| Metabase | Default | 11.621 → 11.159 | 11.464 → 11.019 |
+| Metabase | Strict nil | 11.696 → 11.250 | 11.821 → 11.501 |
+| data.json 2.5.2 | Default | 0.718 → 0.759 | 0.782 → 0.719 |
+| data.json 2.5.2 | Strict nil | 0.744 → 0.765 | 0.771 → 0.770 |
+
+### Corretto AOT on the rebuilt field-proof JAR
+
+The comparison used `target/cold-check/f028f58.jar` on both sides.
+The control used the default JVM settings. The candidate loaded the
+Corretto 26 archive trained on Metabase default and used six processors
+and Parallel GC. Both used a 3 GiB maximum heap. All reports and exits
+matched.
+
+| Input | Mode | Default JVM (s) | Tuned AOT JVM (s) | Default RSS (MiB) | Tuned AOT RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.756 | 12.213 | 2661.4 | 1750.1 |
+| Metabase | Strict nil | 17.907 | 11.890 | 2674.7 | 1760.8 |
+| data.json 2.5.2 | Default | 1.626 | 0.837 | 283.0 | 207.8 |
+| data.json 2.5.2 | Strict nil | 1.641 | 0.780 | 270.5 | 208.3 |
+
+Corretto 26 loaded `target/cold-check/f028f58-corretto26.aot` with
+`-XX:AOTMode=on`. The startup log confirms the cache path and layout.
+
+### Rebuilt Malli checkpoint
+
+The `2564599` rebuild was compared directly with `f362567` on the default
+Corretto 26 JVM. All four rows matched the checkpoint JSON and exit codes.
+
+| Input | Mode | f362567 (s) | 2564599 (s) | f362567 RSS (MiB) | 2564599 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 22.331 | 17.747 | 2670.9 | 2662.5 |
+| Metabase | Strict nil | 21.973 | 16.388 | 2675.3 | 2660.2 |
+| data.json 2.5.2 | Default | 1.619 | 1.708 | 277.7 | 280.3 |
+| data.json 2.5.2 | Strict nil | 1.650 | 1.671 | 284.2 | 267.8 |
+
+Separate default and strict phase traces took 7.357 and 7.504 s in body
+checking. The coordinator spent 6.976 and 7.121 s waiting for the next
+ordered result. Workers accumulated 3.770 and 4.350 s across 214 and 212
+return memo waits, respectively. Macro preparation took 1.270 and 1.327 s.
+
+With six processors, Parallel GC and a separately trained Corretto AOT
+archive for each official JAR, the follow-up ABBA gave these results.
+
+| Input | Mode | f028f58 (s) | 2564599 (s) | f028f58 RSS (MiB) | 2564599 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.819 | 11.515 | 1757.3 | 1741.1 |
+| Metabase | Strict nil | 11.672 | 11.352 | 1776.8 | 1732.5 |
+| data.json 2.5.2 | Default | 0.774 | 0.720 | 210.7 | 207.4 |
+| data.json 2.5.2 | Strict nil | 0.773 | 0.738 | 210.8 | 211.7 |
+
+The same `2564599` JAR and archive were also tested with five processors
+instead of six. Metabase default moved from 11.783 to 11.719 s and strict
+nil from 12.409 to 12.245 s. These changes were within the run-to-run
+spread. The data.json medians were 0.768 → 0.733 s and 0.791 → 0.751 s.
+All four reports and exit codes matched. A separate six-processor GC
+trace measured 47 pauses totaling 0.998 s, of which 0.501 s fell within
+the first three seconds of the process.
 
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak

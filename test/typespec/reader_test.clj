@@ -15,6 +15,17 @@
     (is (= (assoc position :end-col nil)
            (:pos (parse/convert (with-meta token (dissoc position :end-col)) {}))))))
 
+(deftest top-level-trivia-preserves-directives-and-diagnostic-positions
+  (let [run (fn [prefix]
+              (let [source (str "; header\r\n(ns fixture),\r\n" prefix
+                                "\r\n; between forms\r\n(inc \"wrong\")")]
+                (:diagnostics (check/check-files [(parse/parse-string "trivia.clj" source)] {}))))
+        valid (run "#_(t/ignore TSP2345 \"fixture\")")
+        invalid (run "#_:unrelated")]
+    (is (empty? valid) (pr-str valid))
+    (is (= [[5 6 "TSP2345"]] (mapv (juxt (comp :row :pos) (comp :col :pos) :code) invalid))
+        (pr-str invalid))))
+
 (deftest tagged-literals-stay-opaque
   (let [source "(vector #js [(inc \"inside\")] #inst \"2020-01-01\" #sql/inline \"SELECT 1\" (inc \"bad\"))"
         file (parse/parse-string "tagged.cljc" source)

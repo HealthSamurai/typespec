@@ -494,13 +494,20 @@
     (cond-> (assoc info :file file :forms forms :imports (top-level-imports info forms))
       ns-node (assoc ::namespace-declaration (npos ns-node)))))
 
+(defn- read-source-nodes [src]
+  (try
+    (let [input (reader/string-reader src)]
+      (loop [forms (transient [])]
+        (if-let [node (p/parse input)]
+          (recur (if (skip-tags (n/tag node)) forms (conj! forms node)))
+          (persistent! forms))))
+    (catch clojure.lang.ExceptionInfo e
+      (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e)))))
+
 (defn parse-string
   "Returns {:file :ns :aliases :refers :imports :forms}."
   [file src]
-  (let [root (try (p/parse-string-all src)
-                  (catch clojure.lang.ExceptionInfo e
-                    (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e))))]
-    (source-nodes file (n/children root))))
+  (source-nodes file (read-source-nodes src)))
 
 (defn- ends-before? [node position]
   (let [{:keys [end-row end-col]} (meta node)]

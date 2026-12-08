@@ -1308,3 +1308,146 @@ All four ABBA series matched the reports and exit codes for both corpora.
 
 Both Metabase modes slowed in the repeat on both runtimes. The checker
 keeps the existing subtype traversal.
+
+### Normalizing unions that contain `any`
+
+The duplicate-member trace from the same control recorded 30,477 pairs
+of plain primitive types. Reconciling their shapes and JVM evidence used
+0.305 summed CPU s under instrumentation. The trial instead targeted a
+case that can avoid traversing an entire union. Once the normalizer sees
+`any`, only evidence from the original inputs can affect the result.
+
+A generated CLI fixture checks 1,024 functions that join an explicit
+`any` branch with a return type of 2,048 keyword alternatives. Both modes
+reported one deliberate `TSP2345`, recorded 1,024 `any` trust sites and
+exited with status 1. Every report matched byte for byte.
+
+| Mode | Control (s) | Early termination (s) | Control RSS (MiB) | Early termination RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Default | 2.028 | 1.676 | 1051.9 | 323.7 |
+| Strict nil | 1.998 | 1.580 | 1039.7 | 312.7 |
+
+On Metabase the standard medians were 16.321 → 17.758 s and
+14.903 → 14.961 s. The repeat measured 14.758 → 14.561 s and
+14.963 → 15.260 s. With separately trained AOT archives they moved from
+11.174 to 10.095 s and from 11.182 to 11.648 s. Data.json with AOT moved
+from 0.816 to 1.073 s and from 0.851 to 1.006 s. Every report and exit
+code matched the control. The Metabase results motivated a narrower
+trial for a leading `any`, with the regular normalization loop retained.
+
+Recognizing a leading `any` at every union call improved the generated
+fixture again. Default changed from 2.152 to 1.767 s and 903.2 to 324.0
+MiB. Strict nil changed from 2.046 to 1.611 s and 962.9 to 323.8 MiB.
+Metabase changed from 15.476 to 16.831 s in the standard default run
+and from 16.411 to 16.226 s in strict nil. AOT medians were 10.845 →
+10.909 s and 11.323 → 11.107 s. Both standard default candidate runs
+took longer than both controls. The reports and exits matched in every
+comparison.
+
+### Direct nilability checks for ordinary types
+
+A trial looked for nil directly when a type had one member and no bound
+or platform expansion. The tests covered references, rigid bounds, strict
+platform types and the `TSP2531` diagnostic for an unguarded parameter.
+The suite passed 2,109 tests and 6,683 assertions. Both corpus comparisons
+matched the control reports and exits.
+
+| Metabase mode | First control → candidate (s) | Repeat control → candidate (s) |
+|---|---:|---:|
+| Default | 14.993 → 15.061 | 16.072 → 15.191 |
+| Strict nil | 16.966 → 15.330 | 17.035 → 18.006 |
+
+Both candidate runs in the strict-nil repeat took longer than both
+controls. The checker retains the current member-based nilability check.
+
+### Joining already checked conditional branches
+
+Commit `aa30b37` specializes the join of two checked branch results. When
+the left result is `any` and the right result is a union, the join reads
+the evidence from both inputs in order and returns `any` without
+expanding the right branch's alternatives. Branch evaluation and
+continuation handling still happen before the join. The regression
+tests cover a valid trusted call, a `TSP2345` when the trust directive is
+removed, a `TSP2345` inside the other branch despite the leading `any`, and
+preservation of type metadata. The suite passed 2,109 tests and 6,683
+assertions.
+
+| Wide-union fixture mode | f9356d6 (s) | Scoped join (s) | f9356d6 RSS (MiB) | Scoped join RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Default | 2.276 | 1.679 | 969.0 | 313.1 |
+| Strict nil | 2.108 | 1.724 | 973.3 | 316.3 |
+
+Each scoped join run beat both controls on the generated fixture. Its
+report and exit code matched in both modes. The initial standard
+Metabase medians were 16.200 → 16.199 s in default and 16.256 → 15.895 s
+in strict nil. The initial data.json medians were 1.564 → 1.671 s and
+1.717 → 1.652 s. All four real-project reports and exit codes matched.
+
+With separately trained Corretto AOT archives, six processors and
+Parallel GC on both sides, the initial Metabase medians were
+10.846 → 10.635 s in default and 11.084 → 10.819 s in strict nil.
+Both candidate observations were shorter than both controls in each
+Metabase mode. The data.json medians were 0.678 → 0.724 s and
+0.713 → 0.736 s. The reports and exit codes matched in all four cases.
+
+### Rebuilt `aa30b37` checkpoint
+
+The committed sources passed `clojure -M:test` with 2,109 tests and 6,683
+assertions. The rebuilt JAR ran `check --json --no-incremental` in fresh
+Corretto 26.0.2.1 JVMs with a 3072 MiB maximum heap. The independent
+`f362567` control and `aa30b37` matched byte for byte, with equal exits.
+
+| Input | Mode | f362567 (s) | aa30b37 (s) | f362567 RSS (MiB) | aa30b37 RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Metabase | Default | 22.563 | 16.209 | 2571.7 | 2658.9 | 21,643 | 1 |
+| Metabase | Strict nil | 21.571 | 16.231 | 2674.3 | 2663.9 | 23,324 | 1 |
+| data.json 2.5.2 | Default | 1.624 | 1.585 | 273.5 | 277.9 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 1.642 | 1.554 | 279.4 | 276.0 | 91 | 1 |
+
+A fresh standard comparison against `f9356d6` also matched every report
+and exit code. The Metabase timing differences fell within the spread of
+the two standard series.
+
+| Input | Mode | f9356d6 (s) | aa30b37 (s) | f9356d6 RSS (MiB) | aa30b37 RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 15.727 | 15.843 | 2663.8 | 2656.5 |
+| Metabase | Strict nil | 16.325 | 16.453 | 2672.0 | 2668.5 |
+| data.json 2.5.2 | Default | 1.657 | 1.624 | 277.1 | 291.3 |
+| data.json 2.5.2 | Strict nil | 1.617 | 1.593 | 268.3 | 272.6 |
+
+Separate phase runs of `aa30b37` matched the checkpoint reports and exit
+codes. Body wall time was 7.315 s in default and 7.371 s in strict nil.
+Waiting for the next chunk occupied 6.947 and 6.957 s of that wall time.
+Coordinator replay occupied 0.215 and 0.242 s. Workers accumulated 54.858
+and 53.822 elapsed worker-seconds, which can overlap coordinator work.
+The sequential path rechecked two forms in each run.
+
+The rebuilt JAR repeated the wide-union comparison against `f9356d6`.
+Reports, trust counts and exit codes matched in both modes.
+
+| Wide-union fixture mode | f9356d6 (s) | aa30b37 (s) | f9356d6 RSS (MiB) | aa30b37 RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Default | 2.263 | 1.689 | 1045.0 | 318.6 |
+| Strict nil | 2.085 | 1.721 | 1039.4 | 317.8 |
+
+The AOT repeat against `f9356d6` used a separately trained archive for
+each JAR, six processors and Parallel GC. It preserved the JSON and exit
+codes. A separate startup log confirms that the rebuilt JAR loaded its
+AOT-linked classes.
+
+| Input | Mode | f9356d6 (s) | aa30b37 (s) | f9356d6 RSS (MiB) | aa30b37 RSS (MiB) |
+|---|---|---:|---:|---:|---:|---:|
+| Metabase | Default | 11.007 | 11.362 | 1743.9 | 1738.4 |
+| Metabase | Strict nil | 11.017 | 11.218 | 1765.4 | 1736.0 |
+| data.json 2.5.2 | Default | 0.711 | 0.723 | 208.5 | 207.6 |
+| data.json 2.5.2 | Strict nil | 0.714 | 0.718 | 209.8 | 209.6 |
+
+Metabase moved in opposite directions across the two AOT series. Both
+wide-union series confirmed lower time and peak RSS in both modes.
+
+The artifacts are `target/cold-check/aa30b37.jar`,
+`target/cold-check/aa30b37-corretto26.aot` and
+`target/cold-check/typechecking-followup-aa30b37.tar.gz`. The last archive
+contains full reports, exit codes, wall times, RSS, input manifests and
+the generated fixture. Its checkpoint reports and run records were
+verified against the saved JARs.

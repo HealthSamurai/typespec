@@ -1653,3 +1653,62 @@ The archive audit verified 200 measured CLI runs and eight profile reports.
 `target/cold-check/d8cca82.jar` is the rebuilt 96-chunk trial.
 `target/cold-check/aa30b37.jar` is the retained checker. The 10 s
 Metabase median remains open.
+
+## Argument retries after a failed call
+
+Two fresh JFR recordings of `aa30b37` matched the original Metabase
+reports and exits. During body checks, the nearest Typespec frame was
+`infer-list` in 127 default and 103 strict-nil samples, and
+`failed-call-result` in 13 and 12 samples. The allocation samples also
+included the handling of failed calls.
+
+A separate instrumented JAR measured the argument retry for failures
+with one ordinary arity. It preserves the original diagnostics and
+measures both building arguments with nil removed and checking those
+arguments again when they changed. There were 11,809 eligible failures
+in default and 12,185 in strict nil. Removing nil changed the inputs on
+602 and 1,219 visits. The total recorded CPU time was 0.188 and 0.211 s,
+respectively. These figures sum thread CPU across guard and body
+checks. The coordinator waited 7.498 and 7.881 s in the body phase of
+the same runs. Both instrumented reports also matched byte for byte.
+
+The trial reuses the initial diagnostics for a failed call with one
+ordinary arity. The original path still handles overloads, callback
+domains, keyword arguments and reads of an optional key that can require
+another inference. The regression pair accepts a nil-guarded argument
+and reports `TSP2531` for the same argument without the guard. All
+2,110 tests and 6,685 assertions passed.
+
+The first standard ABBA matched the reports and exit codes in all modes.
+Metabase moved from 17.186 to 17.058 s in default and from 17.025 to
+17.203 s in strict nil. The data.json medians were 1.667 → 1.968 s and
+1.717 → 1.683 s. A generated fixture checks 384 failed calls with a
+nullable union of 96 keyword alternatives and one valid call. All
+fixture reports contain 384 `TSP2345` diagnostics and exit status 1.
+The first fixture series measured 1.651 → 1.607 s in default and
+1.660 → 1.579 s in strict nil.
+
+Both candidate observations beat both controls on the fixture in both
+series and modes. All fixture reports and exit codes matched. The
+repeat real-project comparison also matched every report and exit.
+Metabase was within the timing spread in each mode.
+
+| Input | Mode | aa30b37 (s) | Trial (s) | aa30b37 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 16.756 | 16.815 | 2661.4 | 2669.1 |
+| Metabase | Strict nil | 17.469 | 17.511 | 2669.8 | 2663.8 |
+| data.json 2.5.2 | Default | 1.686 | 1.765 | 284.0 | 276.8 |
+| data.json 2.5.2 | Strict nil | 1.729 | 1.653 | 288.5 | 271.5 |
+| Failed-call fixture | Default | 1.669 | 1.598 | 453.7 | 400.2 |
+| Failed-call fixture | Strict nil | 1.661 | 1.602 | 463.6 | 390.8 |
+
+## Duplicate nominal union members
+
+A separate trace on the same checker measured reconciliation for
+repeated primitive and non-array JVM class members that contain only
+their tag and name. It checked that reconciliation returned the
+original object in every counted case. In default mode the trace
+recorded 30,464 primitive duplicates using 0.245 summed CPU s and
+4,753 class duplicates using 0.027 s. Strict nil recorded 30,628
+primitive duplicates using 0.237 s and 10,725 class duplicates using
+0.049 s. Both complete Metabase reports and exits matched.

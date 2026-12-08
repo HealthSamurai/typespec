@@ -737,6 +737,27 @@ The exit remained 1. A direct read of the JDK 28 `StringBuilder` class
 confirmed that the bundled ASM 9.9.1 rejects class file version 72. The
 checker consequently falls back to platform nullability for those calls.
 
+### Java bytecode compatibility on JDK 28
+
+Commit `0bc9436` updates ASM to 9.11.1. On Temurin 28, the bundled reader
+opens the platform `StringBuilder` class and the strict Metabase report
+again matches Corretto 26 byte for byte, with 23,324 diagnostics and
+exit 1. The paired test checks that fluent `StringBuilder` and
+`DateTimeFormatterBuilder` calls retain a non-null receiver and that
+an explicit nil branch still produces `TSP2531`. On Corretto 26 the
+suite passed 2,104 tests and 6,668 assertions.
+[ASM release notes](https://asm.ow2.io/versions.html)
+
+Both Corretto 26 ABBA comparisons against `7d3681e` matched all four
+reports and exits. These timings characterize the compatibility change.
+
+| Input | Mode | First control (s) | First trial (s) | Repeat control (s) | Repeat trial (s) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 17.223 | 16.972 | 16.671 | 16.820 |
+| Metabase | Strict nil | 17.773 | 17.990 | 17.112 | 17.115 |
+| data.json 2.5.2 | Default | 1.590 | 1.774 | 1.653 | 1.709 |
+| data.json 2.5.2 | Strict nil | 1.761 | 1.685 | 1.707 | 1.700 |
+
 ### Malli options parsed by the consuming form
 
 A trial skipped the preliminary option parse for schema forms that
@@ -773,6 +794,83 @@ adjacent cases for two string branches and a nil branch that produces
 The repeat reduced the apparent Metabase gains to 51 ms and 29 ms,
 within the observed spread. Both data.json medians increased in the
 repeat. This result leaves `7d3681e` as the performance baseline.
+
+### Reduction probes after shared return inference
+
+The instrumented `7d3681e` check kept the Metabase default report and
+exit code. It recorded 2,184 iterations across 1,557 calls to the
+reduction accumulator. Probe evaluation took 1.705 summed CPU s and
+the subsequent subtype proofs took 0.434 summed CPU s. Consecutive
+iterations never saw the same accumulator by the checker's return
+comparison, which also compares metadata and representation.
+
+The two remaining visits to the `collect-viz-blocks` reducer took
+0.974 CPU s across 16 iterations, of which 0.385 s was subtype proof.
+The last two iterations of each visit accounted for 0.780 CPU s.
+Separately, 4,875 transducer construction probes used 0.721 CPU s.
+Guard body validation used 4.161 CPU s across 1,269 calls. The
+simple single-argument predicate wrapper accounted for one of those
+calls and 0.05 ms.
+
+### Reusing union-valued field proofs
+
+Commit `f028f58` reuses a repeated pair of union-valued fields within
+one wide map-union invariant. The comparison keeps the operand identities,
+environment, proof depth and class resolution context. Checks that track
+reasons or trust continue through the original field comparison.
+
+The regression tests cover valid and invalid field unions, including the
+recursion depth limit, and a reducer whose caller gets `TSP2345` when a
+string replaces an integer. The suite passed 2,106 tests and 6,673
+assertions. All three CLI series matched `0bc9436` byte for byte and
+preserved every exit code.
+
+| Input | Mode | First control → candidate (s) | Second control → candidate (s) | Third control → candidate (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 17.671 → 17.246 | 17.071 → 16.888 | 17.190 → 16.890 |
+| Metabase | Strict nil | 17.080 → 16.983 | 17.685 → 17.083 | 17.256 → 17.065 |
+| data.json 2.5.2 | Default | 1.665 → 1.623 | 1.661 → 1.722 | 1.673 → 1.731 |
+| data.json 2.5.2 | Strict nil | 1.666 → 1.658 | 1.679 → 1.681 | 1.655 → 1.679 |
+
+The field memo was opened 47 times in a separate Metabase default
+trace, with 2,496 hits and 642 misses. Subtype proof CPU time in the
+two `collect-viz-blocks` reductions fell from 0.385 to 0.155 s.
+Their combined probe and proof time fell from 0.974 to 0.827 CPU s.
+These are summed CPU times. The complete CLI medians are in the table.
+
+The rebuilt `f028f58` JAR matched the independently rebuilt `f362567`
+reports and exit codes in a new Corretto 26 ABBA.
+
+| Input | Mode | `f362567` (s) | `f028f58` (s) | `f362567` RSS (MiB) | `f028f58` RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 22.171 | 17.012 | 2663.3 | 2661.1 |
+| Metabase | Strict nil | 22.243 | 17.056 | 2681.3 | 2667.3 |
+| data.json 2.5.2 | Default | 1.633 | 1.665 | 276.7 | 283.3 |
+| data.json 2.5.2 | Strict nil | 1.718 | 1.644 | 280.2 | 283.6 |
+
+The fresh default phase trace measured 7.283 s in body checking,
+6.945 s of coordinator waits and 0.198 s of return replay. Workers
+accumulated 53.201 elapsed worker-seconds, including 3.928 s waiting on
+206 in-progress returns. Two forms ran again through the sequential
+path. Reading and parsing took 2.294 s, macro preparation 1.878 s,
+environment construction 1.213 s and guard work 1.520 s.
+
+### Automatic guard demand and worker waits
+
+A default Metabase trace of `0bc9436` recorded 1,269 guard candidates,
+with 4.004 summed CPU s in evaluation. The body phase read 435
+candidates. The observed proof dependencies added one more. The 833
+unreached candidates accounted for 3.246 CPU s. The guard compile and
+evaluation phase in this trace took 1.669 s of wall time.
+
+A separate exact-report trace recorded 4,035 body chunks and 217 waits
+for in-progress returns. The workers spent 4.063 summed seconds waiting
+and peaked at five simultaneous waits. During 1.939 s of body wall time,
+at least one worker awaited a return while another chunk was queued.
+The coordinator was waiting for its next chunk during 1.844 s of that
+interval. The 0.495 s wait on `collect-viz-blocks` occurred before its
+contending chunk reached ordered publication. The `dev-handler` wait
+overlapped the head of the publication queue for 0.152 s.
 
 The local archive `target/cold-check/f362567-continuation.tar.gz` retains
 complete CLI outputs, commands, input digests, per-process times and peak

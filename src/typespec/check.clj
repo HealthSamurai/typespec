@@ -494,33 +494,66 @@
     (when (<= (+ (count req) (count opt)) structured-origin-limit)
       (concat (map #(vector :req %) (keys req)) (map #(vector :opt %) (keys opt))))))
 
-(defn- single-map-target? [env expected]
+(defn- single-structured-target? [env actual expected]
   (let [[member & others] (remove #(= :nil (:t %)) (t/members env expected))]
-    (and (#{:map :map-of} (:t member)) (empty? others))))
+    (and (empty? others)
+         (if (= :coll (:t actual))
+           (= :coll (:t member))
+           (#{:map :map-of} (:t member))))))
 
-(defn- map-unknown-origin [env actual expected]
-  (let [located (keep (fn [path]
-                        (when-let [origin (unknown-leaf-origin (get-in actual path))]
-                          [path origin]))
-                      (map-origin-paths actual))
-        origin (second (first located))]
+(defn- structured-origin-proof [env actual expected located]
+  (let [origin (second (first located))]
     (when (and origin
                (every? #(= origin (second %)) located)
-               (single-map-target? env expected))
-      ;; Recheck the whole map with only the types at this source admitted.
+               (single-structured-target? env actual expected))
+      ;; Recheck the whole value with only the types at this source admitted.
       ;; A different unproved constraint or a later mismatch leaves no single cause.
       (let [probe (reduce (fn [type [path]] (assoc-in type path t/any)) actual located)]
         (when (= :proved (:status (t/sub-result env probe expected)))
           origin)))))
+
+(defn- map-unknown-origin [env actual expected]
+  (structured-origin-proof env actual expected
+                           (keep (fn [path]
+                                   (when-let [origin (unknown-leaf-origin (get-in actual path))]
+                                     [path origin]))
+                                 (map-origin-paths actual))))
+
+(defn- structured-child-paths [type]
+  (case (:t type)
+    (:map :map-of) (map-origin-paths type)
+    :coll (if-let [items (:items type)]
+            (when (<= (count items) structured-origin-limit)
+              (map #(vector :items %) (range (count items))))
+            [[:of]])
+    nil))
+
+(defn- located-structured-leaves [actual paths]
+  (loop [pending paths, remaining structured-origin-limit, located []]
+    (if-let [path (first pending)]
+      (when (pos? remaining)
+        (let [type (get-in actual path)
+              origin (unknown-leaf-origin type)
+              children (map #(into path %) (structured-child-paths type))]
+          (recur (concat children (rest pending)) (dec remaining)
+                 (cond-> located origin (conj [path origin])))))
+      located)))
+
+(defn- nested-unknown-origin [env actual expected]
+  (let [paths (structured-child-paths actual)]
+    (when (some #(#{:map :map-of :coll} (:t (get-in actual %))) paths)
+      (structured-origin-proof env actual expected (located-structured-leaves actual paths)))))
 
 (defn- compatibility-unknown-origin [ctx actual expected reasons]
   (when (and (contains? reasons :unknown) (not coverage/*state*))
     (case (:t actual)
       :unknown (t/unknown-source actual)
       :coll (when (= #{:unknown} reasons)
-              (collection-unknown-origin (:env ctx) actual expected))
+              (or (collection-unknown-origin (:env ctx) actual expected)
+                  (nested-unknown-origin (:env ctx) actual expected)))
       (:map :map-of) (when (= #{:unknown} reasons)
-                      (map-unknown-origin (:env ctx) actual expected))
+                       (or (map-unknown-origin (:env ctx) actual expected)
+                           (nested-unknown-origin (:env ctx) actual expected)))
       nil)))
 
 (defn- incomplete-problem [ctx actual expected {:keys [reasons]}]

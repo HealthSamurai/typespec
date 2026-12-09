@@ -86,6 +86,11 @@ Add `--json` for the list of files read and `--require-sources` in CI to fail
 when no sources are found. An intentionally empty check can use `:paths []`
 in `typespec.edn`. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
+Use the origin notes on `TSP210-01` to find where a parameter needs a type,
+a dependency needs a declaration, or a skipped macro needs a checker rule.
+Several warnings can come from the same source. The summary groups them by
+location so one change can address several use sites.
+
 For Java types and declaration resources supplied by a Clojure CLI project's
 dependencies, run from that project with its classpath.
 

@@ -416,12 +416,25 @@
 
 ;; ---- assignability ----
 
-(defn- incomplete-problem [ctx actual expected result]
+(defn- unknown-at [ctx node type reason symbol]
+  (if (and (:pos node) (not (:synthetic node)))
+    (t/with-unknown-source type {:reason reason :file (get-in ctx [:file :file]) :pos (:pos node) :symbol (str symbol)})
+    type))
+
+(defn- untyped-parameter [ctx param type]
+  (if (and (identical? type t/unknown) (= :sym (:op param))
+           (not (:quiet ctx)) (not (env/tag-node param)) (not (:declared-parameter-type param)))
+    (unknown-at ctx param type :untyped-parameter (:val param))
+    type))
+
+(defn- incomplete-problem [ctx actual expected {:keys [reasons]}]
   ["TSP210-01"
    (str "compatibility not checked: " (show-ref ctx actual) " to " (show-ref ctx expected)
-        " (" (str/join ", " (sort (map name (:reasons result)))) ")")
-   {:severity (if (:strict (:opts ctx)) :error :warning)
-    :reasons (:reasons result)}])
+        " (" (str/join ", " (sort (map name reasons))) ")")
+   (let [origin (when (and (contains? reasons :unknown) (= :unknown (:t actual)) (not coverage/*state*))
+                  (t/unknown-source actual))]
+     (cond-> {:severity (if (:strict (:opts ctx)) :error :warning) :reasons reasons}
+       origin (assoc :unknown-origin origin)))])
 
 (defn- length-message [actual expected]
   (str "expected collection length " (length/describe expected) ", got " (length/describe actual)))
@@ -6274,8 +6287,9 @@
                              primitive (when (and contracts (= 'double (:val (env/tag-node p)))
                                                   (not (:declared-parameter-type p)))
                                          (env/hint-type file p))
+                             body-type (if contracts (or primitive ty) (untyped-parameter c p ty))
                              bound (cond-> (dissoc (bind-pattern (assoc c ::declared-hint? (or primitive (nil? contracts)))
-                                                                p (or primitive ty))
+                                                                p body-type)
                                                    ::declared-hint?)
                                      (and contracts (= :sym (:op p)))
                                      (assoc-in [:contextual-params (:val p)] {:source :callback :parameter (inc i) :type ty}))]
@@ -21064,6 +21078,9 @@
         body-ctx (reduce (fn [c [i p ty]]
                            (let [sites (or input-origin (get (::env/precondition-origins (meta declared)) i))
                                  ty (env/parameter-body-type ty)
+                                 ty (if (and (empty? sites) (or (= :hints (:source v)) (:return-only? v)))
+                                      (untyped-parameter c p ty)
+                                      ty)
                                  bound (dissoc (bind-pattern (assoc c ::expected-origins sites ::declared-hint? (empty? sites)) p ty)
                                                ::expected-origins ::declared-hint?)]
                              (record! ctx p ty)
@@ -22545,7 +22562,7 @@
                             {:op :nil}]}]
     (special ctx (assoc node :children (conj (into [{:op :sym :val 'try}] args) handler)) 'try)))
 
-(defn- check-unknown-call [ctx args reason]
+(defn- check-unknown-call [ctx head args reason symbol]
   (let [binding-vector (first args)
         bindings (:children binding-vector)
         possible? (and (= :vector (:op binding-vector)) (seq bindings)
@@ -22554,7 +22571,7 @@
         ctx (cond-> (dissoc ctx :recur-target)
               possible? (update :possible-bindings (fnil into #{}) (map :val bindings)))]
     (run! #(infer ctx %) args)
-    (t/unknown-from reason)))
+    (unknown-at ctx head (t/unknown-from reason) reason symbol)))
 
 (defn- call-typed-value [ctx node target type args arg-types]
   (let [env (:env ctx)
@@ -22970,7 +22987,8 @@
                     (check-try-nil-macro ctx node try-nil-macro args)
                     ;; a macro of Clojure itself without a rule yet: its body is not checked
                     (and (not own?) (not extern?) (core/stdlib-macro? core-sym))
-                    (do (coverage/uncovered! ctx node :skipped-macro) (t/unknown-from :unsupported-macro))
+                    (do (coverage/uncovered! ctx node :skipped-macro)
+                        (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro core-sym))
                     :else ::none))
             cname (when (= ::none r) (java-static? ctx sym))
             constructor-sym (when (= ::none r) (dotted-constructor-symbol sym))]
@@ -22989,7 +23007,7 @@
           (source-macro? env file resolved macros)
           (do (report! ctx h "TSP7031" (str "macro " sym " is not described: its body is not checked") :severity :warning)
               (coverage/uncovered! ctx node :skipped-macro)
-              (t/unknown-from :unsupported-macro))
+              (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro (or contract-sym resolved)))
           :else
           (let [{full :sym :keys [type known-ns?]} (read-var ctx sym h :call resolved)]
             (if type
@@ -23003,7 +23021,7 @@
                            (#{:warning :error} (get-in ctx [:opts :levels 'TSP711-02])))
                   (report! ctx h "TSP711-02" (str "no external declaration for " full)
                            :severity :warning :reasons #{reason}))
-                (check-unknown-call ctx args reason)))))))))
+                (check-unknown-call ctx h args reason (if (qualified-symbol? resolved) full sym))))))))))
 
 (defn- literal-element-type [ctx types]
   (apply t/union (if (:preserve-literals? ctx) types (map widen types))))
@@ -23236,6 +23254,20 @@
          (neg? (compare (start pos) (end outer)))
          (not (pos? (compare (end pos) (end outer)))))))
 
+(defn- distinct-diagnostics [diagnostics]
+  ;; A location explaining an unknown is evidence about an existing diagnostic.
+  ;; Keep the original identity and discard attribution when proofs disagree.
+  (loop [pending (seq diagnostics), indices (transient {}), result (transient [])]
+    (if-let [diagnostic (first pending)]
+      (let [origin (:unknown-origin diagnostic)
+            key (if origin (dissoc diagnostic :unknown-origin) diagnostic)]
+        (if-some [i (get indices key)]
+          (let [previous (nth result i)]
+            (recur (next pending) indices
+                   (if (= origin (:unknown-origin previous)) result (assoc! result i key))))
+          (recur (next pending) (assoc! indices key (count result)) (conj! result diagnostic))))
+      (persistent! result))))
+
 (defn- match-ignores [diagnostics ignores forbidden]
   (let [ignores-by-file (group-by :file ignores)]
     (mapv (fn [{:keys [file code pos] :as diagnostic}]
@@ -23245,7 +23277,7 @@
                                              (inside? pos (:pos ignore)))
                                     ignore))
                                 (get ignores-by-file file)))])
-          (distinct diagnostics))))
+          (distinct-diagnostics diagnostics))))
 
 (defn- diag-id [d]
   (let [identity [(:code d) (str (:file d))

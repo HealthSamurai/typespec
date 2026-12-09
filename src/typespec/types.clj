@@ -33,11 +33,14 @@
   (if reason (vary-meta ty assoc ::assumption reason) ty))
 
 (defn unknown-origins [ty] (::unknown-origins (meta ty)))
+(defn unknown-source [ty] (::unknown-source (meta ty)))
+(defn with-unknown-source [ty source] (vary-meta ty assoc ::unknown-source source))
 
 (defn unknown-result [source]
-  (if-let [origins (unknown-origins source)]
-    (with-meta unknown {::unknown-origins origins})
-    unknown))
+  (let [evidence (meta source)]
+    (if (or (::unknown-origins evidence) (::unknown-source evidence))
+      (with-meta unknown (select-keys evidence [::unknown-origins ::unknown-source]))
+      unknown)))
 
 (defn unknown-from [reason]
   (with-meta unknown {::unknown-origins #{reason}}))
@@ -159,16 +162,20 @@
 
 (defn- carry-union-metadata [result inputs nullable?]
   (let [collect-origins? (#{:unknown :any} (:t result))]
-    (loop [remaining (seq inputs), trusted nil, origins nil, unchecked? false]
+    (loop [remaining (seq inputs), trusted nil, origins nil, source nil, unchecked? false]
       (if remaining
         (let [data (meta (first remaining))
               unknowns (when collect-origins? (::unknown-origins data))]
           (recur (next remaining)
                  (or trusted (::assumption data))
                  (if unknowns (into (or origins #{}) unknowns) origins)
+                 (or source (when collect-origins? (::unknown-source data)))
                  (or unchecked? (::unchecked-contract data))))
         (cond-> (with-assumption result trusted)
           origins (vary-meta assoc ::unknown-origins origins)
+          (and source (= :unknown (:t result))
+               (every? #(case (:t %) :unknown (= source (unknown-source %)) :union false true) inputs))
+          (with-unknown-source source)
           (and nullable? (not (#{:any :unknown :nil :never} (:t result)))) (assoc :platform true)
           unchecked? (vary-meta assoc ::unchecked-contract true))))))
 

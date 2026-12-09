@@ -180,8 +180,100 @@
            :message "compatibility not checked" :reasons #{:unknown :depth}}
         result (json/read-str (json/write-str (main/diag->json d)) :key-fn keyword)]
     (is (= ["depth" "unknown"] (:reasons result)))
+    (is (= {:reason "unknown"} (:unknown-origin result)))
     (is (= "warning" (:severity result)))
     (is (not (contains? (main/diag->json (dissoc d :reasons)) :reasons)))))
+
+(deftest check-explains-and-groups-unknowns
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-unknown-origins" (make-array java.nio.file.attribute.FileAttribute 0)))
+        file (io/file root "src/example.clj")
+        source (str/join "\n" ["(ns example (:require [vendor.lib :as v] [clojure.string :as str]))"
+                               "(defn from-param [x]"
+                               "  (str/upper-case x)"
+                               "  (let [copy x] (str/upper-case copy)))"
+                               "(str/upper-case (v/fetch))"
+                               "(defmacro opaque [x] x)"
+                               "(str/upper-case (opaque \"ok\"))"
+                               "(defn choose [flag x y] (str/upper-case (if flag x y)))"
+                               "(inc #_(t/any \"fixture\") 42)"])
+        run (fn [opts]
+              (let [status (volatile! nil)
+                    output (with-out-str (vreset! status (#'main/check-cli root ["src"] {:json true} opts nil)))]
+                [@status (json/read-str output :key-fn keyword)]))
+        at (fn [reason symbol row column width]
+             {:reason reason :symbol symbol :file "src/example.clj"
+              :range {:start [row column] :end [row (+ column width)]}})
+        param (at "untyped-parameter" "x" 2 19 1)
+        external (at "missing-extern" "vendor.lib/fetch" 5 18 7)
+        macro (at "unsupported-macro" "example/opaque" 7 18 6)
+        missing {:reason "unknown"}
+        causes (fn [report] (into [] (keep :unknown-origin) (:diagnostics report)))
+        promoted {:levels {'TSP210-01 :error}}]
+    (try
+      (io/make-parents file)
+      (spit file source)
+      (let [[status {:keys [unknown-summary diagnostics trust] :as report}] (run {})
+            [filtered-status filtered] (run {:suppress-warnings {'TSP210-01 #{:unknown}}})]
+        (is (= [0 0] [status filtered-status]))
+        (is (= [param param external macro missing] (causes report)))
+        (is (= (repeat 5 ["unknown"]) (keep #(when (:unknown-origin %) (:reasons %)) diagnostics)))
+        (is (= {:diagnostics 5 :unlocated 1 :origins [(assoc param :count 2)
+                                                     (assoc external :count 1) (assoc macro :count 1)]}
+               unknown-summary))
+        (is (= {:cast 0 :any 1 :ignore 0} trust (:trust filtered)))
+        (is (= ["TSP7031"] (mapv :code (:diagnostics filtered))))
+        (is (= 5 (:suppressed-warnings filtered)))
+        (is (nil? (:unknown-summary filtered)))
+        (run {:incremental true})
+        (let [[_ cached] (run {:incremental true})]
+          (is (= {:checked 0 :reused 1} (:incremental cached)))
+          (is (= report (dissoc cached :incremental)))))
+      (spit (io/file root "vendor.edn") "{vendor.lib/fetch [:-> string?]}")
+      (is (= [param param macro missing] (causes (second (run {:externs ["vendor.edn"]})))))
+      (is (= [param param external missing]
+             (causes (second (run '{:macro-contracts {example/opaque {:shape :expression-args :sig [string? :-> string?]}}})))))
+      (spit file (str/replace source "from-param [x]" "from-param {:t/sig '[string? :-> string?]} [x]"))
+      (is (= [external macro missing] (causes (second (run {})))))
+      (spit file (str/replace source "(if flag x y)" "(if flag x x)"))
+      (is (= (at "untyped-parameter" "x" 8 20 1) (last (causes (second (run {}))))))
+      (spit file (str/replace source "(str/upper-case x)" "#_(t/ignore TSP210-01 \"fixture\") (str/upper-case x)"))
+      (let [[_ report] (run {:audit-ignores true})]
+        (is (= [param external macro missing] (causes report)))
+        (is (= 1 (get-in report [:trust :ignore])))
+        (is (= param (get-in report [:ignore-audit :suppressed 0 :diagnostic :unknown-origin])))
+        (is (= 4 (get-in report [:unknown-summary :diagnostics]))))
+      (spit file source)
+      (spit (io/file root "baseline.edn") (pr-str (main/run-baseline root ["src"] promoted)))
+      (let [opts (assoc promoted :baseline "baseline.edn")
+            [status report] (run opts)]
+        (is (= 0 status))
+        (is (= 5 (get-in report [:baseline :known-errors])))
+        (is (= [param param external macro missing] (causes report)))
+        (spit file "\n(str/upper-case (v/other))" :append true)
+        (let [[status report] (run opts)]
+          (is (= 1 status))
+          (is (= [(at "missing-extern" "vendor.lib/other" 10 18 7)]
+                 (into [] (keep :unknown-origin) (get-in report [:baseline :new-errors]))))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest unknown-call-origins-use-the-source-name-or-resolved-alias
+  (let [client (str "(ns client (:refer-clojure :exclude [missing])"
+                    " (:require [provider :as p] [clojure.string :as str]))\n")
+        provider "(ns provider)\n(def present 42)\n"
+        definition "(defn missing [] \"ok\")\n"
+        calls "(str/upper-case (missing))\n(str/upper-case (p/missing))"
+        check (fn [client-def provider-def]
+                (:diagnostics (check/check-files
+                               [(parse/parse-string "client.clj" (str client client-def calls))
+                                (parse/parse-string "provider.clj" (str provider provider-def))]
+                               {::check/diagnostics-only true})))
+        diagnostics (check "" "")]
+    (is (= [["TSP210-01" :unresolved-call "missing"]
+            ["TSP210-01" :missing-contract "provider/missing"]
+            ["TSP2305" nil nil]]
+           (mapv (fn [{:keys [code unknown-origin]}] [code (:reason unknown-origin) (:symbol unknown-origin)]) diagnostics)))
+    (is (empty? (check definition definition)))))
 
 (deftest diagnostics-only-check-keeps-the-same-report
   (let [api (parse/parse-string "api.clj" "(ns api)

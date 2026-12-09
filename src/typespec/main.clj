@@ -104,6 +104,7 @@
 
 (defn- relative-diagnostic [relative diagnostic]
   (cond-> (update diagnostic :file relative)
+    (:unknown-origin diagnostic) (update-in [:unknown-origin :file] relative)
     (:related diagnostic) (update :related (partial mapv #(update % :file relative)))))
 
 (defn- relative-coverage [relative report]
@@ -627,10 +628,23 @@
           (str (when (some? (:schema-pointer d)) (str " (JSON pointer #" (:schema-pointer d) ")"))
                (when (= :warning (:severity d)) "  [warning]"))))
 
+(defn- unknown-description [{:keys [reason symbol]}]
+  (case reason
+    :untyped-parameter (str "parameter " symbol " has no type")
+    :missing-extern (str "external call " symbol " has no type declaration")
+    :missing-contract (str "no callable type is available for " symbol)
+    :unresolved-call (str "call to " symbol " could not be resolved")
+    :unsupported-macro (str "the body of macro " symbol " was skipped")))
+
+(defn- diagnostic-notes [diagnostic]
+  (cond-> (vec (:related diagnostic))
+    (:unknown-origin diagnostic)
+    (conj (assoc (:unknown-origin diagnostic) :message (unknown-description (:unknown-origin diagnostic))))))
+
 (defn format-diagnostic [diagnostic]
   (str/join "\n"
             (cons (format-diag diagnostic)
-                  (for [{:keys [file pos message schema-pointer]} (:related diagnostic)]
+                  (for [{:keys [file pos message schema-pointer]} (diagnostic-notes diagnostic)]
                     (str "  note  " (or file (:file diagnostic))
                          (when (and (:row pos) (:col pos)) (str ":" (:row pos) ":" (:col pos)))
                          (when (some? schema-pointer) (str " (JSON pointer #" schema-pointer ")"))
@@ -639,10 +653,19 @@
 (defn- position->range [pos]
   {:start [(:row pos) (:col pos)] :end [(:end-row pos) (:end-col pos)]})
 
+(defn- positioned->json [{:keys [pos] :as entry}]
+  (cond-> (dissoc entry :pos) pos (assoc :range (position->range pos))))
+
+(def ^:private unlocated-unknown {:reason :unknown})
+
+(defn- diagnostic-unknown-origin [{:keys [code reasons unknown-origin]}]
+  (when (and (= "TSP210-01" code) (contains? reasons :unknown))
+    (or unknown-origin unlocated-unknown)))
+
 (defn- type-path->json [path]
   (mapv #(if (ident? %) (str %) %) path))
 
-(defn diag->json [d]
+(defn- diagnostic-json [d]
   (cond-> {:id (:id d) :code (:code d) :severity (name (:severity d)) :file (:file d)
            :range (position->range (:pos d))
            :message (:message d)}
@@ -657,6 +680,12 @@
                                         (some? schema-pointer) (assoc :schema-pointer schema-pointer)))
                                     (:related d)))
     (:fixes d) (assoc :fixes (:fixes d))))
+
+(defn diag->json [d]
+  (let [base (diagnostic-json d)]
+    (if-let [origin (diagnostic-unknown-origin d)]
+      (assoc base :unknown-origin (positioned->json origin))
+      base)))
 
 (defn- ignore-audit->json [audit]
   (update audit :suppressed
@@ -677,20 +706,17 @@
                          (assoc (dissoc site :pos) :range (position->range pos))) %)))))
 
 (defn- coverage->json [report]
-  (let [position (fn [{:keys [pos] :as entry}]
-                   (cond-> (dissoc entry :pos) pos (assoc :range (position->range pos))))]
-    (-> report
-        (update :gaps #(mapv position %))
-        (cond-> (:hints report) (update :hints #(mapv position %)))
-        (update :project-diagnostics (partial mapv diag->json))
-        (update :expressions
-                (fn [sites]
-                  (mapv (fn [site]
-                          (-> (position site)
-                              (update :diagnostics (partial mapv diag->json))
-                              (update :type-issues
-                                      (partial mapv #(update % :path type-path->json)))))
-                        sites))))))
+  (-> report
+      (update :gaps (partial mapv positioned->json))
+      (cond-> (:hints report) (update :hints (partial mapv positioned->json)))
+      (update :project-diagnostics (partial mapv diagnostic-json))
+      (update :expressions
+              (fn [sites]
+                (mapv (fn [site]
+                        (-> (positioned->json site)
+                            (update :diagnostics (partial mapv diagnostic-json))
+                            (update :type-issues (partial mapv #(update % :path type-path->json)))))
+                      sites)))))
 
 (defn- print-coverage [{:keys [version complete percentage summary gaps trust expressions project-diagnostics]} include-trust?]
   (let [{:keys [visited proved failed not-checked type-gaps trusted unclassified-regions]} summary]
@@ -831,16 +857,30 @@
             (recur (rest args) opts (conj rest-args a))))))))
 
 (defn- source-coverage->json [coverage]
-  (update coverage :gaps
-          (partial mapv (fn [{:keys [pos] :as gap}]
-                          (cond-> (dissoc gap :pos) pos (assoc :range (position->range pos)))))))
+  (update coverage :gaps (partial mapv positioned->json)))
+
+(defn- unknown-summary [diagnostics]
+  (let [counts (frequencies (keep diagnostic-unknown-origin diagnostics))]
+    (when (seq counts)
+      {:diagnostics (reduce + (vals counts))
+       :unlocated (get counts unlocated-unknown 0)
+       :origins (->> (dissoc counts unlocated-unknown)
+                     (map (fn [[origin count]] (assoc origin :count count)))
+                     (sort-by (juxt (comp - :count) :file (comp :row :pos) (comp :col :pos)
+                                    (comp :end-row :pos) (comp :end-col :pos) :reason :symbol))
+                     vec)})))
+
+(defn- unknown-summary->json [summary]
+  (update summary :origins (partial mapv positioned->json)))
 
 (defn- check-report [res]
-  (cond-> (merge {:version 1 :diagnostics (mapv diag->json (:diagnostics res)) :trust (:trust res)}
-                 (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
-    (:source-coverage res) (assoc :source-coverage (source-coverage->json (:source-coverage res)))
-    (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
-    (:baseline res) (assoc :baseline (baseline->json (:baseline res)))))
+  (let [summary (unknown-summary (:diagnostics res))]
+    (cond-> (merge {:version 1 :diagnostics (mapv diag->json (:diagnostics res)) :trust (:trust res)}
+                   (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
+      (:source-coverage res) (assoc :source-coverage (source-coverage->json (:source-coverage res)))
+      summary (assoc :unknown-summary (unknown-summary->json summary))
+      (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
+      (:baseline res) (assoc :baseline (baseline->json (:baseline res))))))
 
 (defn- print-source-coverage [{:keys [status found read gaps require-sources]}]
   (println (format "Sources %s. Found %d, read %d." (name status) found read))
@@ -848,6 +888,24 @@
     (println "--require-sources needs at least one .clj or .cljc file."))
   (doseq [{:keys [file pos reason]} gaps]
     (println (str "  " file (when (:row pos) (str ":" (:row pos) ":" (:col pos))) " (" (name reason) ")"))))
+
+(defn- print-unknown-summary [{:keys [diagnostics unlocated origins]}]
+  (let [repeated (filterv #(> (:count %) 1) origins)
+        shown (take 5 repeated)]
+    (println (format "Unknown types. %d diagnostic(s), %d known origin(s), %d diagnostic(s) with unknown origin."
+                     diagnostics (count origins) unlocated))
+    (doseq [{:keys [file pos count] :as origin} shown]
+      (println (format "  %s:%d:%d  %d diagnostic(s), %s" file (:row pos) (:col pos) count (unknown-description origin))))
+    (when (> (count repeated) (count shown))
+      (println (format "  %d more repeated origin(s). See --json for all groups." (- (count repeated) (count shown)))))))
+
+(defn- check-sarif [root status res]
+  (let [ds (:diagnostics res)
+        summary (unknown-summary ds)
+        properties (cond-> {:source-coverage (source-coverage->json (:source-coverage res))}
+                     summary (assoc :unknown-summary (unknown-summary->json summary)))]
+    (assoc-in (sarif/report root status (mapv #(assoc % :related (diagnostic-notes %)) ds))
+              [:runs 0 :properties] properties)))
 
 (defn- check-and-print [root paths opts copts]
   (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true)
@@ -868,9 +926,7 @@
                  :else 0)]
     (cond
       (:json opts) (println (json/write-str (check-report res)))
-      (:sarif opts) (println (json/write-str
-                              (assoc-in (sarif/report root status ds) [:runs 0 :properties :source-coverage]
-                                        (source-coverage->json (:source-coverage res)))))
+      (:sarif opts) (println (json/write-str (check-sarif root status res)))
       :else
       (do (run! #(println (format-diagnostic %)) ds)
           (println)
@@ -884,6 +940,7 @@
                             (format " %d diagnostic(s) suppressed by %d t/ignore directive(s)."
                                     (count (:suppressed audit)) (:used audit))))))
           (print-source-coverage (:source-coverage res))
+          (when-let [summary (unknown-summary ds)] (print-unknown-summary summary))
           (doseq [{:keys [namespace mode status]} scopes]
             (println (format "Strict namespace %s (%s): %s" namespace (name mode) (name status))))
           (when-let [{:keys [checked reused]} (:incremental res)]

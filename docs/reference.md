@@ -501,6 +501,22 @@ Use `--require-sources` in CI. If `found` is zero, `check` exits with status
 incompatible baselines keep status 2. To check an intentionally empty set,
 omit this flag and select an existing empty directory or configure `:paths []`.
 
+When `TSP210-01` includes the compatibility reason `unknown`, the JSON
+diagnostic includes `unknown-origin`. A known origin gives a `reason`,
+`symbol`, `file`, and `range`. The checker can trace a simple untyped parameter
+(`untyped-parameter`), a call with no available declaration or callable type
+(`missing-extern`, `missing-contract`, `unresolved-call`), or a skipped macro
+(`unsupported-macro`). It reports `{"reason":"unknown"}` when it cannot trace
+one source reliably, for example after joining values from different sources
+or when the unknown is nested in a structural type.
+
+`unknown-summary` counts visible unknown diagnostics, lists their known
+origins with a `count` per location, and reports the number `unlocated`.
+The text report prints notes at known origins and lists up to five repeated
+origins in the summary. SARIF includes the origin as a related location and
+carries the summary in the run's `properties`. Diagnostic IDs, severities,
+and `reasons` keep their usual meaning for baseline and warning filters.
+
 `watch` checks once at startup and again after changes to source files,
 sidecars, configured extern files, or project configuration. In JSON mode
 each check is one line. `watch` reuses parsed sources while their bytes stay

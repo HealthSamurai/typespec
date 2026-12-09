@@ -1329,6 +1329,22 @@
                                 [open keyword #{t/unknown}]]]
       (is (= expected (alternatives (infer-type "(get-in m [k :value] :missing)" {'m map 'k key})))))))
 
+(deftest computed-get-in-reads-known-vector-elements-and-defaults
+  (let [file (parse/parse-string "example.clj" "(ns example)
+(def grid [[1 2] [3 4]])
+(defn safe [^long row ^long column] (odd? (get-in grid [row column] 0)))
+(defn missing [^long row ^long column] (odd? (get-in grid [row column])))
+(defn stored-nil [^long idx] (odd? (get-in [nil 4] [idx] 0)))
+(defn incompatible [^long idx] (odd? (get-in [\"a\" \"b\"] [idx] \"missing\")))
+(defn untyped-vector {:t/sig '[vector? int? :-> any?]} [xs idx]
+  (odd? (get-in xs [idx] 0)))")]
+    (doseq [strict-nil [false true]]
+      (let [diagnostics (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[4 "TSP2531"] [5 "TSP2531"] [6 "TSP2345"] [8 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics))
+        (is (= :unresolved-vector-path-index (get-in (last diagnostics) [:unknown-origin :reason])))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

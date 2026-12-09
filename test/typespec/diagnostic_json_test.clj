@@ -955,19 +955,19 @@
 (deftest get-in-locates-unresolved-computed-vector-indices
   (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
                     "(def grid [[1 2] [3 4]])\n"
-                    "(defn across {:t/sig '[int? :-> any?]} [column]\n"
+                    "(defn across {:t/sig '[(s/tuple vector?) int? :-> any?]} [grid column]\n"
                     "  (let [cell (get-in grid [0 column] 0)]\n"
                     "    (odd? cell)\n"
                     "    (even? cell)))\n"
-                    "(defn down {:t/sig '[int? :-> any?]} [row]\n"
-                    "  (odd? (get-in grid [(inc row) 0] 0)))\n"
+                    "(defn down {:t/sig '[vector? int? :-> any?]} [grid row]\n"
+                    "  (odd? (get-in grid [(inc row)] 0)))\n"
                     "(defn fallback {:t/sig '[int? t/unknown :-> any?]} [column default]\n"
                     "  (odd? (get-in grid [0 column] default)))\n"
                     "(defn opaque {:t/sig '[t/unknown int? :-> any?]} [grid column]\n"
                     "  (odd? (get-in grid [0 column] 0)))")
         typed (-> source
-                  (str/replace "[0 column]" "[0 1]")
-                  (str/replace "[(inc row) 0]" "[1 0]")
+                  (str/replace "(s/tuple vector?)" "(s/tuple (s/tuple int? int?))")
+                  (str/replace "[vector? int?" "[(s/tuple int? int?) int?")
                   (str/replace "int? t/unknown" "int? int?")
                   (str/replace "t/unknown int?" "(s/tuple (s/tuple int? int?)) int?"))
         diagnose (fn [program]

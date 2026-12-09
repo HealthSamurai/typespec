@@ -12461,6 +12461,12 @@
         {:type (apply t/union (map :type steps))
          :optional? (boolean (some :optional? steps))})
 
+      (and (some vector-member? members)
+           (every? #(or (vector-member? %) (#{:nil :never} (:t %))) members))
+      (let [type (read-indexed-get ctx members key-type t/never)]
+        (when (or (not= :unknown (:t type)) (t/unknown-source type))
+          {:type type :optional? true}))
+
       (some :map-index members)
       {:type (read-map-of ctx source key-type t/never) :optional? true}
 

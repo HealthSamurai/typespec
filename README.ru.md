@@ -60,15 +60,24 @@ Typespec проверяет код на Clojure до запуска, как `tsc
   (greeting (find-patient db 42)))
 ```
 
+Сохраните пример в `src/app/patients.clj` и запустите команду из каталога проекта.
+
 ```
-$ clojure -M:check check
+$ java -jar /path/to/typespec.jar check src
+src/app/patients.clj:15:3  TSP210-01  compatibility not checked: t/unknown to (s/nilable ::patient) (unknown)  [warning]
 src/app/patients.clj:21:8  TSP8001  case is not exhaustive: "inactive" is not handled
 src/app/patients.clj:22:24  TSP2531  name may be nil: :patient/name is optional in ::patient
 src/app/patients.clj:25:13  TSP2531  (find-patient db 42) may be nil: find-patient returns (s/nilable ::patient)
+src/app/patients.clj:25:27  TSP210-01  compatibility not checked: t/unknown to ::db (map?) (unknown)  [warning]
+  note  src/app/patients.clj:24:20  parameter db has no type
 src/app/patients.clj:25:30  TSP2345  42 is not assignable to :patient/id (string?)
+
+4 error(s), 2 warning(s). Trust: 0 cast, 0 any, 0 ignore.
+Sources complete. Found 1, read 1.
+Unknown types. 2 diagnostic(s), 1 known origin(s), 1 diagnostic(s) with unknown origin.
 ```
 
-Это настоящий вывод прототипа. Код — обычный `clojure.spec`: `s/fdef` и есть сигнатура, для Typespec ничего не добавлено. У `greet-first` нет `s/fdef`, поэтому тип результата выведен из тела.
+Typespec берёт сигнатуры из `s/fdef` и выводит тип результата `greet-first` из тела функции. Примечание указывает на параметр `db` без типа.
 
 ## Попробовать
 

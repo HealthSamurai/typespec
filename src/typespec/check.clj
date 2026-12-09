@@ -427,12 +427,23 @@
     (unknown-at ctx param type :untyped-parameter (:val param))
     type))
 
+(defn- compatibility-unknown-origin [ctx actual expected reasons]
+  (when (and (contains? reasons :unknown) (not coverage/*state*))
+    (case (:t actual)
+      :unknown (t/unknown-source actual)
+      :coll (when (and (= #{:unknown} reasons) (nil? (:items actual)) (= :unknown (:t (:of actual))))
+              (when-let [origin (t/unknown-source (:of actual))]
+                (let [expected (t/resolve-t (:env ctx) expected)]
+                  ;; This comparison checks the element type directly. Fixed
+                  ;; positions and alternative target shapes use other proofs.
+                  (when (and (= :coll (:t expected)) (nil? (:items expected))) origin))))
+      nil)))
+
 (defn- incomplete-problem [ctx actual expected {:keys [reasons]}]
   ["TSP210-01"
    (str "compatibility not checked: " (show-ref ctx actual) " to " (show-ref ctx expected)
         " (" (str/join ", " (sort (map name reasons))) ")")
-   (let [origin (when (and (contains? reasons :unknown) (= :unknown (:t actual)) (not coverage/*state*))
-                  (t/unknown-source actual))]
+   (let [origin (compatibility-unknown-origin ctx actual expected reasons)]
      (cond-> {:severity (if (:strict (:opts ctx)) :error :warning) :reasons reasons}
        origin (assoc :unknown-origin origin)))])
 
@@ -3186,6 +3197,9 @@
                t/unknown))
     (:prim :lit) (if (or (= :string (:name member)) (string? (:val member)))
                    (t/class-type "java.lang.Character") t/unknown)
+    :unknown (if-let [origin (t/unknown-source member)]
+               (t/with-unknown-source t/unknown origin)
+               t/unknown)
     t/unknown))
 
 (defn- elem-type [ctx ty]

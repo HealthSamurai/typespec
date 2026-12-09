@@ -275,6 +275,34 @@
            (mapv (fn [{:keys [code unknown-origin]}] [code (:reason unknown-origin) (:symbol unknown-origin)]) diagnostics)))
     (is (empty? (check definition definition)))))
 
+(deftest collection-elements-retain-a-known-unknown-origin
+  (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
+                               "(defn accept {:t/sig '[(s/coll-of int?) :-> int?]} [items] (count items))"
+                               "(defn direct [items] (inc (first items)))"
+                               "(defn callback [items] (mapv #(inc %) items))"
+                               "(defn container [items] (accept (vec items)))"
+                               "(defn ambiguous [items other flag] (accept (vec (if flag items other))))"
+                               "(defn fixed [items] (accept [(first items)]))"])
+        elements "(s/coll-of int? :kind vector? :min-count 1)"
+        typed (-> source
+                  (str/replace #"(direct|callback|container|fixed) \[items\]"
+                               (fn [[_ name]] (str name " {:t/sig '[" elements " :-> t/unknown]} [items]")))
+                  (str/replace "ambiguous [items other flag]"
+                               (str "ambiguous {:t/sig '[" elements " " elements " boolean? :-> t/unknown]} [items other flag]")))
+        diagnose (fn [text]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                          {::check/diagnostics-only true :strict-nil true}))))
+        origin (fn [row col]
+                 {:reason :untyped-parameter :file "example.clj" :symbol "items"
+                  :range {:start [row col] :end [row (+ col 5)]}})
+        diagnostics (diagnose source)]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= (repeat 5 ["unknown"]) (map :reasons diagnostics)))
+    (is (= [(origin 3 15) (origin 4 17) (origin 5 18) {:reason :unknown} {:reason :unknown}]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (diagnose typed)))))
+
 (deftest diagnostics-only-check-keeps-the-same-report
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn clean [^String s] (clojure.string/trim s))

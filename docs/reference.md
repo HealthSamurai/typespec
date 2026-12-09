@@ -506,9 +506,11 @@ diagnostic includes `unknown-origin`. A known origin gives a `reason`,
 `symbol`, `file`, and `range`. The checker can trace a simple untyped parameter
 (`untyped-parameter`), a call with no available declaration or callable type
 (`missing-extern`, `missing-contract`, `unresolved-call`), or a skipped macro
-(`unsupported-macro`). It reports `{"reason":"unknown"}` when it cannot trace
-one source reliably, for example after joining values from different sources
-or when the unknown is nested in a structural type.
+(`unsupported-macro`). Known origins follow values through sequence element
+reads and comparisons of homogeneous collection elements. It reports
+`{"reason":"unknown"}` when it cannot trace one source reliably, for example
+after joining values from different sources or when checking fixed positions
+requires a separate proof.
 
 `unknown-summary` counts visible unknown diagnostics, lists their known
 origins with a `count` per location, and reports the number `unlocated`.

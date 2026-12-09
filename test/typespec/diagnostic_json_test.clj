@@ -677,6 +677,35 @@
            (mapv :unknown-origin diagnostics)))
     (is (empty? (check (str header body "\n" contracts))))))
 
+(deftest indirectly-called-keywords-retain-a-unique-input-origin
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(s/def ::id int?)\n"
+                    "(s/def ::name string?)\n"
+                    "(defn pair {:t/sig '[(s/tuple int? string?) :-> int?]} [xs] (count xs))\n"
+                    "(defn dictionary {:t/sig '[(s/map-of int? string?) :-> int?]} [m] (count m))\n"
+                    "(defn local [m] (let [f :id] (odd? (f m))))\n"
+                    "(defn same [m] (let [f :id] (odd? (f m m))))\n"
+                    "(defn fallback [m v] (let [f :id] (odd? (f m v))))\n"
+                    "(defn composed [m] (pair ((juxt :id :name) m)))\n"
+                    "(defn converted [m] (dictionary (into {} (map (juxt :id :name)) [m])))")
+        typed (-> source
+                  (str/replace #"(local|same|composed|converted) \[m\]"
+                               "$1 {:t/sig '[(s/keys :req-un [::id ::name]) :-> any?]} [m]")
+                  (str/replace "f m m" "f m 0")
+                  (str/replace "fallback [m v]" "fallback {:t/sig '[(s/keys :req-un [::id]) int? :-> any?]} [m v]"))
+        diagnose (fn [program]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "example.clj" program)]
+                                                          {::check/diagnostics-only true :strict-nil true}))))
+        origin (fn [row col]
+                 {:reason :untyped-parameter :file "example.clj" :symbol "m"
+                  :range {:start [row col] :end [row (inc col)]}})
+        diagnostics (diagnose source)]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= [(origin 6 14) (origin 7 13) {:reason :unknown} (origin 9 17) (origin 10 18)]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (diagnose typed)))))
+
 (deftest keyword-mapping-locates-an-unknown-input-without-an-earlier-origin
   (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
                     "(s/def ::id int?)\n"

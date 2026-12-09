@@ -13480,6 +13480,7 @@
                           :set (t/union (t/remove-nil env (typed-set-call-result ctx member (t/lit key))) not-found)
                           t/unknown)
                   :prim (if (scalar-primitives (:name member)) not-found t/unknown)
+                  :unknown (unknown-lookup-result member not-found)
                   t/unknown)))
        (some t/assumption args)))))
 

@@ -488,15 +488,42 @@
         diagnostics (check source)
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 7 "TSP210-01") (map :code diagnostics)))
-    (is (= [nil :unknown-map-key :unknown-map-key nil :unknown-map-key nil :unknown-map-key]
-           (mapv :reason sites)))
-    (is (= [nil ":amount" ":amount" nil ":amount" nil ":price"] (mapv :symbol sites)))
-    (is (= [nil 3 3 nil 5 nil 7] (mapv #(get-in % [:pos :row]) sites)))
-    (is (= (nth sites 1) (nth sites 2)))
+    (is (= (repeat 7 :unknown-map-key) (map :reason sites)))
+    (is (= [":amount" ":amount" ":amount" ":amount" ":amount" ":price" ":price"] (mapv :symbol sites)))
+    (is (= [3 3 3 5 5 7 7] (mapv #(get-in % [:pos :row]) sites)))
+    (is (apply = (take 3 sites)))
     (is (empty? (check typed)))
     (let [diagnostics (check "(defn fallback {:t/sig '[map? t/unknown :-> any?]} [m x] (inc (get m :amount x)))")]
       (is (= ["TSP210-01"] (mapv :code diagnostics)))
       (is (nil? (:unknown-origin (first diagnostics)))))))
+
+(deftest uncertain-arithmetic-results-require-one-unknown-source
+  (let [source (str "(ns example)\n"
+                    "(defn repeat-origin [x] (odd? (+ x x)))\n"
+                    "(defn different [x y] (odd? (+ x y)))\n"
+                    "(defn nested [x] (odd? (inc (dec x))))\n"
+                    "(defn other-type [x] (odd? (+ x :bad)))\n"
+                    "(defn unlocated {:t/sig '[t/unknown :-> boolean?]} [x] (odd? (inc x)))")
+        typed (-> source
+                  (str/replace "[x]" "[^long x]")
+                  (str/replace "[x y]" "[^long x ^long y]")
+                  (str/replace ":bad" "1")
+                  (str/replace " {:t/sig '[t/unknown :-> boolean?]}" ""))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        sites (group-by #(get-in % [:pos :row]) diagnostics)
+        symbols (fn [row] (mapv #(get-in % [:unknown-origin :symbol]) (sites row)))]
+    (is (= {"TSP210-01" 13 "TSP2345" 1} (frequencies (map :code diagnostics))))
+    (is (= ["x" "x" "x"] (symbols 2)))
+    (is (apply = (map :unknown-origin (sites 2))))
+    (is (= [nil "x" "y"] (symbols 3)))
+    (is (= ["x" "x" "x"] (symbols 4)))
+    (is (apply = (map :unknown-origin (sites 4))))
+    (is (= [nil "x" nil] (symbols 5)))
+    (is (= [nil nil] (symbols 6)))
+    (is (empty? (check typed)))))
 
 (deftest fixed-collection-positions-require-one-unknown-origin
   (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"

@@ -524,10 +524,11 @@ overloads give different return types (`ambiguous-java-return`) or when a JVM
 contract is unavailable (`unresolved-java`). Known origins follow values
 through sequence element reads and key lookups. A lookup in an open map
 without a known value type for the key can point to that key
-(`unknown-map-key`). Checks for
-`comp` and `partial` can show where an unknown function or composition
-input came from. Collection
-comparisons can trace homogeneous elements and collections with up to 64 fixed
+(`unknown-map-key`). An unknown arithmetic result can point to an operand's
+origin when all still-possible overloads depend on that same unknown source.
+Checks for `comp` and `partial` can show where an unknown function or
+composition input came from. Collection comparisons can trace homogeneous
+elements and collections with up to 64 fixed
 positions. For these positions, the checker attributes the diagnostic when
 all unproved positions point to one source. It reports
 `{"reason":"unknown"}` when it cannot trace one source reliably, for example

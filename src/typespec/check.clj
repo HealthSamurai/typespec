@@ -4171,6 +4171,20 @@
 
 (declare ^:private floating-arithmetic-result)
 
+(defn- incomplete-arithmetic-origin [arg-types all possible candidates]
+  (let [operator (::arithmetic-operator (first candidates))]
+    (when (and operator (seq possible) (not coverage/*state*)
+               (every? #(= operator (::arithmetic-operator %)) candidates)
+               (not-any? #(= :any (:t %)) arg-types))
+      (let [problems (mapcat #(nth all %) possible)]
+        (when-let [origin (get-in (first problems) [1 2 :unknown-origin])]
+          ;; A candidate that only fits after stripping nil may have a different cause.
+          (when (every? (fn [[_ [code _ details]]]
+                          (and (= "TSP210-01" code) (= #{:unknown} (:reasons details))
+                               (= origin (:unknown-origin details))))
+                        problems)
+            origin))))))
+
 (defn- failed-call-result [ctx node fits arg-nodes arg-types all]
   ;; Incomplete evidence is not a mismatch. Prefer a candidate whose known
   ;; arguments fit, but still emit its uncertainty.
@@ -4208,7 +4222,11 @@
               returns (distinct (map (fn [{:keys [ret] operator ::arithmetic-operator}]
                                        (or (when operator (floating-arithmetic-result ctx operator arg-types ret)) ret))
                                      candidates))]
-          (if (next returns) t/unknown (first returns))))
+          (if (next returns)
+            (if-let [origin (incomplete-arithmetic-origin arg-types all possible candidates)]
+              (t/with-unknown-source t/unknown origin)
+              t/unknown)
+            (first returns))))
       (:ret (nth fits i)))))
 
 (defn- overload-gap! [ctx node reason message]

@@ -575,8 +575,12 @@ after joining values from different sources.
 
 `unknown-summary` counts visible unknown diagnostics, lists their known
 origins with a `count` per location, and reports the number `unlocated`.
+`missing-external-declarations` groups missing external Vars by qualified
+symbol when a declaration affects more than one location. Each entry has a
+diagnostic `count` and a count of distinct `locations`.
 The text report prints notes at known origins and lists up to five repeated
-origins in the summary. SARIF includes the origin as a related location and
+origins and five missing external declarations in the summary. SARIF
+includes the origin as a related location and
 carries the summary in the run's `properties`. Diagnostic IDs, severities,
 and `reasons` keep their usual meaning for baseline and warning filters.
 

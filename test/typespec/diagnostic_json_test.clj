@@ -653,6 +653,40 @@
     (is (= [(last diagnostics)] (check typed)))
     (is (empty? (check (str/replace typed "\"wrong\"" "one"))))))
 
+(deftest unknown-summary-groups-the-same-missing-external-declaration-across-files
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-external-summary-" (make-array java.nio.file.attribute.FileAttribute 0)))
+        first-file (io/file root "src/first.clj")
+        second-file (io/file root "src/second.clj")
+        run (fn [format opts]
+              (with-out-str (#'main/check-cli root ["src"] format opts nil)))
+        read-report (fn [output] (json/read-str output :key-fn keyword))
+        expected [{:symbol "vendor.lib/fetch" :count 3 :locations 2}]]
+    (try
+      (io/make-parents first-file)
+      (spit first-file "(ns first (:require [vendor.lib :as v]))
+(defn repeated [] (let [n (v/fetch)] (odd? n) (even? n)))
+(defn single-location [] (let [n (v/once)] (odd? n) (even? n)))")
+      (spit second-file "(ns second (:require [vendor.lib :as provider]))
+(defn elsewhere [] (odd? (provider/fetch)))
+(defn unrelated [fetch] (even? fetch))")
+      (spit (io/file root "externs.edn") "{vendor.lib/fetch [:-> int?] vendor.lib/once [:-> int?]}")
+      (let [summary (:unknown-summary (read-report (run {:json true} {})))
+            sarif (read-report (run {:sarif true} {}))
+            suppressed (read-report (run {:json true} {:suppress-warnings {'TSP210-01 #{:unknown}}}))
+            declared (read-report (run {:json true} {:externs ["externs.edn"]}))]
+        (is (= 6 (:diagnostics summary)))
+        (is (= expected (:missing-external-declarations summary)))
+        (is (= [{:file "src/first.clj" :count 2} {:file "src/second.clj" :count 1}]
+               (into [] (comp (filter #(= "vendor.lib/fetch" (:symbol %)))
+                              (map #(select-keys % [:file :count]))) (:origins summary))))
+        (is (= expected (get-in sarif [:runs 0 :properties :unknown-summary :missing-external-declarations])))
+        (is (str/includes? (run {} {}) "vendor.lib/fetch  3 diagnostic(s) at 2 location(s)."))
+        (is (nil? (:unknown-summary suppressed)))
+        (is (= 1 (get-in declared [:unknown-summary :diagnostics])))
+        (is (nil? (get-in declared [:unknown-summary :missing-external-declarations]))))
+      (finally (doseq [item (reverse (file-seq root))] (.delete item))))))
+
 (deftest unknown-map-reads-retain-the-receiver-origin
   (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
         body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"

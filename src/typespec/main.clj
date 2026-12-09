@@ -878,16 +878,30 @@
 (defn- source-coverage->json [coverage]
   (update coverage :gaps (partial mapv positioned->json)))
 
+(defn- repeated-external-declarations [origins]
+  (->> origins
+       (filter #(#{:missing-extern :missing-extern-var} (:reason %)))
+       (group-by :symbol)
+       (keep (fn [[symbol entries]]
+               (let [locations (count (into #{} (map (juxt :file :pos)) entries))]
+                 (when (> locations 1)
+                   {:symbol symbol :count (transduce (map :count) + entries) :locations locations}))))
+       (sort-by (juxt (comp - :count) :symbol))
+       vec))
+
 (defn- unknown-summary [diagnostics]
   (let [counts (frequencies (keep diagnostic-unknown-origin diagnostics))]
     (when (seq counts)
-      {:diagnostics (reduce + (vals counts))
-       :unlocated (get counts unlocated-unknown 0)
-       :origins (->> (dissoc counts unlocated-unknown)
-                     (map (fn [[origin count]] (assoc origin :count count)))
-                     (sort-by (juxt (comp - :count) :file (comp :row :pos) (comp :col :pos)
-                                    (comp :end-row :pos) (comp :end-col :pos) :reason :symbol))
-                     vec)})))
+      (let [origins (->> (dissoc counts unlocated-unknown)
+                         (map (fn [[origin count]] (assoc origin :count count)))
+                         (sort-by (juxt (comp - :count) :file (comp :row :pos) (comp :col :pos)
+                                        (comp :end-row :pos) (comp :end-col :pos) :reason :symbol))
+                         vec)
+            declarations (repeated-external-declarations origins)]
+        (cond-> {:diagnostics (reduce + (vals counts))
+                 :unlocated (get counts unlocated-unknown 0)
+                 :origins origins}
+          (seq declarations) (assoc :missing-external-declarations declarations))))))
 
 (defn- unknown-summary->json [summary]
   (update summary :origins (partial mapv positioned->json)))
@@ -908,7 +922,7 @@
   (doseq [{:keys [file pos reason]} gaps]
     (println (str "  " file (when (:row pos) (str ":" (:row pos) ":" (:col pos))) " (" (name reason) ")"))))
 
-(defn- print-unknown-summary [{:keys [diagnostics unlocated origins]}]
+(defn- print-unknown-summary [{:keys [diagnostics unlocated origins missing-external-declarations]}]
   (let [repeated (filterv #(> (:count %) 1) origins)
         shown (take 5 repeated)]
     (println (format "Unknown types. %d diagnostic(s), %d known origin(s), %d diagnostic(s) with unknown origin."
@@ -916,7 +930,14 @@
     (doseq [{:keys [file pos count] :as origin} shown]
       (println (format "  %s:%d:%d  %d diagnostic(s), %s" file (:row pos) (:col pos) count (unknown-description origin))))
     (when (> (count repeated) (count shown))
-      (println (format "  %d more repeated origin(s). See --json for all groups." (- (count repeated) (count shown)))))))
+      (println (format "  %d more repeated origin(s). See --json for all groups." (- (count repeated) (count shown)))))
+    (when (seq missing-external-declarations)
+      (println "Missing declarations for external Vars used in multiple locations.")
+      (doseq [{:keys [symbol count locations]} (take 5 missing-external-declarations)]
+        (println (format "  %s  %d diagnostic(s) at %d location(s)." symbol count locations)))
+      (when (> (count missing-external-declarations) 5)
+        (println (format "  %d more missing external declaration(s). See --json for all groups."
+                         (- (count missing-external-declarations) 5)))))))
 
 (defn- check-sarif [root status res]
   (let [ds (:diagnostics res)

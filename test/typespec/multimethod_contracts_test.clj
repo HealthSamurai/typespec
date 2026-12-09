@@ -115,6 +115,31 @@
         (pr-str (:diagnostics result)))
     (is (str/includes? (get-in result [:diagnostics 0 :message]) "(defmethod api/stringify :bad, s/fdef)"))))
 
+(deftest untyped-method-parameters-explain-unknown-uses
+  (let [provider (str "(ns api (:require [clojure.spec.alpha :as s]))\n"
+                      "(defmulti score (fn [kind _] kind))\n")
+        client (str "(ns client (:require [api :as a]))\n"
+                    "(defmethod a/score :value [_ value]\n"
+                    "  (inc value)\n"
+                    "  (inc value)\n"
+                    "  0)")
+        check (fn [client spec]
+                (:diagnostics (check/check-files [(parse/parse-string "api.clj" (str provider spec))
+                                                  (parse/parse-string "client.clj" client)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        origin {:reason :untyped-parameter :symbol "value" :file "client.clj"
+                :pos {:row 2 :col 30 :end-row 2 :end-col 35}}]
+    (doseq [spec ["" "(s/fdef score :ret int?)"]]
+      (let [diagnostics (check client spec)]
+        (is (= [["TSP210-01" #{:unknown} 3] ["TSP210-01" #{:unknown} 4]]
+               (mapv (juxt :code :reasons (comp :row :pos)) diagnostics)))
+        (is (= [origin origin] (mapv :unknown-origin diagnostics)))))
+    (is (empty? (check client "(s/fdef score :args (s/cat :kind keyword? :value int?) :ret int?)")))
+    (is (empty? (check (str/replace client "[_ value]" "[_ ^long value]") "(s/fdef score :ret int?)")))
+    (let [diagnostics (check client "(s/fdef score :args (s/cat :kind keyword? :value t/unknown) :ret int?)")]
+      (is (= ["TSP210-01" "TSP210-01"] (mapv :code diagnostics)))
+      (is (= [nil nil] (mapv :unknown-origin diagnostics))))))
+
 (deftest a-variadic-method-knows-its-rest-is-a-sequence-or-nil
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defmulti stringify (fn [tag & _] tag))

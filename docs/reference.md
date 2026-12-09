@@ -504,7 +504,8 @@ omit this flag and select an existing empty directory or configure `:paths []`.
 When `TSP210-01` includes the compatibility reason `unknown`, the JSON
 diagnostic includes `unknown-origin`. A known origin gives a `reason`,
 `symbol`, `file`, and `range`. The checker can trace a simple untyped parameter
-(`untyped-parameter`), a call with no available declaration or callable type
+(`untyped-parameter`), including a `defmethod` parameter without an input
+contract. It can also trace a call with no available declaration or callable type
 (`missing-extern`, `missing-contract`, `unresolved-call`), or a skipped macro
 (`unsupported-macro`). Known origins follow values through sequence element
 reads and comparisons of homogeneous collection elements. It reports

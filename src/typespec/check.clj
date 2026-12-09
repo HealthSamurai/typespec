@@ -21412,7 +21412,9 @@
                           types)
                   method-ctx (reduce (fn [c [param type]]
                                        (when (or expected (:declared-parameter-type param)) (record! c param type))
-                                       (bind-pattern c param type))
+                                       (bind-pattern c param (if (:params expected)
+                                                               type
+                                                               (untyped-parameter c param type))))
                                      ctx (map vector fixed types))
                   method-ctx (if rest
                                (bind-pattern method-ctx rest

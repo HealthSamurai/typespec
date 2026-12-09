@@ -1658,8 +1658,12 @@
                              zero-branch (cond (pos? lower) 0 (not (pos? upper)) 1)
                              branches (refine-path ctx source (partial measured-count-parts snapshot? split zero-branch))]
                          (if (#{'< '<=} op) branches (some-> branches rseq vec))))
-            guard-branch ({'> 0 '<= 1} op)]
-        (if-let [pair (when (and guard-branch (not snapshot?)) (local-index-pair ctx source bound))]
+            guard-branch ({'> 0 '<= 1} op)
+            pair (when guard-branch (local-index-pair ctx source bound))]
+        ;; A saved count still describes a stable collection at the same binding.
+        (if (and pair
+                 (or (not snapshot?)
+                     (every? stable-count-shape? (t/members (:env ctx) (get-in ctx [:locals (:val source)])))))
           (update (or branches [ctx ctx]) guard-branch
                   (fn [branch] (when branch (update branch ::index-below-count (fnil conj #{}) pair))))
           branches)))))

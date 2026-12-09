@@ -1369,6 +1369,33 @@
   (is (nil? (get-in [[nil]] [0 0] 0)))
   (is (= 0 (get-in [[1]] [0 1] 0))))
 
+(deftest saved-count-guards-retain-stable-vector-index-evidence
+  (let [file (parse/parse-string "saved.clj" "(ns saved (:require [clojure.spec.alpha :as s]))
+(s/def ::index (s/int-in 0 16))
+(s/def ::rows (s/coll-of (s/tuple int?) :kind vector?))
+(defn saved-get-in {:t/sig '[::rows ::index :-> int?]} [rows i]
+  (let [n (count rows)]
+    (if (< i n) (inc (get-in rows [i 0])) 0)))
+(defn saved-get {:t/sig '[::rows ::index :-> int?]} [rows i]
+  (let [n (count rows)]
+    (if (< i n) (inc (get (get rows i) 0)) 0)))
+(defn shifted {:t/sig '[::rows ::index :-> int?]} [rows i]
+  (let [n (count rows) rows (pop rows)]
+    (if (< i n) (inc (get-in rows [i 0])) 0)))
+(defn different {:t/sig '[::rows ::rows ::index :-> int?]} [rows other i]
+  (let [n (count rows)]
+    (if (< i n) (inc (get-in other [i 0])) 0)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[12 "TSP2531"] [15 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [rows [[1] [2]]
+        n (count rows)
+        i 1]
+    (is (= 2 (when (< i n) (get-in rows [i 0]))))
+    (is (nil? (when (< i n) (get-in (pop rows) [i 0]))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

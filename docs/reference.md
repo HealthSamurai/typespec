@@ -468,6 +468,7 @@ its EDN to stdout for explicit review and capture.
 ```bash
 typespec check src --json            # diagnostics and source coverage
 typespec check src --require-sources # fail CI if no sources are found
+typespec check src --require-complete-sources # fail CI if any source input could not be read
 typespec check src --effects --json  # immediate and latent effects
 typespec watch src --incremental --json # one check report per batch of saved changes
 typespec contracts src --json        # public signatures, specs, and source uses
@@ -500,6 +501,11 @@ Use `--require-sources` in CI. If `found` is zero, `check` exits with status
 1 and adds `require-sources: true` to the source summary. Usage errors and
 incompatible baselines keep status 2. To check an intentionally empty set,
 omit this flag and select an existing empty directory or configure `:paths []`.
+
+Use `--require-complete-sources` to exit with status 1 when coverage is
+`partial`, including when part of a source directory cannot be scanned.
+The failed gate adds `require-complete-sources: true` to the source summary.
+Combine both flags when CI requires a nonempty and complete scan.
 
 When `TSP210-01` includes the compatibility reason `unknown`, the JSON
 diagnostic includes `unknown-origin`. A known origin gives a `reason`,

@@ -82,9 +82,10 @@ java -jar typespec.jar check --root path/to/project src
 Pass the source directories you want to check. With no paths, Typespec uses
 `:paths` from `typespec.edn` or defaults to `src`. The source summary shows how
 many `.clj` and `.cljc` files were found and read and identifies input gaps.
-Add `--json` for the list of files read and `--require-sources` in CI to fail
-when no sources are found. An intentionally empty check can use `:paths []`
-in `typespec.edn`. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
+Add `--json` for the list of files read, `--require-sources` in CI to fail
+when no sources are found, and `--require-complete-sources` to fail if any
+configured source input could not be read. An intentionally empty check can
+use `:paths []` in `typespec.edn`. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
 Use the origin notes on `TSP210-01` to find where a parameter needs a type,
 a dependency needs a declaration, or a skipped macro needs a checker rule.

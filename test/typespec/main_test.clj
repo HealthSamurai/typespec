@@ -43,15 +43,19 @@
         empty-report {:status "empty" :found 0 :read 0 :files [] :gaps []}
         valid-report {:status "complete" :found 1 :read 1 :files ["src/valid.clj"] :gaps []}]
     (try
-      (is (= [0 (assoc empty-report :status "partial" :gaps [{:file "src" :reason "missing-path"}])]
-             (summary (run [] [] {}))))
+      (let [partial (assoc empty-report :status "partial" :gaps [{:file "src" :reason "missing-path"}])]
+        (is (= [0 partial] (summary (run [] [] {}))))
+        (is (= [1 (assoc partial :require-complete-sources true)]
+               (summary (run [] ["--require-complete-sources"] {})))))
       (io/make-parents valid)
       (is (= [0 empty-report] (summary (run ["src"] [] {}))))
       (is (= [1 (assoc empty-report :require-sources true)]
              (summary (run ["src"] ["--require-sources"] {}))))
       (is (= [0 empty-report] (summary (run [] [] {:paths []}))))
+      (is (= [0 empty-report] (summary (run [] ["--require-complete-sources"] {:paths []}))))
       (spit valid "(ns valid)\n(def answer 42)\n")
       (is (= [0 valid-report] (summary (run ["src" "src/valid.clj"] ["--require-sources"] {}))))
+      (is (= [0 valid-report] (summary (run ["src"] ["--require-complete-sources"] {}))))
       (is (= [0 valid-report] (summary (run ["src"] [] {:incremental true}))))
       (let [[_ report :as result] (run ["src"] [] {:incremental true})]
         (is (= [0 valid-report] (summary result)))

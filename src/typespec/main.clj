@@ -864,6 +864,7 @@
           "--strict" (recur (rest args) (assoc opts :strict true) rest-args)
           "--strict-nil" (recur (rest args) (assoc opts :strict-nil true) rest-args)
           "--require-sources" (recur (rest args) (assoc opts :require-sources true) rest-args)
+          "--require-complete-sources" (recur (rest args) (assoc opts :require-complete-sources true) rest-args)
           "--incremental" (recur (rest args) (assoc opts :incremental true) rest-args)
           "--no-incremental" (recur (rest args) (assoc opts :incremental false) rest-args)
           "--effects" (recur (rest args) (assoc opts :effects true) rest-args)
@@ -915,10 +916,12 @@
       (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
       (:baseline res) (assoc :baseline (baseline->json (:baseline res))))))
 
-(defn- print-source-coverage [{:keys [status found read gaps require-sources]}]
+(defn- print-source-coverage [{:keys [status found read gaps require-sources require-complete-sources]}]
   (println (format "Sources %s. Found %d, read %d." (name status) found read))
   (when require-sources
     (println "--require-sources needs at least one .clj or .cljc file."))
+  (when require-complete-sources
+    (println "--require-complete-sources needs every configured source input to be read successfully."))
   (doseq [{:keys [file pos reason]} gaps]
     (println (str "  " file (when (:row pos) (str ":" (:row pos) ":" (:col pos))) " (" (name reason) ")"))))
 
@@ -951,7 +954,10 @@
   (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true)
                                     (:json opts) (assoc ::capture-sources true)))
         empty-gate? (and (:require-sources opts) (zero? (get-in res [:source-coverage :found])))
-        res (cond-> res empty-gate? (assoc-in [:source-coverage :require-sources] true))
+        partial-gate? (and (:require-complete-sources opts) (= :partial (get-in res [:source-coverage :status])))
+        res (cond-> res
+              empty-gate? (assoc-in [:source-coverage :require-sources] true)
+              partial-gate? (assoc-in [:source-coverage :require-complete-sources] true))
         ds (:diagnostics res)
         audit (:ignore-audit res)
         gate (:baseline res)
@@ -960,7 +966,7 @@
         errors (count (filter #(= :error (:severity %)) ds))
         status (cond
                  (= :incompatible (:status gate)) 2
-                 (or empty-gate? failed-scope? (= :failed (:status gate))) 1
+                 (or empty-gate? partial-gate? failed-scope? (= :failed (:status gate))) 1
                  (= :passed (:status gate)) 0
                  (pos? errors) 1
                  :else 0)]
@@ -1256,6 +1262,8 @@
     (throw (ex-info "--stdin is supported by check and type-at" {::usage-error true})))
   (when (and (:require-sources opts) (not= "check" cmd))
     (throw (ex-info "--require-sources is supported by check" {::usage-error true})))
+  (when (and (:require-complete-sources opts) (not= "check" cmd))
+    (throw (ex-info "--require-complete-sources is supported by check" {::usage-error true})))
   (when (and (:config-file opts)
              (not (#{"check" "baseline" "coverage" "fix" "type-at" "contracts" "sig" "emit"} cmd)))
     (throw (ex-info (str cmd " does not accept --config") {::usage-error true})))
@@ -1347,7 +1355,7 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif] [--require-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
+  (println "usage: typespec check [paths] [--json|--sarif] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
   (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")

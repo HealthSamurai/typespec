@@ -492,6 +492,39 @@
       (is (= ["TSP210-01" "TSP2305"] (mapv :code unknown)))
       (is (every? (comp nil? :unknown-origin) unknown)))))
 
+(deftest unknown-protocol-results-locate-missing-return-contracts
+  (let [provider (str "(ns api (:require [clojure.spec.alpha :as s]))\n"
+                      "(defprotocol Store\n"
+                      "  (amount [this] [this item])\n"
+                      "  (fee [this]))\n"
+                      "(s/fdef amount :args (s/cat :this any?) :ret int?)\n"
+                      "(defn store []\n"
+                      "  (reify Store\n"
+                      "    (amount [_] 4)\n"
+                      "    (amount [_ _] 9)\n"
+                      "    (fee [_] 7)))")
+        typed (str (str/replace provider "(s/cat :this any?)" "(s/cat :this any? :item (s/? keyword?))")
+                   "\n(s/fdef fee :args (s/cat :this any?) :ret int?)")
+        client (str "(ns client (:require [api :as a]))\n"
+                    "(defn complete [] (odd? (a/amount (a/store))))\n"
+                    "(defn takes-item []\n"
+                    "  (let [v (a/amount (a/store) :product)]\n"
+                    "    (odd? v)\n"
+                    "    (even? v)))\n"
+                    "(defn extra-fee [] (odd? (a/fee (a/store))))")
+        diagnose (fn [source]
+                   (:diagnostics (check/check-files [(parse/parse-string "client.clj" client)
+                                                     (parse/parse-string "api.clj" source)]
+                                                    {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (diagnose provider)
+        sites (mapv :unknown-origin (filter #(= "TSP210-01" (:code %)) diagnostics))]
+    (is (= {"TSP430-03" 2 "TSP210-01" 3} (frequencies (map :code diagnostics))))
+    (is (= (repeat 3 :missing-protocol-return-contract) (map :reason sites)))
+    (is (= ["api/amount" "api/amount" "api/fee"] (mapv :symbol sites)))
+    (is (= [["api.clj" 3 4] ["api.clj" 3 4] ["api.clj" 4 4]]
+           (mapv #(vector (:file %) (get-in % [:pos :row]) (get-in % [:pos :col])) sites)))
+    (is (empty? (diagnose typed)))))
+
 (deftest downstream-unknowns-point-to-possibly-unbound-var-reads
   (let [source (str "(ns example)\n(declare amount fetch)\n"
                     "(defn use-value [] (let [x amount] (inc x) (dec x)))\n"

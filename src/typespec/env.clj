@@ -2492,7 +2492,12 @@
         (for [[protocol methods] (sort-by key protocols)
               [_ {:keys [var file pos arities hint-arities]}] methods
               :let [fd (get fdefs var)
-                    default-arity #(or (get hint-arities %) {:params (vec (repeat % t/unknown)) :ret t/unknown})
+                    default-return (if (and (= :protocol kind) file pos)
+                                     (t/with-unknown-source t/unknown
+                                                            {:reason :missing-protocol-return-contract
+                                                             :file file :pos pos :symbol (str var)})
+                                     t/unknown)
+                    default-arity #(or (get hint-arities %) {:params (vec (repeat % t/unknown)) :ret default-return})
                     contracts (if-let [ret (get-in fd [:type :ret])]
                                 (for [n arities] (assoc (default-arity n) :ret ret))
                                 (get-in fd [:type :arities]))

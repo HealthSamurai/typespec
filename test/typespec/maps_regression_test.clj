@@ -1315,6 +1315,20 @@
                                 [sorted keyword #{t/unknown}]]]
       (is (= expected (alternatives (infer-type "(get m k :missing)" {'m map 'k key})))))))
 
+(deftest computed-get-in-reads-possible-fields-from-closed-maps
+  (let [integer (t/prim :int)
+        keyword (t/prim :keyword)
+        string (t/prim :string)
+        first-row (assoc (map-type {:value integer} {}) :complete-keys? true)
+        nil-row (assoc (map-type {:value t/nil-t} {}) :complete-keys? true)
+        closed (assoc (map-type {:primary first-row :nullable nil-row} {}) :complete-keys? true)
+        open (dissoc closed :complete-keys?)
+        fallback (t/lit :missing)]
+    (doseq [[map key expected] [[closed keyword #{integer t/nil-t fallback}]
+                                [closed string #{fallback}]
+                                [open keyword #{t/unknown}]]]
+      (is (= expected (alternatives (infer-type "(get-in m [k :value] :missing)" {'m map 'k key})))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

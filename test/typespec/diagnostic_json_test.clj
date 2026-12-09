@@ -890,19 +890,18 @@
   (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
                     "(s/def ::limit int?)\n"
                     "(def models {\"a\" {:limit 4} \"b\" {:limit 8}})\n"
-                    "(defn model-limit {:t/sig '[string? :-> any?]} [model]\n"
+                    "(defn model-limit {:t/sig '[map? string? :-> any?]} [models model]\n"
                     "  (let [limit (get-in models [model :limit] 0)]\n"
                     "    (odd? limit)\n"
                     "    (even? limit)))\n"
-                    "(defn computed {:t/sig '[string? :-> any?]} [model]\n"
+                    "(defn computed {:t/sig '[map? string? :-> any?]} [models model]\n"
                     "  (odd? (get-in models [(str model) :limit] 0)))\n"
                     "(defn fallback {:t/sig '[string? t/unknown :-> any?]} [model default]\n"
                     "  (odd? (get-in models [model :limit] default)))\n"
                     "(defn opaque {:t/sig '[t/unknown string? :-> any?]} [source model]\n"
                     "  (odd? (get-in source [model :limit] 0)))")
         typed (-> source
-                  (str/replace "models [model :limit]" "models [\"a\" :limit]")
-                  (str/replace "models [(str model) :limit]" "models [\"a\" :limit]")
+                  (str/replace "map? string?" "(s/map-of string? (s/keys :req-un [::limit])) string?")
                   (str/replace "string? t/unknown" "string? int?")
                   (str/replace "[t/unknown string?" "[(s/map-of string? (s/keys :req-un [::limit])) string?"))
         diagnose (fn [program]

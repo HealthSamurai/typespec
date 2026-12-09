@@ -11910,34 +11910,43 @@
        (not (or (:record member) (:jvm-class member)
                 (:java-map-classes member) (:java-map-content member)))))
 
+(defn- map-of-or-absent? [member]
+  (#{:map-of :nil :never} (:t member)))
+
+(defn- bounded-closed-map-lookup? [members key-members]
+  (when (every? #(or (map-of-or-absent? %) (closed-clojure-map? %)) members)
+    (let [keys (count (take (inc map-path-budget) key-members))
+          fields (transduce (map #(+ (count (:req %)) (count (:opt %)))) + 0 members)]
+      (<= (* keys (max 1 fields)) map-path-budget))))
+
+(defn- overlapping-map-keys? [env keys domain]
+  (not-every? #(disjoint-scalars? env % domain) keys))
+
+(defn- indexed-map-values [env members key-members]
+  (mapcat (fn [member]
+            (let [fields (merge (:opt member) (:req member))
+                  index (if (= :map-of (:t member)) member (:map-index member))
+                  unlisted (remove #(and (= :lit (:t %)) (contains? fields (:val %))) key-members)]
+              (cond-> (for [[k value] fields :when (overlapping-map-keys? env key-members (t/lit k))] value)
+                (and index (not= 0 (:max-count index)) (overlapping-map-keys? env unlisted (:k index)))
+                (conj (:v index)))))
+          members))
+
 (defn- read-map-of [ctx source key-type not-found & [computed-key]]
   (let [env (:env ctx)
         members (t/members env source)
         key-members (t/members env key-type)
-        overlaps? (fn [keys domain] (not-every? #(disjoint-scalars? env % domain) keys))
-        plain-member? #(#{:map-of :nil :never} (:t %))
         values (cond
-                 (every? plain-member? members)
+                 (every? map-of-or-absent? members)
                  (for [{:keys [k v] :as member} members
                        :when (and (= :map-of (:t member)) (not= 0 (:max-count member))
-                                  (overlaps? key-members k))]
+                                  (overlapping-map-keys? env key-members k))]
                    v)
 
                  (or (and (some :map-index members)
-                          (every? #(or (plain-member? %) (:map-index %) (:complete-keys? %)) members))
-                     (and computed-key
-                          (every? #(or (plain-member? %) (closed-clojure-map? %)) members)
-                          (let [keys (count (take (inc map-path-budget) key-members))
-                                fields (transduce (map #(+ (count (:req %)) (count (:opt %)))) + 0 members)]
-                            (<= (* keys (max 1 fields)) map-path-budget))))
-                 (mapcat (fn [member]
-                           (let [fields (merge (:opt member) (:req member))
-                                 index (if (= :map-of (:t member)) member (:map-index member))
-                                 unlisted (remove #(and (= :lit (:t %)) (contains? fields (:val %))) key-members)]
-                             (cond-> (for [[k value] fields :when (overlaps? key-members (t/lit k))] value)
-                               (and index (not= 0 (:max-count index)) (overlaps? unlisted (:k index)))
-                               (conj (:v index)))))
-                         members))]
+                          (every? #(or (map-of-or-absent? %) (:map-index %) (:complete-keys? %)) members))
+                     (and computed-key (bounded-closed-map-lookup? members key-members)))
+                 (indexed-map-values env members key-members))]
     (if values
       (t/with-assumption
        (apply t/union not-found values)
@@ -12436,7 +12445,8 @@
 
 (defn- computed-path-step [ctx source node key-type]
   (let [env (:env ctx)
-        keys (mapcat expand-boolean (t/members env key-type))
+        key-members (t/members env key-type)
+        keys (mapcat expand-boolean key-members)
         members (t/members env source)]
     (cond
       (every? #(or (#{:map-of :nil :never} (:t %)) (= :java-map (get-source-kind env %))) members)
@@ -12452,7 +12462,10 @@
          :optional? (boolean (some :optional? steps))})
 
       (some :map-index members)
-      {:type (read-map-of ctx source key-type t/never) :optional? true})))
+      {:type (read-map-of ctx source key-type t/never) :optional? true}
+
+      (bounded-closed-map-lookup? members key-members)
+      {:type (apply t/union (indexed-map-values env members key-members)) :optional? true})))
 
 (defn- path-value [ctx ty path steps not-found]
   (loop [ty ty, steps (seq steps), missing? false]

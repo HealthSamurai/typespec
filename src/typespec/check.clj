@@ -23292,6 +23292,16 @@
       (unknown-at ctx node t/unknown :missing-extern-var resolved)
       t/unknown)))
 
+(defn- untyped-source-var [ctx sym]
+  (let [env (:env ctx)
+        [multimethod & others] (get-in env [:multimethod-declarations sym])
+        multimethod (when (and (empty? others) (stable-proof-var? env sym)) multimethod)
+        {:keys [file pos]} (or multimethod (env/stable-var-initializer env sym))]
+    (when (and file pos)
+      (t/with-unknown-source t/unknown
+                             {:reason (if multimethod :missing-multimethod-signature :missing-source-var-type)
+                                :file file :pos pos :symbol (str sym)}))))
+
 (defn- infer* [ctx node]
   (case (:op node)
     :str (t/lit (:val node))
@@ -23313,10 +23323,11 @@
                          (cond field (java-field-type field)
                                reason (unknown-at ctx node (t/unknown-from :unresolved-java) :unresolved-java cname)
                                :else t/unknown))
-                 :else (let [{:keys [sym type]} (read-var ctx s node :value)
+                 :else (let [{:keys [sym type private?]} (read-var ctx s node :value)
                              entry (get-in ctx [:env :vars sym])]
                          (cond-> (or type
                                      (untyped-core-function-value ctx node sym)
+                                     (when-not private? (untyped-source-var ctx sym))
                                      (untyped-external-var ctx node sym))
                            (and (= :fn (:t type)) (:parts entry)
                                 (= 1 (get-in ctx [:env :root-definitions sym]))

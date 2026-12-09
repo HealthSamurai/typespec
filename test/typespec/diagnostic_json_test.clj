@@ -453,6 +453,40 @@
     (is (apply = (origins 7)))
     (is (empty? (check typed)))))
 
+(deftest unknown-source-var-values-point-to-their-declarations
+  (let [provider (str "(ns provider (:require [clojure.spec.alpha :as s]))\n"
+                      "(def opaque (memoize identity))\n"
+                      "(def hierarchy (make-hierarchy))\n"
+                      "(defmulti route identity :hierarchy #'hierarchy)\n"
+                      "(defmethod route :default [x] x)")
+        client (str "(ns client (:require [provider :as p]))\n"
+                    "(defn memoized [] (partial p/opaque 1))\n"
+                    "(defn dispatch [] (partial p/route :start))\n"
+                    "(defn again [] (partial p/route :stop))")
+        typed (-> provider
+                  (str/replace "(def opaque (memoize identity))"
+                               "(defn opaque {:t/sig '[int? :-> int?]} [x] x)")
+                  (str/replace "(defmethod"
+                               "(s/fdef route :args (s/cat :x keyword?) :ret keyword?)\n(defmethod"))
+        check (fn [client-text provider-text]
+                (:diagnostics (check/check-files [(parse/parse-string "client.clj" client-text)
+                                                  (parse/parse-string "provider.clj" provider-text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check client provider)
+        sites (mapv :unknown-origin diagnostics)]
+    (is (= (repeat 3 "TSP210-01") (map :code diagnostics)))
+    (is (= [:missing-source-var-type :missing-multimethod-signature :missing-multimethod-signature]
+           (mapv :reason sites)))
+    (is (= ["provider/opaque" "provider/route" "provider/route"] (mapv :symbol sites)))
+    (is (= (repeat 3 "provider.clj") (map :file sites)))
+    (is (= [2 4 4] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= (nth sites 1) (nth sites 2)))
+    (is (empty? (check client typed)))
+    (let [unknown (check (str "(ns client (:require [provider :as p]))\n"
+                              "(defn unknown [] (partial p/missing 1))") provider)]
+      (is (= ["TSP210-01" "TSP2305"] (mapv :code unknown)))
+      (is (every? (comp nil? :unknown-origin) unknown)))))
+
 (deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
   (let [source (str/join "\n" ["(ns example)"
                                "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"

@@ -639,6 +639,7 @@
     :java-object-parameter (str "the JVM parameter " symbol " is declared as Object")
     :missing-extern (str "external call " symbol " has no type declaration")
     :missing-extern-var (str "external Var " symbol " has no type declaration")
+    :missing-core-function-signature (str "the checker lacks a signature for " symbol " as a function value")
     :unknown-java-receiver (str "the receiver type for " symbol " is unknown")
     :ambiguous-java-return (str "candidate overloads of " symbol " give different return types")
     :unresolved-java (str "the JVM contract for " symbol " is unavailable")

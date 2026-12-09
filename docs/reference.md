@@ -517,7 +517,9 @@ when the parameter pattern supplies the shape and leaves the field untyped
 (`unknown-instance-field`). The checker can also trace a call with no available
 declaration or callable type (`missing-extern`, `missing-contract`,
 `unresolved-call`), an external Var reference with no available declaration
-(`missing-extern-var`), or a skipped macro (`unsupported-macro`). For Java
+(`missing-extern-var`), or a skipped macro (`unsupported-macro`). A standard
+function with a direct call rule can report `missing-core-function-signature`
+when its use as a value requires a signature the checker lacks. For Java
 interop, the checker can trace the origin of an unknown receiver or point to
 the member access (`unknown-java-receiver`). It can also show when candidate
 overloads give different return types (`ambiguous-java-return`) or when a JVM

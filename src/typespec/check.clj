@@ -23269,6 +23269,14 @@
                  :else (t/prim :map))]
     (t/with-assumption result (some t/assumption types))))
 
+(defn- untyped-core-function-value [ctx node resolved]
+  (when (= "clojure.core" (namespace resolved))
+    (let [head (symbol (name resolved))]
+      (when (and (contains? (core/stdlib-publics 'clojure.core) head)
+                 (not (core/stdlib-macro? resolved))
+                 (not= (get-method special head) (get-method special ::none)))
+        (unknown-at ctx node t/unknown :missing-core-function-signature resolved)))))
+
 (defn- untyped-external-var [ctx node resolved]
   (let [written (:val node)
         file (:file ctx)]
@@ -23302,7 +23310,9 @@
                                :else t/unknown))
                  :else (let [{:keys [sym type]} (read-var ctx s node :value)
                              entry (get-in ctx [:env :vars sym])]
-                         (cond-> (or type (untyped-external-var ctx node sym))
+                         (cond-> (or type
+                                     (untyped-core-function-value ctx node sym)
+                                     (untyped-external-var ctx node sym))
                            (and (= :fn (:t type)) (:parts entry)
                                 (= 1 (get-in ctx [:env :root-definitions sym]))
                                 (not (dynamic-definition? entry)))

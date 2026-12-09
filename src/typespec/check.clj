@@ -10180,6 +10180,16 @@
 (defmethod special 'var [ctx node _]
   (var-reference ctx (args-of node)))
 
+(defn- untyped-source-var [ctx sym type]
+  (let [env (:env ctx)
+        [multimethod & others] (get-in env [:multimethod-declarations sym])
+        multimethod (when (and (empty? others) (stable-proof-var? env sym)) multimethod)
+        {:keys [file pos]} (or multimethod (env/stable-var-initializer env sym))]
+    (when (and file pos)
+      (t/with-unknown-source type
+                            {:reason (if multimethod :missing-multimethod-signature :missing-source-var-type)
+                             :file file :pos pos :symbol (str sym)}))))
+
 (defn- known-var-value [ctx node sym]
   (let [env (:env ctx)
         {:keys [dynamic? tracks-root? initializers root-may-change?]} (get-in env [:var-declarations sym])
@@ -10187,7 +10197,8 @@
     (when-not (or dynamic? (dynamic-definition? definition))
       (cond
         (and tracks-root? (not (root-initialized? ctx sym initializers node)))
-        (do (report-unbound-var! ctx node sym) t/unknown)
+        (do (report-unbound-var! ctx node sym)
+            (unknown-at ctx node t/unknown :possibly-unbound-var sym))
 
         (and (not root-may-change?) (= 1 (get-in env [:root-definitions sym])))
         (var-type ctx sym)
@@ -10195,11 +10206,19 @@
         (and (not root-may-change?) (contains? core/table sym))
         (lookup-var-type ctx sym)))))
 
-(defn- referenced-var-value [ctx node member]
-  (when (and (:var-symbols member) (not (:guards-disabled? ctx)))
-    (let [value (apply t/union (map #(or (known-var-value ctx node %) t/unknown) (:var-symbols member)))]
-      (when-not (= :unknown (:t value))
-        (t/with-assumption value (t/assumption member))))))
+(defn- referenced-var-value
+  ([ctx node member] (referenced-var-value ctx node member nil))
+  ([ctx node member fallback]
+   (when (and (:var-symbols member) (not (:guards-disabled? ctx)))
+     (let [opaque-read? (= :unknown (:t fallback))
+           value (apply t/union (map #(or (known-var-value ctx node %)
+                                          (when opaque-read? (untyped-source-var ctx % t/unknown))
+                                          t/unknown)
+                                     (:var-symbols member)))]
+       (if (= :unknown (:t value))
+         (when (and opaque-read? (t/unknown-source value))
+           (t/with-unknown-source fallback (t/unknown-source value)))
+         (t/with-assumption value (t/assumption member)))))))
 
 (defn- list-value-type [ctx items]
   (assoc (t/tuple items (literal-element-type ctx items))
@@ -10340,7 +10359,10 @@
       :else (runtime-cast-result ctx (second (args-of node)) (class-object-target ctx target) value))))
 
 (defmethod special 'var-get [ctx node _]
-  (core-unary-result ctx node #(referenced-var-value ctx node %)))
+  (let [[inputs fallback] (core-call-result ctx node)]
+    (if (= 1 (count inputs))
+      (refine-unary-result ctx (first inputs) fallback #(referenced-var-value ctx node % fallback))
+      fallback)))
 
 (defmethod special 'make-hierarchy [ctx node _]
   (let [[inputs fallback] (core-call-result ctx node)]
@@ -21059,7 +21081,7 @@
           (refine-unary-result ctx ty t/unknown
                                #(or (:future-result %)
                                     (when-not (:guards-disabled? ctx) (:delay-result %))
-                                    (referenced-var-value ctx node %))))))))
+                                    (referenced-var-value ctx node % t/unknown))))))))
 
 (defn- atom-write-contents [ctx target ty values?]
   (or (cell-contents ctx target ty :atom)
@@ -22784,16 +22806,6 @@
                             {:op :sym :val (gensym "exception__")}
                             {:op :nil}]}]
     (special ctx (assoc node :children (conj (into [{:op :sym :val 'try}] args) handler)) 'try)))
-
-(defn- untyped-source-var [ctx sym type]
-  (let [env (:env ctx)
-        [multimethod & others] (get-in env [:multimethod-declarations sym])
-        multimethod (when (and (empty? others) (stable-proof-var? env sym)) multimethod)
-        {:keys [file pos]} (or multimethod (env/stable-var-initializer env sym))]
-    (when (and file pos)
-      (t/with-unknown-source type
-                            {:reason (if multimethod :missing-multimethod-signature :missing-source-var-type)
-                             :file file :pos pos :symbol (str sym)}))))
 
 (defn- check-unknown-call [ctx args result]
   (let [binding-vector (first args)

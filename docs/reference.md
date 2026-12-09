@@ -524,7 +524,8 @@ defined in the checked source, an unknown value or call result can point to its 
 (`missing-source-var-type`) or its multimethod declaration
 (`missing-multimethod-signature`). If a Var may be unbound, downstream
 diagnostics can trace to the same read that reports `TSP721-01`
-(`possibly-unbound-var`). For Java
+(`possibly-unbound-var`). Reads through `var-get` and `deref` can also retain
+these origins when the Var is known. For Java
 interop, the checker can trace the origin of an unknown receiver or point to
 the member access (`unknown-java-receiver`). It can also show when candidate
 overloads give different return types (`ambiguous-java-return`) or when a JVM

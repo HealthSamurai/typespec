@@ -510,6 +510,33 @@
            (into #{} (comp (filter #(= "TSP721-01" (:code %))) (map :pos)) diagnostics)))
     (is (empty? (check typed)))))
 
+(deftest var-get-and-deref-retain-a-single-unknown-source
+  (let [source (str "(ns example)\n"
+                    "(declare late)\n"
+                    "(def opaque (memoize identity))\n"
+                    "(def other (memoize identity))\n"
+                    "(defn via-get [] (inc (var-get #'late)))\n"
+                    "(defn via-deref [] (inc @#'late))\n"
+                    "(defn via-function [] (partial (var-get #'opaque) 1))\n"
+                    "(defn ambiguous [p] (partial (var-get (if p #'opaque #'other)) 1))")
+        typed (-> source
+                  (str/replace "(declare late)" "(def late 41)")
+                  (str/replace "(def opaque (memoize identity))" "(defn opaque {:t/sig '[int? :-> int?]} [x] x)")
+                  (str/replace "(def other (memoize identity))" "(defn other {:t/sig '[int? :-> int?]} [x] x)"))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        sites (mapv :unknown-origin (filter #(= "TSP210-01" (:code %)) diagnostics))]
+    (is (= {"TSP210-01" 4 "TSP721-01" 2} (frequencies (map :code diagnostics))))
+    (is (= [:possibly-unbound-var :possibly-unbound-var :missing-source-var-type nil]
+           (mapv :reason sites)))
+    (is (= ["example/late" "example/late" "example/opaque" nil] (mapv :symbol sites)))
+    (is (= [5 6 3 nil] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= (mapv :pos (take 2 sites))
+           (into [] (comp (filter #(= "TSP721-01" (:code %))) (map :pos)) diagnostics)))
+    (is (empty? (check typed)))))
+
 (deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
   (let [source (str/join "\n" ["(ns example)"
                                "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"

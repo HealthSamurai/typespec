@@ -421,6 +421,38 @@
                        "the checker lacks a signature for clojure.core/mapv as a function value"))
     (is (empty? (check typed)))))
 
+(deftest partial-results-retain-a-shared-unknown-origin
+  (let [header "(ns example)\n(defn combine {:t/sig '[int? int? :-> int?]} [x y] (+ x y))\n"
+        source (str "(defn invoke [x] (odd? ((partial combine x) 1)))\n"
+                    "(defn shared [x] (odd? ((partial combine x x))))\n"
+                    "(defn different [x y] (odd? ((partial combine x y))))\n"
+                    "(defn chain [] (comp count (partial mapv identity)))\n"
+                    "(defn bound [f] (comp count (partial f 1)))")
+        typed (str "(defn render {:t/sig '[int? :-> string?]} [x] (str x))\n"
+                   (-> source
+                       (str/replace "[x]" "[^long x]")
+                       (str/replace "[x y]" "[^long x ^long y]")
+                       (str/replace "(partial mapv identity)" "(partial render 1)")
+                       (str/replace "bound [f]" "bound {:t/sig '[[int? :-> string?] :-> any?]} [f]")))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" (str header text))]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        by-row (group-by #(get-in % [:pos :row]) diagnostics)
+        origins (fn [row] (mapv :unknown-origin (by-row row)))
+        symbols (fn [row] (mapv :symbol (origins row)))]
+    (is (= (repeat 12 "TSP210-01") (map :code diagnostics)))
+    (is (= ["x" "x"] (symbols 3)))
+    (is (apply = (origins 3)))
+    (is (= ["x" "x" "x"] (symbols 4)))
+    (is (apply = (origins 4)))
+    (is (= [nil "x" "y"] (symbols 5)))
+    (is (= ["clojure.core/mapv" "clojure.core/mapv"] (symbols 6)))
+    (is (apply = (origins 6)))
+    (is (= ["f" "f"] (symbols 7)))
+    (is (apply = (origins 7)))
+    (is (empty? (check typed)))))
+
 (deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
   (let [source (str/join "\n" ["(ns example)"
                                "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"

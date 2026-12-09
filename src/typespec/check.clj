@@ -4258,19 +4258,21 @@
 
 (declare ^:private floating-arithmetic-result)
 
+(defn- shared-unknown-problem-origin [problems]
+  (when-let [origin (get-in (first problems) [1 2 :unknown-origin])]
+    (when (every? (fn [[_ [code _ details]]]
+                    (and (= "TSP210-01" code) (= #{:unknown} (:reasons details))
+                         (= origin (:unknown-origin details))))
+                  problems)
+      origin)))
+
 (defn- incomplete-arithmetic-origin [arg-types all possible candidates]
   (let [operator (::arithmetic-operator (first candidates))]
     (when (and operator (seq possible) (not coverage/*state*)
                (every? #(= operator (::arithmetic-operator %)) candidates)
                (not-any? #(= :any (:t %)) arg-types))
-      (let [problems (mapcat #(nth all %) possible)]
-        (when-let [origin (get-in (first problems) [1 2 :unknown-origin])]
-          ;; A candidate that only fits after stripping nil may have a different cause.
-          (when (every? (fn [[_ [code _ details]]]
-                          (and (= "TSP210-01" code) (= #{:unknown} (:reasons details))
-                               (= origin (:unknown-origin details))))
-                        problems)
-            origin))))))
+      ;; A candidate that only fits after stripping nil may have a different cause.
+      (shared-unknown-problem-origin (mapcat #(nth all %) possible)))))
 
 (defn- failed-call-result [ctx node fits arg-nodes arg-types all]
   ;; Incomplete evidence is not a mismatch. Prefer a candidate whose known
@@ -7224,7 +7226,9 @@
       (some #(> % rest-minimum) blocked)
       (unchecked-hof! ctx node "partial: residual dispatch not checked" :unsupported-function)
       :else
-      (do
+      (let [origin (when (and incomplete (every? (comp seq second) possible))
+                     (shared-unknown-problem-origin (mapcat second possible)))
+            unchecked-return (if origin (t/with-unknown-source t/unknown origin) t/unknown)]
         (doseq [[at [code message extra]] incomplete]
           (apply report! ctx at code message (mapcat identity extra)))
         (assoc shape :arities
@@ -7242,7 +7246,7 @@
                                            (and (:composition arity) (or (seq (:params residual)) (next possible))))]
                          (if (seq problems)
                            (assoc (select-keys residual [:params :rest :rest-min :kwargs :keyword-regex?])
-                                  :ret t/unknown)
+                                  :ret unchecked-return)
                            (cond-> residual
                              (or deferred? (::arithmetic-operator arity) (::t/row-widths arity))
                              (assoc :captured-args (into (or (:captured-args arity) []) inputs))
@@ -7265,7 +7269,8 @@
         (if (return-type-without-arity ty)
           (if (some #{t/never} (mapv #(infer ctx %) args)) t/never ty)
           (do (run! #(infer ctx %) args)
-              (check-composable! ctx f ty "partial")))))))
+              (check-composable! ctx f ty "partial")
+              (when (= :unknown (:t ty)) (located-unknown-result ty))))))))
 
 (defn- single-map [ctx ty]
   (let [ms (t/members (:env ctx) ty)]

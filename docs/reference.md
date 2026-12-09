@@ -532,9 +532,11 @@ value while narrowing its JVM type. An unknown arithmetic result can point to
 an operand's origin when all still-possible overloads depend on that same
 unknown source.
 Checks for `comp` and `partial` can show where an unknown function or
-composition input came from. Collection comparisons can trace homogeneous
-elements and collections with up to 64 fixed
-positions. For these positions, the checker attributes the diagnostic when
+composition input came from. A later use of a partially applied function can
+also point to a shared source in its captured arguments or to the original
+function value whose signature is unknown. Collection comparisons can trace
+homogeneous elements and collections with up to 64 fixed positions. For these
+positions, the checker attributes the diagnostic when
 all unproved positions point to one source. A map comparison can identify a
 shared source for unknown values in up to 64 known fields, or for the key and
 value types of `s/map-of`. The checker attributes the diagnostic to that source

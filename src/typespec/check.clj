@@ -488,24 +488,30 @@
             (positional-unknown-origin env actual expected)
             element-origin))))))
 
-(defn- map-field-unknown-origin [env actual expected]
-  (let [{:keys [req opt]} actual]
+(defn- map-origin-paths [{:keys [t req opt]}]
+  (if (= :map-of t)
+    [[:k] [:v]]
     (when (<= (+ (count req) (count opt)) structured-origin-limit)
-      (let [[origin other] (distinct (keep unknown-leaf-origin (concat (vals req) (vals opt))))]
-        (when (and origin (nil? other) (#{:map :map-of} (:t (t/resolve-t env expected))))
-          ;; Recheck the whole map with only these field types admitted.
-          ;; A different unproved constraint or a later mismatch leaves no single cause.
-          (let [admit-fields (fn [fields]
-                               (reduce-kv (fn [result key value]
-                                            (if (= origin (unknown-leaf-origin value))
-                                              (assoc result key t/any)
-                                              result))
-                                          fields fields))
-                probe (cond-> actual
-                        (seq req) (update :req admit-fields)
-                        (seq opt) (update :opt admit-fields))]
-            (when (= :proved (:status (t/sub-result env probe expected)))
-              origin)))))))
+      (concat (map #(vector :req %) (keys req)) (map #(vector :opt %) (keys opt))))))
+
+(defn- single-map-target? [env expected]
+  (let [[member & others] (remove #(= :nil (:t %)) (t/members env expected))]
+    (and (#{:map :map-of} (:t member)) (empty? others))))
+
+(defn- map-unknown-origin [env actual expected]
+  (let [located (keep (fn [path]
+                        (when-let [origin (unknown-leaf-origin (get-in actual path))]
+                          [path origin]))
+                      (map-origin-paths actual))
+        origin (second (first located))]
+    (when (and origin
+               (every? #(= origin (second %)) located)
+               (single-map-target? env expected))
+      ;; Recheck the whole map with only the types at this source admitted.
+      ;; A different unproved constraint or a later mismatch leaves no single cause.
+      (let [probe (reduce (fn [type [path]] (assoc-in type path t/any)) actual located)]
+        (when (= :proved (:status (t/sub-result env probe expected)))
+          origin)))))
 
 (defn- compatibility-unknown-origin [ctx actual expected reasons]
   (when (and (contains? reasons :unknown) (not coverage/*state*))
@@ -513,8 +519,8 @@
       :unknown (t/unknown-source actual)
       :coll (when (= #{:unknown} reasons)
               (collection-unknown-origin (:env ctx) actual expected))
-      :map (when (= #{:unknown} reasons)
-             (map-field-unknown-origin (:env ctx) actual expected))
+      (:map :map-of) (when (= #{:unknown} reasons)
+                      (map-unknown-origin (:env ctx) actual expected))
       nil)))
 
 (defn- incomplete-problem [ctx actual expected {:keys [reasons]}]

@@ -553,6 +553,33 @@
     (is (= ["x" "x" nil nil nil "x"] (mapv :symbol sites)))
     (is (empty? (check typed)))))
 
+(deftest map-of-checks-trace-one-key-or-value-origin
+  (let [header (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(defn take-values {:t/sig '[(s/map-of keyword? int?) :-> int?]} [m] (count m))\n"
+                    "(defn maybe-values {:t/sig '[(s/nilable (s/map-of keyword? int?)) :-> int?]} [m] (count m))\n")
+        source (str "(defn by-key [x] (take-values (frequencies [x])))\n"
+                    "(defn by-value [p x] (take-values (zipmap [(if p :a :b)] [x])))\n"
+                    "(defn two [x y] (take-values (zipmap [x] [y])))\n"
+                    "(defn mismatch [x] (take-values (zipmap [x] [\"bad\"])))\n"
+                    "(defn nilable-map [x] (maybe-values {:a x}))")
+        typed (-> source
+                  (str/replace "by-key [x]" "by-key {:t/sig '[keyword? :-> int?]} [x]")
+                  (str/replace "by-value [p x]" "by-value [p ^long x]")
+                  (str/replace "two [x y]" "two {:t/sig '[keyword? int? :-> int?]} [x y]")
+                  (str/replace "mismatch [x]" "mismatch {:t/sig '[keyword? :-> int?]} [x]")
+                  (str/replace "[\"bad\"]" "[1]")
+                  (str/replace "nilable-map [x]" "nilable-map [^long x]"))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" (str header text))]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        sites (mapv :unknown-origin diagnostics)]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= [:untyped-parameter :untyped-parameter nil nil :untyped-parameter] (mapv :reason sites)))
+    (is (= [4 5 nil nil 8] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= ["x" "x" nil nil "x"] (mapv :symbol sites)))
+    (is (empty? (check typed)))))
+
 (deftest fixed-collection-positions-require-one-unknown-origin
   (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
                                "(defn take-pair {:t/sig '[(s/tuple any? int?) :-> int?]} [items] (count items))"

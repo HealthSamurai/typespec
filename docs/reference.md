@@ -530,9 +530,11 @@ Checks for `comp` and `partial` can show where an unknown function or
 composition input came from. Collection comparisons can trace homogeneous
 elements and collections with up to 64 fixed
 positions. For these positions, the checker attributes the diagnostic when
-all unproved positions point to one source. A map comparison with up to 64
-known fields can identify a shared source for unknown field values when
-admitting those values is enough to prove the whole comparison. It reports
+all unproved positions point to one source. A map comparison can identify a
+shared source for unknown values in up to 64 known fields, or for the key and
+value types of `s/map-of`. The checker attributes the diagnostic to that source
+only if the rest of the map satisfies the contract, which can be a map or a
+nilable map. It reports
 `{"reason":"unknown"}` when it cannot trace one source reliably, for example
 after joining values from different sources.
 

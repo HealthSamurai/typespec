@@ -12091,7 +12091,7 @@
                       (if certain? " is" " may be")
                       " out of bounds for length " (length/describe bounds)))))))
 
-(defn- read-indexed-position-ranges [ctx operator source index index-type members not-found]
+(defn- read-indexed-position-ranges [ctx operator source index index-type members not-found guard-required?]
   (when (and (not (:guards-disabled? ctx)) (stable-proof-var? (:env ctx) operator))
     (when (every? (if (= 'clojure.core/nth operator)
                     #(or (indexed-nth-source? %) (= :nil (:t %)))
@@ -12106,7 +12106,8 @@
                               (every? #(<= 0 (first %)) intervals))
                 readers (if guarded? (remove #(= :nil (:t %)) members) members)
                 int-safe? (every? (fn [[lo hi]] (<= Integer/MIN_VALUE lo hi Integer/MAX_VALUE)) intervals)]
-            (when (and (or int-safe? (and guarded? (every? vector-member? readers)))
+            (when (and (or (not guard-required?) guarded?)
+                       (or int-safe? (and guarded? (every? vector-member? readers)))
                        (or guarded? (every? #(not (:platform %)) readers)))
               (let [accesses (for [member readers, interval intervals] [member interval])]
                 (when (and (nil? not-found) (not guarded?))
@@ -12352,7 +12353,7 @@
             (persistent-map-of-members? members))
        (read-map-of ctx source key-type t/never)
        (= #{:indexed} kinds)
-       (or (read-indexed-position-ranges ctx 'clojure.core/get source-node key-node key-type members not-found)
+       (or (read-indexed-position-ranges ctx 'clojure.core/get source-node key-node key-type members not-found false)
            (read-indexed-get ctx members key-type not-found))
        (= #{:set} kinds) (read-set-get ctx members key-type not-found)
        (= #{:java-map} kinds) (read-java-map-get ctx members key-type not-found)
@@ -12491,17 +12492,33 @@
       (bounded-closed-map-lookup? members key-members)
       {:type (apply t/union (indexed-map-values env members key-members)) :optional? true})))
 
-(defn- path-value [ctx ty path steps not-found]
-  (loop [ty ty, steps (seq steps), missing? false]
+(defn- guarded-vector-path-step [ctx source-node source key-node key-type]
+  (when (and (seq (::index-below-count ctx))
+             (contains? (::index-below-count ctx) (local-index-pair ctx source-node key-node))
+             (every? #(stable-collection-callable? ctx %)
+                     '[clojure.core/get-in clojure.core/get clojure.core/reduce1
+                       clojure.core/seq clojure.core/first clojure.core/next clojure.core/identical?]))
+    (let [members (t/members (:env ctx) source)]
+      (when (and (some vector-member? members)
+                 (every? #(or (vector-member? %) (#{:nil :never} (:t %))) members))
+        (when-let [type (read-indexed-position-ranges ctx 'clojure.core/get source-node key-node key-type members t/never true)]
+          (when (or (not= :unknown (:t type)) (t/unknown-source type))
+            {:type type :optional? false}))))))
+
+(defn- path-value [ctx source-node ty path steps not-found]
+  ;; A count guard applies to the receiver of the first lookup by binding identity.
+  (loop [ty ty, steps (seq steps), source-node source-node, missing? false]
     (if (and steps (not= :never (:t ty)))
       (let [[[key key-type] & more] steps
             current (eff ctx ty)
             key-type (quoted-map-key-type key (eff ctx key-type))]
         (if-let [{:keys [type optional?]} (if (and (literal-node? key) (literal-path-key? (:val key)))
                                          (literal-path-step ctx current key (:val key))
-                                         (computed-path-step ctx current (or key path) key-type))]
+                                         (or (when (and source-node key)
+                                               (guarded-vector-path-step ctx source-node current key key-type))
+                                             (computed-path-step ctx current (or key path) key-type)))]
           (recur (t/with-assumption type (or (t/assumption current) (t/assumption key-type)))
-                 more (or missing? optional?))
+                 more nil (or missing? optional?))
           (let [fallback (unknown-lookup-result current not-found)
                 reason (when key
                          (cond
@@ -12526,7 +12543,7 @@
             member))
         (t/members (:env ctx) type)))
 
-(defn- get-in-input-types [ctx source path path-type not-found label]
+(defn- get-in-input-types [ctx source-node source path path-type not-found label]
   (let [path-type (eff ctx path-type)
         key-nodes (path-key-nodes path)]
     (if (some #{t/never} [source path-type not-found])
@@ -12541,7 +12558,7 @@
                     (= :nil (:t member)) source
                     (= :never (:t member)) t/never
                     (some #{t/never} items) t/never
-                    items (path-value ctx source path (map vector (concat key-nodes (repeat nil)) items) not-found)
+                    items (path-value ctx source-node source path (map vector (concat key-nodes (repeat nil)) items) not-found)
                     :else t/unknown)))
          (t/assumption path-type))))))
 
@@ -12552,7 +12569,7 @@
       (do (run! #(infer ctx %) (rest arguments))
           (report! ctx node "TSP2554" (str "get-in is called with " (count arguments) " argument(s)"))
           t/unknown)
-      (get-in-input-types ctx mty path (infer ctx path) (if default (infer ctx default) t/nil-t) "get-in"))))
+      (get-in-input-types ctx m mty path (infer ctx path) (if default (infer ctx default) t/nil-t) "get-in"))))
 
 (defn- map-assoc-source? [member]
   (or (#{:map :map-of :nil} (:t member)) (= (t/prim :map) (t/strip member))))
@@ -13657,7 +13674,7 @@
 
 (defn- apply-get-in [ctx node label [_ path] [source path-type not-found :as inputs]]
   (if (#{2 3} (count inputs))
-    (get-in-input-types ctx source path path-type (or not-found t/nil-t) label)
+    (get-in-input-types ctx nil source path path-type (or not-found t/nil-t) label)
     (apply-arity! ctx node label [2 3] (count inputs))))
 
 (defn- apply-assoc-in [ctx node label [_ path value-node] [source path-type value :as inputs]]
@@ -14508,7 +14525,7 @@
           (t/with-assumption
            (infer-nth-positions ctx index members literal-indices default-type)
            (or (t/assumption ty) (t/assumption it)))
-          (or (when-let [proved (read-indexed-position-ranges ctx 'clojure.core/nth c index it source-members default-type)]
+          (or (when-let [proved (read-indexed-position-ranges ctx 'clojure.core/nth c index it source-members default-type false)]
                 (t/with-assumption proved (or (t/assumption ty) (t/assumption it))))
               (apply t/union (or default-type t/never)
                      (map (fn [m]

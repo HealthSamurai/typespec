@@ -1345,6 +1345,30 @@
             (pr-str diagnostics))
         (is (= :unresolved-vector-path-index (get-in (last diagnostics) [:unknown-origin :reason])))))))
 
+(deftest guarded-get-in-uses-the-first-vector-index-proof
+  (let [file (parse/parse-string "guarded.clj" "(ns guarded (:require [clojure.spec.alpha :as s]))
+(s/def ::index (s/int-in 0 16))
+(s/def ::rows (s/coll-of (s/tuple int?) :kind vector?))
+(s/def ::maybe-rows (s/coll-of (s/tuple (s/nilable int?)) :kind vector?))
+(defn present {:t/sig '[::rows ::index :-> int?]} [rows i]
+  (if (< i (count rows)) (inc (get-in rows [i 0])) 0))
+(defn negative {:t/sig '[::rows (s/int-in -4 16) :-> int?]} [rows i]
+  (if (< i (count rows)) (inc (get-in rows [i 0])) 0))
+(defn wrong-source {:t/sig '[::rows ::rows ::index :-> int?]} [rows other i]
+  (if (< i (count rows)) (inc (get-in other [i 0])) 0))
+(defn stored-nil {:t/sig '[::maybe-rows ::index :-> int?]} [rows i]
+  (if (< i (count rows)) (inc (get-in rows [i 0] 0)) 0))
+(defn later-miss {:t/sig '[::rows ::index :-> int?]} [rows i]
+  (if (< i (count rows)) (inc (get-in rows [i 1] 0)) 0))")]
+    (doseq [strict-nil [false true]]
+      (let [diagnostics (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[8 "TSP2531"] [10 "TSP2531"] [12 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics)))))
+  (is (= 2 (get-in [[1] [2]] [1 0])))
+  (is (nil? (get-in [[nil]] [0 0] 0)))
+  (is (= 0 (get-in [[1]] [0 1] 0))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

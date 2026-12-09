@@ -641,6 +641,31 @@
       (is (= ["TSP210-01"] (mapv :code diagnostics)))
       (is (nil? (:unknown-origin (first diagnostics)))))))
 
+(deftest open-map-get-identifies-non-keyword-keys
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(defn amount {:t/sig '[map? :-> any?]} [m]\n"
+                    "  (odd? (get m \"amount\" 0)))\n"
+                    "(defn numeric {:t/sig '[map? :-> any?]} [m]\n"
+                    "  (odd? (get m 42 0)))\n"
+                    "(defn fallback {:t/sig '[map? t/unknown :-> any?]} [m x]\n"
+                    "  (odd? (get m \"amount\" x)))")
+        typed (-> source
+                  (str/replace "[map? :->" "[(s/map-of any? int?) :->")
+                  (str/replace "[map? t/unknown" "[(s/map-of string? int?) int?"))
+        diagnose (fn [program]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "example.clj" program)]
+                                                          {::check/diagnostics-only true :strict-nil true}))))
+        diagnostics (diagnose source)]
+    (is (= (repeat 3 "TSP210-01") (map :code diagnostics)))
+    (is (= [{:reason :unknown-map-key :file "example.clj" :symbol "\"amount\""
+             :range {:start [3 16] :end [3 24]}}
+            {:reason :unknown-map-key :file "example.clj" :symbol "42"
+             :range {:start [5 16] :end [5 18]}}
+            {:reason :unknown}]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (diagnose typed)))))
+
 (deftest uncertain-arithmetic-results-require-one-unknown-source
   (let [source (str "(ns example)\n"
                     "(defn repeat-origin [x] (odd? (+ x x)))\n"

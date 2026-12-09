@@ -12230,12 +12230,19 @@
     (let [env (:env ctx)
           source (eff ctx type)
           keys (when (some #(or (= :map (:t %)) (source-record-member? env %)) (t/members env source))
-                 (finite-lookup-keys env key-type))]
-      (if keys
+                 (finite-lookup-keys env key-type))
+          open-map-key (when (and (= :prim (:t source)) (= :map (:name source)))
+                         (lookup-key-choice key-type))]
+      (cond
+        keys
         (t/with-assumption
          (apply t/union (map #(read-literal-map-key ctx source % not-found key-node) keys))
          (or (t/assumption source) (t/assumption key-type)))
-        (read-map-of ctx source key-type not-found)))))
+
+        (and open-map-key (not (#{:unknown :any} (:t (t/resolve-t env not-found)))))
+        (unknown-map-key-value ctx key-node (first open-map-key))
+
+        :else (read-map-of ctx source key-type not-found)))))
 
 (defn- java-map-get-step [ctx member key-type]
   (or (java-map-content-lookup ctx member key-type)

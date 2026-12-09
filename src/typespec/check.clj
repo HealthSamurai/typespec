@@ -9351,7 +9351,8 @@
                   (java/method-resolution-failure cname))
         result
         (cond
-          failure (do (unavailable-java-contract! ctx member-node cname failure) (t/unknown-from :unresolved-java))
+          failure (do (unavailable-java-contract! ctx member-node cname failure)
+                      (unknown-at ctx member-node (t/unknown-from :unresolved-java) :unresolved-java cname))
           (not (if source-interface
                  (or (:complete? source-interface) (seq ms))
                  (or (java/has-class? cname) (and source-class (seq ms))))) t/unknown
@@ -9477,6 +9478,7 @@
                 (and (seq candidates) (every? java-list-of? candidates)) (annotated-java-type "java.util.List" :non-null nil)
                 (and (seq candidates) (every? java-stream-factory? candidates)) (annotated-java-type "java.util.stream.Stream" :non-null nil)
                 index-check? (apply t/union rets)
+                (next rets) (unknown-at ctx member-node t/unknown :ambiguous-java-return (str cname "." mname))
                 :else t/unknown))))]
     (if (some #(= :never (:t %)) (cons receiver arg-types)) t/never result)))
 
@@ -9504,7 +9506,7 @@
     (when failure (unavailable-java-contract! ctx node cname failure))
     (cond
       (some #(= :never (:t %)) arg-types) t/never
-      failure (t/unknown-from :unresolved-java)
+      failure (unknown-at ctx (first (:children node)) (t/unknown-from :unresolved-java) :unresolved-java cname)
       (:record source-match)
       (let [record (specialize-record-return ctx node source-match arg-types)]
         (if-let [extension-index (:record-extension-index source-match)]
@@ -9588,11 +9590,19 @@
         :else (java-field-type field)))
     t/unknown))
 
+(defn- unknown-java-receiver-result [ctx member-node receiver]
+  (if (#{:unknown :any} (:t receiver))
+    (or (when (t/unknown-source receiver) (located-unknown-result receiver))
+        (unknown-at ctx member-node t/unknown :unknown-java-receiver (:val member-node)))
+    t/unknown))
+
 (defn- instance-field-read [ctx target member-node fname]
   (let [ty (java-receiver-type ctx target)]
     (if (= :never (:t ty))
       t/never
-      (java-field-read ctx member-node (instance-field-owner ctx target ty) fname false ty))))
+      (if-let [owner (instance-field-owner ctx target ty)]
+        (java-field-read ctx member-node owner fname false ty)
+        (unknown-java-receiver-result ctx member-node (t/resolve-t (:env ctx) ty))))))
 
 (defn- instance-field-call [ctx node fname]
   (let [[head target & more] (:children node)]
@@ -9745,7 +9755,9 @@
                    (or scoped-hint? (not (compiler-knows? ctx target))))
           (report! ctx node "TSP7020" (str "reflective call: the type of " (parse/unparse target) " is unknown")
                    :severity :warning))
-        (if (some #(= :never (:t %)) arg-types) t/never t/unknown))
+        (if (some #(= :never (:t %)) arg-types)
+          t/never
+          (unknown-java-receiver-result ctx member-node unclassified)))
       :else
       (do
         (check-nil-receiver! ctx target tty)
@@ -23166,7 +23178,7 @@
                  cname (let [{:keys [field reason]} (java/field-contract cname (name s) true)]
                          (when reason (unavailable-java-contract! ctx node cname reason))
                          (cond field (java-field-type field)
-                               reason (t/unknown-from :unresolved-java)
+                               reason (unknown-at ctx node (t/unknown-from :unresolved-java) :unresolved-java cname)
                                :else t/unknown))
                  :else (let [{:keys [sym type]} (read-var ctx s node :value)
                              entry (get-in ctx [:env :vars sym])]

@@ -300,6 +300,46 @@
       (is (= ["TSP210-01" "TSP2305"] (mapv :code diagnostics)))
       (is (every? (comp nil? :unknown-origin) diagnostics)))))
 
+(deftest java-results-explain-downstream-unknowns
+  (let [source (str/join "\n" ["(ns example (:import [missing.jvm Tools]))"
+                               "(defn receiver [x] (let [n (.length x)] (inc n) (dec n)))"
+                               "(defn ambiguous [a b] (inc (Math/min a b)))"
+                               "(defn field [x] (inc (.-value x)))"
+                               "(defn chain [x] (inc (.. x getName length)))"
+                               "(defn call [] (inc (Tools/capacity)))"
+                               "(defn constructor [] (inc (Tools.)))"
+                               "(defn static-field [] (inc Tools/COUNT))"
+                               "(defn joined [p x y] (inc (.length (if p x y))))"])
+        typed (-> source
+                  (str/replace " (:import [missing.jvm Tools])" "")
+                  (str/replace "receiver [x]" "receiver [^String x]")
+                  (str/replace "ambiguous [a b]" "ambiguous [^long a ^long b]")
+                  (str/replace "field [x] (inc (.-value x))" "field [^java.awt.Point x] (inc (.-x x))")
+                  (str/replace "chain [x]" "chain [^Class x]")
+                  (str/replace "(Tools/capacity)" "(Math/abs 7)")
+                  (str/replace "(Tools.)" "(Long. 7)")
+                  (str/replace "Tools/COUNT" "Integer/MAX_VALUE")
+                  (str/replace "[p x y] (inc (.length (if p x y)))"
+                               "[p ^String x ^String y] (inc (.length ^String (if p x y)))"))
+        run (fn [text] (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                      {::check/diagnostics-only true})))
+        diagnostics (run source)
+        sites (into [] (keep :unknown-origin) diagnostics)]
+    (is (= {"TSP210-01" 9 "TSP7020" 3} (frequencies (map :code diagnostics))))
+    (is (= [[:untyped-parameter "x" 2 17]
+            [:untyped-parameter "x" 2 17]
+            [:ambiguous-java-return "java.lang.Math.min" 3 29]
+            [:untyped-parameter "x" 4 14]
+            [:untyped-parameter "x" 5 14]
+            [:unresolved-java "missing.jvm.Tools" 6 21]
+            [:unresolved-java "missing.jvm.Tools" 7 28]
+            [:unresolved-java "missing.jvm.Tools" 8 28]
+            [:unknown-java-receiver ".length" 9 28]]
+           (mapv (fn [{:keys [reason symbol pos]}] [reason symbol (:row pos) (:col pos)]) sites)))
+    (is (str/includes? (main/format-diagnostic (nth diagnostics 3))
+                       "candidate overloads of java.lang.Math.min give different return types"))
+    (is (empty? (run typed)))))
+
 (deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
   (let [source (str/join "\n" ["(ns example)"
                                "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"

@@ -897,10 +897,13 @@
   (let [counts (frequencies (keep diagnostic-unknown-origin diagnostics))]
     (when (seq counts)
       (let [origins (->> (dissoc counts unlocated-unknown)
-                         (map (fn [[origin count]] (assoc origin :count count)))
-                         (sort-by (juxt (comp - :count) :file (comp :row :pos) (comp :col :pos)
-                                        (comp :end-row :pos) (comp :end-col :pos) :reason :symbol))
-                         vec)
+                         (map (fn [[origin count]]
+                                (let [{:keys [file pos reason symbol]} origin
+                                      {:keys [row col end-row end-col]} pos
+                                      order [(- count) file row col end-row end-col reason symbol]]
+                                  (clojure.lang.MapEntry/create order (assoc origin :count count)))))
+                         (sort-by key)
+                         (mapv val))
             declarations (repeated-origin-symbols origins #(#{:missing-extern :missing-extern-var} (:reason %)))
             skipped-macros (repeated-origin-symbols origins skipped-macro-origin?)]
         (cond-> {:diagnostics (reduce + (vals counts))

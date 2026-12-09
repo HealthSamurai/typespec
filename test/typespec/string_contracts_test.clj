@@ -201,6 +201,36 @@
            (mapv #(main/type-at result "stringify.clj" % 3) [6 8 12]))))
   (is (= [6 4 6] (mapv #(count (str "id=" %)) [-99 0 199]))))
 
+(deftest generated-symbols-have-a-nonempty-name
+  (let [source (parse/parse-string "generated.clj"
+                 "(ns generated)
+(defn accept {:t/sig '[[:string {:min 1}] :-> string?]} [text] text)
+(defn default-symbol [] (accept (str (gensym))))
+(defn empty-prefix [] (accept (str (gensym \"\"))))
+(defn qualified [] (accept (name (gensym \"context/\"))))
+(defn empty-symbol [] (accept (str (symbol \"\"))))
+(defn either {:t/sig '[boolean? :-> string?]} [flag]
+  (accept (str (if flag (gensym \"\") (symbol \"\")))))
+(defn opaque {:t/sig '[boolean? symbol? :-> string?]} [flag other]
+  (accept (str (if flag (gensym) other))))
+(defn reversed {:t/sig '[boolean? symbol? :-> string?]} [flag other]
+  (accept (str (if flag other (gensym)))))")
+        rebound (parse/parse-string "rebound.clj"
+                  "(ns rebound)
+(defn accept {:t/sig '[[:string {:min 1}] :-> string?]} [text] text)
+(with-redefs [clojure.core/gensym (fn ([] (symbol \"\")) ([_] (symbol \"\")))]
+  (accept (str (gensym))))")]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [issues (:diagnostics (check/check-files [source] opts))
+            rebound-issues (:diagnostics (check/check-files [rebound] opts))]
+        (is (= [[6 "TSP2345"] [8 "TSP210-01"] [10 "TSP210-01"] [12 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= [[4 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) rebound-issues))
+            (pr-str rebound-issues)))))
+  (is (every? seq [(str (gensym)) (str (gensym "")) (name (gensym "context/"))]))
+  (is (= "" (str (symbol "")))))
+
 (deftest trimming-variants-check-char-sequences-and-return-strings
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s] [clojure.string :as str]))
 (s/fdef trim-left :args (s/cat :text java.lang.CharSequence) :ret string?)

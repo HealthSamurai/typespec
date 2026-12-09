@@ -75,7 +75,7 @@
     :java-element-upper-bound :java-map-covariant-slots :java-x509-factory?
     :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list?
     :java-write-non-null-args :java-write-argument-types :java-class-target :java-class-array? :java-optional :java-exception
-    :var-symbols :fixed-int? ::identifier-namespace ::identifier-name})
+    :var-symbols :fixed-int? ::identifier-namespace ::identifier-name ::nonempty-name?})
 
 (defn strip [type]
   (if (and (:t type)
@@ -203,6 +203,8 @@
     (dissoc ::identifier-namespace)
     (not= (::identifier-name prior) (::identifier-name x))
     (dissoc ::identifier-name)
+    (and (::nonempty-name? prior) (not (::nonempty-name? x)))
+    (dissoc ::nonempty-name?)
     (not= (:java-boxed-class prior) (:java-boxed-class x)) (dissoc :java-boxed-class)
     (and (:iterate-seed prior) (:iterate-seed x)) (update :iterate-seed union (:iterate-seed x))
     (not (:iterate-seed x)) (dissoc :iterate-seed)

@@ -121,6 +121,7 @@
                           [(s/nilable string?) string? :-> keyword?])
  clojure.core/symbol     ([(t/or string? keyword? symbol? clojure.lang.Var) :-> symbol?]
                           [(s/nilable string?) string? :-> symbol?])
+ clojure.core/gensym     ([:-> symbol?] [any? :-> symbol?])
  clojure.core/parse-long [string? :-> (s/nilable int?)]
  clojure.core/parse-double [string? :-> (s/nilable double?)]
  clojure.core/parse-boolean [string? :-> (s/nilable boolean?)]

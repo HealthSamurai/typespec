@@ -3379,6 +3379,7 @@
   (let [parts (for [member (t/members (:env ctx) (eff ctx type))
                     :let [value (:val member)
                           [lo hi] (or (string-member-bounds member)
+                                      (when (::t/nonempty-name? member) [1 nil])
                                       (when (and (= :lit (:t member))
                                                  (or (keyword? value) (symbol? value)
                                                      (boolean? value) (integer? value)))
@@ -10542,11 +10543,12 @@
       (qualified-name-type :symbol true))))
 
 (defn- name-member-result [member]
-  (if-some [local-name (::t/identifier-name member)]
-    (t/lit local-name)
-    (let [value (:val member)]
-      (when (and (= :lit (:t member)) (or (string? value) (ident? value)))
-        (t/lit (name value))))))
+  (let [local-name (::t/identifier-name member)
+        value (:val member)]
+    (cond
+      (some? local-name) (t/lit local-name)
+      (and (= :lit (:t member)) (or (string? value) (ident? value))) (t/lit (name value))
+      (::t/nonempty-name? member) (length/with-bounds (t/prim :string) 1 nil))))
 
 (defn- naming-call-result [ctx operator inputs fallback]
   (case operator
@@ -10582,9 +10584,19 @@
   (let [[inputs result] (core-call-result ctx node)]
     (if (empty? inputs) promise-type result)))
 
+(defmethod special 'gensym [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)]
+    (if (and (<= (count inputs) 1) (= :symbol (:name result))
+             (not (:guards-disabled? ctx))
+             (stable-collection-callable? ctx 'clojure.core/gensym)
+             (stable-collection-callable? ctx 'clojure.core/str))
+      ;; gensym appends a JVM-generated decimal ID even when the prefix is empty.
+      (assoc result ::t/nonempty-name? true)
+      result)))
+
 (defn- bounded-str-result [ctx inputs result]
   (let [bounds (when (and (= :string (:name result)) (not (length/constrained? result))
-                         (not (:guards-disabled? ctx)) (stable-proof-var? (:env ctx) 'clojure.core/str))
+                         (not (:guards-disabled? ctx)) (stable-collection-callable? ctx 'clojure.core/str))
                  (mapv #(stringified-bounds ctx %) inputs))]
     (if (and bounds (every? some? bounds))
       (let [lower (reduce +' 0 (map first bounds))

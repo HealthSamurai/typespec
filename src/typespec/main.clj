@@ -645,6 +645,7 @@
     :missing-multimethod-signature (str "multimethod " symbol " has no available callable signature")
     :missing-protocol-return-contract (str "the checker has no return contract for protocol method " symbol " at this arity")
     :missing-source-var-type (str "the checker has no value type for " symbol " at its initializer")
+    :untyped-dynamic-var (str "dynamic Var " symbol " has no available value type")
     :possibly-unbound-var (str "Var " symbol " may be unbound at this read")
     :unknown-java-receiver (str "the receiver type for " symbol " is unknown")
     :ambiguous-java-return (str "candidate overloads of " symbol " give different return types")

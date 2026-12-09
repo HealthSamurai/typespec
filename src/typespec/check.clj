@@ -10190,6 +10190,14 @@
                             {:reason (if multimethod :missing-multimethod-signature :missing-source-var-type)
                              :file file :pos pos :symbol (str sym)}))))
 
+(defn- untyped-dynamic-var [ctx sym]
+  (let [env (:env ctx)]
+    (when (get-in env [:var-declarations sym :dynamic?])
+      (let [{:keys [file pos]} (env/unique-var-initializer env sym)]
+        (when (and file pos)
+          (t/with-unknown-source t/unknown
+                                 {:reason :untyped-dynamic-var :file file :pos pos :symbol (str sym)}))))))
+
 (defn- known-var-value [ctx node sym]
   (let [env (:env ctx)
         {:keys [dynamic? tracks-root? initializers root-may-change?]} (get-in env [:var-declarations sym])
@@ -23366,7 +23374,9 @@
                              entry (get-in ctx [:env :vars sym])]
                          (cond-> (or type
                                      (untyped-core-function-value ctx node sym)
-                                     (when-not private? (untyped-source-var ctx sym t/unknown))
+                                     (when-not private?
+                                       (or (untyped-dynamic-var ctx sym)
+                                           (untyped-source-var ctx sym t/unknown)))
                                      (untyped-external-var ctx node sym))
                            (and (= :fn (:t type)) (:parts entry)
                                 (= 1 (get-in ctx [:env :root-definitions sym]))

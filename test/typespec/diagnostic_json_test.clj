@@ -525,6 +525,35 @@
            (mapv #(vector (:file %) (get-in % [:pos :row]) (get-in % [:pos :col])) sites)))
     (is (empty? (diagnose typed)))))
 
+(deftest untyped-dynamic-var-reads-point-to-the-declaration-through-functions
+  (let [provider (str "(ns api)\n"
+                      "(def ^:private ^:dynamic *limit* nil)\n"
+                      "(def ^:private ^:dynamic *offset* nil)\n"
+                      "(defn limit [] *limit*)\n"
+                      "(defn offset [] *offset*)")
+        typed (str/replace provider "^:dynamic *" "^:dynamic ^Long *")
+        client (str "(ns client (:require [api :as a]))\n"
+                    "(defn limits []\n"
+                    "  (when-some [n (a/limit)]\n"
+                    "    (odd? n)\n"
+                    "    (even? n)))\n"
+                    "(defn offsets []\n"
+                    "  (when-some [n (a/offset)] (odd? n)))\n"
+                    "(defn choice [flag]\n"
+                    "  (when-some [n (if flag (a/limit) (a/offset))] (odd? n)))")
+        diagnose (fn [source]
+                   (:diagnostics (check/check-files [(parse/parse-string "client.clj" client)
+                                                     (parse/parse-string "api.clj" source)]
+                                                    {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (diagnose provider)
+        sites (mapv :unknown-origin diagnostics)]
+    (is (= (repeat 4 "TSP210-01") (map :code diagnostics)))
+    (is (= [:untyped-dynamic-var :untyped-dynamic-var :untyped-dynamic-var nil] (mapv :reason sites)))
+    (is (= ["api/*limit*" "api/*limit*" "api/*offset*" nil] (mapv :symbol sites)))
+    (is (= [["api.clj" 2 1] ["api.clj" 2 1] ["api.clj" 3 1] [nil nil nil]]
+           (mapv #(vector (:file %) (get-in % [:pos :row]) (get-in % [:pos :col])) sites)))
+    (is (empty? (diagnose typed)))))
+
 (deftest downstream-unknowns-point-to-possibly-unbound-var-reads
   (let [source (str "(ns example)\n(declare amount fetch)\n"
                     "(defn use-value [] (let [x amount] (inc x) (dec x)))\n"

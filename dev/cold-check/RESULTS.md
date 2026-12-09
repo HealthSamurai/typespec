@@ -2238,3 +2238,71 @@ series and the AOT path reproducibly slowed ordinary data.json.
 | Metabase | Strict nil | 24.314 | 23.629 | 2583.6 | 2670.1 |
 | data.json 2.5.2 | Default | 2.154 | 2.160 | 283.9 | 267.2 |
 | data.json 2.5.2 | Strict nil | 2.203 | 2.156 | 282.9 | 273.2 |
+
+### Reading a single resolved type
+
+The next trial returns a one-member sequence directly from
+`read-members` when the type already represents that member. It
+shares the expansion predicate with `resolve-t`. References, unions,
+dependent types, rigid bounds and platform types in strict nil still
+use the existing expansion path. The paired test accepts a guarded
+Java receiver in strict nil and requires `TSP2531` for the same
+receiver without the guard. In ordinary mode the unguarded example
+also passes. The suite passed 2,114 tests and 6,696 assertions.
+
+The first standard ABBA preserved all four reports and exit codes.
+The two strict Metabase control runs took 23.922 and 16.146 s. The
+candidate observations were close to the faster control.
+
+| Input | Mode | b9758e8 (s) | Trial (s) | b9758e8 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 24.256 | 26.371 | 2498.4 | 2553.7 |
+| Metabase | Strict nil | 20.034 | 16.257 | 2660.2 | 2663.5 |
+| data.json 2.5.2 | Default | 1.620 | 1.626 | 267.8 | 270.6 |
+| data.json 2.5.2 | Strict nil | 1.607 | 1.893 | 269.8 | 283.5 |
+
+The first AOT comparison matched the four reports and exits. The
+ordinary Metabase observations overlapped. The strict median rose by
+0.265 s and Metabase peak RSS rose in both modes.
+
+| Input | Mode | b9758e8 AOT (s) | Trial AOT (s) | b9758e8 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 10.755 | 10.714 | 1735.4 | 1771.4 |
+| Metabase | Strict nil | 10.976 | 11.241 | 1729.6 | 1797.2 |
+| data.json 2.5.2 | Default | 0.712 | 0.682 | 209.0 | 208.6 |
+| data.json 2.5.2 | Strict nil | 0.717 | 0.699 | 212.2 | 211.4 |
+
+The AOT repeat reused both caches and matched every report and exit.
+The Metabase medians fell by 17–40 ms and the observations overlapped in
+both modes. Peak RSS rose about 18 MiB in each mode. The ordinary
+data.json improvement was about 28–30 ms in both series. Strict
+data.json moved in opposite directions. The Metabase throughput and
+memory results favored keeping the existing member path.
+
+| Input | Mode | b9758e8 AOT (s) | Trial AOT (s) | b9758e8 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 10.690 | 10.673 | 1739.2 | 1757.4 |
+| Metabase | Strict nil | 10.919 | 10.879 | 1746.7 | 1765.0 |
+| data.json 2.5.2 | Default | 0.708 | 0.679 | 210.5 | 209.0 |
+| data.json 2.5.2 | Strict nil | 0.718 | 0.747 | 211.3 | 210.4 |
+
+The standard repeat matched all four reports and exit codes. The
+Metabase runs overlapped in both modes. Both ordinary data.json
+candidate runs were slower than both controls in this series.
+
+| Input | Mode | b9758e8 (s) | Trial (s) | b9758e8 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 16.071 | 16.268 | 2544.7 | 2659.5 |
+| Metabase | Strict nil | 16.326 | 16.138 | 2666.4 | 2658.0 |
+| data.json 2.5.2 | Default | 1.581 | 1.664 | 280.4 | 271.6 |
+| data.json 2.5.2 | Strict nil | 1.633 | 1.652 | 304.7 | 272.1 |
+
+`target/cold-check/typechecking-aot-body-b9758e8.tar.gz` contains
+the full reports, commands, source and classpath manifests, wall times,
+peak RSS, test logs, source patches, chunk events and JFR recordings.
+The audit verified 128 measured runs and 8 profile and training reports.
+The `explain` directory in the archive contains three small CLI examples.
+`type-at` reports `(s/nilable string?)` before `some?` and `string?`
+inside the guarded branch. The adjacent failing examples report
+`TSP2345` for a wrong argument type and `TSP2531` for a possibly nil
+value.

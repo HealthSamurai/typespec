@@ -2148,3 +2148,93 @@ The archive audit verified 200 measured runs and 19 profile reports.
 The next body profile will correlate exclusive work by form on the
 rebuilt JAR with intervals when the coordinator is waiting and workers
 have no work queued.
+
+## AOT body scheduling on `b9758e8`
+
+The temporary Metabase checkout had lost its source files. The surviving
+offline Git pack contained the pinned commit and tree. A second local
+copy supplied all 1,966 corpus files with the original SHA-256 digests.
+The restored `src/metabase` tree passed `git diff --quiet HEAD`.
+
+The schedule trace used a dedicated JAR and AOT archive with six
+processors, Parallel GC and a 3072 MiB maximum heap. It recorded
+4,035 chunks in each mode. Both reports and exits matched `f362567`.
+
+| Body measurement | Default (s) | Strict nil (s) |
+|---|---:|---:|
+| Summed body worker CPU | 16.589 | 17.261 |
+| Summed body worker elapsed | 22.907 | 23.687 |
+| Summed worker time waiting for a pending return | 1.560 | 1.580 |
+| Coordinator waiting on the leading chunk | 3.342 | 3.274 |
+| Coordinator waiting with a worker waiting for a return and work queued | 0.836 | 0.791 |
+| Coordinator waiting with an idle worker, empty queue and work still to submit | 0.337 | 0.339 |
+
+The coordinator waited longest on the chunk beginning at
+`slackbot/api.clj:151`, 0.234 s and 0.277 s. Its worker waited for
+`slackbot.streaming/collect-viz-blocks` for 0.178 s and 0.229 s. The
+independent `collect-viz-blocks` form in `slackbot/streaming.clj:567`
+used 0.171 and 0.215 CPU s and was already finished by its own
+publication turn. Worker sums can overlap each other and the coordinator.
+
+A separate exact-report JFR capture associated execution samples with
+form intervals on the sampled worker. `sub1?` was the nearest Typespec
+frame in 17 of 55 and 14 of 52 samples for `collect-viz-blocks` in
+default and strict nil. `strip` accounted for another 8 and 5 samples.
+The candidate tests whether inexpensive differences in structural
+shapes can skip the nominal equality check.
+
+### Rejecting nominal equality before stripping fields
+
+The candidate compares the required and optional key counts and known
+key completeness on maps, or the kind on collections and tuples. These
+fields survive `strip`. A difference bypasses the equality branch and
+continues through the existing structural containment rules. The paired
+test accepts an open map with an extra `:label` and requires `TSP2345`
+at row 4, column 48 when `:id` changes from an integer to a string.
+The suite passed 2,114 tests and 6,695 assertions.
+
+The first standard ABBA preserved the four reports and exits. Both
+default Metabase candidates finished before the controls. In strict
+nil the observations ranged from 23.002 to 26.361 s across both JARs.
+
+| Input | Mode | b9758e8 (s) | Trial (s) | b9758e8 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 22.950 | 22.632 | 2635.8 | 2645.5 |
+| Metabase | Strict nil | 23.935 | 24.681 | 2621.5 | 2648.5 |
+| data.json 2.5.2 | Default | 2.197 | 2.195 | 275.4 | 285.1 |
+| data.json 2.5.2 | Strict nil | 2.209 | 2.126 | 291.4 | 282.3 |
+
+The first AOT ABBA used separate caches and kept the reports and exits.
+The Metabase ranges overlapped, and strict-nil controls ranged from
+14.950 to 19.844 s. Repeats used the same JARs and caches.
+
+| Input | Mode | b9758e8 AOT (s) | Trial AOT (s) | b9758e8 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 15.989 | 15.419 | 1739.1 | 1714.3 |
+| Metabase | Strict nil | 17.397 | 16.050 | 1723.7 | 1717.9 |
+| data.json 2.5.2 | Default | 0.956 | 1.112 | 211.7 | 209.5 |
+| data.json 2.5.2 | Strict nil | 0.994 | 0.982 | 210.8 | 214.1 |
+
+The AOT repeat kept the report and exit in all four cases. The ordinary
+Metabase median was within 8 ms of the control, and the fastest strict
+Metabase run was a control. Both ordinary data.json candidates were
+slower than both controls in each AOT series.
+
+| Input | Mode | b9758e8 AOT (s) | Trial AOT (s) | b9758e8 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 15.557 | 15.564 | 1727.1 | 1717.4 |
+| Metabase | Strict nil | 16.308 | 15.448 | 1732.5 | 1719.2 |
+| data.json 2.5.2 | Default | 0.979 | 1.196 | 210.9 | 206.9 |
+| data.json 2.5.2 | Strict nil | 1.211 | 1.124 | 211.2 | 210.3 |
+
+The standard repeat matched all four reports and exits as well. The
+Metabase observations overlapped in both modes. The shape checks stayed
+experimental because the strict-nil results varied across the standard
+series and the AOT path reproducibly slowed ordinary data.json.
+
+| Input | Mode | b9758e8 (s) | Trial (s) | b9758e8 RSS (MiB) | Trial RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 25.157 | 23.960 | 2559.1 | 2647.1 |
+| Metabase | Strict nil | 24.314 | 23.629 | 2583.6 | 2670.1 |
+| data.json 2.5.2 | Default | 2.154 | 2.160 | 283.9 | 267.2 |
+| data.json 2.5.2 | Strict nil | 2.203 | 2.156 | 282.9 | 273.2 |

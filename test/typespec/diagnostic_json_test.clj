@@ -729,6 +729,38 @@
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
+(deftest get-in-locates-unresolved-computed-vector-indices
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(def grid [[1 2] [3 4]])\n"
+                    "(defn across {:t/sig '[int? :-> any?]} [column]\n"
+                    "  (let [cell (get-in grid [0 column] 0)]\n"
+                    "    (odd? cell)\n"
+                    "    (even? cell)))\n"
+                    "(defn down {:t/sig '[int? :-> any?]} [row]\n"
+                    "  (odd? (get-in grid [(inc row) 0] 0)))\n"
+                    "(defn fallback {:t/sig '[int? t/unknown :-> any?]} [column default]\n"
+                    "  (odd? (get-in grid [0 column] default)))\n"
+                    "(defn opaque {:t/sig '[t/unknown int? :-> any?]} [grid column]\n"
+                    "  (odd? (get-in grid [0 column] 0)))")
+        typed (-> source
+                  (str/replace "[0 column]" "[0 1]")
+                  (str/replace "[(inc row) 0]" "[1 0]")
+                  (str/replace "int? t/unknown" "int? int?")
+                  (str/replace "t/unknown int?" "(s/tuple (s/tuple int? int?)) int?"))
+        diagnose (fn [program]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "example.clj" program)]
+                                                          {::check/diagnostics-only true :strict-nil true}))))
+        index-origin {:reason :unresolved-vector-path-index :file "example.clj" :symbol "column"
+                      :range {:start [4 30] :end [4 36]}}
+        expression-origin {:reason :unresolved-vector-path-index :file "example.clj"
+                           :range {:start [8 23] :end [8 32]}}
+        diagnostics (diagnose source)]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= [index-origin index-origin expression-origin {:reason :unknown} {:reason :unknown}]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (diagnose typed)))))
+
 (deftest uncertain-arithmetic-results-require-one-unknown-source
   (let [source (str "(ns example)\n"
                     "(defn repeat-origin [x] (odd? (+ x x)))\n"

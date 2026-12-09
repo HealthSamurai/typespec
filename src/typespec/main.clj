@@ -637,6 +637,7 @@
     :unknown-instance-field (str "the value type of field " symbol " is unknown in this implementation")
     :unknown-map-key (str "no value type is known for map key " symbol)
     :unresolved-map-path-key "the checker could not resolve this computed key in the map lookup path"
+    :unresolved-vector-path-index "the checker could not resolve this computed index in the vector lookup path"
     :java-object-parameter (str "the JVM parameter " symbol " is declared as Object")
     :missing-extern (str "external call " symbol " has no type declaration")
     :missing-extern-var (str "external Var " symbol " has no type declaration")

@@ -453,7 +453,7 @@
     (is (apply = (origins 7)))
     (is (empty? (check typed)))))
 
-(deftest unknown-source-var-values-point-to-their-declarations
+(deftest unknown-source-var-values-and-calls-point-to-their-declarations
   (let [provider (str "(ns provider (:require [clojure.spec.alpha :as s]))\n"
                       "(def opaque (memoize identity))\n"
                       "(def hierarchy (make-hierarchy))\n"
@@ -462,7 +462,9 @@
         client (str "(ns client (:require [provider :as p]))\n"
                     "(defn memoized [] (partial p/opaque 1))\n"
                     "(defn dispatch [] (partial p/route :start))\n"
-                    "(defn again [] (partial p/route :stop))")
+                    "(defn again [] (partial p/route :stop))\n"
+                    "(defn direct [] (name (p/route :start)))\n"
+                    "(defn direct-opaque [] (inc (p/opaque 1)))")
         typed (-> provider
                   (str/replace "(def opaque (memoize identity))"
                                "(defn opaque {:t/sig '[int? :-> int?]} [x] x)")
@@ -474,13 +476,16 @@
                                                  {::check/diagnostics-only true :strict-nil true})))
         diagnostics (check client provider)
         sites (mapv :unknown-origin diagnostics)]
-    (is (= (repeat 3 "TSP210-01") (map :code diagnostics)))
-    (is (= [:missing-source-var-type :missing-multimethod-signature :missing-multimethod-signature]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= [:missing-source-var-type :missing-multimethod-signature :missing-multimethod-signature
+            :missing-multimethod-signature :missing-source-var-type]
            (mapv :reason sites)))
-    (is (= ["provider/opaque" "provider/route" "provider/route"] (mapv :symbol sites)))
-    (is (= (repeat 3 "provider.clj") (map :file sites)))
-    (is (= [2 4 4] (mapv #(get-in % [:pos :row]) sites)))
-    (is (= (nth sites 1) (nth sites 2)))
+    (is (= ["provider/opaque" "provider/route" "provider/route" "provider/route" "provider/opaque"]
+           (mapv :symbol sites)))
+    (is (= (repeat 5 "provider.clj") (map :file sites)))
+    (is (= [2 4 4 4 2] (mapv #(get-in % [:pos :row]) sites)))
+    (is (apply = (subvec sites 1 4)))
+    (is (= (first sites) (peek sites)))
     (is (empty? (check client typed)))
     (let [unknown (check (str "(ns client (:require [provider :as p]))\n"
                               "(defn unknown [] (partial p/missing 1))") provider)]

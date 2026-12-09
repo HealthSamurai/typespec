@@ -22784,7 +22784,17 @@
                             {:op :nil}]}]
     (special ctx (assoc node :children (conj (into [{:op :sym :val 'try}] args) handler)) 'try)))
 
-(defn- check-unknown-call [ctx head args reason symbol]
+(defn- untyped-source-var [ctx sym type]
+  (let [env (:env ctx)
+        [multimethod & others] (get-in env [:multimethod-declarations sym])
+        multimethod (when (and (empty? others) (stable-proof-var? env sym)) multimethod)
+        {:keys [file pos]} (or multimethod (env/stable-var-initializer env sym))]
+    (when (and file pos)
+      (t/with-unknown-source type
+                            {:reason (if multimethod :missing-multimethod-signature :missing-source-var-type)
+                             :file file :pos pos :symbol (str sym)}))))
+
+(defn- check-unknown-call [ctx args result]
   (let [binding-vector (first args)
         bindings (:children binding-vector)
         possible? (and (= :vector (:op binding-vector)) (seq bindings)
@@ -22793,7 +22803,7 @@
         ctx (cond-> (dissoc ctx :recur-target)
               possible? (update :possible-bindings (fnil into #{}) (map :val bindings)))]
     (run! #(infer ctx %) args)
-    (unknown-at ctx head (t/unknown-from reason) reason symbol)))
+    result))
 
 (defn- call-typed-value [ctx node target type args arg-types]
   (let [env (:env ctx)
@@ -23231,19 +23241,22 @@
               (coverage/uncovered! ctx node :skipped-macro)
               (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro (or contract-sym resolved)))
           :else
-          (let [{full :sym :keys [type known-ns?]} (read-var ctx sym h :call resolved)]
+          (let [{full :sym :keys [type known-ns? private?]} (read-var ctx sym h :call resolved)]
             (if type
               (do (when *callables* (record-callable! ctx h full type))
                   (call-typed-value ctx node h type args nil))
               (let [reason (cond known-ns? :missing-contract
                                  (qualified-symbol? resolved) :missing-extern
                                  (= (namespace full) (str (:ns file))) :unresolved-call
-                                 :else :missing-contract)]
+                                 :else :missing-contract)
+                    result (t/unknown-from reason)
+                    located (or (when-not private? (untyped-source-var ctx full result))
+                                (unknown-at ctx h result reason (if (qualified-symbol? resolved) full sym)))]
                 (when (and (= :missing-extern reason)
                            (#{:warning :error} (get-in ctx [:opts :levels 'TSP711-02])))
                   (report! ctx h "TSP711-02" (str "no external declaration for " full)
                            :severity :warning :reasons #{reason}))
-                (check-unknown-call ctx h args reason (if (qualified-symbol? resolved) full sym))))))))))
+                (check-unknown-call ctx args located)))))))))
 
 (defn- literal-element-type [ctx types]
   (apply t/union (if (:preserve-literals? ctx) types (map widen types))))
@@ -23292,16 +23305,6 @@
       (unknown-at ctx node t/unknown :missing-extern-var resolved)
       t/unknown)))
 
-(defn- untyped-source-var [ctx sym]
-  (let [env (:env ctx)
-        [multimethod & others] (get-in env [:multimethod-declarations sym])
-        multimethod (when (and (empty? others) (stable-proof-var? env sym)) multimethod)
-        {:keys [file pos]} (or multimethod (env/stable-var-initializer env sym))]
-    (when (and file pos)
-      (t/with-unknown-source t/unknown
-                             {:reason (if multimethod :missing-multimethod-signature :missing-source-var-type)
-                                :file file :pos pos :symbol (str sym)}))))
-
 (defn- infer* [ctx node]
   (case (:op node)
     :str (t/lit (:val node))
@@ -23327,7 +23330,7 @@
                              entry (get-in ctx [:env :vars sym])]
                          (cond-> (or type
                                      (untyped-core-function-value ctx node sym)
-                                     (when-not private? (untyped-source-var ctx sym))
+                                     (when-not private? (untyped-source-var ctx sym t/unknown))
                                      (untyped-external-var ctx node sym))
                            (and (= :fn (:t type)) (:parts entry)
                                 (= 1 (get-in ctx [:env :root-definitions sym]))

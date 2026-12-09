@@ -323,9 +323,35 @@
         diagnostics (diagnose source)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
     (is (= (repeat 5 ["unknown"]) (map :reasons diagnostics)))
-    (is (= [(origin 3 15) (origin 4 17) (origin 5 18) {:reason :unknown} {:reason :unknown}]
+    (is (= [(origin 3 15) (origin 4 17) (origin 5 18) {:reason :unknown} (origin 7 14)]
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
+
+(deftest fixed-collection-positions-require-one-unknown-origin
+  (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
+                               "(defn take-pair {:t/sig '[(s/tuple any? int?) :-> int?]} [items] (count items))"
+                               "(defn take-ints {:t/sig '[(s/coll-of int?) :-> int?]} [items] (count items))"
+                               "(defn fixed [x] (take-pair [:label x]))"
+                               "(defn accept-elements [x] (take-ints [1 x]))"
+                               "(defn both [x] (take-ints [x x]))"
+                               "(defn different [x y] (take-ints [x y]))"
+                               "(defn later-mismatch [x] (take-ints [x \"wrong\"]))"
+                               "(defn uniform [x] (take-pair (mapv (fn [_] x) [1 2])))"
+                               "(defn ignores [x y] (take-pair [x y]))"])
+        typed (str/replace source #"(\(defn \S+ \[)x( y)?(?=\])"
+                           (fn [[_ declaration second-param]]
+                             (str declaration "^long x" (when second-param " ^long y"))))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)]
+    (is (= (repeat 7 "TSP210-01") (map :code diagnostics)))
+    (is (= [["x" 4] ["x" 5] ["x" 6] nil nil ["x" 9] ["y" 10]]
+           (mapv (fn [{:keys [unknown-origin]}]
+                   (when unknown-origin [(:symbol unknown-origin) (get-in unknown-origin [:pos :row])]))
+                 diagnostics)))
+    (is (= ["TSP2345"] (mapv :code (check typed))))
+    (is (empty? (check (str/replace typed "\"wrong\"" "2"))))))
 
 (deftest destructured-parameter-fields-explain-unknown-uses
   (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"

@@ -432,16 +432,49 @@
     (unknown-at ctx param type :untyped-parameter (:val param))
     type))
 
+(def ^:private positional-origin-limit 64)
+
+(defn- unknown-leaf-origin [type]
+  (when (= :unknown (:t type)) (t/unknown-source type)))
+
+(defn- positional-unknown-origin [env actual expected]
+  (let [source-items (:items actual)
+        target-items (:items expected)
+        size (max (count source-items) (count target-items))]
+    (when (and (<= 1 size positional-origin-limit)
+               (or (nil? source-items) (nil? target-items) (= (count source-items) (count target-items))))
+      ;; An ordinary subtype check can stop at the first unproved position.
+      ;; Check the remaining positions before attributing the diagnostic.
+      (loop [index 0, origin nil]
+        (if (= index size)
+          origin
+          (let [source (get source-items index (:of actual))
+                target (get target-items index (:of expected))
+                {:keys [status reasons]} (t/sub-result env source target)]
+            (case status
+              :proved (recur (inc index) origin)
+              :inconclusive (when-let [site (and (= #{:unknown} reasons) (unknown-leaf-origin source))]
+                              (when (or (nil? origin) (= origin site))
+                                (recur (inc index) site)))
+              nil)))))))
+
+(defn- collection-unknown-origin [env actual expected]
+  (let [items (:items actual)
+        element-origin (when-not items (unknown-leaf-origin (:of actual)))]
+    (when (or element-origin (and items (<= (count items) positional-origin-limit)
+                                (some unknown-leaf-origin items)))
+      (let [expected (t/resolve-t env expected)]
+        (when (= :coll (:t expected))
+          (if (or items (:items expected))
+            (positional-unknown-origin env actual expected)
+            element-origin))))))
+
 (defn- compatibility-unknown-origin [ctx actual expected reasons]
   (when (and (contains? reasons :unknown) (not coverage/*state*))
     (case (:t actual)
       :unknown (t/unknown-source actual)
-      :coll (when (and (= #{:unknown} reasons) (nil? (:items actual)) (= :unknown (:t (:of actual))))
-              (when-let [origin (t/unknown-source (:of actual))]
-                (let [expected (t/resolve-t (:env ctx) expected)]
-                  ;; This comparison checks the element type directly. Fixed
-                  ;; positions and alternative target shapes use other proofs.
-                  (when (and (= :coll (:t expected)) (nil? (:items expected))) origin))))
+      :coll (when (= #{:unknown} reasons)
+              (collection-unknown-origin (:env ctx) actual expected))
       nil)))
 
 (defn- incomplete-problem [ctx actual expected {:keys [reasons]}]

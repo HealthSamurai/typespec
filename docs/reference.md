@@ -510,11 +510,12 @@ when the parameter pattern supplies the shape and leaves the field untyped
 (`untyped-destructured-field`). It can also trace a call with no available
 declaration or callable type (`missing-extern`, `missing-contract`,
 `unresolved-call`), or a skipped macro (`unsupported-macro`). Known origins
-follow values through sequence element reads, key lookups, and comparisons
-of homogeneous collection elements. It reports
+follow values through sequence element reads and key lookups. Collection
+comparisons can trace homogeneous elements and collections with up to 64 fixed
+positions. For these positions, the checker attributes the diagnostic when
+all unproved positions point to one source. It reports
 `{"reason":"unknown"}` when it cannot trace one source reliably, for example
-after joining values from different sources or when checking fixed positions
-requires a separate proof.
+after joining values from different sources.
 
 `unknown-summary` counts visible unknown diagnostics, lists their known
 origins with a `count` per location, and reports the number `unlocated`.

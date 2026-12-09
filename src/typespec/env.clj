@@ -1060,7 +1060,7 @@
          :fail fail))
 
 (defn- map-pattern-keys
-  "[[key required?] ...] of a map destructuring pattern, without positions."
+  "Map destructuring keys paired with requiredness and their binding nodes."
   [pattern]
   (let [pairs (partition 2 (:children pattern))
         ;; with :missing the function handles absent keys itself, so callers may omit them
@@ -1069,7 +1069,7 @@
           :when (and (= :kw (:op k)) (#{"keys" "keys!"} (name (:val k))) (= :vector (:op v)))
           s (:children v) :when (#{:sym :kw} (:op s))
           :let [nsp (or (namespace (:val k)) (namespace (:val s)))]]
-      [(keyword nsp (name (:val s))) (and (= "keys!" (name (:val k))) (not missing?))])))
+      [(keyword nsp (name (:val s))) (and (= "keys!" (name (:val k))) (not missing?)) s])))
 
 (defn function-conditions
   "Split conditions from the executable body, using the same source precedence as fn."
@@ -1411,16 +1411,26 @@
                 (update facts param #(combine-preconditions env % type test param conflict!)))
               {} (filter (fn [[param type _ key]] (and type (nil? key) (bindings param))) conditions)))))
 
+(defn- inferred-pattern-key-type [env file key binding locate?]
+  (cond
+    (get-in env [:specs key]) (t/ref-t key)
+    (and locate? (:file file) (:pos binding) (not (:synthetic binding)) (not (tag-node binding)))
+    (t/with-unknown-source t/unknown {:reason :untyped-destructured-field :file (:file file)
+                                     :pos (:pos binding) :symbol (name (:val binding))})
+    :else t/unknown))
+
 (defn pattern-type
   "Type a parameter must have, as far as its hint or destructuring pattern says."
   [env file node]
   (or (hint-type file node)
       (when (= :map (:op node))
-        (let [ks (map-pattern-keys node)
-              ty (fn [k] (if (get-in env [:specs k]) (t/ref-t k) t/unknown))]
+        (let [ks (map-pattern-keys node)]
           (when (seq ks)
-            (let [required (into (array-map) (for [[k req?] ks :when req?] [k (ty k)]))
-                  optional (into (array-map) (for [[k req?] ks :when (not req?)] [k (ty k)]))]
+            (let [counts (frequencies (map first ks))
+                  unhinted? (not (tag-node node))
+                  ty (fn [k binding] (inferred-pattern-key-type env file k binding (and unhinted? (= 1 (counts k)))))
+                  required (into (array-map) (for [[k req? binding] ks :when req?] [k (ty k binding)]))
+                  optional (into (array-map) (for [[k req? binding] ks :when (not req?)] [k (ty k binding)]))]
               (cond-> {:t :map :inferred true :req required :opt optional}
                 (attr-get node :as) (assoc :unchecked-extra-keys? true :unchecked-keys (set (keys optional))))))))
       t/unknown))

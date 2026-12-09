@@ -631,6 +631,7 @@
 (defn- unknown-description [{:keys [reason symbol]}]
   (case reason
     :untyped-parameter (str "parameter " symbol " has no type")
+    :untyped-destructured-field (str "no field type is known for destructured parameter " symbol)
     :missing-extern (str "external call " symbol " has no type declaration")
     :missing-contract (str "no callable type is available for " symbol)
     :unresolved-call (str "call to " symbol " could not be resolved")

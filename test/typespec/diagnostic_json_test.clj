@@ -303,6 +303,37 @@
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
+(deftest destructured-parameter-fields-explain-unknown-uses
+  (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
+                               "(defn total [{:keys [amount]}]"
+                               "  (inc amount)"
+                               "  (inc amount))"
+                               "(defn qualified [{:prices/keys [amount]}]"
+                               "  (inc amount))"
+                               "(defn hinted [{:keys [^long amount]}]"
+                               "  (inc amount))"
+                               "(defn ambiguous [{:keys [amount amount]}]"
+                               "  (inc amount))"])
+        typed (str source "\n(s/def ::amount int?)\n(s/def :prices/amount int?)\n"
+                   "(s/fdef total :args (s/cat :m (s/keys :req-un [::amount])) :ret int?)\n"
+                   "(s/fdef qualified :args (s/cat :m (s/keys :req [:prices/amount])) :ret int?)\n")
+        diagnose (fn [text opts]
+                   (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                    (assoc opts ::check/diagnostics-only true :strict-nil true))))
+        origin (fn [symbol row col]
+                 {:reason :untyped-destructured-field :file "example.clj" :symbol symbol
+                  :pos {:row row :col col :end-row row :end-col (+ col (count symbol))}})
+        diagnostics (diagnose source {})]
+    (is (= (repeat 4 "TSP210-01") (map :code diagnostics)))
+    (is (= (repeat 4 #{:unknown}) (map :reasons diagnostics)))
+    (is (= [(origin "amount" 2 22) (origin "amount" 2 22) (origin "amount" 5 33) nil]
+           (mapv :unknown-origin diagnostics)))
+    (is (= [(last diagnostics)] (diagnose typed {})))
+    (let [[required :as diagnostics] (diagnose "(ns example)\n(defn plus [{:keys! [n]}] (inc n))"
+                                               {:clojure "1.13.0-alpha11"})]
+      (is (= ["TSP210-01"] (mapv :code diagnostics)))
+      (is (= (origin "n" 2 22) (:unknown-origin required))))))
+
 (deftest diagnostics-only-check-keeps-the-same-report
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn clean [^String s] (clojure.string/trim s))

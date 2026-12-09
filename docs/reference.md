@@ -505,10 +505,13 @@ When `TSP210-01` includes the compatibility reason `unknown`, the JSON
 diagnostic includes `unknown-origin`. A known origin gives a `reason`,
 `symbol`, `file`, and `range`. The checker can trace a simple untyped parameter
 (`untyped-parameter`), including a `defmethod` parameter without an input
-contract. It can also trace a call with no available declaration or callable type
-(`missing-extern`, `missing-contract`, `unresolved-call`), or a skipped macro
-(`unsupported-macro`). Known origins follow values through sequence element
-reads and comparisons of homogeneous collection elements. It reports
+contract. It can locate a parameter field introduced by `:keys` or `:keys!`
+when the parameter pattern supplies the shape and leaves the field untyped
+(`untyped-destructured-field`). It can also trace a call with no available
+declaration or callable type (`missing-extern`, `missing-contract`,
+`unresolved-call`), or a skipped macro (`unsupported-macro`). Known origins
+follow values through sequence element reads and comparisons of homogeneous
+collection elements. It reports
 `{"reason":"unknown"}` when it cannot trace one source reliably, for example
 after joining values from different sources or when checking fixed positions
 requires a separate proof.

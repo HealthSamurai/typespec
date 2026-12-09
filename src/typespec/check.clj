@@ -21567,7 +21567,13 @@
                                (and class-name (= :sym (:op p)) (not= "java.lang.Object" class-name))
                                (bind c (:val p) ty :compiler-class class-name
                                      :hinted (not (t/primitives class-name)) :declaration p)
-                               :else (bind-pattern c p ty)))
+                               :else (bind-pattern c p
+                                                   (cond
+                                                     (nil? expected) (untyped-parameter c p ty)
+                                                     (and (identical? ty t/unknown)
+                                                          (= "java.lang.Object" class-name) (= :sym (:op p)))
+                                                     (unknown-at c p ty :java-object-parameter (:val p))
+                                                     :else ty))))
                            (dissoc ctx :recur-target :load-time? ::return-origins)
                            (map vector fixed types compiler-classes (cons extension-class (repeat nil))))
         actual (infer-body method-ctx body)

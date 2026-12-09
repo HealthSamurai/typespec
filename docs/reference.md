@@ -505,9 +505,11 @@ When `TSP210-01` includes the compatibility reason `unknown`, the JSON
 diagnostic includes `unknown-origin`. A known origin gives a `reason`,
 `file`, and `range`, plus `symbol` when it names a binding, reference, or
 call. The checker can trace a simple untyped parameter
-(`untyped-parameter`), including a `defmethod` parameter without an input
-contract. It can also locate a destructured parameter without an input type
-(`untyped-parameter-pattern`) or a rest parameter without an element type
+(`untyped-parameter`), including a `defmethod` or a protocol implementation
+without an input contract. A Java implementation parameter declared as
+`Object` can be traced when the checker has no more specific type
+(`java-object-parameter`). The checker can also locate a destructured parameter
+without an input type (`untyped-parameter-pattern`) or a rest parameter without an element type
 (`untyped-rest-element`). It can locate a parameter field introduced by `:keys` or `:keys!`
 when the parameter pattern supplies the shape and leaves the field untyped
 (`untyped-destructured-field`). An unknown field value in a `deftype` or

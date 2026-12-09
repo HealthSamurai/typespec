@@ -635,6 +635,7 @@
     :untyped-rest-element (str "no element type is known for rest parameter " symbol)
     :untyped-destructured-field (str "no field type is known for destructured parameter " symbol)
     :unknown-instance-field (str "the value type of field " symbol " is unknown in this implementation")
+    :java-object-parameter (str "the JVM parameter " symbol " is declared as Object")
     :missing-extern (str "external call " symbol " has no type declaration")
     :missing-extern-var (str "external Var " symbol " has no type declaration")
     :unknown-java-receiver (str "the receiver type for " symbol " is unknown")

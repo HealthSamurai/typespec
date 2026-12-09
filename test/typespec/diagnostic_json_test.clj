@@ -340,6 +340,32 @@
                        "candidate overloads of java.lang.Math.min give different return types"))
     (is (empty? (run typed)))))
 
+(deftest method-bodies-trace-unknown-input-bindings
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(defprotocol Measure (measure [this x]))\n"
+                    "(deftype MeasureType [] Measure (measure [_ x] (inc x) (dec x)))\n"
+                    "(defn measure-fn []\n"
+                    "  (reify java.util.function.Function\n"
+                    "    (apply [_ x] (inc x) (dec x))))")
+        typed (-> source
+                  (str/replace "(deftype"
+                               "(s/fdef measure :args (s/cat :this any? :x int?) :ret int?)\n(deftype")
+                  (str/replace "(apply [_ x] (inc x) (dec x))"
+                               "(apply [_ x] (if (int? x) (dec x) 0))"))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        sites (into [] (keep :unknown-origin) diagnostics)]
+    (is (= ["TSP430-03" "TSP210-01" "TSP210-01" "TSP210-01" "TSP210-01"] (mapv :code diagnostics)))
+    (is (= [:untyped-parameter :untyped-parameter :java-object-parameter :java-object-parameter]
+           (mapv :reason sites)))
+    (is (= (repeat 4 "x") (map :symbol sites)))
+    (is (= [3 3 6 6] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= (nth sites 0) (nth sites 1)))
+    (is (= (nth sites 2) (nth sites 3)))
+    (is (empty? (check typed)))))
+
 (deftest implementation-returns-trace-unknown-instance-fields
   (let [source (str "(ns example)\n"
                     "(definterface TextSource (^String readText []) (^String copyText []) (^long size []))\n"

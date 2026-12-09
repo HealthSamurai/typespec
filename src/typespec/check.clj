@@ -4800,9 +4800,10 @@
        (when (and (= :call kind) (= :trusted (:mode (guards/summary env full))))
          (coverage/trusted! ctx :trusted-guard)))
      (if (and (not (:private? resolved)) tracks-root? (not (root-initialized? ctx full initializers node)))
-       (do (when-not (contains? (:possible-bindings ctx) sym)
-             (report-unbound-var! ctx node full))
-           (assoc resolved :type t/unknown))
+       (assoc resolved :type (if (contains? (:possible-bindings ctx) sym)
+                               t/unknown
+                               (do (report-unbound-var! ctx node full)
+                                   (unknown-at ctx node t/unknown :possibly-unbound-var full))))
        (cond-> resolved
          (and (:type resolved) (:file origin))
          (update :type vary-meta assoc ::extern-origin (assoc origin :message "external declaration"))

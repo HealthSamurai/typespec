@@ -492,6 +492,24 @@
       (is (= ["TSP210-01" "TSP2305"] (mapv :code unknown)))
       (is (every? (comp nil? :unknown-origin) unknown)))))
 
+(deftest downstream-unknowns-point-to-possibly-unbound-var-reads
+  (let [source (str "(ns example)\n(declare amount fetch)\n"
+                    "(defn use-value [] (let [x amount] (inc x) (dec x)))\n"
+                    "(defn use-call [] (inc (fetch)))")
+        typed (str/replace source "(declare amount fetch)" "(def amount 42)\n(defn fetch [] 17)")
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        sites (into [] (keep :unknown-origin) diagnostics)]
+    (is (= {"TSP721-01" 2 "TSP210-01" 3} (frequencies (map :code diagnostics))))
+    (is (= (repeat 3 :possibly-unbound-var) (map :reason sites)))
+    (is (= ["example/amount" "example/amount" "example/fetch"] (mapv :symbol sites)))
+    (is (= (first sites) (second sites)))
+    (is (= (set (map :pos sites))
+           (into #{} (comp (filter #(= "TSP721-01" (:code %))) (map :pos)) diagnostics)))
+    (is (empty? (check typed)))))
+
 (deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
   (let [source (str/join "\n" ["(ns example)"
                                "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"

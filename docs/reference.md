@@ -536,6 +536,10 @@ value types of `s/map-of`. The checker attributes the diagnostic to that source
 only if the rest of the map satisfies the contract, which can be a map or a
 nilable map. It can also trace a shared source through nested maps and
 collections by inspecting up to 64 components and checking the whole structure.
+When a conditional returns different shapes, the checker can attribute the
+diagnostic to a shared source if every alternative satisfies the rest of the
+contract. It considers up to four sources and requires exactly one to explain
+the incomplete comparison.
 It reports
 `{"reason":"unknown"}` when it cannot trace one source reliably, for example
 after joining values from different sources.

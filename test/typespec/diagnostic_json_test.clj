@@ -609,6 +609,31 @@
     (is (= ["x" "x" "x" "x" nil nil "x"] (mapv :symbol sites)))
     (is (empty? (check typed)))))
 
+(deftest structured-alternatives-require-a-shared-unknown-origin
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(s/def ::n int?)\n"
+                    "(defn take-map {:t/sig '[(s/keys :req-un [::n]) :-> int?]} [m] (:n m))\n"
+                    "(defn take-rows {:t/sig '[(s/coll-of (s/keys :req-un [::n])) :-> int?]} [xs] (count xs))\n"
+                    "(defn joined [p x] (take-map (if p {:n x :extra 1} {:n x})))\n"
+                    "(defn one-known [p x] (take-map (if p {:n x :extra 1} {:n 0})))\n"
+                    "(defn conflicting [p x y] (take-map (if p {:n x :extra 1} {:n y})))\n"
+                    "(defn mismatch [p x] (take-map (if p {:n x :extra 1} {:b 0})))\n"
+                    "(defn nested [p x] (take-rows [(if p {:n x :extra 1} {:n x})]))\n"
+                    "(defn unrelated [p x y] (take-rows [{:n x :extra (if p {:a y} {:b y})}]))")
+        typed (-> source
+                  (str/replace "[p x]" "[p ^long x]")
+                  (str/replace "[p x y]" "[p ^long x ^long y]")
+                  (str/replace "{:b 0}" "{:n 0}"))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        sites (mapv :unknown-origin diagnostics)]
+    (is (= (repeat 6 "TSP210-01") (map :code diagnostics)))
+    (is (= [5 6 nil nil 9 10] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= ["x" "x" nil nil "x" "x"] (mapv :symbol sites)))
+    (is (empty? (check typed)))))
+
 (deftest fixed-collection-positions-require-one-unknown-origin
   (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
                                "(defn take-pair {:t/sig '[(s/tuple any? int?) :-> int?]} [items] (count items))"

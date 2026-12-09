@@ -408,6 +408,34 @@
       (is (= ["TSP210-01"] (mapv :code diagnostics)))
       (is (= (origin "n" 2 22) (:unknown-origin required))))))
 
+(deftest untyped-patterns-and-rest-elements-retain-their-origins
+  (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
+                               "(defn vector-item [[n]] (inc n))"
+                               "(defn map-item [{n :amount}] (inc n))"
+                               "(defn variadic [& args] (inc (first args)))"
+                               "(defn anonymous [] (fn [& args] (inc (first args))))"
+                               "(defmulti score (fn [kind & _] kind))"
+                               "(defmethod score :sum [_ & args] (inc (first args)))"])
+        typed (str (str/replace source "(fn [& args] (inc (first args))))"
+                                "((fn [& args] (inc (first args))) 1))") "\n"
+                   "(s/def ::amount int?)\n"
+                   "(s/fdef vector-item :args (s/cat :items (s/tuple int?)) :ret int?)\n"
+                   "(s/fdef map-item :args (s/cat :items (s/keys :req-un [::amount])) :ret int?)\n"
+                   "(s/fdef variadic :args (s/cat :items (s/+ int?)) :ret int?)\n"
+                   "(s/fdef score :args (s/cat :kind keyword? :items (s/+ int?)) :ret int?)")
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= [[:untyped-parameter-pattern nil 2] [:untyped-parameter-pattern nil 3]
+            [:untyped-rest-element "args" 4] [:untyped-rest-element "args" 5]
+            [:untyped-rest-element "args" 7]]
+           (mapv (fn [{:keys [unknown-origin]}]
+                   [(:reason unknown-origin) (:symbol unknown-origin) (get-in unknown-origin [:pos :row])])
+                 diagnostics)))
+    (is (empty? (check typed)))))
+
 (deftest diagnostics-only-check-keeps-the-same-report
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn clean [^String s] (clojure.string/trim s))

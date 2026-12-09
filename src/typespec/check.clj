@@ -418,7 +418,9 @@
 
 (defn- unknown-at [ctx node type reason symbol]
   (if (and (:pos node) (not (:synthetic node)))
-    (t/with-unknown-source type {:reason reason :file (get-in ctx [:file :file]) :pos (:pos node) :symbol (str symbol)})
+    (t/with-unknown-source type
+                           (cond-> {:reason reason :file (get-in ctx [:file :file]) :pos (:pos node)}
+                             symbol (assoc :symbol (str symbol))))
     type))
 
 (defn- located-unknown-result [type]
@@ -426,10 +428,21 @@
     (t/with-unknown-source t/unknown origin)
     t/unknown))
 
+(defn- untyped-input? [ctx param type]
+  (and (identical? type t/unknown) (not (:quiet ctx))
+       (not (env/tag-node param)) (not (:declared-parameter-type param))))
+
 (defn- untyped-parameter [ctx param type]
-  (if (and (identical? type t/unknown) (= :sym (:op param))
-           (not (:quiet ctx)) (not (env/tag-node param)) (not (:declared-parameter-type param)))
-    (unknown-at ctx param type :untyped-parameter (:val param))
+  (if (untyped-input? ctx param type)
+    (case (:op param)
+      :sym (unknown-at ctx param type :untyped-parameter (:val param))
+      (:map :vector) (unknown-at ctx param type :untyped-parameter-pattern nil)
+      type)
+    type))
+
+(defn- untyped-rest-element [ctx param type]
+  (if (and (= :sym (:op param)) (untyped-input? ctx param type))
+    (unknown-at ctx param type :untyped-rest-element (:val param))
     type))
 
 (def ^:private positional-origin-limit 64)
@@ -6359,7 +6372,8 @@
                     (apply t/union (mapcat #(concat (drop (count fixed) (:params %))
                                                    (when-let [r (:rest %)] [r])) contracts))
                     (or (:rest declared-rest) t/unknown)))
-        tail {:t :coll :kind :seq :of rest-of :min-count 1}
+        tail {:t :coll :kind :seq :min-count 1
+              :of (if contracts rest-of (untyped-rest-element ctx rest rest-of))}
         c (if rest
             (bind-pattern c rest (cond kwargs kwargs
                                        declared-rest (arity-body-tail c (count fixed) declared-rest)
@@ -21136,12 +21150,13 @@
 (defn- check-defn-body! [ctx v name params body declared implementation]
   (let [{:keys [env file]} ctx
         {:keys [fixed rest]} (env/split-params params)
+        inferred-inputs? (or (= :hints (:source v)) (:return-only? v))
         input-origin (contract-origin (when-not (:return-only? v) (or (:argument-contract v) (:contract v)))
                                       "parameter contract")
         body-ctx (reduce (fn [c [i p ty]]
                            (let [sites (or input-origin (get (::env/precondition-origins (meta declared)) i))
                                  ty (env/parameter-body-type ty)
-                                 ty (if (and (empty? sites) (or (= :hints (:source v)) (:return-only? v)))
+                                 ty (if (and (empty? sites) inferred-inputs?)
                                       (untyped-parameter c p ty)
                                       ty)
                                  bound (dissoc (bind-pattern (assoc c ::expected-origins sites ::declared-hint? (empty? sites)) p ty)
@@ -21154,7 +21169,11 @@
                     (cond
                       (and (:kwargs declared) (= :map (:op rest))) (:kwargs declared)
                       (:tail declared) (:tail declared)
-                      (:rest declared) (arity-body-tail ctx (count fixed) declared)
+                      (:rest declared) (arity-body-tail
+                                        ctx (count fixed)
+                                        (cond-> declared
+                                          (and inferred-inputs? (empty? input-origin))
+                                          (update :rest #(untyped-rest-element ctx rest %))))
                       :else t/unknown))
         body-ctx (if rest (bind-pattern body-ctx rest rest-type) body-ctx)
         {ret-tag :tag ret-hint :type} (env/return-hint file name params)
@@ -21470,7 +21489,8 @@
                                              (if (= :map (:op rest))
                                                (or (:kwargs expected) (env/pattern-type env file rest))
                                                (or (:tail expected)
-                                                   (t/union t/nil-t (assoc (coll-of :seq t/unknown) :min-count 1)))))
+                                                   (t/union t/nil-t (assoc (coll-of :seq (untyped-rest-element ctx rest t/unknown))
+                                                                           :min-count 1)))))
                                method-ctx)
                   actual (infer-body method-ctx body)
                   position (or (last body) params)]]

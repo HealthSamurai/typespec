@@ -10190,12 +10190,12 @@
                             {:reason (if multimethod :missing-multimethod-signature :missing-source-var-type)
                              :file file :pos pos :symbol (str sym)}))))
 
-(defn- untyped-dynamic-var [ctx sym]
+(defn- untyped-dynamic-var [ctx sym type]
   (let [env (:env ctx)]
     (when (get-in env [:var-declarations sym :dynamic?])
       (let [{:keys [file pos]} (env/unique-var-initializer env sym)]
         (when (and file pos)
-          (t/with-unknown-source t/unknown
+          (t/with-unknown-source type
                                  {:reason :untyped-dynamic-var :file file :pos pos :symbol (str sym)}))))))
 
 (defn- known-var-value [ctx node sym]
@@ -10219,9 +10219,13 @@
   ([ctx node member fallback]
    (when (and (:var-symbols member) (not (:guards-disabled? ctx)))
      (let [opaque-read? (= :unknown (:t fallback))
-           value (apply t/union (map #(or (known-var-value ctx node %)
-                                          (when opaque-read? (untyped-source-var ctx % t/unknown))
-                                          t/unknown)
+           value (apply t/union (map (fn [sym]
+                                      (or (known-var-value ctx node sym)
+                                          (when opaque-read?
+                                            (or (when-let [value (untyped-dynamic-var ctx sym t/unknown)]
+                                                  (when-not (probe ctx #(lookup-var-type % sym)) value))
+                                                (untyped-source-var ctx sym t/unknown)))
+                                          t/unknown))
                                      (:var-symbols member)))]
        (if (= :unknown (:t value))
          (when (and opaque-read? (t/unknown-source value))
@@ -23294,7 +23298,9 @@
                                  (= (namespace full) (str (:ns file))) :unresolved-call
                                  :else :missing-contract)
                     result (t/unknown-from reason)
-                    located (or (when-not private? (untyped-source-var ctx full result))
+                    located (or (when-not private?
+                                  (or (untyped-dynamic-var ctx full result)
+                                      (untyped-source-var ctx full result)))
                                 (unknown-at ctx h result reason (if (qualified-symbol? resolved) full sym)))]
                 (when (and (= :missing-extern reason)
                            (#{:warning :error} (get-in ctx [:opts :levels 'TSP711-02])))
@@ -23375,7 +23381,7 @@
                          (cond-> (or type
                                      (untyped-core-function-value ctx node sym)
                                      (when-not private?
-                                       (or (untyped-dynamic-var ctx sym)
+                                       (or (untyped-dynamic-var ctx sym t/unknown)
                                            (untyped-source-var ctx sym t/unknown)))
                                      (untyped-external-var ctx node sym))
                            (and (= :fn (:t type)) (:parts entry)

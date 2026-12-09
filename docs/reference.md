@@ -526,10 +526,10 @@ defined in the checked source, an unknown value or call result can point to its 
 return contract for the called arity can point to its declaration
 (`missing-protocol-return-contract`). If a Var may be unbound, downstream
 diagnostics can trace to the same read that reports `TSP721-01`
-(`possibly-unbound-var`). A direct read of a dynamic Var without a known
+(`possibly-unbound-var`). A read of a dynamic Var without a known
 value type can point to its declaration (`untyped-dynamic-var`). Reads
-through `var-get` and `deref` can also retain
-these origins when the Var is known. For Java
+through `var-get` and `deref` can also retain these origins when the Var is
+known. For Java
 interop, the checker can trace the origin of an unknown receiver or point to
 the member access (`unknown-java-receiver`). It can also show when candidate
 overloads give different return types (`ambiguous-java-return`) or when a JVM

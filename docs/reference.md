@@ -510,7 +510,9 @@ contract. It can also locate a destructured parameter without an input type
 (`untyped-parameter-pattern`) or a rest parameter without an element type
 (`untyped-rest-element`). It can locate a parameter field introduced by `:keys` or `:keys!`
 when the parameter pattern supplies the shape and leaves the field untyped
-(`untyped-destructured-field`). It can also trace a call with no available
+(`untyped-destructured-field`). An unknown field value in a `deftype` or
+`defrecord` method can point to the field declaration
+(`unknown-instance-field`). The checker can also trace a call with no available
 declaration or callable type (`missing-extern`, `missing-contract`,
 `unresolved-call`), an external Var reference with no available declaration
 (`missing-extern-var`), or a skipped macro (`unsupported-macro`). For Java

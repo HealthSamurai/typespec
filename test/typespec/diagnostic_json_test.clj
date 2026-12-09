@@ -340,6 +340,33 @@
                        "candidate overloads of java.lang.Math.min give different return types"))
     (is (empty? (run typed)))))
 
+(deftest implementation-returns-trace-unknown-instance-fields
+  (let [source (str "(ns example)\n"
+                    "(definterface TextSource (^String readText []) (^String copyText []) (^long size []))\n"
+                    "(deftype TypeSource [^String text ^long n] TextSource\n"
+                    "  (readText [_] text)\n"
+                    "  (copyText [_] (let [value text] value))\n"
+                    "  (size [_] n))\n"
+                    "(defrecord RecordSource [text] TextSource\n"
+                    "  (readText [_] text)\n"
+                    "  (copyText [_] (if (string? text) text \"\"))\n"
+                    "  (size [_] 0))")
+        typed (-> source
+                  (str/replace "(readText [_] text)" "(readText [_] (if (string? text) text \"\"))")
+                  (str/replace "(let [value text] value)"
+                               "(let [value text] (if (string? value) value \"\"))"))
+        check (fn [text]
+                (check/check-files [(parse/parse-string "example.clj" text)]
+                                   {::check/diagnostics-only true :strict-nil true}))
+        diagnostics (:diagnostics (check source))
+        sites (mapv :unknown-origin diagnostics)]
+    (is (= (repeat 3 "TSP210-01") (map :code diagnostics)))
+    (is (= (repeat 3 :unknown-instance-field) (map :reason sites)))
+    (is (= (repeat 3 "text") (map :symbol sites)))
+    (is (= [3 3 7] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= (first sites) (second sites)))
+    (is (empty? (:diagnostics (check typed))))))
+
 (deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
   (let [source (str/join "\n" ["(ns example)"
                                "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"

@@ -21879,7 +21879,9 @@
             (let [class-name (env/hint-class (:file c) (env/tag-node field))
                   primitive? (t/primitives class-name)]
               (bind c (:val field)
-                    (if primitive? (java-implementation-input class-name) t/unknown)
+                    (if primitive?
+                      (java-implementation-input class-name)
+                      (unknown-at c field t/unknown :unknown-instance-field (:val field)))
                     :compiler-class class-name
                     :hinted (and class-name (not primitive?)) :declaration field)))
           ctx (:children fields)))

@@ -451,7 +451,7 @@
     (unknown-at ctx param type :untyped-rest-element (:val param))
     type))
 
-(def ^:private positional-origin-limit 64)
+(def ^:private structured-origin-limit 64)
 
 (defn- unknown-leaf-origin [type]
   (when (= :unknown (:t type)) (t/unknown-source type)))
@@ -460,7 +460,7 @@
   (let [source-items (:items actual)
         target-items (:items expected)
         size (max (count source-items) (count target-items))]
-    (when (and (<= 1 size positional-origin-limit)
+    (when (and (<= 1 size structured-origin-limit)
                (or (nil? source-items) (nil? target-items) (= (count source-items) (count target-items))))
       ;; An ordinary subtype check can stop at the first unproved position.
       ;; Check the remaining positions before attributing the diagnostic.
@@ -480,7 +480,7 @@
 (defn- collection-unknown-origin [env actual expected]
   (let [items (:items actual)
         element-origin (when-not items (unknown-leaf-origin (:of actual)))]
-    (when (or element-origin (and items (<= (count items) positional-origin-limit)
+    (when (or element-origin (and items (<= (count items) structured-origin-limit)
                                 (some unknown-leaf-origin items)))
       (let [expected (t/resolve-t env expected)]
         (when (= :coll (:t expected))
@@ -488,12 +488,33 @@
             (positional-unknown-origin env actual expected)
             element-origin))))))
 
+(defn- map-field-unknown-origin [env actual expected]
+  (let [{:keys [req opt]} actual]
+    (when (<= (+ (count req) (count opt)) structured-origin-limit)
+      (let [[origin other] (distinct (keep unknown-leaf-origin (concat (vals req) (vals opt))))]
+        (when (and origin (nil? other) (#{:map :map-of} (:t (t/resolve-t env expected))))
+          ;; Recheck the whole map with only these field types admitted.
+          ;; A different unproved constraint or a later mismatch leaves no single cause.
+          (let [admit-fields (fn [fields]
+                               (reduce-kv (fn [result key value]
+                                            (if (= origin (unknown-leaf-origin value))
+                                              (assoc result key t/any)
+                                              result))
+                                          fields fields))
+                probe (cond-> actual
+                        (seq req) (update :req admit-fields)
+                        (seq opt) (update :opt admit-fields))]
+            (when (= :proved (:status (t/sub-result env probe expected)))
+              origin)))))))
+
 (defn- compatibility-unknown-origin [ctx actual expected reasons]
   (when (and (contains? reasons :unknown) (not coverage/*state*))
     (case (:t actual)
       :unknown (t/unknown-source actual)
       :coll (when (= #{:unknown} reasons)
               (collection-unknown-origin (:env ctx) actual expected))
+      :map (when (= #{:unknown} reasons)
+             (map-field-unknown-origin (:env ctx) actual expected))
       nil)))
 
 (defn- incomplete-problem [ctx actual expected {:keys [reasons]}]

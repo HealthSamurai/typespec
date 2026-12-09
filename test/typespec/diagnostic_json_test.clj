@@ -758,6 +758,43 @@
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
+(deftest get-locates-unresolved-computed-map-keys
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(def limits {:small 10 :large 20})\n"
+                    "(defn row {:t/sig '[keyword? :-> any?]} [role]\n"
+                    "  (let [n (get limits role 0)]\n"
+                    "    (odd? n)\n"
+                    "    (even? n)))\n"
+                    "(defn untyped-values {:t/sig '[map? keyword? :-> any?]} [m role]\n"
+                    "  (odd? (get m role 0)))\n"
+                    "(defn expression {:t/sig '[string? :-> any?]} [name]\n"
+                    "  (odd? (get limits (keyword name) 0)))\n"
+                    "(defn fallback {:t/sig '[keyword? t/unknown :-> any?]} [role default]\n"
+                    "  (odd? (get limits role default)))\n"
+                    "(defn opaque {:t/sig '[t/unknown keyword? :-> any?]} [m role]\n"
+                    "  (odd? (get m role 0)))")
+        typed (-> source
+                  (str/replace "get limits role" "get limits :small")
+                  (str/replace "get limits (keyword name)" "get limits :small")
+                  (str/replace "map? keyword?" "(s/map-of keyword? int?) keyword?")
+                  (str/replace "t/unknown keyword?" "(s/map-of keyword? int?) keyword?")
+                  (str/replace "keyword? t/unknown" "keyword? int?"))
+        diagnose (fn [program]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "example.clj" program)]
+                                                          {::check/diagnostics-only true :strict-nil true}))))
+        key-origin (fn [row col]
+                     {:reason :unresolved-map-path-key :file "example.clj" :symbol "role"
+                      :range {:start [row col] :end [row (+ col 4)]}})
+        expression-origin {:reason :unresolved-map-path-key :file "example.clj"
+                           :range {:start [10 21] :end [10 35]}}
+        diagnostics (diagnose source)]
+    (is (= (repeat 6 "TSP210-01") (map :code diagnostics)))
+    (is (= [(key-origin 4 23) (key-origin 4 23) (key-origin 8 16) expression-origin
+            {:reason :unknown} {:reason :unknown}]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (diagnose typed)))))
+
 (deftest numeric-map-paths-locate-the-first-unknown-key
   (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
                     "(defn amount {:t/sig '[map? :-> any?]} [m]\n"

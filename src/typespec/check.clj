@@ -11898,7 +11898,7 @@
     (located-unknown-result source)
     t/unknown))
 
-(defn- read-map-of [ctx source key-type not-found]
+(defn- read-map-of [ctx source key-type not-found & [computed-key]]
   (let [env (:env ctx)
         members (t/members env source)
         key-members (t/members env key-type)
@@ -11925,7 +11925,13 @@
       (t/with-assumption
        (apply t/union not-found values)
        (or (t/assumption source) (t/assumption key-type)))
-      (unknown-lookup-result source not-found))))
+      (let [fallback (unknown-lookup-result source not-found)]
+        (if (and computed-key
+                 (case (:t source) :map true :prim (= :map (:name source)) false)
+                 (not (#{:any :unknown} (:t (t/resolve-t env not-found)))))
+          (unknown-at ctx computed-key fallback :unresolved-map-path-key
+                      (when (= :sym (:op computed-key)) (:val computed-key)))
+          fallback)))))
 
 (defn- read-literal-map-key [ctx source k not-found site]
   (let [{:keys [status type]} (lookup-key ctx source k nil (when-not (#{:unknown :any} (:t not-found)) site))]
@@ -12254,7 +12260,8 @@
         (and open-map-key (not (#{:unknown :any} (:t (t/resolve-t env not-found)))))
         (unknown-map-key-value ctx key-node (first open-map-key))
 
-        :else (read-map-of ctx source key-type not-found)))))
+        :else (read-map-of ctx source key-type not-found
+                           (when-not (or open-map-key (literal-node? key-node)) key-node))))))
 
 (defn- java-map-get-step [ctx member key-type]
   (or (java-map-content-lookup ctx member key-type)

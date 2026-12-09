@@ -510,7 +510,9 @@ when the parameter pattern supplies the shape and leaves the field untyped
 (`untyped-destructured-field`). It can also trace a call with no available
 declaration or callable type (`missing-extern`, `missing-contract`,
 `unresolved-call`), or a skipped macro (`unsupported-macro`). Known origins
-follow values through sequence element reads and key lookups. Collection
+follow values through sequence element reads and key lookups. Checks for
+`comp` and `partial` can show where an unknown function or composition
+input came from. Collection
 comparisons can trace homogeneous elements and collections with up to 64 fixed
 positions. For these positions, the checker attributes the diagnostic when
 all unproved positions point to one source. It reports

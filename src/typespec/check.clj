@@ -6809,10 +6809,11 @@
     (when (and (= :fn (:t ty)) (seq (:arities ty)) (not-any? :kwargs (:arities ty)))
       ty)))
 
-(defn- unchecked-hof! [ctx node label reason]
-  (report! ctx node "TSP210-01" (str label " (" (name reason) ")")
-           :severity (if (:strict (:opts ctx)) :error :warning)
-           :reasons #{reason}))
+(defn- unchecked-hof! [ctx node label reason & [origin]]
+  (apply report! ctx node "TSP210-01" (str label " (" (name reason) ")")
+         :severity (if (:strict (:opts ctx)) :error :warning)
+         :reasons #{reason}
+         (when (and origin (= :unknown reason) (not coverage/*state*)) [:unknown-origin origin])))
 
 (defn- record-member? [env member]
   (or (:record member) (source-record-member? env member)))
@@ -6835,7 +6836,8 @@
               (#{:string :int :double :number :boolean} (:name (if (= :lit (:t ty)) (t/lit-prim (:val ty)) ty))))
         (report! ctx node "TSP2345" (str label " expects a function, got " (t/show ty)))
         (unchecked-hof! ctx node (str label ": function signature not checked")
-                        (if (= :unknown (:t ty)) :unknown :unsupported-function))))))
+                        (if (= :unknown (:t ty)) :unknown :unsupported-function)
+                        (unknown-leaf-origin ty))))))
 
 (defn- disjoint-scalars? [env a b]
   (let [scalar (fn [ty]
@@ -6861,7 +6863,8 @@
     (loop [[a & more] fits returns [] unchecked #{}]
       (cond
         (= :never (:t input)) {:type t/never}
-        (nil? a) {:reasons unchecked}
+        (nil? a) (cond-> {:reasons unchecked}
+                   (contains? unchecked :unknown) (assoc :unknown-origin (unknown-leaf-origin input)))
         :else
         (let [expected (param a)
               result (t/sub-result env input expected)]
@@ -6885,7 +6888,10 @@
       (if-let [failure (first (remove :type parts))]
         (when-not (:reported? failure)
           (if-let [reason (first (sort (:reasons failure)))]
-            (unchecked-hof! ctx stage "comp: input compatibility not checked" reason)
+            (let [origin (:unknown-origin failure)]
+              (unchecked-hof! ctx stage "comp: input compatibility not checked" reason
+                              (when (and origin (every? #(or (:type %) (= origin (:unknown-origin %))) parts))
+                                origin)))
             (report! ctx stage "TSP2345"
                      (str "comp: " (show-ref ctx input) " is not accepted by " (t/show ftype)))))
         (apply t/union (map :type parts))))

@@ -275,6 +275,30 @@
            (mapv (fn [{:keys [code unknown-origin]}] [code (:reason unknown-origin) (:symbol unknown-origin)]) diagnostics)))
     (is (empty? (check definition definition)))))
 
+(deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
+  (let [source (str/join "\n" ["(ns example)"
+                               "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"
+                               "(defn missing [f] (comp one f) (partial f 7))"
+                               "(defn compose-output [x] (comp one (fn [_] x)))"
+                               "(defn ambiguous [f g p] (comp one (if p f g)))"
+                               "(defn bad [] (partial \"wrong\" 1))"])
+        typed (-> source
+                  (str/replace "missing [f]" "missing {:t/sig '[[int? :-> int?] :-> t/unknown]} [f]")
+                  (str/replace "compose-output [x]" "compose-output [^long x]")
+                  (str/replace "ambiguous [f g p]"
+                               "ambiguous {:t/sig '[[int? :-> int?] [int? :-> int?] boolean? :-> t/unknown]} [f g p]"))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)]
+    (is (= ["TSP210-01" "TSP210-01" "TSP210-01" "TSP210-01" "TSP2345"] (mapv :code diagnostics)))
+    (is (= [["f" 3] ["f" 3] ["x" 4] nil nil]
+           (mapv (fn [{:keys [unknown-origin]}]
+                   (when unknown-origin [(:symbol unknown-origin) (get-in unknown-origin [:pos :row])]))
+                 diagnostics)))
+    (is (= [(last diagnostics)] (check typed)))
+    (is (empty? (check (str/replace typed "\"wrong\"" "one"))))))
+
 (deftest unknown-map-reads-retain-the-receiver-origin
   (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
         body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"

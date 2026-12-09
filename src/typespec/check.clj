@@ -12321,7 +12321,7 @@
           (checked-get ctx m k mty key-type not-found)
           t/unknown)))))
 
-(defn- numeric-path-value [ctx members key]
+(defn- numeric-path-value [ctx members node key]
   (let [env (:env ctx)
         vector-type (t/prim :vector)]
     (apply t/union
@@ -12341,9 +12341,15 @@
                           (get (:opt member) key)
                           (if-let [index-type (:map-index member)]
                             (or (t/map-of-entry env index-type key) t/never)
-                            (if (:complete-keys? member) t/never t/unknown)))
+                            (cond
+                              (:complete-keys? member) t/never
+                              (:inferred member) (unknown-map-key-value ctx node key)
+                              :else t/unknown)))
                  :map-of (read-map-of ctx member (t/lit key) t/never)
-                 :prim (if (#{:map :coll} (:name member)) t/unknown t/never)
+                 :prim (case (:name member)
+                         :map (unknown-map-key-value ctx node key)
+                         :coll t/unknown
+                         t/never)
                  :any t/any
                  :unknown (located-unknown-result member)
                  (:class :var :rigid :ivar) t/unknown
@@ -12355,7 +12361,7 @@
 (defn- non-set-path-step [ctx source node value]
   (if (number? value)
     (let [members (t/members (:env ctx) source)]
-      {:type (numeric-path-value ctx members value)
+      {:type (numeric-path-value ctx members node value)
        :optional? (not (every? (fn [member]
                                  (or (and (= :map (:t member)) (contains? (:req member) value))
                                      (and (indexed-get-source? member)

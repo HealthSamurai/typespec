@@ -666,6 +666,36 @@
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
+(deftest numeric-map-paths-locate-the-first-unknown-key
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(defn amount {:t/sig '[map? :-> any?]} [m]\n"
+                    "  (odd? (get-in m [42] 0)))\n"
+                    "(defn nested {:t/sig '[map? :-> any?]} [m]\n"
+                    "  (let [v (get-in {:items m} [:items 42 :amount] 0)]\n"
+                    "    (odd? v)\n"
+                    "    (even? v)))\n"
+                    "(defn fallback {:t/sig '[map? t/unknown :-> any?]} [m v]\n"
+                    "  (odd? (get-in m [42] v)))\n"
+                    "(defn ambiguous [m v]\n"
+                    "  (odd? (get-in m [42] v)))")
+        typed (-> source
+                  (str/replace "map?" "(s/map-of int? int?)")
+                  (str/replace "[:items 42 :amount]" "[:items 42]")
+                  (str/replace "t/unknown :->" "int? :->")
+                  (str/replace "ambiguous [m v]" "ambiguous {:t/sig '[(s/map-of int? int?) int? :-> any?]} [m v]"))
+        diagnose (fn [program]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "example.clj" program)]
+                                                          {::check/diagnostics-only true :strict-nil true}))))
+        origin (fn [row col]
+                 {:reason :unknown-map-key :file "example.clj" :symbol "42"
+                  :range {:start [row col] :end [row (+ col 2)]}})
+        diagnostics (diagnose source)]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= [(origin 3 20) (origin 5 38) (origin 5 38) {:reason :unknown} {:reason :unknown}]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (diagnose typed)))))
+
 (deftest uncertain-arithmetic-results-require-one-unknown-source
   (let [source (str "(ns example)\n"
                     "(defn repeat-origin [x] (odd? (+ x x)))\n"

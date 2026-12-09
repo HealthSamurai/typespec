@@ -687,6 +687,39 @@
         (is (nil? (get-in declared [:unknown-summary :missing-external-declarations]))))
       (finally (doseq [item (reverse (file-seq root))] (.delete item))))))
 
+(deftest unknown-summary-groups-skipped-macros-across-files
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-macro-summary-" (make-array java.nio.file.attribute.FileAttribute 0)))
+        labels (io/file root "src/labels.clj")
+        run (fn [format opts]
+              (with-out-str (#'main/check-cli root ["src"] format opts nil)))
+        read-report (fn [output] (json/read-str output :key-fn keyword))
+        expected [{:symbol "labels/label" :count 3 :locations 2}]]
+    (try
+      (io/make-parents labels)
+      (spit labels "(ns labels)
+(defmacro label [text] `(str ~text))
+(defmacro once [text] `(str ~text))")
+      (spit (io/file root "src/first.clj") "(ns first (:require [labels :as l]))
+(defn repeated [] (let [text (l/label \"hello\")] (subs text 0) (subs text 1)))
+(defn one-site [] (let [text (l/once \"hello\")] (subs text 0) (subs text 1)))")
+      (spit (io/file root "src/second.clj") "(ns second (:require [labels :as translation]))
+(defn elsewhere [] (subs (translation/label \"world\") 0))
+(defn unrelated [label] (subs label 0))")
+      (let [summary (:unknown-summary (read-report (run {:json true} {})))
+            sarif (read-report (run {:sarif true} {}))
+            suppressed (read-report (run {:json true} {:suppress-warnings {'TSP210-01 #{:unknown}}}))
+            contract {:shape :expression-args :sig '[string? :-> string?]}
+            declared (read-report (run {:json true} {:macro-contracts {'labels/label contract 'labels/once contract}}))]
+        (is (= 6 (:diagnostics summary)))
+        (is (= expected (:skipped-macros summary)))
+        (is (= expected (get-in sarif [:runs 0 :properties :unknown-summary :skipped-macros])))
+        (is (str/includes? (run {} {}) "labels/label  3 diagnostic(s) at 2 location(s)."))
+        (is (nil? (:unknown-summary suppressed)))
+        (is (= 1 (get-in declared [:unknown-summary :diagnostics])))
+        (is (nil? (get-in declared [:unknown-summary :skipped-macros]))))
+      (finally (doseq [item (reverse (file-seq root))] (.delete item))))))
+
 (deftest unknown-map-reads-retain-the-receiver-origin
   (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
         body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"

@@ -879,9 +879,9 @@
 (defn- source-coverage->json [coverage]
   (update coverage :gaps (partial mapv positioned->json)))
 
-(defn- repeated-external-declarations [origins]
+(defn- repeated-origin-symbols [origins origin?]
   (->> origins
-       (filter #(#{:missing-extern :missing-extern-var} (:reason %)))
+       (filter origin?)
        (group-by :symbol)
        (keep (fn [[symbol entries]]
                (let [locations (count (into #{} (map (juxt :file :pos)) entries))]
@@ -889,6 +889,9 @@
                    {:symbol symbol :count (transduce (map :count) + entries) :locations locations}))))
        (sort-by (juxt (comp - :count) :symbol))
        vec))
+
+(defn- skipped-macro-origin? [{:keys [reason symbol]}]
+  (and (= :unsupported-macro reason) symbol (pos? (or (str/index-of symbol "/") -1))))
 
 (defn- unknown-summary [diagnostics]
   (let [counts (frequencies (keep diagnostic-unknown-origin diagnostics))]
@@ -898,11 +901,13 @@
                          (sort-by (juxt (comp - :count) :file (comp :row :pos) (comp :col :pos)
                                         (comp :end-row :pos) (comp :end-col :pos) :reason :symbol))
                          vec)
-            declarations (repeated-external-declarations origins)]
+            declarations (repeated-origin-symbols origins #(#{:missing-extern :missing-extern-var} (:reason %)))
+            skipped-macros (repeated-origin-symbols origins skipped-macro-origin?)]
         (cond-> {:diagnostics (reduce + (vals counts))
                  :unlocated (get counts unlocated-unknown 0)
                  :origins origins}
-          (seq declarations) (assoc :missing-external-declarations declarations))))))
+          (seq declarations) (assoc :missing-external-declarations declarations)
+          (seq skipped-macros) (assoc :skipped-macros skipped-macros))))))
 
 (defn- unknown-summary->json [summary]
   (update summary :origins (partial mapv positioned->json)))
@@ -925,7 +930,15 @@
   (doseq [{:keys [file pos reason]} gaps]
     (println (str "  " file (when (:row pos) (str ":" (:row pos) ":" (:col pos))) " (" (name reason) ")"))))
 
-(defn- print-unknown-summary [{:keys [diagnostics unlocated origins missing-external-declarations]}]
+(defn- print-origin-symbols [entries heading label]
+  (when (seq entries)
+    (println heading)
+    (doseq [{:keys [symbol count locations]} (take 5 entries)]
+      (println (format "  %s  %d diagnostic(s) at %d location(s)." symbol count locations)))
+    (when (> (count entries) 5)
+      (println (format "  %d more %s. See --json for all groups." (- (count entries) 5) label)))))
+
+(defn- print-unknown-summary [{:keys [diagnostics unlocated origins missing-external-declarations skipped-macros]}]
   (let [repeated (filterv #(> (:count %) 1) origins)
         shown (take 5 repeated)]
     (println (format "Unknown types. %d diagnostic(s), %d known origin(s), %d diagnostic(s) with unknown origin."
@@ -934,13 +947,9 @@
       (println (format "  %s:%d:%d  %d diagnostic(s), %s" file (:row pos) (:col pos) count (unknown-description origin))))
     (when (> (count repeated) (count shown))
       (println (format "  %d more repeated origin(s). See --json for all groups." (- (count repeated) (count shown)))))
-    (when (seq missing-external-declarations)
-      (println "Missing declarations for external Vars used in multiple locations.")
-      (doseq [{:keys [symbol count locations]} (take 5 missing-external-declarations)]
-        (println (format "  %s  %d diagnostic(s) at %d location(s)." symbol count locations)))
-      (when (> (count missing-external-declarations) 5)
-        (println (format "  %d more missing external declaration(s). See --json for all groups."
-                         (- (count missing-external-declarations) 5)))))))
+    (print-origin-symbols missing-external-declarations "Missing declarations for external Vars used in multiple locations."
+                          "missing external declaration(s)")
+    (print-origin-symbols skipped-macros "Skipped macros used in multiple locations." "skipped macro(s)")))
 
 (defn- check-sarif [root status res]
   (let [ds (:diagnostics res)

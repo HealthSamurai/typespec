@@ -2,7 +2,7 @@
 
 > 🇬🇧 English · 🇷🇺 [Русский](README.ru.md)
 >
-> Status: **a design and a working prototype** (about 2,000 lines, see [Try it](#try-it)). This page holds the design decisions. Details are in [docs/reference.md](docs/reference.md), implementation and milestones in [PLAN.md](PLAN.md).
+> Try the [CLI](#try-it) or see [the reference](docs/reference.md) for supported forms and configuration.
 
 Typespec checks Clojure code before it runs, the way `tsc` checks TypeScript. It starts from what the code already has: `s/def` for data, `s/fdef` for function signatures, type hints, `:pre` conditions and Java classes. Nothing is added at runtime.
 
@@ -89,8 +89,10 @@ use `:paths []` in `typespec.edn`. [Check output and exit codes](docs/reference.
 
 Use the origin notes on `TSP210-01` to find where a parameter needs a type,
 a dependency needs a declaration, or a skipped macro needs a checker rule.
-Several warnings can come from the same source. The summary groups them by
-location so one change can address several use sites.
+The summary groups warnings by origin and ranks missing external declarations
+and skipped macros that affect multiple locations. Configure external signatures
+with `:externs` or `:extern-resources`, and supported macro forms with
+`:macro-contracts`. [Configuration](docs/reference.md#7-configuration)
 
 For Java types and declaration resources supplied by a Clojure CLI project's
 dependencies, run from that project with its classpath.
@@ -157,7 +159,7 @@ regressions. [Configuration](docs/reference.md#7-configuration)
 
 **Also implemented:** bounded rank-1 generics (`t/all`), contextual callbacks, named refs and structural map constraints; local EDN extern declarations; opt-in binding-body macro contracts without macro expansion. See [solver usage](docs/solver-usage.md) and the verified [context-clj HTTP + PostgreSQL example](examples/context-web-pg/README.md).
 
-**Type declarations:** the 64 built-in signatures now live in `resources/typespec/types/clojure/core.edn` (51) and `string.edn` (13). `core_types.clj` loads them strictly through the classpath; there is no second signature table. Users can supply the same EDN format through `:externs ["types/vendor.edn"]`. Explicit user declarations from JAR resources are planned, not implemented. See [declaration files and distribution](docs/type-declarations.md) and the [clojure.string audit](docs/clojure-string-audit.md).
+**Type declarations** use the same EDN format as the built-in signatures under `resources/typespec/types/`. Use `:externs ["types/vendor.edn"]` for local files and `:extern-resources ["vendor/types.edn"]` for resources on the checker's classpath. [Declaration files and distribution](docs/type-declarations.md)
 
 **Regression checks.** `clojure -M:test` runs the checker suites, golden files, CLI checks, and the positive and negative static checks for [context-web-pg](examples/context-web-pg/README.md). With `JAVA_HOME` set to a JDK 25 or newer, run the acceptance checks on pinned upstream sources:
 

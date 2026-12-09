@@ -583,11 +583,15 @@ after joining values from different sources.
 
 `unknown-summary` counts visible unknown diagnostics, lists their known
 origins with a `count` per location, and reports the number `unlocated`.
-`missing-external-declarations` groups missing external Vars by qualified
-symbol when a declaration affects more than one location. Each entry has a
-diagnostic `count` and a count of distinct `locations`.
+`missing-external-declarations` groups missing external Vars and `skipped-macros`
+groups skipped macros by qualified symbol when they affect more than one
+location. Each entry has a diagnostic `count` and a count of distinct
+`locations`. Use `:macro-contracts` to describe supported macro forms.
+For example, a macro that evaluates its arguments and returns a string can
+use `{:shape :expression-args :sig [string? & any? :-> string?]}` when it
+requires a string as its first argument.
 The text report prints notes at known origins and lists up to five repeated
-origins and five missing external declarations in the summary. SARIF
+origins, five missing external declarations, and five skipped macros in the summary. SARIF
 includes the origin as a related location and
 carries the summary in the run's `properties`. Diagnostic IDs, severities,
 and `reasons` keep their usual meaning for baseline and warning filters.

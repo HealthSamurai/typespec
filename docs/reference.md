@@ -535,6 +535,8 @@ without a known value type for the key can point to that key
 (`unknown-map-key`), including when a guard establishes that the key's value
 is present, `get` reads a known non-keyword key from a `map?` value, or a
 numeric step in `get-in` reads a key from an open map.
+When `get-in` cannot resolve a computed key on a known map, it can point to
+that path step (`unresolved-map-path-key`).
 A check for `Sequential` can preserve the source of an unknown
 value while narrowing its JVM type. An unknown arithmetic result can point to
 an operand's origin when all still-possible overloads depend on that same

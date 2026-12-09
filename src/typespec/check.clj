@@ -12429,7 +12429,13 @@
                                          (computed-path-step ctx current (or key path) key-type))]
           (recur (t/with-assumption type (or (t/assumption current) (t/assumption key-type)))
                  more (or missing? optional?))
-          (unknown-lookup-result current not-found)))
+          (let [fallback (unknown-lookup-result current not-found)]
+            (if (and key
+                     (case (:t current) :map true :prim (= :map (:name current)) false)
+                     (not (#{:any :unknown} (:t (t/resolve-t (:env ctx) not-found)))))
+              (unknown-at ctx key fallback :unresolved-map-path-key
+                          (when (= :sym (:op key)) (:val key)))
+              fallback))))
       (if missing? (t/union ty not-found) ty))))
 
 (defn- path-key-nodes [path]

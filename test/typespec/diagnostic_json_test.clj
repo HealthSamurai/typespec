@@ -696,6 +696,39 @@
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
+(deftest get-in-locates-unresolved-computed-map-keys
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(s/def ::limit int?)\n"
+                    "(def models {\"a\" {:limit 4} \"b\" {:limit 8}})\n"
+                    "(defn model-limit {:t/sig '[string? :-> any?]} [model]\n"
+                    "  (let [limit (get-in models [model :limit] 0)]\n"
+                    "    (odd? limit)\n"
+                    "    (even? limit)))\n"
+                    "(defn computed {:t/sig '[string? :-> any?]} [model]\n"
+                    "  (odd? (get-in models [(str model) :limit] 0)))\n"
+                    "(defn fallback {:t/sig '[string? t/unknown :-> any?]} [model default]\n"
+                    "  (odd? (get-in models [model :limit] default)))\n"
+                    "(defn opaque {:t/sig '[t/unknown string? :-> any?]} [source model]\n"
+                    "  (odd? (get-in source [model :limit] 0)))")
+        typed (-> source
+                  (str/replace "models [model :limit]" "models [\"a\" :limit]")
+                  (str/replace "models [(str model) :limit]" "models [\"a\" :limit]")
+                  (str/replace "string? t/unknown" "string? int?")
+                  (str/replace "[t/unknown string?" "[(s/map-of string? (s/keys :req-un [::limit])) string?"))
+        diagnose (fn [program]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "example.clj" program)]
+                                                          {::check/diagnostics-only true :strict-nil true}))))
+        key-origin {:reason :unresolved-map-path-key :file "example.clj" :symbol "model"
+                    :range {:start [5 31] :end [5 36]}}
+        expression-origin {:reason :unresolved-map-path-key :file "example.clj"
+                           :range {:start [9 25] :end [9 36]}}
+        diagnostics (diagnose source)]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= [key-origin key-origin expression-origin {:reason :unknown} {:reason :unknown}]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (diagnose typed)))))
+
 (deftest uncertain-arithmetic-results-require-one-unknown-source
   (let [source (str "(ns example)\n"
                     "(defn repeat-origin [x] (odd? (+ x x)))\n"

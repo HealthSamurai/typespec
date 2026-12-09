@@ -322,9 +322,14 @@
                              symbol (assoc :symbol (str symbol))))
     type))
 
+(defn- unknown-map-key-value [ctx site k]
+  (if (:pos site)
+    (unknown-at ctx site t/unknown :unknown-map-key (pr-str k))
+    t/unknown))
+
 (defn- unknown-map-key [ctx site k loose]
   (if (and (:pos site) (identical? t/unknown (second loose)))
-    [:unknown (unknown-at ctx site t/unknown :unknown-map-key (pr-str k))]
+    [:unknown (unknown-map-key-value ctx site k)]
     loose))
 
 (defn- lookup-key [ctx ty k & [path? site]]
@@ -1350,10 +1355,21 @@
     (when (missing-optional-position? member step)
       [[t/nil-t (constantly member)]])))
 
+(defn- lookup-origin-node [ctx node]
+  (when (= :list (:op node))
+    (let [[head _ key-node] (:children node)]
+      (if (= :kw (:op head))
+        head
+        (case (builtin-head ctx node)
+          get key-node
+          get-in (if (= :vector (:op key-node)) (peek (:children key-node)) key-node)
+          nil)))))
+
 (defn- path-alternatives
   "Pairs of [leaf type, rebuild]. Each rebuild retains its enclosing map or tuple."
   ([ctx ty path] (path-alternatives ctx ty path false))
-  ([ctx ty path presence?]
+  ([ctx ty path presence?] (path-alternatives ctx ty path presence? nil))
+  ([ctx ty path presence? lookup]
    (let [budget (volatile! 256)
          env (:env ctx)]
      (letfn [(walk [ty path]
@@ -1372,7 +1388,10 @@
                                                                      (not (or (:platform m) (:record m)
                                                                               (:java-map-content m)
                                                                               (= 0 (:max-count m)))))
-                                                            t/unknown))]
+                                                            (let [site (when-not (and (qualified-keyword? key)
+                                                                                      (get-in env [:specs key]))
+                                                                         (lookup-origin-node ctx lookup))]
+                                                              (unknown-map-key-value ctx site key))))]
                                         (if (= t/never field)
                                           [[t/nil-t (constantly m)]]
                                           (when-let [present (required (update m :opt dissoc key) field)]
@@ -1480,7 +1499,7 @@
 (defn- refine-path [ctx node split]
   (let [subject (stable-path ctx node)
         projected-local (when (some optional-position-index (:path subject)) (plain-local ctx node))
-        alternatives (when subject (path-alternatives ctx (:type subject) (:path subject) true))
+        alternatives (when subject (path-alternatives ctx (:type subject) (:path subject) true node))
         local (when-not alternatives (plain-local ctx node))
         subject (if local {:local local :path [] :type (get-in ctx [:locals local])} subject)
         alternatives (or alternatives (when local (path-alternatives ctx (get-in ctx [:locals local]) [])))]
@@ -1750,7 +1769,7 @@
 
     (and (= "clojure.lang.Sequential" class-name) (#{:unknown :any} (:t leaf)))
     ;; Sequential is a marker interface. Its methods do not guarantee seq or count.
-    [(assoc (t/non-nil-leaf t/unknown) :upper-bound (t/class-type class-name)) leaf]
+    [(assoc (t/non-nil-leaf (located-unknown-result leaf)) :upper-bound (t/class-type class-name)) leaf]
 
     (when-let [^Class actual (final-value-class leaf)]
       (when-let [^Class expected (t/load-class class-name)]

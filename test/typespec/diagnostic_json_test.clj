@@ -634,6 +634,39 @@
     (is (= ["x" "x" nil nil "x" "x"] (mapv :symbol sites)))
     (is (empty? (check typed)))))
 
+(deftest guards-retain-the-source-of-still-unknown-values
+  (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n(s/def ::amount int?)\n"
+        source (str "(defn some-value [x] (if (some? x) (inc x) 0))\n"
+                    "(defn some-binding [x] (if-some [n x] (inc n) 0))\n"
+                    "(defn by-key [{:as m :keys [other]}] (if (some? (:amount m)) (inc (:amount m)) 0))\n"
+                    "(defn by-get [{:as m :keys [other]}]\n"
+                    "  (if-some [n (get m :amount)] (do (inc n) (inc (get m :amount))) 0))\n"
+                    "(defn by-path [{:as m :keys [other]}]\n"
+                    "  (let [outer {:data m}]\n"
+                    "    (if (some? (get-in outer [:data :amount])) (inc (get-in outer [:data :amount])) 0)))\n"
+                    "(defn seq-marker [x] (if (instance? clojure.lang.Sequential x) (inc x) 0))")
+        typed (-> source
+                  (str/replace "some-value [x]" "some-value [^long x]")
+                  (str/replace "some-binding [x]" "some-binding [^long x]")
+                  (str/replace "[{:as m :keys [other]}]" "{:t/sig '[(s/keys :opt-un [::amount]) :-> int?]} [{:as m}]")
+                  (str/replace "(instance? clojure.lang.Sequential x) (inc x)"
+                               "(instance? clojure.lang.Sequential x) (if (int? x) (inc x) 0)"))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" (str header text))]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        sites (mapv :unknown-origin diagnostics)]
+    (is (= (repeat 7 "TSP210-01") (map :code diagnostics)))
+    (is (= ["x" "x" ":amount" ":amount" ":amount" ":amount" "x"] (mapv :symbol sites)))
+    (is (= [3 4 5 7 7 10 11] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= (nth sites 3) (nth sites 4)))
+    (is (empty? (check typed)))
+    (let [explicit (check (str "(s/def ::opaque t/unknown)\n"
+                               "(defn f {:t/sig '[(s/keys :opt-un [::opaque]) :-> int?]} [m]\n"
+                               "  (if (some? (:opaque m)) (inc (:opaque m)) 0))"))]
+      (is (seq explicit))
+      (is (every? (comp nil? :unknown-origin) explicit)))))
+
 (deftest fixed-collection-positions-require-one-unknown-origin
   (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
                                "(defn take-pair {:t/sig '[(s/tuple any? int?) :-> int?]} [items] (count items))"

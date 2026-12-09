@@ -815,6 +815,40 @@
   (is (= :missing (nth ["present"] 1 :missing)))
   (is (nil? (nth [nil] 0 :missing))))
 
+(deftest comparisons-refine-fixed-integer-intervals
+  (let [file (parse/parse-string "bounds.clj" "(ns bounds (:require [clojure.spec.alpha :as s]))
+(s/def ::rows (s/coll-of (s/tuple int?) :kind vector?))
+(defn guarded {:t/sig '[::rows (s/int-in -4 16) :-> int?]} [rows i]
+  (if (and (<= 0 i) (< i (count rows))) (inc (get-in rows [i 0])) 0))
+(defn negative {:t/sig '[::rows (s/int-in -4 16) :-> int?]} [rows i]
+  (if (< i (count rows)) (inc (get-in rows [i 0])) 0))
+(defn exact-int {:t/sig '[(s/int-in -5 10) :-> (s/int-in 0 3)]} [i]
+  (if (and (<= 0 i) (< i 3)) i 0))
+(defn off-by-one {:t/sig '[(s/int-in -5 10) :-> (s/int-in 0 3)]} [i]
+  (if (and (<= 0 i) (<= i 3)) i 0))
+(defn reversed {:t/sig '[(s/int-in -5 10) :-> (s/int-in 0 3)]} [i]
+  (if (and (>= i 0) (> 3 i)) i 0))
+(defn minimum {:t/sig '[(s/int-in -5 10) :-> int?]} [i]
+  (if (< i -9223372036854775808) \"unreachable\" i))
+(defn maximum {:t/sig '[(s/int-in -5 10) :-> int?]} [i]
+  (if (> i 9223372036854775807) \"unreachable\" i))")
+        shadowed (parse/parse-string "shadowed.clj" "(ns shadowed (:require [clojure.spec.alpha :as s]))
+(defn accept {:t/sig '[(s/int-in 0 3) :-> int?]} [i] i)
+(let [< (constantly true) i 3]
+  (if (< i 3) (accept i) 0))")]
+    (doseq [strict-nil [false true]]
+      (let [opts {:strict-nil strict-nil}
+            diagnostics (:diagnostics (check/check-files [file] opts))
+            shadowed-diagnostics (:diagnostics (check/check-files [shadowed] opts))]
+        (is (= [[6 "TSP2531"] [10 "TSP2322"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics))
+        (is (= [[4 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) shadowed-diagnostics))
+            (pr-str shadowed-diagnostics)))))
+  (is (= [0 0 1 2 0] (mapv #(if (and (<= 0 %) (< % 3)) % 0) (range -1 4))))
+  (is (= 3 (let [i 3] (if (and (<= 0 i) (<= i 3)) i 0)))))
+
 (deftest partial-vector-index-ranges-retain-reachable-positions-and-default
   (let [result (checked "(s/def ::row (s/tuple #{:head} #{:middle} #{:tail}))
 (defn upper-miss {:t/sig '[::row (s/int-in 2 5) :-> #{:tail :missing}]} [row index]

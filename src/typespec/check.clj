@@ -69,7 +69,7 @@
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
-         project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds subvec-result frequencies-result set-result
+         project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
          set-union-result
          fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result vector-member?)
 
@@ -1643,11 +1643,13 @@
                                  (second (guards/count-order-parts 2 member))]))
       [ctx ctx]))
 
+(def ^:private reversed-order '{< > > < <= >= >= <=})
+
 (defn- count-order-contexts [ctx op a b]
   (let [left (count-measurement ctx a)
         [op measurement bound] (if left
                                  [op left b]
-                                 [({'< '> '> '< '<= '>= '>= '<=} op) (count-measurement ctx b) a])]
+                                 [(reversed-order op) (count-measurement ctx b) a])]
     (when-let [{:keys [source snapshot?]} measurement]
       (let [bounds (cond
                      (and (literal-node? bound) (integer? (:val bound)))
@@ -1677,6 +1679,23 @@
           (update (or branches [ctx ctx]) guard-branch
                   (fn [branch] (when branch (update branch ::index-below-count (fnil conj #{}) pair))))
           branches)))))
+
+(defn- fixed-order-contexts [ctx op a b]
+  (when-not (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
+    (let [[op source boundary] (if (literal-node? b) [op a b] [(reversed-order op) b a])
+          value (:val boundary)
+          local (when (and (literal-node? boundary) (int? value) (not (env/tag-node source)))
+                  (plain-local ctx source))]
+      (when (and local (every? #(or (:fixed-int? %) (:int-range %) (fixed-literal? %))
+                               (t/members (:env ctx) (local-type ctx local))))
+        (let [cutoff (if (#{'<= '>} op) (inc' value) value)
+              below (t/fixed-int-range Long/MIN_VALUE cutoff)
+              split (if (= t/never below)
+                      (fn [leaf] [nil leaf])
+                      #(mapv (fn [part] (when-not (= t/never part) part))
+                             (guards/fixed-integer-range-parts % below)))
+              parts (refine-path ctx source split)]
+          (if (#{'< '<=} op) parts (some-> parts rseq vec)))))))
 
 (defn- invalid-parts [ctx leaf]
   (if (#{:coll :map :map-of :fn} (:t leaf))
@@ -2582,7 +2601,7 @@
 
       (and (#{'< '<= '> '>=} h) (= 2 (count args))
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
-      (or (count-order-contexts ctx h a b) [ctx ctx])
+      (or (count-order-contexts ctx h a b) (fixed-order-contexts ctx h a b) [ctx ctx])
 
       (and (= 'contains? h) (= 2 (count args)))
       (or (presence-contexts ctx a b) (membership-contexts ctx a b) [ctx ctx])

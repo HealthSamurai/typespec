@@ -6896,7 +6896,14 @@
 
 (defn apply-fn-node [ctx fnode arg-types & [require-match?]]
   (case (:op fnode)
-    :kw (read-key ctx (first arg-types) (:val fnode) fnode)
+    :kw (let [receiver (first arg-types)
+              key (:val fnode)
+              result (read-key ctx receiver key fnode)]
+          (if (and (= :unknown (:t receiver) (:t result))
+                   (= 1 (count arg-types))
+                   (not (t/unknown-source result)))
+            (unknown-at ctx fnode result :unknown-keyword-receiver key)
+            result))
     :set (t/union (first arg-types) t/nil-t)
     (let [ty (if (callback-node? ctx fnode)
                (infer ctx fnode (direct-callback-context arg-types false))

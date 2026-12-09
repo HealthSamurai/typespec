@@ -677,6 +677,38 @@
            (mapv :unknown-origin diagnostics)))
     (is (empty? (check (str header body "\n" contracts))))))
 
+(deftest keyword-mapping-locates-an-unknown-input-without-an-earlier-origin
+  (let [source (str "(ns example (:require [clojure.spec.alpha :as s]))\n"
+                    "(s/def ::id int?)\n"
+                    "(defn take-ids {:t/sig '[(s/coll-of int?) :-> int?]} [ids] (count ids))\n"
+                    "(defn lazy-ids {:t/sig '[(s/coll-of t/unknown) :-> int?]} [rows]\n"
+                    "  (let [ids (map :id rows)]\n"
+                    "    (take-ids ids)\n"
+                    "    (take-ids ids)))\n"
+                    "(defn eager-ids {:t/sig '[(s/coll-of t/unknown) :-> int?]} [rows]\n"
+                    "  (take-ids (mapv :id rows)))\n"
+                    "(defn transduced-ids {:t/sig '[(s/coll-of t/unknown) :-> int?]} [rows]\n"
+                    "  (take-ids (into [] (map :id) rows)))\n"
+                    "(defn known-origin [m]\n"
+                    "  (take-ids (map :id [m])))")
+        typed (-> source
+                  (str/replace "(s/coll-of t/unknown)" "(s/coll-of (s/keys :req-un [::id]))")
+                  (str/replace "known-origin [m]" "known-origin {:t/sig '[(s/keys :req-un [::id]) :-> int?]} [m]"))
+        diagnose (fn [program]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "example.clj" program)]
+                                                          {::check/diagnostics-only true :strict-nil true}))))
+        origin (fn [row col]
+                 {:reason :unknown-keyword-receiver :file "example.clj" :symbol ":id"
+                  :range {:start [row col] :end [row (+ col 3)]}})
+        diagnostics (diagnose source)]
+    (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
+    (is (= [(origin 5 18) (origin 5 18) (origin 9 19) (origin 11 27)
+            {:reason :untyped-parameter :file "example.clj" :symbol "m"
+             :range {:start [12 21] :end [12 22]}}]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (diagnose typed)))))
+
 (deftest collection-elements-retain-a-known-unknown-origin
   (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
                                "(defn accept {:t/sig '[(s/coll-of int?) :-> int?]} [items] (count items))"

@@ -539,6 +539,8 @@ without a known value type for the key can point to that key
 (`unknown-map-key`), including when a guard establishes that the key's value
 is present, `get` reads a known non-keyword key from a `map?` value, or a
 numeric step in `get-in` reads a key from an open map.
+A keyword used as a callback can point to the keyword itself when its input
+type is unknown and the checker has no earlier origin (`unknown-keyword-receiver`).
 When `get` or `get-in` cannot resolve a computed key on a known map, the
 diagnostic can point to that key (`unresolved-map-path-key`). A computed
 index into a known vector can be located in the same way

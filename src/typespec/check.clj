@@ -1581,6 +1581,16 @@
                (stable-collection-callable? ctx 'clojure.core/count))
       source)))
 
+(defn- vector-peek-source [ctx node]
+  (let [[_ source & extra] (:children node)]
+    (when (and (= :list (:op node)) source (empty? extra) (= 'peek (builtin-head ctx node))
+               (not (env/tag-node source)) (not (:guards-disabled? ctx))
+               (stable-collection-callable? ctx 'clojure.core/peek))
+      (when-let [local (plain-local ctx source)]
+        (when (every? #(or (vector-member? %) (#{:nil :never} (:t %)))
+                      (t/members (:env ctx) (get-in ctx [:locals local])))
+          source)))))
+
 (defn- count-measurement [ctx expr]
   (or (when-let [source (count-source ctx expr)] {:source source})
       (when-let [local (when-not (env/tag-node expr) (plain-local ctx expr))]
@@ -2107,6 +2117,7 @@
                   (optional-test-operand ctx head (rest (:children node)))
                   (objects-null-test ctx node)
                   (and (= 'count head) (count-source ctx node))
+                  (and (= 'peek head) (vector-peek-source ctx node))
                   (regex-guard-source ctx node head)
                   (and (= 'apply head) (applied-equality-source ctx node))
                   (literal-set-guard node)
@@ -2234,6 +2245,11 @@
                    ctx))
                ctx (get-in ctx [:missing-of local]))))
 
+(defn- peek-contexts [ctx node]
+  (when-let [source (vector-peek-source ctx node)]
+    (when-let [[_ present] (refine-path ctx source #(guards/count-parts 0 %))]
+      [present ctx])))
+
 (defn- some-contexts [ctx node]
   (when-let [branches
              (or (find-contexts ctx node)
@@ -2243,7 +2259,8 @@
                  (refine-path ctx node (fn [leaf]
                                          (let [present (t/non-nil-leaf leaf)]
                                            [(when-not (= t/never present) present)
-                                            (when (t/may-be-nil-leaf? leaf) t/nil-t)]))))]
+                                            (when (t/may-be-nil-leaf? leaf) t/nil-t)])))
+                 (peek-contexts ctx node))]
     (if-let [local (plain-local ctx node)]
       (update branches 1 clear-absent-bindings local)
       branches)))
@@ -2253,6 +2270,7 @@
     (when (and source (empty? extra))
       (case (builtin-head ctx node)
         (seq not-empty) (some-> (refine-path ctx source #(guards/count-parts 0 %)) rseq vec)
+        peek (peek-contexts ctx node)
         empty? (when (and (not some?) (stable-empty-test? ctx)
                           (= 'clojure.core/empty? (guard-symbol ctx (first (:children node)))))
                  (refine-path ctx source #(guards/count-parts 0 %)))
@@ -2521,7 +2539,7 @@
       (#{'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?} h)
       (or (substring-test-contexts ctx test h) [ctx ctx])
 
-      (#{'empty? 'seq 'not-empty} h) (or (emptiness-contexts ctx test false) [ctx ctx])
+      (#{'empty? 'seq 'not-empty 'peek} h) (or (emptiness-contexts ctx test false) [ctx ctx])
       (and (#{'zero? 'pos? 'neg?} h) (= 1 (count args))
            (not (:guards-disabled? ctx))
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))

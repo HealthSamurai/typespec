@@ -219,7 +219,7 @@
      clojure.core/reduced clojure.core/reduced? clojure.core/ensure-reduced clojure.core/unreduced
      clojure.core/transient clojure.core/assoc! clojure.core/persistent!
      clojure.core/set clojure.core/concat clojure.core/deref clojure.core/get
-     clojure.core/find clojure.core/contains? clojure.core/first clojure.core/second clojure.core/next
+     clojure.core/find clojure.core/contains? clojure.core/first clojure.core/second clojure.core/next clojure.core/peek
      clojure.core/key clojure.core/val
      clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol
      clojure.core/sort clojure.core/sort-by clojure.core/sequence clojure.core/eduction clojure.core/iteration clojure.core/map

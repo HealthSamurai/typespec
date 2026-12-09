@@ -4104,6 +4104,40 @@
     (is (= ["\"tail\"" "nil?" "nil?" "nil?" "\"kept\""]
            (mapv #(at r %) (range 2 7))))))
 
+(deftest peek-results-prove-vector-presence
+  (let [source "(ns stacks (:require [clojure.spec.alpha :as s]))
+(s/def ::stack (t/or (s/coll-of boolean? :kind vector? :max-count 0) (s/tuple (s/nilable boolean?))))
+(defn direct {:t/sig '[::stack :-> vector?]} [stack]
+  (if (peek stack) (pop stack) stack))
+(defn saved {:t/sig '[::stack :-> vector?]} [stack]
+  (let [value (peek stack)] (if value (pop stack) stack)))
+(defn present {:t/sig '[::stack :-> vector?]} [stack]
+  (if (some? (peek stack)) (pop stack) stack))
+(defn when-present {:t/sig '[::stack :-> (s/nilable vector?)]} [stack]
+  (when-some [value (peek stack)] (pop stack)))
+(defn absent {:t/sig '[::stack :-> vector?]} [stack]
+  (if (nil? (peek stack)) (pop stack) stack))
+(defn rebound {:t/sig '[::stack ::stack :-> vector?]} [stack other]
+  (let [value (peek stack) stack other] (if value (pop stack) stack)))"
+        file (parse/parse-string "stacks.clj" source)
+        redefined (parse/parse-string "rewired.clj" "(ns rewired)
+(with-redefs [clojure.core/peek (constantly true)]
+  (let [stack []]
+    (if (peek stack) (pop stack) stack)))")]
+    (doseq [strict-nil [false true]]
+      (let [opts {:strict-nil strict-nil}
+            issues (:diagnostics (check/check-files [file] opts))
+            rebound-issues (:diagnostics (check/check-files [redefined] opts))]
+        (is (= [[12 "TSP330-02"] [14 "TSP330-02"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= [[4 "TSP330-02"]]
+               (mapv (juxt (comp :row :pos) :code) rebound-issues))
+            (pr-str rebound-issues)))))
+  (is (= [] (when-some [value (peek [false])] (pop [false]))))
+  (is (nil? (when-some [value (peek [nil])] (pop [nil]))))
+  (is (thrown? IllegalStateException (when (nil? (peek [])) (pop [])))))
+
 (deftest last-uses-length-and-known-sequence-positions
   (let [r (checked "(last (reverse [\"kept\" 1]))
 (last [])

@@ -522,7 +522,9 @@ interop, the checker can trace the origin of an unknown receiver or point to
 the member access (`unknown-java-receiver`). It can also show when candidate
 overloads give different return types (`ambiguous-java-return`) or when a JVM
 contract is unavailable (`unresolved-java`). Known origins follow values
-through sequence element reads and key lookups. Checks for
+through sequence element reads and key lookups. A lookup in an open map
+without a known value type for the key can point to that key
+(`unknown-map-key`). Checks for
 `comp` and `partial` can show where an unknown function or composition
 input came from. Collection
 comparisons can trace homogeneous elements and collections with up to 64 fixed

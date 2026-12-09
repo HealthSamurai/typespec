@@ -469,6 +469,35 @@
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
+(deftest open-map-reads-identify-the-first-unknown-key
+  (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
+        source (str "(defn amounts {:t/sig '[map? :-> int?]} [m]\n"
+                    "  (let [n (:amount m)] (inc n) (dec n)))\n"
+                    "(defn from-get {:t/sig '[map? :-> int?]} [m]\n"
+                    "  (inc (get m :amount 0)))\n"
+                    "(defn from-path {:t/sig '[map? :-> int?]} [m]\n"
+                    "  (inc (get-in m [:price :amount] 0)))")
+        typed (str "(s/def ::amount int?)\n(s/def ::price (s/keys :req-un [::amount]))\n"
+                   (-> source
+                       (str/replace "map?" "(s/keys :req-un [::amount])")
+                       (str/replace "from-path {:t/sig '[(s/keys :req-un [::amount])"
+                                    "from-path {:t/sig '[(s/keys :req-un [::price])")))
+        check (fn [text]
+                (:diagnostics (check/check-files [(parse/parse-string "example.clj" (str header text))]
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source)
+        sites (mapv :unknown-origin diagnostics)]
+    (is (= (repeat 7 "TSP210-01") (map :code diagnostics)))
+    (is (= [nil :unknown-map-key :unknown-map-key nil :unknown-map-key nil :unknown-map-key]
+           (mapv :reason sites)))
+    (is (= [nil ":amount" ":amount" nil ":amount" nil ":price"] (mapv :symbol sites)))
+    (is (= [nil 3 3 nil 5 nil 7] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= (nth sites 1) (nth sites 2)))
+    (is (empty? (check typed)))
+    (let [diagnostics (check "(defn fallback {:t/sig '[map? t/unknown :-> any?]} [m x] (inc (get m :amount x)))")]
+      (is (= ["TSP210-01"] (mapv :code diagnostics)))
+      (is (nil? (:unknown-origin (first diagnostics)))))))
+
 (deftest fixed-collection-positions-require-one-unknown-origin
   (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
                                "(defn take-pair {:t/sig '[(s/tuple any? int?) :-> int?]} [items] (count items))"

@@ -315,7 +315,19 @@
       values [:req value]
       :else [:opt value])))
 
-(defn- lookup-key [ctx ty k & [path?]]
+(defn- unknown-at [ctx node type reason symbol]
+  (if (and (:pos node) (not (:synthetic node)))
+    (t/with-unknown-source type
+                           (cond-> {:reason reason :file (get-in ctx [:file :file]) :pos (:pos node)}
+                             symbol (assoc :symbol (str symbol))))
+    type))
+
+(defn- unknown-map-key [ctx site k loose]
+  (if (and (:pos site) (identical? t/unknown (second loose)))
+    [:unknown (unknown-at ctx site t/unknown :unknown-map-key (pr-str k))]
+    loose))
+
+(defn- lookup-key [ctx ty k & [path? site]]
   (let [env (:env ctx)
         ms (remove #(= :nil (:t %)) (t/read-members env ty))
         spec (when (and (qualified-keyword? k) (get-in env [:specs k])) (t/ref-t k))
@@ -328,7 +340,7 @@
                            (:complete-keys? m) [:absent nil]
                            spec [:opt spec]
                            ;; a map whose type was inferred (a literal, a pattern) may hold more keys than we saw
-                           (:inferred m) loose
+                           (:inferred m) (unknown-map-key ctx site k loose)
                            :else [:missing nil])
                 :map-of (indexed-map-entry env m k)
                 :coll (cond
@@ -348,7 +360,8 @@
                 (:any :var :rigid :ivar) loose
                 :prim (cond
                         (= :set (:name m)) (set-key-entry ctx m k)
-                        (or (= :map (:name m)) (and path? (= :coll (:name m)))) loose
+                        (= :map (:name m)) (unknown-map-key ctx site k loose)
+                        (and path? (= :coll (:name m))) loose
                         (or (and (= :vector (:name m)) (keyword? k))
                             (guards/scalar-without-keys? m)) [:scalar-miss nil]
                         :else [:not-map nil])
@@ -376,9 +389,9 @@
 
 (defn- key-info
   "{:type :optional? :declared?} for reading key k from a value of type ty; reports unknown keys at node."
-  [ctx ty k node & [path?]]
+  [ctx ty k node & [path? unknown-default?]]
   (let [env (:env ctx)
-        {:keys [status type unchecked-presence?]} (lookup-key ctx ty k path?)
+        {:keys [status type unchecked-presence?]} (lookup-key ctx ty k path? (when-not unknown-default? node))
         spec-keys (keys (:specs env))]
     (case status
       :req {:type type :optional? (t/nilable? env ty) :declared? true :status :req}
@@ -408,20 +421,13 @@
   ([ctx ty k node invalid-result]
    (read-key ctx ty k node t/nil-t invalid-result))
   ([ctx ty k node default-type invalid-result]
-   (let [{:keys [type optional? invalid?]} (key-info ctx ty k node)]
+   (let [{:keys [type optional? invalid?]} (key-info ctx ty k node nil (#{:unknown :any} (:t default-type)))]
      ;; A default replaces absence, never a nil value stored at the key.
      (cond invalid? invalid-result
            optional? (t/union type default-type)
            :else type))))
 
 ;; ---- assignability ----
-
-(defn- unknown-at [ctx node type reason symbol]
-  (if (and (:pos node) (not (:synthetic node)))
-    (t/with-unknown-source type
-                           (cond-> {:reason reason :file (get-in ctx [:file :file]) :pos (:pos node)}
-                             symbol (assoc :symbol (str symbol))))
-    type))
 
 (defn- located-unknown-result [type]
   (if-let [origin (t/unknown-source type)]
@@ -11776,12 +11782,13 @@
        (or (t/assumption source) (t/assumption key-type)))
       (unknown-lookup-result source not-found))))
 
-(defn- read-literal-map-key [ctx source k not-found]
-  (let [{:keys [status type]} (lookup-key ctx source k)]
+(defn- read-literal-map-key [ctx source k not-found site]
+  (let [{:keys [status type]} (lookup-key ctx source k nil (when-not (#{:unknown :any} (:t not-found)) site))]
     (case status
       :req (if (t/nilable? (:env ctx) source) (t/union type not-found) type)
       :opt (t/union type not-found)
       (:nil :absent) not-found
+      :unknown (located-unknown-result type)
       t/unknown)))
 
 (defn- found-map-entry [key-type value-type optional?]
@@ -12093,7 +12100,7 @@
                  (finite-lookup-keys env key-type))]
       (if keys
         (t/with-assumption
-         (apply t/union (map #(read-literal-map-key ctx source % not-found) keys))
+         (apply t/union (map #(read-literal-map-key ctx source % not-found key-node) keys))
          (or (t/assumption source) (t/assumption key-type)))
         (read-map-of ctx source key-type not-found)))))
 
@@ -13284,7 +13291,7 @@
               (for [member (t/read-members env (eff ctx source))]
                 (case (:t member)
                   :never t/never
-                  (:map :map-of) (read-literal-map-key ctx member key not-found)
+                  (:map :map-of) (read-literal-map-key ctx member key not-found node)
                   (:nil :lit) not-found
                   :coll (case (:kind member)
                           :vector not-found
@@ -13311,7 +13318,7 @@
                     key-member (mapcat expand-boolean (t/members env (eff ctx key)))]
                 (cond
                   (and (= :map (:t member)) (#{:lit :nil} (:t key-member)))
-                  (read-literal-map-key ctx member (:val key-member) not-found)
+                  (read-literal-map-key ctx member (:val key-member) not-found node)
                   (or (= :map-of (:t member)) (:map-index member))
                   (read-map-of ctx member key-member not-found)
                   (:complete-keys? member)

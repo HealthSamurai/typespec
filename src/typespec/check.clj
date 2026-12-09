@@ -11905,6 +11905,11 @@
     (located-unknown-result source)
     t/unknown))
 
+(defn- closed-clojure-map? [member]
+  (and (= :map (:t member)) (:complete-keys? member)
+       (not (or (:record member) (:jvm-class member)
+                (:java-map-classes member) (:java-map-content member)))))
+
 (defn- read-map-of [ctx source key-type not-found & [computed-key]]
   (let [env (:env ctx)
         members (t/members env source)
@@ -11918,8 +11923,13 @@
                                   (overlaps? key-members k))]
                    v)
 
-                 (and (some :map-index members)
-                      (every? #(or (plain-member? %) (:map-index %) (:complete-keys? %)) members))
+                 (or (and (some :map-index members)
+                          (every? #(or (plain-member? %) (:map-index %) (:complete-keys? %)) members))
+                     (and computed-key
+                          (every? #(or (plain-member? %) (closed-clojure-map? %)) members)
+                          (let [keys (count (take (inc map-path-budget) key-members))
+                                fields (transduce (map #(+ (count (:req %)) (count (:opt %)))) + 0 members)]
+                            (<= (* keys (max 1 fields)) map-path-budget))))
                  (mapcat (fn [member]
                            (let [fields (merge (:opt member) (:req member))
                                  index (if (= :map-of (:t member)) member (:map-index member))

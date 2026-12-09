@@ -1300,6 +1300,21 @@
     (is (= (t/lit "StructureDefinition")
            (infer-type "(get {\"resourceType\" \"StructureDefinition\"} \"resourceType\")")))))
 
+(deftest computed-get-reads-possible-fields-from-closed-maps
+  (let [integer (t/prim :int)
+        string (t/prim :string)
+        keyword (t/prim :keyword)
+        fallback (t/lit :missing)
+        closed (assoc (map-type {:limit integer "name" string} {:nullable t/nil-t}) :complete-keys? true)
+        open (dissoc closed :complete-keys?)
+        sorted (assoc closed :jvm-class "clojure.lang.PersistentTreeMap")]
+    (doseq [[map key expected] [[closed keyword #{integer t/nil-t fallback}]
+                                [closed string #{string fallback}]
+                                [closed integer #{fallback}]
+                                [open keyword #{t/unknown}]
+                                [sorted keyword #{t/unknown}]]]
+      (is (= expected (alternatives (infer-type "(get m k :missing)" {'m map 'k key})))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

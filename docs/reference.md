@@ -547,6 +547,8 @@ When `get` or `get-in` cannot resolve a computed key on a known map, the
 diagnostic can point to that key (`unresolved-map-path-key`). A computed
 index into a known vector can be located in the same way
 (`unresolved-vector-path-index`).
+For a map with a complete set of keys, `get` can use the types of the
+possible fields and the default even if the key is computed.
 A check for `Sequential` can preserve the source of an unknown
 value while narrowing its JVM type. An unknown arithmetic result can point to
 an operand's origin when all still-possible overloads depend on that same

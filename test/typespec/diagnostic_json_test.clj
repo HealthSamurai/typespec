@@ -828,16 +828,16 @@
                     "    (even? n)))\n"
                     "(defn untyped-values {:t/sig '[map? keyword? :-> any?]} [m role]\n"
                     "  (odd? (get m role 0)))\n"
-                    "(defn expression {:t/sig '[string? :-> any?]} [name]\n"
-                    "  (odd? (get limits (keyword name) 0)))\n"
+                    "(defn expression {:t/sig '[map? string? :-> any?]} [m name]\n"
+                    "  (odd? (get m (keyword name) 0)))\n"
                     "(defn fallback {:t/sig '[keyword? t/unknown :-> any?]} [role default]\n"
                     "  (odd? (get limits role default)))\n"
                     "(defn opaque {:t/sig '[t/unknown keyword? :-> any?]} [m role]\n"
                     "  (odd? (get m role 0)))")
         typed (-> source
                   (str/replace "get limits role" "get limits :small")
-                  (str/replace "get limits (keyword name)" "get limits :small")
                   (str/replace "map? keyword?" "(s/map-of keyword? int?) keyword?")
+                  (str/replace "map? string?" "(s/map-of keyword? int?) string?")
                   (str/replace "t/unknown keyword?" "(s/map-of keyword? int?) keyword?")
                   (str/replace "keyword? t/unknown" "keyword? int?"))
         diagnose (fn [program]
@@ -848,10 +848,10 @@
                      {:reason :unresolved-map-path-key :file "example.clj" :symbol "role"
                       :range {:start [row col] :end [row (+ col 4)]}})
         expression-origin {:reason :unresolved-map-path-key :file "example.clj"
-                           :range {:start [10 21] :end [10 35]}}
+                           :range {:start [10 16] :end [10 30]}}
         diagnostics (diagnose source)]
-    (is (= (repeat 6 "TSP210-01") (map :code diagnostics)))
-    (is (= [(key-origin 4 23) (key-origin 4 23) (key-origin 8 16) expression-origin
+    (is (= (repeat 4 "TSP210-01") (map :code diagnostics)))
+    (is (= [(key-origin 8 16) expression-origin
             {:reason :unknown} {:reason :unknown}]
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))

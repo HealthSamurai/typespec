@@ -133,6 +133,36 @@
   (is (= :safe (transduce identity (completing nil) :safe [])))
   (is (thrown? clojure.lang.ArityException (transduce identity (completing (fn [a x] (+ a x))) [1]))))
 
+(deftest transduce-map-predicate-proves-the-step-key-has-a-truthy-value
+  (let [source "(ns filtered (:require [clojure.spec.alpha :as s]))
+(s/def ::names (s/map-of keyword? (t/or string? nil? false?)))
+(s/def ::keys (s/coll-of keyword? :kind vector?))
+(defn selected {:t/sig '[::names ::keys :-> string?]} [labels keys]
+  (transduce (filter labels) (completing (fn [acc k] (str acc (subs (get labels k :fallback) 0)))) \"\" keys))
+(defn unfiltered {:t/sig '[::names ::keys :-> string?]} [labels keys]
+  (transduce (filter keyword?) (completing (fn [acc k] (str acc (subs (get labels k) 0)))) \"\" keys))
+(defn different-map {:t/sig '[::names ::names ::keys :-> string?]} [labels other keys]
+  (transduce (filter labels) (completing (fn [acc k] (str acc (subs (get other k) 0)))) \"\" keys))
+(defn transformed {:t/sig '[::names ::keys :-> string?]} [labels keys]
+  (transduce (comp (filter labels) (map (constantly :other)))
+             (completing (fn [acc k] (str acc (subs (get labels k) 0)))) \"\" keys))
+(defn rebound {:t/sig '[::names ::keys :-> string?]} [labels keys]
+  (transduce (filter labels)
+             (completing (fn [acc k] (let [k :other] (str acc (subs (get labels k) 0))))) \"\" keys))
+(defn recurs {:t/sig '[::names ::keys :-> string?]} [labels keys]
+  (transduce (filter labels) (completing (fn [acc k] (if (= k :other) (str acc (subs (get labels k) 0))
+                                                       (recur acc :other)))) \"\" keys))"
+        file (parse/parse-string "filtered.clj" source)]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [issues (:diagnostics (check/check-files [file] opts))]
+        (is (= [[7 "TSP2345"] [9 "TSP2345"] [12 "TSP2345"] [15 "TSP2345"] [17 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [labels {:good "good" :missing nil :disabled false}
+        step (completing (fn [acc k] (str acc (subs (get labels k :fallback) 0))))]
+    (is (= "good" (transduce (filter labels) step "" [:disabled :absent :missing :good])))
+    (is (thrown? ClassCastException (transduce (filter keyword?) step "" [:disabled])))))
+
 (deftest transduce-keeps-ordered-inputs-through-completion
   (let [source "(ns positional)
 (transduce identity (completing (fn [acc x] (if (string? x) (inc acc) (count acc)))

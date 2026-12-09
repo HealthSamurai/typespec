@@ -6446,7 +6446,7 @@
 
 (declare ^:private check-return!)
 
-(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? ::map-key-origin]} contracts]
+(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? ::map-key-fact]} contracts]
   (binding-syntax! ctx params true)
   (check-primitive-arity! ctx params fixed rest)
   (check-tag-resolution! ctx params :return)
@@ -6475,10 +6475,10 @@
                          bound))
                      (dissoc ctx ::binding-stop) fixed)
         c (cond-> c (and reader? (seq ptypes)) (bind '% (first ptypes)))
-        c (if map-key-origin
-            (let [names (cond-> [(:val (first fixed))] reader? (conj '%))]
-              (update c ::present-map-keys (fnil into #{})
-                      (map #(vector map-key-origin (get-in c [:binding-ids %])) names)))
+        c (if-let [[map-binding index evidence] map-key-fact]
+            (let [names (cond-> [(:val (nth fixed index))] (and reader? (zero? index)) (conj '%))]
+              (update c evidence (fnil into #{})
+                      (map #(vector map-binding (get-in c [:binding-ids %])) names)))
             c)
         declared-rest (:declared-rest-arity rest)
         rest-of (when (and rest (not kwargs))
@@ -6618,7 +6618,7 @@
 
 (defn- infer-callback [ctx node expected & [options]]
   (let [[prepared-node prepared-bodies] (::callback-bodies ctx)
-        [key-callback map-key-origin] (::map-key-callback ctx)
+        [key-callback map-binding key-index evidence] (::map-key-callback ctx)
         prepared (when (identical? node prepared-node) prepared-bodies)
         bodies (or (:bodies options) prepared (fn-bodies node))
         ctx (cond-> ctx
@@ -6627,20 +6627,22 @@
         targets (:arities expected)
         target (first targets)
         branch (first bodies)]
-    (if (and (::actual-call (meta expected)) (nil? options)
+    (if (and (or (::actual-call (meta expected)) (and key-index (identical? node key-callback)))
+             (nil? options)
              (= 1 (count bodies) (count targets))
              (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node)))))
              (nil? (:rest branch)) (nil? (:rest target))
              (= (count (:fixed branch)) (count (:params target))))
-      (let [parameter (first (:fixed branch))
-            map-key-origin (when (and (identical? node key-callback) (= 1 (count (:fixed branch)))
-                                      (= :sym (:op parameter)) (empty? (:directives parameter))
-                                      (not (env/tag-node parameter))
-                                      ;; recur can bind the callback parameter to an unrelated key.
-                                      (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
-                                                (tree-seq (comp seq :children) :children node)))
-                             map-key-origin)
-            branch (cond-> branch map-key-origin (assoc ::map-key-origin map-key-origin))
+      (let [index (or key-index 0)
+            parameter (nth (:fixed branch) index nil)
+            map-key-fact (when (and (identical? node key-callback) (= (inc index) (count (:fixed branch)))
+                                    (= :sym (:op parameter)) (empty? (:directives parameter))
+                                    (not (env/tag-node parameter))
+                                    ;; recur can bind the callback parameter to an unrelated key.
+                                    (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
+                                              (tree-seq (comp seq :children) :children node)))
+                           [map-binding index (or evidence ::present-map-keys)])
+            branch (cond-> branch map-key-fact (assoc ::map-key-fact map-key-fact))
             arity (infer-fn-branch (dissoc ctx :recur-target :load-time?) branch [target])]
         (with-meta {:t :fn :arities [arity]} {::t/dispatch true ::t/native-closure true}))
       (infer-dispatched-callback ctx node expected bodies options))))
@@ -12325,12 +12327,16 @@
         source (eff ctx source-type)
         members (t/members env source)
         groups (group-by (partial get-source-kind env) members)
-        kinds (set (keys (dissoc groups :nil :never)))]
+        kinds (set (keys (dissoc groups :nil :never)))
+        binding-pair (when (and (or (::present-map-keys ctx) (::truthy-map-keys ctx))
+                                (not (:guards-disabled? ctx)))
+                       (local-index-pair ctx source-node key-node))]
     (t/with-assumption
      (cond
        (some #{t/never} [source key-type not-found]) t/never
-       (and (seq (::present-map-keys ctx)) (not (:guards-disabled? ctx))
-            (contains? (::present-map-keys ctx) (local-index-pair ctx source-node key-node))
+       (and binding-pair (contains? (::truthy-map-keys ctx) binding-pair) (= #{:map} kinds))
+       (truth-part env (read-map-get ctx source key-node key-type t/never) true)
+       (and binding-pair (contains? (::present-map-keys ctx) binding-pair)
             (persistent-map-of-members? members))
        (read-map-of ctx source key-type t/never)
        (= #{:indexed} kinds)
@@ -20760,6 +20766,24 @@
                                          first-arg input)]
             (transduced-sequence ctx source output)))))))
 
+(defn- filtered-map-reducer-context [ctx xf reducer]
+  ;; A map used as the filter predicate emits its key only when the lookup
+  ;; returns a truthy value. Keep the receiver and reducer parameter identities.
+  (if (and (= :list (:op xf)) (empty? (:directives xf)) (not (env/tag-node xf))
+           (= 'filter (transducer-head ctx xf)) (= 2 (count (:children xf)))
+           (= 'completing (builtin-head ctx reducer))
+           (stable-collection-callable? ctx 'clojure.core/transduce)
+           (stable-collection-callable? ctx 'clojure.core/completing))
+    (let [predicate (second (:children xf))
+          [step :as reducer-args] (args-of reducer)
+          map-local (when-not (env/tag-node predicate) (plain-local ctx predicate))
+          map-binding (get-in ctx [:binding-ids map-local])]
+      (if (and map-binding (<= 1 (count reducer-args) 2) (inline-callback? ctx step)
+               (empty? (:directives step)) (not (env/tag-node step)))
+        (assoc ctx ::map-key-callback [step map-binding 1 ::truthy-map-keys])
+        ctx))
+    ctx))
+
 (defmethod special 'transduce [ctx node _]
   (let [[xf f a b :as args] (args-of node)]
     (cond
@@ -20798,7 +20822,8 @@
                       result (if (and (or items source-layouts)
                                       (or (and emitted (= t/never stopped-initial)) ordered-layouts?))
                                (ordered-transducing-result ctx f plan output)
-                               (transducing-result ctx f initial output stopped-initial))]
+                               (transducing-result (if (and b output) (filtered-map-reducer-context ctx xf f) ctx)
+                                                   f initial output stopped-initial))]
                   (t/with-assumption result
                                      (or (t/assumption source) (t/assumption (:element output))))))))))
 

@@ -23137,6 +23137,16 @@
                  :else (t/prim :map))]
     (t/with-assumption result (some t/assumption types))))
 
+(defn- untyped-external-var [ctx node resolved]
+  (let [written (:val node)
+        file (:file ctx)]
+    (if (and (qualified-symbol? resolved)
+             (or (qualified-symbol? written) (contains? (:refers file) written))
+             (let [ns-sym (symbol (namespace resolved))]
+               (and (not= ns-sym (:ns file)) (not (known-ns? ctx ns-sym)))))
+      (unknown-at ctx node t/unknown :missing-extern-var resolved)
+      t/unknown)))
+
 (defn- infer* [ctx node]
   (case (:op node)
     :str (t/lit (:val node))
@@ -23160,7 +23170,7 @@
                                :else t/unknown))
                  :else (let [{:keys [sym type]} (read-var ctx s node :value)
                              entry (get-in ctx [:env :vars sym])]
-                         (cond-> (or type t/unknown)
+                         (cond-> (or type (untyped-external-var ctx node sym))
                            (and (= :fn (:t type)) (:parts entry)
                                 (= 1 (get-in ctx [:env :root-definitions sym]))
                                 (not (dynamic-definition? entry)))

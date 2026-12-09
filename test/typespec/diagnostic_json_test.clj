@@ -275,6 +275,31 @@
            (mapv (fn [{:keys [code unknown-origin]}] [code (:reason unknown-origin) (:symbol unknown-origin)]) diagnostics)))
     (is (empty? (check definition definition)))))
 
+(deftest unknown-external-var-reads-explain-downstream-checks
+  (let [header "(ns example (:require [library.core :as lib :refer [amount]]))\n"
+        source (str header
+                    "(defn read-number [] (let [n lib/amount] (inc n) (inc n)) (inc amount))\n"
+                    "(defn pipeline [] (comp inc lib/adjust) (partial lib/adjust 1))\n"
+                    "(defn unknown-local [] (inc missing))")
+        library (parse/parse-string "library.clj" (str "(ns library.core)\n(def amount 42)\n"
+                                                       "(defn adjust {:t/sig '[int? :-> int?]} [x] (inc x))"))
+        check (fn [text providers]
+                (:diagnostics (check/check-files (into [(parse/parse-string "example.clj" text)] providers)
+                                                 {::check/diagnostics-only true :strict-nil true})))
+        diagnostics (check source [])
+        sites (mapv :unknown-origin diagnostics)]
+    (is (= (repeat 6 "TSP210-01") (map :code diagnostics)))
+    (is (= [:missing-extern-var :missing-extern-var :missing-extern-var :missing-extern-var :missing-extern-var nil]
+           (mapv :reason sites)))
+    (is (= ["library.core/amount" "library.core/amount" "library.core/amount"
+            "library.core/adjust" "library.core/adjust" nil] (mapv :symbol sites)))
+    (is (= (first sites) (second sites)))
+    (is (= 2 (get-in sites [0 :pos :row])))
+    (is (= [(last diagnostics)] (check source [library])))
+    (let [diagnostics (check (str header "(inc lib/missing)") [library])]
+      (is (= ["TSP210-01" "TSP2305"] (mapv :code diagnostics)))
+      (is (every? (comp nil? :unknown-origin) diagnostics)))))
+
 (deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
   (let [source (str/join "\n" ["(ns example)"
                                "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"

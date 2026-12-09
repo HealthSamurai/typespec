@@ -503,8 +503,8 @@ omit this flag and select an existing empty directory or configure `:paths []`.
 
 When `TSP210-01` includes the compatibility reason `unknown`, the JSON
 diagnostic includes `unknown-origin`. A known origin gives a `reason`,
-`file`, and `range`, and a `symbol` when it names a binding or call. The
-checker can trace a simple untyped parameter
+`file`, and `range`, plus `symbol` when it names a binding, reference, or
+call. The checker can trace a simple untyped parameter
 (`untyped-parameter`), including a `defmethod` parameter without an input
 contract. It can also locate a destructured parameter without an input type
 (`untyped-parameter-pattern`) or a rest parameter without an element type
@@ -512,7 +512,8 @@ contract. It can also locate a destructured parameter without an input type
 when the parameter pattern supplies the shape and leaves the field untyped
 (`untyped-destructured-field`). It can also trace a call with no available
 declaration or callable type (`missing-extern`, `missing-contract`,
-`unresolved-call`), or a skipped macro (`unsupported-macro`). Known origins
+`unresolved-call`), an external Var reference with no available declaration
+(`missing-extern-var`), or a skipped macro (`unsupported-macro`). Known origins
 follow values through sequence element reads and key lookups. Checks for
 `comp` and `partial` can show where an unknown function or composition
 input came from. Collection

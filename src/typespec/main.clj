@@ -635,6 +635,7 @@
     :untyped-rest-element (str "no element type is known for rest parameter " symbol)
     :untyped-destructured-field (str "no field type is known for destructured parameter " symbol)
     :missing-extern (str "external call " symbol " has no type declaration")
+    :missing-extern-var (str "external Var " symbol " has no type declaration")
     :missing-contract (str "no callable type is available for " symbol)
     :unresolved-call (str "call to " symbol " could not be resolved")
     :unsupported-macro (str "the body of macro " symbol " was skipped")))

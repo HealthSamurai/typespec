@@ -76,8 +76,16 @@ src/app/patients.clj:25:30  TSP2345  42 is not assignable to :patient/id (string
 и запустите на Java 25 или новее.
 
 ```sh
-java -jar typespec.jar check --root path/to/project
+java -jar typespec.jar check --root path/to/project src
 ```
+
+Передайте каталоги для проверки. Без явных путей Typespec берёт `:paths` из
+`typespec.edn` или проверяет `src`. Сводка показывает, сколько файлов `.clj`
+и `.cljc` найдено и прочитано, а также какие части проекта прочитать не удалось.
+Добавьте `--json`, чтобы получить список прочитанных файлов, и
+`--require-sources` в CI, чтобы проверка завершалась с ошибкой при отсутствии
+исходников. Для намеренно пустой проверки укажите `:paths []` в `typespec.edn`.
+[Формат отчёта и коды выхода](docs/reference.md#8-cli-and-json-for-agents)
 
 Чтобы проверить Java-типы и декларации из зависимостей проекта, запустите
 команду из проекта с его classpath.

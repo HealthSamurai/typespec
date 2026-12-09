@@ -27,17 +27,20 @@
             [typespec.watch :as watch])
   (:import [java.io InputStream]
            [java.nio.charset StandardCharsets]
-           [java.nio.file Path]
+           [java.nio.file NoSuchFileException Path]
            [java.util Locale])
   (:gen-class))
 
-(defn source-files [paths]
-  (let [add-source (fn [files ^Path path directory?]
-                     (if (and (not directory?) (re-find #"\.cljc?$" (str (.getFileName path))))
-                       (conj files (str path))
-                       files))]
-    (sort (reduce (fn [files path] (source-tree/reduce-paths (.toPath (io/file path)) add-source files))
-                  #{} paths))))
+(defn source-files
+  ([paths] (source-files paths nil))
+  ([paths on-failure]
+   (let [add-source (fn [files ^Path path directory?]
+                      (if (and (not directory?) (re-find #"\.cljc?$" (str (.getFileName path))))
+                        (conj files (str path))
+                        files))]
+     (sort (reduce (fn [files path]
+                     (source-tree/reduce-paths (.toPath (io/file path)) add-source files on-failure))
+                   #{} paths)))))
 
 (defn- local-file [root name]
   (let [path (io/file name)] (if (.isAbsolute path) path (io/file root name))))
@@ -230,6 +233,20 @@
 (defn- read-check-inputs [sources overrides previous opts]
   (parallel/ordered-mapv #(read-check-input % (get overrides %) (get previous %) opts) sources))
 
+(defn- source-coverage [relative sources read-files scan-gaps reader-diagnostics dependency-diagnostics]
+  (let [gaps (into (into (vec (distinct (sort-by (juxt :file :reason) scan-gaps)))
+                        (map (fn [{:keys [file reasons pos]}]
+                               {:file file :reason (first reasons) :pos pos}))
+                        reader-diagnostics)
+                   (map (fn [{:keys [file pos]}]
+                          {:file file :reason :dependency-source-error :pos pos}))
+                   dependency-diagnostics)]
+    {:status (cond (seq gaps) :partial (empty? sources) :empty :else :complete)
+     :found (count sources)
+     :read (count read-files)
+     :files (mapv relative read-files)
+     :gaps (mapv #(update % :file relative) gaps)}))
+
 (defn- find-source-path [sources path]
   (or (some #{path} sources)
       (let [file (io/file path)
@@ -275,7 +292,11 @@
                            ::decoded-cache ::dependency-scan-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
-        sources (source-files roots)
+        scan-gaps (volatile! [])
+        sources (source-files roots (fn [path error]
+                                     (vswap! scan-gaps conj {:file (str path)
+                                                             :reason (if (instance? NoSuchFileException error)
+                                                                       :missing-path :source-scan-error)})))
         buffer-snapshots (when (seq buffers) (resolve-source-buffers root sources buffers))
         sources (if buffer-snapshots (sort (into (set sources) (keys buffer-snapshots))) sources)
         type-file (when location
@@ -294,6 +315,7 @@
         cfg (cond-> cfg
               (seq dependency-fingerprints) (assoc ::dependency-fingerprints dependency-fingerprints))
         cache-opts (dissoc cfg ::capture-sources)
+        rel (project-relative root)
         read-opts {:hash? (or incremental? (some? parsed-sources))
                    :capture-sources? capture-sources?
                    :partial-files (when location
@@ -339,9 +361,9 @@
                   :reader-diagnostics reader-diagnostics :dependency-inputs dependency-inputs})))))]
     (cancellation/checkpoint!)
     (if report
-      report
-      (let [rel (project-relative root)
-              complete-snapshot? (and snapshot? (empty? reader-diagnostics) (empty? (:diagnostics dependency-inputs)))
+      (assoc report :source-coverage (source-coverage rel sources sources @scan-gaps nil nil))
+      (let [complete-snapshot? (and snapshot? (empty? @scan-gaps) (empty? reader-diagnostics)
+                                      (empty? (:diagnostics dependency-inputs)))
               policy-paths (when (or complete-snapshot? (::edit-context cfg)) (mapv rel roots))
               source-inputs (when capture-sources?
                               (into {} (keep (fn [{:keys [file source] :as input}]
@@ -391,6 +413,8 @@
                                  (update :uses (fn [uses] (mapv #(update % :file rel) uses)))
                                  (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
                                  (assoc :files (count (or inputs files))))
+                       inputs (assoc :source-coverage (source-coverage rel sources (mapv :file files) @scan-gaps
+                                                                        reader-diagnostics (:diagnostics dependency-inputs)))
                        source-inputs (assoc ::source-inputs source-inputs)
                        type-file (assoc ::type-file (rel type-file))
                        (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
@@ -794,6 +818,7 @@
           "--sha256" (recur (drop 2 args) (assoc opts :sha256 (option-value args)) rest-args)
           "--strict" (recur (rest args) (assoc opts :strict true) rest-args)
           "--strict-nil" (recur (rest args) (assoc opts :strict-nil true) rest-args)
+          "--require-sources" (recur (rest args) (assoc opts :require-sources true) rest-args)
           "--incremental" (recur (rest args) (assoc opts :incremental true) rest-args)
           "--no-incremental" (recur (rest args) (assoc opts :incremental false) rest-args)
           "--effects" (recur (rest args) (assoc opts :effects true) rest-args)
@@ -805,15 +830,30 @@
             (throw (ex-info (str "unknown option " a) {::usage-error true}))
             (recur (rest args) opts (conj rest-args a))))))))
 
+(defn- source-coverage->json [coverage]
+  (update coverage :gaps
+          (partial mapv (fn [{:keys [pos] :as gap}]
+                          (cond-> (dissoc gap :pos) pos (assoc :range (position->range pos)))))))
+
 (defn- check-report [res]
   (cond-> (merge {:version 1 :diagnostics (mapv diag->json (:diagnostics res)) :trust (:trust res)}
                  (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
+    (:source-coverage res) (assoc :source-coverage (source-coverage->json (:source-coverage res)))
     (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
     (:baseline res) (assoc :baseline (baseline->json (:baseline res)))))
+
+(defn- print-source-coverage [{:keys [status found read gaps require-sources]}]
+  (println (format "Sources %s. Found %d, read %d." (name status) found read))
+  (when require-sources
+    (println "--require-sources needs at least one .clj or .cljc file."))
+  (doseq [{:keys [file pos reason]} gaps]
+    (println (str "  " file (when (:row pos) (str ":" (:row pos) ":" (:col pos))) " (" (name reason) ")"))))
 
 (defn- check-and-print [root paths opts copts]
   (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true)
                                     (:json opts) (assoc ::capture-sources true)))
+        empty-gate? (and (:require-sources opts) (zero? (get-in res [:source-coverage :found])))
+        res (cond-> res empty-gate? (assoc-in [:source-coverage :require-sources] true))
         ds (:diagnostics res)
         audit (:ignore-audit res)
         gate (:baseline res)
@@ -822,25 +862,28 @@
         errors (count (filter #(= :error (:severity %)) ds))
         status (cond
                  (= :incompatible (:status gate)) 2
-                 (or failed-scope? (= :failed (:status gate))) 1
+                 (or empty-gate? failed-scope? (= :failed (:status gate))) 1
                  (= :passed (:status gate)) 0
                  (pos? errors) 1
                  :else 0)]
     (cond
       (:json opts) (println (json/write-str (check-report res)))
-      (:sarif opts) (println (json/write-str (sarif/report root status ds)))
+      (:sarif opts) (println (json/write-str
+                              (assoc-in (sarif/report root status ds) [:runs 0 :properties :source-coverage]
+                                        (source-coverage->json (:source-coverage res)))))
       :else
       (do (run! #(println (format-diagnostic %)) ds)
           (println)
           (let [{:keys [cast any ignore guard]} (:trust res)]
-            (println (str (format "%d error(s), %d warning(s) in %d file(s). Trust: %d cast, %d any, %d ignore."
-                                  errors (- (count ds) errors) (:files res) cast any ignore)
+            (println (str (format "%d error(s), %d warning(s). Trust: %d cast, %d any, %d ignore."
+                                  errors (- (count ds) errors) cast any ignore)
                           (when guard (format " %d trusted guard(s)." guard))
                           (when-let [suppressed (:suppressed-warnings res)]
                             (format " %d warning(s) suppressed." suppressed))
                           (when audit
                             (format " %d diagnostic(s) suppressed by %d t/ignore directive(s)."
                                     (count (:suppressed audit)) (:used audit))))))
+          (print-source-coverage (:source-coverage res))
           (doseq [{:keys [namespace mode status]} scopes]
             (println (format "Strict namespace %s (%s): %s" namespace (name mode) (name status))))
           (when-let [{:keys [checked reused]} (:incremental res)]
@@ -1114,6 +1157,8 @@
       (throw (ex-info "check accepts one of --json and --sarif" {::usage-error true}))))
   (when (and (:stdin opts) (not (#{"check" "type-at"} cmd)))
     (throw (ex-info "--stdin is supported by check and type-at" {::usage-error true})))
+  (when (and (:require-sources opts) (not= "check" cmd))
+    (throw (ex-info "--require-sources is supported by check" {::usage-error true})))
   (when (and (:config-file opts)
              (not (#{"check" "baseline" "coverage" "fix" "type-at" "contracts" "sig" "emit"} cmd)))
     (throw (ex-info (str cmd " does not accept --config") {::usage-error true})))
@@ -1205,7 +1250,7 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
+  (println "usage: typespec check [paths] [--json|--sarif] [--require-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
   (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")

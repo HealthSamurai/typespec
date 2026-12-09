@@ -76,8 +76,15 @@ Download `typespec.jar` from the [main preview](https://github.com/HealthSamurai
 and run it with Java 25 or newer.
 
 ```sh
-java -jar typespec.jar check --root path/to/project
+java -jar typespec.jar check --root path/to/project src
 ```
+
+Pass the source directories you want to check. With no paths, Typespec uses
+`:paths` from `typespec.edn` or defaults to `src`. The source summary shows how
+many `.clj` and `.cljc` files were found and read and identifies input gaps.
+Add `--json` for the list of files read and `--require-sources` in CI to fail
+when no sources are found. An intentionally empty check can use `:paths []`
+in `typespec.edn`. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
 For Java types and declaration resources supplied by a Clojure CLI project's
 dependencies, run from that project with its classpath.

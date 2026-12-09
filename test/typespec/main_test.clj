@@ -30,6 +30,42 @@
          (#'main/parse-args ["--root" "project" "check" "src" "--json" "--" "--literal" "--json"])))
   (is (= [{:help true} ["watch"]] (#'main/parse-args ["watch" "-h"]))))
 
+(deftest check-reports-source-coverage-and-can-require-sources
+  (let [root (.toFile (Files/createTempDirectory "typespec-source-coverage" (make-array FileAttribute 0)))
+        valid (io/file root "src/valid.clj")
+        broken (io/file root "src/broken.cljc")
+        run (fn [paths flags config]
+              (let [[opts args] (#'main/parse-args (into (into ["--json"] flags) paths))
+                    status (volatile! nil)
+                    out (with-out-str (vreset! status (#'main/check-cli root args opts config nil)))]
+                [@status (json/read-str out :key-fn keyword)]))
+        summary (fn [[status report]] [status (:source-coverage report)])
+        empty-report {:status "empty" :found 0 :read 0 :files [] :gaps []}
+        valid-report {:status "complete" :found 1 :read 1 :files ["src/valid.clj"] :gaps []}]
+    (try
+      (is (= [0 (assoc empty-report :status "partial" :gaps [{:file "src" :reason "missing-path"}])]
+             (summary (run [] [] {}))))
+      (io/make-parents valid)
+      (is (= [0 empty-report] (summary (run ["src"] [] {}))))
+      (is (= [1 (assoc empty-report :require-sources true)]
+             (summary (run ["src"] ["--require-sources"] {}))))
+      (is (= [0 empty-report] (summary (run [] [] {:paths []}))))
+      (spit valid "(ns valid)\n(def answer 42)\n")
+      (is (= [0 valid-report] (summary (run ["src" "src/valid.clj"] ["--require-sources"] {}))))
+      (is (= [0 valid-report] (summary (run ["src"] [] {:incremental true}))))
+      (let [[_ report :as result] (run ["src"] [] {:incremental true})]
+        (is (= [0 valid-report] (summary result)))
+        (is (= {:checked 0 :reused 1} (:incremental report))))
+      (spit broken "(ns broken)\n(")
+      (let [[status {:keys [source-coverage diagnostics]}] (run ["src"] [] {})
+            [diagnostic] diagnostics]
+        (is (= 1 status))
+        (is (= "TSP9005" (:code diagnostic)))
+        (is (= {:status "partial" :found 2 :read 1 :files ["src/valid.clj"]
+                :gaps [{:file "src/broken.cljc" :reason "parse-error" :range (:range diagnostic)}]}
+               source-coverage)))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest check-uses-an-explicit-config-with-the-project-root
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-explicit-config" (make-array FileAttribute 0))))
         source (io/file root "src/project.clj")

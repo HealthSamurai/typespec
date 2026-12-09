@@ -466,7 +466,8 @@ its EDN to stdout for explicit review and capture.
 ## 8. CLI and JSON for agents
 
 ```bash
-typespec check src --json            # errors
+typespec check src --json            # diagnostics and source coverage
+typespec check src --require-sources # fail CI if no sources are found
 typespec check src --effects --json  # immediate and latent effects
 typespec watch src --incremental --json # one check report per batch of saved changes
 typespec contracts src --json        # public signatures, specs, and source uses
@@ -485,6 +486,20 @@ and flags with missing values exit with status 2. With `--json`, the error
 message is in `error`. Put `--` before paths that start with `-`.
 Source paths can be absolute or relative to `--root`. `check` exits with
 status 2 if the project root or an explicitly supplied source path is missing.
+
+`check` reports source coverage from discovery and the Clojure reader. In
+JSON, `source-coverage` contains the number of `.clj` and `.cljc` files
+`found`, the number successfully `read`, and their paths in `files`. `gaps`
+identifies missed or unreadable paths, syntax errors, and errors in configured
+dependency sources. A gap includes a source `range` when available. `status`
+is `partial` when there are input gaps, `empty` when the scan found no sources,
+and `complete` otherwise. SARIF carries the same summary in the run's
+`properties`. Per-expression proof coverage is available via `coverage`.
+
+Use `--require-sources` in CI. If `found` is zero, `check` exits with status
+1 and adds `require-sources: true` to the source summary. Usage errors and
+incompatible baselines keep status 2. To check an intentionally empty set,
+omit this flag and select an existing empty directory or configure `:paths []`.
 
 `watch` checks once at startup and again after changes to source files,
 sidecars, configured extern files, or project configuration. In JSON mode

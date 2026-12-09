@@ -1,27 +1,31 @@
 (ns typespec.source-tree
   "Walk source paths through links without revisiting an ancestor directory."
-  (:import [java.nio.file FileVisitOption FileVisitResult Files Path SimpleFileVisitor]
+  (:import [java.nio.file FileSystemLoopException FileVisitOption FileVisitResult Files Path SimpleFileVisitor]
            [java.nio.file.attribute BasicFileAttributes]
            [java.util EnumSet]))
 
 (def ^:private follow-links (EnumSet/of FileVisitOption/FOLLOW_LINKS))
 
 (defn reduce-paths
-  "Calls f with the accumulator, path and directory flag for each readable entry."
-  [^Path root f initial]
-  (let [result (volatile! initial)]
-    (Files/walkFileTree
-     root follow-links Integer/MAX_VALUE
-     (proxy [SimpleFileVisitor] []
-       (preVisitDirectory [path _]
-         (vswap! result f path true)
-         FileVisitResult/CONTINUE)
-       (visitFile [path ^BasicFileAttributes attrs]
-         (when (.isRegularFile attrs)
-           (vswap! result f path false))
-         FileVisitResult/CONTINUE)
-       ;; File-system loops arrive here as failed visits. Continue with siblings
-       ;; just as for missing or unreadable entries during source discovery.
-       (visitFileFailed [_ _] FileVisitResult/CONTINUE)
-       (postVisitDirectory [_ _] FileVisitResult/CONTINUE)))
-    @result))
+  "Calls f for each readable entry and optionally reports failed visits."
+  ([root f initial] (reduce-paths root f initial nil))
+  ([^Path root f initial on-failure]
+   (let [result (volatile! initial)
+         failed (fn [path error]
+                  (when (and on-failure (not (instance? FileSystemLoopException error)))
+                    (on-failure path error))
+                  FileVisitResult/CONTINUE)]
+     (Files/walkFileTree
+      root follow-links Integer/MAX_VALUE
+      (proxy [SimpleFileVisitor] []
+        (preVisitDirectory [path _]
+          (vswap! result f path true)
+          FileVisitResult/CONTINUE)
+        (visitFile [path ^BasicFileAttributes attrs]
+          (when (.isRegularFile attrs)
+            (vswap! result f path false))
+          FileVisitResult/CONTINUE)
+        (visitFileFailed [path error] (failed path error))
+        (postVisitDirectory [path error]
+          (if error (failed path error) FileVisitResult/CONTINUE))))
+     @result)))

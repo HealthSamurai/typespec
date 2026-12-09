@@ -275,6 +275,30 @@
            (mapv (fn [{:keys [code unknown-origin]}] [code (:reason unknown-origin) (:symbol unknown-origin)]) diagnostics)))
     (is (empty? (check definition definition)))))
 
+(deftest unknown-map-reads-retain-the-receiver-origin
+  (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
+        body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"
+                             "(defn index-value [m] (inc (get-in m [:amount 0] 0)))"
+                             "(defn path-value [m k] (inc (get-in m [k] 0)))"
+                             "(defn fallback [m other] (inc (get m \"amount\" other)))"])
+        contracts (str/join "\n" ["(s/fdef get-value :args (s/cat :m (s/map-of string? int?)) :ret int?)"
+                                  "(s/fdef index-value :args (s/cat :m (s/map-of keyword? (s/coll-of int? :kind vector?))) :ret int?)"
+                                  "(s/fdef path-value :args (s/cat :m (s/map-of keyword? int?) :key keyword?) :ret int?)"
+                                  "(s/fdef fallback :args (s/cat :m (s/map-of string? int?) :other int?) :ret int?)"])
+        check (fn [text]
+                (->> (check/check-files [(parse/parse-string "example.clj" text)]
+                                        {::check/diagnostics-only true :strict-nil true})
+                     :diagnostics
+                     (mapv main/diag->json)))
+        origin (fn [row col]
+                 {:reason :untyped-parameter :symbol "m" :file "example.clj"
+                  :range {:start [row col] :end [row (inc col)]}})
+        diagnostics (check (str header body))]
+    (is (= (repeat 4 "TSP210-01") (map :code diagnostics)))
+    (is (= [(origin 2 18) (origin 3 20) (origin 4 19) {:reason :unknown}]
+           (mapv :unknown-origin diagnostics)))
+    (is (empty? (check (str header body "\n" contracts))))))
+
 (deftest collection-elements-retain-a-known-unknown-origin
   (let [source (str/join "\n" ["(ns example (:require [clojure.spec.alpha :as s]))"
                                "(defn accept {:t/sig '[(s/coll-of int?) :-> int?]} [items] (count items))"

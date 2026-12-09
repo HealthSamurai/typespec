@@ -421,6 +421,11 @@
     (t/with-unknown-source type {:reason reason :file (get-in ctx [:file :file]) :pos (:pos node) :symbol (str symbol)})
     type))
 
+(defn- located-unknown-result [type]
+  (if-let [origin (t/unknown-source type)]
+    (t/with-unknown-source t/unknown origin)
+    t/unknown))
+
 (defn- untyped-parameter [ctx param type]
   (if (and (identical? type t/unknown) (= :sym (:op param))
            (not (:quiet ctx)) (not (env/tag-node param)) (not (:declared-parameter-type param)))
@@ -3197,9 +3202,7 @@
                t/unknown))
     (:prim :lit) (if (or (= :string (:name member)) (string? (:val member)))
                    (t/class-type "java.lang.Character") t/unknown)
-    :unknown (if-let [origin (t/unknown-source member)]
-               (t/with-unknown-source t/unknown origin)
-               t/unknown)
+    :unknown (located-unknown-result member)
     t/unknown))
 
 (defn- elem-type [ctx ty]
@@ -11673,6 +11676,12 @@
 
 ;; maps
 
+(defn- unknown-lookup-result [source not-found]
+  (if (and (= :unknown (:t source))
+           (or (not= :unknown (:t not-found)) (= (t/unknown-source source) (t/unknown-source not-found))))
+    (located-unknown-result source)
+    t/unknown))
+
 (defn- read-map-of [ctx source key-type not-found]
   (let [env (:env ctx)
         members (t/members env source)
@@ -11700,7 +11709,7 @@
       (t/with-assumption
        (apply t/union not-found values)
        (or (t/assumption source) (t/assumption key-type)))
-      t/unknown)))
+      (unknown-lookup-result source not-found))))
 
 (defn- read-literal-map-key [ctx source k not-found]
   (let [{:keys [status type]} (lookup-key ctx source k)]
@@ -12124,7 +12133,8 @@
                  :map-of (read-map-of ctx member (t/lit key) t/never)
                  :prim (if (#{:map :coll} (:name member)) t/unknown t/never)
                  :any t/any
-                 (:class :unknown :var :rigid :ivar) t/unknown
+                 :unknown (located-unknown-result member)
+                 (:class :var :rigid :ivar) t/unknown
                  t/never))))))
 
 (defn- literal-path-key? [value]
@@ -12201,7 +12211,7 @@
                                          (computed-path-step ctx current (or key path) key-type))]
           (recur (t/with-assumption type (or (t/assumption current) (t/assumption key-type)))
                  more (or missing? optional?))
-          t/unknown))
+          (unknown-lookup-result current not-found)))
       (if missing? (t/union ty not-found) ty))))
 
 (defn- path-key-nodes [path]

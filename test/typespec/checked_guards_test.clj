@@ -351,6 +351,33 @@
         (pr-str issues))
     (is (re-find #"\(s/int-in -2 0\)" (:message (first issues))))))
 
+(deftest ordering-two-fixed-integer-locals-refines-both-branches
+  (let [file (parse/parse-string "local_order.clj" "(ns local-order (:require [clojure.spec.alpha :as s]))
+(s/def ::size (s/int-in 1 20))
+(s/def ::smaller (s/int-in 1 19))
+(s/def ::at-least-three (s/int-in 3 20))
+(defn checked {:t/sig '[::size :-> int?]} [i] i)
+(defn too-small {:t/sig '[::smaller :-> int?]} [i] i)
+(defn checked-lower {:t/sig '[::at-least-three :-> int?]} [n] n)
+(defn forward {:t/sig '[::size int? :-> any?]} [n i]
+  (when (and (<= 0 i) (< i n)) (checked (inc i))))
+(defn reverse {:t/sig '[::size int? :-> any?]} [n i]
+  (when (<= 0 i) (if (<= n i) nil (checked (inc i)))))
+(defn lower {:t/sig '[::size int? :-> any?]} [n i]
+  (when (and (<= 3 i) (<= i n)) (checked-lower n)))
+(defn invalid {:t/sig '[::size int? :-> any?]} [n i]
+  (when (and (<= 0 i) (< i n)) (too-small (inc i))))
+(defn unbounded {:t/sig '[::size int? :-> any?]} [n i]
+  (when (and (<= 0 i) (< n i)) (checked (inc i))))
+(defn shadowed {:t/sig '[::size int? :-> any?]} [n i]
+  (let [< (constantly true)] (when (and (<= 0 i) (< i n)) (checked (inc i)))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[15 "TSP2345"] [17 "TSP210-01"] [19 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (is (= [18 19] (mapv inc (filter #(< % 19) [17 18 19])))))
+
 (deftest exact-number-guards-refine-external-callers-and-filters
   (let [weights (parse/parse-string "weights.clj" "(ns weights (:require [clojure.spec.alpha :as s]))
 (defn decimal-value? [v] (decimal? v))

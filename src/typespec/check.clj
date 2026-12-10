@@ -1710,22 +1710,55 @@
                   (update branch ::index-below-count (fnil into #{})
                           (map #(vector % index-id) receivers))))))))
 
+(defn- split-below-fixed [cutoff]
+  (let [below (t/fixed-int-range Long/MIN_VALUE cutoff)]
+    (if (= t/never below)
+      (fn [leaf] [nil leaf])
+      #(mapv (fn [part] (when-not (= t/never part) part))
+             (guards/fixed-integer-range-parts % below)))))
+
+(defn- fixed-order-parts [ctx op source [lo hi]]
+  ;; For x < y, the true branch can use max(y), while the false branch can use min(y).
+  (let [offset (if (#{'<= '>} op) 1 0)
+        lower (+' lo offset)
+        upper (+' hi offset)
+        split-upper (split-below-fixed upper)
+        split (if (= lower upper)
+                split-upper
+                (let [split-lower (split-below-fixed lower)]
+                  (fn [leaf] [(first (split-upper leaf)) (second (split-lower leaf))])))
+        parts (refine-path ctx source split)]
+    (if (#{'< '<=} op) parts (some-> parts rseq vec))))
+
+(defn- fixed-order-local-type [ctx node]
+  (when-let [local (when-not (env/tag-node node) (plain-local ctx node))]
+    (let [type (local-type ctx local)]
+      (when (every? #(or (:fixed-int? %) (:int-range %) (fixed-literal? %))
+                    (t/members (:env ctx) type))
+        type))))
+
+(defn- fixed-order-boundary [ctx type]
+  (when-not (or (t/assumption type) (some t/assumption (t/members (:env ctx) type)))
+    (fixed-integer-bounds ctx type)))
+
 (defn- fixed-order-contexts [ctx op a b]
   (when-not (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
-    (let [[op source boundary] (if (literal-node? b) [op a b] [(reversed-order op) b a])
-          value (:val boundary)
-          local (when (and (literal-node? boundary) (int? value) (not (env/tag-node source)))
-                  (plain-local ctx source))]
-      (when (and local (every? #(or (:fixed-int? %) (:int-range %) (fixed-literal? %))
-                               (t/members (:env ctx) (local-type ctx local))))
-        (let [cutoff (if (#{'<= '>} op) (inc' value) value)
-              below (t/fixed-int-range Long/MIN_VALUE cutoff)
-              split (if (= t/never below)
-                      (fn [leaf] [nil leaf])
-                      #(mapv (fn [part] (when-not (= t/never part) part))
-                             (guards/fixed-integer-range-parts % below)))
-              parts (refine-path ctx source split)]
-          (if (#{'< '<=} op) parts (some-> parts rseq vec)))))))
+    (if (or (literal-node? a) (literal-node? b))
+      (let [[op source boundary] (if (literal-node? b) [op a b] [(reversed-order op) b a])
+            value (:val boundary)]
+        (when (and (int? value) (fixed-order-local-type ctx source))
+          (fixed-order-parts ctx op source [value value])))
+      (when-let [a-type (fixed-order-local-type ctx a)]
+        (when-let [b-type (fixed-order-local-type ctx b)]
+          (let [a-bounds (fixed-order-boundary ctx a-type)
+                b-bounds (fixed-order-boundary ctx b-type)]
+            (when (or a-bounds b-bounds)
+              (let [op-b (reversed-order op)
+                    [yes no] (or (when b-bounds (fixed-order-parts ctx op a b-bounds)) [ctx ctx])]
+                (if a-bounds
+                  [(when yes (get (fixed-order-parts yes op-b b a-bounds) 0 yes))
+                   (when no (get (fixed-order-parts no op-b b a-bounds) 1 no))]
+                  [yes no])))))))))
 
 (defn- invalid-parts [ctx leaf]
   (if (#{:coll :map :map-of :fn} (:t leaf))

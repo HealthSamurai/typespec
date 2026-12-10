@@ -742,7 +742,7 @@
               [unknown]
               (if-let [d (get-in env [:specs (:name t) :type])]
                 (recur env d (conj seen (:name t)))
-                [unknown]))
+                [(if-let [origin (unknown-source t)] (with-unknown-source unknown origin) unknown)]))
        :union (mapcat #(members env % seen) (:types t))
        :row-edit (if (symbolic-row? t)
                    [t]

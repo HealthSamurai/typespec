@@ -789,6 +789,37 @@
         (is (every? #(= {:start [4 11] :end [4 13]} (get-in % [:unknown-origin :range]))
                     (take 4 issues)))))))
 
+(deftest absent-spec-bindings-explain-unknown-compatibility
+  (let [file (parse/parse-string "sample.clj" "(ns sample (:require [clojure.spec.alpha :as s] [external.data :as ext]))
+(s/def ::known int?)
+(s/fdef checked :args (s/cat :x ::known) :ret int?)
+(defn checked [x] (inc x))
+(s/fdef missing :args (s/cat :x ::absent) :ret int?)
+(defn missing [x] (inc x))
+(s/fdef factory :args (s/cat) :ret ::absent)
+(defn factory [] (ext/factory))
+(defn bad-consumer [] (inc (factory)))
+(s/fdef wrapped :args (s/cat :x ::absent) :ret any?)
+(defn wrapped [x] (let [xs [x]] (inc (first xs))))
+(defn plain [x] (inc x))
+(s/def ::words string?)
+(s/fdef wrong :args (s/cat :x ::words) :ret any?)
+(defn wrong [x] (inc x))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))]
+        (is (= [[6 "TSP210-01"] [6 "TSP210-01"] [9 "TSP210-01"] [11 "TSP210-01"]
+                [12 "TSP210-01"] [15 "TSP2345"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [[:missing-spec-definition ":sample/absent" [6 16]]
+                [:missing-spec-definition ":sample/absent" [6 16]]
+                [:unknown nil nil]
+                [:missing-spec-definition ":sample/absent" [11 16]]
+                [:untyped-parameter "x" [12 14]]
+                [nil nil nil]]
+               (mapv (comp (juxt :reason :symbol #(get-in % [:range :start])) :unknown-origin) issues)))))))
+
 (deftest unknown-summary-groups-the-same-missing-external-declaration-across-files
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-external-summary-" (make-array java.nio.file.attribute.FileAttribute 0)))

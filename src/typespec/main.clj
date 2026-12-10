@@ -660,6 +660,7 @@
     :java-object-parameter (str "the JVM parameter " symbol " is declared as Object")
     :missing-extern (str "external call " symbol " has no type declaration")
     :missing-extern-var (str "external Var " symbol " has no type declaration")
+    :missing-spec-definition (str "the checker has no definition for spec " symbol)
     :missing-core-function-signature (str "the checker lacks a signature for " symbol " as a function value")
     :missing-multimethod-signature (str "multimethod " symbol " has no available callable signature")
     :missing-protocol-return-contract (str "the checker has no return contract for protocol method " symbol " at this arity")

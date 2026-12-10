@@ -522,8 +522,10 @@ without an input contract. A Java implementation parameter declared as
 without an input type (`untyped-parameter-pattern`) or a rest parameter without an element type
 (`untyped-rest-element`). For a reader function, the range points to the
 opening `#(`, and the `symbol` distinguishes `%1`, other numbered arguments,
-and `%&`. The spellings `%` and `%1` share one origin. The checker can locate
-a parameter field introduced by `:keys` or `:keys!`
+and `%&`. The spellings `%` and `%1` share one origin. If a local binding
+uses a named Spec whose definition is unavailable, `missing-spec-definition`
+points to the binding and gives the name of that Spec. The checker can
+locate a parameter field introduced by `:keys` or `:keys!`
 when the parameter pattern supplies the shape and leaves the field untyped
 (`untyped-destructured-field`). When an inferred return depends on a single
 untyped parameter or rest element, a caller can see its location in the

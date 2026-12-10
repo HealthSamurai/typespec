@@ -558,7 +558,7 @@
 (defn- compatibility-unknown-origin [ctx actual expected reasons]
   (when (and (contains? reasons :unknown) (not coverage/*state*))
     (case (:t actual)
-      :unknown (t/unknown-source actual)
+      (:unknown :ref) (t/unknown-source actual)
       :coll (when (= #{:unknown} reasons)
               (or (collection-unknown-origin (:env ctx) actual expected)
                   (nested-unknown-origin (:env ctx) actual expected)))
@@ -844,7 +844,12 @@
 (defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration]}]
   (when (and *reference-sites* declaration (selected-editor-node? ctx declaration))
     (vswap! *reference-sites* update :targets conj [:local sym (get-in ctx [:file :file]) (:pos declaration)]))
-  (let [locals (assoc (:locals ctx) sym ty)
+  (let [ty (if (and (= :ref (:t ty)) (:pos declaration) (not (t/unknown-source ty))
+                    (or (not (:quiet ctx)) (::infer-return-provenance ctx))
+                    (not (get-in ctx [:env :specs (:name ty)])))
+             (unknown-at ctx declaration ty :missing-spec-definition (:name ty))
+             ty)
+        locals (assoc (:locals ctx) sym ty)
         reasons (:why ctx)
         hints (or (:hinted ctx) #{})
         classes (:compiler-local-classes ctx)

@@ -22,8 +22,12 @@
           (vswap! result f path true)
           FileVisitResult/CONTINUE)
         (visitFile [path ^BasicFileAttributes attrs]
-          (when (.isRegularFile attrs)
-            (vswap! result f path false))
+          (cond
+            (.isRegularFile attrs) (vswap! result f path false)
+            ;; With FOLLOW_LINKS, Java supplies the link's own attributes
+            ;; when it cannot read the target's attributes.
+            (and on-failure (.isSymbolicLink attrs))
+            (on-failure path (ex-info "could not follow source link" {::unresolved-link true})))
           FileVisitResult/CONTINUE)
         (visitFileFailed [path error] (failed path error))
         (postVisitDirectory [path error]

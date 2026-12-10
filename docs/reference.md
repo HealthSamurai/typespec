@@ -492,7 +492,8 @@ status 2 if the project root or an explicitly supplied source path is missing.
 JSON, `source-coverage` contains the number of `.clj` and `.cljc` files
 `found`, the number successfully `read`, and their paths in `files`. `gaps`
 identifies missed or unreadable paths, syntax errors, and errors in configured
-dependency sources. A gap includes a source `range` when available. `status`
+dependency sources. A symbolic link that cannot be followed is reported as
+`unresolved-link`. A gap includes a source `range` when available. `status`
 is `partial` when there are input gaps, `empty` when the scan found no sources,
 and `complete` otherwise. SARIF carries the same summary in the run's
 `properties`. Per-expression proof coverage is available via `coverage`.

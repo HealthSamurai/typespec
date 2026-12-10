@@ -70,6 +70,42 @@
                source-coverage)))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 
+(deftest source-coverage-reports-unresolved-links-on-cache-hits
+  (let [attrs (make-array FileAttribute 0)
+        root (Files/createTempDirectory "typespec-unresolved-link" attrs)
+        valid (.resolve root "src/valid.clj")
+        link (.resolve root "src/linked.clj")
+        target (.resolve root "outside.clj")
+        run (fn [require-complete?]
+              (let [status (volatile! nil)
+                    output (with-out-str
+                             (vreset! status (#'main/check-cli (.toFile root) ["src"]
+                                                              {:json true :require-complete-sources require-complete?}
+                                                              {:incremental true} nil)))]
+                [@status (json/read-str output :key-fn keyword)]))
+        complete {:status "complete" :found 1 :read 1 :files ["src/valid.clj"] :gaps []}
+        partial (assoc complete :status "partial" :gaps [{:file "src/linked.clj" :reason "unresolved-link"}])]
+    (try
+      (when (.supportsFileAttributeView (Files/getFileStore root) "posix")
+        (io/make-parents (.toFile valid))
+        (spit (.toFile valid) "(ns valid)")
+        (let [[status report] (run true)]
+          (is (= [0 complete] [status (:source-coverage report)])))
+        (Files/createSymbolicLink link target attrs)
+        (let [[status report] (run false)]
+          (is (= [0 partial] [status (:source-coverage report)]))
+          (is (= {:checked 0 :reused 1} (:incremental report)))
+          (is (empty? (:diagnostics report))))
+        (let [[status report] (run true)]
+          (is (= [1 (assoc partial :require-complete-sources true)] [status (:source-coverage report)])))
+        (spit (.toFile target) "(ns linked)")
+        (let [[status report] (run true)]
+          (is (= [0 (assoc complete :found 2 :read 2 :files ["src/linked.clj" "src/valid.clj"])]
+                 [status (:source-coverage report)]))))
+      (finally
+        (Files/deleteIfExists link)
+        (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file true))))))
+
 (deftest check-uses-an-explicit-config-with-the-project-root
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-explicit-config" (make-array FileAttribute 0))))
         source (io/file root "src/project.clj")

@@ -296,8 +296,10 @@
         scan-gaps (volatile! [])
         sources (source-files roots (fn [path error]
                                      (vswap! scan-gaps conj {:file (str path)
-                                                             :reason (if (instance? NoSuchFileException error)
-                                                                       :missing-path :source-scan-error)})))
+                                                            :reason (cond
+                                                                      (::source-tree/unresolved-link (ex-data error)) :unresolved-link
+                                                                      (instance? NoSuchFileException error) :missing-path
+                                                                      :else :source-scan-error)})))
         buffer-snapshots (when (seq buffers) (resolve-source-buffers root sources buffers))
         sources (if buffer-snapshots (sort (into (set sources) (keys buffer-snapshots))) sources)
         type-file (when location

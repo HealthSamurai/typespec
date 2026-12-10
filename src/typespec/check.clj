@@ -1645,6 +1645,18 @@
 
 (def ^:private reversed-order '{< > > < <= >= >= <=})
 
+(defn- count-index-pair [ctx source index]
+  (or (local-index-pair ctx source index)
+      (when (and (= :list (:op index)) (= 2 (count (:children index)))
+                 (empty? (:directives index)) (not (env/tag-node index)))
+        (let [[head operand] (:children index)
+              operator (guard-symbol ctx head)]
+          (when (and (#{'clojure.core/inc 'clojure.core/dec} operator)
+                     (empty? (:directives head)) (not (env/tag-node head))
+                     (stable-collection-callable? ctx operator))
+            (when-let [[source-id index-id] (local-index-pair ctx source operand)]
+              [source-id [operator index-id]]))))))
+
 (defn- count-order-contexts [ctx op a b]
   (let [left (count-measurement ctx a)
         [op measurement bound] (if left
@@ -1671,7 +1683,7 @@
                              branches (refine-path ctx source (partial measured-count-parts snapshot? split zero-branch))]
                          (if (#{'< '<=} op) branches (some-> branches rseq vec))))
             guard-branch ({'> 0 '<= 1} op)
-            pair (when guard-branch (local-index-pair ctx source bound))]
+            pair (when guard-branch (count-index-pair ctx source bound))]
         ;; A saved count still describes a stable collection at the same binding.
         (if (and pair
                  (or (not snapshot?)
@@ -12164,7 +12176,7 @@
             guards (::index-below-count ctx)]
         (when (and (seq intervals) (<= (* (count intervals) (count members)) map-path-budget)
                    (every? #(and % (fixed-long-bounds? %)) intervals))
-          (let [guarded? (and (seq guards) (contains? guards (local-index-pair ctx source index))
+          (let [guarded? (and (seq guards) (contains? guards (count-index-pair ctx source index))
                               (every? #(<= 0 (first %)) intervals))
                 readers (if guarded? (remove #(= :nil (:t %)) members) members)
                 int-safe? (every? (fn [[lo hi]] (<= Integer/MIN_VALUE lo hi Integer/MAX_VALUE)) intervals)]
@@ -12556,7 +12568,7 @@
 
 (defn- guarded-vector-path-step [ctx source-node source key-node key-type]
   (when (and (seq (::index-below-count ctx))
-             (contains? (::index-below-count ctx) (local-index-pair ctx source-node key-node))
+             (contains? (::index-below-count ctx) (count-index-pair ctx source-node key-node))
              (every? #(stable-collection-callable? ctx %)
                      '[clojure.core/get-in clojure.core/get clojure.core/reduce1
                        clojure.core/seq clojure.core/first clojure.core/next clojure.core/identical?]))

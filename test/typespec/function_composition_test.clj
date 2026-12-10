@@ -968,3 +968,34 @@
         (is (= [[7 "TSP2531"] [16 "TSP2345"] [18 "TSP2554"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest sequence-readers-preserve-positions-through-function-values
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn tail-ok []
+  ((comp inc first rest) [\"start\" 1]))
+(defn tail-wrong []
+  ((comp inc first rest) [1 \"wrong\"]))
+(defn next-ok []
+  (let [tail next]
+    (inc (first (tail [\"start\" 1])))))
+(defn next-empty []
+  (let [tail next]
+    (inc (first (tail [1])))))
+(defn last-ok []
+  (let [pick last]
+    (inc (pick [\"start\" 1]))))
+(defn last-wrong []
+  (let [pick last]
+    (inc (pick [1 \"wrong\"]))))
+(defn tail-wrong-source []
+  (let [tail rest]
+    (tail 1)))
+(defn last-wrong-source []
+  (let [pick last]
+    (pick 1)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[5 "TSP2345"] [11 "TSP2531"] [17 "TSP2345"]
+                [20 "TSP2345"] [23 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

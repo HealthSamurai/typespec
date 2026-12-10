@@ -70,7 +70,7 @@
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
-         set-union-result disj-result
+         set-union-result last-sequence-result disj-result
          fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result vector-member?)
 
 (defn- static-map-key [node]
@@ -4819,6 +4819,14 @@
    'clojure.core/second
    {:t :fn :arities [{:params [t/seqable-type] :ret t/unknown
                       :deferred-call {:op :sequence-position :index 1}}]}
+   'clojure.core/rest
+   {:t :fn :arities [{:params [t/any] :ret t/unknown
+                      :deferred-call {:op :sequence-tail :operator 'clojure.core/rest}}]}
+   'clojure.core/next
+   {:t :fn :arities [{:params [t/any] :ret t/unknown
+                      :deferred-call {:op :sequence-tail :operator 'clojure.core/next :nullable? true}}]}
+   'clojure.core/last
+   {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :sequence-last}}]}
    'clojure.core/set
    {:t :fn :arities [{:params [(t/union t/seqable-type (t/class-type "clojure.lang.IReduceInit"))]
                       :ret {:t :coll :kind :set :of t/unknown}
@@ -14331,6 +14339,16 @@
                t/unknown
                (sequence-tail ctx source 0 true)))
            t/unknown)
+    :sequence-tail (if (stable-collection-callable? ctx operator)
+                     (let [source (eff ctx (first args))]
+                       (if (report-invalid-sequence-args! ctx (symbol (name operator)) [node] [source])
+                         t/unknown
+                         (sequence-tail ctx source 1 (:nullable? descriptor))))
+                     t/unknown)
+    :sequence-last (if (every? #(stable-collection-callable? ctx %)
+                               '[clojure.core/last clojure.core/next clojure.core/first])
+                     (last-sequence-result ctx node (first args))
+                     t/unknown)
     :sequence-position (let [index (:index descriptor)]
                          (or (checked-sequence-position ctx node (name (sequence-position-var index)) (first args) index)
                              t/unknown))
@@ -17018,16 +17036,10 @@
                   :else (indexed (elem-type ctx member)))))
        (t/assumption source)))))
 
-(defmethod special 'last [ctx node _]
-  (let [args (args-of node)
-        [source :as types] (mapv #(eff ctx (infer ctx %)) args)]
-    (cond
-      (not= 1 (count types))
-      (do (report! ctx node "TSP2554" "last expects 1 argument") t/unknown)
-
-      (report-invalid-sequence-args! ctx 'last args types) t/unknown
-
-      :else
+(defn- last-sequence-result [ctx node source]
+  (let [source (eff ctx source)]
+    (if (report-invalid-sequence-args! ctx 'last [node] [source])
+      t/unknown
       (t/with-assumption
        (apply t/union
               (for [member (t/members (:env ctx) source)]
@@ -17035,6 +17047,13 @@
                   member
                   (last-position-type ctx member indexed))))
        (t/assumption source)))))
+
+(defmethod special 'last [ctx node _]
+  (let [args (args-of node)
+        [source :as types] (mapv #(infer ctx %) args)]
+    (if (= 1 (count types))
+      (last-sequence-result ctx (first args) source)
+      (do (report! ctx node "TSP2554" "last expects 1 argument") t/unknown))))
 
 (defn- trim-tail-type [ctx kind member n]
   (let [element (elem-type ctx member)

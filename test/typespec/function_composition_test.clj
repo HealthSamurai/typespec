@@ -999,3 +999,40 @@
                 [20 "TSP2345"] [23 "TSP2345"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+
+(deftest into-as-a-value-checks-ordinary-calls
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn append-good []
+  (let [append into]
+    (inc (nth (append [1] [2]) 1))))
+(defn append-bad []
+  (let [append into]
+    (inc (nth (append [1] [\"bad\"]) 1))))
+(defn map-good []
+  (let [entries (partial into {})]
+    (inc (:count (entries [[:count 1]])))))
+(defn map-bad []
+  (let [entries (partial into {})]
+    (inc (:count (entries [[:count \"bad\"]])))))
+(defn source-bad []
+  (let [append into] (append [1] 42)))
+(defn identity-arity []
+  (let [append into] [(inc (append 42)) (empty? (append))]))
+(defn indirect-transform []
+  (let [append into]
+    (inc (first (append [] (map inc) [1])))))
+(defn nil-target []
+  (let [append into]
+    (inc (first (append nil [\"before\" 2])))))
+(defn explicit-spread []
+  (inc (nth (apply into [[1] [2]]) 1)))
+(defn opaque-transform [xf]
+  (let [append into]
+    (inc (first (append [] xf [1])))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2345" nil] [13 "TSP2345" nil] [15 "TSP2345" nil]
+                [20 "TSP210-01" :unchecked-transducer-invocation] [28 "TSP210-01" :untyped-parameter]]
+               (mapv (juxt (comp :row :pos) :code #(get-in % [:unknown-origin :reason])) issues))
+            (pr-str issues))))))

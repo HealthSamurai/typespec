@@ -70,7 +70,7 @@
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
-         set-union-result last-sequence-result disj-result
+         set-union-result last-sequence-result disj-result into-binary-result
          fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result vector-member?)
 
 (defn- static-map-key [node]
@@ -4841,6 +4841,12 @@
    'clojure.core/dissoc
    {:t :fn :arities [{:params [t/any] :rest t/any :ret t/unknown
                       :deferred-call {:op :dissoc}}]}
+   'clojure.core/into
+   {:t :fn :arities [{:params [] :ret (length/with-bounds (t/tuple []) 0 0)}
+                     {:params [t/any] :ret t/unknown
+                      :deferred-call {:op :unary-identity :operator 'clojure.core/into}}
+                     {:params [t/any t/any] :ret t/unknown :deferred-call {:op :into-binary}}
+                     {:params [t/any t/any t/any] :ret t/unknown :deferred-call {:op :into-transducer}}]}
    'clojure.core/disj
    {:t :fn :arities [{:params [t/any] :ret t/unknown
                       :deferred-call {:op :unary-identity :operator 'clojure.core/disj}}
@@ -14369,6 +14375,18 @@
                      (stable-collection-callable? ctx 'clojure.core/dissoc))
               (dissoc-call ctx node "dissoc" (repeat (count args) node) args)
               t/unknown)
+    :into-binary (if (and (not (::representative-spread? ctx))
+                          (every? #(stable-collection-callable? ctx %)
+                                  '[clojure.core/into clojure.core/reduce clojure.core.protocols/coll-reduce
+                                    clojure.core/conj clojure.core/conj! clojure.core/transient
+                                    clojure.core/persistent! clojure.core/with-meta clojure.core/meta]))
+                   (into-binary-result ctx nil node (first args) (second args))
+                   t/unknown)
+    :into-transducer (if (stable-collection-callable? ctx 'clojure.core/into)
+                       (if-let [origin (t/unknown-source (second args))]
+                         (t/with-unknown-source t/unknown origin)
+                         (unknown-at ctx node t/unknown :unchecked-transducer-invocation 'clojure.core/into))
+                       t/unknown)
     :disj (disj-result ctx node args)
     :set-union (if (and (not (::representative-spread? ctx))
                         (stable-collection-callable? ctx 'clojure.set/union))
@@ -18949,7 +18967,7 @@
       (= :ref (:t ty)) (t/resolve-t (:env ctx) ty)
       (and reducer (case reducer
                      merge (and (= ty (get core/table sym)) (not (:guards-disabled? ctx)))
-                     dissoc (or (= :unknown (:t ty)) (= ty (get collection-callable-types sym)))
+                     (dissoc into) (or (= :unknown (:t ty)) (= ty (get collection-callable-types sym)))
                      (= :unknown (:t ty))))
       (with-meta collection-reducer-type {::collection-reducer reducer})
       :else ty)))
@@ -21615,24 +21633,29 @@
      (or (t/assumption target) (t/assumption source)))
     t/unknown))
 
+(defn- into-binary-result [ctx to from target source]
+  (let [source (eff ctx source)
+        members (t/members (:env ctx) target)]
+    (cond
+      (some #{t/never} [target source]) t/never
+      (= t/nil-t target) (into-nil-result ctx from target source)
+      (every? vector-member? members) (checked-vector-into ctx from target members source)
+      (every? #(or (#{:map :map-of} (:t %)) (source-record-member? (:env ctx) %)) members)
+      (checked-map-into ctx from target members source)
+      (and (= :vector (:op to)) (empty? (:children to))) (coll-of :vector (elem-type ctx source))
+      (or (and (= :set (:op to)) (empty? (:children to)))
+          (and (every? set-type? members) (every? #(= 0 (second (length/bounds %))) members)))
+      (set-coll-of (elem-type ctx source))
+      (some #(or (:items %) (length/constrained? %) (:map-index %)) members)
+      (into-transformed ctx target (elem-type ctx source))
+      :else (dissoc target :fresh))))
+
 (defmethod special 'into [ctx node _]
   (let [[to second-arg from :as args] (args-of node)]
     (case (count args)
       0 (coll-of :vector t/never)
       1 (infer ctx to)
-      2 (let [target (infer ctx to)
-              source (eff ctx (infer ctx second-arg))
-              members (t/members (:env ctx) target)]
-          (cond (some #{t/never} [target source]) t/never
-                (= t/nil-t target) (into-nil-result ctx second-arg target source)
-                (every? vector-member? members) (checked-vector-into ctx second-arg target members source)
-                (every? #(or (#{:map :map-of} (:t %)) (source-record-member? (:env ctx) %)) members)
-                (checked-map-into ctx second-arg target members source)
-                (and (= :vector (:op to)) (empty? (:children to))) (coll-of :vector (elem-type ctx source))
-                (and (= :set (:op to)) (empty? (:children to))) (set-coll-of (elem-type ctx source))
-                (some #(or (:items %) (length/constrained? %) (:map-index %)) members)
-                (into-transformed ctx target (elem-type ctx source))
-                :else (dissoc target :fresh)))
+      2 (into-binary-result ctx to second-arg (infer ctx to) (infer ctx second-arg))
       3 (let [target (infer ctx to)]
           (cond
             (= t/never target) t/never

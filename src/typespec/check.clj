@@ -2142,7 +2142,7 @@
                   (literal-set-guard node)
                   (literal-map-guard ctx node)
                   (env/predicate-combination-test (partial builtin-head ctx) node)
-                  (#{'some? 'some 'nil? 'true? 'false? 'seq 'empty? 'boolean 'not 'and 'or '= 'not= '< '<= '> '>= 'contains? 'find 'instance? 'integer?
+                  (#{'some? 'some 'nil? 'true? 'false? 'seq 'empty? 'boolean 'not 'and 'or '= 'not= 'identical? '< '<= '> '>= 'contains? 'find 'instance? 'integer?
                      'every? 'not-every?
                      'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?
                      'clojure.spec.alpha/valid? 'clojure.spec.alpha/invalid?} head))
@@ -2283,6 +2283,14 @@
     (if-let [local (plain-local ctx node)]
       (update branches 1 clear-absent-bindings local)
       branches)))
+
+(defn- identical-contexts [ctx a b]
+  (let [right (equality-literal-type b)
+        [source marker] (if (or (= t/nil-t right) (keyword? (:val right)))
+                          [a right] [b (equality-literal-type a)])]
+    (cond
+      (= t/nil-t marker) (some-> (some-contexts ctx source) rseq vec)
+      (keyword? (:val marker)) (equality-contexts ctx source (:val marker)))))
 
 (defn- emptiness-contexts [ctx node some?]
   (let [[source & extra] (rest (:children node))]
@@ -2696,7 +2704,10 @@
                                     (guards/qualification-parts env target %)))
             [ctx ctx]))
 
-      :else (or (array-class-contexts ctx test h)
+      :else (or (when (and (= 'identical? h) (= 2 (count args)) (not (:guards-disabled? ctx))
+                           (stable-collection-callable? ctx 'clojure.core/identical?))
+                  (identical-contexts ctx a b))
+                (array-class-contexts ctx test h)
                 (when-let [[receiver subject] (class-instance-operands ctx h args)]
                   (class-instance-contexts ctx receiver subject))
                 (when-let [operand (optional-test-operand ctx h args)]
@@ -4989,10 +5000,20 @@
     (and (<= (count alternatives) 16)
          (every? #(and (#{:lit :nil} (:t %)) (predicate (:val %))) alternatives))))
 
+(defn- integer-or-keyword-result? [result]
+  (when (= :union (:t result))
+    (let [variants (:types result)
+          integral? #(case (:t %) :prim (= :int (:name %)) :lit (integer? (:val %)) false)
+          keyword-literal? #(and (= :lit (:t %)) (keyword? (:val %)))]
+      (and (<= (count variants) 16)
+           (some keyword-literal? variants) (some integral? variants)
+           (every? #(or (keyword-literal? %) (integral? %) (= :nil (:t %))) variants)))))
+
 (defn- inferred-return-type [ctx form result]
   (let [result (dissoc result :fresh)]
-    (if (and (#{'case 'if 'if-not} (builtin-head ctx form))
-             (finite-literal-type? result #(or (nil? %) (keyword? %))))
+    (if (or (integer-or-keyword-result? result)
+            (and (#{'case 'if 'if-not} (builtin-head ctx form))
+                 (finite-literal-type? result #(or (nil? %) (keyword? %)))))
       result
       (widen result true))))
 

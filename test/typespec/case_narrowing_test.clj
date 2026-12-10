@@ -53,6 +53,33 @@
     (is (not (false? boxed)))
     (is (not (true? boxed)))))
 
+(deftest identity-checks-narrow-keyword-sentinels-and-nil
+  (let [file (parse/parse-string "selection.clj" "(ns selection (:require [clojure.spec.alpha :as s]))
+(defn choose [^long n] (if (neg? n) :found n))
+(defn matched [^long n]
+  (let [value (choose n)] (if (identical? value :found) 0 (inc value))))
+(defn reversed [^long n]
+  (let [value (choose n)] (if (identical? :found value) 0 (inc value))))
+(defn wrong-sentinel [^long n]
+  (let [value (choose n)] (if (identical? value :other) 0 (inc value))))
+(defn wrong-branch [^long n]
+  (let [value (choose n)] (if (identical? value :found) (inc value) 0)))
+(defn opaque-keyword {:t/sig '[(t/or keyword? int?) :-> number?]} [value]
+  (if (identical? value :found) 0 (inc value)))
+(defn nil-or-int {:t/sig '[(s/nilable int?) :-> int?]} [value]
+  (if (identical? value nil) 0 (inc value)))
+(defn shadowed [^long n]
+  (let [value (choose n) identical? (constantly false)] (if (identical? value :found) 0 (inc value))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[8 "TSP2345"] [10 "TSP2345"] [12 "TSP2345"] [16 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [choose #(if (neg? %) :found %)]
+    (is (= [0 3] (mapv #(let [value (choose %)] (if (identical? value :found) 0 (inc value))) [-1 2])))
+    (is (thrown? ClassCastException
+                 (let [value (choose -1)] (if (identical? value :other) 0 (inc value)))))))
+
 (deftest equality-correlates-nullable-locals-across-branches
   (let [contracts (parse/parse-string "contracts.clj"
                     "(ns contracts (:require [clojure.spec.alpha :as s]))

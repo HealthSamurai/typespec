@@ -57,6 +57,7 @@
  clojure.core/>          [number? & number? :-> boolean?]
  clojure.core/<=         [number? & number? :-> boolean?]
  clojure.core/>=         [number? & number? :-> boolean?]
+ clojure.core/identical? [any? any? :-> boolean?]
  clojure.core/compare    [any? any? :-> int?]
  clojure.core/min        ([any? :-> t/unknown]
                           [int? int? & int? :-> int?]

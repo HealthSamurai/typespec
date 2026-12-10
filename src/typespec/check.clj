@@ -4743,6 +4743,9 @@
    'clojure.core/range
    (update (get core/table 'clojure.core/range) :arities
            #(mapv (fn [arity] (assoc arity :deferred-call {:op :range :fallback (:ret arity)})) %))
+   'clojure.core/identity
+   (assoc-in (get core/table 'clojure.core/identity) [:arities 0 :deferred-call]
+             {:op :unary-identity :operator 'clojure.core/identity})
    'clojure.core/mapv
    {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret (t/prim :vector)
                      :deferred-call {:op :mapv}}]}

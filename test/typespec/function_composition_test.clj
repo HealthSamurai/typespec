@@ -11,6 +11,25 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest identity-retains-the-passed-type-through-function-values
+  (let [file (parse/parse-string "identity_calls.clj" "(ns identity-calls)
+(defn kept []
+  (let [keep-type identity] (subs (keep-type \"abc\") 1)))
+(defn composed []
+  (subs ((comp identity identity) \"abc\") 1))
+(defn wrong []
+  (let [keep-type identity] (subs (keep-type :wrong) 0)))
+(defn opaque [x]
+  (inc ((comp identity identity) x)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2345"] [9 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= [:untyped-parameter "x"]
+               ((juxt :reason :symbol) (:unknown-origin (second issues))))))))
+  (is (= :value ((comp identity identity) :value))))
+
 (deftest unary-when-wrappers-retain-the-result-for-truthy-arguments
   (let [result (checked "(defn cast-char [value] (when value (char value)))
 (defn wrapped [value] (cast-char value))

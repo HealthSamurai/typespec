@@ -622,7 +622,9 @@ each check is one line. `watch` reuses parsed sources while their bytes stay
 unchanged. With incremental checking enabled, it also reuses dependency
 scans while the relevant source bytes and namespace visibility stay the same.
 Both `check` and `watch` report source syntax errors as `TSP9005`
-and unreadable sources as `TSP9006`, then check the remaining files. A syntax
+and unreadable sources as `TSP9006`, then check the remaining files. Files
+with malformed UTF-8 are listed as `invalid-source-encoding`. A literal
+Unicode replacement character in valid UTF-8 is accepted. A syntax
 error can point to a duplicate map key or set member. A baseline comparison
 requires a complete source scan. Configuration read failures produce an
 `error` string in `watch`.

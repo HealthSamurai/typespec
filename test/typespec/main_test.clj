@@ -70,6 +70,45 @@
                source-coverage)))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 
+(deftest check-reports-malformed-utf8-and-keeps-valid-source-inputs
+  (let [root (.toFile (Files/createTempDirectory "typespec-source-encoding" (make-array FileAttribute 0)))
+        valid (io/file root "src/valid.clj")
+        changed (io/file root "src/changed.clj")
+        prefix "(ns changed)\n;; "
+        run (fn [incremental?]
+              (let [status (volatile! nil)
+                    output (with-out-str
+                             (vreset! status (#'main/check-cli root ["src"]
+                                                              {:json true :require-complete-sources true}
+                                                              {:incremental incremental?} nil)))]
+                [@status (json/read-str output :key-fn keyword)]))]
+    (try
+      (io/make-parents valid)
+      (spit valid "(ns valid)\n(def message \"literal \uFFFD character\")\n" :encoding "UTF-8")
+      (spit changed (str prefix "first valid version") :encoding "UTF-8")
+      (is (= [0 "complete"] (let [[status report] (run true)] [status (get-in report [:source-coverage :status])])))
+      (with-open [stream (io/output-stream changed)]
+        (.write stream (.getBytes prefix StandardCharsets/UTF_8))
+        (.write stream (int 0xFF)))
+      (doseq [incremental? [false true]]
+        (let [[status {:keys [source-coverage diagnostics]}] (run incremental?)
+              [diagnostic] diagnostics]
+          (is (= 1 status))
+          (is (= ["TSP9006" ["invalid-source-encoding"]]
+                 ((juxt :code :reasons) diagnostic)))
+          (is (= {:status "partial" :found 2 :read 1 :files ["src/valid.clj"]
+                  :gaps [{:file "src/changed.clj" :reason "invalid-source-encoding" :range (:range diagnostic)}]
+                  :require-complete-sources true}
+                 source-coverage))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"source file is not valid UTF-8"
+                            (main/run-baseline root ["src"] {})))
+      (spit changed (str prefix "repaired \uFFFD character") :encoding "UTF-8")
+      (let [[status report] (run true)]
+        (is (= [0 "complete" 2 []]
+               [status (get-in report [:source-coverage :status]) (get-in report [:source-coverage :read])
+                (:diagnostics report)])))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest source-coverage-reports-unresolved-links-on-cache-hits
   (let [attrs (make-array FileAttribute 0)
         root (Files/createTempDirectory "typespec-unresolved-link" attrs)

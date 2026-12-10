@@ -82,7 +82,8 @@
     (cond-> {:paths (vec (sort (distinct paths)))
              :config (dissoc cfg :paths :baseline :audit-ignores :track-uses :incremental ::config-file
                              ::check/diagnostics-only ::check/capture-refinements ::check/capture-definitions
-                             ::check/capture-callables ::capture-sources ::source-overrides ::edit-context ::dependency-fingerprints)
+                             ::check/capture-callables ::capture-sources ::source-overrides ::edit-context
+                             ::require-utf8 ::dependency-fingerprints)
              :deps (when (.isFile deps) (baseline/fingerprint (slurp deps)))
              :externs (baseline/fingerprint (cond-> [(entries (:vars externs)) (entries (:specs externs))]
                                               (seq (:schema-specs externs)) (conj (entries (:schema-specs externs)))))}
@@ -202,23 +203,32 @@
           issue)
         (throw e)))))
 
-(defn- read-check-input [file override previous {:keys [hash? capture-sources? recover? partial-files]}]
+(defn- read-check-input [file override previous
+                         {:keys [hash? capture-sources? recover? partial-files require-utf8?]}]
   (cancellation/checkpoint!)
   (try
     (let [partial? (contains? partial-files file)]
-      (if (or hash? capture-sources? partial?)
+      (if (or hash? capture-sources? partial? require-utf8?)
         (let [snapshot (if-let [bytes (:bytes override)]
                          (edits/source-snapshot bytes (:hash override))
-                         (or override (edits/read-source file)))
-              {:keys [text sha256 lossless?]} snapshot
-              hash (when hash? (or sha256 (edits/text-sha text)))
-              parsed (cond
-                       (and previous (= hash (:hash previous))) {:file file :source (:source previous)}
-                       partial? (parse-partial-input file text)
-                       :else {:file file :source (parse/parse-string file text)})]
-          (cond-> parsed
-            hash? (assoc :hash hash)
-            capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))
+                         (or override
+                             (if (or hash? capture-sources? partial?)
+                               (edits/read-source file)
+                               (edits/source-snapshot (edits/read-source-bytes file) nil))))
+              {:keys [text sha256 lossless?]} snapshot]
+          (if (and require-utf8? (false? lossless?))
+            (let [message "source file is not valid UTF-8"]
+              (if recover?
+                (source-input-diagnostic file "TSP9006" :invalid-source-encoding message nil)
+                (throw (ex-info (str message " (" file ")") {:file file}))))
+            (let [hash (when hash? (or sha256 (edits/text-sha text)))
+                  parsed (cond
+                           (and previous (= hash (:hash previous))) {:file file :source (:source previous)}
+                           partial? (parse-partial-input file text)
+                           :else {:file file :source (parse/parse-string file text)})]
+              (cond-> parsed
+                hash? (assoc :hash hash)
+                capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))))
         {:file file :source (parse/parse-file file)}))
     (catch clojure.lang.ExceptionInfo e
       (or (and recover? (reader-input-failure file e)) (throw e)))
@@ -321,6 +331,7 @@
         rel (project-relative root)
         read-opts {:hash? (or incremental? (some? parsed-sources))
                    :capture-sources? capture-sources?
+                   :require-utf8? (or (::require-utf8 cfg) (= :required snapshot-mode))
                    :partial-files (when location
                                     (cond-> (if type-file #{type-file} #{})
                                       editor-query? (into (keys buffer-snapshots))))
@@ -987,7 +998,7 @@
               [:runs 0 :properties] properties)))
 
 (defn- check-and-print [root paths opts copts]
-  (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true)
+  (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true ::require-utf8 true)
                                     (:json opts) (assoc ::capture-sources true)))
         empty-gate? (and (:require-sources opts) (zero? (get-in res [:source-coverage :found])))
         partial-gate? (and (:require-complete-sources opts) (= :partial (get-in res [:source-coverage :status])))

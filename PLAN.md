@@ -2,7 +2,37 @@
 
 Design decisions: [README.md](README.md) · [README.ru.md](README.ru.md). Details: [docs/reference.md](docs/reference.md). Estimates are rough.
 
-## Architecture in one picture
+## Current architecture
+
+```text
+.clj and .cljc → rewrite-clj → source forms and a namespace graph
+                                      ↓
+                specs, hints, EDN contract files and resources
+                                      ↓
+                Typespec inference, JVM contracts and diagnostics
+                                      ↓
+             check / watch / baseline / coverage / fix / serve / lsp
+```
+
+Run `clojure -M:test` for checker, CLI, and editor regressions. The
+[reference](docs/reference.md) describes the supported type forms and workflows.
+The milestones below retain the original estimates and acceptance goals.
+
+| Part | Files | Current behavior |
+|---|---|---|
+| Reader | `parse.clj`, `source_tree.clj` | Source positions, `#_(t/...)` directives, and the `:clj` reader branch |
+| Declarations | `env.clj`, `externs.clj` | `s/def`, `s/fdef`, `t/sig`, hints, and EDN from paths or classpath resources |
+| Checker | `check.clj`, `types.clj` | Inference, narrowing, Clojure and JVM contracts, and diagnostics |
+| JVM | `java.clj`, `java_bytecode.clj` | Reflected signatures and selected bytecode proofs |
+| Incremental checks | `incremental.clj`, `watch.clj` | Cached body results, cached reports for matching inputs, and checks after changes |
+| CLI and editor | `main.clj`, `lsp.clj` | Source coverage, text/JSON/SARIF, baselines, fixes, and editor requests |
+
+The checker reads Clojure source without evaluating project bodies. Its own
+namespace graph tracks dependencies. Supported macro shapes are described in
+[the macro reference](docs/reference.md#macros). Use `check --incremental`,
+`watch`, `serve`, or the built-in `lsp` with the same project inputs.
+
+## Original architecture sketch
 
 ```
  source .clj ──► clj-kondo parser + analysis ──► ns graph, cache, :lint-as / hooks
@@ -22,9 +52,9 @@ Design decisions: [README.md](README.md) · [README.ru.md](README.ru.md). Detail
             reflection / boxing warnings, hint fixes
 ```
 
-## Prototype (done)
+## Early prototype
 
-A first end-to-end slice exists in `src/typespec` (about 2,100 lines of Clojure) with a demo project and tests. Run `clojure -M:test`.
+The first end-to-end slice lived in `src/typespec` (about 2,100 lines of Clojure) with a demo project and tests. The original prototype included `clojure -M:test`.
 
 | Part | File | What it does |
 |---|---|---|
@@ -49,11 +79,12 @@ M0's question is therefore answered differently than planned: the front end is r
 
 **Prior art to watch:** [crabjure](https://github.com/ribelo/crabjure) (Rust, proof of concept, one author, no license file). It confirms the read-source architecture and its speed (17–21× clj-kondo by its own benchmarks), resolves macros by "archetypes" (`let-like`, `defn-params`, `for-like`) instead of hooks, and reads `.clj-kondo/config.edn`. Its type checker is a gated experiment with types in comments. Worth borrowing: archetypes as a simpler first step than SCI hooks.
 
-**Next steps for the prototype:** generics (`map`, `filter` and friends are special-cased today), `reify`/protocols/multimethods, `:lint-as` and hooks for project macros, externs for libraries, `fix` and `annotate`, a larger core signature table, then a first real namespace from context-clj.
+**Next steps identified at the time:** generics (`map`, `filter` and friends are special-cased today), `reify`/protocols/multimethods, `:lint-as` and hooks for project macros, externs for libraries, `fix` and `annotate`, a larger core signature table, then a first real namespace from context-clj.
 
-## Implementation choices
+## Initial implementation choices
 
-Design decisions live in the README. These are choices about *how* to build it; any of them may change without changing the design.
+These choices record the original plan. Current workflows and supported forms
+are documented in the reference.
 
 | Topic | Choice | Fallback |
 |---|---|---|

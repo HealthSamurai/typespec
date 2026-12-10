@@ -184,13 +184,23 @@ These check all nine production source files in `pg` and all eight in `http`. Th
 
 The Ring Core audit checks all 28 Clojure sources in the pinned release with the standard `check` command. [Ring Core results and reproduction](docs/ring-core-check.md)
 
-**What does not work yet:** higher-rank generics and general generic overload inference, `reify`/`proxy`/protocols/multimethods, arbitrary project macro expansion, automatic declaration discovery and library-version matching, per-namespace caching and the daemon, `fix` and `annotate`. Undescribed project macros remain incomplete; configured macro contracts are trusted assumptions, not verification of the macro implementation. Java classes are read by reflection, not from bytecode. JVM arrays in `join` and regex-group-specific callback inference remain outside the string contracts' supported scope.
+**Project workflows.** `check --incremental` reuses checked results. `watch`
+checks after changes, `fix` previews and applies supported edits, `serve`
+accepts editor requests, and `lsp` starts the language server. The checker
+checks protocols, multimethods, and interface implementations in `reify` and
+`proxy` against available contracts. [CLI and editor setup](docs/reference.md#8-cli-and-json-for-agents)
+
+**Current scope.** Generic inference covers documented rank-1 patterns.
+Undescribed project macros can leave gaps. Configured macro contracts are
+trusted assumptions. Java signatures come from reflection. The checker
+also reads bytecode for specific proofs such as returning the receiver.
+[Macro coverage](docs/reference.md#macros) · [JVM contracts](docs/reference.md#43-java-types-from-bytecode)
 
 **First run on real code.** Three modules of an internal library (5,800 lines, almost no specs) check in 1–4 seconds each, JVM start included. The result is 1 error and 39 warnings. The error is real: a `BufferedReader` is passed to a parameter hinted `^InputStream`, a `ClassCastException` at run time. The warnings are reflective calls and undescribed project macros. Code without specs gives the checker little to work with, so little is reported; getting to zero false errors took about ten fixes to the checker.
 
 ## More examples
 
-Every `today` line was run on Clojure 1.13.0-alpha11. The prototype already reports all the `TSP` lines below except the one for `reify` (see `test/examples` and the demo); the wording of some messages differs.
+Every `today` line was run on Clojure 1.13.0-alpha11. The examples describe diagnostics for the illustrated source. The CLI may use different wording.
 
 ### Type hints are types
 
@@ -239,7 +249,7 @@ Java types are read from bytecode, so interop is checked without any declaration
 (def by-pair
   (reify java.util.Comparator
     (compare [_ a b] (str a b))))
-;;                   ^^^^^^^^^ TSP2322: String is not assignable to int, the return type of Comparator.compare
+;;                   ^^^^^^^^^ TSP2322: returns string?, but the signature says number? (java.util.Comparator.compare)
 ;; today: compiles; ClassCastException on the first comparison
 ```
 

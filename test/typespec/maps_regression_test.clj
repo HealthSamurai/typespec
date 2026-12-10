@@ -1599,6 +1599,28 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
 
+(deftest counted-loop-bodies-prove-a-first-element
+  (let [file (parse/parse-string "visited_vector.clj" "(ns visited-vector (:require [clojure.spec.alpha :as s]))
+(s/def ::maybe-vector (s/nilable (s/coll-of int? :kind vector?)))
+(defn direct {:t/sig '[::maybe-vector :-> any?]} [xs]
+  (dotimes [i (count xs)] (inc (first xs))))
+(defn saved {:t/sig '[::maybe-vector :-> any?]} [xs]
+  (let [n (count xs)]
+    (for [i (range n)] (inc (first xs)))))
+(defn second-item {:t/sig '[::maybe-vector :-> any?]} [xs]
+  (doseq [i (range (count xs))] (inc (second xs))))
+(defn unrelated {:t/sig '[::maybe-vector ::maybe-vector :-> any?]} [xs ys]
+  (dotimes [i (count ys)] (inc (first xs))))
+(defn shadowed {:t/sig '[::maybe-vector :-> any?]} [xs]
+  (let [count (constantly 1)] (dotimes [i (count xs)] (inc (first xs)))))
+(defn rebound {:t/sig '[::maybe-vector :-> any?]} [xs]
+  (doseq [i (range (count xs)) :let [xs []]] (inc (first xs))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[9 "TSP2531"] [11 "TSP2531"] [13 "TSP2531"] [15 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

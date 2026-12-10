@@ -1632,14 +1632,17 @@
                                (let [present (t/non-nil-leaf part)]
                                  (when-not (= t/never present) present))))))
 
-(defn- counted-vector-binding [ctx expr]
+(defn- counted-vector-source [ctx expr]
   (when-let [source (:source (count-measurement ctx expr))]
     (when-let [local (when-not (env/tag-node source) (plain-local ctx source))]
       (let [type (local-type ctx local)
             members (t/members (:env ctx) type)]
         (when (and (not (t/assumption type)) (some vector-member? members)
                    (every? #(or (= :nil (:t %)) (and (vector-member? %) (stable-count-shape? %))) members))
-          (get-in ctx [:binding-ids local]))))))
+          source)))))
+
+(defn- counted-vector-body [ctx source]
+  (or (second (refine-path ctx source (partial guards/count-order-parts 1))) ctx))
 
 (defn- count-equality-contexts [ctx expr size]
   (when-let [{:keys [source snapshot?]} (and (integer? size) (count-measurement ctx expr))]
@@ -6582,7 +6585,7 @@
              (= :list (:op source)) (= 2 (count (:children source)))
              (#{'for 'doseq} head) (not (:guards-disabled? ctx))
              (= 'range (builtin-head ctx source)))
-    (when-let [receiver (counted-vector-binding ctx (second (:children source)))]
+    (when-let [receiver (counted-vector-source ctx (second (:children source)))]
       (when (every? #(stable-collection-callable? ctx %)
                     (conj '[clojure.core/range clojure.core/int? clojure.core/seq clojure.core/first
                             clojure.core/rest clojure.core/next clojure.core/chunked-seq?
@@ -6619,9 +6622,11 @@
                         element (if (and receiver (nil? (fixed-integer-bounds ctx element)))
                                   (t/fixed-int-range 0 Integer/MAX_VALUE)
                                   element)
-                        bound (bind-pattern ctx p (t/with-assumption element (t/assumption source)))
-                        index-id (when receiver (get-in bound [:binding-ids (:val p)]))]
-                    {:ctx (cond-> bound index-id (update ::index-below-count (fnil conj #{}) [receiver index-id]))
+                        receiver-id (when receiver (get-in ctx [:binding-ids (:val receiver)]))
+                        bound (bind-pattern (cond-> ctx receiver (counted-vector-body receiver)) p
+                                            (t/with-assumption element (t/assumption source)))
+                        index-id (when receiver-id (get-in bound [:binding-ids (:val p)]))]
+                    {:ctx (cond-> bound index-id (update ::index-below-count (fnil conj #{}) [receiver-id index-id]))
                      :lower (*' lower lo)
                      :upper (cond
                               (or (= 0 upper) (= 0 hi)) 0
@@ -12101,16 +12106,17 @@
                                 clojure.core/long clojure.core/unchecked-inc])
                       (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
                                 (mapcat #(tree-seq (comp seq :children) :children %) body)))
-        receiver (when precise? (counted-vector-binding ctx n))
+        receiver (when precise? (counted-vector-source ctx n))
         upper (when precise?
                 (or (some-> (fixed-long-input-bounds ctx amount) second)
                     (when receiver Integer/MAX_VALUE)))
         index (if (and upper (pos? upper))
                 (t/with-assumption (t/fixed-int-range 0 upper) (t/assumption amount))
                 (t/prim :int))
-        bound (bind ctx (:val s) index :declaration s)
-        index-id (when receiver (get-in bound [:binding-ids (:val s)]))
-        analysis (cond-> bound index-id (update ::index-below-count (fnil conj #{}) [receiver index-id]))]
+        receiver-id (when receiver (get-in ctx [:binding-ids (:val receiver)]))
+        bound (bind (cond-> ctx receiver (counted-vector-body receiver)) (:val s) index :declaration s)
+        index-id (when receiver-id (get-in bound [:binding-ids (:val s)]))
+        analysis (cond-> bound index-id (update ::index-below-count (fnil conj #{}) [receiver-id index-id]))]
     (infer-body analysis body)
     t/nil-t))
 

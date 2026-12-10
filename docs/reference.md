@@ -462,7 +462,10 @@ With `:baseline` configured, `check --json` reports the CI result in
 `baseline`. Exit status 1 means the comparison found a regression.
 Exit status 2 means the snapshot could not be used. The snapshot is read
 from a path relative to the project root. The `baseline` command writes
-its EDN to stdout for explicit review and capture.
+its EDN to stdout for explicit review and capture. The snapshot records
+the checker and runtime versions and the check policy. Pin the checker
+build in CI. When upgrading, generate a new snapshot from the accepted
+revision and review the changes before using it.
 
 ---
 

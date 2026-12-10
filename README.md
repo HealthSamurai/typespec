@@ -22,10 +22,10 @@ Because the annotator is an agent, the design adds guardrails a human-oriented c
 
 | Guardrail | What it prevents |
 |---|---|
-| Annotations are inert data; `annotate` never changes behavior | an agent breaking working code while "just adding types" |
-| Trust budget in CI: no growth of `any`, `cast`, `ignore`, trusted guards | an agent silencing the checker instead of fixing the code |
-| Weakening is detected (`nilable` added, `:req` removed, signature → `any?`) | an agent "fixing" an error by loosening a type it wrote itself |
-| Every autofix has a risk level: `safe`, `review`, `unsafe` | unattended edits that change behavior |
+| EDN sidecars hold type declarations alongside the source | changing application forms while adding type information |
+| The CI baseline checks for new `any`, `cast`, and `ignore` sites | silencing checks to get a passing run |
+| The baseline compares public type contracts | breaking a published type contract while fixing a local error |
+| `fix --apply` verifies safe edits against the checked source | applying a stale edit or introducing other diagnostics |
 | Types come from schemas first (FHIR Schema, existing specs), guesses last | plausible but invented types |
 | One JSON format, stable error ids, errors grouped by root cause | an agent chasing fifty symptoms of one mistake |
 | Behavior changes (`:keys!`, new hints) go in a separate PR from annotations | mixed diffs nobody can review |
@@ -93,11 +93,19 @@ java -jar typespec.jar check --root path/to/project src
 Pass the source directories you want to check. With no paths, Typespec uses
 `:paths` from `typespec.edn` or defaults to `src`. The source summary shows how
 many `.clj` and `.cljc` files were found and read. It lists up to five files
-read and identifies input gaps. Add `--json` for the complete file list,
-`--require-sources` in CI to fail
-when no sources are found, and `--require-complete-sources` to fail if any
-configured source input could not be read. An intentionally empty check can
-use `:paths []` in `typespec.edn`. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
+read and identifies input gaps. Add `--json` for the complete file list.
+
+For CI, require both a nonempty scan and readable inputs. The JSON report
+contains the full source inventory, individual diagnostics, grouped unknown
+origins, and a summary of macro calls reported as skipped by `TSP7031`.
+
+```sh
+java -jar typespec.jar check --root path/to/project src \
+  --require-sources --require-complete-sources --json
+```
+
+For an intentionally empty check, use `:paths []` in `typespec.edn` and run
+`check` with the default source options. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
 Use the origin notes on `TSP210-01` to find where a parameter needs a type,
 a dependency needs a declaration, or a skipped macro needs a checker rule.
@@ -113,7 +121,7 @@ dependencies, run from that project with its classpath.
 java -cp "/path/to/typespec.jar:$(clojure -Spath)" typespec.main check
 ```
 
-Each tested push to `main` updates the preview. To build the same standalone
+The preview is published after the current `main` build passes. To build the same standalone
 JAR locally, run `clojure -T:build uber` and use `target/typespec.jar`.
 
 ```
@@ -383,7 +391,7 @@ with-tax       [:clinic/invoice number? :-> number?]   ; from the body
 | Editor | tsserver | built-in LSP with hover, navigation, references, diagnostics, and quick fixes | − |
 | Incremental checking | `--incremental`, project references | cached diagnostic checks with dependency-based invalidation | = |
 | Gradual adoption | `allowJs`, strictness flags | `:strict`, baseline file | = |
-| Support for agents | text diagnostics, language server | JSON with stable ids and root causes, risk-rated fixes, `sig`/`type-at`/`order`, trust budget | + |
+| Support for agents | text diagnostics, language server | JSON with stable ids and root causes, verified fixes, `sig`/`type-at`, trust budget | + |
 | Maturity | 12+ years, huge ecosystem | a design and a prototype | − |
 
 The `−` rows are the honest limits. Some are permanent: the checker sees files and not the running REPL image, macros must be described, and data DSLs get their meaning only when interpreted. Others are a matter of work: distribution of externs with libraries, the editor, inference for `comp` and transducers.

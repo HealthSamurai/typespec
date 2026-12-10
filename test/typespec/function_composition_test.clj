@@ -1073,3 +1073,25 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))
         (is (some #(re-find #"callback takes number" (:message %)) issues))))))
+
+(deftest pop-values-retain-the-vector-prefix
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn safe []
+  ((comp inc first pop) [1 \"discarded\"]))
+(defn wrong []
+  ((comp inc first pop) [\"retained\" 1]))
+(defn empty-pop []
+  (let [remove-last pop] (remove-last [])))
+(defn nil-pop {:t/sig '[:-> nil?]} []
+  (let [remove-last pop] (remove-last nil)))
+(defn scoped [flag]
+  (let [remove-last pop items (if flag [1] [])]
+    (if (peek items) (remove-last items) [])))
+(defn unrelated [flag]
+  (let [remove-last pop items (if flag [1] [])]
+    (if (peek [2]) (remove-last items) [])))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[5 "TSP2345"] [7 "TSP330-02"] [15 "TSP330-02"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

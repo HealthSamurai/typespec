@@ -70,7 +70,7 @@
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
-         set-union-result last-sequence-result disj-result into-binary-result
+         set-union-result last-sequence-result disj-result into-binary-result pop-vector-result
          fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result vector-member?)
 
 (defn- static-map-key [node]
@@ -4827,6 +4827,8 @@
                       :deferred-call {:op :sequence-tail :operator 'clojure.core/next :nullable? true}}]}
    'clojure.core/last
    {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :sequence-last}}]}
+   'clojure.core/pop
+   {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :pop-vector}}]}
    'clojure.core/set
    {:t :fn :arities [{:params [(t/union t/seqable-type (t/class-type "clojure.lang.IReduceInit"))]
                       :ret {:t :coll :kind :set :of t/unknown}
@@ -14357,6 +14359,9 @@
                          t/unknown
                          (sequence-tail ctx source 1 (:nullable? descriptor))))
                      t/unknown)
+    :pop-vector (if (stable-collection-callable? ctx 'clojure.core/pop)
+                  (pop-vector-result ctx node (first args))
+                  t/unknown)
     :sequence-last (if (every? #(stable-collection-callable? ctx %)
                                '[clojure.core/last clojure.core/next clojure.core/first])
                      (last-sequence-result ctx node (first args))
@@ -17136,26 +17141,30 @@
                                        t/nil-t)))))))
        (t/assumption source)))))
 
+(defn- pop-vector-result [ctx node source]
+  (let [source (eff ctx source)
+        members (t/members (:env ctx) source)
+        empty-vector? #(and (vector-member? %) (= 0 (second (length/bounds %))))]
+    (when (some empty-vector? members)
+      (report! ctx node "TSP330-02"
+               (if (every? empty-vector? members) "pop cannot remove from an empty vector"
+                   "pop may receive an empty vector")))
+    (t/with-assumption
+     (apply t/union
+            (for [member members]
+              (cond
+                (#{:nil :never} (:t member)) member
+                (empty-vector? member) t/never
+                (vector-member? member) (trim-tail-type ctx :vector member 1)
+                :else t/unknown)))
+     (t/assumption source))))
+
 (defmethod special 'pop [ctx node _]
-  (let [args (args-of node)
-        [source :as types] (mapv #(eff ctx (infer ctx %)) args)]
-    (if (not= 1 (count types))
-      (do (report! ctx node "TSP2554" "pop expects 1 argument") t/unknown)
-      (let [members (t/members (:env ctx) source)
-            empty-vector? #(and (vector-member? %) (= 0 (second (length/bounds %))))]
-        (when (some empty-vector? members)
-          (report! ctx (first args) "TSP330-02"
-                   (if (every? empty-vector? members) "pop cannot remove from an empty vector"
-                       "pop may receive an empty vector")))
-        (t/with-assumption
-         (apply t/union
-                (for [member members]
-                  (cond
-                    (#{:nil :never} (:t member)) member
-                    (empty-vector? member) t/never
-                    (vector-member? member) (trim-tail-type ctx :vector member 1)
-                    :else t/unknown)))
-         (t/assumption source))))))
+  (let [[source :as args] (args-of node)
+        types (mapv #(infer ctx %) args)]
+    (if (= 1 (count types))
+      (pop-vector-result ctx source (first types))
+      (do (report! ctx node "TSP2554" "pop expects 1 argument") t/unknown))))
 
 (defmethod special 'drop-last [ctx node _]
   (let [[n-node coll :as args] (args-of node)

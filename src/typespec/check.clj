@@ -23990,9 +23990,11 @@
                   (java-call ctx node h cname n true args :no-methods
                              {:tags (java-parameter-tags h)}))
           (source-macro? env file resolved macros)
-          (do (report! ctx h "TSP7031" (str "macro " sym " is not described: its body is not checked") :severity :warning)
-              (coverage/uncovered! ctx node :skipped-macro)
-              (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro (or contract-sym resolved)))
+          (let [macro-sym (or contract-sym resolved)]
+            (report! ctx h "TSP7031" (str "macro " sym " is not described: its body is not checked")
+                     :severity :warning :skipped-macro (str macro-sym))
+            (coverage/uncovered! ctx node :skipped-macro)
+            (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro macro-sym))
           :else
           (let [{full :sym :keys [type known-ns? private?]} (read-var ctx sym h :call resolved)]
             (if type

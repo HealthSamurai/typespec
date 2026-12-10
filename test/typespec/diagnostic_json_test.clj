@@ -1731,3 +1731,42 @@
         (is (= (assoc loop-origin :count 2) (first (:origins unknown-summary))))
         (is (= :untyped-parameter (get-in (last diagnostics) [:unknown-origin :reason])))
         (is (= {:cast 0 :any 0 :ignore 0} trust))))))
+
+(deftest macro-coverage-reports-calls-without-an-unknown-result
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-macro-coverage-" (make-array java.nio.file.attribute.FileAttribute 0)))
+        labels (io/file root "src/labels.clj")
+        run (fn [options fmt]
+              (let [status (volatile! nil)
+                    output (with-out-str (vreset! status (#'main/check-cli root ["src"] fmt options nil)))]
+                (is (= 0 @status))
+                output))
+        parse-report (fn [output] (json/read-str output :key-fn keyword))
+        expected {:skipped 3 :by-symbol [{:symbol "labels/label" :calls 2 :files 2}
+                                        {:symbol "labels/once" :calls 1 :files 1}]}]
+    (try
+      (io/make-parents labels)
+      (spit labels "(ns labels)
+(defmacro label [text] `(str ~text))
+(defmacro once [text] `(str ~text))")
+      (spit (io/file root "src/first.clj") "(ns first (:require [labels :as labels]))
+(defn render [] (labels/label \"first\") (labels/once \"single\") :ready)")
+      (spit (io/file root "src/second.clj") "(ns second (:require [labels :refer [label]]))
+(defn render [] (label \"second\") :ready)")
+      (let [report (parse-report (run {:incremental true} {:json true}))
+            cached (parse-report (run {:incremental true} {:json true}))
+            sarif (parse-report (run {} {:sarif true}))
+            silent (parse-report (run {:levels {'TSP7031 :off}} {:json true}))
+            contract {:shape :expression-args :sig '[string? :-> string?]}
+            declared (parse-report (run {:macro-contracts {'labels/label contract 'labels/once contract}} {:json true}))]
+        (is (= expected (:macro-coverage report) (:macro-coverage cached)
+               (get-in sarif [:runs 0 :properties :macro-coverage])))
+        (is (= {:checked 0 :reused 3} (:incremental cached)))
+        (is (= ["labels/label" "labels/once" "labels/label"] (mapv :skipped-macro (:diagnostics report))))
+        (is (= ["TSP7031" "TSP7031" "TSP7031"] (mapv :code (:diagnostics report))))
+        (is (nil? (:unknown-summary report)))
+        (is (= "complete" (get-in report [:source-coverage :status])))
+        (is (= {:cast 0 :any 0 :ignore 0} (:trust report) (:trust declared)))
+        (is (str/includes? (run {} {}) "Skipped 3 macro call(s).\n  labels/label  2 call(s) in 2 file(s)."))
+        (is (every? #(and (nil? (:macro-coverage %)) (empty? (:diagnostics %))) [silent declared])))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

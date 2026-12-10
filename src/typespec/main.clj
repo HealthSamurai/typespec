@@ -752,6 +752,7 @@
     (:type-path d) (assoc :type-path (type-path->json (:type-path d)))
     (:binding-path d) (assoc :binding-path (type-path->json (:binding-path d)))
     (:jvm-candidates d) (assoc :jvm-candidates (:jvm-candidates d))
+    (:skipped-macro d) (assoc :skipped-macro (:skipped-macro d))
     (some? (:schema-pointer d)) (assoc :schema-pointer (:schema-pointer d))
     (:file-sha d) (assoc :file_sha (:file-sha d))
     (:related d) (assoc :related (mapv (fn [{:keys [file pos message schema-pointer]}]
@@ -984,12 +985,25 @@
 (defn- unknown-summary->json [summary]
   (update summary :origins (partial mapv positioned->json)))
 
+(defn- macro-coverage [diagnostics]
+  (let [groups (group-by :skipped-macro (filter :skipped-macro diagnostics))]
+    (when (seq groups)
+      (let [entries (map (fn [[symbol sites]]
+                           {:symbol symbol :calls (count sites)
+                            :files (count (into #{} (map :file) sites))})
+                         groups)]
+        {:skipped (transduce (map :calls) + entries)
+         :by-symbol (vec (sort-by (juxt (comp - :calls) :symbol) entries))}))))
+
 (defn- check-report [res]
-  (let [summary (unknown-summary (:diagnostics res))]
-    (cond-> (merge {:version 1 :diagnostics (mapv diag->json (:diagnostics res)) :trust (:trust res)}
+  (let [diagnostics (:diagnostics res)
+        summary (unknown-summary diagnostics)
+        macros (macro-coverage diagnostics)]
+    (cond-> (merge {:version 1 :diagnostics (mapv diag->json diagnostics) :trust (:trust res)}
                    (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
       (:source-coverage res) (assoc :source-coverage (source-coverage->json (:source-coverage res)))
       summary (assoc :unknown-summary (unknown-summary->json summary))
+      macros (assoc :macro-coverage macros)
       (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
       (:baseline res) (assoc :baseline (baseline->json (:baseline res))))))
 
@@ -1040,11 +1054,20 @@
                           "missing external declaration(s)")
     (print-origin-symbols skipped-macros "Skipped macros used in multiple locations." "skipped macro(s)")))
 
+(defn- print-macro-coverage [{:keys [skipped by-symbol]}]
+  (println (format "Skipped %d macro call(s)." skipped))
+  (doseq [{:keys [symbol calls files]} (take 5 by-symbol)]
+    (println (format "  %s  %d call(s) in %d file(s)." symbol calls files)))
+  (when (> (count by-symbol) 5)
+    (println (format "  %d more macro(s). See --json for all groups." (- (count by-symbol) 5)))))
+
 (defn- check-sarif [root status res]
   (let [ds (:diagnostics res)
         summary (unknown-summary ds)
+        macros (macro-coverage ds)
         properties (cond-> {:source-coverage (source-coverage->json (:source-coverage res))}
-                     summary (assoc :unknown-summary (unknown-summary->json summary)))]
+                     summary (assoc :unknown-summary (unknown-summary->json summary))
+                     macros (assoc :macro-coverage macros))]
     (assoc-in (sarif/report root status (mapv #(assoc % :related (diagnostic-notes %)) ds))
               [:runs 0 :properties] properties)))
 
@@ -1085,6 +1108,7 @@
                                     (count (:suppressed audit)) (:used audit))))))
           (print-source-coverage (:source-coverage res))
           (when-let [summary (unknown-summary ds)] (print-unknown-summary summary))
+          (when-let [macros (macro-coverage ds)] (print-macro-coverage macros))
           (doseq [{:keys [namespace mode status]} scopes]
             (println (format "Strict namespace %s (%s): %s" namespace (name mode) (name status))))
           (when-let [{:keys [checked reused]} (:incremental res)]

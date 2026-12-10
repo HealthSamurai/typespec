@@ -120,21 +120,25 @@ Typespec uses recognized `:pre` conditions to infer unannotated inputs and refin
 
 Why not `^{:t ...}` on parameters? Metadata on a map-shaped parameter is lost during `fn` expansion, while unquoted metadata in an attr-map is evaluated. One quoted signature per function means one place, with no exceptions.
 
-### 2.2 `typespec/types.edn` — type-only declarations
+### 2.2 Namespace sidecars for type-only declarations
 
 ```clojure
-;; typespec/types.edn — data, never loaded by Clojure
+;; src/app/legacy.types.edn, alongside src/app/legacy.clj
 {:patient/id      (t/brand string? :patient/id)       ; refines (s/def :patient/id string?)
  :app/handler     (t/fn [:ring/request :-> :ring/response])
  :legacy/row      (s/map-of keyword? any?)            ; a key that has no s/def at all
  app.legacy/run   [:legacy/row :-> any?]}             ; a symbol = signature of a var (sidecar)
 ```
 
-Keywords declare key types, symbols declare var signatures. A sidecar signature is for code you cannot or do not want to touch; if the var also has `t/sig`, the two must match (`TSP2790`). With `:signatures :sidecar` in the config, `annotate` writes every signature here and leaves source files untouched.
+Keywords declare key types and symbols declare Var signatures. A sidecar
+keeps signatures outside source files. If a Var also has `t/sig`, the
+two declarations must agree (`TSP2790`).
 
 `typespec check` discovers `src/app/text.types.edn` beside a checked `src/app/text.clj` or `.cljc` file. Var keys belong to the namespace declared in that source. The checker applies their signatures to the source bodies and to calls from other namespaces.
 
-A key may be declared in `s/def`, in `types.edn`, or both. If both exist, the EDN type must be a subtype of the spec (`TSP2791` otherwise). `annotate` writes new key types here by default: adding an `s/def` is not behavior-neutral, because spec validates every registered key it meets in a map.
+A key can have an `s/def`, a sidecar declaration, or both. Typespec checks
+that a sidecar declaration is a subtype of the matching Spec (`TSP2791`).
+Clojure Spec can use `s/def` to validate keys at runtime.
 
 Automatic namespace sidecars check refinements of resolved scalar and supported structural Specs. Calls and type annotations use the refined type. Clojure Spec validation and conformation retain the source definition.
 
@@ -420,20 +424,19 @@ The same option is available for `baseline`, `coverage`, `fix`, `type-at`, `cont
 
 ```clojure
 ;; typespec.edn
-{:paths        ["src"]
- :clojure      "1.13.0-alpha11"     ; destructuring semantics
- :types        "typespec/types.edn"
- :signatures   :inline              ; :sidecar = annotate writes signatures to types.edn, source untouched
- :externs      ["typespec/externs"]
- :strict       true                 ; public fns need signatures, a key without a type is an error, no implicit unknown
- :strict-nil   false                ; true: platform types (^String, Java results) become T | nil
- :assert-mode  :enabled            ; optional, when every checked assert is compiled with *assert* true
- :macros       {:lint-as {my.app/defhandler clojure.core/defn}   ; clj-kondo style
-                :hooks   "typespec/hooks"                        ; SCI functions that rewrite a form
-                :expand  false}                                  ; true: expand unknown macros in a sandboxed worker
- :levels       {TSP7020 :off, TSP7031 :warning}                  ; per-code severity
+{:paths ["src"]
+ :clojure "1.13.0-alpha11"
+ :externs ["typespec/externs/vendor.edn"]
+ :extern-resources ["vendor/types.edn"]
+ :incremental true
+ :strict false
+ :strict-nil false
+ :lint-as {my.app/with-item clojure.core/let}
+ :macro-contracts {my.app/format-id {:shape :expression-args
+                                     :sig [int? :-> string?]}}
+ :levels {TSP7020 :off TSP7031 :warning}
  :suppress-warnings {TSP210-01 #{:unknown}}
- :baseline     ".typespec/baseline.edn"} ; existing errors do not block; new ones do
+ :baseline ".typespec/baseline.edn"}
 ```
 
 Use `:suppress-warnings` to hide warnings by diagnostic code and reason.
@@ -859,7 +862,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP2791` | `types.edn` entry is not a subtype of the `s/def` |
 | `TSP7010` | strict mode: a public function has no signature |
 | `TSP7020`–`TSP7026` | hints and interop (section 4.2) |
-| `TSP7031` | unknown macro: describe it with `:lint-as`, a hook or `:t/macro` |
+| `TSP7031` | unknown macro. Use a supported `:lint-as` rule or `:macro-contracts` entry. |
 | `TSP721-01` | the root of a declared Var may be unbound at this read |
 | `TSP722-01` | incompatible spec declarations share a name across files |
 | `TSP8001` | `case` or `condp` is not exhaustive |

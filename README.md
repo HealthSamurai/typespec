@@ -185,7 +185,7 @@ These check all nine production source files in `pg` and all eight in `http`. Th
 The Ring Core audit checks all 28 Clojure sources in the pinned release with the standard `check` command. [Ring Core results and reproduction](docs/ring-core-check.md)
 
 **Project workflows.** `check --incremental` reuses checked results. `watch`
-checks after changes, `fix` previews and applies supported edits, `serve`
+checks after changes, `fix` previews edits and applies safe fixes, `serve`
 accepts editor requests, and `lsp` starts the language server. The checker
 checks protocols, multimethods, and interface implementations in `reify` and
 `proxy` against available contracts. [CLI and editor setup](docs/reference.md#8-cli-and-json-for-agents)

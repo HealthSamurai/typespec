@@ -903,3 +903,39 @@
         p (partial f 42)]
     (is (= 42 (p :more)))
     (is (thrown? ClassCastException (p)))))
+
+
+(deftest disj-tracks-set-results-when-called-as-a-value
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture (:require [clojure.spec.alpha :as s]))
+(defn direct []
+  (inc (first (disj #{1 2} 2))))
+(defn by-alias []
+  (let [drop-key disj]
+    (inc (first (drop-key #{1 2} 2)))))
+(defn nil-source []
+  (nil? (disj nil :missing)))
+(defn identity-arity []
+  (inc (disj 42)))
+(defn wrong-receiver []
+  (disj [:a :b] :a))
+(defn remove-last []
+  (inc (first (disj #{1} 1))))
+(defn too-few []
+  (disj))
+(defn by-reduce []
+  (let [values (reduce disj #{1 2 3} [3])]
+    (inc (first values))))
+(defn java-set []
+  (disj (java.util.HashSet.) :missing))
+(defn preserves-optional-source {:t/sig '[(s/nilable (s/coll-of int? :kind set?)) :-> any?]} [values]
+  (inc (first (disj values :missing))))
+(defn known-spread []
+  (inc (first (apply disj #{1 2} [2]))))
+(defn unknown-spread {:t/sig '[(s/coll-of int?) :-> any?]} [keys]
+  (inc (first (apply disj #{1 2} 2 keys))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[12 "TSP2345"] [14 "TSP2531"] [16 "TSP2554"]
+                [21 "TSP2345"] [23 "TSP2531"] [27 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

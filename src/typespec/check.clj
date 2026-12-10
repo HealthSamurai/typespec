@@ -70,7 +70,7 @@
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
-         set-union-result
+         set-union-result disj-result
          fixed-range-shape literal-bounded-range-result checked-get checked-count naming-call-result vector-member?)
 
 (defn- static-map-key [node]
@@ -4830,6 +4830,11 @@
    'clojure.core/merge-with
    {:t :fn :arities [{:params [t/unknown] :rest t/unknown :ret t/unknown
                       :deferred-call {:op :merge-with}}]}
+   'clojure.core/disj
+   {:t :fn :arities [{:params [t/any] :ret t/unknown
+                      :deferred-call {:op :unary-identity :operator 'clojure.core/disj}}
+                     {:params [t/any t/any]
+                      :rest t/any :ret t/unknown :deferred-call {:op :disj}}]}
    'clojure.set/union
    {:t :fn :arities [{:params [] :rest t/unknown :ret t/unknown
                       :deferred-call {:op :set-union}}]}
@@ -14324,6 +14329,7 @@
                          (stable-collection-callable? ctx 'clojure.core/merge-with))
                   (apply-merge-with ctx node "merge-with" [node] args false)
                   t/unknown)
+    :disj (disj-result ctx node args)
     :set-union (if (and (not (::representative-spread? ctx))
                         (stable-collection-callable? ctx 'clojure.set/union))
                  (set-union-result ctx (repeat node) (mapv #(eff ctx %) args))
@@ -17227,6 +17233,23 @@
                (length/with-bounds (coll-of :set (if (= 0 upper) t/never (member-element member)))
                                    (if removal-limit (max 0 (-' lower removal-limit)) 0)
                                    upper))))))
+
+(defn- disj-result [ctx node [source & removals]]
+  (if (stable-collection-callable? ctx 'clojure.core/disj)
+    (let [env (:env ctx)
+          source (eff ctx source)
+          members (t/read-members env source)
+          set-type (t/prim :set)]
+      (if (every? #(or (= :nil (:t %)) (set-type? %)
+                       (and (= :class (:t %)) (t/sub? env % set-type))) members)
+        (t/with-assumption
+         (set-difference-type members (when-not (::representative-spread? ctx) (count removals)))
+         (or (t/assumption source) (some t/assumption removals)))
+        (let [expected (t/union t/nil-t set-type)]
+          (when (= :mismatch (:status (t/sub-result env source expected)))
+            (assignable! ctx node source expected))
+          (if (= :unknown (:t source)) source t/unknown))))
+    t/unknown))
 
 (defn- set-overlap-result [ctx node head args types]
   (let [types (mapv #(eff ctx %) types)]

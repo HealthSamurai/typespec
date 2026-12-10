@@ -5789,7 +5789,12 @@
       (and (identical? (class x) (class y))
            (same-return? (meta x) (meta y))
            (if (coll? x)
-             (and (= (count x) (count y)) (every? true? (map same-return? x y)))
+             (and (= (count x) (count y))
+                  (loop [left (seq x) right (seq y)]
+                    (if left
+                      (and (same-return? (first left) (first right))
+                           (recur (next left) (next right)))
+                      true)))
              (and (some? x) (.equals ^Object x y))))))
 
 (defn- replay-return-events [returns events]

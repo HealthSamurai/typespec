@@ -891,6 +891,18 @@
       (is (= [] (codes (check/check-files [(program "1")] opts))))
       (is (= ["TSP2345"] (codes (check/check-files [(program "\"one\"")] opts)))))))
 
+(deftest return-trace-replay-compares-order-metadata-and-jvm-types
+  (let [slot (fn [row] (t/with-unknown-source t/unknown {:reason :untyped-parameter
+                                                       :file "library.clj" :pos {:row row :col 16}}))
+        result (fn [row] (array-map :left [(slot row) (t/lit 0)] :right t/nil-t))
+        current {'library/result (result 2)}
+        replay (fn [state recorded] (#'check/replay-return-events state [[:read 'library/result recorded]]))]
+    (is (= current (replay current (result 2))))
+    (is (nil? (replay current (result 3))))
+    (is (nil? (replay current (array-map :right t/nil-t :left [(slot 2) (t/lit 0)]))))
+    (is (nil? (replay {'library/result [(long 0)]} [(int 0)])))
+    (is (nil? (replay {'library/result [(long 0) (long 1)]} [(long 0)])))))
+
 (deftest nested-return-memo-validates-only-observed-display-namespaces
   (let [inner (volatile! nil)
         first-outer (volatile! nil)

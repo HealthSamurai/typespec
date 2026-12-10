@@ -3787,3 +3787,34 @@
     (is (= [[5 "TSP2345"] [6 "TSP2345"] [13 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
         (pr-str issues))))
+
+(deftest computed-contains-tracks-an-immutable-dictionary-key
+  (let [file (parse/parse-string "membership.clj" "(ns membership (:require [clojure.spec.alpha :as s]))
+(s/def ::counts (s/map-of keyword? int?))
+(s/def ::nullable-counts (s/map-of keyword? (s/nilable int?)))
+(defn guarded {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (contains? m k) (inc (get m k)) 0))
+(defn missing {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (contains? m k) 0 (get m k 1)))
+(defn fixed-default {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (contains? m k) (inc (get m k :impossible)) 0))
+(defn stored-nil {:t/sig '[::nullable-counts keyword? :-> int?]} [m k]
+  (if (contains? m k) (inc (get m k 0)) 0))
+(defn unguarded {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (inc (get m k)))
+(defn rebound {:t/sig '[::counts keyword? keyword? :-> int?]} [m k other]
+  (if (contains? m k) (let [k other] (inc (get m k))) 0))
+(defn other-map {:t/sig '[::counts ::counts keyword? :-> int?]} [m other k]
+  (if (contains? m k) (inc (get other k)) 0))
+(defn empty-branch {:t/sig '[::counts keyword? :-> #{:missing}]} [m k]
+  (if (contains? m k) :missing (get m k :missing)))
+(defn unrelated-test {:t/sig '[::counts keyword? boolean? :-> int?]} [m k flag]
+  (if (or flag (contains? m k)) (inc (get m k)) 0))
+(defn saved {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (let [present? (contains? m k)]
+    (if present? (inc (get m k)) (get m k 0))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[11 "TSP2531"] [13 "TSP2531"] [15 "TSP2531"] [17 "TSP2531"] [21 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

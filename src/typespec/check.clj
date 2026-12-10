@@ -2094,6 +2094,34 @@
     :present [member nil]
     :possible [(collection-with-position member index) (collection-without-position member index)]))
 
+(defn- persistent-map-of-members? [members]
+  (and (some #(= :map-of (:t %)) members)
+       (every? #(or (#{:nil :never} (:t %))
+                    (and (= :map-of (:t %)) (not (:java-map-classes %))))
+               members)))
+
+(defn- stable-dictionary-key? [type]
+  (case (:t type)
+    :nil true
+    :prim (contains? #{:string :keyword :simple-keyword :qualified-keyword
+                       :symbol :simple-symbol :qualified-symbol :boolean :int} (:name type))
+    :lit (let [value (:val type)]
+           (or (string? value) (keyword? value) (symbol? value) (boolean? value) (integer? value)))
+    false))
+
+(defn- dictionary-key-contexts [ctx source key-node]
+  (when-let [bindings (local-index-pair ctx source key-node)]
+    (let [env (:env ctx)
+          receiver (eff ctx (local-type ctx (:val source)))
+          selector (eff ctx (local-type ctx (:val key-node)))]
+      (when (and (persistent-map-of-members? (t/members env receiver))
+                 (every? stable-dictionary-key? (t/members env selector))
+                 (stable-collection-callable? ctx 'clojure.core/contains?))
+        [(when-not (contains? (::absent-map-keys ctx) bindings)
+           (update ctx ::present-map-keys (fnil conj #{}) bindings))
+         (when-not (contains? (::present-map-keys ctx) bindings)
+           (update ctx ::absent-map-keys (fnil conj #{}) bindings))]))))
+
 (defn- presence-contexts [ctx source key-node]
   (when-not (:guards-disabled? ctx)
     (if-let [[key] (stable-lookup-key ctx key-node)]
@@ -2784,7 +2812,10 @@
           contexts))
 
       (and (= 'contains? h) (= 2 (count args)))
-      (or (presence-contexts ctx a b) (membership-contexts ctx a b) [ctx ctx])
+      (or (presence-contexts ctx a b)
+          (when-not (:guards-disabled? ctx) (dictionary-key-contexts ctx a b))
+          (membership-contexts ctx a b)
+          [ctx ctx])
 
       (and (#{'every? 'not-every?} h) (= 2 (count args)))
       (let [operator (guard-symbol ctx (first (:children test)))]
@@ -12891,19 +12922,13 @@
         (unsupported-lookup-member? member get-lookup-classes)) :fallback
     :else :other))
 
-(defn- persistent-map-of-members? [members]
-  (and (some #(= :map-of (:t %)) members)
-       (every? #(or (#{:nil :never} (:t %))
-                    (and (= :map-of (:t %)) (not (:java-map-classes %))))
-               members)))
-
 (defn- checked-get [ctx source-node key-node source-type key-type not-found]
   (let [env (:env ctx)
         source (eff ctx source-type)
         members (t/members env source)
         groups (group-by (partial get-source-kind env) members)
         kinds (set (keys (dissoc groups :nil :never)))
-        binding-pair (when (and (or (::present-map-keys ctx) (::truthy-map-keys ctx))
+        binding-pair (when (and (or (::present-map-keys ctx) (::truthy-map-keys ctx) (::absent-map-keys ctx))
                                 (not (:guards-disabled? ctx)))
                        (local-index-pair ctx source-node key-node))]
     (t/with-assumption
@@ -12914,6 +12939,9 @@
        (and binding-pair (contains? (::present-map-keys ctx) binding-pair)
             (persistent-map-of-members? members))
        (read-map-of ctx source key-type t/never)
+       (and binding-pair (contains? (::absent-map-keys ctx) binding-pair)
+            (persistent-map-of-members? members))
+       not-found
        (= #{:indexed} kinds)
        (or (read-indexed-position-ranges ctx 'clojure.core/get source-node key-node key-type members not-found false)
            (read-indexed-get ctx members key-type not-found))

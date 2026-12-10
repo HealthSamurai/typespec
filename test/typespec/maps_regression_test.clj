@@ -3818,3 +3818,37 @@
         (is (= [[11 "TSP2531"] [13 "TSP2531"] [15 "TSP2531"] [17 "TSP2531"] [21 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest dictionary-key-guards-narrow-the-first-step-of-get-in
+  (let [file (parse/parse-string "paths.clj" "(ns paths (:require [clojure.spec.alpha :as s]))
+(s/def ::n int?)
+(s/def ::row (s/keys :req-un [::n]))
+(s/def ::rows (s/map-of keyword? ::row))
+(s/def ::nullable-row (s/keys :req-un [::nullable-n]))
+(s/def ::nullable-n (s/nilable int?))
+(s/def ::nullable-rows (s/map-of keyword? ::nullable-row))
+
+(defn guarded {:t/sig '[::rows keyword? :-> int?]} [m k]
+  (if (contains? m k) (inc (get-in m [k :n])) 0))
+(defn absent {:t/sig '[::rows keyword? :-> #{:absent}]} [m k]
+  (if (contains? m k) :absent (get-in m [k :n] :absent)))
+(defn find-guard {:t/sig '[::rows keyword? :-> int?]} [m k]
+  (if (find m k) (inc (get-in m [k :n])) 0))
+(defn stored-nil {:t/sig '[::nullable-rows keyword? :-> int?]} [m k]
+  (if (contains? m k) (inc (get-in m [k :nullable-n] 0)) 0))
+(defn rebound {:t/sig '[::rows keyword? keyword? :-> int?]} [m k other]
+  (if (contains? m k) (let [k other] (inc (get-in m [k :n]))) 0))
+(defn wrong-level {:t/sig '[(s/map-of keyword? ::rows) keyword? keyword? :-> int?]} [m k other]
+  (if (contains? m k) (inc (get-in m [k other :n])) 0))
+(defn shadowed-find {:t/sig '[::rows keyword? :-> int?]} [m k]
+  (let [find (fn [_ _] true)]
+    (if (find m k) (inc (get-in m [k :n])) 0)))
+(defn saved-find {:t/sig '[::rows keyword? :-> int?]} [m k]
+  (if-let [entry (find m k)]
+    (inc (get-in m [k :n]))
+    (get-in m [k :n] 0)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[16 "TSP2531"] [18 "TSP2531"] [20 "TSP2531"] [23 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

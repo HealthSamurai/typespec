@@ -2109,18 +2109,19 @@
            (or (string? value) (keyword? value) (symbol? value) (boolean? value) (integer? value)))
     false))
 
-(defn- dictionary-key-contexts [ctx source key-node]
-  (when-let [bindings (local-index-pair ctx source key-node)]
-    (let [env (:env ctx)
-          receiver (eff ctx (local-type ctx (:val source)))
-          selector (eff ctx (local-type ctx (:val key-node)))]
-      (when (and (persistent-map-of-members? (t/members env receiver))
-                 (every? stable-dictionary-key? (t/members env selector))
-                 (stable-collection-callable? ctx 'clojure.core/contains?))
-        [(when-not (contains? (::absent-map-keys ctx) bindings)
-           (update ctx ::present-map-keys (fnil conj #{}) bindings))
-         (when-not (contains? (::present-map-keys ctx) bindings)
-           (update ctx ::absent-map-keys (fnil conj #{}) bindings))]))))
+(defn- dictionary-key-contexts [ctx source key-node operator]
+  (when-not (:guards-disabled? ctx)
+    (when-let [bindings (local-index-pair ctx source key-node)]
+      (let [env (:env ctx)
+            receiver (eff ctx (local-type ctx (:val source)))
+            selector (eff ctx (local-type ctx (:val key-node)))]
+        (when (and (persistent-map-of-members? (t/members env receiver))
+                   (every? stable-dictionary-key? (t/members env selector))
+                   (stable-collection-callable? ctx operator))
+          [(when-not (contains? (::absent-map-keys ctx) bindings)
+             (update ctx ::present-map-keys (fnil conj #{}) bindings))
+           (when-not (contains? (::present-map-keys ctx) bindings)
+             (update ctx ::absent-map-keys (fnil conj #{}) bindings))])))))
 
 (defn- presence-contexts [ctx source key-node]
   (when-not (:guards-disabled? ctx)
@@ -2349,7 +2350,8 @@
   (when (and (= :list (:op node)) (= 'find (builtin-head ctx node)))
     (let [[_ source key & extra] (:children node)]
       (when (and key (empty? extra))
-        (presence-contexts ctx source key)))))
+        (or (presence-contexts ctx source key)
+            (dictionary-key-contexts ctx source key 'clojure.core/find))))))
 
 (defn- captured-nilable-contexts [ctx node head? call-contexts]
   (when-let [local (when-not (env/tag-node node) (plain-local ctx node))]
@@ -2813,7 +2815,7 @@
 
       (and (= 'contains? h) (= 2 (count args)))
       (or (presence-contexts ctx a b)
-          (when-not (:guards-disabled? ctx) (dictionary-key-contexts ctx a b))
+          (dictionary-key-contexts ctx a b 'clojure.core/contains?)
           (membership-contexts ctx a b)
           [ctx ctx])
 
@@ -12922,6 +12924,13 @@
         (unsupported-lookup-member? member get-lookup-classes)) :fallback
     :else :other))
 
+(defn- dictionary-key-presence [ctx pair members]
+  (when pair
+    (when-let [presence (cond
+                          (contains? (::present-map-keys ctx) pair) :present
+                          (contains? (::absent-map-keys ctx) pair) :absent)]
+      (when (persistent-map-of-members? members) presence))))
+
 (defn- checked-get [ctx source-node key-node source-type key-type not-found]
   (let [env (:env ctx)
         source (eff ctx source-type)
@@ -12930,18 +12939,15 @@
         kinds (set (keys (dissoc groups :nil :never)))
         binding-pair (when (and (or (::present-map-keys ctx) (::truthy-map-keys ctx) (::absent-map-keys ctx))
                                 (not (:guards-disabled? ctx)))
-                       (local-index-pair ctx source-node key-node))]
+                       (local-index-pair ctx source-node key-node))
+        dictionary-presence (dictionary-key-presence ctx binding-pair members)]
     (t/with-assumption
      (cond
        (some #{t/never} [source key-type not-found]) t/never
        (and binding-pair (contains? (::truthy-map-keys ctx) binding-pair) (= #{:map} kinds))
        (truth-part env (read-map-get ctx source key-node key-type t/never) true)
-       (and binding-pair (contains? (::present-map-keys ctx) binding-pair)
-            (persistent-map-of-members? members))
-       (read-map-of ctx source key-type t/never)
-       (and binding-pair (contains? (::absent-map-keys ctx) binding-pair)
-            (persistent-map-of-members? members))
-       not-found
+       (= :present dictionary-presence) (read-map-of ctx source key-type t/never)
+       (= :absent dictionary-presence) not-found
        (= #{:indexed} kinds)
        (or (read-indexed-position-ranges ctx 'clojure.core/get source-node key-node key-type members not-found false)
            (read-indexed-get ctx members key-type not-found))
@@ -13106,6 +13112,15 @@
           (when (or (not= :unknown (:t type)) (t/unknown-source type))
             {:type type :optional? false}))))))
 
+(defn- guarded-dictionary-path-step [ctx source-node source key-node key-type]
+  (when (and (or (::present-map-keys ctx) (::absent-map-keys ctx)) (not (:guards-disabled? ctx)))
+    (when-let [pair (local-index-pair ctx source-node key-node)]
+      (when-let [presence (dictionary-key-presence ctx pair (t/members (:env ctx) source))]
+        (when (stable-get-in-indexing? ctx)
+          (case presence
+            :present {:type (read-map-of ctx source key-type t/never) :optional? false}
+            :absent {:type t/never :optional? true}))))))
+
 (defn- padded-vector-path-step [ctx root size source key key-type]
   (when-let [[_ expression] (count-index-pair ctx root key)]
     (when (contains? (::padded-index-bounds ctx) [size expression])
@@ -13125,7 +13140,8 @@
             current (eff ctx ty)
             key-type (quoted-map-key-type key (eff ctx key-type))
             guarded-step (when (and source-node key (not (literal-node? key)))
-                           (guarded-vector-path-step ctx source-node current key key-type))
+                           (or (guarded-vector-path-step ctx source-node current key key-type)
+                               (guarded-dictionary-path-step ctx source-node current key key-type)))
             padded-step (when (and (seq axes) key)
                           (padded-vector-path-step ctx root (first axes) current key key-type))]
         (if-let [{:keys [type optional?]} (or guarded-step

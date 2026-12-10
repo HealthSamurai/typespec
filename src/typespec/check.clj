@@ -4701,6 +4701,9 @@
    {:t :fn :arities [{:params [t/seqable-type]
                       :ret (t/union t/nil-t (length/with-bounds {:t :coll :kind :seq :of t/unknown} 1 nil))
                       :deferred-call {:op :seq}}]}
+   'clojure.core/deref
+   {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :deref}}
+                     {:params [t/any t/any t/any] :ret t/unknown :deferred-call {:op :deref}}]}
    'clojure.core/first
    {:t :fn :arities [{:params [t/seqable-type] :ret t/unknown
                       :deferred-call {:op :sequence-position :index 0}}]}
@@ -13923,7 +13926,7 @@
            clojure.core/unreduced
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
-(declare ^:private partition-call)
+(declare ^:private partition-call ^:private deref-result)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
@@ -13933,6 +13936,9 @@
     :string-search (if (stable-collection-callable? ctx operator)
                      (guarded-string-search-result ctx node operator args (:fallback descriptor))
                      t/unknown)
+    :deref (if (stable-collection-callable? ctx 'clojure.core/deref)
+             (deref-result ctx node nil (first args) nil (vec (rest args)))
+             t/unknown)
     :transient-map (if (stable-collection-callable? ctx operator)
                      (transient-map-call-result ctx operator (first args) (:fallback descriptor))
                      t/unknown)
@@ -21264,7 +21270,7 @@
       (first inputs)
       result)))
 
-(defn- check-deref-target! [ctx target type members timed?]
+(defn- check-deref-target! [ctx site target type members timed?]
   (let [^Class reference (if timed? clojure.lang.IBlockingDeref clojure.lang.IDeref)
         future java.util.concurrent.Future
         expected (t/union (t/class-type (.getName reference)) (t/class-type (.getName future)))
@@ -21282,26 +21288,26 @@
                           member))
                       members)]
     (when invalid
-      (assignable! ctx target (if (= :nil (:t invalid)) type invalid) expected))))
+      (assignable! ctx site (if (= :nil (:t invalid)) type invalid) expected))))
 
-(defmethod special 'deref [ctx node _]
-  (let [[target & options :as args] (args-of node)
-        ty (when target (infer ctx target))
-        contents (when ty (cell-contents ctx target ty nil))
+(defn- deref-result [ctx node target ty options inferred-options]
+  (let [site (or target node)
+        contents (when ty (cell-contents ctx site ty nil))
         members (when (and ty (not (seq contents))) (t/members (:env ctx) (eff ctx ty)))
         reduced? (and (seq members) (every? reduced-type? members))
         delayed-results (map #(or (:future-result %) (:delay-result %)) members)
         delay? (some #(= "clojure.lang.Delay" (:name %)) members)
-        option-types (mapv #(infer ctx %) options)]
+        option-types (or inferred-options (mapv #(infer ctx %) options))
+        arity (if (or target ty) (inc (count option-types)) 0)]
     (cond
       (some #{t/never} (cons ty option-types)) t/never
-      (and (seq contents) (empty? options))
+      (and (seq contents) (empty? option-types))
       (if (and (cell-constructors (builtin-head ctx target)) (::cell-initial-nil (meta ty)))
         t/nil-t
         (apply t/union contents))
-      (and reduced? (empty? options))
+      (and reduced? (empty? option-types))
       (t/with-assumption (apply t/union (map reduced-payload members)) (t/assumption ty))
-      (or (not (#{1 3} (count args))) (seq contents) reduced? (and delay? (seq options)))
+      (or (not (#{1 3} arity)) (seq contents) reduced? (and delay? (seq option-types)))
       (do (report! ctx node "TSP2554" (cond (seq contents) (if (= :atom (:t ty))
                                                            "deref of an atom expects one argument"
                                                            "deref of a mutable cell expects one argument")
@@ -21311,13 +21317,13 @@
           t/unknown)
       :else
       (do
-        (check-deref-target! ctx target ty members (boolean (seq options)))
-        (when-let [timeout (first options)]
+        (check-deref-target! ctx site target ty members (boolean (seq option-types)))
+        (when (seq option-types)
           (let [actual (eff ctx (first option-types))
                 expected (t/prim :number)]
             (when (= :mismatch (:status (t/sub-result (:env ctx) actual expected)))
-              (assignable! ctx timeout actual expected))))
-        (if (seq options)
+              (assignable! ctx (or (first options) node) actual expected))))
+        (if (seq option-types)
           (if (and (seq delayed-results) (every? some? delayed-results))
             (t/with-assumption (apply t/union (concat delayed-results (rest option-types))) (t/assumption ty))
             t/unknown)
@@ -21326,6 +21332,10 @@
                                     (when-not (:guards-disabled? ctx) (:delay-result %))
                                     (referenced-var-value ctx node % t/unknown)
                                     (when (t/unknown-source %) (located-unknown-result %)))))))))
+
+(defmethod special 'deref [ctx node _]
+  (let [[target & options] (args-of node)]
+    (deref-result ctx node target (when target (infer ctx target)) options nil)))
 
 (defn- atom-write-contents [ctx target ty values?]
   (or (cell-contents ctx target ty :atom)

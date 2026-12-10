@@ -254,7 +254,7 @@ Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was co
 | `doall` | returns the input collection with its original type, including its bounds and known positions. [F330](../features/F330-tuples-and-nonempty.md) |
 | `filter`, `filterv`, `remove` | narrow the output element type using a checked predicate and preserve the input's upper length bound. The result can be empty. [F330](../features/F330-tuples-and-nonempty.md) |
 | `(map-indexed f coll)` | checks `f` with an `int?` index and the input element type. The inferred sequence carries the callback's result type and the input's length bounds. [F330](../features/F330-tuples-and-nonempty.md) |
-| `atom` | `(t/atom T)` is invariant in `T`. Both `@` and `deref` read `T`. `reset!`, `reset-vals!`, and `compare-and-set!` check the new value. `swap!` and `swap-vals!` check the callback. The `*-vals!` forms return a typed `[old new]` pair. Bind a local snapshot to narrow one read. [F340](../features/F340-mutation-and-variance.md) |
+| `atom` | `(t/atom T)` is invariant in `T`. Both `@` and `deref` read `T`. `deref` also reads typed contents through a local alias or a callback such as `(map deref cells)`. `reset!`, `reset-vals!`, and `compare-and-set!` check the new value. `swap!` and `swap-vals!` check the callback. The `*-vals!` forms return a typed `[old new]` pair. Bind a local snapshot to narrow one read. [F340](../features/F340-mutation-and-variance.md) |
 | `binding`, `eval`, `resolve` | `t/unknown` |
 
 ### Macros

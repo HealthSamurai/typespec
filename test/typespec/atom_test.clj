@@ -12,6 +12,38 @@
 (defn- locations [result]
   (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
 
+(deftest first-class-deref-checks-reference-contents-and-timeouts
+  (let [file (parse/parse-string "cell_reads.clj" "(ns cell-reads (:require [clojure.spec.alpha :as s] [vendor.state :as ext]))
+(defn direct {:t/sig '[(t/atom int?) :-> int?]} [cell] (inc @cell))
+(defn alias {:t/sig '[(t/atom int?) :-> int?]} [cell]
+  (let [read-value deref] (inc (read-value cell))))
+(defn composed {:t/sig '[(t/volatile int?) :-> int?]} [cell]
+  ((comp inc deref) cell))
+(defn mapped {:t/sig '[(s/coll-of (t/atom int?) :kind vector?) :-> any?]} [cells]
+  (mapv inc (mapv deref cells)))
+(defn wrong {:t/sig '[(t/atom string?) :-> any?]} [cell]
+  (let [read-value deref] (inc (read-value cell))))
+(defn opaque []
+  (let [read-value deref] (inc (read-value (ext/val)))))
+(defn wrong-target []
+  (let [read-value deref] (read-value :keyword)))
+(defn timed []
+  (let [read-value deref] (inc (read-value (future 5) 100 0))))
+(defn invalid-timeout-value []
+  (let [read-value deref] (inc (read-value (future 5) 100 :timeout))))
+(defn invalid-arity []
+  (let [read-value deref] (read-value (atom 1) 100 0)))")]
+    (doseq [strict-nil [false true]]
+      (let [result (check/check-files [file] {:strict-nil strict-nil})
+            issues (:diagnostics result)]
+        (is (= [[10 "TSP2345"] [12 "TSP210-01"] [14 "TSP2345"] [18 "TSP2345"] [20 "TSP2554"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= [:missing-extern "vendor.state/val"]
+               ((juxt :reason :symbol) (:unknown-origin (second issues))))))))
+  (is (= 2 ((comp inc deref) (volatile! 1))))
+  (is (= [1 2] (mapv deref [(atom 1) (atom 2)]))))
+
 (deftest typed-volatiles-check-writes-and-retain-invariant-content-through-aliases
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defn counter {:t/sig '[:-> (t/volatile int?)]} [] (volatile! 0))

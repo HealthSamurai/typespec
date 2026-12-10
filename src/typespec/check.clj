@@ -17694,6 +17694,8 @@
               [first second]))
       [input input])))
 
+(declare ^:private positional-guard-plan)
+
 (defn- filter-splitter [ctx f]
   (let [env (:env ctx)
         sym (guard-symbol ctx f)
@@ -17736,22 +17738,33 @@
         (let [descriptor (deferred-callback ctx f)
               node (or (:node descriptor) f)
               captured (if descriptor (callback-scope descriptor) ctx)
-              plan (cond
-                     (seq (:directives node)) nil
-                     (= :sym (:op node))
-                     (let [parameter (gensym "guard-value")]
-                       (guards/compile-body (guard-compiler ctx) [parameter]
-                                            [{:op :list :children [node {:op :sym :val parameter}]}]))
-                     (and (inline-callback? captured node)
-                          (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node))))))
-                     (let [[branch :as bodies] (fn-bodies node)]
-                       (when (and (= 1 (count bodies) (count (:fixed branch))) (not (:rest branch))
-                                  (= :sym (:op (first (:fixed branch)))))
-                         (let [parameter (:val (first (:fixed branch)))]
-                           (guards/compile-body (guard-compiler captured)
-                                                (cond-> [parameter] (:reader? branch) (conj '%))
-                                                (:body branch))))))]
-          (when (guards/useful? plan) #(guards/split env plan %)))))))
+              [plan truthy-only?]
+              (cond
+                (seq (:directives node)) nil
+                (= :sym (:op node))
+                (let [parameter (gensym "guard-value")]
+                  [(guards/compile-body (guard-compiler ctx) [parameter]
+                                        [{:op :list :children [node {:op :sym :val parameter}]}])])
+                (and (inline-callback? captured node)
+                     (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node))))))
+                (let [[branch :as bodies] (fn-bodies node)
+                      [pattern] (:fixed branch)
+                      {:keys [reader? params body]} branch]
+                  (when (and (= 1 (count bodies) (count (:fixed branch))) (not (:rest branch)))
+                    (case (:op pattern)
+                      :sym [(guards/compile-body (guard-compiler captured)
+                                                (cond-> [(:val pattern)] reader? (conj '%)) body)]
+                      :vector (when (and (empty? (:directives pattern)) (not (env/tag-node pattern))
+                                         (let [{:keys [pre post]} (env/function-conditions params body)]
+                                           (and (nil? pre) (nil? post))))
+                                [(positional-guard-plan (guard-compiler captured) pattern body) true])
+                      nil))))]
+          (when (guards/useful? plan)
+            (if truthy-only?
+              ;; Independent projections are necessary for acceptance. Their
+              ;; conjunction does not determine which entries are rejected.
+              (fn [type] [(first (guards/split env plan type)) type])
+              #(guards/split env plan %))))))))
 
 (defn- keys-source-binding [ctx node]
   (when (and (= :list (:op node)) (= 2 (count (:children node)))

@@ -34,6 +34,42 @@
            (mapv (juxt :file (comp :row :pos) :code) diagnostics))
         (pr-str diagnostics))))
 
+(deftest tuple-filter-predicates-refine-accepted-positions
+  (let [file (parse/parse-string "pairs.clj" "(ns pairs (:require [clojure.spec.alpha :as s]))
+(s/def ::pairs (s/coll-of (s/tuple (s/nilable string?) (s/nilable int?)) :kind vector?))
+(defn selected {:t/sig '[::pairs :-> any?]} [pairs]
+  (mapv (fn [[text n]] (subs text n))
+        (filter (fn [[text n]] (and (some? text) (some? n))) pairs)))
+(defn rejected {:t/sig '[::pairs :-> any?]} [pairs]
+  (mapv (fn [[text n]] (subs text n))
+        (remove (fn [[text n]] (and (some? text) (some? n))) pairs)))
+(defn guarded-wrong-type {:t/sig '[::pairs :-> any?]} [pairs]
+  (mapv (fn [[text n]] (subs n text))
+        (filter (fn [[text n]] (and (some? text) (some? n))) pairs)))
+(defn checked-prefix {:t/sig '[::pairs (t/fn [string? :-> boolean?]) :-> any?]} [pairs pred]
+  (mapv (fn [[text _]] (subs text 0))
+        (filter (fn [[text n]] (and (some? text) (pred text))) pairs)))
+(defn unresolved-rejection {:t/sig '[::pairs (t/fn [string? :-> boolean?]) :-> any?]} [pairs pred]
+  (mapv (fn [[text _]] (subs text 0))
+        (remove (fn [[text n]] (and (some? text) (pred text))) pairs)))
+(defn aliased-predicate {:t/sig '[::pairs :-> any?]} [pairs]
+  (let [present? (fn [[text n]] (and (some? text) (some? n)))]
+    (mapv (fn [[text n]] (subs text n)) (filter present? pairs))))
+(defn transduced {:t/sig '[::pairs :-> any?]} [pairs]
+  (into []
+        (comp (filter (fn [[text n]] (and (some? text) (some? n))))
+              (map (fn [[text n]] (subs text n))))
+        pairs))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2531"] [7 "TSP2531"] [10 "TSP2345"] [10 "TSP2345"] [16 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [items [["str" 1] [nil 1] ["text" nil]]
+        present? (fn [[text n]] (and (some? text) (some? n)))]
+    (is (= ["tr"] (mapv (fn [[text n]] (subs text n)) (filter present? items))))
+    (is (= [[nil 1] ["text" nil]] (vec (remove present? items))))))
+
 (deftest into-contextualizes-direct-map-and-filter-transducers
   (let [forms ["(into [] (map str) [1 2])"
                "(into [:seed] (clojure.core/map #(str/upper-case %)) [\"abc\"])"

@@ -2406,3 +2406,30 @@ Metabase peak RSS fell by about 44% in each mode. The default
 control observations ranged from 17.105 to 18.172 s. The results
 establish the memory savings on these inputs. Strict-nil wall time
 increased by 0.424 s in this comparison.
+
+## Special-form dispatch in parallel body checks
+
+The parallel body workers use the current method table for exact
+symbolic heads and call the selected checker rule directly.
+Inherited rules go through the multimethod. A paired regression
+tests a derived rule and an exact replacement in the worker path.
+The packaged CLI fixture kept the same argument error and unknown
+external call report. The suite passed 2,238 tests and 7,331
+assertions.
+
+The whole-check trial sped up ordinary Metabase in two comparisons,
+with a repeated slowdown on ordinary data.json. The version scoped
+to parallel body checks was compared with `d24cacd` in Corretto 26
+ABBA runs with the default collector and a 3072 MiB maximum heap.
+All four reports and exit codes matched.
+
+| Input | Mode | Wall time (s) | CPU (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 16.843 → 16.449 | 90.15 → 88.27 | 2672.1 → 2666.7 |
+| Metabase | Strict nil | 17.508 → 17.272 | 93.45 → 90.66 | 2678.2 → 2666.3 |
+| data.json 2.5.2 | Default | 1.681 → 1.678 | 5.77 → 5.62 | 271.0 → 265.2 |
+| data.json 2.5.2 | Strict nil | 1.688 → 1.682 | 5.92 → 5.70 | 301.2 → 268.1 |
+
+Both candidate observations finished before both controls in
+default Metabase. Strict-nil observations overlapped. CPU medians
+fell by 1.9 and 2.8 s on Metabase in this series.

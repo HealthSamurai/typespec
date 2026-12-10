@@ -241,3 +241,25 @@
   (let [r (checked "(defn v {:t/sig '[(s/coll-of string? :kind vector?) :-> int?]} [xs] 1)
                     (defn f {:t/sig '[set? :-> int?]} [xs] (v xs))")]
     (is (= ["TSP2345"] (codes r)) (pr-str (:diagnostics r)))))
+
+(deftest symbolic-special-dispatch-honors-inheritance-and-new-exact-rules
+  (let [parent 'typespec.special-dispatch-regression/parent
+        child 'typespec.special-dispatch-regression/child
+        source "(defn f {:t/sig '[:-> string?]} [] (typespec.special-dispatch-regression/child))"
+        files (into [(parse/parse-string "dispatch.clj" (str prelude source))]
+                    (map (fn [i]
+                           (parse/parse-string (str "padding_" i ".clj") (str "(ns pad" i ")"))))
+                    (range 32))
+        run #(check/check-files files {::check/parallel-bodies true ::check/diagnostics-only true})]
+    (defmethod check/special parent [_ _ _] (t/prim :string))
+    (derive child parent)
+    (try
+      (is (clean? (run)))
+      (defmethod check/special child [_ _ _] (t/prim :int))
+      (is (= ["TSP2322"] (codes (run))))
+      (remove-method check/special child)
+      (is (clean? (run)))
+      (finally
+        (remove-method check/special child)
+        (remove-method check/special parent)
+        (underive child parent)))))

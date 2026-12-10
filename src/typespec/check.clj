@@ -27,7 +27,7 @@
             [typespec.coverage :as coverage]
             [typespec.recursive-types :as recursive]
             [typespec.macro-contracts :as macros])
-  (:import [clojure.lang Reflector]
+  (:import [clojure.lang MultiFn Reflector]
            [java.lang.reflect Method Modifier]
            [java.util ArrayDeque IdentityHashMap]
            [java.util.concurrent.atomic AtomicReference LongAdder]
@@ -53,6 +53,7 @@
 (def ^:dynamic ^:private *guard-validation* false)
 (def ^:dynamic ^:private *batch-returns* nil)
 (def ^:dynamic ^:private *return-waits* nil)
+(def ^:dynamic ^:private *parallel-special-dispatch* false)
 
 (def ^:private map-path-budget 256)
 (def ^:private empty-map-shape {:t :map :req {} :opt {} :inferred true :complete-keys? true})
@@ -10430,6 +10431,16 @@
 ;; ---- special forms ----
 
 (defmulti special (fn [_ctx _node head] head) :default ::none)
+
+(defn- special-rule [head]
+  (let [^MultiFn dispatch special
+        methods (.getMethodTable dispatch)]
+    (when-let [rule (or (get methods head)
+                        ;; A symbol with no ancestors cannot inherit a method.
+                        (when (or (not (symbol? head))
+                                  (get (:ancestors @(.hierarchy dispatch)) head))
+                          (.getMethod dispatch head)))]
+      (when (not= rule (get methods ::none)) rule))))
 
 (doseq [head env/potemkin-import-macros]
   (defmethod special head [ctx node _]
@@ -24420,7 +24431,11 @@
             head (or (when-not own? (t/core-name file sym)) source-head)
             core-sym (if (namespace head) head (symbol "clojure.core" (name head)))
             extern? (= :extern (:source (get (:vars env) core-sym)))
-            has-rule? (and (not own?) (not extern?) (not= (get-method special head) (get-method special ::none)))
+            rule (when (and (not own?) (not extern?))
+                   (if *parallel-special-dispatch*
+                     (special-rule head)
+                     (when (not= (get-method special head) (get-method special ::none))
+                       special)))
             ;; An unqualified, unreferred head names a contract only when this
             ;; namespace itself defines that macro: never a function or core form.
             macros (:macros env)
@@ -24458,12 +24473,12 @@
             r (if contract
                 (check-macro-contract ctx node h sym args contract)
                 (cond
-                    (and has-rule? (env/sequence-shape-vars core-sym)
+                    (and rule (env/sequence-shape-vars core-sym)
                          (not (stable-collection-callable? ctx core-sym)))
                     (if (some #{t/never} (mapv #(infer ctx %) args)) t/never t/unknown)
-                    has-rule? (do (when (and *callables* (selected-editor-node? ctx h) (not (core/stdlib-macro? core-sym)))
-                                    (record-callable! ctx h core-sym (builtin-var-type ctx core-sym)))
-                                  (special ctx node head))
+                    rule (do (when (and *callables* (selected-editor-node? ctx h) (not (core/stdlib-macro? core-sym)))
+                               (record-callable! ctx h core-sym (builtin-var-type ctx core-sym)))
+                             (rule ctx node head))
                     import-forwarder
                     (if-let [operator (env/import-forwarder-head import-forwarder node)]
                       (special ctx node operator)
@@ -25354,7 +25369,8 @@
       (check-multimethod-snapshots! env (cond-> opts (seq dependency-paths) (assoc ::dependency-paths dependency-paths)))
       (if (and (::parallel-bodies opts) (>= (count files) 32)
                (not (or cache effects? type-query *types* *var-uses* coverage/*state*)))
-        (check-files-parallel! files env scoped-opts)
+        (binding [*parallel-special-dispatch* true]
+          (check-files-parallel! files env scoped-opts))
         (doseq [f files
                 :when (or (nil? body-files) (contains? body-files (:file f)))]
           (cancellation/checkpoint!)

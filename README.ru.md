@@ -74,6 +74,8 @@ src/app/patients.clj:25:30  TSP2345  42 is not assignable to :patient/id (string
 
 4 error(s), 2 warning(s). Trust: 0 cast, 0 any, 0 ignore.
 Sources complete. Found 1, read 1.
+Files read.
+  src/app/patients.clj
 Unknown types. 2 diagnostic(s), 1 known origin(s), 1 diagnostic(s) with unknown origin.
 ```
 
@@ -90,8 +92,9 @@ java -jar typespec.jar check --root path/to/project src
 
 Передайте каталоги для проверки. Без явных путей Typespec берёт `:paths` из
 `typespec.edn` или проверяет `src`. Сводка показывает, сколько файлов `.clj`
-и `.cljc` найдено и прочитано, а также какие части проекта прочитать не удалось.
-Добавьте `--json`, чтобы получить список прочитанных файлов, и
+и `.cljc` найдено и прочитано, перечисляет до пяти прочитанных файлов и
+указывает, какие части проекта прочитать не удалось.
+Добавьте `--json`, чтобы получить полный список прочитанных файлов, и
 `--require-sources` в CI, чтобы проверка завершалась с ошибкой при отсутствии
 исходников. Для намеренно пустой проверки укажите `:paths []` в `typespec.edn`.
 Флаг `--require-complete-sources` завершает проверку с ошибкой, если хотя бы

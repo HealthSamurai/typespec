@@ -74,6 +74,8 @@ src/app/patients.clj:25:30  TSP2345  42 is not assignable to :patient/id (string
 
 4 error(s), 2 warning(s). Trust: 0 cast, 0 any, 0 ignore.
 Sources complete. Found 1, read 1.
+Files read.
+  src/app/patients.clj
 Unknown types. 2 diagnostic(s), 1 known origin(s), 1 diagnostic(s) with unknown origin.
 ```
 
@@ -90,8 +92,9 @@ java -jar typespec.jar check --root path/to/project src
 
 Pass the source directories you want to check. With no paths, Typespec uses
 `:paths` from `typespec.edn` or defaults to `src`. The source summary shows how
-many `.clj` and `.cljc` files were found and read and identifies input gaps.
-Add `--json` for the list of files read, `--require-sources` in CI to fail
+many `.clj` and `.cljc` files were found and read. It lists up to five files
+read and identifies input gaps. Add `--json` for the complete file list,
+`--require-sources` in CI to fail
 when no sources are found, and `--require-complete-sources` to fail if any
 configured source input could not be read. An intentionally empty check can
 use `:paths []` in `typespec.edn`. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)

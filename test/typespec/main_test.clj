@@ -109,6 +109,33 @@
                 (:diagnostics report)])))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 
+(deftest text-check-shows-a-short-list-of-files-and-source-gaps
+  (let [root (.toFile (Files/createTempDirectory "typespec-source-paths" (make-array FileAttribute 0)))
+        paths (mapv #(str "src/file" % ".clj") (range 6))
+        run (fn []
+              (let [status (volatile! nil)
+                    output (with-out-str (vreset! status (#'main/check-cli root ["src"] {} {} nil)))]
+                [@status (str/split-lines output)]))]
+    (try
+      (doseq [[i path] (map-indexed vector paths)]
+        (let [file (io/file root path)]
+          (io/make-parents file)
+          (spit file (str "(ns file" i ")"))))
+      (let [[status lines] (run)]
+        (is (= 0 status))
+        (is (= (concat ["Sources complete. Found 6, read 6." "Files read."]
+                       (map #(str "  " %) (take 5 paths))
+                       ["  1 more file(s). See --json for all paths."])
+               (drop-while #(not (str/starts-with? % "Sources ")) lines))))
+      (spit (io/file root (first paths)) "(ns file0)\n(")
+      (let [[status lines] (run)]
+        (is (= 1 status))
+        (is (= (concat ["Sources partial. Found 6, read 5." "Files read."]
+                       (map #(str "  " %) (rest paths))
+                       ["Source input gaps." "  src/file0.clj:2:2 (parse-error)"])
+               (drop-while #(not (str/starts-with? % "Sources ")) lines))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest source-coverage-reports-unresolved-links-on-cache-hits
   (let [attrs (make-array FileAttribute 0)
         root (Files/createTempDirectory "typespec-unresolved-link" attrs)

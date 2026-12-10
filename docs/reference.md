@@ -488,7 +488,8 @@ message is in `error`. Put `--` before paths that start with `-`.
 Source paths can be absolute or relative to `--root`. `check` exits with
 status 2 if the project root or an explicitly supplied source path is missing.
 
-`check` reports source coverage from discovery and the Clojure reader. In
+`check` reports source coverage from discovery and the Clojure reader. The
+text report lists up to five files read and shows source input gaps. In
 JSON, `source-coverage` contains the number of `.clj` and `.cljc` files
 `found`, the number successfully `read`, and their paths in `files`. `gaps`
 identifies missed or unreadable paths, syntax errors, and errors in configured

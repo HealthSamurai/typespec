@@ -950,14 +950,22 @@
       (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
       (:baseline res) (assoc :baseline (baseline->json (:baseline res))))))
 
-(defn- print-source-coverage [{:keys [status found read gaps require-sources require-complete-sources]}]
+(defn- print-source-coverage [{:keys [status found read files gaps require-sources require-complete-sources]}]
   (println (format "Sources %s. Found %d, read %d." (name status) found read))
   (when require-sources
     (println "--require-sources needs at least one .clj or .cljc file."))
   (when require-complete-sources
     (println "--require-complete-sources needs every configured source input to be read successfully."))
-  (doseq [{:keys [file pos reason]} gaps]
-    (println (str "  " file (when (:row pos) (str ":" (:row pos) ":" (:col pos))) " (" (name reason) ")"))))
+  (when (seq files)
+    (println "Files read.")
+    (doseq [file (take 5 files)]
+      (println (str "  " file)))
+    (when (> (count files) 5)
+      (println (format "  %d more file(s). See --json for all paths." (- (count files) 5)))))
+  (when (seq gaps)
+    (println "Source input gaps.")
+    (doseq [{:keys [file pos reason]} gaps]
+      (println (str "  " file (when (:row pos) (str ":" (:row pos) ":" (:col pos))) " (" (name reason) ")")))))
 
 (defn- print-origin-symbols [entries heading label]
   (when (seq entries)

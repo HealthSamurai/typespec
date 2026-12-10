@@ -775,6 +775,48 @@
     (is (= ["TSP2345"] (codes result)) (pr-str (:diagnostics result)))
     (is (= "(s/coll-of string? :kind vector?)" (main/type-at result "callbacks.clj" 9 3)))))
 
+(deftest first-class-vector-retains-argument-positions
+  (let [file (parse/parse-string "vector_calls.clj" "(ns vector-calls (:require [clojure.spec.alpha :as s]))
+(s/def ::unknown-items (s/coll-of any? :kind vector?))
+(defn indexed {:t/sig '[::unknown-items :-> any?]} [xs]
+  (doseq [[idx _] (map-indexed vector xs)] (inc idx)))
+(defn local []
+  (let [v vector]
+    (subs (first (v \"abc\" :keyword)) 1)))
+(defn partial-constructor []
+  (let [pair (partial vector \"abc\")]
+    (subs (first (pair :keyword)) 1)))
+(defn wrong-indexed {:t/sig '[::unknown-items :-> any?]} [xs]
+  (doseq [[idx _] (map-indexed vector xs)] (subs idx 1)))
+(defn wrong-local []
+  (let [v vector]
+    (subs (second (v \"abc\" :keyword)) 1)))
+(defn shadowed []
+  (let [vector (fn [_ _] [:wrong \"abc\"])]
+    (subs (first (vector \"abc\" :keyword)) 1)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[12 "TSP2345"] [15 "TSP2345"] [18 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [file (parse/parse-string "vector_rebound.clj" "(ns vector-rebound)
+(with-redefs [clojure.core/cons (fn [_ xs] xs)]
+  (let [make vector]
+    (subs (first (make \"known\")) 0)
+    (subs (first (make \"opaque\" 2 3 4 5 6 7)) 0)))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[5 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (let [file (parse/parse-string "vector_entries.clj" "(ns vector-entries)
+(defn grouped []
+  (let [groups (vec (group-by identity [:a :b]))]
+    (into [] (mapcat (comp val second)) (map vector [false false] groups))))
+(defn wrong []
+  (into [] (mapcat (comp val second)) (map vector [false] [[:a [1]]])))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= [[0 :a] [1 :b]] (map-indexed vector [:a :b])))
+  (is (= ["abc" :keyword] ((partial vector "abc") :keyword))))
+
 (deftest into-checks-map-indexed-transducers
   (let [result (check-source "(into [] (map-indexed (fn [i v] (str (inc i) (str/upper-case v)))) [\"a\"])
 (into [] (comp (filter string?) (clojure.core/map-indexed #(str %1 (str/upper-case %2)))) [42 \"a\"])

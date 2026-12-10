@@ -4724,6 +4724,9 @@
    'clojure.core/range
    (update (get core/table 'clojure.core/range) :arities
            #(mapv (fn [arity] (assoc arity :deferred-call {:op :range :fallback (:ret arity)})) %))
+   'clojure.core/vector
+   {:t :fn :arities [{:params [] :rest t/any :ret (t/prim :vector)
+                     :deferred-call {:op :vector-constructor}}]}
    'clojure.core/key (entry-reader-type 'clojure.core/key)
    'clojure.core/val (entry-reader-type 'clojure.core/val)}))
 
@@ -13940,6 +13943,11 @@
                         true))
                (reduced-call-result ctx operator (first args) (:fallback descriptor))
                t/unknown)
+    :vector-constructor (if (stable-collection-callable? ctx 'clojure.core/vector)
+                          (if (or (<= (count args) 6) (stable-collection-callable? ctx 'clojure.core/cons))
+                            (constructed-vector ctx args)
+                            (t/prim :vector))
+                          t/unknown)
     :vector-slice (subvec-result ctx node args)
     :entry-position (if (stable-collection-callable? ctx operator)
                       (checked-entry-position ctx node (name operator) (first args) (entry-reader-indices operator))

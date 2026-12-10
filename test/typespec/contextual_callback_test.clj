@@ -3366,3 +3366,35 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))
         (is (= ["%1" "%1"] (mapv (comp :symbol :unknown-origin) (drop 2 issues))))))))
+
+
+(deftest partial-filters-check-the-predicate-at-each-invocation
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn keep-safe []
+  (let [screen (partial filter #(pos? (:size %)))
+        alias screen]
+    (count (alias [{:size 1}]))))
+(defn keep-bad []
+  (let [screen (partial filter #(pos? (:size %)))]
+    (count (screen [{:size \"big\"}]))))
+(defn remove-safe []
+  (first ((partial remove #(pos? (:size %))) [{:size 1}])))
+(defn remove-bad []
+  (first ((partial remove #(pos? (:size %))) [{:size \"big\"}])))
+(defn vector-safe []
+  (count ((partial filterv #(pos? (:size %))) [{:size 1}])))
+(defn vector-bad []
+  (count ((partial filterv #(pos? (:size %))) [{:size \"big\"}])))
+(defn unsupplied-source []
+  (let [xf (partial filter #(pos? (:size %)))]
+    (xf)))
+(defn reused []
+  (let [screen (partial filter #(pos? (:size %)))]
+    [(screen [{:size 1}])
+     (screen [{:size \"big\"}])]))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2345"] [12 "TSP2345"] [16 "TSP2345"] [18 "TSP210-01"] [21 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= "%1" (get-in (nth issues 3) [:unknown-origin :symbol])))))))

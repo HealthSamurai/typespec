@@ -6359,24 +6359,26 @@
                     (t/resolve-class imports class-sym)
                     (compiler-call-return-class ctx callee (dec (count (:children node)))))))))))))
 
-(defn- inline-partial-mapping? [ctx node]
+(defn- inline-partial-collection? [ctx node]
   (when (and (= :list (:op node)) (= 3 (count (:children node))))
     (let [[_ target callback] (:children node)]
       (and (= :sym (:op target)) (#{:list :fn-lit} (:op callback))
            (= 'partial (builtin-head ctx node)) (not (:guards-disabled? ctx))
-           (case (guard-symbol ctx target)
-             clojure.core/map (stable-map? ctx)
-             clojure.core/mapv (stable-mapv? ctx)
-             false)
+           (let [operator (guard-symbol ctx target)]
+             (case operator
+               clojure.core/map (stable-map? ctx)
+               clojure.core/mapv (stable-mapv? ctx)
+               (clojure.core/filter clojure.core/remove clojure.core/filterv) (stable-collection-callable? ctx operator)
+               false))
            (empty? (:directives target)) (not (env/tag-node target))
            (inline-callback? ctx callback) (not (env/tag-node callback))
            (stable-collection-callable? ctx 'clojure.core/partial)
            (= 1 (count (fn-bodies callback)))
            (not-any? :directives (tree-seq (comp seq :children) :children callback))))))
 
-(defn- local-callback [ctx node & [partial-mapping?]]
-  {:ctx ctx :node node :bodies (when-not partial-mapping? (fn-bodies node))
-   :partial-mapping? partial-mapping? :types (atom {}) :checked-branches (volatile! #{})
+(defn- local-callback [ctx node & [partial-collection?]]
+  {:ctx ctx :node node :bodies (when-not partial-collection? (fn-bodies node))
+   :partial-collection? partial-collection? :types (atom {}) :checked-branches (volatile! #{})
    :case-observations (or *case-observations* (volatile! {}))
    :owns-case-observations? (nil? *case-observations*)})
 
@@ -6551,9 +6553,9 @@
                               (empty? (:directives init)))
                   callback (when defer?
                              (or (deferred-callback ctx init)
-                                 (let [partial-mapping? (inline-partial-mapping? ctx init)]
-                                   (when (or partial-mapping? (inline-callback? ctx init))
-                                     (let [callback (local-callback (dissoc ctx :pending-callbacks) init partial-mapping?)]
+                                 (let [partial-collection? (inline-partial-collection? ctx init)]
+                                   (when (or partial-collection? (inline-callback? ctx init))
+                                     (let [callback (local-callback (dissoc ctx :pending-callbacks) init partial-collection?)]
                                        (vswap! pending conj callback)
                                        callback)))))
                   transducer (when (and defer? (not callback) (:pending-transducers ctx))
@@ -6974,10 +6976,10 @@
     (::opaque-root-redefs? ctx) (assoc ::opaque-root-redefs? true)))
 
 (defn- infer-deferred-callback
-  [analysis {:keys [node active? case-observations partial-mapping? checked-branches] :as callback} expected]
+  [analysis {:keys [node active? case-observations partial-collection? checked-branches] :as callback} expected]
   (binding [*case-observations* case-observations]
     (cond
-      partial-mapping?
+      partial-collection?
       (let [[arity & others] (:arities expected)]
         (vswap! checked-branches conj 0)
         (infer (cond-> analysis
@@ -7017,8 +7019,8 @@
             (swap! types assoc cache-key {:expected expected :type ty :escapes escapes})))
         ty))))
 
-(defn- finish-callback! [ctx {:keys [bodies types checked-branches partial-mapping?] :as callback}]
-  (when (< (count @checked-branches) (if partial-mapping? 1 (count bodies)))
+(defn- finish-callback! [ctx {:keys [bodies types checked-branches partial-collection?] :as callback}]
+  (when (< (count @checked-branches) (if partial-collection? 1 (count bodies)))
     (if (empty? @types)
       (force-callback ctx callback nil)
       (infer-deferred-callback (callback-analysis-context ctx callback)
@@ -7544,7 +7546,7 @@
               (assoc :partial-target target :captured-args types)
               (update-in [:body :arities 0 :params] #(vec (drop (count args) %)))))))))
 
-(declare ^:private partial-mapping-callback-context)
+(declare ^:private partial-collection-callback-context)
 
 (defn- partial-from-shape [ctx node shape args]
   (let [n (count args)
@@ -7552,10 +7554,9 @@
         [invocation-node source-types] (::partial-invocation ctx)
         expected (when (and (identical? node invocation-node) (= 1 n) (seq source-types)
                             (callback-node? ctx (first args)))
-                   (let [[arity & others] (matching-arities shape (inc (count source-types)))
-                         operator (get-in arity [:deferred-call :op])]
+                   (let [[arity & others] (matching-arities shape (inc (count source-types)))]
                      (when (and (empty? others) (empty? (:captured-args arity)))
-                       (partial-mapping-callback-context ctx operator source-types))))
+                       (partial-collection-callback-context ctx (:deferred-call arity) source-types))))
         inputs (if expected [(infer-with-expected ctx (first args) expected)]
                    (infer-call-arguments ctx node args fits))
         candidates (mapv (fn [arity] [arity (vec (arg-problems ctx arity args inputs node))]) fits)
@@ -17784,11 +17785,19 @@
          (assoc (length/with-bounds (coll-of :seq element) minimum maximum) :jvm-class "clojure.lang.LazySeq")
          (or (some t/assumption sources) (t/assumption element)))))))
 
-(defn- partial-mapping-callback-context [ctx operator inputs]
-  (when (case operator :map (stable-map? ctx) :mapv (stable-mapv? ctx) false)
+(declare ^:private filter-source-shape)
+
+(defn- partial-collection-callback-context [ctx {:keys [op operator]} inputs]
+  (when (case op
+          :map (stable-map? ctx)
+          :mapv (stable-mapv? ctx)
+          :filter-collection (stable-collection-callable? ctx operator)
+          false)
     (let [sources (mapv #(eff ctx %) inputs)]
       (when-not (some #(or (= t/never %) (unsupported-sequence-member ctx %)) sources)
-        (let [parts (mapv #(mapping-source-summary ctx %) sources)]
+        (let [parts (if (= :filter-collection op)
+                      [(second (filter-source-shape ctx (first sources)))]
+                      (mapv #(mapping-source-summary ctx %) sources))]
           (when-not (some #(= 0 (:upper %)) parts)
             (direct-callback-context (mapv :element parts) false)))))))
 
@@ -23839,9 +23848,9 @@
             (t/with-assumption (if optional? (t/union type t/nil-t) type) (t/assumption source)))
           :else (read-key ctx source (:val h) h)))
       (not= :sym (:op h))
-      (let [partial-mapping? (inline-partial-mapping? ctx h)
-            types (when (or partial-mapping? (inline-callback? ctx h)) (mapv #(infer ctx %) args))
-            inferred (if partial-mapping?
+      (let [partial-collection? (inline-partial-collection? ctx h)
+            types (when (or partial-collection? (inline-callback? ctx h)) (mapv #(infer ctx %) args))
+            inferred (if partial-collection?
                        (infer (assoc ctx ::partial-invocation [h types]) h)
                        (infer ctx h (some-> types direct-callback-context)))
             ft (t/resolve-t (:env ctx) (eff ctx inferred))]
@@ -23853,7 +23862,7 @@
           (let [types (mapv #(infer ctx %) args)]
             (if (some #{t/never} types)
               t/never
-              (let [ft (force-callback ctx callback (direct-callback-context types (not (:partial-mapping? callback))))]
+              (let [ft (force-callback ctx callback (direct-callback-context types (not (:partial-collection? callback))))]
                 (when *callables* (record-callable! ctx h (:val h) ft))
                 (apply-type ctx ft types node (str (:val h))))))
           (let [type (get-in ctx [:locals (:val h)])]

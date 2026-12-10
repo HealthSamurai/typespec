@@ -2434,10 +2434,33 @@ Both candidate observations finished before both controls in
 default Metabase. Strict-nil observations overlapped. CPU medians
 fell by 1.9 and 2.8 s on Metabase in this series.
 
+### Additional library and self-check inputs
+
+The same two JARs checked the embedded `.clj` and `.cljc` sources from
+`org.clojure/core.async` 1.8.741 and `com.github.seancorfield/next.jdbc`
+1.2.780. The self-check used the `src` tree from `d24cacd`. Each
+comparison used the same input directory, Corretto 26, the default
+collector, a 3072 MiB maximum heap and the checker JAR alone on the
+classpath. All 24 timed reports and their exit codes matched.
+
+| Input | Mode | Sources | Diagnostics | Wall time (s) | CPU (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|---:|---:|
+| core.async | Default | 10 | 273 | 2.183 → 1.999 | 7.86 → 7.26 | 313.6 → 317.7 |
+| core.async | Strict nil | 10 | 317 | 2.249 → 2.139 | 7.94 → 7.71 | 311.0 → 311.1 |
+| next.jdbc | Default | 17 | 229 | 2.143 → 2.167 | 7.87 → 7.99 | 340.9 → 343.1 |
+| next.jdbc | Strict nil | 17 | 350 | 2.135 → 2.248 | 7.79 → 8.38 | 338.0 → 340.9 |
+| Typespec | Default | 41 | 3209 | 59.643 → 60.666 | 300.42 → 306.00 | 2016.3 → 2078.8 |
+| Typespec | Strict nil | 41 | 3475 | 63.313 → 60.974 | 301.42 → 280.62 | 2022.8 → 2211.8 |
+
+The libraries fell below the 32-file threshold for parallel body
+checking. Both self-check timing ranges overlapped, and peak RSS
+increased in both modes. The comparisons show that diagnostics
+remain stable across these source sets.
+
 ### AOT caches with a 2 GiB heap
 
-The two benchmark arms used the published `e0b2836` JAR, Corretto
-26, Parallel GC, six active processors and a 2048 MiB maximum heap.
+Both sides used a local JAR built from `e0b2836` with Corretto 26,
+Parallel GC, six active processors and a 2048 MiB maximum heap.
 The candidate opened a HotSpot AOT archive in each fresh JVM. The
 Metabase archive was trained with the ordered project classpath.
 A separate archive was trained for data.json with the checker JAR

@@ -11252,6 +11252,15 @@
               (catch LinkageError _ nil)
               (catch SecurityException _ nil))))))))
 
+(defn- widen-loop-integer-growth [env ty]
+  (when (and (= :union (:t ty)) (not (:platform ty)))
+    (let [members (t/members env ty)]
+      (when (and (some :int-range members)
+                 (every? #(and (= :prim (:t %)) (= :int (:name %)) (not (:platform %))
+                               (or (:fixed-int? %) (some-> (fixed-integer-interval %) fixed-long-bounds?)))
+                         members))
+        (t/with-assumption t/fixed-integer-type (t/assumption ty))))))
+
 (defmethod special 'loop [ctx node _]
   (let [[bindings & body] (args-of node)
         pairs (vec (partition 2 (:children bindings)))
@@ -11305,7 +11314,10 @@
                                            (let [joined (widen (apply t/union ty (map #(nth % i) @calls)))]
                                              ;; Repeated vector appends may grow the shape on every back edge.
                                              (or (when (and (>= n 2) (not= ty joined))
-                                                   (widen-vector-growth (:env ctx) joined))
+                                                   (or (widen-vector-growth (:env ctx) joined)
+                                                       ;; Widen just before the final back-edge check.
+                                                       (when (>= n 6)
+                                                         (widen-loop-integer-growth (:env ctx) joined))))
                                                  joined)))
                                          (range (count ts)) ts)]
                        (cond (= ts next-ts) ts

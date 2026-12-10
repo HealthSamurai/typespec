@@ -2284,3 +2284,47 @@
   (is (nil? (binding [*assert* false] (eval '(assert false (subs 42 0))))))
   (is (thrown? ClassCastException
                (binding [*assert* true] (eval '(assert false (subs 42 0)))))))
+
+
+(deftest growing-fixed-integer-loop-slots-preserve-types
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+
+(defn indented? {:t/sig '[string? :-> any?]} [^String line]
+  (loop [idx (long 0), col (long 0)]
+    (if (>= idx (.length line))
+      false
+      (let [c (.charAt line idx)]
+        (cond
+          (= c \\space) (recur (inc idx) (inc col))
+          (= c \\tab) (recur (inc idx) (long (+ col (- 4 (mod col 4)))))
+          :else (>= col 4))))))
+
+(defn uses-count {:t/sig '[string? :-> any?]} [^String line]
+  (loop [idx (long 0)]
+    (if (>= idx (.length line))
+      (subs :bad idx)
+      (recur (inc idx)))))
+
+(defn changes-value {:t/sig '[string? boolean? :-> any?]} [^String line use-bad?]
+  (loop [idx (long 0), label \"value\"]
+    (if (>= idx (.length line))
+      (subs label idx)
+      (recur (inc idx) (if use-bad? :bad label)))))
+
+(defn retains-label {:t/sig '[string? :-> any?]} [^String line]
+  (loop [idx (long 0), label \"value\"]
+    (if (>= idx (.length line))
+      (subs label idx)
+      (recur (inc idx) label))))
+
+(defn may-be-bigint []
+  (loop [value (identity (long 9223372036854775804))]
+    (if (> value 9223372036854775810N)
+      (bit-and value 1)
+      (recur (inc' value)))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[16 "TSP2345"] [22 "TSP2345"] [34 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (re-find #"BigInt" (:message (last issues))))))))

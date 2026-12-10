@@ -6971,7 +6971,9 @@
       (if (seq (:arities ftype))
         (do (report! ctx at "TSP2554" (str (or label (parse/unparse at)) " is called with " (count arg-types) " argument(s)"))
             t/unknown)
-        (or (return-type-without-arity ftype) t/unknown)))))
+        (if (= :unknown (:t ftype))
+          (located-unknown-result ftype)
+          (or (return-type-without-arity ftype) t/unknown))))))
 
 (defn- checked-sequence-position [ctx node label input index]
   (let [input (eff ctx input)]

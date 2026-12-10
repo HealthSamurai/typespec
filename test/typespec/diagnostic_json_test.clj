@@ -691,6 +691,30 @@
     (is (= [(last diagnostics)] (check typed)))
     (is (empty? (check (str/replace typed "\"wrong\"" "one"))))))
 
+(deftest opaque-callback-results-retain-a-unique-unknown-origin
+  (let [file (parse/parse-string "callback_origins.clj" "(ns callback-origins (:require [external.state :as ext]))
+(defn mapped [f]
+  (inc (first (map f [1]))))
+(defn vector-mapped []
+  (inc (first (mapv (ext/callback) [1]))))
+(defn via-juxt [f]
+  (inc (first ((juxt f identity) 1))))
+(defn ambiguous [f g p]
+  (inc (first (map (if p f g) [1]))))
+(defn typed {:t/sig '[[int? :-> int?] :-> int?]} [f]
+  (inc (first (mapv f [1]))))
+(defn wrong {:t/sig '[[int? :-> string?] :-> any?]} [f]
+  (inc (first (mapv f [1]))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))]
+        (is (= [[3 "TSP210-01"] [5 "TSP210-01"] [7 "TSP210-01"] [9 "TSP210-01"] [13 "TSP2345"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [[:untyped-parameter "f" [2 15]] [:missing-extern "external.state/callback" [5 22]]
+                [:untyped-parameter "f" [6 17]] [:unknown nil nil] [nil nil nil]]
+               (mapv (comp (juxt :reason :symbol #(get-in % [:range :start])) :unknown-origin) issues)))))))
+
 (deftest unknown-summary-groups-the-same-missing-external-declaration-across-files
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-external-summary-" (make-array java.nio.file.attribute.FileAttribute 0)))

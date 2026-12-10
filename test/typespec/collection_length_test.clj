@@ -6123,3 +6123,24 @@
     (is (= [] (codes (program "4"))))
     (is (= [[9 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics (program "\"four\"")))))))
+
+
+(deftest into-nil-keeps-reversed-positions-and-emptiness
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture (:require [clojure.spec.alpha :as s]))
+(defn last-becomes-first []
+  (inc (first (into nil [\"old\" 1]))))
+(defn wrong-last []
+  (inc (first (into nil [1 \"bad\"]))))
+(defn empty []
+  (inc (first (into nil []))))
+(defn variable-size {:t/sig '[(s/coll-of int? :kind vector?) :-> any?]} [items]
+  (inc (first (into nil items))))
+(defn nonempty {:t/sig '[(s/coll-of int? :kind vector? :min-count 1) :-> any?]} [items]
+  (inc (first (into nil items))))
+
+(defn not-source [] (into nil :bad))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[5 "TSP2345"] [7 "TSP2531"] [9 "TSP2531"] [13 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

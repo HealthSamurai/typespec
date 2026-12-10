@@ -21598,6 +21598,23 @@
                        (or (t/assumption target) (t/assumption source)))
     t/unknown))
 
+(defn- into-nil-result [ctx node target source]
+  (if (every? #(stable-collection-callable? ctx %)
+              '[clojure.core/into clojure.core/reduce clojure.core/conj clojure.core.protocols/coll-reduce])
+    (t/with-assumption
+     (apply t/union
+            (for [member (t/members (:env ctx) source)]
+              (if (unsupported-sequence-member ctx member)
+                (do (report! ctx node "TSP2345" (str "into cannot reduce " (t/show member))) t/never)
+                (let [sequence (or (map-entry-sequence member) member)
+                      [lower upper] (sequence-member-bounds sequence)
+                      element (if (= 0 upper) t/never (elem-type ctx sequence))]
+                  (into-transformed ctx target element
+                                    {:lower lower :upper upper
+                                     :items (or (ordered-reduction-items sequence) (:java-list-items sequence))})))))
+     (or (t/assumption target) (t/assumption source)))
+    t/unknown))
+
 (defmethod special 'into [ctx node _]
   (let [[to second-arg from :as args] (args-of node)]
     (case (count args)
@@ -21607,6 +21624,7 @@
               source (eff ctx (infer ctx second-arg))
               members (t/members (:env ctx) target)]
           (cond (some #{t/never} [target source]) t/never
+                (= t/nil-t target) (into-nil-result ctx second-arg target source)
                 (every? vector-member? members) (checked-vector-into ctx second-arg target members source)
                 (every? #(or (#{:map :map-of} (:t %)) (source-record-member? (:env ctx) %)) members)
                 (checked-map-into ctx second-arg target members source)

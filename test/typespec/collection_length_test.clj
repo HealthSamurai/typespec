@@ -6144,3 +6144,38 @@
         (is (= [[5 "TSP2345"] [7 "TSP2531"] [9 "TSP2531"] [13 "TSP2345"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest descending-reduce-retains-padded-vector-index-bounds
+  (let [file (parse/parse-string "row.clj" "(ns row (:require [clojure.spec.alpha :as s]))
+(s/def ::n (s/int-in 0 30))
+(defn padded {:t/sig '[::n :-> any?]} [n]
+  (reduce (fn [row j] (assoc row j (inc (get row (inc j)))))
+          (vec (repeat (inc n) 0)) (range (dec n) -1 -1)))
+(defn unpadded {:t/sig '[::n :-> any?]} [n]
+  (reduce (fn [row j] (assoc row j (inc (get row (inc j)))))
+          (vec (repeat n 0)) (range (dec n) -1 -1)))
+(defn too-far {:t/sig '[::n :-> any?]} [n]
+  (reduce (fn [row j] (assoc row j (inc (get row (inc (inc j))))))
+          (vec (repeat (inc n) 0)) (range (dec n) -1 -1)))
+(defn different-size {:t/sig '[::n ::n :-> any?]} [n m]
+  (reduce (fn [row j] (assoc row j (inc (get row (inc j)))))
+          (vec (repeat (inc n) 0)) (range (dec m) -1 -1)))
+(defn shortened {:t/sig '[::n :-> any?]} [n]
+  (reduce (fn [row j] (let [v (inc (get row (inc j)))] (assoc (pop row) j v)))
+          (vec (repeat (inc n) 0)) (range (dec n) -1 -1)))
+(defn stored-nil {:t/sig '[::n :-> any?]} [n]
+  (reduce (fn [row j] (assoc row j (inc (get row (inc j) 0))))
+          (vec (repeat (inc n) nil)) (range (dec n) -1 -1)))
+(defn from-count {:t/sig '[vector? :-> any?]} [xs]
+  (let [n (count xs)]
+    (reduce (fn [row j] (assoc row j (inc (get row (inc j)))))
+            (vec (repeat (inc n) 0)) (range (dec n) -1 -1))))
+(defn shadowed {:t/sig '[::n :-> any?]} [n]
+  (reduce (fn [row j] (assoc row j (let [row []] (inc (get row (inc j))))))
+          (vec (repeat (inc n) 0)) (range (dec n) -1 -1)))")]
+    (doseq [strict-nil [false true]]
+      (let [diagnostics (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2531"] [10 "TSP2531"] [13 "TSP2531"]
+                [16 "TSP2531"] [19 "TSP2531"] [26 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics))))))

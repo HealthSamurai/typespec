@@ -6552,6 +6552,12 @@
         (when-let [id (get-in ctx [:binding-ids local])]
           [local id])))))
 
+(defn- local-size-bounds [ctx node local]
+  (if (count-measurement ctx node)
+    ;; The built-in count returns the JVM int produced by RT.count.
+    [Integer/MIN_VALUE Integer/MAX_VALUE]
+    (fixed-long-input-bounds ctx (local-type ctx local))))
+
 (defn- repeated-vector-count-id [ctx init]
   (when (and (= :list (:op init)) (= 2 (count (:children init)))
              (empty? (:directives init)) (not (env/tag-node init))
@@ -6569,8 +6575,9 @@
                            (not (env/tag-node operator)) (not (env/tag-node argument))
                            (= 'clojure.core/inc (guard-symbol ctx operator))
                            (stable-collection-callable? ctx 'clojure.core/inc))
-              local (plain-local ctx (if padded? argument size))]
-          (when-let [[_ upper] (when local (fixed-long-input-bounds ctx (local-type ctx local)))]
+              size (if padded? argument size)
+              local (plain-local ctx size)]
+          (when-let [[_ upper] (when local (local-size-bounds ctx size local))]
             (when (or (not padded?) (< upper Long/MAX_VALUE))
               (when-let [binding (get-in ctx [:binding-ids local])]
                 [binding (if padded? 1 0)]))))))))
@@ -6777,7 +6784,8 @@
 
 (declare ^:private check-return!)
 
-(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? reader-pos ::callback-lookup-fact]} contracts]
+(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? reader-pos ::callback-lookup-fact
+                                     ::padded-reducer]} contracts]
   (binding-syntax! ctx params true)
   (check-primitive-arity! ctx params fixed rest)
   (check-tag-resolution! ctx params :return)
@@ -6816,6 +6824,11 @@
             (let [names (cond-> [(:val (nth fixed index))] (and reader? (zero? index)) (conj '%))]
               (update c evidence (fnil into #{})
                       (map #(vector collection-binding (get-in c [:binding-ids %])) names)))
+            c)
+        c (if padded-reducer
+            (let [[receiver index] (mapv #(get-in c [:binding-ids (:val %)]) fixed)]
+              (update c ::index-below-count (fnil into #{})
+                      [[receiver index] [receiver ['clojure.core/inc index]]]))
             c)
         declared-rest (:declared-rest-arity rest)
         rest-of (when (and rest (not kwargs))
@@ -6957,15 +6970,18 @@
 (defn- infer-callback [ctx node expected & [options]]
   (let [[prepared-node prepared-bodies] (::callback-bodies ctx)
         [lookup-callback collection-binding parameter-index evidence] (::callback-lookup-input ctx)
+        reducer (::padded-reducer ctx)
+        padded? (and (identical? node reducer) (seq (:arities expected)))
         prepared (when (identical? node prepared-node) prepared-bodies)
         bodies (or (:bodies options) prepared (fn-bodies node))
         ctx (cond-> ctx
               prepared (dissoc ::callback-bodies)
-              lookup-callback (dissoc ::callback-lookup-input))
+              lookup-callback (dissoc ::callback-lookup-input)
+              reducer (dissoc ::padded-reducer))
         targets (:arities expected)
         target (first targets)
         branch (first bodies)]
-    (if (and (or (::actual-call (meta expected)) (and parameter-index (identical? node lookup-callback)))
+    (if (and (or padded? (::actual-call (meta expected)) (and parameter-index (identical? node lookup-callback)))
              (nil? options)
              (= 1 (count bodies) (count targets))
              (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node)))))
@@ -6982,7 +6998,9 @@
                                         (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
                                                   (tree-seq (comp seq :children) :children node))))
                            [collection-binding index (or evidence ::present-map-keys)])
-            branch (cond-> branch lookup-fact (assoc ::callback-lookup-fact lookup-fact))
+            branch (cond-> branch
+                     lookup-fact (assoc ::callback-lookup-fact lookup-fact)
+                     padded? (assoc ::padded-reducer true))
             arity (infer-fn-branch (dissoc ctx :recur-target :load-time?) branch [target])]
         (with-meta {:t :fn :arities [arity]} {::t/dispatch true ::t/native-closure true}))
       (infer-dispatched-callback ctx node expected bodies options))))
@@ -19616,14 +19634,57 @@
             (when (= (symbol (name reducer)) (::collection-reducer (meta type)))
               (reduce-vector-items ctx f type seed remaining))))))))
 
-(defn- reduce-over-sequence [ctx f initial collection source]
+(defn- descending-padded-index-reducer? [ctx f seed collection initial]
+  (when (and (= :coll (:t initial)) (= :vector (:kind initial))
+             (not (:guards-disabled? ctx))
+             (= :list (:op collection)) (= 4 (count (:children collection)))
+             (empty? (:directives collection)) (not (env/tag-node collection))
+             (= 'range (builtin-head ctx collection)))
+    (let [[start end step] (args-of collection)
+          [size] (args-of start)
+          local (plain-local ctx size)
+          minus-one? #(and (= :num (:op %)) (literal-node? %) (int? (:val %)) (= -1 (:val %)))]
+      (when (and local (not (env/tag-node size))
+                 (= :list (:op start)) (= 2 (count (:children start)))
+                 (empty? (:directives start)) (not (env/tag-node start))
+                 (= 'dec (builtin-head ctx start)) (minus-one? end) (minus-one? step)
+                 (every? #(stable-collection-callable? ctx %)
+                         '[clojure.core/reduce clojure.core.protocols/coll-reduce
+                           clojure.core/range clojure.core/assoc clojure.core/inc clojure.core/dec]))
+        (when-let [[lower _] (local-size-bounds ctx size local)]
+          (when (and (< Long/MIN_VALUE lower)
+                     (= [(get-in ctx [:binding-ids local]) 1] (repeated-vector-count-id ctx seed)))
+            (when-let [[{:keys [fixed body]}] (ordered-inline-branches ctx f 2)]
+              (let [[write] body
+                    [head target index value & more] (:children write)
+                    parameters (mapv :val fixed)
+                    plain-symbol? #(and (= :sym (:op %)) (simple-symbol? (:val %))
+                                        (empty? (:directives %)) (not (env/tag-node %)))]
+                ;; Replacing the current slot preserves the padded vector's length on every step.
+                (and (= 1 (count body)) value (empty? more)
+                     (= 'assoc (builtin-head ctx write))
+                     (not (some #{(:val head)} parameters))
+                     (every? plain-symbol? (into fixed [target index]))
+                     (= parameters (mapv :val [target index])))))))))))
+
+(defn- reduce-over-sequence [ctx f initial collection source padded?]
   (let [members (t/members (:env ctx) source)]
     (if-let [exact (or (positional-vector-reduction ctx f initial members)
                        (positional-inline-reduction ctx f initial members))]
       (t/with-assumption exact (or (t/assumption source) (t/assumption exact)))
-      (let [seq-source (t/with-assumption (apply t/union (map #(or (map-entry-sequence %) %) members))
+      (let [ctx (cond-> ctx padded? (assoc ::padded-reducer f))
+            seq-source (t/with-assumption (apply t/union (map #(or (map-entry-sequence %) %) members))
                                           (t/assumption source))
             {:keys [lower upper element]} (sequence-summary ctx seq-source)
+            element (if (and padded? (not= t/never element))
+                      (let [bounds (fixed-integer-bounds ctx element)
+                            [lo hi] (or bounds [0 (dec Integer/MAX_VALUE)])]
+                        ;; The completed seed has at most Integer/MAX_VALUE elements.
+                        (if (and bounds (<= 0 lo hi (dec Integer/MAX_VALUE)))
+                          element
+                          (t/with-assumption (t/fixed-int-range (max 0 lo) (min Integer/MAX_VALUE (inc' hi)))
+                                             (t/assumption element))))
+                      element)
             [lower upper] (if-some [n (literal-collection-count collection)] [n n] [lower upper])
             maximum-steps (when upper (- upper (if initial 0 1)))
             may-be-empty? (zero? lower)
@@ -19665,7 +19726,8 @@
         (cond
           (some #{t/never} [initial source]) (do (infer ctx f) t/never)
           (report-invalid-sequence-args! ctx 'reduce [c] [source]) (do (infer ctx f) t/unknown)
-          :else (reduce-over-sequence ctx f initial c source))))))
+          :else (reduce-over-sequence ctx f initial c source
+                                      (descending-padded-index-reducer? ctx f init c initial)))))))
 
 (defn- ordered-accumulator-sequence [items]
   (t/with-assumption (assoc (t/tuple (mapv #(dissoc % :fresh) items)) :kind :seq)

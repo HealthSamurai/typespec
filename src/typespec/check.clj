@@ -988,6 +988,15 @@
            clojure.core/second (and (stable-proof-var? env 'clojure.core/first)
                                     (stable-proof-var? env 'clojure.core/next))
            clojure.core/not-empty (stable-proof-var? env 'clojure.core/seq)
+           clojure.core/filter (every? #(stable-proof-var? env %)
+                                        '[clojure.core/seq clojure.core/first clojure.core/rest clojure.core/cons
+                                          clojure.core/chunked-seq? clojure.core/chunk-first clojure.core/chunk-rest
+                                          clojure.core/chunk-buffer clojure.core/chunk-append clojure.core/chunk-cons
+                                          clojure.core/chunk clojure.core/count clojure.core/long clojure.core/<
+                                          clojure.core/unchecked-inc])
+           clojure.core/remove (and (stable-collection-callable? ctx 'clojure.core/filter)
+                                     (stable-proof-var? env 'clojure.core/complement)
+                                     (stable-proof-var? env 'clojure.core/not))
            clojure.core/filterv (every? #(stable-proof-var? env %)
                                         '[clojure.core/reduce clojure.core.protocols/coll-reduce
                                           clojure.core/transient clojure.core/conj! clojure.core/persistent!])
@@ -4827,9 +4836,17 @@
    {:t :fn :arities [{:params [t/any] :ret t/unknown}
                      {:params [t/any t/any] :rest t/any :ret (t/prim :seq)
                       :deferred-call {:op :map}}]}
+   'clojure.core/filter
+   {:t :fn :arities [{:params [t/any] :ret t/unknown}
+                     {:params [t/any t/any] :ret (t/prim :seq)
+                      :deferred-call {:op :filter-collection :operator 'clojure.core/filter}}]}
+   'clojure.core/remove
+   {:t :fn :arities [{:params [t/any] :ret t/unknown}
+                     {:params [t/any t/any] :ret (t/prim :seq)
+                      :deferred-call {:op :filter-collection :operator 'clojure.core/remove}}]}
    'clojure.core/filterv
    {:t :fn :arities [{:params [t/any t/any] :ret (t/prim :vector)
-                     :deferred-call {:op :filterv}}]}
+                     :deferred-call {:op :filter-collection :operator 'clojure.core/filterv}}]}
    'clojure.core/mapv
    {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret (t/prim :vector)
                      :deferred-call {:op :mapv}}]}
@@ -14191,7 +14208,7 @@
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
 (declare ^:private partition-call ^:private deref-result ^:private vec-result
-         ^:private apply-map-sequences ^:private filterv-result ^:private mapv-result
+         ^:private apply-map-sequences ^:private filter-collection-result ^:private mapv-result
          ^:private not-empty-result ^:private zipmap-result)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
@@ -14243,9 +14260,9 @@
                        clojure.core/apply clojure.core/conj clojure.core/every? clojure.core/identity])
            (apply-map-sequences ctx node "map" (repeat node) args false)
            t/unknown)
-    :filterv (if (stable-collection-callable? ctx 'clojure.core/filterv)
-               (filterv-result ctx node args)
-               t/unknown)
+    :filter-collection (if (stable-collection-callable? ctx operator)
+                         (filter-collection-result ctx node operator args)
+                         t/unknown)
     :mapv (if (stable-mapv? ctx)
             (mapv-result ctx node (first args) (rest args))
             t/unknown)
@@ -18185,15 +18202,17 @@
     [(map normalize (t/members (:env ctx) source))
      (sequence-summary ctx source (fn [context member] (elem-type context (normalize member))))]))
 
-(defn- filterv-result [ctx node [callback source]]
-  (let [source (eff ctx source)]
+(defn- filter-collection-result [ctx node operator [callback source]]
+  (let [source (eff ctx source)
+        kind (if (= 'clojure.core/filterv operator) :vector :seq)
+        keep-truthy? (not= 'clojure.core/remove operator)]
     (cond
       (some #{t/never} [callback source]) t/never
-      (report-invalid-sequence-args! ctx 'filterv [node] [source]) t/unknown
+      (report-invalid-sequence-args! ctx (symbol (name operator)) [node] [source]) t/unknown
       :else (let [[members summary] (filter-source-shape ctx source)]
               (if (= 0 (:upper summary))
-                (t/with-assumption (filtered-collection :vector t/never 0 0) (t/assumption source))
-                (filtered-result ctx :vector source true members summary
+                (t/with-assumption (filtered-collection kind t/never 0 0) (t/assumption source))
+                (filtered-result ctx kind source keep-truthy? members summary
                                  (fn [element] [(invoke-spread-callback ctx node callback [element]) element element])))))))
 
 (doseq [[head kind] {'filter :seq 'remove :seq 'filterv :vector}]

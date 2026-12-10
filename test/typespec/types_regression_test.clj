@@ -58,6 +58,20 @@
            (t/union {:t :union :types [t/never int-t int-t] :platform true}))))
   (is (= t/never (t/union))))
 
+(deftest normalized-unions-keep-top-type-and-nullability-precedence
+  (let [guarded {:non-nil? true ::t/truthy? true}
+        opaque (assoc (t/unknown-from :missing-extern) :non-nil? true ::t/truthy? true)
+        known (merge int-t guarded)
+        nullable {:t :union :types [known] :platform true}]
+    (doseq [type [(t/union opaque known) (t/union known opaque)]]
+      (is (= (merge t/unknown guarded) type))
+      (is (= #{:missing-extern} (t/unknown-origins type))))
+    (is (= t/unknown (t/union opaque int-t)))
+    (is (= t/unknown (t/union opaque nullable)))
+    (is (= t/any (t/union opaque known t/any)))
+    (is (= t/any (t/union t/any known opaque)))
+    (is (= #{:missing-extern} (t/unknown-origins (t/union known opaque t/any))))))
+
 (deftest duplicate-primitive-members-preserve-platform-evidence
   (let [duplicate (into {} int-t)
         platform (assoc duplicate :platform true)

@@ -2360,3 +2360,20 @@ On this Metabase checkout the smaller maximum cut peak RSS by
 489–495 MiB at a median cost of 0.23–0.70 s. The heap options in
 the benchmark driver make this trade-off reproducible on the same
 input and runtime.
+
+### Finishing union normalization
+
+The union checker now builds the normalized result directly from the
+member vector. It finds the absorbing type with indexed reads and
+keeps the original inputs for provenance and trust. The packaged
+fixture produced the same return error, the same `TSP210-01` and one
+`any` trust site on both builds.
+
+An isolated source comparison against `aa55e90` matched all four
+reports and exits in standard Corretto 26 ABBA runs. Wall medians
+were 17.191 → 17.319 s and 17.258 → 17.214 s on Metabase, and
+1.667 → 1.723 s and 1.737 → 1.660 s on data.json, for default and
+strict nil respectively. A separate Metabase default series with
+the allocation agent measured 18.65 → 18.41 GiB. Both candidate
+allocation estimates were lower than both controls. The combined
+build with the string reader also matched all four reports and exits.

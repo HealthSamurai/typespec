@@ -329,53 +329,72 @@
     (not= (literal-number-class prior) (literal-number-class x))
     (assoc :ambiguous-number-box? true)))
 
-(defn- normalize-union [ts]
-  (let [[flat nullable?]
-        (loop [xs (seq ts) seen {} out [] nullable? false]
-          (if (seq xs)
-            (let [x (first xs)
-                  more (rest xs)
-                  tag (:t x)
-                  shape (case tag
-                          (:union :never) nil
-                          (if (plain-literal-type? x) x (strip x)))
-                  i (get seen shape)]
-              (case tag
-                :union (recur (concat (:types x) more) seen out (or nullable? (:platform x)))
-                :never (recur more seen out nullable?)
-                (cond
-                  (nil? i) (recur more (assoc seen shape (count out)) (conj out x) nullable?)
-                  (or (and (= :lit tag) (same-plain-literal-type? (nth out i) x))
-                      ;; Structurally plain repeated members carry no JVM facts to reconcile.
-                      (and (not= :class tag) (identical? shape x) (identical? (nth out i) x)
-                           (not (::sampled-spec (meta x))))
-                      (and (= :prim tag) (= 2 (count x)) (contains? x :name) (nil? (meta x))
-                           (let [prior (nth out i)]
-                             (and (nil? (meta prior)) (= prior x)))))
-                  (recur more seen out nullable?)
-                  :else
-                  ;; Equal values can have different JVM types, including inside a collection.
-                  (recur more seen
-                         (update-union-member out i
-                                 (fn [prior]
-                                   (-> prior
-                                       (merge-member-shape prior x)
-                                       (merge-member-java-type prior x)
-                                       (merge-member-java-collections prior x)
-                                       (merge-member-evidence prior x))))
-                         nullable?))))
-            [out nullable?]))
-        bound (when (and (not nullable?) (= 1 (count flat))) (:upper-bound (first flat)))
-        result (cond (empty? flat) never
-                     (some #(= :any (:t %)) flat) any
-                     (some #(= :unknown (:t %)) flat)
-                     (cond-> unknown
-                       bound (assoc :upper-bound bound)
-                       (and (not nullable?) (every? :non-nil? flat)) (assoc :non-nil? true)
-                       (and (not nullable?) (every? ::truthy? flat)) (assoc ::truthy? true))
-                     (= 1 (count flat)) (first flat)
-                     :else {:t :union :types flat})]
+(defn- union-result-tag [members]
+  (loop [i 0, tag :union]
+    (if (= i (count members))
+      tag
+      (case (:t (nth members i))
+        :any :any
+        :unknown (recur (inc i) :unknown)
+        (recur (inc i) tag)))))
+
+(defn- all-members-have? [members fact]
+  (loop [i 0]
+    (or (= i (count members))
+        (when (fact (nth members i))
+          (recur (inc i))))))
+
+(defn- finish-normalized-union [flat ts nullable?]
+  (let [result (case (union-result-tag flat)
+               :any any
+               :unknown
+               (let [bound (when (and (not nullable?) (= 1 (count flat)))
+                             (:upper-bound (nth flat 0)))]
+                 (cond-> unknown
+                   bound (assoc :upper-bound bound)
+                   (and (not nullable?) (all-members-have? flat :non-nil?)) (assoc :non-nil? true)
+                   (and (not nullable?) (all-members-have? flat ::truthy?)) (assoc ::truthy? true)))
+               (case (count flat)
+                 0 never
+                 1 (nth flat 0)
+                 {:t :union :types flat}))]
     (carry-union-metadata result ts nullable?)))
+
+(defn- normalize-union [ts]
+  (loop [xs (seq ts) seen {} out [] nullable? false]
+    (if (seq xs)
+      (let [x (first xs)
+            more (rest xs)
+            tag (:t x)
+            shape (case tag
+                    (:union :never) nil
+                    (if (plain-literal-type? x) x (strip x)))
+            i (get seen shape)]
+        (case tag
+          :union (recur (concat (:types x) more) seen out (or nullable? (:platform x)))
+          :never (recur more seen out nullable?)
+          (cond
+            (nil? i) (recur more (assoc seen shape (count out)) (conj out x) nullable?)
+            (or (and (= :lit tag) (same-plain-literal-type? (nth out i) x))
+                ;; Structurally plain repeated members carry no JVM facts to reconcile.
+                (and (not= :class tag) (identical? shape x) (identical? (nth out i) x)
+                     (not (::sampled-spec (meta x))))
+                (and (= :prim tag) (= 2 (count x)) (contains? x :name) (nil? (meta x))
+                     (let [prior (nth out i)]
+                       (and (nil? (meta prior)) (= prior x)))))
+            (recur more seen out nullable?)
+            :else
+            ;; Equal values can have different JVM types, including inside a collection.
+            (recur more seen
+                   (update-union-member out i
+                           (fn [prior]
+                             (-> prior
+                                 (merge-member-shape prior x)
+                                 (merge-member-java-type prior x)
+                                 (merge-member-java-collections prior x)
+                                 (merge-member-evidence prior x))))
+                   nullable?))))
+      (finish-normalized-union out ts nullable?))))
 
 (defn union
   ([] never)

@@ -1624,6 +1624,15 @@
                                (let [present (t/non-nil-leaf part)]
                                  (when-not (= t/never present) present))))))
 
+(defn- counted-vector-binding [ctx expr]
+  (when-let [source (:source (count-measurement ctx expr))]
+    (when-let [local (when-not (env/tag-node source) (plain-local ctx source))]
+      (let [type (local-type ctx local)
+            members (t/members (:env ctx) type)]
+        (when (and (not (t/assumption type)) (some vector-member? members)
+                   (every? #(or (= :nil (:t %)) (and (vector-member? %) (stable-count-shape? %))) members))
+          (get-in ctx [:binding-ids local]))))))
+
 (defn- count-equality-contexts [ctx expr size]
   (when-let [{:keys [source snapshot?]} (and (integer? size) (count-measurement ctx expr))]
     (refine-path ctx source (partial measured-count-parts snapshot? (partial guards/count-parts size)
@@ -12039,9 +12048,27 @@
 
 (defmethod special 'dotimes [ctx node _]
   (let [[bindings & body] (args-of node)
-        [s n] (:children bindings)]
-    (infer ctx n)
-    (infer-body (bind ctx (:val s) (t/prim :int) :declaration s) body)
+        [s n :as args] (:children bindings)
+        amount (infer ctx n)
+        precise? (and (= :vector (:op bindings)) (= 2 (count args)) (= :sym (:op s))
+                      (empty? (:directives s)) (not (env/tag-node s))
+                      (not (:guards-disabled? ctx))
+                      (every? #(stable-collection-callable? ctx %)
+                              '[clojure.core/dotimes clojure.core/when clojure.core/<
+                                clojure.core/long clojure.core/unchecked-inc])
+                      (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
+                                (mapcat #(tree-seq (comp seq :children) :children %) body)))
+        receiver (when precise? (counted-vector-binding ctx n))
+        upper (when precise?
+                (or (some-> (fixed-long-input-bounds ctx amount) second)
+                    (when receiver Integer/MAX_VALUE)))
+        index (if (and upper (pos? upper))
+                (t/with-assumption (t/fixed-int-range 0 upper) (t/assumption amount))
+                (t/prim :int))
+        bound (bind ctx (:val s) index :declaration s)
+        index-id (when receiver (get-in bound [:binding-ids (:val s)]))
+        analysis (cond-> bound index-id (update ::index-below-count (fnil conj #{}) [receiver index-id]))]
+    (infer-body analysis body)
     t/nil-t))
 
 (defn- close-receiver-class [ctx member init]

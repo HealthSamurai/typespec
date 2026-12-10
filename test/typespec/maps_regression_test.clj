@@ -1524,6 +1524,29 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
 
+(deftest dotimes-retains-its-fixed-limit-and-count-relationship
+  (let [file (parse/parse-string "dotimes_counts.clj" "(ns dotimes-counts (:require [clojure.spec.alpha :as s]))
+(s/def ::ints (s/coll-of int? :kind vector?))
+(s/def ::rows (s/coll-of (s/coll-of string? :kind vector? :min-count 1) :kind vector?))
+(s/def ::short (s/int-in 0 8))
+(defn exact {:t/sig '[::ints :-> any?]} [xs]
+  (dotimes [i (count xs)] (+ (get xs i) (nth xs i))))
+(defn saved {:t/sig '[::rows :-> any?]} [xs]
+  (let [n (count xs)]
+    (dotimes [i n] (subs (get-in xs [i 0]) 0))))
+(defn expects-small {:t/sig '[::short :-> int?]} [n] n)
+(defn bound [] (dotimes [i 8] (expects-small i)))
+(defn wrong-bound [] (dotimes [i 9] (expects-small i)))
+(defn unrelated {:t/sig '[::ints ::ints :-> any?]} [xs ys]
+  (dotimes [i (count ys)] (inc (get xs i))))
+(defn shadowed {:t/sig '[::ints :-> any?]} [xs]
+  (let [count (constantly 8)] (dotimes [i (count xs)] (inc (get xs i)))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[12 "TSP2345"] [14 "TSP2531"] [16 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

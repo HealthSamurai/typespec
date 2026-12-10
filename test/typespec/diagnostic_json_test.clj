@@ -720,6 +720,35 @@
         (is (nil? (get-in declared [:unknown-summary :skipped-macros]))))
       (finally (doseq [item (reverse (file-seq root))] (.delete item))))))
 
+(deftest map-rewrite-callbacks-explain-missing-key-and-value-types
+  (let [source "(ns dictionaries
+  (:require [clojure.spec.alpha :as s]
+            [external.source :as ext]))
+(defn untyped [m] (update-keys m name) (update-vals m inc))
+(defn opaque-map {:t/sig '[map? :-> map?]} [m]
+  (update-keys m name) (update-vals m inc))
+(defn extern [] (update-keys (ext/rows) name))
+(defn competing [p] (update-keys (if p (ext/rows) (ext/others)) name))
+(defn typed {:t/sig '[(s/map-of keyword? int?) :-> map?]} [m]
+  (update-keys m name) (update-vals m inc))
+(defn wrong {:t/sig '[(s/map-of int? string?) :-> map?]} [m]
+  (update-keys m name) (update-vals m inc))"
+        file (parse/parse-string "dictionaries.clj" source)]
+    (doseq [strict-nil [false true]]
+      (let [result (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})
+            issues (mapv main/diag->json (:diagnostics result))]
+        (is (= [[4 "TSP210-01"] [4 "TSP210-01"] [6 "TSP210-01"] [6 "TSP210-01"]
+                [7 "TSP210-01"] [8 "TSP210-01"] [12 "TSP2345"] [12 "TSP2345"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [[:untyped-parameter "m" 4] [:untyped-parameter "m" 4]
+                [:missing-map-key-type "m" 6] [:missing-map-value-type "m" 6]
+                [:missing-extern "external.source/rows" 7] [:unknown nil nil]]
+               (mapv (juxt :reason :symbol #(get-in % [:range :start 0]))
+                     (keep :unknown-origin issues))))
+        (is (= (:unknown-origin (first issues)) (:unknown-origin (second issues))))
+        (is (= {:cast 0 :any 0 :ignore 0} (:trust result)))))))
+
 (deftest unknown-map-reads-retain-the-receiver-origin
   (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
         body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"

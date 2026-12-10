@@ -19184,6 +19184,19 @@
                        (#{:set :seq} (or (:kind %) (:name %)))) %)
             (t/members (:env ctx) source))))
 
+(defn- kv-rewrite-argument [ctx node axis {:keys [source] :as entry}]
+  (let [type (axis entry)]
+    (cond
+      (or (not= :unknown (:t type)) (t/unknown-source type)) type
+      (= :unknown (:t source))
+      (if-let [origin (t/unknown-source source)]
+        (t/with-unknown-source type origin)
+        type)
+      (and (= :prim (:t source)) (= :map (:name source)))
+      (unknown-at ctx node type (if (= :key axis) :missing-map-key-type :missing-map-value-type)
+                  (when (= :sym (:op node)) (:val node)))
+      :else type)))
+
 (defn- check-kv-rewrite [ctx node head axis transform]
   (let [[coll f :as args] (args-of node)]
     (if (not= 2 (count args))
@@ -19200,7 +19213,7 @@
           :else
           (let [members (mapv kv-rewrite-input (t/members (:env ctx) source))
                 active (remove #(= 0 (second (:bounds %))) members)
-                input (apply t/union (map axis active))
+                input (apply t/union (map #(kv-rewrite-argument ctx coll axis %) active))
                 result (if (seq active) (apply-fn-node ctx f [input]) (infer ctx f))]
             (if (and (empty? active) (= t/never result))
               t/never

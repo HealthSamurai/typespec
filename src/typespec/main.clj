@@ -636,6 +636,8 @@
     :untyped-destructured-field (str "no field type is known for destructured parameter " symbol)
     :unknown-instance-field (str "the value type of field " symbol " is unknown in this implementation")
     :unknown-map-key (str "no value type is known for map key " symbol)
+    :missing-map-key-type "no key type is available for this map"
+    :missing-map-value-type "no value type is available for this map"
     :unknown-keyword-receiver (str "the type of the value passed to keyword " symbol " is unknown")
     :unresolved-map-path-key "the checker could not resolve this computed map key"
     :unresolved-vector-path-index "the checker could not resolve this computed index in the vector lookup path"

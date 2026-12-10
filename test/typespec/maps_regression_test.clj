@@ -3852,3 +3852,32 @@
         (is (= [[16 "TSP2531"] [18 "TSP2531"] [20 "TSP2531"] [23 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest membership-guards-read-closed-map-alternatives
+  (let [file (parse/parse-string "closed_membership.clj" "(ns closed-membership)
+(defn present {:t/sig '[boolean? keyword? :-> int?]} [flag k]
+  (let [m (if flag {:a 1} {:b 2})]
+    (if (contains? m k) (inc (get m k)) 0)))
+(defn absent {:t/sig '[boolean? keyword? :-> #{:missing}]} [flag k]
+  (let [m (if flag {:a 1} {:b 2})]
+    (if (contains? m k) :missing (get m k :missing))))
+(defn deep {:t/sig '[boolean? keyword? :-> int?]} [flag k]
+  (let [m (if flag {:a {:n 1}} {:b {:n 2}})]
+    (if (find m k) (inc (get-in m [k :n])) 0)))
+(defn preserved-nil {:t/sig '[boolean? keyword? :-> int?]} [flag k]
+  (let [m (if flag {:a nil} {:b 2})]
+    (if (contains? m k) (inc (get m k 0)) 0)))
+(defn changed-map {:t/sig '[boolean? keyword? :-> int?]} [flag k]
+  (let [m (if flag {:a 1} {:b 2})]
+    (if (contains? m k) (inc (get (dissoc m k) k)) 0)))
+(defn wrong-key {:t/sig '[boolean? keyword? keyword? :-> int?]} [flag k other]
+  (let [m (if flag {:a 1} {:b 2})]
+    (if (contains? m k) (inc (get m other)) 0)))
+(defn filter-present {:t/sig '[boolean? :-> sequential?]} [flag]
+  (let [m (if flag {:a 1} {:b 2})]
+    (filter (fn [k] (pos? (get m k))) (keys m))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[13 "TSP2531"] [15 "TSP210-01"] [16 "TSP210-01"] [19 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

@@ -2094,11 +2094,17 @@
     :present [member nil]
     :possible [(collection-with-position member index) (collection-without-position member index)]))
 
-(defn- persistent-map-of-members? [members]
-  (and (some #(= :map-of (:t %)) members)
-       (every? #(or (#{:nil :never} (:t %))
-                    (and (= :map-of (:t %)) (not (:java-map-classes %))))
-               members)))
+(defn- persistent-lookup-maps? [members]
+  (let [maps (remove #(#{:nil :never} (:t %)) members)]
+    (and (seq maps)
+         (every? (fn [member]
+                   (case (:t member)
+                     :map-of (not (:java-map-classes member))
+                     :map (and (:complete-keys? member)
+                               (not (or (:map-index member) (:record member)
+                                        (:java-map-classes member) (:jvm-class member))))
+                     false))
+                 maps))))
 
 (defn- stable-dictionary-key? [type]
   (case (:t type)
@@ -2115,7 +2121,7 @@
       (let [env (:env ctx)
             receiver (eff ctx (local-type ctx (:val source)))
             selector (eff ctx (local-type ctx (:val key-node)))]
-        (when (and (persistent-map-of-members? (t/members env receiver))
+        (when (and (persistent-lookup-maps? (t/members env receiver))
                    (every? stable-dictionary-key? (t/members env selector))
                    (stable-collection-callable? ctx operator))
           [(when-not (contains? (::absent-map-keys ctx) bindings)
@@ -12968,7 +12974,7 @@
     (when-let [presence (cond
                           (contains? (::present-map-keys ctx) pair) :present
                           (contains? (::absent-map-keys ctx) pair) :absent)]
-      (when (persistent-map-of-members? members) presence))))
+      (when (persistent-lookup-maps? members) presence))))
 
 (defn- checked-get [ctx source-node key-node source-type key-type not-found]
   (let [env (:env ctx)
@@ -12985,7 +12991,7 @@
        (some #{t/never} [source key-type not-found]) t/never
        (and binding-pair (contains? (::truthy-map-keys ctx) binding-pair) (= #{:map} kinds))
        (truth-part env (read-map-get ctx source key-node key-type t/never) true)
-       (= :present dictionary-presence) (read-map-of ctx source key-type t/never)
+       (= :present dictionary-presence) (read-map-get ctx source key-node key-type t/never)
        (= :absent dictionary-presence) not-found
        (= #{:indexed} kinds)
        (or (read-indexed-position-ranges ctx 'clojure.core/get source-node key-node key-type members not-found false)
@@ -13157,7 +13163,7 @@
       (when-let [presence (dictionary-key-presence ctx pair (t/members (:env ctx) source))]
         (when (stable-get-in-indexing? ctx)
           (case presence
-            :present {:type (read-map-of ctx source key-type t/never) :optional? false}
+            :present {:type (read-map-get ctx source key-node key-type t/never) :optional? false}
             :absent {:type t/never :optional? true}))))))
 
 (defn- padded-vector-path-step [ctx root size source key key-type]
@@ -18574,7 +18580,7 @@
                  (empty? (:directives head)) (not (env/tag-node head)) (not (env/tag-node source))
                  (stable-collection-callable? ctx 'clojure.core/keys))
         (when-let [map-local (plain-local ctx source)]
-          (when (persistent-map-of-members? (t/members (:env ctx) (get-in ctx [:locals map-local])))
+          (when (persistent-lookup-maps? (t/members (:env ctx) (get-in ctx [:locals map-local])))
             (get-in ctx [:binding-ids map-local])))))))
 
 (defn- apply-predicate

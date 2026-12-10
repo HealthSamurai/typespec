@@ -1,5 +1,6 @@
 (ns typespec.reader-test
   (:require [clojure.test :refer [deftest is]]
+            [rewrite-clj.node :as node]
             [rewrite-clj.parser :as reader]
             [typespec.check :as check]
             [typespec.env :as env]
@@ -25,6 +26,20 @@
     (is (empty? valid) (pr-str valid))
     (is (= [[5 6 "TSP2345"]] (mapv (juxt (comp :row :pos) (comp :col :pos) :code) invalid))
         (pr-str invalid))))
+
+(deftest plain-string-values-match-rewrite-clj-decoding
+  (doseq [source ["\"\"" "\"αβ\"" "\"two\nlines\"" "\"two\r\nlines\""
+                  "\"adjacent\\\\slashes\"" "\"escaped\\nnewline\""
+                  "\"literal \\\"quote\\\" here\"" "\"before\n\\u03bb after\""]]
+    (let [parsed (reader/parse-string source)
+          converted (parse/convert parsed {})]
+      (is (= :str (:op converted)) source)
+      (is (= (node/sexpr parsed) (:val converted)) source)
+      (is (= (select-keys (meta parsed) [:row :col :end-row :end-col]) (:pos converted)) source)))
+  (let [parsed (reader/parse-string "\"bad\\q\"")
+        failure (fn [f] (try (f) nil (catch Exception e (ex-message e))))]
+    (is (= (failure #(node/sexpr parsed)) (failure #(parse/convert parsed {}))))
+    (is (some? (failure #(parse/convert parsed {}))))))
 
 (deftest tagged-literals-stay-opaque
   (let [source "(vector #js [(inc \"inside\")] #inst \"2020-01-01\" #sql/inline \"SELECT 1\" (inc \"bad\"))"

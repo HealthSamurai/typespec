@@ -3,7 +3,8 @@
   (:require [clojure.string :as str]
             [rewrite-clj.parser :as p]
             [rewrite-clj.node :as n]
-            [rewrite-clj.reader :as reader]))
+            [rewrite-clj.reader :as reader])
+  (:import [rewrite_clj.node.stringz StringNode]))
 
 (def ^:private skip-tags #{:whitespace :newline :comma :comment})
 
@@ -208,19 +209,40 @@
     {:op :map :pos pos
      :children (mapv #(if (even? %1) (qualify-map-key scope %2) %2) (range) children)}))
 
+(defn- unescaped-line? [line]
+  (and (string? line)
+       (let [^String line line]
+         (and (neg? (.indexOf line (int \\)))
+              (neg? (.indexOf line (int \")))
+              (neg? (.indexOf line (int \return)))))))
+
+(defn- string-node-value [^StringNode node opts]
+  (let [lines (.-lines node)]
+    ;; The parser already splits literal line breaks. Plain lines require
+    ;; neither quoting nor a second pass through the EDN reader.
+    (or (when (vector? lines)
+          (if (= 1 (count lines))
+            (let [line (nth lines 0)]
+              (when (unescaped-line? line) line))
+            (when (every? unescaped-line? lines)
+              (str/join "\n" lines))))
+        (n/sexpr node opts))))
+
 (defn- convert-node [x tag opts]
   (let [pos (npos x)]
     (case tag
       (:token :multi-line)
-      (let [v (n/sexpr x opts)]
-        (cond (symbol? v)  {:op :sym :val v :pos pos}
-              (keyword? v) {:op :kw :val v :pos pos}
-              (string? v)  {:op :str :val v :pos pos}
-              (number? v)  {:op :num :val v :pos pos}
-              (nil? v)     {:op :nil :pos pos}
-              (char? v)    {:op :char :val v :pos pos}
-              (boolean? v) {:op :bool :val v :pos pos}
-              :else        {:op :opaque :pos pos}))
+      (if (instance? StringNode x)
+        {:op :str :val (string-node-value x opts) :pos pos}
+        (let [v (n/sexpr x opts)]
+          (cond (symbol? v)  {:op :sym :val v :pos pos}
+                (keyword? v) {:op :kw :val v :pos pos}
+                (string? v)  {:op :str :val v :pos pos}
+                (number? v)  {:op :num :val v :pos pos}
+                (nil? v)     {:op :nil :pos pos}
+                (char? v)    {:op :char :val v :pos pos}
+                (boolean? v) {:op :bool :val v :pos pos}
+                :else        {:op :opaque :pos pos})))
       :map (let [children (check-map-arity (convert-seq (n/children x) opts) pos false)]
              {:op :map :children (check-literal-duplicates children true nil) :pos pos})
       :set {:op :set :children (check-literal-duplicates (convert-seq (n/children x) opts) false nil) :pos pos}

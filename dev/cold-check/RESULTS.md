@@ -2306,3 +2306,37 @@ The `explain` directory in the archive contains three small CLI examples.
 inside the guarded branch. The adjacent failing examples report
 `TSP2345` for a wrong argument type and `TSP2531` for a possibly nil
 value.
+
+## Reusing plain string literals
+
+The reader reuses unescaped lines from rewrite-clj string nodes. A
+single plain line becomes the string value directly. Multiline
+strings are joined with line breaks, and the existing decoder
+handles escapes. The reader-position and decoding tests passed with
+the full suite of 2,236 tests and 7,319 assertions.
+
+The control was `aa55e90`. Each row uses fresh Corretto 26 JVMs with a
+3072 MiB maximum heap in ABBA order. The generated reader workload
+contains 64 files with 130,048 plain strings, 8,128 multiline strings
+with escapes, and one deliberate `TSP2345`. All reports and exit codes
+matched, including the source inventory, diagnostics and trust counts.
+
+| Input | Mode | Control → candidate (s) | Control → candidate peak RSS (MiB) |
+|---|---|---:|---:|
+| Metabase | Default | 17.123 → 17.148 | 2672.8 → 2672.5 |
+| Metabase | Strict nil | 17.066 → 17.140 | 2670.6 → 2680.8 |
+| data.json 2.5.2 | Default | 1.608 → 1.644 | 273.3 → 278.3 |
+| data.json 2.5.2 | Strict nil | 1.646 → 1.722 | 282.9 → 286.6 |
+| Generated string workload | Default | 2.592 → 2.387 | 1095.5 → 1081.4 |
+
+The data.json repeat measured 1.649 → 1.716 s in default mode and
+1.693 → 1.695 s in strict nil. User plus system CPU time in the
+default repeat was 5.805 → 5.813 s. The improvement in wall time
+was demonstrated on the string workload.
+
+A separate Metabase default ABBA measured 18.57 → 18.35 GiB of
+estimated cumulative heap allocation using the same shutdown-hook
+agent in both JVMs. Both candidate values were lower than both
+controls and the reports and exits matched. This measurement sums
+allocations through process exit. Peak RSS is measured separately.
+[Thread allocation counter](https://docs.oracle.com/en/java/javase/26/docs/api/jdk.management/com/sun/management/ThreadMXBean.html#getTotalThreadAllocatedBytes())

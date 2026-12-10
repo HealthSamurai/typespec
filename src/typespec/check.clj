@@ -1692,6 +1692,19 @@
                   (fn [branch] (when branch (update branch ::index-below-count (fnil conj #{}) pair))))
           branches)))))
 
+(defn- repeated-vector-count-contexts [ctx counts op a b contexts]
+  (let [[size index branch] (case op > [a b 0] <= [a b 1] < [b a 0] >= [b a 1])
+        bindings (:binding-ids ctx)
+        receivers (when-not (env/tag-node size) (get counts (get bindings (plain-local ctx size))))
+        index-id (when (and (seq receivers) (not (env/tag-node index)))
+                   (get bindings (plain-local ctx index)))]
+    (when index-id
+      (update (or contexts [ctx ctx]) branch
+              (fn [branch]
+                (when branch
+                  (update branch ::index-below-count (fnil into #{})
+                          (map #(vector % index-id) receivers))))))))
+
 (defn- fixed-order-contexts [ctx op a b]
   (when-not (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
     (let [[op source boundary] (if (literal-node? b) [op a b] [(reversed-order op) b a])
@@ -2621,7 +2634,10 @@
 
       (and (#{'< '<= '> '>=} h) (= 2 (count args))
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
-      (or (count-order-contexts ctx h a b) (fixed-order-contexts ctx h a b) [ctx ctx])
+      (let [contexts (count-order-contexts ctx h a b)]
+        (or (when-let [counts (::repeated-vector-counts ctx)]
+              (repeated-vector-count-contexts ctx counts h a b contexts))
+            contexts (fixed-order-contexts ctx h a b) [ctx ctx]))
 
       (and (= 'contains? h) (= 2 (count args)))
       (or (presence-contexts ctx a b) (membership-contexts ctx a b) [ctx ctx])
@@ -6354,6 +6370,21 @@
         (when-let [id (get-in ctx [:binding-ids local])]
           [local id])))))
 
+(defn- repeated-vector-count-id [ctx init]
+  (when (and (= :list (:op init)) (= 2 (count (:children init)))
+             (empty? (:directives init)) (not (env/tag-node init))
+             (not (:guards-disabled? ctx)) (= 'vec (builtin-head ctx init)))
+    (let [source (second (:children init))
+          [_ size] (:children source)]
+      (when (and (= :list (:op source)) (= 3 (count (:children source)))
+                 (empty? (:directives source)) (not (env/tag-node source))
+                 (= 'repeat (builtin-head ctx source)) (not (env/tag-node size))
+                 (every? #(stable-collection-callable? ctx %)
+                         '[clojure.core/vec clojure.core/repeat clojure.core/vector?]))
+        (when-let [local (plain-local ctx size)]
+          (when (fixed-long-input-bounds ctx (local-type ctx local))
+            (get-in ctx [:binding-ids local])))))))
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -6393,6 +6424,9 @@
                                      (or (logical-compiler-form? ctx init)
                                          (and (not (env/tag-node init))
                                               (contains? (::compiler-receiver-hints ctx) (plain-local ctx init)))))
+                  count-id (when (and sym (= :coll (:t ty)) (= :vector (:kind ty))
+                                      (empty? (:directives p)) (not (env/tag-node p)))
+                             (repeated-vector-count-id ctx init))
                   next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (call-success-context init))
                   ctx' (bind-pattern next-ctx p ty why (stable-path ctx init))]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
@@ -6400,6 +6434,8 @@
                 (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
                 captured (assoc-in [:conditions sym] captured)
                 non-nil-deps (assoc-in [::conditional-non-nil (get-in ctx' [:binding-ids sym])] non-nil-deps)
+                count-id (update-in [::repeated-vector-counts count-id] (fnil conj #{})
+                                    (get-in ctx' [:binding-ids sym]))
                 compiler-class (assoc-in [:compiler-local-classes sym] compiler-class)
                 scoped-class? (update ::compiler-receiver-hints (fnil conj #{}) sym)
                 (and sym (compiler-knows? ctx init)) (update :hinted (fnil conj #{}) sym))))

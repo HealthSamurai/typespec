@@ -1437,6 +1437,46 @@
     (is (= "second" (when (< (inc i) (count rows)) (get-in rows [(inc i) 0]))))
     (is (nil? (when (< (inc i) (count rows)) (get-in rows [(inc (inc i)) 0]))))))
 
+(deftest repeated-vectors-use-their-local-count-for-guarded-lookups
+  (let [file (parse/parse-string "dimensions.clj" "(ns dimensions (:require [clojure.spec.alpha :as s]))
+(s/def ::size (s/int-in 1 500))
+(defn lookup {:t/sig '[::size int? :-> any?]} [n i]
+  (let [values (vec (repeat n \"abc\"))]
+    (when (and (<= 0 i) (< i n)) (subs (get values i) 0))))
+(defn nested {:t/sig '[::size int? :-> any?]} [n i]
+  (let [rows (vec (repeat n [\"abc\"]))]
+    (when (and (<= 0 i) (< i n)) (subs (get-in rows [i 0]) 0))))
+(defn saved-count {:t/sig '[(s/coll-of int? :kind vector?) int? :-> any?]} [source i]
+  (let [n (count source) values (vec (repeat n \"abc\"))]
+    (when (and (<= 0 i) (< i n)) (subs (get values i) 0))))
+(defn different-receiver {:t/sig '[::size int? :-> any?]} [n i]
+  (let [values (vec (repeat n \"abc\")) other (pop values)]
+    (when (and (<= 0 i) (< i n)) (subs (get other i) 0))))
+(defn rebound-size {:t/sig '[::size int? :-> any?]} [n i]
+  (let [values (vec (repeat n \"abc\")) n (+ n 2)]
+    (when (and (<= 0 i) (< i n)) (subs (get values i) 0))))
+(defn negative-index {:t/sig '[::size int? :-> any?]} [n i]
+  (let [values (vec (repeat n \"abc\"))]
+    (when (< i n) (subs (get values i) 0))))
+(defn stored-nil {:t/sig '[::size int? :-> any?]} [n i]
+  (let [rows (vec (repeat n [nil]))]
+    (when (and (<= 0 i) (< i n)) (subs (get-in rows [i 0] \"fallback\") 0))))
+(defn false-branch {:t/sig '[::size int? :-> any?]} [n i]
+  (let [values (vec (repeat n \"abc\"))]
+    (when (<= 0 i) (if (<= n i) nil (subs (get values i) 0)))))
+(defn shadowed-vec {:t/sig '[::size int? :-> any?]} [n i]
+  (let [vec (fn [_] []) values (vec (repeat n \"abc\"))]
+    (when (and (<= 0 i) (< i n)) (subs (get values i) 0))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[14 "TSP2531"] [17 "TSP2531"] [20 "TSP2531"] [23 "TSP2531"] [29 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (re-find #"get-in returns nil\?" (:message (nth issues 3)))))))
+  (let [n 2 i 1 rows (vec (repeat n ["abc"]))]
+    (is (= "abc" (when (< i n) (get-in rows [i 0]))))
+    (is (nil? (when (< i n) (get-in (pop rows) [i 0]))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

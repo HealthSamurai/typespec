@@ -4817,6 +4817,10 @@
    'clojure.core/zipmap
    {:t :fn :arities [{:params [t/any t/any] :ret (t/prim :map)
                      :deferred-call {:op :zipmap}}]}
+   'clojure.core/map
+   {:t :fn :arities [{:params [t/any] :ret t/unknown}
+                     {:params [t/any t/any] :rest t/any :ret (t/prim :seq)
+                      :deferred-call {:op :map}}]}
    'clojure.core/mapv
    {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret (t/prim :vector)
                      :deferred-call {:op :mapv}}]}
@@ -14175,7 +14179,7 @@
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
 (declare ^:private partition-call ^:private deref-result ^:private vec-result
-         ^:private mapv-result ^:private not-empty-result ^:private zipmap-result)
+         ^:private apply-map-sequences ^:private mapv-result ^:private not-empty-result ^:private zipmap-result)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
@@ -14217,6 +14221,15 @@
     :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
               (zipmap-result ctx (repeat node) args)
               t/unknown)
+    :map (if (every? #(stable-collection-callable? ctx %)
+                     '[clojure.core/map clojure.core/seq clojure.core/first clojure.core/rest
+                       clojure.core/cons clojure.core/chunked-seq? clojure.core/chunk-first
+                       clojure.core/chunk-rest clojure.core/count clojure.core/int
+                       clojure.core/chunk-buffer clojure.core/chunk-append clojure.core/chunk-cons
+                       clojure.core/chunk clojure.core/< clojure.core/long clojure.core/unchecked-inc
+                       clojure.core/apply clojure.core/conj clojure.core/every? clojure.core/identity])
+           (apply-map-sequences ctx node "map" (repeat node) args false)
+           t/unknown)
     :mapv (if (stable-mapv? ctx)
             (mapv-result ctx node (first args) (rest args))
             t/unknown)
@@ -14696,7 +14709,10 @@
              (t/assumption tail-type)))
 
           :else
-          (do (when (or (:strict (:opts ctx)) (checkable-spread-contract? ftype))
+          (do (when (or (:strict (:opts ctx))
+                        (and (checkable-spread-contract? ftype)
+                             ;; With a supplied callback, map accepts every remaining argument count.
+                             (not (and (= 'map constructor) (seq prefix)))))
                 (report! ctx tail "TSP410-01" "apply cannot verify the length or positions of the final argument"
                          :severity (if (:strict (:opts ctx)) :error :warning) :reasons #{:apply-tail}))
               (or (some-> (return-type-without-arity ftype)

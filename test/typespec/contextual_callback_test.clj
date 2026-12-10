@@ -3276,3 +3276,24 @@
   (is (= ["TSP2345"]
          (codes (check-source "(mapv name (keys (into {} (remove (comp string? key)) {42 nil :ok false})))"))))
   (is (= {:retained false} (into {} (remove (comp nil? val)) {:retained false :omitted nil}))))
+
+(deftest first-class-map-checks-callback-inputs-and-sequence-length
+  (let [file (parse/parse-string "map_values.clj" "(ns map-values (:require [clojure.spec.alpha :as s]))
+(s/def ::values (s/coll-of int? :kind vector? :min-count 1))
+(defn known-map {:t/sig '[::values :-> int?]} [xs]
+  (let [transform (partial map inc)] (inc (first (transform xs)))))
+(defn several []
+  (let [transform map] (inc (first (transform + [1 2] [3 4])))))
+(defn wrong-element []
+  (let [transform (partial map inc)] (first (transform [\"bad\"]))))
+(defn wrong-source []
+  (let [transform map] (transform inc :bad)))
+(defn empty [] (let [transform map] (count (transform inc []))))
+(defn shortest []
+  (let [transform map] (inc (first (rest (transform + [1 2] [3]))))))
+(defn wrong-arity [] (let [transform map] (transform)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[8 "TSP2345"] [10 "TSP2345"] [13 "TSP2531"] [14 "TSP2554"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

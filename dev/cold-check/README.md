@@ -32,8 +32,9 @@ Repeat with a fresh output directory and --strict-nil. For the smaller fixture,
 extract clojure/data/json.clj from org.clojure/data.json 2.5.2 under src in a
 separate root and pass that root and src, omitting --config. Each observation
 starts a JVM and includes startup and writing stdout. Filesystem caches remain
-warm. runs.json records commands, JDK, heap, jar and report hashes, wall time,
-peak RSS in bytes and exit status. stdout and stderr are saved for each run.
+warm. runs.json records commands, JDK, heap, JAR and report hashes, wall time,
+user and system CPU seconds, peak RSS in bytes, and exit status. stdout and
+stderr are saved for each run.
 inputs.json records the SHA-256 of every input file and classpath entry. Keep
 the absolute project root identical across builds because diagnostic IDs can
 depend on source paths. The driver requires POSIX wait4 for per-process RSS.
@@ -46,6 +47,26 @@ Pass `--expected-reports reviewed.json` with an object containing
 reviewed stdout and its integer `exit` status. Each ABBA observation must
 match the report and exit status for its JAR. The input manifest records
 both expectations.
+
+Use the same JAR on both sides to compare heap limits. `--heap` sets a
+shared maximum. `--baseline-heap` and `--candidate-heap` override the
+maximum for one side. For example, compare `--baseline-heap 3072m` with
+`--candidate-heap 2304m` and review time, peak RSS, reports and exit codes.
+
+For cumulative JVM heap allocation, build the optional counter with JDK
+21 or newer and pass its archive as a Java agent to both arms in a separate
+series. Each JVM writes its approximate allocated bytes to stderr at exit.
+[Thread allocation counter](https://docs.oracle.com/en/java/javase/26/docs/api/jdk.management/com/sun/management/ThreadMXBean.html#getTotalThreadAllocatedBytes())
+
+```sh
+alloc_dir=$(mktemp -d)
+javac --release 21 -d "$alloc_dir" dev/cold-check/ProcessAllocation.java
+printf 'Premain-Class: ProcessAllocation\n' > "$alloc_dir/manifest"
+jar cfm "$alloc_dir/allocations.jar" "$alloc_dir/manifest" -C "$alloc_dir" ProcessAllocation.class
+```
+
+Pass `--baseline-jvm-arg="-javaagent:$alloc_dir/allocations.jar"` and
+`--candidate-jvm-arg="-javaagent:$alloc_dir/allocations.jar"` to the driver.
 
 For phase timings build the optional Java agent against either uberjar. This
 also measures direct-linked methods. Run the same Java command shown in

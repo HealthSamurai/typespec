@@ -2340,3 +2340,23 @@ agent in both JVMs. Both candidate values were lower than both
 controls and the reports and exits matched. This measurement sums
 allocations through process exit. Peak RSS is measured separately.
 [Thread allocation counter](https://docs.oracle.com/en/java/javase/26/docs/api/jdk.management/com/sun/management/ThreadMXBean.html#getTotalThreadAllocatedBytes())
+
+### A smaller maximum heap on the same JAR
+
+Both arms used the packaged `d94e4ad` checker with Corretto 26 and the
+default garbage collector. The only JVM option changed was the
+maximum heap, from 3072 to 2304 MiB. All four ABBA series matched
+report bytes and exit status. CPU seconds are user plus system time
+for the JVM process.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) | CPU (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 16.843 → 17.543 | 2671.6 → 2176.3 | 90.39 → 93.02 |
+| Metabase | Strict nil | 17.428 → 17.661 | 2659.8 → 2170.6 | 93.26 → 93.06 |
+| data.json 2.5.2 | Default | 1.652 → 1.641 | 258.4 → 274.5 | 5.66 → 5.64 |
+| data.json 2.5.2 | Strict nil | 1.658 → 1.688 | 270.9 → 269.4 | 5.77 → 5.74 |
+
+On this Metabase checkout the smaller maximum cut peak RSS by
+489–495 MiB at a median cost of 0.23–0.70 s. The heap options in
+the benchmark driver make this trade-off reproducible on the same
+input and runtime.

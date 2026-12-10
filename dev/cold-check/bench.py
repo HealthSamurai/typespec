@@ -19,7 +19,9 @@ p.add_argument("output", type=Path)
 p.add_argument("--classpath-file", type=Path)
 p.add_argument("--config", type=Path)
 p.add_argument("--java", default="java")
-p.add_argument("--heap", default="3072m")
+p.add_argument("--heap", default="3072m", help="maximum heap for both JVMs unless overridden")
+p.add_argument("--baseline-heap", help="maximum heap for the baseline JVM")
+p.add_argument("--candidate-heap", help="maximum heap for the candidate JVM")
 p.add_argument("--baseline-jvm-arg", action="append", default=[])
 p.add_argument("--candidate-jvm-arg", action="append", default=[])
 p.add_argument("--strict-nil", action="store_true")
@@ -81,7 +83,8 @@ runs = []
 for label in ["baseline", "candidate", "candidate", "baseline"]:
     jar = getattr(a, label).resolve()
     vm_args = getattr(a, label + "_jvm_arg")
-    cmd = [java, *vm_args, "-Xmx" + a.heap, "-cp", str(jar) + (os.pathsep + cp if cp else ""),
+    heap = getattr(a, label + "_heap") or a.heap
+    cmd = [java, *vm_args, "-Xmx" + heap, "-cp", str(jar) + (os.pathsep + cp if cp else ""),
            "typespec.main", "check", "--root", str(a.root.resolve()), a.source,
            "--json", "--no-incremental"]
     if a.config:
@@ -99,6 +102,7 @@ for label in ["baseline", "candidate", "candidate", "baseline"]:
     data = report.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     row = dict(label=label, java=version, command=cmd, seconds=seconds,
+               user_seconds=usage.ru_utime, system_seconds=usage.ru_stime,
                rss_bytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
                exit=proc.returncode, sha256=digest, jar_sha256=hashlib.sha256(jar.read_bytes()).hexdigest())
     runs.append(row)

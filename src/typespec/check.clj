@@ -19184,18 +19184,17 @@
                        (#{:set :seq} (or (:kind %) (:name %)))) %)
             (t/members (:env ctx) source))))
 
-(defn- kv-rewrite-argument [ctx node axis {:keys [source] :as entry}]
-  (let [type (axis entry)]
-    (cond
-      (or (not= :unknown (:t type)) (t/unknown-source type)) type
-      (= :unknown (:t source))
-      (if-let [origin (t/unknown-source source)]
-        (t/with-unknown-source type origin)
-        type)
-      (and (= :prim (:t source)) (= :map (:name source)))
-      (unknown-at ctx node type (if (= :key axis) :missing-map-key-type :missing-map-value-type)
-                  (when (= :sym (:op node)) (:val node)))
-      :else type)))
+(defn- kv-input-type [ctx node axis source type]
+  (cond
+    (or (not= :unknown (:t type)) (t/unknown-source type)) type
+    (= :unknown (:t source))
+    (if-let [origin (t/unknown-source source)]
+      (t/with-unknown-source type origin)
+      type)
+    (and (= :prim (:t source)) (= :map (:name source)))
+    (unknown-at ctx node type (if (= :key axis) :missing-map-key-type :missing-map-value-type)
+                (when (= :sym (:op node)) (:val node)))
+    :else type))
 
 (defn- check-kv-rewrite [ctx node head axis transform]
   (let [[coll f :as args] (args-of node)]
@@ -19213,7 +19212,7 @@
           :else
           (let [members (mapv kv-rewrite-input (t/members (:env ctx) source))
                 active (remove #(= 0 (second (:bounds %))) members)
-                input (apply t/union (map #(kv-rewrite-argument ctx coll axis %) active))
+                input (apply t/union (map #(kv-input-type ctx coll axis (:source %) (axis %)) active))
                 result (if (seq active) (apply-fn-node ctx f [input]) (infer ctx f))]
             (if (and (empty? active) (= t/never result))
               t/never
@@ -19400,7 +19399,8 @@
             (let [may-be-empty? (some #(zero? (first (:bounds %))) entries)
                   repeat? (some #(let [maximum (second (:bounds %))] (or (nil? maximum) (> maximum 1))) active)
                   inputs (mapv (fn [part]
-                                 (t/with-assumption (apply t/union (map part active)) (t/assumption ct)))
+                                 (t/with-assumption (kv-input-type ctx c part ct (apply t/union (map part active)))
+                                                    (t/assumption ct)))
                                [:key :value])
                   start (reduction-start ctx f (widen (dissoc initial :fresh)))
                   invariant (if repeat? (reduction-accumulator ctx f start inputs false) start)

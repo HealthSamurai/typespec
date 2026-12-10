@@ -749,6 +749,39 @@
         (is (= (:unknown-origin (first issues)) (:unknown-origin (second issues))))
         (is (= {:cast 0 :any 0 :ignore 0} (:trust result)))))))
 
+(deftest key-value-reduction-callbacks-explain-unknown-inputs
+  (let [source "(ns kv-facts
+  (:require [clojure.spec.alpha :as s]
+            [external.source :as ext]))
+(defn untyped [m]
+  (reduce-kv (fn [acc k v] (str acc (name k) (inc v))) \"\" m))
+(defn opaque-map {:t/sig '[map? :-> string?]} [m]
+  (reduce-kv (fn [acc k v] (str acc (name k) (inc v))) \"\" m))
+(defn extern []
+  (reduce-kv (fn [acc k v] (str acc (name k) (inc v))) \"\" (ext/rows)))
+(defn competing [p]
+  (reduce-kv (fn [acc k v] (str acc (name k) (inc v))) \"\" (if p (ext/rows) (ext/others))))
+(defn typed {:t/sig '[(s/map-of keyword? int?) :-> string?]} [m]
+  (reduce-kv (fn [acc k v] (str acc (name k) (inc v))) \"\" m))
+(defn wrong {:t/sig '[(s/map-of int? string?) :-> string?]} [m]
+  (reduce-kv (fn [acc k v] (str acc (name k) (inc v))) \"\" m))"
+        file (parse/parse-string "kv_facts.clj" source)]
+    (doseq [strict-nil [false true]]
+      (let [result (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})
+            issues (mapv main/diag->json (:diagnostics result))
+            origins (mapv :unknown-origin issues)]
+        (is (= [[5 "TSP210-01"] [5 "TSP210-01"] [7 "TSP210-01"] [7 "TSP210-01"]
+                [9 "TSP210-01"] [9 "TSP210-01"] [11 "TSP210-01"] [11 "TSP210-01"]
+                [15 "TSP2345"] [15 "TSP2345"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [:untyped-parameter :untyped-parameter :missing-map-key-type :missing-map-value-type
+                :missing-extern :missing-extern :unknown :unknown nil nil]
+               (mapv :reason origins)))
+        (is (= (origins 0) (origins 1)))
+        (is (= (origins 4) (origins 5)))
+        (is (= {:cast 0 :any 0 :ignore 0} (:trust result)))))))
+
 (deftest unknown-map-reads-retain-the-receiver-origin
   (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
         body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"

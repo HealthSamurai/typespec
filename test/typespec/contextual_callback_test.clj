@@ -3398,3 +3398,34 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))
         (is (= "%1" (get-in (nth issues 3) [:unknown-origin :symbol])))))))
+
+
+(deftest reduce-joins-tuple-branches-by-position
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture (:require [clojure.spec.alpha :as s]))
+
+(defn batch {:t/sig '[int? (s/coll-of int? :kind vector?) :-> any?]} [budget entries]
+  (let [[groups batch] (reduce (fn [[groups batch size] n]
+                                (if (and (seq batch) (> (+ size n) budget))
+                                  [(conj groups batch) [n] n]
+                                  [groups (conj batch n) (+ size n)]))
+                              [[] [] 0] entries)]
+    (cond-> groups (seq batch) (conj batch))))
+
+(defn mislabeled {:t/sig '[int? (s/coll-of int? :kind vector?) :-> any?]} [budget entries]
+  (reduce (fn [[batch size] n]
+            (if (> size budget)
+              [[n] :wrong]
+              [(conj batch n) (+ size n)]))
+          [[] 0] entries))
+
+(defn different-widths {:t/sig '[(s/coll-of int? :kind vector?) :-> any?]} [xs]
+  (reduce (fn [[values size] n]
+            (if (zero? n) [values] [(conj values n) (+ size n)]))
+          [[] 0] xs))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[13 "TSP2345"] [15 "TSP2345"] [20 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (re-find #"keyword\?" (:message (first issues))))
+        (is (not (re-find #"vector\?" (:message (first issues)))))))))

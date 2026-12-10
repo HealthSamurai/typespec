@@ -19115,30 +19115,44 @@
                (apply t/union (assoc first-map :v entry-shape) (remove (set indexed) members))
                (t/assumption type)))))))))
 
+(defn- merge-tuple-branches [env type width]
+  (when (and (= :union (:t type)) (not (:platform type)))
+    (let [members (t/members env type)]
+      (when (and (<= (* (max 1 width) (bounded-count (inc map-path-budget) members)) map-path-budget)
+                 (every? #(and (= :coll (:t %)) (= :vector (:kind %))
+                               (vector? (:items %)) (= width (count (:items %))) (not (:platform %)))
+                         members))
+        (t/with-assumption
+         (t/tuple (mapv (fn [index] (apply t/union (map #(nth (:items %) index) members))) (range width)))
+         (t/assumption type))))))
+
 (defn- join-accumulator
   ([ctx acc step] (join-accumulator ctx acc step true))
   ([ctx acc step align-positions?]
-   (cond
-     (and align-positions? (= :coll (:t acc) (:t step)) (= :vector (:kind acc) (:kind step))
-          (:items acc) (:items step) (= (count (:items acc)) (count (:items step)))
-          (<= (count (:items acc)) map-path-budget))
-     (t/with-assumption
-      (t/tuple (mapv (fn [before after]
-                       (if (= before after) before
-                           (join-accumulator ctx (widen before) (widen after) false)))
-                     (:items acc) (:items step)))
-      (or (t/assumption acc) (t/assumption step)))
+   (let [step (if (and align-positions? (= :vector (:kind acc)) (:items acc))
+                (or (merge-tuple-branches (:env ctx) step (count (:items acc))) step)
+                step)]
+     (cond
+       (and align-positions? (= :coll (:t acc) (:t step)) (= :vector (:kind acc) (:kind step))
+            (:items acc) (:items step) (= (count (:items acc)) (count (:items step)))
+            (<= (count (:items acc)) map-path-budget))
+       (t/with-assumption
+        (t/tuple (mapv (fn [before after]
+                         (if (= before after) before
+                             (join-accumulator ctx (widen before) (widen after) false)))
+                       (:items acc) (:items step)))
+        (or (t/assumption acc) (t/assumption step)))
 
-     (and (= :coll (:t acc) (:t step)) (= (:kind acc) (:kind step))
-          (= (:list-kind? acc) (:list-kind? step)))
-     (update (dissoc acc :items :prefix-items :seqable-element :min-count :max-count :entry-map :iterate-seed)
-             :of t/union (:of step))
+       (and (= :coll (:t acc) (:t step)) (= (:kind acc) (:kind step))
+            (= (:list-kind? acc) (:list-kind? step)))
+       (update (dissoc acc :items :prefix-items :seqable-element :min-count :max-count :entry-map :iterate-seed)
+               :of t/union (:of step))
 
-     :else
-     (let [joined (t/union acc step)]
-       (or (widen-vector-growth (:env ctx) joined)
-           (join-indexed-map-growth (:env ctx) joined)
-           joined)))))
+       :else
+       (let [joined (t/union acc step)]
+         (or (widen-vector-growth (:env ctx) joined)
+             (join-indexed-map-growth (:env ctx) joined)
+             joined))))))
 
 (defn- array-reduction-invariant [ctx seed infer-step]
   (loop [acc seed, iterations 0]

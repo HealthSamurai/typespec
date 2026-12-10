@@ -988,6 +988,9 @@
            clojure.core/second (and (stable-proof-var? env 'clojure.core/first)
                                     (stable-proof-var? env 'clojure.core/next))
            clojure.core/not-empty (stable-proof-var? env 'clojure.core/seq)
+           clojure.core/filterv (every? #(stable-proof-var? env %)
+                                        '[clojure.core/reduce clojure.core.protocols/coll-reduce
+                                          clojure.core/transient clojure.core/conj! clojure.core/persistent!])
            clojure.core/zipmap (every? #(stable-proof-var? env %)
                                        '[clojure.core/transient clojure.core/seq clojure.core/assoc! clojure.core/assoc
                                          clojure.core/first clojure.core/next clojure.core/persistent!])
@@ -4824,6 +4827,9 @@
    {:t :fn :arities [{:params [t/any] :ret t/unknown}
                      {:params [t/any t/any] :rest t/any :ret (t/prim :seq)
                       :deferred-call {:op :map}}]}
+   'clojure.core/filterv
+   {:t :fn :arities [{:params [t/any t/any] :ret (t/prim :vector)
+                     :deferred-call {:op :filterv}}]}
    'clojure.core/mapv
    {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret (t/prim :vector)
                      :deferred-call {:op :mapv}}]}
@@ -14185,7 +14191,8 @@
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
 (declare ^:private partition-call ^:private deref-result ^:private vec-result
-         ^:private apply-map-sequences ^:private mapv-result ^:private not-empty-result ^:private zipmap-result)
+         ^:private apply-map-sequences ^:private filterv-result ^:private mapv-result
+         ^:private not-empty-result ^:private zipmap-result)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
@@ -14236,6 +14243,9 @@
                        clojure.core/apply clojure.core/conj clojure.core/every? clojure.core/identity])
            (apply-map-sequences ctx node "map" (repeat node) args false)
            t/unknown)
+    :filterv (if (stable-collection-callable? ctx 'clojure.core/filterv)
+               (filterv-result ctx node args)
+               t/unknown)
     :mapv (if (stable-mapv? ctx)
             (mapv-result ctx node (first args) (rest args))
             t/unknown)
@@ -18146,31 +18156,45 @@
       (apply t/union (map (partial filtered-layout kind) layouts))
       (filtered-collection kind (apply t/union (map first possible)) lower upper))))
 
-(defn- filtered-result [ctx kind source keep-truthy? members {:keys [element lower upper]} f]
-  (if (= 0 upper)
-    (if (= t/never (infer ctx f)) t/never (filtered-collection kind t/never 0 0))
-    (let [before (when *diags* (count @*diags*))
-          [ret yes no split] (apply-predicate ctx f element true)
-          ret (t/allow-platform-nil ret)
-          [kept rejected] (if keep-truthy? [yes no] [no yes])
-          checked-result? (and (not (:guards-disabled? ctx)) (not= t/never ret) (not (t/assumption ret))
-                               (or (nil? before) (= before (count @*diags*))))
-          empty? (or (= t/never kept)
-                     (and checked-result? (= t/never (truth-part (:env ctx) ret keep-truthy?))))
-          all? (and checked-result? (not (t/assumption rejected))
-                    (or (= t/never rejected) (= t/never (truth-part (:env ctx) ret (not keep-truthy?)))))
-          layouts (when (and (not empty?) (or all? split) (not-any? :platform members))
-                    (fixed-source-layouts members))
-          positioned (when (and (seq layouts) (<= (count layouts) 8))
-                       (if all?
-                         (mapv (partial filtered-layout kind) layouts)
-                         (mapv (partial filtered-position-types kind split keep-truthy? (quot 8 (count layouts))) layouts)))]
-      (t/with-assumption
-       (cond
-         empty? (filtered-collection kind t/never 0 0)
-         (and positioned (every? some? positioned)) (apply t/union positioned)
-         :else (filtered-collection kind kept (if all? lower 0) upper))
-       (or (t/assumption source) (t/assumption ret))))))
+(defn- filtered-result [ctx kind source keep-truthy? members {:keys [element lower upper]} predicate]
+  (let [before (when *diags* (count @*diags*))
+        [ret yes no split] (predicate element)
+        ret (t/allow-platform-nil ret)
+        [kept rejected] (if keep-truthy? [yes no] [no yes])
+        checked-result? (and (not (:guards-disabled? ctx)) (not= t/never ret) (not (t/assumption ret))
+                             (or (nil? before) (= before (count @*diags*))))
+        empty? (or (= t/never kept)
+                   (and checked-result? (= t/never (truth-part (:env ctx) ret keep-truthy?))))
+        all? (and checked-result? (not (t/assumption rejected))
+                  (or (= t/never rejected) (= t/never (truth-part (:env ctx) ret (not keep-truthy?)))))
+        layouts (when (and (not empty?) (or all? split) (not-any? :platform members))
+                  (fixed-source-layouts members))
+        positioned (when (and (seq layouts) (<= (count layouts) 8))
+                     (if all?
+                       (mapv (partial filtered-layout kind) layouts)
+                       (mapv (partial filtered-position-types kind split keep-truthy? (quot 8 (count layouts))) layouts)))]
+    (t/with-assumption
+     (cond
+       empty? (filtered-collection kind t/never 0 0)
+       (and positioned (every? some? positioned)) (apply t/union positioned)
+       :else (filtered-collection kind kept (if all? lower 0) upper))
+     (or (t/assumption source) (t/assumption ret)))))
+
+(defn- filter-source-shape [ctx source]
+  (let [normalize (if (:guards-disabled? ctx) identity #(or (map-entry-sequence %) %))]
+    [(map normalize (t/members (:env ctx) source))
+     (sequence-summary ctx source (fn [context member] (elem-type context (normalize member))))]))
+
+(defn- filterv-result [ctx node [callback source]]
+  (let [source (eff ctx source)]
+    (cond
+      (some #{t/never} [callback source]) t/never
+      (report-invalid-sequence-args! ctx 'filterv [node] [source]) t/unknown
+      :else (let [[members summary] (filter-source-shape ctx source)]
+              (if (= 0 (:upper summary))
+                (t/with-assumption (filtered-collection :vector t/never 0 0) (t/assumption source))
+                (filtered-result ctx :vector source true members summary
+                                 (fn [element] [(invoke-spread-callback ctx node callback [element]) element element])))))))
 
 (doseq [[head kind] {'filter :seq 'remove :seq 'filterv :vector}]
   (defmethod special head [ctx node _]
@@ -18193,14 +18217,15 @@
               (do (infer ctx f)
                   (report! ctx coll "TSP2345" (str head " cannot sequence " (t/show invalid)))
                   t/unknown)
-              (let [normalize (if (:guards-disabled? ctx) identity #(or (map-entry-sequence %) %))
-                    members (map normalize (t/members (:env ctx) source))
-                    summary (sequence-summary ctx source (fn [context member] (elem-type context (normalize member))))
+              (let [[members summary] (filter-source-shape ctx source)
                     map-key-origin (when (#{'filter 'filterv} head) (keys-source-binding ctx coll))
                     ctx (cond-> ctx
                           (and map-key-origin (stable-collection-callable? ctx (symbol "clojure.core" (name head))))
                           (assoc ::map-key-callback [f map-key-origin]))]
-                (filtered-result ctx kind source (not= 'remove head) members summary f)))))))))
+                (if (= 0 (:upper summary))
+                  (if (= t/never (infer ctx f)) t/never (filtered-collection kind t/never 0 0))
+                  (filtered-result ctx kind source (not= 'remove head) members summary
+                                   (fn [element] (apply-predicate ctx f element true))))))))))))
 
 (defmethod special 'clojure.set/select [ctx node _]
   (let [[f coll :as args] (args-of node)]

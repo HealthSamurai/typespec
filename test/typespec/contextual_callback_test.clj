@@ -3297,3 +3297,25 @@
         (is (= [[8 "TSP2345"] [10 "TSP2345"] [13 "TSP2531"] [14 "TSP2554"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest first-class-filterv-retains-checked-positions
+  (let [file (parse/parse-string "filter_values.clj" "(ns filter-values)
+(defn all-items []
+  (let [keep-all (partial filterv (constantly true))]
+    (subs (get (keep-all [0 \"abc\"]) 1) 1)))
+(defn no-items []
+  (let [drop-all (partial filterv (constantly nil))]
+    (subs (get (drop-all [0]) 0 \"fallback\") 1)))
+(defn wrong-value []
+  (let [keep-all (partial filterv (constantly true))]
+    (inc (get (keep-all [0 \"abc\"]) 1))))
+(defn wrong-callback []
+  (let [select filterv] (select even? [\"bad\"])))
+(defn missing-item []
+  (let [drop-all (partial filterv (constantly nil))]
+    (inc (get (drop-all [0]) 0))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[10 "TSP2345"] [12 "TSP2345"] [15 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

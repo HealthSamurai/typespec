@@ -520,7 +520,10 @@ without an input contract. A Java implementation parameter declared as
 `Object` can be traced when the checker has no more specific type
 (`java-object-parameter`). The checker can also locate a destructured parameter
 without an input type (`untyped-parameter-pattern`) or a rest parameter without an element type
-(`untyped-rest-element`). It can locate a parameter field introduced by `:keys` or `:keys!`
+(`untyped-rest-element`). For a reader function, the range points to the
+opening `#(`, and the `symbol` distinguishes `%1`, other numbered arguments,
+and `%&`. The spellings `%` and `%1` share one origin. The checker can locate
+a parameter field introduced by `:keys` or `:keys!`
 when the parameter pattern supplies the shape and leaves the field untyped
 (`untyped-destructured-field`). When an inferred return depends on a single
 untyped parameter or rest element, a caller can see its location in the

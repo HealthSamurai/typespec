@@ -6678,7 +6678,7 @@
   (if (= :fn-lit (:op node))
     (when-let [params (parse/reader-fn-parameters node)]
       [(assoc params :body [{:op :list :children (:children node) :pos (:pos node) :synthetic true}]
-                     :reader? true)])
+                     :reader? true :reader-pos (:pos node))])
     (let [more (rest (:children node))
           more (if (= :sym (:op (first more))) (rest more) more)
           bodies (if (= :vector (:op (first more))) [more]
@@ -6687,7 +6687,7 @@
 
 (declare ^:private check-return!)
 
-(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? ::map-key-fact]} contracts]
+(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? reader-pos ::map-key-fact]} contracts]
   (binding-syntax! ctx params true)
   (check-primitive-arity! ctx params fixed rest)
   (check-tag-resolution! ctx params :return)
@@ -6700,12 +6700,18 @@
                  (and single (= (count fixed) (count (:params single)))) (mapv t/union (:params single))
                  contracts (mapv (fn [i] (apply t/union (map #(nth (:params %) i) contracts))) (range (count fixed)))
                  :else (mapv #(or (:declared-parameter-type %) (env/pattern-type env file %)) fixed))
+        reader-origin (when (and reader-pos (not contracts)
+                                 (or (not (:quiet ctx)) (::infer-return-provenance ctx))
+                                 (or rest (some #(identical? t/unknown %) ptypes)))
+                        (assoc reader-pos :end-row (:row reader-pos) :end-col (+ 2 (:col reader-pos))))
         c (reduce-kv (fn [c i p]
                        (let [ty (nth ptypes i)
                              primitive (when (and contracts (= 'double (:val (env/tag-node p)))
                                                   (not (:declared-parameter-type p)))
                                          (env/hint-type file p))
-                             body-type (if contracts (or primitive ty) (untyped-parameter c p ty))
+                             body-type (if contracts
+                                         (or primitive ty)
+                                         (untyped-parameter c (cond-> p reader-origin (assoc :pos reader-origin)) ty))
                              bound (cond-> (dissoc (bind-pattern (assoc c ::declared-hint? (or primitive (nil? contracts)))
                                                                 p body-type)
                                                    ::declared-hint?)
@@ -6715,7 +6721,7 @@
                            (record! bound p (get-in bound [:locals (:val p)] ty)))
                          bound))
                      (dissoc ctx ::binding-stop) fixed)
-        c (cond-> c (and reader? (seq ptypes)) (bind '% (first ptypes)))
+        c (cond-> c (and reader? (seq ptypes)) (bind '% (if reader-origin (get-in c [:locals '%1]) (first ptypes))))
         c (if-let [[map-binding index evidence] map-key-fact]
             (let [names (cond-> [(:val (nth fixed index))] (and reader? (zero? index)) (conj '%))]
               (update c evidence (fnil into #{})
@@ -6728,7 +6734,8 @@
                                                    (when-let [r (:rest %)] [r])) contracts))
                     (or (:rest declared-rest) t/unknown)))
         tail {:t :coll :kind :seq :min-count 1
-              :of (if contracts rest-of (untyped-rest-element ctx rest rest-of))}
+              :of (if contracts rest-of
+                      (untyped-rest-element ctx (cond-> rest (and rest reader-origin) (assoc :pos reader-origin)) rest-of))}
         c (if rest
             (bind-pattern c rest (cond kwargs kwargs
                                        declared-rest (arity-body-tail c (count fixed) declared-rest)

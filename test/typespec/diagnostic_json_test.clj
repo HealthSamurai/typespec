@@ -767,6 +767,28 @@
                 [:missing-extern "external.state/transformer" [6 14]] [nil nil nil] [nil nil nil]]
                (mapv (comp (juxt :reason :symbol #(get-in % [:range :start])) :unknown-origin) issues)))))))
 
+(deftest reader-function-parameters-point-to-the-literal
+  (let [file (parse/parse-string "readers.clj" "(ns readers
+  (:require [clojure.string :as str]))
+(defn escaped []
+  (let [f #(vector (inc %) (inc %1) (str/trim %2) (first (map inc %&)))] f))
+(defn typed []
+  (mapv #(+ % %1) [1 2]))
+(defn wrong []
+  (mapv #(+ % %1) [\"bad\"]))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))]
+        (is (= [[[4 25] "TSP210-01"] [[4 33] "TSP210-01"] [[4 47] "TSP210-01"]
+                [[4 63] "TSP210-01"] [[8 13] "TSP2345"] [[8 15] "TSP2345"]]
+               (mapv (juxt #(get-in % [:range :start]) :code) issues))
+            (pr-str issues))
+        (is (= [[:untyped-parameter "%1"] [:untyped-parameter "%1"]
+                [:untyped-parameter "%2"] [:untyped-rest-element "%&"]]
+               (mapv (comp (juxt :reason :symbol) :unknown-origin) (take 4 issues))))
+        (is (every? #(= {:start [4 11] :end [4 13]} (get-in % [:unknown-origin :range]))
+                    (take 4 issues)))))))
+
 (deftest unknown-summary-groups-the-same-missing-external-declaration-across-files
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-external-summary-" (make-array java.nio.file.attribute.FileAttribute 0)))

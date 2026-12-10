@@ -2351,6 +2351,21 @@
         (if (= :different (:status result)) result {:status :inconclusive :reasons #{:opaque-spec-args}}))
       :else (contract-sources/compare-signatures env a b))))
 
+(defn- locate-missing-return-spec [env {:keys [file type] :as entry}]
+  (if-let [pos (::return-reference-position entry)]
+    (let [ret (or (:ret type) (:ret (first (:arities type))))
+          name (:name ret)]
+      (if (and (= :ref (:t ret)) (not (get-in env [:specs name])))
+        (let [located (t/with-unknown-source ret {:reason :missing-spec-definition
+                                                 :file file :pos pos :symbol (str name)})]
+          (assoc entry :type (cond-> type
+                              (:arities type) (update :arities (fn [arities]
+                                                                (with-meta (mapv #(assoc % :ret located) arities)
+                                                                  (meta arities))))
+                              (:ret type) (assoc :ret located))))
+        entry))
+    entry))
+
 (defn- reconcile-fdefs [env declarations diags opts]
   (into {}
         (for [[sym unsorted] (sort-by key declarations)
@@ -2377,7 +2392,7 @@
                                            :related [(assoc (select-keys first-entry [:file :pos])
                                                             :message "other s/fdef declaration")]}))))
                 [sym (assoc chosen :type nil :opaque-args? true :conflicted? true)])
-            [sym chosen]))))
+            [sym (locate-missing-return-spec env chosen)]))))
 
 (defn- stable-literal-var-values [env]
   (into {} (keep (fn [sym]
@@ -2390,6 +2405,11 @@
                                   (assoc :set set-root))]
                      (when (seq values) [sym values]))))
         (keys (:var-declarations env))))
+
+(defn- fdef-return-position [options]
+  (let [pairs (concat (partition 2 options)
+                      (when (odd? (count options)) (partition 2 (:children (last options)))))]
+    (some->> pairs (filter #(= :ret (:val (first %)))) last second :pos)))
 
 (defn- collect-file [acc file spec-definitions diags checker-options]
   (cancellation/checkpoint!)
@@ -2414,6 +2434,7 @@
                           :spec-definitions spec-definitions :spec? true :spec-gap gap!
                           :key-conflict (operator-errors diags file (:pos form)))
                result (if ret (t/parse-type ctx ret) t/unknown)
+               return-pos (when (= :ref (:t result)) (fdef-return-position opts))
                ars (if options
                      (t/spec-args->arities ctx args result)
                      (do ((:fail ctx) (parse/node->data form)) nil))
@@ -2427,6 +2448,7 @@
              (if (= :sym (:op nm))
                (let [sym (qualify (:val nm))
                      entry (cond-> {:file (:file file) :pos (:pos form) :type type :opaque-args? opaque-args?}
+                             return-pos (assoc ::return-reference-position return-pos)
                              (seq @gaps) (assoc :contract-gaps (vec (distinct @gaps)))
                              (or @unchecked? (seq @gaps)) (assoc :incomplete? true))]
                  (update-in acc [:fdef-declarations sym] (fnil conj []) entry))

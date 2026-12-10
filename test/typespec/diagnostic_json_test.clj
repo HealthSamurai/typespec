@@ -814,11 +814,38 @@
             (pr-str issues))
         (is (= [[:missing-spec-definition ":sample/absent" [6 16]]
                 [:missing-spec-definition ":sample/absent" [6 16]]
-                [:unknown nil nil]
+                [:missing-spec-definition ":sample/absent" [7 36]]
                 [:missing-spec-definition ":sample/absent" [11 16]]
                 [:untyped-parameter "x" [12 14]]
                 [nil nil nil]]
                (mapv (comp (juxt :reason :symbol #(get-in % [:range :start])) :unknown-origin) issues)))))))
+
+(deftest missing-return-spec-points-to-the-declaration-across-namespaces
+  (let [lib (parse/parse-string "src/library.clj" "(ns library (:require [clojure.spec.alpha :as s]))
+(s/def ::known int?)
+(s/fdef typed :args (s/cat) :ret ::known)
+(defn typed [] 1)
+(s/fdef factory :args (s/cat) :ret ::absent)
+(defn factory [] 1)
+(s/fdef alternate :args (s/cat) :ret ::known {:ret ::other})
+(defn alternate [] 1)")
+        client (parse/parse-string "src/client.clj" "(ns client (:require [library :as lib]))
+(defn checked [] (inc (lib/typed)))
+(defn repeated [] (vector (inc (lib/factory)) (inc (lib/factory))))
+(defn alternate [] (inc (lib/alternate)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [lib client] {::check/diagnostics-only true :strict-nil strict-nil})))]
+        (is (= [[3 "TSP210-01"] [3 "TSP210-01"] [4 "TSP210-01"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [{:reason :missing-spec-definition :symbol ":library/absent"
+                 :file "src/library.clj" :range {:start [5 36] :end [5 44]}}
+                {:reason :missing-spec-definition :symbol ":library/absent"
+                 :file "src/library.clj" :range {:start [5 36] :end [5 44]}}
+                {:reason :missing-spec-definition :symbol ":library/other"
+                 :file "src/library.clj" :range {:start [7 52] :end [7 59]}}]
+               (mapv :unknown-origin issues)))))))
 
 (deftest unknown-summary-groups-the-same-missing-external-declaration-across-files
   (let [root (.toFile (java.nio.file.Files/createTempDirectory

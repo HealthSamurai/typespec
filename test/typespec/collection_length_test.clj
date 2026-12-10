@@ -6305,3 +6305,75 @@
         (is (= [[17 "TSP2531"] [25 "TSP2531"] [45 "TSP2531"] [53 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) diagnostics))
             (pr-str diagnostics))))))
+
+(deftest equality-exit-bounds-padded-table-counters
+  (let [file (parse/parse-string "sentinel.clj" "(ns sentinel (:require [clojure.spec.alpha :as s]))
+(s/def ::size (s/int-in 0 80))
+(s/def ::signed-size (s/int-in -8 80))
+(s/def ::values (s/coll-of int? :kind vector?))
+
+(defn walk-table {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i 0, j 0, acc 0]
+      (cond
+        (or (= i n) (= m j)) acc
+        (even? i) (recur (inc i) j (+ acc (inc (get-in dp [(inc i) j]))))
+        :else (recur i (inc j) (+ acc (inc (get-in dp [i (inc j)]))))))))
+
+(defn stride-two {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i 0, j 0, acc 0]
+      (if (or (= i n) (= m j))
+        acc
+        (recur (+ i 2) j (+ acc (inc (get-in dp [(inc i) j]))))))))
+
+(defn negative-limit {:t/sig '[::signed-size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i 0, j 0, acc 0]
+      (if (or (= i n) (= m j))
+        acc
+        (recur (inc i) j (+ acc (inc (get-in dp [(inc i) j]))))))))
+
+(defn walk-vectors {:t/sig '[::values ::values :-> any?]} [a b]
+  (let [n (count a), m (count b)
+        dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i 0, j 0, acc 0]
+      (if (or (= i n) (= m j))
+        acc
+        (recur (inc i) (inc j) (+ acc (inc (get-in dp [(inc i) (inc j)]))))))))
+
+(defn unknown-count [a b]
+  (let [n (count a), m (count b)
+        dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i 0, j 0, acc 0]
+      (if (or (= i n) (= m j))
+        acc
+        (recur (inc i) (inc j) (+ acc (inc (get-in dp [(inc i) (inc j)]))))))))
+
+(defn read-past-padding {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i 0, j 0, acc 0]
+      (if (or (= i n) (= m j))
+        acc
+        (recur (inc i) j (+ acc (inc (get-in dp [(inc (inc i)) j]))))))))
+
+(defn recurs-before-exit {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i 0, j 0, acc 0]
+      (cond
+        (zero? i) (recur (inc i) j acc)
+        (or (= i n) (= m j)) acc
+        :else (recur (inc i) j (+ acc (inc (get-in dp [(inc i) j]))))))))
+
+(defn conjoined-exit {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i 0, j 0, acc 0]
+      (if (and (= i n) (= m j))
+        acc
+        (recur (inc i) (inc j) (+ acc (inc (get-in dp [(inc i) (inc j)]))))))))")]
+    (doseq [strict-nil [false true]]
+      (let [diagnostics (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[19 "TSP2531"] [26 "TSP2531"] [37 "TSP210-01"] [37 "TSP210-01"]
+                [42 "TSP2531"] [49 "TSP2531"] [57 "TSP2531"] [64 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics))))))

@@ -1797,6 +1797,20 @@
         parts (refine-path ctx source split)]
     (if (#{'< '<=} op) parts (some-> parts rseq vec))))
 
+(defn- sentinel-equality-contexts [ctx a b branches]
+  (let [limits (::loop-index-limits ctx)
+        strict (fn [index size]
+                 (when-let [[size-id index-id] (local-index-pair ctx size index)]
+                   (let [[limit upper] (get limits index-id)]
+                     (when (= limit size-id)
+                       [index index-id size-id upper]))))]
+    (if-let [[index index-id size-id upper] (or (strict a b) (strict b a))]
+      (update branches 1
+              (fn [branch]
+                (when-let [below (and branch (get (fixed-order-parts branch '< index [upper upper]) 0 branch))]
+                  (update below ::padded-index-bounds conj [size-id ['clojure.core/inc index-id]]))))
+      branches)))
+
 (defn- fixed-order-local-type [ctx node]
   (when-let [local (when-not (env/tag-node node) (plain-local ctx node))]
     (let [type (local-type ctx local)]
@@ -2737,7 +2751,11 @@
                                              (equality-contexts ctx b value-a)
                                              (keyword-tag-contexts ctx b value-a)))
                          [ctx ctx])]
-        (if (= '= h) branches (vec (reverse branches))))
+        (if (= '= h)
+          (if (and stable-comparison? (::loop-index-limits ctx))
+            (sentinel-equality-contexts ctx a b branches)
+            branches)
+          (vec (reverse branches))))
 
       (and (#{'< '<= '> '>=} h) (= 2 (count args))
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
@@ -11338,6 +11356,68 @@
                          members))
         (t/with-assumption t/fixed-integer-type (t/assumption ty))))))
 
+(declare ^:private plain-proof-symbol)
+
+(defn- sentinel-loop-branches [ctx form]
+  (let [head (stable-proof-head ctx form)
+        args (args-of form)]
+    (case head
+      clojure.core/if (when (= 3 (count args))
+                        [(first args) (rest args)])
+      clojure.core/cond (when (and (<= 2 (count args)) (even? (count args)))
+                          [(first args) (map second (partition 2 args))])
+      nil)))
+
+(defn- direct-loop-recur [node arity]
+  (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node))
+             (= 'recur (plain-proof-symbol (first (:children node))))
+             (= arity (count (args-of node))))
+    (args-of node)))
+
+(defn- sentinel-upper-bound [ctx node]
+  (let [type (local-type ctx (:val node))]
+    (when-not (t/assumption type)
+      (if-let [[lo hi] (fixed-integer-bounds ctx type)]
+        (when (<= 0 lo hi Integer/MAX_VALUE) hi)
+        (when (counted-vector-source ctx node) Integer/MAX_VALUE)))))
+
+(defn- sentinel-loop-limits [scope scoped pairs body]
+  (when (and (::rectangular-sizes scope) (= 1 (count body))
+             (not (:guards-disabled? scope)) (not (::opaque-root-redefs? scope)))
+    (when-let [[test [exit & others]] (sentinel-loop-branches scoped (first body))]
+      (let [names (mapv (comp plain-proof-symbol first) pairs)
+            slots (zipmap names (range))
+            value? #(or (literal-node? %) (plain-proof-symbol %))
+            recurs (mapv #(direct-loop-recur % (count pairs)) (remove value? others))
+            tests (if (= 'clojure.core/or (stable-proof-head scoped test)) (args-of test) [test])]
+        ;; All back edges must follow the first test. A direct return cannot expand into a recur.
+        (when (and (value? exit) (seq recurs) (every? some? recurs)
+                   (every? simple-symbol? names) (= (count names) (count slots)))
+          (letfn [(limit [index size]
+                    (let [name (plain-proof-symbol index)
+                          slot (get slots name)
+                          size-name (plain-proof-symbol size)
+                          size-id (get-in scope [:binding-ids size-name])
+                          init (when (some? slot) (second (nth pairs slot)))
+                          unit-step? (fn [node]
+                                       (or (= name (plain-proof-symbol node))
+                                           (and (= 'clojure.core/inc (stable-proof-head scoped node))
+                                                (= 1 (count (args-of node)))
+                                                (= name (plain-proof-symbol (first (args-of node)))))))]
+                      (when (and (contains? (::rectangular-sizes scope) size-id)
+                                 (not (contains? slots size-name))
+                                 (literal-node? init) (int? (:val init)) (zero? (:val init))
+                                 (every? #(unit-step? (nth % slot)) recurs))
+                        (when-let [upper (sentinel-upper-bound scope size)]
+                          [slot [size-id upper]]))))]
+            (into {}
+                  (keep (fn [check]
+                          (when (and (= 'clojure.core/= (stable-proof-head scoped check))
+                                     (= 2 (count (args-of check))))
+                            (let [[a b] (args-of check)]
+                              (or (limit a b) (limit b a))))))
+                  tests)))))))
+
 (defmethod special 'loop [ctx node _]
   (let [[bindings & body] (args-of node)
         pairs (vec (partition 2 (:children bindings)))
@@ -11373,10 +11453,19 @@
                                c))
                            scope (:locals initial))
                 scope)
-        bind-loop (fn [ts calls]
-                    (reduce (fn [c [[p _ compiler-class] ty]] (bind-local c p ty compiler-class))
-                            (assoc scope :recur-target {:arity (count ts) :calls calls}) (map vector slots ts)))
         stopped (::binding-stop initial)
+        limits (when-not stopped (sentinel-loop-limits scope initial pairs body))
+        bind-loop (fn [ts calls]
+                    (reduce-kv (fn [c i [p _ compiler-class]]
+                                 (if-let [[size upper :as limit] (get limits i)]
+                                   ;; The counter starts within the limit and each back edge follows i != size.
+                                   (let [c (bind-local c p (t/fixed-int-range 0 (inc upper)) compiler-class)
+                                         id (get-in c [:binding-ids (:val p)])]
+                                     (-> c
+                                         (assoc-in [::loop-index-limits id] limit)
+                                         (update ::padded-index-bounds (fnil conj #{}) [size id])))
+                                   (bind-local c p (nth ts i) compiler-class)))
+                               (assoc scope :recur-target {:arity (count ts) :calls calls}) slots))
         ;; Join back edges, not just initializers: recur can change a local's
         ;; type. Bound structural growth and keep trial diagnostics/caches local.
         stable (when-not stopped
@@ -11388,14 +11477,16 @@
                      (let [calls (atom [])
                            _ (infer-body (assoc (bind-loop ts calls) :quiet true) body)
                            next-ts (mapv (fn [i ty]
-                                           (let [joined (widen (apply t/union ty (map #(nth % i) @calls)))]
-                                             ;; Repeated vector appends may grow the shape on every back edge.
-                                             (or (when (and (>= n 2) (not= ty joined))
-                                                   (or (widen-vector-growth (:env ctx) joined)
-                                                       ;; Widen just before the final back-edge check.
-                                                       (when (>= n 6)
-                                                         (widen-loop-integer-growth (:env ctx) joined))))
-                                                 joined)))
+                                           (if (contains? limits i)
+                                             ty
+                                             (let [joined (widen (apply t/union ty (map #(nth % i) @calls)))]
+                                               ;; Repeated vector appends may grow the shape on every back edge.
+                                               (or (when (and (>= n 2) (not= ty joined))
+                                                     (or (widen-vector-growth (:env ctx) joined)
+                                                         ;; Widen just before the final back-edge check.
+                                                         (when (>= n 6)
+                                                           (widen-loop-integer-growth (:env ctx) joined))))
+                                                   joined))))
                                          (range (count ts)) ts)]
                        (cond
                          (= ts next-ts) ts

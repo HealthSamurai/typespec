@@ -840,6 +840,34 @@
   (is (= [2 3] ((partial mapv inc) [1 2])))
   (is (= [5] (mapv + [1 2] [4]))))
 
+(deftest inline-partial-mapv-checks-callbacks-against-the-updated-value
+  (let [file (parse/parse-string "inline_mapv.clj" "(ns inline-mapv (:require [clojure.spec.alpha :as s]))
+(s/def ::ints (s/coll-of int? :kind vector? :min-count 1))
+(s/def ::strings (s/coll-of string? :kind vector? :min-count 1))
+(defn valid {:t/sig '[::ints :-> int?]} [xs]
+  (-> {:items xs} (update :items (partial mapv #(inc %))) :items first inc))
+(defn invalid {:t/sig '[::strings :-> any?]} [xs]
+  (update {:items xs} :items (partial mapv #(inc %))))
+(defn zipped []
+  (-> {:nested {:items [1 2]}}
+      (update-in [:nested :items] (partial mapv #(+ %1 %2)) [3 4])
+      :nested :items first inc))
+(defn shadowed [partial]
+  (update {:items [1]} :items (partial mapv #(inc %))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2345"] [13 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [file (parse/parse-string "rebound_partial.clj" "(ns rebound-partial)
+(with-redefs [clojure.core/partial (fn [_ f] (fn [_] [(f 1)]))]
+  (update {:items [\"text\"]} :items (partial mapv #(inc %))))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[3 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= {:items [2 3]} (update {:items [1 2]} :items (partial mapv #(inc %)))))
+  (is (= {:nested {:items [4 6]}}
+         (update-in {:nested {:items [1 2]}} [:nested :items] (partial mapv #(+ %1 %2)) [3 4]))))
+
 (deftest first-class-vector-retains-argument-positions
   (let [file (parse/parse-string "vector_calls.clj" "(ns vector-calls (:require [clojure.spec.alpha :as s]))
 (s/def ::unknown-items (s/coll-of any? :kind vector?))

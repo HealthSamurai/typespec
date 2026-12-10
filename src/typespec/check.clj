@@ -989,6 +989,11 @@
                                              clojure.core/rest clojure.core/list clojure.core/deref])
            true))))
 
+(defn- stable-mapv? [ctx]
+  (every? #(stable-collection-callable? ctx %)
+          '[clojure.core/mapv clojure.core/reduce clojure.core/transient clojure.core/conj!
+            clojure.core/persistent! clojure.core/into clojure.core/map clojure.core/apply]))
+
 (defn- sequence-position-var [index]
   (if (zero? index) 'clojure.core/first 'clojure.core/second))
 
@@ -7032,9 +7037,13 @@
             (unknown-at ctx fnode result :unknown-keyword-receiver key)
             result))
     :set (t/union (first arg-types) t/nil-t)
-    (let [ty (if (callback-node? ctx fnode)
-               (infer ctx fnode (direct-callback-context arg-types false))
-               (infer ctx fnode))
+    (let [ty (cond
+               (callback-node? ctx fnode) (infer ctx fnode (direct-callback-context arg-types false))
+               (and (= :list (:op fnode)) (= 3 (count (:children fnode)))
+                    (= 'partial (builtin-head ctx fnode)) (not (:guards-disabled? ctx))
+                    (stable-collection-callable? ctx 'clojure.core/partial))
+               (infer (assoc ctx ::partial-invocation [fnode arg-types]) fnode)
+               :else (infer ctx fnode))
           ty (if (= :ref (:t ty)) (t/resolve-t (:env ctx) ty) ty)
           ty (contextual-call-target ctx ty arg-types)
           index (positional-callback-index ctx fnode)
@@ -7340,10 +7349,18 @@
               (assoc :partial-target target :captured-args types)
               (update-in [:body :arities 0 :params] #(vec (drop (count args) %)))))))))
 
+(declare ^:private partial-mapv-callback-context)
+
 (defn- partial-from-shape [ctx node shape args]
   (let [n (count args)
         fits (filterv #(or (:rest %) (<= n (count (:params %)))) (:arities shape))
-        inputs (infer-call-arguments ctx node args fits)
+        [invocation-node source-types] (::partial-invocation ctx)
+        expected (when (and (identical? node invocation-node) (= 1 n (count fits))
+                            (= :mapv (get-in (first fits) [:deferred-call :op]))
+                            (empty? (:captured-args (first fits))) (callback-node? ctx (first args)))
+                   (partial-mapv-callback-context ctx source-types))
+        inputs (if expected [(infer-with-expected ctx (first args) expected)]
+                   (infer-call-arguments ctx node args fits))
         candidates (mapv (fn [arity] [arity (vec (arg-problems ctx arity args inputs node))]) fits)
         possible? (fn [[_ problems]] (every? #(= "TSP210-01" (first (second %))) problems))
         possible (filterv possible? candidates)
@@ -14006,9 +14023,7 @@
     :entry-position (if (stable-collection-callable? ctx operator)
                       (checked-entry-position ctx node (name operator) (first args) (entry-reader-indices operator))
                       t/unknown)
-    :mapv (if (every? #(stable-collection-callable? ctx %)
-                      '[clojure.core/mapv clojure.core/reduce clojure.core/transient clojure.core/conj!
-                        clojure.core/persistent! clojure.core/into clojure.core/map clojure.core/apply])
+    :mapv (if (stable-mapv? ctx)
             (mapv-result ctx node (first args) (rest args))
             t/unknown)
     :comparator (comparator-call-result ctx node target args)
@@ -17496,6 +17511,14 @@
         (t/with-assumption
          (assoc (length/with-bounds (coll-of :seq element) minimum maximum) :jvm-class "clojure.lang.LazySeq")
          (or (some t/assumption sources) (t/assumption element)))))))
+
+(defn- partial-mapv-callback-context [ctx inputs]
+  (when (and (seq inputs) (stable-mapv? ctx))
+    (let [sources (mapv #(eff ctx %) inputs)]
+      (when-not (some #(or (= t/never %) (unsupported-sequence-member ctx %)) sources)
+        (let [parts (mapv #(mapping-source-summary ctx %) sources)]
+          (when-not (some #(= 0 (:upper %)) parts)
+            (direct-callback-context (mapv :element parts) false)))))))
 
 (defn- mapv-result [ctx node callback inputs]
   (let [sources (mapv #(eff ctx %) inputs)]

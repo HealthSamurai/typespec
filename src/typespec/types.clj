@@ -36,6 +36,19 @@
 (defn unknown-source [ty] (::unknown-source (meta ty)))
 (defn with-unknown-source [ty source] (vary-meta ty assoc ::unknown-source source))
 
+(defn explicitly-unknown? [type]
+  (and (= :unknown (:t type)) (= #{:explicit-unknown} (unknown-origins type))))
+
+(defn with-declared-unknown-returns [type origin]
+  (let [path (if (= :all (:t type)) [:body :arities] [:arities])
+        arities (get-in type path)
+        located (reduce-kv (fn [result index {:keys [ret]}]
+                             (if (and (explicitly-unknown? ret) (not (unknown-source ret)))
+                               (assoc-in result [index :ret] (with-unknown-source ret origin))
+                               result))
+                           arities arities)]
+    (if (identical? arities located) type (assoc-in type path located))))
+
 (defn unknown-result [source]
   (let [evidence (meta source)]
     (if (or (::unknown-origins evidence) (::unknown-source evidence))

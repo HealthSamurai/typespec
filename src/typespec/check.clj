@@ -22146,9 +22146,7 @@
                    :severity :warning :related origin))))))
 
 (defn- declared-unknown-input [ctx param type reason]
-  (if (and (= :unknown (:t type))
-           (= #{:explicit-unknown} (t/unknown-origins type))
-           (not (t/unknown-source type)))
+  (if (and (t/explicitly-unknown? type) (not (t/unknown-source type)))
     (unknown-at ctx param type reason (when (= :sym (:op param)) (:val param)))
     type))
 

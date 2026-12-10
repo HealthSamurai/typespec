@@ -2623,7 +2623,8 @@
         (do (note diags file {:pos sig-pos} "TSP2790"
                   (str "implementation of " sym " does not accept every arity in " (t/show normalized)))
             nil)
-        normalized))))
+        (t/with-declared-unknown-returns normalized {:reason :unknown-return-contract :file (:file file)
+                                                     :pos sig-pos :symbol (str sym)})))))
 
 (defn- report-contract-comparison! [diags opts sym file at left right details]
   (case (:comparison details)

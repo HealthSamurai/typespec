@@ -553,8 +553,9 @@ declaration or callable type (`missing-extern`, `missing-contract`,
 (`missing-extern-var`), or a skipped macro (`unsupported-macro`). An external
 contract with an explicit `t/unknown` return type points to its declaration
 (`unknown-extern-return`). The origin includes the contract file or classpath
-resource and, for a namespace sidecar, the position of the declared Var. A standard
-function with a direct call rule can report `missing-core-function-signature`
+resource and, for a namespace sidecar, the position of the declared Var. An
+explicit `t/unknown` return in `:t/sig` points to that signature
+(`unknown-return-contract`). A standard function with a direct call rule can report `missing-core-function-signature`
 when its use as a value requires a signature the checker lacks. For a Var
 defined in the checked source, an unknown value or call result can point to its initializer
 (`missing-source-var-type`) or its multimethod declaration

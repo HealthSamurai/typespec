@@ -1843,3 +1843,21 @@
                 [6 "TSP210-01" :unknown-rest-contract 53 "values"]]
                (mapv origin issues))
             (pr-str issues))))))
+
+
+(deftest explicit-unknown-source-return-points-to-the-signature
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn read-num
+  {:t/sig '([int? :-> int?] [int? int? :-> t/unknown])}
+  ([x] (inc x))
+  ([x y] (+ x y)))
+(inc (read-num 1))
+(inc (read-num 1 2))
+(let [reader read-num] (inc (reader 1 2)))")
+        origin {:reason :unknown-return-contract :file "fixture.clj" :symbol "fixture/read-num"
+                :range {:start [3 11] :end [3 55]}}]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json (:diagnostics (check/check-files [file] {:strict-nil strict-nil})))]
+        (is (= [[7 "TSP210-01"] [8 "TSP210-01"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues)))
+        (is (= [origin origin] (mapv :unknown-origin issues)))))))

@@ -2433,3 +2433,31 @@ All four reports and exit codes matched.
 Both candidate observations finished before both controls in
 default Metabase. Strict-nil observations overlapped. CPU medians
 fell by 1.9 and 2.8 s on Metabase in this series.
+
+### AOT caches with a 2 GiB heap
+
+The two benchmark arms used the published `e0b2836` JAR, Corretto
+26, Parallel GC, six active processors and a 2048 MiB maximum heap.
+The candidate opened a HotSpot AOT archive in each fresh JVM. The
+Metabase archive was trained with the ordered project classpath.
+A separate archive was trained for data.json with the checker JAR
+alone. Both training reports and all sixteen timed reports matched
+the verified outputs and exit codes. A separate startup log
+confirmed that HotSpot opened the Metabase cache.
+
+| Input | Mode | Wall time (s) | CPU (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 16.240 → 11.642 | 77.59 → 59.35 | 1433.2 → 1390.8 |
+| Metabase | Strict nil | 16.071 → 12.126 | 82.62 → 61.52 | 1431.4 → 1390.9 |
+| data.json 2.5.2 | Default | 1.558 → 0.639 | 4.58 → 2.22 | 216.6 → 180.9 |
+| data.json 2.5.2 | Strict nil | 1.519 → 0.666 | 4.49 → 2.36 | 223.1 → 181.0 |
+
+Both candidate observations finished before both controls in every
+row. Each command ran the full checker with `--no-incremental`. The
+two archives used about 85 MiB and 64 MiB on disk, respectively.
+
+Separate phase traces on the same JAR compared the standard JVM with
+the six-processor Parallel GC settings before enabling AOT. Body
+checking took 8.74 and 7.79 s, respectively. Reading and parsing
+took 2.69 and 2.49 s. These instrumented traces matched the default
+Metabase report.

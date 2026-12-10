@@ -108,13 +108,15 @@ the timed runs will use. Keep training outside the measurement series.
 
 ```sh
 CP=$(cat /tmp/metabase.cp)
+METABASE_CONFIG="$(pwd)/dev/cold-check/metabase.edn"
 "$JAVA_HOME/bin/java" -Xmx3072m -XX:AOTCacheOutput="$AOT" -cp "$JAR:$CP" \
   typespec.main check --root "$METABASE" src/metabase --json --no-incremental \
-  --config dev/cold-check/metabase.edn > training.stdout 2> training.stderr
+  --config "$METABASE_CONFIG" > training.stdout 2> training.stderr
 ```
 
-Use absolute paths for `JAR` and `AOT`. The training command exits with
-the checker status and prints archive assembly messages after the JSON.
+Use absolute paths for `JAR` and `AOT`. Run this command from the Typespec
+checkout to resolve `METABASE_CONFIG`. The training command exits with the
+checker status and prints archive assembly messages after the JSON.
 Compare the same JAR on both sides and enable the archive only for the
 candidate runs.
 
@@ -132,7 +134,10 @@ For the six-processor comparison using Parallel GC, add
 `-XX:ActiveProcessorCount=6 -XX:+UseParallelGC` to the training JVM.
 For an AOT-only comparison, pass both flags to each benchmark side using
 `--baseline-jvm-arg` and `--candidate-jvm-arg`. Use the same JAR on both
-sides and pass the AOT flags to the candidate. For a source comparison
-with AOT, train an archive for each JAR and give both sides the same JVM
-flags apart from the archive paths. Use a separate startup run with
-`-Xlog:aot=info` to confirm that the JVM opened the intended archive.
+sides and pass the AOT flags to the candidate. For the 2 GiB series, use
+`-Xmx2048m` during training and `--heap 2048m` for the comparison.
+
+For a source comparison with AOT, train an archive for each JAR and give
+both sides the same JVM flags apart from the archive paths. Use a separate
+startup run with `-Xlog:aot=info` to confirm that the JVM opened the
+intended archive.

@@ -17493,6 +17493,14 @@
                          t/unknown)
      (apply-fn-node ctx callback [index element]))))
 
+(defn- bounded-callback-index [ctx source upper]
+  (if (and (not (:guards-disabled? ctx)) (integer? upper) (<= 1 upper Long/MAX_VALUE)
+           (every? #(stable-collection-callable? ctx %)
+                   '[clojure.core/seq clojure.core/rest clojure.core/count clojure.core/int
+                     clojure.core/inc clojure.core/+ clojure.core/chunked-seq? clojure.core/chunk-first clojure.core/chunk-rest]))
+    (t/with-assumption (t/fixed-int-range 0 upper) (t/assumption source))
+    (t/prim :int)))
+
 (declare ^:private positional-mapping)
 
 (defmethod special 'map-indexed [ctx node _]
@@ -17509,7 +17517,8 @@
             :else (let [{:keys [lower upper element]} (mapping-source-summary ctx source)
                         {:keys [result positions]}
                         (when-not (= 0 upper) (positional-mapping ctx f source true))
-                        result (or result (if (= 0 upper) (infer ctx f) (apply-indexed-callback ctx f element)))]
+                        result (or result (if (= 0 upper) (infer ctx f)
+                                               (apply-indexed-callback ctx f (bounded-callback-index ctx source upper) element)))]
                     (if (and (= 0 upper) (= t/never result))
                       t/never
                       (t/with-assumption
@@ -17631,7 +17640,7 @@
                   result (or result (cond
                                       (= 0 upper) (infer ctx f)
                                       identity? (do (infer ctx f) element)
-                                      indexed? (apply-indexed-callback ctx f element)
+                                      indexed? (apply-indexed-callback ctx f (bounded-callback-index ctx source upper) element)
                                       :else (apply-fn-node ctx f [element])))]
               (if (and (= 0 upper) (= t/never result))
                 t/never

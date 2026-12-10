@@ -853,6 +853,36 @@
   (is (= [[0 :a] [1 :b]] (map-indexed vector [:a :b])))
   (is (= ["abc" :keyword] ((partial vector "abc") :keyword))))
 
+(deftest direct-indexed-callbacks-use-source-length-bounds
+  (let [file (parse/parse-string "positions.clj" "(ns positions (:require [clojure.spec.alpha :as s]))
+(s/def ::four (s/coll-of any? :kind vector? :max-count 4))
+(s/def ::at-most-two (s/int-in 0 2))
+(s/def ::at-most-four (s/int-in 0 4))
+(defn accept-four {:t/sig '[::at-most-four :-> int?]} [i] i)
+(defn accept-two {:t/sig '[::at-most-two :-> int?]} [i] i)
+(defn mapped {:t/sig '[::four :-> any?]} [xs]
+  (map-indexed (fn [i x] (accept-four i)) xs))
+(defn kept {:t/sig '[::four :-> any?]} [xs]
+  (keep-indexed (fn [i x] (when x (accept-four i))) xs))
+(defn too-small {:t/sig '[::four :-> any?]} [xs]
+  (map-indexed (fn [i x] (accept-two i)) xs))
+(defn unknown [xs]
+  (map-indexed (fn [i x] (accept-four i)) xs))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[12 "TSP2345"] [14 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [file (parse/parse-string "positions_rebound.clj" "(ns positions-rebound (:require [clojure.spec.alpha :as s]))
+(defn accept-four {:t/sig '[(s/int-in 0 4) :-> int?]} [i] i)
+(defn with-rebound-inc {:t/sig '[(s/coll-of any? :kind vector? :max-count 4) :-> any?]} [xs]
+  (with-redefs [clojure.core/inc (fn [_] 5)]
+    (map-indexed (fn [i _] (accept-four i)) xs)))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[5 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= [0 1 2 3] (vec (map-indexed (fn [i _] i) [:a :b :c :d]))))
+  (is (= [1 3] (vec (keep-indexed (fn [i x] (when x i)) [nil :b nil :d])))))
+
 (deftest into-checks-map-indexed-transducers
   (let [result (check-source "(into [] (map-indexed (fn [i v] (str (inc i) (str/upper-case v)))) [\"a\"])
 (into [] (comp (filter string?) (clojure.core/map-indexed #(str %1 (str/upper-case %2)))) [42 \"a\"])

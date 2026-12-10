@@ -2958,7 +2958,7 @@
 (defn count-names {:t/sig '[(s/keys :opt-un [::name]) :-> (s/int-in 1 3)]} [m]
   (count (keep :name [m {:id 1} {:name \"ok\"}])))")]
     (is (= ["\"tail\"" "\"tail\"" "\"ok\"" "\"word\"" "2" "#{1 2}"
-            "int?" "t/never" "\"word\"" "\"tail\""]
+            "(s/int-in 0 9)" "t/never" "\"word\"" "\"tail\""]
            (mapv #(at r %) [2 3 4 5 6 7 9 10 14 15])))
     (is (= [[11 "TSP330-02"] [12 "TSP2345"] [13 "TSP2678"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))

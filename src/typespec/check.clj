@@ -988,6 +988,9 @@
            clojure.core/second (and (stable-proof-var? env 'clojure.core/first)
                                     (stable-proof-var? env 'clojure.core/next))
            clojure.core/not-empty (stable-proof-var? env 'clojure.core/seq)
+           clojure.core/zipmap (every? #(stable-proof-var? env %)
+                                       '[clojure.core/transient clojure.core/seq clojure.core/assoc! clojure.core/assoc
+                                         clojure.core/first clojure.core/next clojure.core/persistent!])
            clojure.core/reduce-kv (stable-proof-var? env 'clojure.core.protocols/kv-reduce)
            clojure.core/transduce (stable-proof-var? env 'clojure.core.protocols/coll-reduce)
            clojure.core/reductions (every? #(stable-proof-var? env %)
@@ -4811,6 +4814,9 @@
              {:op :unary-identity :operator 'clojure.core/identity})
    'clojure.core/not-empty
    {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :not-empty}}]}
+   'clojure.core/zipmap
+   {:t :fn :arities [{:params [t/any t/any] :ret (t/prim :map)
+                     :deferred-call {:op :zipmap}}]}
    'clojure.core/mapv
    {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret (t/prim :vector)
                      :deferred-call {:op :mapv}}]}
@@ -14169,7 +14175,7 @@
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
 (declare ^:private partition-call ^:private deref-result ^:private vec-result
-         ^:private mapv-result ^:private not-empty-result)
+         ^:private mapv-result ^:private not-empty-result ^:private zipmap-result)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
@@ -14208,6 +14214,9 @@
     :not-empty (if (stable-collection-callable? ctx 'clojure.core/not-empty)
                  (not-empty-result ctx node (first args))
                  t/unknown)
+    :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
+              (zipmap-result ctx (repeat node) args)
+              t/unknown)
     :mapv (if (stable-mapv? ctx)
             (mapv-result ctx node (first args) (rest args))
             t/unknown)
@@ -18668,13 +18677,9 @@
            :req (zipmap required (repeat element))
            :opt (zipmap (remove #(contains? required %) possible) (repeat element)))))
 
-(defmethod special 'zipmap [ctx node _]
-  (let [args (args-of node)
-        [keys values :as types] (mapv #(eff ctx (infer ctx %)) args)]
+(defn- zipmap-result [ctx args inputs]
+  (let [[keys values :as types] (mapv #(eff ctx %) inputs)]
     (cond
-      (not= 2 (count types))
-      (do (report! ctx node "TSP2554" "zipmap expects two arguments") t/unknown)
-
       (some #{t/never} types) t/never
       (report-invalid-sequence-args! ctx 'zipmap args types) t/unknown
 
@@ -18704,6 +18709,13 @@
            :else (length/with-bounds {:t :map-of :k (:element key-shape) :v (:element value-shape)}
                                      lower upper))
          (or (t/assumption keys) (t/assumption values)))))))
+
+(defmethod special 'zipmap [ctx node _]
+  (let [args (args-of node)
+        types (mapv #(infer ctx %) args)]
+    (if (= 2 (count types))
+      (zipmap-result ctx args types)
+      (do (report! ctx node "TSP2554" "zipmap expects two arguments") t/unknown))))
 
 (defn- literal-collection-count [node]
   (cond

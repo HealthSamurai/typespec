@@ -898,6 +898,35 @@
   (let [increment (partial mapv #(inc %)) alias increment]
     (is (= [2 3] (alias [1 2])))))
 
+(deftest first-class-zipmap-retains-key-and-value-positions
+  (let [file (parse/parse-string "zipmaps.clj" "(ns zipmaps)
+(defn known-key []
+  (let [with-keys (partial zipmap [:count :name])]
+    (inc (:count (with-keys [1 \"name\"])))))
+(defn duplicate []
+  (let [pair zipmap]
+    (subs (:item (pair [:item :item] [0 \"last\"])) 1)))
+(defn wrong-element []
+  (let [with-keys (partial zipmap [:count])] (inc (:count (with-keys [\"wrong\"])))))
+(defn wrong-input []
+  (let [pair zipmap] (pair [:count] :bad)))
+(defn shortest []
+  (let [pair (partial zipmap [:first :next])]
+    (subs (get (pair [1]) :next \"fallback\") 0)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[9 "TSP2345"] [11 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [file (parse/parse-string "rebound_zipmap.clj" "(ns rebound-zipmap)
+(let [pair zipmap]
+  (with-redefs [clojure.core/next (constantly nil)]
+    (subs (get (pair [:first :next] [1 :wrong]) :next \"fallback\") 0)))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[4 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (let [build (partial zipmap [:label :label :extra])]
+    (is (= {:label "last"} (build ["first" "last"])))))
+
 (deftest first-class-vector-retains-argument-positions
   (let [file (parse/parse-string "vector_calls.clj" "(ns vector-calls (:require [clojure.spec.alpha :as s]))
 (s/def ::unknown-items (s/coll-of any? :kind vector?))

@@ -651,6 +651,7 @@
     :missing-protocol-return-contract (str "the checker has no return contract for protocol method " symbol " at this arity")
     :missing-source-var-type (str "the checker has no value type for " symbol " at its initializer")
     :untyped-dynamic-var (str "dynamic Var " symbol " has no available value type")
+    :untyped-atom-content "this atom starts with nil and has no content type contract"
     :untyped-volatile-content "this volatile has no content type contract"
     :possibly-unbound-var (str "Var " symbol " may be unbound at this read")
     :unknown-java-receiver (str "the receiver type for " symbol " is unknown")
@@ -683,8 +684,8 @@
 (def ^:private unlocated-unknown {:reason :unknown})
 
 (defn- diagnostic-unknown-origin [{:keys [code reasons unknown-origin]}]
-  (when (and (= "TSP210-01" code) (contains? reasons :unknown))
-    (or unknown-origin unlocated-unknown)))
+  (when (= "TSP210-01" code)
+    (or unknown-origin (when (contains? reasons :unknown) unlocated-unknown))))
 
 (defn- type-path->json [path]
   (mapv #(if (ident? %) (str %) %) path))

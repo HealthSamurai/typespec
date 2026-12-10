@@ -7117,7 +7117,7 @@
   (apply report! ctx node "TSP210-01" (str label " (" (name reason) ")")
          :severity (if (:strict (:opts ctx)) :error :warning)
          :reasons #{reason}
-         (when (and origin (= :unknown reason) (not coverage/*state*)) [:unknown-origin origin])))
+         (when (and origin (#{:unknown :atom-content} reason) (not coverage/*state*)) [:unknown-origin origin])))
 
 (defn- record-member? [env member]
   (or (:record member) (source-record-member? env member)))
@@ -21351,21 +21351,27 @@
         (let [[class-name & other-classes] (distinct (map (comp t/cell-classes :t) cells))
               expected (t/class-type (if (seq other-classes) "clojure.lang.IDeref" class-name))]
           (assignable! ctx node ty expected)))
-      (vec (distinct (map :of cells))))))
+      (mapv :of cells))))
 
 (defn- cell-write! [ctx node actual content kind]
   (binding [t/*strict-shapes* true]
     (let [resolved (t/resolve-t (:env ctx) content)]
       (if (= :unknown (:t resolved))
-        (unchecked-hof! ctx node (str (name kind) " content type is not checked")
-                        (if (= :volatile kind) :volatile-content :atom-content))
+        (let [origin (t/unknown-source resolved)]
+          (unchecked-hof! ctx node (str (name kind) " content type is not checked")
+                          (if (= :volatile kind) :volatile-content :atom-content)
+                          (when (= :untyped-atom-content (:reason origin)) origin)))
         (assignable! ctx node actual content)))))
 
-(defn- typed-cell [kind actual expected]
+(defn- typed-cell [ctx node kind actual expected]
   (if (= t/never actual)
     t/never
     (let [nil-seed? (= t/nil-t actual)
-          content (or expected (if nil-seed? t/unknown (initial-cell-content actual)))]
+          content (cond
+                    expected expected
+                    (not nil-seed?) (initial-cell-content actual)
+                    (= :atom kind) (unknown-at ctx node t/unknown :untyped-atom-content nil)
+                    :else t/unknown)]
       (cond-> {:t kind :of content}
         nil-seed? (vary-meta assoc ::cell-initial-nil true)))))
 
@@ -21379,7 +21385,7 @@
         (when content (cell-write! ctx init ty content :atom))
         (when (odd? (count options))
           (report! ctx node "TSP2554" "atom expects key/value options after its initializer"))
-        (typed-cell :atom ty content))
+        (typed-cell ctx node :atom ty content))
       (do (report! ctx node "TSP2554" "atom expects an initializer") t/unknown))))
 
 (defmethod special 'volatile! [ctx node _]
@@ -21391,7 +21397,7 @@
         (cond
           (= t/never type) t/never
           content (do (cell-write! ctx init type content :volatile)
-                      (typed-cell :volatile type content))
+                      (typed-cell ctx node :volatile type content))
           :else (unknown-at ctx node (t/class-type (t/cell-classes :volatile)) :untyped-volatile-content nil)))
       (second (core-call-result ctx node)))))
 
@@ -21405,7 +21411,7 @@
   (let [[[reference value :as inputs] result] (core-call-result ctx node)
         [target update-node] (args-of node)]
     (if (and (= 2 (count inputs)) (not= t/never result))
-      (do (doseq [content (cell-contents (assoc ctx :quiet true) target reference :volatile)]
+      (do (doseq [content (distinct (cell-contents (assoc ctx :quiet true) target reference :volatile))]
             (cell-write! ctx update-node value content :volatile))
           value)
       result)))
@@ -21511,7 +21517,7 @@
         (let [contents (atom-write-contents ctx (first args) (first types) values?)
               actual (peek types)]
           ;; The old value in compare-and-set! is an identity test. Only the new value is written.
-          (doseq [content contents] (cell-write! ctx (last args) actual content :atom))
+          (doseq [content (distinct contents)] (cell-write! ctx (last args) actual content :atom))
           (cond compare? (t/prim :boolean)
                 values? (atom-value-pairs contents (dissoc actual :fresh))
                 (and (seq contents)
@@ -21545,7 +21551,7 @@
               (if (or (= t/never result) (some #{t/never} arg-types))
                 t/never
                 (do (when (or (not= :unknown (:t result)) (= before (count @*diags*)))
-                      (doseq [content contents] (cell-write! ctx f result content :atom)))
+                      (doseq [content (distinct contents)] (cell-write! ctx f result content :atom)))
                     (if values? (atom-value-pairs contents nil) current))))
             (do (infer ctx f)
                 (cond (or (= t/never ty) (some #{t/never} arg-types)) t/never
@@ -23307,7 +23313,7 @@
                     :when (= :mismatch (:status (t/sub-result env (eff ctx actual) contract)))]
               (assignable! ctx at actual contract))
             (let [result (call-typed-value ctx callback callback (eff ctx callable) (cons target arguments) inputs)]
-              (doseq [content contents] (cell-write! ctx callback result content :volatile))
+              (doseq [content (distinct contents)] (cell-write! ctx callback result content :volatile))
               result)))))))
 
 (defmethod special 'alter-var-root [ctx node _]

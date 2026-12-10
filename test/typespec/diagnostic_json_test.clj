@@ -859,6 +859,39 @@
                (mapv (juxt :reason :symbol #(get-in % [:range :start 0])) origins)))
         (is (= (first origins) (second origins)))))))
 
+(deftest nil-seeded-atoms-locate-unchecked-reads-and-writes
+  (let [file (parse/parse-string "atom_origins.clj" "(ns atom-origins (:require [external.state :as ext]))
+(defonce shared (atom nil))
+(defn aliased [p]
+  (let [cell (atom nil) alias (if p cell cell)]
+    (inc @alias)
+    (swap! alias inc)))
+(defn reads-shared [] (inc @shared))
+(defn typed {:t/sig '[(t/atom int?) :-> int?]} [cell] (inc @cell))
+(defn wrong {:t/sig '[(t/atom string?) :-> any?]} [cell] (inc @cell))
+(defn from-parameter [arg] (let [cell (atom arg)] (inc @cell)))
+(defn immediate [] (inc @(atom nil)))
+(defn competing [p]
+  (let [cell (if p (atom nil) (atom nil))] (inc @cell)))
+(defn mixed [p]
+  (let [cell (if p (atom nil) (atom (ext/seed)))] (inc @cell)))
+(defn set-shared [] (reset! shared 3))
+(defn typed-write {:t/sig '[(t/atom int?) :-> any?]} [cell] (reset! cell 3))
+(defn wrong-write {:t/sig '[(t/atom int?) :-> any?]} [cell] (reset! cell \"bad\"))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))
+            origins (mapv :unknown-origin issues)]
+        (is (= [[5 "TSP210-01"] [6 "TSP210-01"] [7 "TSP210-01"] [9 "TSP2345"] [10 "TSP210-01"]
+                [11 "TSP2531"] [13 "TSP210-01"] [15 "TSP210-01"] [16 "TSP210-01"] [18 "TSP2345"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [[:untyped-atom-content [4 14]] [:untyped-atom-content [4 14]] [:untyped-atom-content [2 17]]
+                [nil nil] [:untyped-parameter [10 23]] [nil nil] [:unknown nil] [:unknown nil]
+                [:untyped-atom-content [2 17]] [nil nil]]
+               (mapv (juxt :reason #(get-in % [:range :start])) origins)))
+        (is (= ["atom-content"] (:reasons (nth issues 8))))))))
+
 (deftest unknown-map-reads-retain-the-receiver-origin
   (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
         body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"

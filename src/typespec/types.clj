@@ -183,7 +183,7 @@
   (cond-> merged
     (and (:items x) (not (identical? (:items prior) (:items x))))
     (update :items (fn [items] (mapv join-equal-members items (:items x))))
-    (and (= :coll (:t x)) (not (identical? (:of prior) (:of x))))
+    (and (#{:coll :atom :volatile} (:t x)) (not (identical? (:of prior) (:of x))))
     (update :of join-equal-members (:of x))
     (and (= :map (:t x)) (not (identical? (:req prior) (:req x))))
     (update :req (fn [keys] (merge-with join-equal-members keys (:req x))))

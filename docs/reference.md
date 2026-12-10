@@ -536,8 +536,11 @@ diagnostics can trace to the same read that reports `TSP721-01`
 (`possibly-unbound-var`). A read of a dynamic Var without a known
 value type can point to its declaration (`untyped-dynamic-var`). Reads
 through `var-get` and `deref` can also retain these origins when the Var is
-known. An opaque `deref` or `vswap!` input can retain its origin. When the
-checker can trace the value to a `volatile!` without a content contract,
+known. An opaque `deref` or `vswap!` input can retain its origin. An atom
+initialized to `nil` without a content contract can point to the `atom`
+constructor when the checker cannot verify a later read or write
+(`untyped-atom-content`). When the checker can trace the value to a
+`volatile!` without a content contract,
 it points to that constructor (`untyped-volatile-content`). A `t/volatile`
 contract supplies an invariant content type. For Java
 interop, the checker can trace the origin of an unknown receiver or point to

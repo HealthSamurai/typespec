@@ -1282,7 +1282,10 @@
         diagnostics (diagnose source)]
     (is (= (repeat 4 "TSP210-01") (map :code diagnostics)))
     (is (= [(key-origin 8 16) expression-origin
-            {:reason :unknown} {:reason :unknown}]
+            {:reason :unknown-parameter-contract :file "example.clj" :symbol "default"
+             :range {:start [11 62] :end [11 69]}}
+            {:reason :unknown-parameter-contract :file "example.clj" :symbol "m"
+             :range {:start [13 55] :end [13 56]}}]
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
@@ -1344,7 +1347,9 @@
                            :range {:start [9 25] :end [9 36]}}
         diagnostics (diagnose source)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
-    (is (= [key-origin key-origin expression-origin {:reason :unknown} {:reason :unknown}]
+    (is (= [key-origin key-origin expression-origin {:reason :unknown}
+            {:reason :unknown-parameter-contract :file "example.clj" :symbol "source"
+             :range {:start [12 54] :end [12 60]}}]
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
@@ -1376,7 +1381,9 @@
                            :range {:start [8 23] :end [8 32]}}
         diagnostics (diagnose source)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
-    (is (= [index-origin index-origin expression-origin {:reason :unknown} {:reason :unknown}]
+    (is (= [index-origin index-origin expression-origin {:reason :unknown}
+            {:reason :unknown-parameter-contract :file "example.clj" :symbol "grid"
+             :range {:start [11 51] :end [11 55]}}]
            (mapv :unknown-origin diagnostics)))
     (is (empty? (diagnose typed)))))
 
@@ -1386,7 +1393,7 @@
                     "(defn different [x y] (odd? (+ x y)))\n"
                     "(defn nested [x] (odd? (inc (dec x))))\n"
                     "(defn other-type [x] (odd? (+ x :bad)))\n"
-                    "(defn unlocated {:t/sig '[t/unknown :-> boolean?]} [x] (odd? (inc x)))")
+                    "(defn declared {:t/sig '[t/unknown :-> boolean?]} [x] (odd? (inc x)))")
         typed (-> source
                   (str/replace "[x]" "[^long x]")
                   (str/replace "[x y]" "[^long x ^long y]")
@@ -1405,7 +1412,7 @@
     (is (= ["x" "x" "x"] (symbols 4)))
     (is (apply = (map :unknown-origin (sites 4))))
     (is (= [nil "x" nil] (symbols 5)))
-    (is (= [nil nil] (symbols 6)))
+    (is (= ["x" "x"] (symbols 6)))
     (is (empty? (check typed)))))
 
 (deftest whole-map-checks-trace-a-shared-field-origin
@@ -1813,3 +1820,26 @@
           (is (= (repeat 3 (assoc at :file "src/vendor/math.types.edn" :range {:start [2 2] :end [2 22]}))
                  (map :unknown-origin (:diagnostics report))))))
       (finally (doseq [item (reverse (file-seq (io/file root)))] (.delete item))))))
+
+
+(deftest explicit-unknown-parameter-contracts-point-to-the-binding
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn typed {:t/sig '[int? :-> int?]} [x] (inc x))
+(defn unknown {:t/sig '[t/unknown :-> int?]} [x] (inc x))
+(defn not-declared [x] (inc x))
+(defn guarded {:t/sig '[t/unknown :-> int?]} [x] (if (int? x) (inc x) 0))
+(defn uses-rest {:t/sig '[& t/unknown :-> int?]} [& values] (inc (first values)))
+(defn narrowed-rest {:t/sig '[& t/unknown :-> int?]} [& values]
+  (let [x (first values)] (if (int? x) (inc x) 0)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))
+            origin (fn [diagnostic]
+                     (let [{:keys [reason pos symbol]} (:unknown-origin diagnostic)]
+                       [(get-in diagnostic [:pos :row]) (:code diagnostic) reason (:col pos) symbol]))]
+        (is (= [[3 "TSP210-01" :unknown-parameter-contract 47 "x"]
+                [3 "TSP210-01" :unknown-parameter-contract 47 "x"]
+                [4 "TSP210-01" :untyped-parameter 21 "x"]
+                [6 "TSP210-01" :unknown-rest-contract 53 "values"]
+                [6 "TSP210-01" :unknown-rest-contract 53 "values"]]
+               (mapv origin issues))
+            (pr-str issues))))))

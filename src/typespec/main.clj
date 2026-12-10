@@ -687,6 +687,12 @@
     :untyped-parameter (str "parameter " symbol " has no type")
     :untyped-parameter-pattern "destructured parameter has no input type"
     :untyped-rest-element (str "no element type is known for rest parameter " symbol)
+    :unknown-parameter-contract (if symbol
+                                  (str "the input contract leaves parameter " symbol " unknown")
+                                  "the input contract leaves this destructured parameter unknown")
+    :unknown-rest-contract (if symbol
+                             (str "the input contract leaves the element type of rest parameter " symbol " unknown")
+                             "the input contract leaves this rest parameter's element type unknown")
     :untyped-destructured-field (str "no field type is known for destructured parameter " symbol)
     :unknown-instance-field (str "the value type of field " symbol " is unknown in this implementation")
     :unknown-map-key (str "no value type is known for map key " symbol)

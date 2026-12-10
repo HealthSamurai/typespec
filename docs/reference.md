@@ -523,15 +523,17 @@ The failed gate adds `require-complete-sources: true` to the source summary.
 Combine both flags when CI requires a nonempty and complete scan.
 
 When `TSP210-01` includes the compatibility reason `unknown`, the JSON
-diagnostic includes `unknown-origin`. A known origin gives a `reason`,
-`file`, and `range`, plus `symbol` when it names a binding, reference, or
-call. The checker can trace a simple untyped parameter
+diagnostic includes `unknown-origin`. A known origin gives a `reason` and
+`file`, with a `range` when the position is available. It includes `symbol`
+when it names a binding, reference, or call. The checker can trace a simple untyped parameter
 (`untyped-parameter`), including a `defmethod` or a protocol implementation
 without an input contract. A Java implementation parameter declared as
 `Object` can be traced when the checker has no more specific type
 (`java-object-parameter`). The checker can also locate a destructured parameter
 without an input type (`untyped-parameter-pattern`) or a rest parameter without an element type
-(`untyped-rest-element`). For a reader function, the range points to the
+(`untyped-rest-element`). For explicit `t/unknown` inputs, the note points
+to the parameter or rest parameter and reports `unknown-parameter-contract`
+or `unknown-rest-contract`. For a reader function, the range points to the
 opening `#(`, and the `symbol` distinguishes `%1`, other numbered arguments,
 and `%&`. The spellings `%` and `%1` share one origin. If a local binding
 uses a named Spec whose definition is unavailable, `missing-spec-definition`

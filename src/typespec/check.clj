@@ -22117,6 +22117,22 @@
                    (str subject " may reject inputs admitted by " (t/show declared) ", because it requires " (t/show fact))
                    :severity :warning :related origin))))))
 
+(defn- declared-unknown-input [ctx param type reason]
+  (if (and (= :unknown (:t type))
+           (= #{:explicit-unknown} (t/unknown-origins type))
+           (not (t/unknown-source type)))
+    (unknown-at ctx param type reason (when (= :sym (:op param)) (:val param)))
+    type))
+
+(defn- declared-unknown-tail [ctx param tail]
+  (letfn [(locate [member]
+            (if (and (= :coll (:t member)) (= :seq (:kind member)) (not (:items member)))
+              (update member :of #(declared-unknown-input ctx param % :unknown-rest-contract))
+              member))]
+    (if (= :union (:t tail))
+      (update tail :types #(mapv locate %))
+      (locate tail))))
+
 (defn- check-defn-body! [ctx v name params body declared implementation]
   (let [{:keys [env file]} ctx
         {:keys [fixed rest]} (env/split-params params)
@@ -22126,9 +22142,10 @@
         body-ctx (reduce (fn [c [i p ty]]
                            (let [sites (or input-origin (get (::env/precondition-origins (meta declared)) i))
                                  ty (env/parameter-body-type ty)
-                                 ty (if (and (empty? sites) inferred-inputs?)
-                                      (untyped-parameter c p ty)
-                                      ty)
+                                 ty (cond
+                                      (seq input-origin) (declared-unknown-input c p ty :unknown-parameter-contract)
+                                      (and (empty? sites) inferred-inputs?) (untyped-parameter c p ty)
+                                      :else ty)
                                  bound (dissoc (bind-pattern (assoc c ::expected-origins sites ::declared-hint? (empty? sites)) p ty)
                                                ::expected-origins ::declared-hint?)]
                              (record! ctx p ty)
@@ -22138,10 +22155,13 @@
         rest-type (when rest
                     (cond
                       (and (:kwargs declared) (= :map (:op rest))) (:kwargs declared)
-                      (:tail declared) (:tail declared)
+                      (:tail declared) (cond->> (:tail declared)
+                                         (seq input-origin) (declared-unknown-tail ctx rest))
                       (:rest declared) (arity-body-tail
                                         ctx (count fixed)
                                         (cond-> declared
+                                          (seq input-origin)
+                                          (update :rest #(declared-unknown-input ctx rest % :unknown-rest-contract))
                                           (and inferred-inputs? (empty? input-origin))
                                           (update :rest #(untyped-rest-element ctx rest %))))
                       :else t/unknown))

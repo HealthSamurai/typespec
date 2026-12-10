@@ -29,6 +29,28 @@
   (is (= 1 (val (first (vec {:a 1})))))
   (is (thrown? ClassCastException (val (first (vec [[:a 1]]))))))
 
+(deftest first-class-vec-preserves-known-collection-types
+  (let [file (parse/parse-string "coercions.clj" "(ns coercions (:require [clojure.spec.alpha :as s]))
+(defn through-alias []
+  (let [make vec] (subs (first (make (list \"abc\"))) 1)))
+(defn through-comp []
+  ((comp count vec) (list \"abc\" \"def\")))
+(defn preserve-entry []
+  (let [make vec] (inc (val (first (make {:a 1 :b 2}))))))
+(defn invalid-source []
+  (let [make vec] (make 42)))
+(defn invalid-element []
+  (let [make vec] (subs (first (make [42])) 0)))
+(defn empty []
+  ((comp count vec) nil))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[9 "TSP2345"] [11 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (is (= 2 ((comp count vec) (list "abc" "def"))))
+  (is (= [[:a 1]] (vec {:a 1}))))
+
 (deftest explicit-row-edits-preserve-each-callers-rest-and-check-the-body
   (let [result (checked
                 "(defn stamp

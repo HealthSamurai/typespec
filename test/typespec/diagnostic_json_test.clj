@@ -399,7 +399,7 @@
 (deftest core-functions-without-value-signatures-have-a-located-origin
   (let [source (str "(ns example)\n"
                     "(defn aliased [] (let [f mapv] (partial f identity)))\n"
-                    "(defn composed [] (comp count clojure.core/vec))\n"
+                    "(defn composed [] (comp count clojure.core/sort))\n"
                     "(defn spread [] (partial apply =))\n"
                     "(defn opaque [f] (partial f 1))\n"
                     "(defn unresolved [] (partial missing 1))")
@@ -418,7 +418,7 @@
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
     (is (= (concat (repeat 3 :missing-core-function-signature) [:untyped-parameter nil]) (map :reason sites)))
-    (is (= ["clojure.core/mapv" "clojure.core/vec" "clojure.core/apply" "f" nil] (mapv :symbol sites)))
+    (is (= ["clojure.core/mapv" "clojure.core/sort" "clojure.core/apply" "f" nil] (mapv :symbol sites)))
     (is (= [2 3 4 5 nil] (mapv #(get-in % [:pos :row]) sites)))
     (is (str/includes? (main/format-diagnostic (first diagnostics))
                        "the checker lacks a signature for clojure.core/mapv as a function value"))

@@ -4743,6 +4743,8 @@
    'clojure.core/range
    (update (get core/table 'clojure.core/range) :arities
            #(mapv (fn [arity] (assoc arity :deferred-call {:op :range :fallback (:ret arity)})) %))
+   'clojure.core/vec
+   {:t :fn :arities [{:params [t/any] :ret (t/prim :vector) :deferred-call {:op :vec}}]}
    'clojure.core/vector
    {:t :fn :arities [{:params [] :rest t/any :ret (t/prim :vector)
                      :deferred-call {:op :vector-constructor}}]}
@@ -13962,7 +13964,7 @@
            clojure.core/unreduced
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
-(declare ^:private partition-call ^:private deref-result)
+(declare ^:private partition-call ^:private deref-result ^:private vec-result)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
@@ -13985,6 +13987,10 @@
                         true))
                (reduced-call-result ctx operator (first args) (:fallback descriptor))
                t/unknown)
+    :vec (if (every? #(stable-collection-callable? ctx %)
+                     '[clojure.core/vec clojure.core/vector? clojure.core/with-meta])
+           (vec-result ctx node (eff ctx (first args)))
+           t/unknown)
     :vector-constructor (if (stable-collection-callable? ctx 'clojure.core/vector)
                           (if (or (<= (count args) 6) (stable-collection-callable? ctx 'clojure.core/cons))
                             (constructed-vector ctx args)
@@ -17998,18 +18004,18 @@
               t/unknown)
           (sequence-with-kind ctx source :vector nil))))))
 
+(defn- vec-result [ctx arg source]
+  (cond
+    (= t/never source) t/never
+    (report-invalid-sequence-args! ctx 'vec [arg] [source]) t/unknown
+    :else (sequence-with-kind ctx (sequence-source ctx source) :vector identity)))
+
 (defmethod special 'vec [ctx node _]
   (let [args (args-of node)
         [source :as types] (mapv #(eff ctx (infer ctx %)) args)]
-    (cond
-      (not= 1 (count types))
-      (do (report! ctx node "TSP2554" "vec expects 1 argument") t/unknown)
-
-      (= t/never source) t/never
-
-      (report-invalid-sequence-args! ctx 'vec args types) t/unknown
-
-      :else (sequence-with-kind ctx (sequence-source ctx source) :vector identity))))
+    (if (= 1 (count types))
+      (vec-result ctx (first args) source)
+      (do (report! ctx node "TSP2554" "vec expects 1 argument") t/unknown))))
 
 (defmethod special 'reverse [ctx node _]
   (let [args (args-of node)

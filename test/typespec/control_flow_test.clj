@@ -2328,3 +2328,43 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))
         (is (re-find #"BigInt" (:message (last issues))))))))
+
+
+(deftest loop-budget-preserves-rechecked-locals
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+
+(defn safe-locals [finish?]
+  (loop [tree {:value 0} label \"ready\"]
+    (if finish?
+      (subs label 0)
+      (recur {:prev tree :value 1} label))))
+
+(defn wrong-locals [finish?]
+  (loop [tree {:value 0} label :ready]
+    (if finish?
+      (subs label 0)
+      (recur {:prev tree :value 1} label))))
+
+(defn delayed-change [finish?]
+  (loop [tree {:value 0} label \"ready\"]
+    (if finish?
+      (subs label 0)
+      (recur {:prev tree :value 1}
+             (if (some? (get-in tree [:prev :prev :prev :prev :prev :prev :prev :prev :prev :prev]))
+               :wrong
+               label)))))
+
+
+(defn keeps-origin [finish? arg]
+  (loop [tree {:value 0} label arg]
+    (if finish?
+      [(subs label 0) (inc (:value tree))]
+      (recur {:prev tree :value 1} label))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[12 "TSP2345" nil]
+                [18 "TSP210-01" :loop-analysis-budget]
+                [28 "TSP210-01" :untyped-parameter]
+                [28 "TSP210-01" :loop-analysis-budget]]
+               (mapv (juxt (comp :row :pos) :code (comp :reason :unknown-origin)) issues))
+            (pr-str issues))))))

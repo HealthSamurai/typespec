@@ -11326,11 +11326,19 @@
                                                          (widen-loop-integer-growth (:env ctx) joined))))
                                                  joined)))
                                          (range (count ts)) ts)]
-                       (cond (= ts next-ts) ts
-                             (>= n 7) (let [unknown (unknown-at ctx (first (:children node)) t/unknown
-                                                                 :loop-analysis-budget nil)]
-                                         (vec (repeat (count ts) unknown)))
-                             :else (recur next-ts (inc n))))))))]
+                       (cond
+                         (= ts next-ts) ts
+                         (= 7 n)
+                         (let [unknown (unknown-at ctx (first (:children node)) t/unknown :loop-analysis-budget nil)
+                               widened (mapv (fn [before after] (if (= before after) before unknown)) ts next-ts)]
+                           ;; Check once with the widened inputs before retaining any stable locals.
+                           (if (every? #(= t/unknown %) widened)
+                             widened
+                             (recur widened (inc n))))
+                         (> n 7)
+                         (let [unknown (unknown-at ctx (first (:children node)) t/unknown :loop-analysis-budget nil)]
+                           (vec (repeat (count ts) unknown)))
+                         :else (recur next-ts (inc n))))))))]
     (if stopped
       (infer-bound-body initial body nil)
       (infer-body (bind-loop stable nil) body))))

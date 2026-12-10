@@ -1861,3 +1861,50 @@
         (is (= [[7 "TSP210-01"] [8 "TSP210-01"]]
                (mapv (juxt #(get-in % [:range :start 0]) :code) issues)))
         (is (= [origin origin] (mapv :unknown-origin issues)))))))
+
+(deftest selection-locates-opaque-selectors-and-required-fields
+  (let [file (parse/parse-string "selection.clj" "(ns selection (:require [clojure.spec.alpha :as s]))
+(s/def ::n int?)
+(s/def ::entry (s/keys :req-un [::n]))
+(defn numbers {:t/sig '[(s/map-of keyword? int?) :-> int?]} [x] (count x))
+(defn entry {:t/sig '[::entry :-> int?]} [x] (:n x))
+(defn bundle {:t/sig '[(s/keys :req-un [::entry]) :-> int?]} [x] (entry (:entry x)))
+
+(defn opaque-selector [ks] (numbers (select-keys {:n 1} ks)))
+(defn opaque-key [k] (numbers (select-keys {:n 1} [k])))
+(defn open-selector {:t/sig '[(s/coll-of keyword? :kind vector?) :-> int?]} [ks]
+  (numbers (select-keys {:n 1} ks)))
+(defn both-opaque [m ks] (numbers (select-keys m ks)))
+
+(defn required-field [m]
+  (let [selected (select-keys m [:n])]
+    (entry selected)
+    (bundle {:entry selected})))
+(defn different-receivers [choice m other]
+  (entry (if choice (select-keys m [:n]) (select-keys other [:n]))))
+(defn different-keys [choice m]
+  (entry (select-keys m [(if choice :n :other)])))
+(defn overwritten [m x]
+  (entry (assoc (select-keys m [:n]) :n x)))
+(defn typed-selector [] (numbers (select-keys {:n 1} [:n])))
+(defn typed-entry {:t/sig '[::entry :-> int?]} [m] (entry (select-keys m [:n])))
+(defn no-keys [ks] (numbers (select-keys {} ks)))")
+        locations [[8 :untyped-parameter "ks" 8]
+                   [9 :untyped-parameter "k" 9]
+                   [11 :unresolved-map-selection "ks" 11]
+                   [12 nil nil nil]
+                   [16 :untyped-parameter "m" 14]
+                   [17 :untyped-parameter "m" 14]
+                   [19 nil nil nil]
+                   [21 nil nil nil]
+                   [23 :untyped-parameter "x" 22]
+                   [26 nil nil nil]]]
+    (doseq [strict-nil [false true]]
+      (let [diagnostics (:diagnostics (check/check-files [file] {::check/diagnostics-only true
+                                                                :strict-nil strict-nil}))]
+        (is (= (repeat (count locations) "TSP210-01") (map :code diagnostics)))
+        (is (= locations (mapv (fn [{:keys [pos unknown-origin]}]
+                                [(:row pos) (:reason unknown-origin)
+                                 (:symbol unknown-origin) (get-in unknown-origin [:pos :row])])
+                              diagnostics))
+            (pr-str diagnostics))))))

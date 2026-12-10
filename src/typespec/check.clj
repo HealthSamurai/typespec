@@ -514,18 +514,33 @@
       (when (<= (count sources) structured-source-limit)
         ;; Admit one source at a time, keeping every other constraint in the proof.
         (let [[origin other] (keep (fn [[site paths]]
-                                     (let [probe (reduce (fn [type [path]] (assoc-in type path t/any)) actual paths)]
+                                     (let [probe (reduce (fn [type [path _ presence?]]
+                                                           (if presence?
+                                                             (let [parent (pop (pop path))
+                                                                   k (peek path)]
+                                                               (if (seq parent)
+                                                                 (update-in type parent t/assoc-map-field k t/any)
+                                                                 (t/assoc-map-field type k t/any)))
+                                                             (assoc-in type path t/any)))
+                                                         actual paths)]
                                        (when (= :proved (:status (t/sub-result env probe expected)))
                                          site)))
                                    sources)]
           (when-not other origin))))))
 
+(defn- located-structured-leaf [actual path]
+  (when-let [origin (unknown-leaf-origin (get-in actual path))]
+    (let [parent-path (pop path)
+          key (peek path)
+          presence? (when (= :opt (peek parent-path))
+                      (let [parent (get-in actual (pop parent-path))]
+                        (and (recursive/presence-unchecked? parent key)
+                             (= origin (t/map-key-presence-source parent key)))))]
+      [path origin presence?])))
+
 (defn- map-unknown-origin [env actual expected]
   (structured-origin-proof env actual expected
-                           (keep (fn [path]
-                                   (when-let [origin (unknown-leaf-origin (get-in actual path))]
-                                     [path origin]))
-                                 (map-origin-paths actual))))
+                           (keep #(located-structured-leaf actual %) (map-origin-paths actual))))
 
 (defn- structured-child-paths [type]
   (case (:t type)
@@ -544,10 +559,10 @@
     (if-let [path (first pending)]
       (when (pos? remaining)
         (let [type (get-in actual path)
-              origin (unknown-leaf-origin type)
+              leaf (located-structured-leaf actual path)
               children (map #(into path %) (structured-child-paths type))]
           (recur (concat children (rest pending)) (dec remaining)
-                 (cond-> located origin (conj [path origin])))))
+                 (cond-> located leaf (conj leaf)))))
       located)))
 
 (defn- nested-unknown-origin [env actual expected]
@@ -557,17 +572,17 @@
 
 (defn- compatibility-unknown-origin [ctx actual expected reasons]
   (when (and (contains? reasons :unknown) (not coverage/*state*))
-    (case (:t actual)
-      (:unknown :ref) (t/unknown-source actual)
-      :coll (when (= #{:unknown} reasons)
-              (or (collection-unknown-origin (:env ctx) actual expected)
-                  (nested-unknown-origin (:env ctx) actual expected)))
-      (:map :map-of) (when (= #{:unknown} reasons)
-                       (or (map-unknown-origin (:env ctx) actual expected)
-                           (nested-unknown-origin (:env ctx) actual expected)))
-      :union (when (= #{:unknown} reasons)
-               (nested-unknown-origin (:env ctx) actual expected))
-      nil)))
+    (let [structured? (= #{:unknown} (disj reasons :key-presence))]
+      (case (:t actual)
+        (:unknown :ref) (t/unknown-source actual)
+        :coll (or (when (= #{:unknown} reasons)
+                    (collection-unknown-origin (:env ctx) actual expected))
+                  (when structured? (nested-unknown-origin (:env ctx) actual expected)))
+        (:map :map-of) (when structured?
+                         (or (map-unknown-origin (:env ctx) actual expected)
+                             (nested-unknown-origin (:env ctx) actual expected)))
+        :union (when structured? (nested-unknown-origin (:env ctx) actual expected))
+        nil))))
 
 (defn- incomplete-problem [ctx actual expected {:keys [reasons]}]
   ["TSP210-01"
@@ -13860,22 +13875,27 @@
 (defn- project-map-keys [ctx source keys]
   (reduce (fn [shape [node key-type]]
             (let [k (:val key-type)
-                  {:keys [type optional? declared? unchecked-presence?]} (key-info ctx source k node)]
+                  {:keys [type optional? declared? unchecked-presence?]} (key-info ctx source k node)
+                  site (when (and unchecked-presence? (not declared?)) (unknown-leaf-origin type))]
               (if (= t/never type)
                 shape
                 (cond-> (assoc-in shape [(if (or optional? (not declared?)) :opt :req) k] type)
-                  unchecked-presence? (update :unchecked-keys (fnil conj #{}) k)))))
+                  unchecked-presence? (update :unchecked-keys (fnil conj #{}) k)
+                  site (t/with-map-key-presence-source k site)))))
           empty-map-shape keys))
+
+(defn- stable-map-selection? [ctx]
+  (and (not (:guards-disabled? ctx))
+       (every? #(stable-collection-callable? ctx %)
+               '[clojure.core/select-keys clojure.core/seq clojure.core/first clojure.core/next
+                 clojure.core/conj clojure.core/with-meta clojure.core/meta])))
 
 (defn- select-possible-map-keys [ctx source key-node key-source]
   (let [env (:env ctx)
         members (t/members env key-source)]
     (when (and (every? #(or (= :nil (:t %))
                             (and (= :coll (:t %)) (#{:seq :vector :set :sequential} (:kind %)))) members)
-               (not (:guards-disabled? ctx))
-               (every? #(stable-collection-callable? ctx %)
-                       '[clojure.core/select-keys clojure.core/seq clojure.core/first clojure.core/next
-                         clojure.core/conj clojure.core/with-meta clojure.core/meta]))
+               (stable-map-selection? ctx))
       (let [{:keys [element lower upper]} (sequence-summary ctx key-source)
             keys (vec (take (inc map-path-budget) (mapcat expand-boolean (t/members env element))))]
         (cond
@@ -13886,7 +13906,25 @@
           (let [projected (project-map-keys (assoc ctx :quiet true) source (map #(vector key-node %) keys))]
             (if (and (= 1 (count keys)) (pos? lower))
               projected
-              (assoc projected :req {} :opt (merge (:req projected) (:opt projected))))))))))
+              (-> projected
+                  (assoc :req {} :opt (merge (:req projected) (:opt projected)))
+                  (vary-meta dissoc ::t/map-key-presence-sources)))))))))
+
+(defn- unresolved-map-selection [ctx source selector keys-type]
+  (let [env (:env ctx)
+        map-type (t/resolve-t env source)
+        inputs (t/members env keys-type)]
+    (if (and (#{:map :map-of} (:t map-type))
+             (or (:map-index map-type) (not= 0 (:max-count (t/map-length map-type))))
+             (every? #(or (#{:nil :unknown} (:t %))
+                          (and (= :coll (:t %)) (#{:seq :vector :set :sequential} (:kind %))))
+                     inputs)
+             (stable-map-selection? ctx))
+      (if-let [site (or (unknown-leaf-origin keys-type)
+                        (unknown-leaf-origin (elem-type ctx keys-type)))]
+        (t/with-unknown-source t/unknown site)
+        (unknown-at ctx selector t/unknown :unresolved-map-selection (plain-local ctx selector)))
+      t/unknown)))
 
 (defmethod special 'select-keys [ctx node _]
   (let [args (args-of node)
@@ -13904,7 +13942,7 @@
                      (select-possible-map-keys ctx mty path keys-type))]
         (if result
           (t/with-assumption result (or (t/assumption mty) (t/assumption keys-type)))
-          t/unknown)))))
+          (unresolved-map-selection ctx mty path keys-type))))))
 
 ;; collections
 

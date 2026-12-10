@@ -609,6 +609,11 @@ When `get` or `get-in` cannot resolve a computed key on a known map, the
 diagnostic can point to that key (`unresolved-map-path-key`). A computed
 index into a known vector can be located in the same way
 (`unresolved-vector-path-index`).
+When `select-keys` cannot determine which keys to select from a known map,
+the diagnostic can point to an untyped selector or to the expression that
+supplies the keys (`unresolved-map-selection`). If the receiving contract requires
+a selected key, the diagnostic can trace uncertainty about its value and presence
+to the same source in the input map.
 For a map with a complete set of keys, `get` and `get-in` can use the types
 of the possible fields and the default even if the key is computed.
 On a vector with a known element type, `get-in` can likewise use the

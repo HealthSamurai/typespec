@@ -36,6 +36,12 @@
 (defn unknown-source [ty] (::unknown-source (meta ty)))
 (defn with-unknown-source [ty source] (vary-meta ty assoc ::unknown-source source))
 
+(defn map-key-presence-source [type k]
+  (get (::map-key-presence-sources (meta type)) k))
+
+(defn with-map-key-presence-source [type k source]
+  (vary-meta type assoc-in [::map-key-presence-sources k] source))
+
 (defn explicitly-unknown? [type]
   (and (= :unknown (:t type)) (= #{:explicit-unknown} (unknown-origins type))))
 
@@ -311,6 +317,10 @@
 (defn- merge-member-evidence [merged prior x]
   (cond-> merged
     (::sampled-spec (meta x)) (vary-meta assoc ::sampled-spec true)
+    (and (= :map (:t x)) (::map-key-presence-sources (meta prior)))
+    (vary-meta update ::map-key-presence-sources
+               (fn [sources]
+                 (not-empty (into {} (filter (fn [[k site]] (= site (map-key-presence-source x k)))) sources))))
     (and (= :class (:t x)) (unknown-source prior) (not= (unknown-source prior) (unknown-source x)))
     (vary-meta dissoc ::unknown-source)
     (and (:var-symbols prior) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
@@ -678,12 +688,16 @@
           (first parts) (rest parts)))
 
 (defn assoc-map-field [shape key type]
-  (let [remaining (not-empty (disj (:unchecked-keys shape) key))]
+  (let [remaining (not-empty (disj (:unchecked-keys shape) key))
+        shape (cond-> shape (map-key-presence-source shape key)
+                (vary-meta update ::map-key-presence-sources dissoc key))]
     (cond-> (-> shape (dissoc :fresh :unchecked-keys) (assoc-in [:req key] type) (update :opt dissoc key))
       remaining (assoc :unchecked-keys remaining))))
 
 (defn dissoc-map-field [shape key track-absence?]
-  (let [remaining (not-empty (disj (:unchecked-keys shape) key))]
+  (let [remaining (not-empty (disj (:unchecked-keys shape) key))
+        shape (cond-> shape (map-key-presence-source shape key)
+                (vary-meta update ::map-key-presence-sources dissoc key))]
     (cond-> (-> shape (update :req dissoc key) (update :opt dissoc key) (dissoc :unchecked-keys))
       remaining (assoc :unchecked-keys remaining)
       (contains? (get-in shape [:record :fields]) key) (-> (dissoc :record) (assoc :plain-map? true))

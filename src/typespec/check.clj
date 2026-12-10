@@ -6825,10 +6825,13 @@
               (update c evidence (fnil into #{})
                       (map #(vector collection-binding (get-in c [:binding-ids %])) names)))
             c)
-        c (if padded-reducer
+        c (if-let [{:keys [size row-width]} padded-reducer]
             (let [[receiver index] (mapv #(get-in c [:binding-ids (:val %)]) fixed)]
-              (update c ::index-below-count (fnil into #{})
-                      [[receiver index] [receiver ['clojure.core/inc index]]]))
+              (cond-> (-> c
+                          (assoc-in [::descending-index-sizes index] size)
+                          (update ::index-below-count (fnil into #{})
+                                  [[receiver index] [receiver ['clojure.core/inc index]]]))
+                row-width (assoc-in [::rectangular-row-widths receiver] row-width)))
             c)
         declared-rest (:declared-rest-arity rest)
         rest-of (when (and rest (not kwargs))
@@ -6970,8 +6973,8 @@
 (defn- infer-callback [ctx node expected & [options]]
   (let [[prepared-node prepared-bodies] (::callback-bodies ctx)
         [lookup-callback collection-binding parameter-index evidence] (::callback-lookup-input ctx)
-        reducer (::padded-reducer ctx)
-        padded? (and (identical? node reducer) (seq (:arities expected)))
+        [reducer padded-plan] (::padded-reducer ctx)
+        padded-plan (when (identical? node reducer) padded-plan)
         prepared (when (identical? node prepared-node) prepared-bodies)
         bodies (or (:bodies options) prepared (fn-bodies node))
         ctx (cond-> ctx
@@ -6981,7 +6984,7 @@
         targets (:arities expected)
         target (first targets)
         branch (first bodies)]
-    (if (and (or padded? (::actual-call (meta expected)) (and parameter-index (identical? node lookup-callback)))
+    (if (and (or padded-plan (::actual-call (meta expected)) (and parameter-index (identical? node lookup-callback)))
              (nil? options)
              (= 1 (count bodies) (count targets))
              (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node)))))
@@ -7000,7 +7003,7 @@
                            [collection-binding index (or evidence ::present-map-keys)])
             branch (cond-> branch
                      lookup-fact (assoc ::callback-lookup-fact lookup-fact)
-                     padded? (assoc ::padded-reducer true))
+                     padded-plan (assoc ::padded-reducer padded-plan))
             arity (infer-fn-branch (dissoc ctx :recur-target :load-time?) branch [target])]
         (with-meta {:t :fn :arities [arity]} {::t/dispatch true ::t/native-closure true}))
       (infer-dispatched-callback ctx node expected bodies options))))
@@ -12944,20 +12947,37 @@
           (when (or (not= :unknown (:t type)) (t/unknown-source type))
             {:type type :optional? false}))))))
 
-(defn- path-value [ctx source-node ty path steps not-found]
-  ;; A count guard applies to the receiver of the first lookup by binding identity.
-  (loop [ty ty, steps (seq steps), source-node source-node, missing? false]
+(defn- padded-row-path-step [ctx root width source key key-type]
+  (when-let [[_ expression] (count-index-pair ctx root key)]
+    (let [index (if (vector? expression)
+                  (when (= 'clojure.core/inc (first expression)) (second expression))
+                  expression)]
+      (when (= width (get-in ctx [::descending-index-sizes index]))
+        (when-let [[lo _ :as interval] (jvm-index-interval ctx key-type)]
+          (let [members (t/members (:env ctx) source)]
+            (when (and (<= 0 lo) (every? vector-member? members) (stable-get-in-indexing? ctx))
+              {:type (apply t/union (map #(indexed-interval-read ctx % interval true t/never) members))
+               :optional? false})))))))
+
+(defn- path-value [ctx root ty path steps not-found]
+  ;; The first lookup must reach a row before its width can prove the column lookup.
+  (loop [ty ty, steps (seq steps), source-node root, row-width nil, missing? false]
     (if (and steps (not= :never (:t ty)))
       (let [[[key key-type] & more] steps
             current (eff ctx ty)
-            key-type (quoted-map-key-type key (eff ctx key-type))]
-        (if-let [{:keys [type optional?]} (if (and (literal-node? key) (literal-path-key? (:val key)))
-                                         (literal-path-step ctx current key (:val key))
-                                         (or (when (and source-node key)
-                                               (guarded-vector-path-step ctx source-node current key key-type))
-                                             (computed-path-step ctx current (or key path) key-type)))]
+            key-type (quoted-map-key-type key (eff ctx key-type))
+            guarded-step (when (and source-node key (not (literal-node? key)))
+                           (guarded-vector-path-step ctx source-node current key key-type))]
+        (if-let [{:keys [type optional?]} (or guarded-step
+                                             (when (and row-width key)
+                                               (padded-row-path-step ctx root row-width current key key-type))
+                                             (if (and (literal-node? key) (literal-path-key? (:val key)))
+                                               (literal-path-step ctx current key (:val key))
+                                               (computed-path-step ctx current (or key path) key-type)))]
           (recur (t/with-assumption type (or (t/assumption current) (t/assumption key-type)))
-                 more nil (or missing? optional?))
+                 more nil (when (and guarded-step more (::rectangular-row-widths ctx))
+                            (get-in ctx [::rectangular-row-widths (get-in ctx [:binding-ids (:val source-node)])]))
+                 (or missing? optional?))
           (let [fallback (unknown-lookup-result current not-found)
                 reason (when key
                          (cond
@@ -19634,9 +19654,8 @@
             (when (= (symbol (name reducer)) (::collection-reducer (meta type)))
               (reduce-vector-items ctx f type seed remaining))))))))
 
-(defn- descending-padded-index-reducer? [ctx f seed collection initial]
-  (when (and (= :coll (:t initial)) (= :vector (:kind initial))
-             (not (:guards-disabled? ctx))
+(defn- descending-vector-update [ctx f seed collection]
+  (when (and (not (:guards-disabled? ctx))
              (= :list (:op collection)) (= 4 (count (:children collection)))
              (empty? (:directives collection)) (not (env/tag-node collection))
              (= 'range (builtin-head ctx collection)))
@@ -19661,22 +19680,48 @@
                     plain-symbol? #(and (= :sym (:op %)) (simple-symbol? (:val %))
                                         (empty? (:directives %)) (not (env/tag-node %)))]
                 ;; Replacing the current slot preserves the padded vector's length on every step.
-                (and (= 1 (count body)) value (empty? more)
-                     (= 'assoc (builtin-head ctx write))
-                     (not (some #{(:val head)} parameters))
-                     (every? plain-symbol? (into fixed [target index]))
-                     (= parameters (mapv :val [target index])))))))))))
+                (when (and (= 1 (count body)) value (empty? more)
+                           (= 'assoc (builtin-head ctx write))
+                           (not (some #{(:val head)} parameters))
+                           (every? plain-symbol? (into fixed [target index]))
+                           (= parameters (mapv :val [target index])))
+                  {:size (get-in ctx [:binding-ids local]) :parameters fixed :value value})))))))))
 
-(defn- reduce-over-sequence [ctx f initial collection source padded?]
+(defn- padded-vector-size [ctx node]
+  (let [[size padding] (repeated-vector-count-id ctx node)]
+    (when (= 1 padding) size)))
+
+(defn- padded-vector-result-size [ctx node]
+  (or (padded-vector-size ctx node)
+      (when (and (= 'reduce (builtin-head ctx node))
+                 (= 3 (count (args-of node)))
+                 (empty? (:directives node)) (not (env/tag-node node)))
+        (let [[f seed collection] (args-of node)]
+          (:size (descending-vector-update ctx f seed collection))))))
+
+(defn- padded-reduction-plan [ctx f seed collection initial]
+  (when (and (= :coll (:t initial)) (= :vector (:kind initial)))
+    (when-let [{:keys [size parameters value]} (descending-vector-update ctx f seed collection)]
+      (let [[repeat-form] (args-of seed)
+            [_ seed-row] (args-of repeat-form)
+            width (padded-vector-size ctx seed-row)]
+        (cond-> {:size size}
+          (and width
+               ;; The replacement must use the same captured size as the seed rows.
+               (let [body-ctx (reduce #(bind %1 (:val %2) t/unknown) ctx parameters)]
+                 (= width (padded-vector-result-size body-ctx value))))
+          (assoc :row-width width))))))
+
+(defn- reduce-over-sequence [ctx f initial collection source padded-plan]
   (let [members (t/members (:env ctx) source)]
     (if-let [exact (or (positional-vector-reduction ctx f initial members)
                        (positional-inline-reduction ctx f initial members))]
       (t/with-assumption exact (or (t/assumption source) (t/assumption exact)))
-      (let [ctx (cond-> ctx padded? (assoc ::padded-reducer f))
+      (let [ctx (cond-> ctx padded-plan (assoc ::padded-reducer [f padded-plan]))
             seq-source (t/with-assumption (apply t/union (map #(or (map-entry-sequence %) %) members))
                                           (t/assumption source))
             {:keys [lower upper element]} (sequence-summary ctx seq-source)
-            element (if (and padded? (not= t/never element))
+            element (if (and padded-plan (not= t/never element))
                       (let [bounds (fixed-integer-bounds ctx element)
                             [lo hi] (or bounds [0 (dec Integer/MAX_VALUE)])]
                         ;; The completed seed has at most Integer/MAX_VALUE elements.
@@ -19727,7 +19772,7 @@
           (some #{t/never} [initial source]) (do (infer ctx f) t/never)
           (report-invalid-sequence-args! ctx 'reduce [c] [source]) (do (infer ctx f) t/unknown)
           :else (reduce-over-sequence ctx f initial c source
-                                      (descending-padded-index-reducer? ctx f init c initial)))))))
+                                      (padded-reduction-plan ctx f init c initial)))))))
 
 (defn- ordered-accumulator-sequence [items]
   (t/with-assumption (assoc (t/tuple (mapv #(dissoc % :fresh) items)) :kind :seq)

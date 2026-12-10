@@ -6179,3 +6179,68 @@
                 [16 "TSP2531"] [19 "TSP2531"] [26 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) diagnostics))
             (pr-str diagnostics))))))
+
+(deftest descending-reduce-retains-the-width-of-every-row
+  (let [file (parse/parse-string "table.clj" "(ns table (:require [clojure.spec.alpha :as s]))
+(s/def ::size (s/int-in 0 8))
+(defn safe {:t/sig '[::size ::size :-> any?]} [n m]
+  (reduce (fn [dp i]
+            (assoc dp i (reduce (fn [row j]
+                     (assoc row j (inc (get-in dp [(inc i) (inc j)]))))
+                   (vec (repeat (inc m) 0))
+                   (range (dec m) -1 -1))))
+          (vec (repeat (inc n) (vec (repeat (inc m) 0))))
+          (range (dec n) -1 -1)))
+(defn past-column {:t/sig '[::size ::size :-> any?]} [n m]
+  (reduce (fn [dp i]
+            (assoc dp i (reduce (fn [row j]
+                     (assoc row j (inc (get-in dp [(inc i) (inc (inc j))]))))
+                   (vec (repeat (inc m) 0))
+                   (range (dec m) -1 -1))))
+          (vec (repeat (inc n) (vec (repeat (inc m) 0))))
+          (range (dec n) -1 -1)))
+(defn wrong-width {:t/sig '[::size ::size ::size :-> any?]} [n m other]
+  (reduce (fn [dp i]
+            (assoc dp i (reduce (fn [row j]
+                     (assoc row j (inc (get-in dp [(inc i) (inc j)]))))
+                   (vec (repeat (inc other) 0))
+                   (range (dec other) -1 -1))))
+          (vec (repeat (inc n) (vec (repeat (inc m) 0))))
+          (range (dec n) -1 -1)))
+(defn ragged-result {:t/sig '[::size ::size :-> any?]} [n m]
+  (reduce (fn [dp i]
+            (assoc dp i (pop (reduce (fn [row j]
+                     (assoc row j (inc (get-in dp [(inc i) (inc j)]))))
+                   (vec (repeat (inc m) 0))
+                   (range (dec m) -1 -1)))))
+          (vec (repeat (inc n) (vec (repeat (inc m) 0))))
+          (range (dec n) -1 -1)))
+(defn stored-nil {:t/sig '[::size ::size :-> any?]} [n m]
+  (reduce (fn [dp i]
+            (assoc dp i (reduce (fn [row j]
+                     (assoc row j (inc (get-in dp [(inc i) (inc j)] 0))))
+                   (vec (repeat (inc m) 0))
+                   (range (dec m) -1 -1))))
+          (vec (repeat (inc n) (vec (repeat (inc m) nil))))
+          (range (dec n) -1 -1)))
+(defn past-row {:t/sig '[::size ::size :-> any?]} [n m]
+  (reduce (fn [dp i]
+            (assoc dp i (reduce (fn [row j]
+                     (assoc row j (inc (get-in dp [(inc (inc i)) (inc j)]))))
+                   (vec (repeat (inc m) 0))
+                   (range (dec m) -1 -1))))
+          (vec (repeat (inc n) (vec (repeat (inc m) 0))))
+          (range (dec n) -1 -1)))
+(defn shadowed-index {:t/sig '[::size ::size :-> any?]} [n m]
+  (reduce (fn [dp i]
+            (assoc dp i (reduce (fn [row j]
+                     (assoc row j (let [j (inc j)] (inc (get-in dp [(inc i) (inc j)])))))
+                   (vec (repeat (inc m) 0))
+                   (range (dec m) -1 -1))))
+          (vec (repeat (inc n) (vec (repeat (inc m) 0))))
+          (range (dec n) -1 -1)))")]
+    (doseq [strict-nil [false true]]
+      (let [diagnostics (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[14 "TSP2531"] [22 "TSP2531"] [30 "TSP2531"] [38 "TSP2531"] [46 "TSP2531"] [54 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics))))))

@@ -560,8 +560,10 @@ defined in the checked source, an unknown value or call result can point to its 
 return contract for the called arity can point to its declaration
 (`missing-protocol-return-contract`). If a Var may be unbound, downstream
 diagnostics can trace to the same read that reports `TSP721-01`
-(`possibly-unbound-var`). A read of a dynamic Var without a known
-value type can point to its declaration (`untyped-dynamic-var`). Reads
+(`possibly-unbound-var`). If `alter-var-root` passes an unknown root value
+to its callback and the Var is known, the diagnostic can point to the Var
+reference at the update (`unknown-var-root`). A read of a dynamic Var without
+a known value type can point to its declaration (`untyped-dynamic-var`). Reads
 through `var-get` and `deref` can also retain these origins when the Var is
 known. An opaque `deref` or `vswap!` input can retain its origin. An atom
 initialized to `nil` without a content contract can point to the `atom`

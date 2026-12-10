@@ -1066,3 +1066,31 @@ p/ignored")
     (is (= (repeat 3 "TSP721-01") (codes result)) (pr-str (:diagnostics result)))
     (is (= [["consumer.clj" 2] ["provider.clj" 5] ["provider.clj" 6]]
            (mapv (juxt :file (comp :row :pos)) (:diagnostics result))))))
+
+
+(deftest alter-var-root-locates-opaque-callback-inputs
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(def state 4)
+(def other 5)
+(defn safe []
+  (alter-var-root #'state (fn [old] (if (int? old) (inc old) 0))))
+(defn unverified []
+  (alter-var-root #'state inc))
+(defn unverified-inline []
+  (alter-var-root #'state (fn [old] (inc old))))
+(defn dynamically-passed [reference]
+  (alter-var-root reference inc))
+(defn ambiguous [flag]
+  (alter-var-root (if flag #'state #'other) inc))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))
+            origin (fn [diagnostic]
+                     (let [{:keys [reason pos symbol]} (:unknown-origin diagnostic)]
+                       [(get-in diagnostic [:pos :row]) (:code diagnostic) reason (:row pos) (:col pos) symbol]))]
+        (is (= [[7 "TSP210-01" :unknown-var-root 7 19 "fixture/state"]
+                [9 "TSP210-01" :unknown-var-root 9 19 "fixture/state"]
+                [11 "TSP210-01" :untyped-parameter 10 27 "reference"]
+                [11 "TSP210-01" :untyped-parameter 10 27 "reference"]
+                [13 "TSP210-01" nil nil nil nil]]
+               (mapv origin issues))
+            (pr-str issues))))))

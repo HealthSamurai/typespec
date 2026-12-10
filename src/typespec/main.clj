@@ -710,6 +710,7 @@
     :untyped-atom-content "this atom starts with nil and has no content type contract"
     :untyped-volatile-content "this volatile has no content type contract"
     :possibly-unbound-var (str "Var " symbol " may be unbound at this read")
+    :unknown-var-root (str "the current root value of Var " symbol " is unknown at this update")
     :unknown-java-receiver (str "the receiver type for " symbol " is unknown")
     :ambiguous-java-return (str "candidate overloads of " symbol " give different return types")
     :unresolved-java (str "the JVM contract for " symbol " is unavailable")

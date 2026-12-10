@@ -23736,7 +23736,11 @@
             {:keys [type]} (read-var ctx (:val head) head :call)
             reference (infer ctx variable)
             explicit-inputs (mapv #(infer ctx %) arguments)
-            inputs (into [t/unknown] explicit-inputs)
+            roots (:var-symbols reference)
+            current (if (= 1 (count roots))
+                      (unknown-at ctx variable t/unknown :unknown-var-root (first roots))
+                      (located-unknown-result reference))
+            inputs (into [current] explicit-inputs)
             expected (when (callback-node? ctx callback) (direct-callback-context inputs false))
             callable (eff ctx (infer ctx callback expected))
             result (call-fn ctx node (str (:val head)) type args (into [reference callable] explicit-inputs))]

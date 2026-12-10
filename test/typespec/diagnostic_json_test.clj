@@ -528,6 +528,41 @@
            (mapv #(vector (:file %) (get-in % [:pos :row]) (get-in % [:pos :col])) sites)))
     (is (empty? (diagnose typed)))))
 
+(deftest inferred-returns-retain-parameter-origins-across-namespaces
+  (let [library (parse/parse-string "library.clj" "(ns library)
+(defn returned [item] item)
+(defn mapped [items] (mapv identity items))
+(defn produced [callback] (callback))
+(defn enclosed [item] {:value item})
+(defn rest-item [& xs] (first xs))
+(defn competing [p left right] (if p left right))
+(defn typed {:t/sig '[int? :-> int?]} [n] n)
+(defn open-field [{:keys [amount]}] amount)")
+        client (parse/parse-string "client.clj" "(ns client (:require [library :as lib]))
+(inc (lib/returned 5))
+(inc (first (lib/mapped [5])))
+(inc (lib/produced (constantly 5)))
+(inc (:value (lib/enclosed 5)))
+(inc (lib/rest-item 5))
+(inc (lib/competing true 3 5))
+(inc (lib/typed 5))
+(subs (lib/typed 5) 1)
+(inc (lib/open-field {:amount 5}))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [library client] {::check/diagnostics-only true :strict-nil strict-nil})))
+            origins (mapv :unknown-origin issues)]
+        (is (= [[2 "TSP210-01"] [3 "TSP210-01"] [4 "TSP210-01"] [5 "TSP210-01"] [6 "TSP210-01"]
+                [7 "TSP210-01"] [9 "TSP2345"] [10 "TSP210-01"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [[:untyped-parameter "item" [2 17]] [:untyped-parameter "items" [3 15]]
+                [:untyped-parameter "callback" [4 17]] [:untyped-parameter "item" [5 17]]
+                [:untyped-rest-element "xs" [6 20]] [:unknown nil nil] [nil nil nil]
+                [:untyped-destructured-field "amount" [9 27]]]
+               (mapv (juxt :reason :symbol #(get-in % [:range :start])) origins)))
+        (is (= (repeat 6 "library.clj") (keep :file origins)))))))
+
 (deftest untyped-dynamic-var-reads-point-to-the-declaration-through-functions
   (let [provider (str "(ns api)\n"
                       "(def ^:private ^:dynamic *limit* nil)\n"

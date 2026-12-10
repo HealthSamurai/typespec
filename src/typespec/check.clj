@@ -440,7 +440,7 @@
     t/unknown))
 
 (defn- untyped-input? [ctx param type]
-  (and (identical? type t/unknown) (not (:quiet ctx))
+  (and (identical? type t/unknown) (or (not (:quiet ctx)) (::infer-return-provenance ctx))
        (not (env/tag-node param)) (not (:declared-parameter-type param))))
 
 (defn- untyped-parameter [ctx param type]
@@ -5976,12 +5976,21 @@
                                   fallback-arity
                                   :else
                                   (let [{:keys [fixed rest]} (env/split-params params)
-                                        c (reduce (fn [c [p ty]] (bind-pattern c p (env/parameter-body-type ty)))
+                                        origin-ctx (when (and inferred? (= :hints (:source v)) (not coverage/*state*))
+                                                     (assoc fctx ::infer-return-provenance true))
+                                        c (reduce (fn [c [p ty]]
+                                                    (let [body-type (env/parameter-body-type ty)]
+                                                      (bind-pattern c p (if origin-ctx
+                                                                          (untyped-parameter origin-ctx p body-type)
+                                                                          body-type))))
                                                   fctx (map vector fixed (:params a)))
                                         c (if rest
-                                            (bind-pattern c rest (or (when (or spec-bodies (:rest a))
-                                                                       (arity-body-tail c (count fixed) a))
-                                                                    (:kwargs a) t/unknown))
+                                            (let [tail (cond-> a
+                                                         (and origin-ctx (:rest a))
+                                                         (update :rest #(untyped-rest-element origin-ctx rest %)))]
+                                              (bind-pattern c rest (or (when (or spec-bodies (:rest a))
+                                                                         (arity-body-tail c (count fixed) tail))
+                                                                      (:kwargs a) t/unknown)))
                                             c)
                                         a (if (or inferred? hinted? verify? string-tail?)
                                             (let [{:keys [forms tests]} (env/function-conditions params body)

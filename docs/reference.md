@@ -519,7 +519,10 @@ without an input contract. A Java implementation parameter declared as
 without an input type (`untyped-parameter-pattern`) or a rest parameter without an element type
 (`untyped-rest-element`). It can locate a parameter field introduced by `:keys` or `:keys!`
 when the parameter pattern supplies the shape and leaves the field untyped
-(`untyped-destructured-field`). An unknown field value in a `deftype` or
+(`untyped-destructured-field`). When an inferred return depends on a single
+untyped parameter or rest element, a caller can see its location in the
+function definition, including across namespaces. An unknown field value
+in a `deftype` or
 `defrecord` method can point to the field declaration
 (`unknown-instance-field`). The checker can also trace a call with no available
 declaration or callable type (`missing-extern`, `missing-contract`,

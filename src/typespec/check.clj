@@ -4743,6 +4743,9 @@
    'clojure.core/range
    (update (get core/table 'clojure.core/range) :arities
            #(mapv (fn [arity] (assoc arity :deferred-call {:op :range :fallback (:ret arity)})) %))
+   'clojure.core/mapv
+   {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret (t/prim :vector)
+                     :deferred-call {:op :mapv}}]}
    'clojure.core/vec
    {:t :fn :arities [{:params [t/any] :ret (t/prim :vector) :deferred-call {:op :vec}}]}
    'clojure.core/vector
@@ -13964,7 +13967,7 @@
            clojure.core/unreduced
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
-(declare ^:private partition-call ^:private deref-result ^:private vec-result)
+(declare ^:private partition-call ^:private deref-result ^:private vec-result ^:private mapv-result)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
@@ -14000,6 +14003,11 @@
     :entry-position (if (stable-collection-callable? ctx operator)
                       (checked-entry-position ctx node (name operator) (first args) (entry-reader-indices operator))
                       t/unknown)
+    :mapv (if (every? #(stable-collection-callable? ctx %)
+                      '[clojure.core/mapv clojure.core/reduce clojure.core/transient clojure.core/conj!
+                        clojure.core/persistent! clojure.core/into clojure.core/map clojure.core/apply])
+            (mapv-result ctx node (first args) (rest args))
+            t/unknown)
     :comparator (comparator-call-result ctx node target args)
     :frequencies (if (stable-frequencies? ctx)
                    (frequencies-result ctx node (first args))
@@ -17484,6 +17492,21 @@
                       :else (invoke-spread-callback ctx f callback arguments))]
         (t/with-assumption
          (assoc (length/with-bounds (coll-of :seq element) minimum maximum) :jvm-class "clojure.lang.LazySeq")
+         (or (some t/assumption sources) (t/assumption element)))))))
+
+(defn- mapv-result [ctx node callback inputs]
+  (let [sources (mapv #(eff ctx %) inputs)]
+    (cond
+      (some #{t/never} (cons callback sources)) t/never
+      (report-invalid-sequence-args! ctx 'mapv (repeat node) sources) t/unknown
+      :else
+      (let [parts (mapv #(mapping-source-summary ctx %) sources)
+            [minimum maximum] (shortest-sequence-bounds parts)
+            element (if (= 0 maximum) t/never
+                        (invoke-spread-callback ctx node callback (mapv :element parts)))]
+        (t/with-assumption
+         (assoc (length/with-bounds (coll-of :vector element) minimum maximum)
+                :jvm-class "clojure.lang.PersistentVector")
          (or (some t/assumption sources) (t/assumption element)))))))
 
 (doseq [[head kind] {'map :seq 'mapv :vector 'pmap :seq}]

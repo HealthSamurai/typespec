@@ -811,6 +811,35 @@
     (is (= ["TSP2345"] (codes result)) (pr-str (:diagnostics result)))
     (is (= "(s/coll-of string? :kind vector?)" (main/type-at result "callbacks.clj" 9 3)))))
 
+(deftest first-class-mapv-checks-the-callback-and-input-collections
+  (let [file (parse/parse-string "vector_mappings.clj" "(ns vector-mappings (:require [clojure.spec.alpha :as s]))
+(s/def ::ints (s/coll-of int? :kind vector? :min-count 1))
+(defn via-partial {:t/sig '[::ints :-> int?]} [values]
+  (let [increment (partial mapv inc)] (inc (first (increment values)))))
+(defn via-alias []
+  (let [convert mapv] (subs (first (convert name [:hello])) 1)))
+(defn several-inputs []
+  (let [convert mapv] (inc (first (convert + [1 2] [4])))))
+(defn wrong-element []
+  (let [increment (partial mapv inc)] (first (increment [\"text\"]))))
+(defn wrong-source []
+  (let [convert mapv] (convert inc 1)))
+(defn empty []
+  (let [convert mapv] (count (convert inc []))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[10 "TSP2345"] [12 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [file (parse/parse-string "mapv_rebound.clj" "(ns mapv-rebound)
+(with-redefs [clojure.core/apply (constantly [:bad])]
+  (let [convert mapv]
+    (inc (first (convert + [1] [2] [3] [4])))))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[4 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= [2 3] ((partial mapv inc) [1 2])))
+  (is (= [5] (mapv + [1 2] [4]))))
+
 (deftest first-class-vector-retains-argument-positions
   (let [file (parse/parse-string "vector_calls.clj" "(ns vector-calls (:require [clojure.spec.alpha :as s]))
 (s/def ::unknown-items (s/coll-of any? :kind vector?))

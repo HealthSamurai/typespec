@@ -398,7 +398,7 @@
 
 (deftest core-functions-without-value-signatures-have-a-located-origin
   (let [source (str "(ns example)\n"
-                    "(defn aliased [] (let [f mapv] (partial f identity)))\n"
+                    "(defn aliased [] (let [f filterv] (partial f identity)))\n"
                     "(defn composed [] (comp count clojure.core/sort))\n"
                     "(defn spread [] (partial apply =))\n"
                     "(defn opaque [f] (partial f 1))\n"
@@ -418,10 +418,10 @@
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
     (is (= (concat (repeat 3 :missing-core-function-signature) [:untyped-parameter nil]) (map :reason sites)))
-    (is (= ["clojure.core/mapv" "clojure.core/sort" "clojure.core/apply" "f" nil] (mapv :symbol sites)))
+    (is (= ["clojure.core/filterv" "clojure.core/sort" "clojure.core/apply" "f" nil] (mapv :symbol sites)))
     (is (= [2 3 4 5 nil] (mapv #(get-in % [:pos :row]) sites)))
     (is (str/includes? (main/format-diagnostic (first diagnostics))
-                       "the checker lacks a signature for clojure.core/mapv as a function value"))
+                       "the checker lacks a signature for clojure.core/filterv as a function value"))
     (is (empty? (check typed)))))
 
 (deftest partial-results-retain-a-shared-unknown-origin
@@ -429,13 +429,13 @@
         source (str "(defn invoke [x] (odd? ((partial combine x) 1)))\n"
                     "(defn shared [x] (odd? ((partial combine x x))))\n"
                     "(defn different [x y] (odd? ((partial combine x y))))\n"
-                    "(defn chain [] (comp count (partial mapv identity)))\n"
+                    "(defn chain [] (comp count (partial filterv identity)))\n"
                     "(defn bound [f] (comp count (partial f 1)))")
         typed (str "(defn render {:t/sig '[int? :-> string?]} [x] (str x))\n"
                    (-> source
                        (str/replace "[x]" "[^long x]")
                        (str/replace "[x y]" "[^long x ^long y]")
-                       (str/replace "(partial mapv identity)" "(partial render 1)")
+                       (str/replace "(partial filterv identity)" "(partial render 1)")
                        (str/replace "bound [f]" "bound {:t/sig '[[int? :-> string?] :-> any?]} [f]")))
         check (fn [text]
                 (:diagnostics (check/check-files [(parse/parse-string "example.clj" (str header text))]
@@ -450,7 +450,7 @@
     (is (= ["x" "x" "x"] (symbols 4)))
     (is (apply = (origins 4)))
     (is (= [nil "x" "y"] (symbols 5)))
-    (is (= ["clojure.core/mapv" "clojure.core/mapv"] (symbols 6)))
+    (is (= ["clojure.core/filterv" "clojure.core/filterv"] (symbols 6)))
     (is (apply = (origins 6)))
     (is (= ["f" "f"] (symbols 7)))
     (is (apply = (origins 7)))

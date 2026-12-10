@@ -12872,6 +12872,19 @@
         {:type (apply t/union (map :type steps))
          :optional? (boolean (or (seq absent) (some :optional? steps)))}))))
 
+(defn- stable-get-in-indexing? [ctx]
+  (every? #(stable-collection-callable? ctx %)
+          '[clojure.core/get-in clojure.core/get clojure.core/reduce1
+            clojure.core/seq clojure.core/first clojure.core/next clojure.core/identical?]))
+
+(defn- vector-interval-path-step [ctx members key-type]
+  (when-let [interval (jvm-index-interval ctx key-type)]
+    (when (and (not-any? :platform members) (stable-get-in-indexing? ctx))
+      (let [vectors (filter vector-member? members)]
+        {:type (apply t/union (map #(indexed-interval-read ctx % interval false t/never) vectors))
+         :optional? (boolean (or (some #(= :nil (:t %)) members)
+                                 (some #(not= :present (indexed-interval-position % interval)) vectors)))}))))
+
 (defn- computed-path-step [ctx source node key-type]
   (let [env (:env ctx)
         key-members (t/members env key-type)
@@ -12892,9 +12905,9 @@
 
       (and (some vector-member? members)
            (every? #(or (vector-member? %) (#{:nil :never} (:t %))) members))
-      (let [type (read-indexed-get ctx members key-type t/never)]
-        (when (or (not= :unknown (:t type)) (t/unknown-source type))
-          {:type type :optional? true}))
+      (let [{:keys [type] :as step} (or (vector-interval-path-step ctx members key-type)
+                                       {:type (read-indexed-get ctx members key-type t/never) :optional? true})]
+        (when (or (not= :unknown (:t type)) (t/unknown-source type)) step))
 
       (some :map-index members)
       {:type (read-map-of ctx source key-type t/never) :optional? true}
@@ -12905,9 +12918,7 @@
 (defn- guarded-vector-path-step [ctx source-node source key-node key-type]
   (when (and (seq (::index-below-count ctx))
              (contains? (::index-below-count ctx) (count-index-pair ctx source-node key-node))
-             (every? #(stable-collection-callable? ctx %)
-                     '[clojure.core/get-in clojure.core/get clojure.core/reduce1
-                       clojure.core/seq clojure.core/first clojure.core/next clojure.core/identical?]))
+             (stable-get-in-indexing? ctx))
     (let [members (t/members (:env ctx) source)]
       (when (and (some vector-member? members)
                  (every? #(or (vector-member? %) (#{:nil :never} (:t %))) members))

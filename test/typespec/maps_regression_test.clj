@@ -1345,6 +1345,30 @@
             (pr-str diagnostics))
         (is (= :unresolved-vector-path-index (get-in (last diagnostics) [:unknown-origin :reason])))))))
 
+(deftest computed-get-in-uses-index-intervals-at-each-vector-step
+  (let [file (parse/parse-string "grid.clj" "(ns grid (:require [clojure.spec.alpha :as s]))
+(defn safe {:t/sig '[(s/int-in 0 2) (s/int-in 0 2) :-> any?]} [i j]
+  (inc (get-in [[1 2] [3 4]] [i j])))
+(defn past-end {:t/sig '[(s/int-in 0 2) (s/int-in 1 3) :-> any?]} [i j]
+  (inc (get-in [[1 2] [3 4]] [i j])))
+(defn ragged {:t/sig '[(s/int-in 0 2) (s/int-in 0 2) :-> any?]} [i j]
+  (inc (get-in [[1] [3 4]] [i j])))
+(defn with-default {:t/sig '[(s/int-in 0 2) (s/int-in -1 2) :-> any?]} [i j]
+  (inc (get-in [[1 2] [3 4]] [i j] 0)))
+(defn present-nil {:t/sig '[(s/int-in 0 2) (s/int-in 0 2) :-> any?]} [i j]
+  (inc (get-in [[1 nil] [3 4]] [i j] 0)))
+(defn select-column {:t/sig '[(s/int-in 1 3) :-> any?]} [j]
+  (inc (get-in [[\"header\" 1 2]] [0 j])))
+(defn select-wrong-column {:t/sig '[(s/int-in 0 2) :-> any?]} [j]
+  (inc (get-in [[\"header\" 1 2]] [0 j])))
+(defn narrowed-offset {:t/sig '[(s/int-in 0 2) :-> any?]} [j]
+  (inc (get-in [[0 1 2]] [0 (inc j)])))")]
+    (doseq [strict-nil [false true]]
+      (let [diagnostics (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[5 "TSP2531"] [7 "TSP2531"] [11 "TSP2531"] [15 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics))))))
+
 (deftest guarded-get-in-uses-the-first-vector-index-proof
   (let [file (parse/parse-string "guarded.clj" "(ns guarded (:require [clojure.spec.alpha :as s]))
 (s/def ::index (s/int-in 0 16))

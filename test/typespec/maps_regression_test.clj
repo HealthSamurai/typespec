@@ -1621,6 +1621,28 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
 
+(deftest indexed-callback-index-stays-with-its-source-vector
+  (let [file (parse/parse-string "indexed.clj" "(ns indexed (:require [clojure.spec.alpha :as s]))
+(s/def ::numbers (s/nilable (s/coll-of int? :kind vector?)))
+(defn same-vector {:t/sig '[::numbers :-> any?]} [xs]
+  (map-indexed (fn [i _] (inc (get xs i))) xs))
+(defn same-nested {:t/sig '[::numbers :-> any?]} [xs]
+  (keep-indexed #(inc (+ (get-in xs [%1]) (first xs) %2)) xs))
+(defn shifted {:t/sig '[::numbers :-> any?]} [xs]
+  (map-indexed (fn [i _] (inc (get xs (inc i)))) xs))
+(defn different {:t/sig '[::numbers ::numbers :-> any?]} [xs other]
+  (keep-indexed (fn [i _] (inc (get xs i))) other))
+(defn rebound {:t/sig '[::numbers :-> any?]} [xs]
+  (map-indexed (fn [i _] (let [xs []] (inc (get xs i)))) xs))
+(defn recur-index {:t/sig '[::numbers :-> any?]} [xs]
+  (map-indexed (fn [i value]
+                 (if (zero? i) (recur 100 value) (inc (get xs i)))) xs))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[8 "TSP2531"] [10 "TSP2531"] [12 "TSP2531"] [15 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

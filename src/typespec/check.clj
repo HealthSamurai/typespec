@@ -1653,14 +1653,17 @@
                                (let [present (t/non-nil-leaf part)]
                                  (when-not (= t/never present) present))))))
 
+(defn- stable-counted-vector [ctx source]
+  (when-let [local (when-not (env/tag-node source) (plain-local ctx source))]
+    (let [type (local-type ctx local)
+          members (t/members (:env ctx) type)]
+      (when (and (not (t/assumption type)) (some vector-member? members)
+                 (every? #(or (= :nil (:t %)) (and (vector-member? %) (stable-count-shape? %))) members))
+        (get-in ctx [:binding-ids local])))))
+
 (defn- counted-vector-source [ctx expr]
   (when-let [source (:source (count-measurement ctx expr))]
-    (when-let [local (when-not (env/tag-node source) (plain-local ctx source))]
-      (let [type (local-type ctx local)
-            members (t/members (:env ctx) type)]
-        (when (and (not (t/assumption type)) (some vector-member? members)
-                   (every? #(or (= :nil (:t %)) (and (vector-member? %) (stable-count-shape? %))) members))
-          source)))))
+    (when (stable-counted-vector ctx source) source)))
 
 (defn- counted-vector-body [ctx source]
   (or (second (refine-path ctx source (partial guards/count-order-parts 1))) ctx))
@@ -6742,7 +6745,7 @@
 
 (declare ^:private check-return!)
 
-(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? reader-pos ::map-key-fact]} contracts]
+(defn- infer-fn-branch [ctx {:keys [params fixed rest body reader? reader-pos ::callback-lookup-fact]} contracts]
   (binding-syntax! ctx params true)
   (check-primitive-arity! ctx params fixed rest)
   (check-tag-resolution! ctx params :return)
@@ -6777,10 +6780,10 @@
                          bound))
                      (dissoc ctx ::binding-stop) fixed)
         c (cond-> c (and reader? (seq ptypes)) (bind '% (if reader-origin (get-in c [:locals '%1]) (first ptypes))))
-        c (if-let [[map-binding index evidence] map-key-fact]
+        c (if-let [[collection-binding index evidence] callback-lookup-fact]
             (let [names (cond-> [(:val (nth fixed index))] (and reader? (zero? index)) (conj '%))]
               (update c evidence (fnil into #{})
-                      (map #(vector map-binding (get-in c [:binding-ids %])) names)))
+                      (map #(vector collection-binding (get-in c [:binding-ids %])) names)))
             c)
         declared-rest (:declared-rest-arity rest)
         rest-of (when (and rest (not kwargs))
@@ -6921,31 +6924,33 @@
 
 (defn- infer-callback [ctx node expected & [options]]
   (let [[prepared-node prepared-bodies] (::callback-bodies ctx)
-        [key-callback map-binding key-index evidence] (::map-key-callback ctx)
+        [lookup-callback collection-binding parameter-index evidence] (::callback-lookup-input ctx)
         prepared (when (identical? node prepared-node) prepared-bodies)
         bodies (or (:bodies options) prepared (fn-bodies node))
         ctx (cond-> ctx
               prepared (dissoc ::callback-bodies)
-              key-callback (dissoc ::map-key-callback))
+              lookup-callback (dissoc ::callback-lookup-input))
         targets (:arities expected)
         target (first targets)
         branch (first bodies)]
-    (if (and (or (::actual-call (meta expected)) (and key-index (identical? node key-callback)))
+    (if (and (or (::actual-call (meta expected)) (and parameter-index (identical? node lookup-callback)))
              (nil? options)
              (= 1 (count bodies) (count targets))
              (or (= :fn-lit (:op node)) (not= :sym (:op (second (:children node)))))
              (nil? (:rest branch)) (nil? (:rest target))
              (= (count (:fixed branch)) (count (:params target))))
-      (let [index (or key-index 0)
+      (let [index (or parameter-index 0)
             parameter (nth (:fixed branch) index nil)
-            map-key-fact (when (and (identical? node key-callback) (= (inc index) (count (:fixed branch)))
+            lookup-fact (when (and (identical? node lookup-callback)
+                                    (or (= ::index-below-count evidence) (= (inc index) (count (:fixed branch))))
                                     (= :sym (:op parameter)) (empty? (:directives parameter))
                                     (not (env/tag-node parameter))
-                                    ;; recur can bind the callback parameter to an unrelated key.
-                                    (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
-                                              (tree-seq (comp seq :children) :children node)))
-                           [map-binding index (or evidence ::present-map-keys)])
-            branch (cond-> branch map-key-fact (assoc ::map-key-fact map-key-fact))
+                                    ;; The indexed callback was checked for recur at its call site.
+                                    (or (= ::index-below-count evidence)
+                                        (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
+                                                  (tree-seq (comp seq :children) :children node))))
+                           [collection-binding index (or evidence ::present-map-keys)])
+            branch (cond-> branch lookup-fact (assoc ::callback-lookup-fact lookup-fact))
             arity (infer-fn-branch (dissoc ctx :recur-target :load-time?) branch [target])]
         (with-meta {:t :fn :arities [arity]} {::t/dispatch true ::t/native-closure true}))
       (infer-dispatched-callback ctx node expected bodies options))))
@@ -17837,13 +17842,30 @@
                          t/unknown)
      (apply-fn-node ctx callback [index element]))))
 
-(defn- bounded-callback-index [ctx source upper]
-  (if (and (not (:guards-disabled? ctx)) (integer? upper) (<= 1 upper Long/MAX_VALUE)
-           (every? #(stable-collection-callable? ctx %)
-                   '[clojure.core/seq clojure.core/rest clojure.core/count clojure.core/int
-                     clojure.core/inc clojure.core/+ clojure.core/chunked-seq? clojure.core/chunk-first clojure.core/chunk-rest]))
-    (t/with-assumption (t/fixed-int-range 0 upper) (t/assumption source))
-    (t/prim :int)))
+(defn- bounded-callback-index [ctx source upper vector-source?]
+  (let [upper (if vector-source? (min (or upper Integer/MAX_VALUE) Integer/MAX_VALUE) upper)]
+    (if (or vector-source?
+            (and (not (:guards-disabled? ctx)) (integer? upper) (<= 1 upper Long/MAX_VALUE)
+                 (every? #(stable-collection-callable? ctx %)
+                         '[clojure.core/seq clojure.core/rest clojure.core/count clojure.core/int
+                           clojure.core/inc clojure.core/+ clojure.core/chunked-seq?
+                           clojure.core/chunk-first clojure.core/chunk-rest])))
+      (t/with-assumption (t/fixed-int-range 0 upper) (t/assumption source))
+      (t/prim :int))))
+
+(defn- vector-index-callback [ctx operator callback coll]
+  (when (and (not (:guards-disabled? ctx)) (inline-callback? ctx callback))
+    (when-let [receiver (stable-counted-vector ctx coll)]
+      (when (and (stable-collection-callable? ctx operator)
+                 (every? #(stable-collection-callable? ctx %)
+                         '[clojure.core/seq clojure.core/first clojure.core/rest clojure.core/count clojure.core/int
+                           clojure.core/inc clojure.core/+ clojure.core/< clojure.core/long clojure.core/unchecked-inc
+                           clojure.core/chunked-seq? clojure.core/chunk-first clojure.core/chunk-rest
+                           clojure.core/chunk-buffer clojure.core/chunk-append clojure.core/chunk-cons
+                           clojure.core/chunk clojure.core/cons])
+                 (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
+                           (tree-seq (comp seq :children) :children callback)))
+        (assoc (counted-vector-body ctx coll) ::callback-lookup-input [callback receiver 0 ::index-below-count])))))
 
 (declare ^:private positional-mapping)
 
@@ -17859,10 +17881,14 @@
                         (report! ctx coll "TSP2345" (str "map-indexed cannot sequence " (t/show invalid)))
                         t/unknown)
             :else (let [{:keys [lower upper element]} (mapping-source-summary ctx source)
+                        vector-ctx (when-not (= 0 upper) (vector-index-callback ctx 'clojure.core/map-indexed f coll))
+                        analysis (or vector-ctx ctx)
                         {:keys [result positions]}
-                        (when-not (= 0 upper) (positional-mapping ctx f source true))
+                        (when-not (= 0 upper) (positional-mapping analysis f source true))
                         result (or result (if (= 0 upper) (infer ctx f)
-                                               (apply-indexed-callback ctx f (bounded-callback-index ctx source upper) element)))]
+                                               (apply-indexed-callback analysis f
+                                                                       (bounded-callback-index ctx source upper (some? vector-ctx))
+                                                                       element)))]
                     (if (and (= 0 upper) (= t/never result))
                       t/never
                       (t/with-assumption
@@ -17979,12 +18005,17 @@
                   identity? (and (not indexed?) (= 'clojure.core/identity (guard-symbol ctx f))
                                  (stable-collection-callable? ctx 'clojure.core/identity)
                                  (empty? (:directives f)) (not (env/tag-node f)))
+                  vector-ctx (when (and indexed? (not= 0 upper))
+                               (vector-index-callback ctx 'clojure.core/keep-indexed f coll))
+                  analysis (or vector-ctx ctx)
                   {:keys [result positions]}
-                  (when-not (or identity? (= 0 upper)) (positional-mapping ctx f source indexed?))
+                  (when-not (or identity? (= 0 upper)) (positional-mapping analysis f source indexed?))
                   result (or result (cond
                                       (= 0 upper) (infer ctx f)
                                       identity? (do (infer ctx f) element)
-                                      indexed? (apply-indexed-callback ctx f (bounded-callback-index ctx source upper) element)
+                                      indexed? (apply-indexed-callback analysis f
+                                                                       (bounded-callback-index ctx source upper (some? vector-ctx))
+                                                                       element)
                                       :else (apply-fn-node ctx f [element])))]
               (if (and (= 0 upper) (= t/never result))
                 t/never
@@ -18248,7 +18279,7 @@
                     map-key-origin (when (#{'filter 'filterv} head) (keys-source-binding ctx coll))
                     ctx (cond-> ctx
                           (and map-key-origin (stable-collection-callable? ctx (symbol "clojure.core" (name head))))
-                          (assoc ::map-key-callback [f map-key-origin]))]
+                          (assoc ::callback-lookup-input [f map-key-origin]))]
                 (if (= 0 (:upper summary))
                   (if (= t/never (infer ctx f)) t/never (filtered-collection kind t/never 0 0))
                   (filtered-result ctx kind source (not= 'remove head) members summary
@@ -21311,7 +21342,7 @@
           map-binding (get-in ctx [:binding-ids map-local])]
       (if (and map-binding (<= 1 (count reducer-args) 2) (inline-callback? ctx step)
                (empty? (:directives step)) (not (env/tag-node step)))
-        (assoc ctx ::map-key-callback [step map-binding 1 ::truthy-map-keys])
+        (assoc ctx ::callback-lookup-input [step map-binding 1 ::truthy-map-keys])
         ctx))
     ctx))
 
@@ -21504,7 +21535,7 @@
                                 (and map-key-origin (= 'filter transformer)
                                      (stable-collection-callable? ctx 'clojure.core/into)
                                      (stable-collection-callable? ctx 'clojure.core/transduce))
-                                (assoc ::map-key-callback [(second (:children second-arg)) map-key-origin]))
+                                (assoc ::callback-lookup-input [(second (:children second-arg)) map-key-origin]))
                       input (transducer-source ctx from (eff ctx source) unwrapped-initial?)
                       output (some-> (apply-transducer context second-arg input)
                                      (assoc :node second-arg))

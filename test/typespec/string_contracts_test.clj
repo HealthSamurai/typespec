@@ -1714,3 +1714,44 @@
     (is (= [8 14 18 23]
            (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) diagnostics)))
         (pr-str diagnostics))))
+
+(deftest total-dotall-matches-remove-only-the-no-match-alternative
+  (let [file (parse/parse-string "regex_total.clj" "(ns regex-total
+  (:require [clojure.string :as str])
+  (:import [java.util.regex Pattern]))
+(defn line {:t/sig '[string? :-> string?]} [text]
+  (let [[_ indent body] (re-matches #\"(?s)([ \\t]*)(.*)\" text)]
+    (str (str/trim indent) (str/trim body))))
+(defn plain {:t/sig '[string? :-> string?]} [text]
+  (str/trim (re-matches #\"(?s).*\" text)))
+(defn compiled {:t/sig '[string? :-> string?]} [text]
+  (let [[_ body] (re-matches (Pattern/compile \"(.*)\" Pattern/DOTALL) text)]
+    (str/trim body)))
+(defn from-string {:t/sig '[string? :-> string?]} [text]
+  (let [[_ body] (re-matches (re-pattern \"(?s)(.*)\") text)]
+    (str/trim body)))
+(defn missing-dotall {:t/sig '[string? :-> string?]} [text]
+  (str/trim (re-matches #\".*\" text)))
+(defn required-prefix {:t/sig '[string? :-> string?]} [text]
+  (let [[_ body] (re-matches #\"(?s)a(.*)\" text)]
+    (str/trim body)))
+(defn optional-capture {:t/sig '[string? :-> string?]} [text]
+  (let [[_ prefix body] (re-matches #\"(?s)([a-z]+)?(.*)\" text)]
+    (str/trim prefix)))
+(defn undecided-flag {:t/sig '[boolean? string? :-> string?]} [flag text]
+  (str/trim (re-matches (if flag #\"(?s).*\" #\".*\") text)))
+(defn literal-mode {:t/sig '[string? :-> string?]} [text]
+  (str/trim (re-matches (Pattern/compile \"(?s).*\" Pattern/LITERAL) text)))
+(defn both-total {:t/sig '[boolean? string? :-> string?]} [flag text]
+  (str/trim (re-matches (if flag #\"(?s).*\" #\"(?s)(?:.*)\") text)))
+(defn nonempty-pattern {:t/sig '[string? :-> string?]} [text]
+  (str/trim (re-matches #\"(?s).+\" text)))
+(defn nil-input {:t/sig '[(clojure.spec.alpha/nilable string?) :-> string?]} [text]
+  (let [[_ body] (re-matches #\"(?s)(.*)\" text)]
+    (str/trim body)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[16 "TSP2531"] [19 "TSP2531"] [22 "TSP2531"] [24 "TSP2531"]
+                [26 "TSP2531"] [30 "TSP2531"] [32 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

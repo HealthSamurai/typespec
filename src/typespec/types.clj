@@ -89,7 +89,7 @@
 (def ^:private strip-keys
   #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class
     :iterate-seed :prefix-items :seqable-element
-    :regex-groups :regex-required-groups :java-element-class :java-element-nullness :java-element-value :java-map-classes :java-map-nullness
+    :regex-groups :regex-required-groups :regex-total? :java-element-class :java-element-nullness :java-element-value :java-map-classes :java-map-nullness
     :java-entry-fields :java-entry-items :java-element-entry-fields :java-known-args :java-generic-receiver :java-argument-bounds :java-map-content
     :java-element-upper-bound :java-map-covariant-slots :java-x509-factory?
     :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list?
@@ -238,6 +238,7 @@
     (and (= :class (:t x)) (str/starts-with? (:name x) "["))
     (join-array-length prior x)
     (not= (:regex-groups prior) (:regex-groups x)) (dissoc :regex-groups :regex-required-groups)
+    (and (:regex-total? prior) (not (:regex-total? x))) (dissoc :regex-total?)
     (and (= (:regex-groups prior) (:regex-groups x))
          (not= (:regex-required-groups prior) (:regex-required-groups x)))
     (update :regex-required-groups

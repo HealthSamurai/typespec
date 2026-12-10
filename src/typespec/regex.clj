@@ -1,5 +1,5 @@
 (ns typespec.regex
-  "Capture counts and conservative presence information for JVM regular expressions."
+  "Capture counts and conservative match information for JVM regular expressions."
   (:require [clojure.set :as set])
   (:import [java.util.regex Pattern]))
 
@@ -98,6 +98,16 @@
         (let [present (expression! 32)]
           (when (and (= @position size) (= @captures groups)) present))))))
 
+(defn- total-dotall-pattern? [^String pattern flags]
+  (when (and (<= (.length pattern) 256) (zero? (bit-and flags (bit-not Pattern/DOTALL))))
+    (let [inline? (.startsWith pattern "(?s)")]
+      (when (or inline? (= flags Pattern/DOTALL))
+        ;; Repeated character classes may consume nothing. The final DOTALL
+        ;; wildcard then matches the entire remainder, including line endings.
+        (boolean
+         (re-matches #"(?:\((?:\?:)?\[(?:[^\\\[\]]|\\[tnrfasSdDwW\\\[\]-])+\]\*\))*(?:\.\*|\((?:\?:)?\.\*\))"
+                     (if inline? (.substring pattern 4) pattern)))))))
+
 (defn capture-facts
   ([pattern] (capture-facts pattern 0))
   ([pattern flags]
@@ -106,6 +116,7 @@
            present (when (zero? (bit-and flags Pattern/COMMENTS))
                      (required-captures pattern groups))]
        (cond-> {:regex-groups groups}
-         (seq present) (assoc :regex-required-groups present)))
+         (seq present) (assoc :regex-required-groups present)
+         (total-dotall-pattern? pattern flags) (assoc :regex-total? true)))
      (catch IllegalArgumentException _ nil)
      (catch StackOverflowError _ nil))))

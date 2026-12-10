@@ -3864,7 +3864,7 @@
                                                                 :java-element-upper-bound :java-element-value :java-x509-factory? :java-list-elements
                                                                 :java-class-target :java-class-array?
                                                                 :java-empty-collection? :java-list-items :java-random-access-list? :java-factory-list?
-                                                                :regex-groups :regex-required-groups
+                                                                :regex-groups :regex-required-groups :regex-total?
                                                                 :java-map-classes :java-map-nullness :java-known-args :java-generic-receiver :java-map-content
                                                                 :java-argument-bounds
                                                                 :java-map-covariant-slots :java-write-non-null-args :java-write-argument-types
@@ -10445,10 +10445,11 @@
         (let [type (t/resolve-t (:env ctx) (quietly ctx pattern))]
           (when (= "java.util.regex.Pattern" (:name type)) type))))))
 
-(defn- regex-match-function-type [type arity pattern result-type]
+(defn- regex-match-function-type [type arity pattern result-type total?]
   (let [groups (:regex-groups pattern)]
     (if (and (some? groups) (< groups map-path-budget))
-      (let [ret (t/union t/nil-t (result-type (regex-match-type pattern)))]
+      (let [result (result-type (regex-match-type pattern))
+            ret (if total? result (t/union t/nil-t result))]
         (update type :arities
                 (fn [arities]
                   (mapv #(if (= arity (t/arity-minimum %)) (assoc % :ret ret) %) arities))))
@@ -10465,7 +10466,16 @@
                   1 (when (= 're-find operation)
                       (fresh-matcher-pattern ctx (first args) (t/resolve-t (:env ctx) (first arg-types))))
                   nil)
-        type (regex-match-function-type type arity pattern result-type)]
+        total? (and (= 're-matches operation) (:regex-total? pattern)
+                    (not (:guards-disabled? ctx))
+                    (stable-collection-callable? ctx 'clojure.core/re-matches)
+                    (let [env (:env ctx)
+                          text (eff ctx (second arg-types))
+                          present (t/remove-nil env text)]
+                      ;; A nil input throws. Keep checking the original argument below.
+                      (and (not (t/assumption text)) (not= t/never present)
+                           (= :proved (:status (t/contract-sub-result env present (t/prim :string)))))))
+        type (regex-match-function-type type arity pattern result-type total?)]
     (call-fn ctx node (str (:val head)) type args arg-types)))
 
 (doseq [head '[re-find re-matches]]
@@ -10484,7 +10494,7 @@
         source (when (= 1 (count args)) (t/resolve-t (:env ctx) (first arg-types)))
         facts (if (and (= :lit (:t source)) (string? (:val source)))
                 (regex/capture-facts (:val source))
-                (select-keys source [:regex-groups :regex-required-groups]))]
+                (select-keys source [:regex-groups :regex-required-groups :regex-total?]))]
     (cond-> ret
       (and (seq facts) (= "java.util.regex.Pattern" (:name ret))) (merge facts))))
 
@@ -12195,7 +12205,7 @@
         :else (let [test-type (infer ctx test)
                     regex-clause? (and regex? (empty? (:directives test)) (not (env/tag-node test)))
                     callable (if (and regex-clause? invoke? (not= 'clojure.core/re-seq predicate))
-                               (regex-match-function-type pred-type 2 (t/resolve-t env test-type) identity)
+                               (regex-match-function-type pred-type 2 (t/resolve-t env test-type) identity false)
                                pred-type)
                     matched (if inline?
                               (apply-fn-node ctx pred [test-type expr-type])

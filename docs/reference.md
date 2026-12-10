@@ -494,7 +494,9 @@ status 2 if the project root or an explicitly supplied source path is missing.
 `check` reports source coverage from discovery and the Clojure reader. The
 text report lists up to five files read and shows source input gaps. In
 JSON, `source-coverage` contains the number of `.clj` and `.cljc` files
-`found`, the number successfully `read`, and their paths in `files`. `gaps`
+`found`, the number successfully `read`, and their paths in `files`.
+Overlapping inputs such as `src`, `./src`, and `src/app.clj` count each
+source once. `gaps`
 identifies missed or unreadable paths, syntax errors, and errors in configured
 dependency sources. A symbolic link that cannot be followed is reported as
 `unresolved-link`. A gap includes a source `range` when available. `status`

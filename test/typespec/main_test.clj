@@ -142,10 +142,10 @@
         valid (.resolve root "src/valid.clj")
         link (.resolve root "src/linked.clj")
         target (.resolve root "outside.clj")
-        run (fn [require-complete?]
+        run (fn [require-complete? & [paths]]
               (let [status (volatile! nil)
                     output (with-out-str
-                             (vreset! status (#'main/check-cli (.toFile root) ["src"]
+                             (vreset! status (#'main/check-cli (.toFile root) (or paths ["src"])
                                                               {:json true :require-complete-sources require-complete?}
                                                               {:incremental true} nil)))]
                 [@status (json/read-str output :key-fn keyword)]))
@@ -162,7 +162,7 @@
           (is (= [0 partial] [status (:source-coverage report)]))
           (is (= {:checked 0 :reused 1} (:incremental report)))
           (is (empty? (:diagnostics report))))
-        (let [[status report] (run true)]
+        (let [[status report] (run true ["src" "./src" (str (.resolve root "src"))])]
           (is (= [1 (assoc partial :require-complete-sources true)] [status (:source-coverage report)])))
         (spit (.toFile target) "(ns linked)")
         (let [[status report] (run true)]
@@ -315,7 +315,7 @@
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
 (deftest source-paths-resolve-consistently-across-commands
-  (let [root (.toFile (Files/createTempDirectory "typespec-cli-paths" (make-array FileAttribute 0)))
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-cli-paths" (make-array FileAttribute 0))))
         file (io/file root "src/entry.clj")
         relative ["src/entry.clj"]
         absolute [(str file)]]
@@ -323,10 +323,14 @@
       (io/make-parents file)
       (spit file "(ns entry)\n(inc :x)\n")
       (let [explicit (main/run-check root absolute {})
-            overlap (main/run-check root ["src" (str file)] {})]
+            paths ["src" "./src" "src/./entry.clj" (str file)]
+            overlap (main/run-check root paths {})]
         (is (= [["src/entry.clj" "TSP2345"]] (mapv (juxt :file :code) (:diagnostics explicit))))
-        (is (= (:diagnostics explicit) (:diagnostics overlap)))
-        (is (= 1 (:files overlap))))
+        (is (= (select-keys explicit [:diagnostics :source-coverage])
+               (select-keys overlap [:diagnostics :source-coverage])
+               (select-keys (main/run-check root (reverse paths) {}) [:diagnostics :source-coverage])))
+        (is (= [1 1 ["src/entry.clj"]]
+               ((juxt :found :read :files) (:source-coverage overlap)))))
       (is (= (main/run-baseline root relative {}) (main/run-baseline root absolute {})))
       (is (= [file] (:sources (#'main/watched-inputs root absolute {}))))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"source path does not exist: missing"
@@ -334,6 +338,32 @@
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"project root is not a directory"
                             (#'main/validate-check-paths! file [])))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
+
+(deftest source-paths-keep-parents-resolved-through-links
+  (let [attrs (make-array FileAttribute 0)
+        root (.toRealPath (Files/createTempDirectory "typespec-source-parent" attrs)
+                          (make-array java.nio.file.LinkOption 0))
+        nested (.resolve root "nested")
+        destination (.resolve nested "child")
+        link (.resolve root "link")
+        alias (.resolve root "alias.clj")]
+    (try
+      (when (.supportsFileAttributeView (Files/getFileStore root) "posix")
+        (Files/createDirectories destination attrs)
+        (Files/createSymbolicLink link destination attrs)
+        (spit (.toFile (.resolve root "entry.clj")) "(ns entry) (inc 1)")
+        (spit (.toFile (.resolve nested "entry.clj")) "(ns nested.entry) (inc :bad)")
+        (let [{:keys [source-coverage diagnostics]} (main/run-check (.toFile root) ["entry.clj" "link/../entry.clj"] {})]
+          (is (= ["entry.clj" "link/../entry.clj"] (:files source-coverage)))
+          (is (= [["link/../entry.clj" "TSP2345"]] (mapv (juxt :file :code) diagnostics))))
+        (Files/createSymbolicLink alias (.resolve nested "entry.clj") attrs)
+        (let [{:keys [source-coverage diagnostics]} (main/run-check (.toFile root) ["nested" "alias.clj" "./alias.clj"] {})]
+          (is (= ["nested/entry.clj"] (:files source-coverage)))
+          (is (= [["nested/entry.clj" "TSP2345"]] (mapv (juxt :file :code) diagnostics)))))
+      (finally
+        (Files/deleteIfExists alias)
+        (Files/deleteIfExists link)
+        (doseq [entry (reverse (file-seq (.toFile root)))] (io/delete-file entry true))))))
 
 (deftest serve-reports-each-request-and-reuses-unchanged-asts
   (let [root (.toFile (Files/createTempDirectory "typespec-editor-session" (make-array FileAttribute 0)))

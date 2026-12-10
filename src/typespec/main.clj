@@ -25,22 +25,60 @@
             [typespec.project-contracts :as project-contracts]
             [typespec.source-tree :as source-tree]
             [typespec.watch :as watch])
-  (:import [java.io InputStream]
+  (:import [java.io IOException InputStream]
            [java.nio.charset StandardCharsets]
-           [java.nio.file NoSuchFileException Path]
+           [java.nio.file LinkOption NoSuchFileException Path]
            [java.util Locale])
   (:gen-class))
+
+(def ^:private follow-source-links (make-array LinkOption 0))
+
+(defn- source-path-key ^Path [^Path path]
+  (try
+    (.toRealPath path follow-source-links)
+    (catch IOException _
+      ;; A missing entry can still have a readable parent, for example a
+      ;; dangling link seen through two source roots.
+      (if-let [parent (.getParent (.toAbsolutePath path))]
+        (try
+          (.resolve (.toRealPath parent follow-source-links) (.getFileName path))
+          (catch IOException _ path))
+        path))))
+
+(defn- record-source-path [entries key path value]
+  (let [[previous] (get entries key)]
+    (if (or (nil? previous) (= path key)
+            (and (not= previous key)
+                 (let [candidate (str path)
+                       existing (str previous)]
+                   (neg? (compare [(count candidate) candidate] [(count existing) existing])))))
+      (assoc entries key [path value])
+      entries)))
+
+(defn- walk-sources [root add-source sources on-failure]
+  (source-tree/reduce-paths (.toPath (io/file root))
+                            (fn [files ^Path path directory?]
+                              (if (and (not directory?) (re-find #"\.cljc?$" (str (.getFileName path))))
+                                (add-source files path)
+                                files))
+                            sources on-failure))
 
 (defn source-files
   ([paths] (source-files paths nil))
   ([paths on-failure]
-   (let [add-source (fn [files ^Path path directory?]
-                      (if (and (not directory?) (re-find #"\.cljc?$" (str (.getFileName path))))
-                        (conj files (str path))
-                        files))]
-     (sort (reduce (fn [files path]
-                     (source-tree/reduce-paths (.toPath (io/file path)) add-source files on-failure))
-                   #{} paths)))))
+   (if (next paths)
+     (let [failures (when on-failure (volatile! {}))
+           add-source (fn [files path] (record-source-path files (source-path-key path) path nil))
+           failed (when failures
+                    (fn [path error]
+                      (vswap! failures record-source-path (source-path-key path) path error)))
+           sources (reduce #(walk-sources %2 add-source %1 failed) {} paths)]
+       (when failures
+         (doseq [[path error] (vals @failures)] (on-failure path error)))
+       (sort (map (comp str first) (vals sources))))
+     (if-let [root (first paths)]
+       (sort (walk-sources root #(conj %1 (str %2)) #{} on-failure))
+       ()))))
 
 (defn- local-file [root name]
   (let [path (io/file name)] (if (.isAbsolute path) path (io/file root name))))

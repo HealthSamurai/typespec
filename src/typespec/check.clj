@@ -6562,6 +6562,21 @@
       (apply t/union items)
       (elem-type ctx member))))
 
+(defn- counted-range-receiver [ctx head binding source]
+  (when (and (= :sym (:op binding)) (empty? (:directives binding)) (not (env/tag-node binding))
+             (= :list (:op source)) (= 2 (count (:children source)))
+             (#{'for 'doseq} head) (not (:guards-disabled? ctx))
+             (= 'range (builtin-head ctx source)))
+    (when-let [receiver (counted-vector-binding ctx (second (:children source)))]
+      (when (every? #(stable-collection-callable? ctx %)
+                    (conj '[clojure.core/range clojure.core/int? clojure.core/seq clojure.core/first
+                            clojure.core/rest clojure.core/next clojure.core/chunked-seq?
+                            clojure.core/chunk-first clojure.core/chunk-rest clojure.core/count
+                            clojure.core/int clojure.core/< clojure.core/unchecked-inc
+                            clojure.core/when-first clojure.core/cons clojure.core/concat]
+                          (symbol "clojure.core" (name head))))
+        receiver))))
+
 (defn- bind-seq-pairs [ctx head bindings & [eager?]]
   (reduce (fn [{:keys [ctx lower upper assumption] :as state} [p init]]
             (if (= :kw (:op p))
@@ -6585,12 +6600,18 @@
                     {lo :lower hi :upper element :element} (sequence-summary ctx entries comprehension-element)]
                 (if (and eager? (= t/never source))
                   (comprehension-stop lower)
-                  {:ctx (bind-pattern ctx p (t/with-assumption element (t/assumption source)))
-                   :lower (*' lower lo)
-                   :upper (cond
-                            (or (= 0 upper) (= 0 hi)) 0
-                            (and upper hi) (*' upper hi))
-                   :assumption (or assumption (t/assumption source))}))))
+                  (let [receiver (when-not (= 0 hi) (counted-range-receiver ctx head p init))
+                        element (if (and receiver (nil? (fixed-integer-bounds ctx element)))
+                                  (t/fixed-int-range 0 Integer/MAX_VALUE)
+                                  element)
+                        bound (bind-pattern ctx p (t/with-assumption element (t/assumption source)))
+                        index-id (when receiver (get-in bound [:binding-ids (:val p)]))]
+                    {:ctx (cond-> bound index-id (update ::index-below-count (fnil conj #{}) [receiver index-id]))
+                     :lower (*' lower lo)
+                     :upper (cond
+                              (or (= 0 upper) (= 0 hi)) 0
+                              (and upper hi) (*' upper hi))
+                     :assumption (or assumption (t/assumption source))})))))
           {:ctx ctx :lower 1 :upper 1}
           (partition 2 (:children bindings))))
 

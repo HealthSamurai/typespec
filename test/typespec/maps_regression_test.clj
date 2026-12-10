@@ -1547,6 +1547,27 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
 
+(deftest range-comprehensions-retain-the-source-vector-count
+  (let [file (parse/parse-string "counted_range.clj" "(ns counted-range (:require [clojure.spec.alpha :as s]))
+(s/def ::numbers (s/coll-of int? :kind vector?))
+(s/def ::rows (s/coll-of (s/coll-of string? :kind vector? :min-count 1) :kind vector?))
+(defn walked {:t/sig '[::numbers :-> any?]} [xs]
+  (for [i (range (count xs))] (inc (get xs i))))
+(defn walked-saved {:t/sig '[::rows :-> any?]} [xs]
+  (let [n (count xs)]
+    (doseq [i (range n)] (subs (get-in xs [i 0]) 0))))
+(defn unrelated {:t/sig '[::numbers ::numbers :-> any?]} [xs other]
+  (for [i (range (count other))] (inc (get xs i))))
+(defn shifted {:t/sig '[::numbers :-> any?]} [xs]
+  (for [i (range (count xs))] (inc (get xs (inc i)))))
+(defn rebound {:t/sig '[::numbers :-> any?]} [xs]
+  (for [i (range (count xs)) :let [xs (subvec xs 1)]] (inc (get xs i))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[10 "TSP2531"] [12 "TSP2531"] [14 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

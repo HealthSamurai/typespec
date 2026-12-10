@@ -594,6 +594,9 @@ after joining values from different sources.
 
 `unknown-summary` counts visible unknown diagnostics, lists their known
 origins with a `count` per location, and reports the number `unlocated`.
+`by-reason` ranks known causes by diagnostic `count` and includes the number
+of distinct `origins` per cause. The text report shows up to five causes
+when more than one is known.
 `missing-external-declarations` groups missing external Vars and `skipped-macros`
 groups skipped macros by qualified symbol when they affect more than one
 location. Each entry has a diagnostic `count` and a count of distinct

@@ -898,6 +898,14 @@
 (defn- skipped-macro-origin? [{:keys [reason symbol]}]
   (and (= :unsupported-macro reason) symbol (pos? (or (str/index-of symbol "/") -1))))
 
+(defn- origins-by-reason [origins]
+  (->> origins
+       (group-by :reason)
+       (map (fn [[reason entries]]
+              {:reason reason :count (transduce (map :count) + entries) :origins (count entries)}))
+       (sort-by (juxt (comp - :count) :reason))
+       vec))
+
 (defn- unknown-summary [diagnostics]
   (let [counts (frequencies (keep diagnostic-unknown-origin diagnostics))]
     (when (seq counts)
@@ -913,7 +921,8 @@
             skipped-macros (repeated-origin-symbols origins skipped-macro-origin?)]
         (cond-> {:diagnostics (reduce + (vals counts))
                  :unlocated (get counts unlocated-unknown 0)
-                 :origins origins}
+                 :origins origins
+                 :by-reason (origins-by-reason origins)}
           (seq declarations) (assoc :missing-external-declarations declarations)
           (seq skipped-macros) (assoc :skipped-macros skipped-macros))))))
 
@@ -946,11 +955,20 @@
     (when (> (count entries) 5)
       (println (format "  %d more %s. See --json for all groups." (- (count entries) 5) label)))))
 
-(defn- print-unknown-summary [{:keys [diagnostics unlocated origins missing-external-declarations skipped-macros]}]
+(defn- print-origin-reasons [entries]
+  (when (next entries)
+    (println "Known causes of unknown types.")
+    (doseq [{:keys [reason count origins]} (take 5 entries)]
+      (println (format "  %s  %d diagnostic(s) from %d origin(s)." (name reason) count origins)))
+    (when (> (count entries) 5)
+      (println (format "  %d more cause(s). See --json for the full breakdown." (- (count entries) 5))))))
+
+(defn- print-unknown-summary [{:keys [diagnostics unlocated origins by-reason missing-external-declarations skipped-macros]}]
   (let [repeated (filterv #(> (:count %) 1) origins)
         shown (take 5 repeated)]
     (println (format "Unknown types. %d diagnostic(s), %d known origin(s), %d diagnostic(s) with unknown origin."
                      diagnostics (count origins) unlocated))
+    (print-origin-reasons by-reason)
     (doseq [{:keys [file pos count] :as origin} shown]
       (println (format "  %s:%d:%d  %d diagnostic(s), %s" file (:row pos) (:col pos) count (unknown-description origin))))
     (when (> (count repeated) (count shown))

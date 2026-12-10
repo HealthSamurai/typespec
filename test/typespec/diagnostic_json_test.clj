@@ -219,7 +219,10 @@
         (is (= [param param external macro missing] (causes report)))
         (is (= (repeat 5 ["unknown"]) (keep #(when (:unknown-origin %) (:reasons %)) diagnostics)))
         (is (= {:diagnostics 5 :unlocated 1 :origins [(assoc param :count 2)
-                                                     (assoc external :count 1) (assoc macro :count 1)]}
+                                                     (assoc external :count 1) (assoc macro :count 1)]
+                :by-reason [{:reason "untyped-parameter" :count 2 :origins 1}
+                            {:reason "missing-extern" :count 1 :origins 1}
+                            {:reason "unsupported-macro" :count 1 :origins 1}]}
                unknown-summary))
         (is (= {:cast 0 :any 1 :ignore 0} trust (:trust filtered)))
         (is (= ["TSP7031"] (mapv :code (:diagnostics filtered))))
@@ -677,6 +680,13 @@
             declared (read-report (run {:json true} {:externs ["externs.edn"]}))]
         (is (= 6 (:diagnostics summary)))
         (is (= expected (:missing-external-declarations summary)))
+        (is (= [{:reason "missing-extern" :count 5 :origins 3}
+                {:reason "untyped-parameter" :count 1 :origins 1}]
+               (:by-reason summary)
+               (get-in sarif [:runs 0 :properties :unknown-summary :by-reason])))
+        (is (str/includes? (run {} {}) "missing-extern  5 diagnostic(s) from 3 origin(s)."))
+        (is (= [{:reason "untyped-parameter" :count 1 :origins 1}]
+               (get-in declared [:unknown-summary :by-reason])))
         (is (= [{:file "src/first.clj" :count 2} {:file "src/second.clj" :count 1}]
                (into [] (comp (filter #(= "vendor.lib/fetch" (:symbol %)))
                               (map #(select-keys % [:file :count]))) (:origins summary))))

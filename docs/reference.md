@@ -581,6 +581,9 @@ point to the receiver's missing key or value type (`missing-map-key-type` or
 An accumulator warning from `reduce` or `reduce-kv` can include a note about
 an unknown reducer return type or a stability proof that reached the analysis
 budget. When the return type's origin is known, the note points to that source.
+If loop inference reaches its iteration limit, downstream warnings can point
+to the `loop` token (`loop-analysis-budget`). Warnings that trace to that
+same loop share one origin in the summary.
 A keyword used as a callback can point to the keyword itself when its input
 type is unknown and the checker has no earlier origin (`unknown-keyword-receiver`).
 An existing input origin can also follow a keyword called through a local

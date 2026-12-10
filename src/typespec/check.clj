@@ -11321,7 +11321,9 @@
                                                  joined)))
                                          (range (count ts)) ts)]
                        (cond (= ts next-ts) ts
-                             (>= n 7) (vec (repeat (count ts) t/unknown))
+                             (>= n 7) (let [unknown (unknown-at ctx (first (:children node)) t/unknown
+                                                                 :loop-analysis-budget nil)]
+                                         (vec (repeat (count ts) unknown)))
                              :else (recur next-ts (inc n))))))))]
     (if stopped
       (infer-bound-body initial body nil)

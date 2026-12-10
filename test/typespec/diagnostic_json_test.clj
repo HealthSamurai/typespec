@@ -1697,3 +1697,37 @@
            (#'check/filter-warnings diagnostics {'TSP210-01 #{:unknown :depth}})))
     (is (= [[strict] 3]
            (#'check/filter-warnings diagnostics {'TSP210-01 :all})))))
+
+
+(deftest growing-loop-reports-the-shared-analysis-limit
+  (let [file (parse/parse-string "src/fixture.clj" "(ns fixture)
+
+(defn recursive-shape [finish?]
+  (loop [tree {:count 1 :label \"initial\"}]
+    (if finish?
+      [(inc (:count tree)) (subs (:label tree) 0)]
+      (recur {:next tree :count 2 :label \"next\"}))))
+
+(defn stable-shape [finish?]
+  (loop [tree {:count 1 :label \"initial\"}]
+    (if finish?
+      [(inc (:count tree)) (subs (:label tree) 0)]
+      (recur {:count 2 :label \"next\"}))))
+
+(defn unknown-initializer [value finish?]
+  (loop [x value]
+    (if finish?
+      (inc x)
+      (recur x))))")
+        loop-origin {:reason :loop-analysis-budget :file "src/fixture.clj"
+                     :range {:start [4 4] :end [4 8]}}]
+    (doseq [strict-nil [false true]]
+      (let [{:keys [diagnostics unknown-summary trust]}
+            (#'main/check-report (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[6 "TSP210-01"] [6 "TSP210-01"] [18 "TSP210-01"]]
+               (mapv (juxt (comp first :start :range) :code) diagnostics)))
+        (is (= [loop-origin loop-origin]
+               (mapv :unknown-origin (take 2 diagnostics))))
+        (is (= (assoc loop-origin :count 2) (first (:origins unknown-summary))))
+        (is (= :untyped-parameter (get-in (last diagnostics) [:unknown-origin :reason])))
+        (is (= {:cast 0 :any 0 :ignore 0} trust))))))

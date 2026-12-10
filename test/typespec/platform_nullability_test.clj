@@ -618,3 +618,35 @@
     (is (= [["names.clj" 5 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) diagnostics)))
         (pr-str diagnostics))))
+
+(deftest a-positive-saved-when-result-narrows-its-lexical-inputs
+  (let [file (parse/parse-string "saved_conditional.clj" "(ns saved-conditional (:require [clojure.spec.alpha :as s]
+                                [clojure.string :as str]))
+(s/def ::word (s/nilable string?))
+(defn guarded {:t/sig '[::word ::word :-> string?]} [first-part last-part]
+  (let [^String combined (when (and first-part last-part) (str first-part last-part))]
+    (if combined (str/trim last-part) \"\")))
+(defn one-test {:t/sig '[::word :-> string?]} [text]
+  (let [formatted (when text (str text))]
+    (if formatted (str/trim text) \"\")))
+(defn disjunction {:t/sig '[::word ::word :-> string?]} [first-part last-part]
+  (let [combined (when (or first-part last-part) (str first-part last-part))]
+    (if combined (str/trim last-part) \"\")))
+(defn shadowed {:t/sig '[::word ::word :-> string?]} [first-part last-part]
+  (let [combined (when last-part (str last-part))
+        last-part first-part]
+    (if combined (str/trim last-part) \"\")))
+(defn else-branch {:t/sig '[::word :-> string?]} [text]
+  (let [formatted (when text (str text))]
+    (if formatted \"\" (str/trim text))))
+(defn body-can-be-false {:t/sig '[::word boolean? :-> string?]} [text flag]
+  (let [answer (when text flag)]
+    (if answer (str/trim text) \"\")))
+(defn some-result {:t/sig '[::word :-> string?]} [text]
+  (let [answer (when text false)]
+    (if (some? answer) (str/trim text) \"\")))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[12 "TSP2531"] [16 "TSP2531"] [19 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

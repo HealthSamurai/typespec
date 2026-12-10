@@ -2458,6 +2458,19 @@
     (when-let [[_ present] (refine-path ctx source #(guards/count-parts 0 %))]
       [present ctx])))
 
+(declare ^:private local-truth-branch)
+
+(defn- require-saved-when-inputs [ctx local branch]
+  (if-let [inputs (when (and branch (::when-test-bindings ctx) (not (:guards-disabled? ctx)))
+                    (get (::when-test-bindings ctx) (get-in ctx [:binding-ids local])))]
+    (reduce-kv (fn [current input id]
+                 (when current
+                   (if (= id (get-in current [:binding-ids input]))
+                     (local-truth-branch current input true)
+                     current)))
+               branch inputs)
+    branch))
+
 (defn- some-contexts [ctx node]
   (when-let [branches
              (or (find-contexts ctx node)
@@ -2470,7 +2483,8 @@
                                             (when (t/may-be-nil-leaf? leaf) t/nil-t)])))
                  (peek-contexts ctx node))]
     (if-let [local (plain-local ctx node)]
-      (update branches 1 clear-absent-bindings local)
+      (cond-> (update branches 1 clear-absent-bindings local)
+        (::when-test-bindings ctx) (update 0 #(require-saved-when-inputs ctx local %)))
       branches)))
 
 (defn- identical-contexts [ctx a b]
@@ -2720,9 +2734,12 @@
       (if (:val test) [ctx nil] [nil ctx])
 
       local
-      (or (when (or nilable-test? (get-in ctx [:projections local]))
-            (truth-contexts ctx test))
-          [(local-truth-branch ctx local true) (local-truth-branch ctx local false)])
+      (let [branches (or (when (or nilable-test? (get-in ctx [:projections local]))
+                           (truth-contexts ctx test))
+                         [(local-truth-branch ctx local true) (local-truth-branch ctx local false)])]
+        (if (::when-test-bindings ctx)
+          (update branches 0 #(require-saved-when-inputs ctx local %))
+          branches))
 
       (#{'some? 'nil?} h)
       (if-let [branches (when (and (= 1 (count args))
@@ -6632,9 +6649,16 @@
                (not (:enclosing-source-class ctx)) (not (env/tag-node test))
                (= 'clojure.core/when (stable-proof-head ctx init))
                (not= :extern (get-in ctx [:env :vars 'clojure.core/when :source])))
-      (when-let [local (plain-local ctx test)]
-        (when-let [id (get-in ctx [:binding-ids local])]
-          [local id])))))
+      test)))
+
+(defn- when-test-bindings [ctx test]
+  (letfn [(inputs [node depth]
+            (if-let [local (when-not (env/tag-node node) (plain-local ctx node))]
+              (when-let [id (get-in ctx [:binding-ids local])]
+                [[local id]])
+              (when (and (pos? depth) (= 'clojure.core/and (stable-proof-head ctx node)))
+                (mapcat #(inputs % (dec depth)) (take 16 (args-of node))))))]
+    (not-empty (into {} (inputs test 3)))))
 
 (defn- local-size-bounds [ctx node local]
   (if (count-measurement ctx node)
@@ -6683,10 +6707,14 @@
                                        callback)))))
                   transducer (when (and defer? (not callback) (:pending-transducers ctx))
                                (capture-transducer ctx init (:pending-transducers ctx)))
-                  when-test (when (and sym (not callback) (not transducer)
-                                       (empty? (:directives p)) (not (env/tag-node p)))
+                  tag (when sym (env/tag-node p))
+                  when-test (when (and sym (not callback) (not transducer) (empty? (:directives p))
+                                       (or (nil? tag) (not (env/primitive-tag? tag))))
                               (saved-when-test ctx init))
-                  when-result (when when-test (volatile! false))
+                  when-inputs (when when-test (when-test-bindings ctx when-test))
+                  direct-when (when (and when-inputs (nil? tag) (plain-local ctx when-test))
+                                when-inputs)
+                  when-result (when direct-when (volatile! false))
                   ty (cond
                        callback (callback-local-type callback)
                        transducer (record! ctx init (:type transducer))
@@ -6699,7 +6727,7 @@
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
                   non-nil-deps (if (and when-result @when-result)
-                                 (with-meta (apply hash-map when-test) {::requires-truthy? true})
+                                 (with-meta direct-when {::requires-truthy? true})
                                  (when (and sym (#{:union :unknown} (:t ty))
                                             (empty? (:directives p)) (not (env/tag-node p)))
                                    (conditional-non-nil-dependencies ctx init)))
@@ -6721,6 +6749,7 @@
                 (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
                 captured (assoc-in [:conditions sym] captured)
                 non-nil-deps (assoc-in [::conditional-non-nil (get-in ctx' [:binding-ids sym])] non-nil-deps)
+                when-inputs (assoc-in [::when-test-bindings binding-id] when-inputs)
                 count-id (update-in [::repeated-vector-counts count-id] (fnil conj #{}) binding-id)
                 axes (assoc-in [::rectangular-vector-axes binding-id] axes)
                 axes (update ::rectangular-sizes (fnil into #{}) axes)

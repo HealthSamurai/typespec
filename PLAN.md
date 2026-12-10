@@ -100,7 +100,7 @@ are documented in the reference.
 | Destructuring rules | precise types for what the form expands into (`req!`, `get`, `select-keys`, `merge`, `dissoc`, `some-vals`) plus a syntax-level rule for messages; a differential test against the real `destructure` keeps them in sync | — |
 | Externs drafts | `typespec extern <lib>`: an agent drafts from arglists, docstrings, source and tests; `--verify` runs the library tests with `instrument` and `:ret` checks (a sample, not a proof) | — |
 
-## What already exists
+## Starting point for the original milestones
 
 | Layer | Foundation | Status |
 |---|---|---|

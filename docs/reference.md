@@ -45,7 +45,7 @@ String/1  int/2                                      ; JVM array class symbols, 
 
 In prose below, `T | nil` is shorthand for `(s/nilable T)`.
 
-**Where each form may appear.** Plain spec forms can go in `s/def` and `s/fdef` (real spec, works without Typespec). `t/` forms are type-only, so they appear only where nothing is evaluated: in a quoted `{:t/sig '...}`, in `typespec/types.edn`, and in externs.
+**Where each form may appear.** Plain spec forms can go in `s/def` and `s/fdef` (real spec, works without Typespec). Use `t/` forms in quoted `{:t/sig '...}`, namespace `.types.edn` sidecars, and externs.
 
 **Map type operators.** `t/pick` and `t/omit` select or drop declared fields and preserve their types and requiredness. `t/partial` makes top-level fields optional and preserves the type of each present value. `t/keys-of` returns the union of declared required and optional keys, or `t/never` for an empty shape. `t/get` gives the type of reading a declared field, adding `nil` for an optional key. Each operand must resolve to one declared map shape. Operators that return maps preserve the operand's open or closed key policy. These operators are supported in `:t/sig` and external EDN declarations.
 
@@ -74,7 +74,7 @@ Rules the type checker makes explicit:
 
 | What | Source | Where it is written |
 |---|---|---|
-| value of key `:ns/k` | `(s/def :ns/k T)`, or an entry in `typespec/types.edn` | alongside domain code (`specs.clj`), or type-only in EDN |
+| value of key `:ns/k` | `(s/def :ns/k T)`, or an entry in a namespace `.types.edn` sidecar | alongside domain code (`specs.clj`), or type-only in EDN |
 | entity shape | `(s/def ::patient (s/keys ...))` | same place |
 | public function signature | `s/fdef`, or type hints on every parameter and the result, or `{:t/sig '[...]}` in the `defn` attr-map | next to the function |
 | parameter types without a signature | `:pre` conditions: `(string? x)`, `(s/valid? ::spec x)` | in the function |

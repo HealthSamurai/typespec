@@ -394,7 +394,7 @@ with-tax       [:clinic/invoice number? :-> number?]   ; from the body
 | Nominal types | no (brands by convention) | records and Java classes; `t/brand` (optional) | + |
 | Runtime validation | a separate tool (zod, io-ts) | the same `s/def` validates at run time | + |
 | Mutation and variance | `readonly`, known unsound spots | persistent data is immutable. Typed atoms and volatiles are invariant | + |
-| Macros | none in the language | must be described (`:lint-as`, hooks); weaker inside custom DSLs | − |
+| Macros | none in the language | built-in rules, `:lint-as`, and `:macro-contracts` | − |
 | Dynamic code | `eval` is rare | REPL redefinition, `binding`, `resolve` are common; typed as `t/unknown` | − |
 | Data DSLs | typed builders and JSX are common | honeysql, hiccup, Integrant configs are typed as plain data, not by meaning | − |
 | Keys built at run time | template literal types | `t/unknown` or `s/map-of` | − |
@@ -411,20 +411,19 @@ The `−` rows are the honest limits. Some are permanent: the checker sees files
 Each decision has a default. Where a real project may need something else, there is an option.
 
 **1. No runtime.** Typespec adds no checks, no wrappers and no dependency. Signatures are quoted data in var metadata; escape hatches are `#_` comments that Clojure discards.
-*Option:* `:signatures :sidecar` keeps every signature in `typespec/types.edn` and leaves source files untouched.
+*Option:* put type declarations in a `.types.edn` file next to the namespace's source file. [Namespace sidecars](docs/reference.md#22-namespace-sidecars-for-type-only-declarations)
 
 **2. One type language, and it is data.** A subset of spec forms plus a few `t/` forms. The same notation is used in `s/def`, signatures, externs, error messages and JSON, so whatever the checker prints can be pasted back into code. Anything outside the subset is an error, never a silent `any?`.
 
 **3. Key = type.** A qualified key such as `:patient/id` means the same thing everywhere. This is the core idea of spec, and it is why renaming and typo detection work across a whole project.
-*Option:* declare a key in `s/def` (real spec, also usable at runtime) or type-only in `typespec/types.edn`.
+*Option:* declare a key in `s/def` for runtime validation or in a `.types.edn` sidecar for checking.
 
-**4. Signatures at boundaries, inference within.** A public function has a signature: an `s/fdef`, type hints, or `{:t/sig '[...]}`. Existing annotations come first; `t/sig` is only a shorter notation for code that has none. Bodies and private functions are inferred locally. There is no inference across call chains. This is the TypeScript model, and it is what makes checking fast and errors local.
-*Option:* `:strict false` plus a baseline file for gradual adoption: old code is not blocked, new errors are.
+**4. Signatures at boundaries, inference within.** Declare public contracts with `s/fdef`, type hints, `{:t/sig '[...]}`, or a namespace sidecar. Typespec checks bodies against those contracts and can infer an undeclared return from a known function body. That return can inform checks at its callers. Strict namespaces require declared public contracts.
+*Option:* use a baseline to account for existing errors while catching new ones. [Strictness and baselines](docs/reference.md#7-configuration)
 
 **5. Read source, do not load it.** Declarations come from the text of files. Checking a namespace does not run its top-level code, so there are no side effects and no stale registry.
 
-**6. Macros are described, not executed.** Core macros have built-in rules. Project macros are described the clj-kondo way: `:lint-as` or a small hook. An undescribed macro is an explicit `TSP7031`, and its body is `t/unknown`.
-*Option:* `:macros {:expand true}` expands unknown macros in a sandboxed worker process.
+**6. Macro checks use rules and contracts.** Core macros have built-in rules. For project macros, use `:lint-as` to reuse a rule or `:macro-contracts` to describe supported forms. A macro with no supported rule reports `TSP7031` and returns `t/unknown`. [Macro checking](docs/reference.md#macros)
 
 **7. Type hints are types.** `^String`, `^long` and `^[String]` are read as types; a fully hinted function needs no other signature. The checker reports hints that are wrong, missing or misplaced, and can insert proven hints that remove reflection. Hints are compiler input, so Typespec inserts them only through an explicit `fix`.
 

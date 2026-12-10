@@ -829,3 +829,26 @@
   (let [r (checked "(apply str [#_(t/any \"fixture\") 42])")]
     (is (empty? (codes r)) (pr-str (:diagnostics r)))
     (is (= 1 (get-in r [:trust :any])))))
+
+
+(deftest opaque-apply-spreads-respect-covered-argument-counts
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn all-counts ([] :empty) ([one] :single) ([one two & rest] :more))
+(defn no-single ([] :empty) ([one two & rest] :more))
+(defn needs-text {:t/sig '[string? & any? :-> int?]} [value & _] (count value))
+(defn all-safe [inputs] (apply all-counts inputs))
+(defn prefixed-safe [inputs] (apply no-single 1 2 inputs))
+(defn alias-safe [inputs] (let [f no-single] (apply f 1 2 inputs)))
+(defn missing-count [inputs] (apply no-single inputs))
+(defn checked-position [inputs] (apply needs-text \"prefix\" inputs))
+(defn known-text [] (apply needs-text \"prefix\" []))
+(defn known-wrong [] (apply needs-text :bad []))")]
+    (doseq [[opts expected] [[{} [8 9]]
+                             [{:strict-nil true} [8 9]]
+                             [{:strict true} [5 6 7 8 9]]]]
+      (let [issues (:diagnostics (check/check-files [file] opts))
+            spread-issues (filter #(= "TSP410-01" (:code %)) issues)]
+        (is (= expected (mapv (comp :row :pos) spread-issues))
+            (pr-str issues))
+        (is (every? #(= (if (:strict opts) :error :warning) (:severity %)) spread-issues))
+        (is (= [11] (mapv (comp :row :pos) (filter #(= "TSP2345" (:code %)) issues))))))))

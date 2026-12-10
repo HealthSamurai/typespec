@@ -13813,12 +13813,19 @@
               (and (= :lit (:t ty)) (keyword? (:val ty))) (assoc :op :kw :val (:val ty))))
           (range) items)))
 
-(defn- checkable-spread-contract? [ty]
+(defn- checkable-spread-contract? [ty prefix-count]
   (or (= :all (:t ty))
-      (some (fn [{:keys [params rest kwargs]}]
-              (or (not rest) kwargs
-                  (some #(not (#{:unknown :any} (:t %))) (conj params rest))))
-            (:arities ty))))
+      (when-let [arities (seq (:arities ty))]
+        (let [variadic (filter :rest arities)]
+          (or (some (fn [{:keys [params rest kwargs]}]
+                      (or kwargs
+                          (some #(not (#{:unknown :any} (:t %)))
+                                (cond-> params rest (conj rest)))))
+                    arities)
+              (empty? variadic)
+              (when (some #(not (:rest %)) arities)
+                (let [minimum (apply min (map t/arity-minimum variadic))]
+                  (some #(empty? (matching-arities ty %)) (range prefix-count minimum)))))))))
 
 (defn- spread-seqable? [ty]
   (case (:t ty)
@@ -14785,9 +14792,7 @@
 
           :else
           (do (when (or (:strict (:opts ctx))
-                        (and (checkable-spread-contract? ftype)
-                             ;; With a supplied callback, map accepts every remaining argument count.
-                             (not (and (= 'map constructor) (seq prefix)))))
+                        (checkable-spread-contract? ftype (count prefix)))
                 (report! ctx tail "TSP410-01" "apply cannot verify the length or positions of the final argument"
                          :severity (if (:strict (:opts ctx)) :error :warning) :reasons #{:apply-tail}))
               (or (some-> (return-type-without-arity ftype)

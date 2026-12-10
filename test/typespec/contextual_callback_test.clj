@@ -3341,3 +3341,28 @@
         (is (= [[10 "TSP2345"] [12 "TSP2345"] [15 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest inline-partial-map-checks-only-invoked-callbacks
+  (let [file (parse/parse-string "contextual.clj" "(ns contextual)
+(defn safe []
+  (let [parse-rows (partial map #(inc (:count %)))
+        alias parse-rows]
+    (inc (first (alias [{:count 1}])))))
+(defn direct-safe []
+  (inc (first ((partial map #(inc (:count %))) [{:count 1}]))))
+(defn wrong []
+  (let [parse-rows (partial map #(inc (:count %)))]
+    (first (parse-rows [{:count \"bad\"}]))))
+(defn direct-wrong []
+  (first ((partial map #(inc (:count %))) [{:count \"bad\"}])))
+(defn escaped []
+  (partial map #(inc (:count %))))
+(defn one-arg []
+  (let [xf (partial map #(inc (:count %)))]
+    (xf)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[9 "TSP2345"] [12 "TSP2345"] [14 "TSP210-01"] [16 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= ["%1" "%1"] (mapv (comp :symbol :unknown-origin) (drop 2 issues))))))))

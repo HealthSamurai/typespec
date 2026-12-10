@@ -1010,6 +1010,15 @@
                                              clojure.core/rest clojure.core/list clojure.core/deref])
            true))))
 
+(defn- stable-map? [ctx]
+  (every? #(stable-collection-callable? ctx %)
+          '[clojure.core/map clojure.core/seq clojure.core/first clojure.core/rest
+            clojure.core/cons clojure.core/chunked-seq? clojure.core/chunk-first
+            clojure.core/chunk-rest clojure.core/count clojure.core/int
+            clojure.core/chunk-buffer clojure.core/chunk-append clojure.core/chunk-cons
+            clojure.core/chunk clojure.core/< clojure.core/long clojure.core/unchecked-inc
+            clojure.core/apply clojure.core/conj clojure.core/every? clojure.core/identity]))
+
 (defn- stable-mapv? [ctx]
   (every? #(stable-collection-callable? ctx %)
           '[clojure.core/mapv clojure.core/reduce clojure.core/transient clojure.core/conj!
@@ -6347,21 +6356,24 @@
                     (t/resolve-class imports class-sym)
                     (compiler-call-return-class ctx callee (dec (count (:children node)))))))))))))
 
-(defn- inline-partial-mapv? [ctx node]
+(defn- inline-partial-mapping? [ctx node]
   (when (and (= :list (:op node)) (= 3 (count (:children node))))
     (let [[_ target callback] (:children node)]
       (and (= :sym (:op target)) (#{:list :fn-lit} (:op callback))
            (= 'partial (builtin-head ctx node)) (not (:guards-disabled? ctx))
-           (= 'clojure.core/mapv (guard-symbol ctx target))
+           (case (guard-symbol ctx target)
+             clojure.core/map (stable-map? ctx)
+             clojure.core/mapv (stable-mapv? ctx)
+             false)
            (empty? (:directives target)) (not (env/tag-node target))
            (inline-callback? ctx callback) (not (env/tag-node callback))
-           (stable-collection-callable? ctx 'clojure.core/partial) (stable-mapv? ctx)
+           (stable-collection-callable? ctx 'clojure.core/partial)
            (= 1 (count (fn-bodies callback)))
            (not-any? :directives (tree-seq (comp seq :children) :children callback))))))
 
-(defn- local-callback [ctx node & [partial-mapv?]]
-  {:ctx ctx :node node :bodies (when-not partial-mapv? (fn-bodies node))
-   :partial-mapv? partial-mapv? :types (atom {}) :checked-branches (volatile! #{})
+(defn- local-callback [ctx node & [partial-mapping?]]
+  {:ctx ctx :node node :bodies (when-not partial-mapping? (fn-bodies node))
+   :partial-mapping? partial-mapping? :types (atom {}) :checked-branches (volatile! #{})
    :case-observations (or *case-observations* (volatile! {}))
    :owns-case-observations? (nil? *case-observations*)})
 
@@ -6536,9 +6548,9 @@
                               (empty? (:directives init)))
                   callback (when defer?
                              (or (deferred-callback ctx init)
-                                 (let [partial-mapv? (inline-partial-mapv? ctx init)]
-                                   (when (or partial-mapv? (inline-callback? ctx init))
-                                     (let [callback (local-callback (dissoc ctx :pending-callbacks) init partial-mapv?)]
+                                 (let [partial-mapping? (inline-partial-mapping? ctx init)]
+                                   (when (or partial-mapping? (inline-callback? ctx init))
+                                     (let [callback (local-callback (dissoc ctx :pending-callbacks) init partial-mapping?)]
                                        (vswap! pending conj callback)
                                        callback)))))
                   transducer (when (and defer? (not callback) (:pending-transducers ctx))
@@ -6957,10 +6969,10 @@
     (::opaque-root-redefs? ctx) (assoc ::opaque-root-redefs? true)))
 
 (defn- infer-deferred-callback
-  [analysis {:keys [node active? case-observations partial-mapv? checked-branches] :as callback} expected]
+  [analysis {:keys [node active? case-observations partial-mapping? checked-branches] :as callback} expected]
   (binding [*case-observations* case-observations]
     (cond
-      partial-mapv?
+      partial-mapping?
       (let [[arity & others] (:arities expected)]
         (vswap! checked-branches conj 0)
         (infer (cond-> analysis
@@ -7000,8 +7012,8 @@
             (swap! types assoc cache-key {:expected expected :type ty :escapes escapes})))
         ty))))
 
-(defn- finish-callback! [ctx {:keys [bodies types checked-branches partial-mapv?] :as callback}]
-  (when (< (count @checked-branches) (if partial-mapv? 1 (count bodies)))
+(defn- finish-callback! [ctx {:keys [bodies types checked-branches partial-mapping?] :as callback}]
+  (when (< (count @checked-branches) (if partial-mapping? 1 (count bodies)))
     (if (empty? @types)
       (force-callback ctx callback nil)
       (infer-deferred-callback (callback-analysis-context ctx callback)
@@ -7527,16 +7539,18 @@
               (assoc :partial-target target :captured-args types)
               (update-in [:body :arities 0 :params] #(vec (drop (count args) %)))))))))
 
-(declare ^:private partial-mapv-callback-context)
+(declare ^:private partial-mapping-callback-context)
 
 (defn- partial-from-shape [ctx node shape args]
   (let [n (count args)
         fits (filterv #(or (:rest %) (<= n (count (:params %)))) (:arities shape))
         [invocation-node source-types] (::partial-invocation ctx)
-        expected (when (and (identical? node invocation-node) (= 1 n (count fits))
-                            (= :mapv (get-in (first fits) [:deferred-call :op]))
-                            (empty? (:captured-args (first fits))) (callback-node? ctx (first args)))
-                   (partial-mapv-callback-context ctx source-types))
+        expected (when (and (identical? node invocation-node) (= 1 n) (seq source-types)
+                            (callback-node? ctx (first args)))
+                   (let [[arity & others] (matching-arities shape (inc (count source-types)))
+                         operator (get-in arity [:deferred-call :op])]
+                     (when (and (empty? others) (empty? (:captured-args arity)))
+                       (partial-mapping-callback-context ctx operator source-types))))
         inputs (if expected [(infer-with-expected ctx (first args) expected)]
                    (infer-call-arguments ctx node args fits))
         candidates (mapv (fn [arity] [arity (vec (arg-problems ctx arity args inputs node))]) fits)
@@ -14251,13 +14265,7 @@
     :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
               (zipmap-result ctx (repeat node) args)
               t/unknown)
-    :map (if (every? #(stable-collection-callable? ctx %)
-                     '[clojure.core/map clojure.core/seq clojure.core/first clojure.core/rest
-                       clojure.core/cons clojure.core/chunked-seq? clojure.core/chunk-first
-                       clojure.core/chunk-rest clojure.core/count clojure.core/int
-                       clojure.core/chunk-buffer clojure.core/chunk-append clojure.core/chunk-cons
-                       clojure.core/chunk clojure.core/< clojure.core/long clojure.core/unchecked-inc
-                       clojure.core/apply clojure.core/conj clojure.core/every? clojure.core/identity])
+    :map (if (stable-map? ctx)
            (apply-map-sequences ctx node "map" (repeat node) args false)
            t/unknown)
     :filter-collection (if (stable-collection-callable? ctx operator)
@@ -17757,8 +17765,8 @@
          (assoc (length/with-bounds (coll-of :seq element) minimum maximum) :jvm-class "clojure.lang.LazySeq")
          (or (some t/assumption sources) (t/assumption element)))))))
 
-(defn- partial-mapv-callback-context [ctx inputs]
-  (when (and (seq inputs) (stable-mapv? ctx))
+(defn- partial-mapping-callback-context [ctx operator inputs]
+  (when (case operator :map (stable-map? ctx) :mapv (stable-mapv? ctx) false)
     (let [sources (mapv #(eff ctx %) inputs)]
       (when-not (some #(or (= t/never %) (unsupported-sequence-member ctx %)) sources)
         (let [parts (mapv #(mapping-source-summary ctx %) sources)]
@@ -23786,9 +23794,9 @@
             (t/with-assumption (if optional? (t/union type t/nil-t) type) (t/assumption source)))
           :else (read-key ctx source (:val h) h)))
       (not= :sym (:op h))
-      (let [partial-mapv? (inline-partial-mapv? ctx h)
-            types (when (or partial-mapv? (inline-callback? ctx h)) (mapv #(infer ctx %) args))
-            inferred (if partial-mapv?
+      (let [partial-mapping? (inline-partial-mapping? ctx h)
+            types (when (or partial-mapping? (inline-callback? ctx h)) (mapv #(infer ctx %) args))
+            inferred (if partial-mapping?
                        (infer (assoc ctx ::partial-invocation [h types]) h)
                        (infer ctx h (some-> types direct-callback-context)))
             ft (t/resolve-t (:env ctx) (eff ctx inferred))]
@@ -23800,7 +23808,7 @@
           (let [types (mapv #(infer ctx %) args)]
             (if (some #{t/never} types)
               t/never
-              (let [ft (force-callback ctx callback (direct-callback-context types (not (:partial-mapv? callback))))]
+              (let [ft (force-callback ctx callback (direct-callback-context types (not (:partial-mapping? callback))))]
                 (when *callables* (record-callable! ctx h (:val h) ft))
                 (apply-type ctx ft types node (str (:val h))))))
           (let [type (get-in ctx [:locals (:val h)])]

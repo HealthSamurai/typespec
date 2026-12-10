@@ -7160,7 +7160,7 @@
   (apply report! ctx node "TSP210-01" (str label " (" (name reason) ")")
          :severity (if (:strict (:opts ctx)) :error :warning)
          :reasons #{reason}
-         (when (and origin (#{:unknown :atom-content} reason) (not coverage/*state*)) [:unknown-origin origin])))
+         (when (and origin (#{:unknown :atom-content :unsupported-function} reason) (not coverage/*state*)) [:unknown-origin origin])))
 
 (defn- record-member? [env member]
   (or (:record member) (source-record-member? env member)))
@@ -20774,11 +20774,11 @@
                   (:layouts kept) (assoc :layouts (:layouts kept))))))))
 
       :else
-      (do (infer ctx xf)
-          (unchecked-hof! ctx xf (str (get ctx :transducer-consumer 'into)
-                                     ": transducer input and output types not checked")
-                          :unsupported-function)
-          nil))))
+      (let [type (infer ctx xf)]
+        (unchecked-hof! ctx xf (str (get ctx :transducer-consumer 'into)
+                                   ": transducer input and output types not checked")
+                        :unsupported-function (unknown-leaf-origin type))
+        nil))))
 
 (defn- ordered-transduce-vector-step? [ctx step initial]
   (let [sym (reducer-var ctx step)]

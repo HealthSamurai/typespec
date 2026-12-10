@@ -745,6 +745,28 @@
                 [:untyped-parameter "f" [6 17]] [:unknown nil nil] [nil nil nil]]
                (mapv (comp (juxt :reason :symbol #(get-in % [:range :start])) :unknown-origin) issues)))))))
 
+(deftest opaque-transducer-warnings-retain-the-construction-origin
+  (let [file (parse/parse-string "xf_origins.clj" "(ns xf-origins (:require [external.state :as ext]))
+(defn local [xf]
+  (into [] xf [1])
+  (sequence xf [2]))
+(defn external []
+  (eduction (ext/transformer) [3]))
+(defn ambiguous [p xf other]
+  (into [] (if p xf other) [1]))
+(defn typed [] (into [] (map inc) [1]))
+(defn wrong [] (into [] (map inc) [\"bad\"]))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))]
+        (is (= [[3 "TSP210-01"] [4 "TSP210-01"] [6 "TSP210-01"] [8 "TSP210-01"] [10 "TSP2345"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= (repeat 4 ["unsupported-function"]) (map :reasons (take 4 issues))))
+        (is (= [[:untyped-parameter "xf" [2 14]] [:untyped-parameter "xf" [2 14]]
+                [:missing-extern "external.state/transformer" [6 14]] [nil nil nil] [nil nil nil]]
+               (mapv (comp (juxt :reason :symbol #(get-in % [:range :start])) :unknown-origin) issues)))))))
+
 (deftest unknown-summary-groups-the-same-missing-external-declaration-across-files
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-external-summary-" (make-array java.nio.file.attribute.FileAttribute 0)))

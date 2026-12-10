@@ -817,6 +817,38 @@
            (mapv #(get-in % [:range :start]) (notes ordinary))))
     (is (= (repeat 5 "accumulator_proof.clj") (map :file (notes ordinary))))))
 
+(deftest mutable-cell-operations-retain-unique-input-origins
+  (let [source "(ns cell-origins (:require [external.state :as ext]))
+(defn untyped [p]
+  (let [counter (volatile! 0) alias (if p counter counter)]
+    (vswap! alias inc)
+    (inc @alias)))
+(defn typed {:t/sig '[(t/volatile int?) :-> int?]} [counter]
+  (vswap! counter inc)
+  (inc @counter))
+(defn wrong {:t/sig '[(t/volatile string?) :-> any?]} [counter]
+  (inc @counter))
+(defn parameter [cell] (inc @cell))
+(defn external [] (inc @(ext/cell)))
+(defn competing [p]
+  (let [counter (if p (volatile! 0) (volatile! 2))]
+    (vswap! counter inc)
+    (inc @counter)))"
+        file (parse/parse-string "cell_origins.clj" source)]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))
+            origins (mapv :unknown-origin issues)]
+        (is (= [[4 "TSP210-01"] [5 "TSP210-01"] [10 "TSP2345"] [11 "TSP210-01"]
+                [12 "TSP210-01"] [15 "TSP210-01"] [16 "TSP210-01"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [[:untyped-volatile-content nil 3] [:untyped-volatile-content nil 3] [nil nil nil]
+                [:untyped-parameter "cell" 11] [:missing-extern "external.state/cell" 12]
+                [:unknown nil nil] [:unknown nil nil]]
+               (mapv (juxt :reason :symbol #(get-in % [:range :start 0])) origins)))
+        (is (= (first origins) (second origins)))))))
+
 (deftest unknown-map-reads-retain-the-receiver-origin
   (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
         body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"

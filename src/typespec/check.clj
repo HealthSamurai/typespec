@@ -21217,7 +21217,7 @@
           (= t/never type) t/never
           content (do (cell-write! ctx init type content :volatile)
                       (typed-cell :volatile type content))
-          :else (t/class-type (t/cell-classes :volatile))))
+          :else (unknown-at ctx node (t/class-type (t/cell-classes :volatile)) :untyped-volatile-content nil)))
       (second (core-call-result ctx node)))))
 
 (defmethod special 'var-set [ctx node _]
@@ -21301,7 +21301,8 @@
           (refine-unary-result ctx ty t/unknown
                                #(or (:future-result %)
                                     (when-not (:guards-disabled? ctx) (:delay-result %))
-                                    (referenced-var-value ctx node % t/unknown))))))))
+                                    (referenced-var-value ctx node % t/unknown)
+                                    (when (t/unknown-source %) (located-unknown-result %)))))))))
 
 (defn- atom-write-contents [ctx target ty values?]
   (or (cell-contents ctx target ty :atom)
@@ -23114,7 +23115,7 @@
           t/unknown)
       (let [reference (infer ctx target)
             contents (cell-contents ctx target reference :volatile)
-            current (if (seq contents) (apply t/union contents) t/unknown)
+            current (if (seq contents) (apply t/union contents) (located-unknown-result reference))
             inputs (into [current] (map #(infer ctx %) arguments))
             expected (when (callback-node? ctx callback) (direct-callback-context inputs false))
             callable (infer ctx callback expected)

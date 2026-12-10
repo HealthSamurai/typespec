@@ -298,6 +298,8 @@
 (defn- merge-member-evidence [merged prior x]
   (cond-> merged
     (::sampled-spec (meta x)) (vary-meta assoc ::sampled-spec true)
+    (and (= :class (:t x)) (unknown-source prior) (not= (unknown-source prior) (unknown-source x)))
+    (vary-meta dissoc ::unknown-source)
     (and (:var-symbols prior) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
     (not (:var-symbols x)) (dissoc :var-symbols)
     (not= (literal-number-class prior) (literal-number-class x))

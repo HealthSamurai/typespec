@@ -5332,7 +5332,7 @@
 
 (defn- fixed-long-input-bounds [ctx input]
   (or (fixed-integer-bounds ctx input)
-      (when (= :proved (:status (t/sub-result (:env ctx) (eff ctx input) t/fixed-integer-type)))
+      (when (= :proved (:status (t/contract-sub-result (:env ctx) (eff ctx input) t/fixed-integer-type)))
         [Long/MIN_VALUE Long/MAX_VALUE])))
 
 (defn- unchecked-fixed-result [ctx operator inputs]

@@ -1477,6 +1477,26 @@
     (is (= "abc" (when (< i n) (get-in rows [i 0]))))
     (is (nil? (when (< i n) (get-in (pop rows) [i 0]))))))
 
+(deftest any-count-does-not-prove-vector-bounds
+  (let [file (parse/parse-string "unchecked_count.clj" "(ns unchecked-count (:require [clojure.spec.alpha :as s]))
+(s/def ::small (s/int-in 0 6))
+(defn valid {:t/sig '[int? int? :-> any?]} [n i]
+  (let [xs (vec (repeat n 7))]
+    (when (and (<= 0 i) (< i n)) (inc (get xs i)))))
+(defn unchecked {:t/sig '[any? int? :-> any?]} [n i]
+  (let [xs (vec (repeat n 7))]
+    (when (and (<= 0 i) (< i n)) (inc (get xs i)))))
+(defn right-extremum {:t/sig '[::small :-> ::small]} [x] (min 5 x))
+(defn opaque-extremum {:t/sig '[any? :-> int?]} [x] (min 5 x))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[8 "TSP2531"] [10 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [n 1.5 i 1]
+    (is (< i n))
+    (is (nil? (get (vec (repeat n 7)) i)))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

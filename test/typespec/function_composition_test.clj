@@ -939,3 +939,32 @@
                 [21 "TSP2345"] [23 "TSP2531"] [27 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest dissoc-as-a-value-preserves-remaining-fields
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn preserve []
+  (let [drop-key dissoc]
+    (inc (:left (drop-key {:left 1 :right \"bad\"} :right)))))
+(defn remove []
+  (let [drop-key dissoc]
+    (inc (:left (drop-key {:left 1 :right \"bad\"} :left)))))
+(defn via-partial []
+  (let [drop-key (partial dissoc {:left 1 :right \"bad\"})]
+    (inc (:left (drop-key :right)))))
+(defn via-apply []
+  (let [drop-key dissoc]
+    (inc (:left (apply drop-key {:left 1 :right \"bad\"} [:right])))))
+(defn wrong-target []
+  (let [drop-key dissoc]
+    (drop-key [:left :right] :left)))
+(defn no-target []
+  (let [drop-key dissoc] (drop-key)))
+(defn identity-arity []
+  (let [drop-key dissoc] (inc (drop-key 1))))
+(defn nil-target []
+  (let [drop-key dissoc] (nil? (drop-key nil :left))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2531"] [16 "TSP2345"] [18 "TSP2554"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

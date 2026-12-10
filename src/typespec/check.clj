@@ -4830,6 +4830,9 @@
    'clojure.core/merge-with
    {:t :fn :arities [{:params [t/unknown] :rest t/unknown :ret t/unknown
                       :deferred-call {:op :merge-with}}]}
+   'clojure.core/dissoc
+   {:t :fn :arities [{:params [t/any] :rest t/any :ret t/unknown
+                      :deferred-call {:op :dissoc}}]}
    'clojure.core/disj
    {:t :fn :arities [{:params [t/any] :ret t/unknown
                       :deferred-call {:op :unary-identity :operator 'clojure.core/disj}}
@@ -14344,6 +14347,10 @@
                          (stable-collection-callable? ctx 'clojure.core/merge-with))
                   (apply-merge-with ctx node "merge-with" [node] args false)
                   t/unknown)
+    :dissoc (if (and (not (::representative-spread? ctx))
+                     (stable-collection-callable? ctx 'clojure.core/dissoc))
+              (dissoc-call ctx node "dissoc" (repeat (count args) node) args)
+              t/unknown)
     :disj (disj-result ctx node args)
     :set-union (if (and (not (::representative-spread? ctx))
                         (stable-collection-callable? ctx 'clojure.set/union))
@@ -18921,8 +18928,9 @@
     (cond
       (and reducer (not (stable-proof-var? (:env ctx) sym))) t/unknown
       (= :ref (:t ty)) (t/resolve-t (:env ctx) ty)
-      (and reducer (if (= 'merge reducer)
-                     (and (= ty (get core/table sym)) (not (:guards-disabled? ctx)))
+      (and reducer (case reducer
+                     merge (and (= ty (get core/table sym)) (not (:guards-disabled? ctx)))
+                     dissoc (or (= :unknown (:t ty)) (= ty (get collection-callable-types sym)))
                      (= :unknown (:t ty))))
       (with-meta collection-reducer-type {::collection-reducer reducer})
       :else ty)))

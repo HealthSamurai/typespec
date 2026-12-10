@@ -56,6 +56,20 @@
   (is (= 2 ((comp inc first not-empty) [1])))
   (is (nil? ((comp not-empty vec) []))))
 
+(deftest true-and-false-predicates-have-callable-contracts
+  (let [file (parse/parse-string "boolean_predicates.clj" "(ns boolean-predicates)
+(defn direct {:t/sig '[:-> boolean?]} [] (false? nil))
+(defn indirect {:t/sig '[:-> boolean?]} []
+  (let [predicate true?] (predicate :any-value)))
+(defn composed {:t/sig '[:-> boolean?]} [] ((comp false? :flag) {:flag false}))
+(defn wrong-return [] (inc ((comp true? identity) true)))
+(defn wrong-arity [] (let [predicate false?] (predicate)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[6 "TSP2345"] [7 "TSP2554"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest unary-when-wrappers-retain-the-result-for-truthy-arguments
   (let [result (checked "(defn cast-char [value] (when value (char value)))
 (defn wrapped [value] (cast-char value))

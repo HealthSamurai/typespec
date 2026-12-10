@@ -131,6 +131,8 @@
  clojure.core/not        [any? :-> boolean?]
  clojure.core/nil?       [any? :-> boolean?]
  clojure.core/some?      [any? :-> boolean?]
+ clojure.core/false?     [any? :-> boolean?]
+ clojure.core/true?      [any? :-> boolean?]
  clojure.core/string?    [any? :-> boolean?]
  clojure.core/number?    [any? :-> boolean?]
  clojure.core/int?       [any? :-> boolean?]

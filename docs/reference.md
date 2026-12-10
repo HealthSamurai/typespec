@@ -549,6 +549,9 @@ numeric step in `get-in` reads a key from an open map.
 receiver into the callback. For a plain `map?` receiver, the diagnostic can
 point to the receiver's missing key or value type (`missing-map-key-type` or
 `missing-map-value-type`). An `s/map-of` contract can supply both types.
+An accumulator warning from `reduce` or `reduce-kv` can include a note about
+an unknown reducer return type or a stability proof that reached the analysis
+budget. When the return type's origin is known, the note points to that source.
 A keyword used as a callback can point to the keyword itself when its input
 type is unknown and the checker has no earlier origin (`unknown-keyword-receiver`).
 An existing input origin can also follow a keyword called through a local

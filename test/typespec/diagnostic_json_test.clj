@@ -782,6 +782,41 @@
         (is (= (origins 4) (origins 5)))
         (is (= {:cast 0 :any 0 :ignore 0} (:trust result)))))))
 
+(deftest accumulator-warnings-explain-the-failed-proof
+  (let [source "(ns accumulator-proof
+  (:require [clojure.spec.alpha :as s] [external.source :as ext]))
+(s/def ::numbers (s/coll-of int? :kind vector?))
+(s/def ::dictionary (s/map-of keyword? int?))
+(defn exact {:t/sig '[::numbers :-> number?]} [xs]
+  (reduce + 0 xs))
+(defn exact-kv {:t/sig '[::dictionary :-> number?]} [m]
+  (reduce-kv (fn [acc k v] (+ acc v)) 0 m))
+(defn opaque {:t/sig '[::numbers :-> any?]} [xs]
+  (reduce (fn [acc x] (ext/next-state acc x)) 0 xs))
+(defn grows {:t/sig '[::numbers :-> any?]} [xs]
+  (reduce (fn [acc x] {:prev acc :x x}) {} xs))
+(defn opaque-kv {:t/sig '[::dictionary :-> any?]} [m]
+  (reduce-kv (fn [acc k v] (ext/next-state acc k v)) 0 m))
+(defn grows-kv {:t/sig '[::dictionary :-> any?]} [m]
+  (reduce-kv (fn [acc k v] {:prev acc :k k :v v}) {} m))
+(defn ordered-opaque {:t/sig '[:-> any?]} []
+  (reduce (fn [acc x] (ext/next-state acc x)) 0 [1 :step]))"
+        file (parse/parse-string "accumulator_proof.clj" source)
+        notes (fn [issues] (mapcat :related issues))
+        options {::check/diagnostics-only true :strict-nil true}
+        ordinary (mapv main/diag->json (:diagnostics (check/check-files [file] options)))
+        strict (mapv main/diag->json (:diagnostics (check/check-files [file] (assoc options :strict true))))
+        unknown "the reducer's return type could not be established"
+        budget "the accumulator type could not be proved stable within the analysis budget"]
+    (is (= [10 12 14 16 18] (mapv #(get-in % [:range :start 0]) ordinary)) (pr-str ordinary))
+    (is (= (repeat 5 ["TSP210-01" ["accumulator"] "warning"])
+           (map (juxt :code :reasons :severity) ordinary)))
+    (is (= (mapv #(assoc % :severity "error") ordinary) strict))
+    (is (= [unknown budget unknown budget unknown] (mapv :message (notes ordinary))))
+    (is (= [[10 24] [12 11] [14 29] [16 14] [18 24]]
+           (mapv #(get-in % [:range :start]) (notes ordinary))))
+    (is (= (repeat 5 "accumulator_proof.clj") (map :file (notes ordinary))))))
+
 (deftest unknown-map-reads-retain-the-receiver-origin
   (let [header "(ns example (:require [clojure.spec.alpha :as s]))\n"
         body (str/join "\n" ["(defn get-value [m] (inc (get m \"amount\" 0)))"

@@ -18712,9 +18712,9 @@
           calls (cond-> [] empty-call? (conj []) true (conj args))
           step (probe ctx #(first (reduction-step % f (reduction-function % f calls) args)))]
       (cond
-        (t/sub-preserving-map-keys? (:env ctx) step acc) acc
-        (= :unknown (:t step)) nil
-        (= iterations 7) nil
+        (t/sub-preserving-map-keys? (:env ctx) step acc) [acc]
+        (= :unknown (:t step)) [nil step]
+        (= iterations 7) [nil :analysis-budget]
         :else (let [step (dissoc step :fresh)
                     finite-state? (and (finite-keyword-state? acc) (finite-keyword-state? step))
                     ;; Leave time to converge after widening a growing set of keyword states.
@@ -18899,12 +18899,24 @@
 (defn- ordered-inline-reducer? [ctx f arity]
   (some? (ordered-inline-branches ctx f arity)))
 
-(defn- unchecked-reduce-accumulator! [ctx f operator]
-  (if (= 'clojure.core/reduce-kv operator)
-    (unchecked-hof! ctx f "reduce-kv accumulator is not checked" :accumulator)
-    (report! ctx f "TSP210-01" "reduce accumulator is not checked"
+(defn- unchecked-reduce-accumulator! [ctx f operator failure step callable]
+  (when-not (:quiet ctx)
+    (let [message (if (= 'clojure.core/reduce-kv operator)
+                    "reduce-kv accumulator is not checked (accumulator)"
+                    "reduce accumulator is not checked")
+          budget? (= failure :analysis-budget)
+          unknown? (or (= :unknown (:t failure)) (= :unknown (:t step)))
+          site (or (when (and unknown? (not budget?))
+                     (or (unknown-leaf-origin failure) (unknown-leaf-origin step) (unknown-leaf-origin callable)))
+                   {:file (get-in ctx [:file :file]) :pos (:pos f)})
+          explanation (cond
+                        budget? "the accumulator type could not be proved stable within the analysis budget"
+                        unknown? "the reducer's return type could not be established")]
+      (apply report! ctx f "TSP210-01" message
              :severity (if (:strict (:opts ctx)) :error :warning)
-             :reasons #{:accumulator})))
+             :reasons #{:accumulator}
+             (when (and explanation (:pos site))
+               [:related [(assoc (select-keys site [:file :pos]) :message explanation)]])))))
 
 (defn- ordered-reduction-parts [ctx type]
   (let [[step stopped] (split-reduced ctx type)
@@ -18927,7 +18939,7 @@
       (let [[step early] (ordered-reduction-step ctx f acc (first remaining))]
         (when (and (#{'clojure.core/reduce 'clojure.core/reduce-kv} operator)
                    (= :unknown (:t step)))
-          (unchecked-reduce-accumulator! ctx f operator))
+          (unchecked-reduce-accumulator! ctx f operator nil step nil))
         (recur step (next remaining) (t/union stopped early))))))
 
 (defn- join-reduction-observations [observations]
@@ -19018,7 +19030,7 @@
             seed (if initial (dissoc initial :fresh) element)
             start (reduction-start ctx f (if (or (nil? initial) (finite-keyword-state? seed)) seed (widen seed)))
             empty-call? (and (not initial) may-be-empty?)
-            invariant (if repeat? (reduction-accumulator ctx f start [element] empty-call?) start)
+            [invariant failure] (if repeat? (reduction-accumulator ctx f start [element] empty-call?) [start])
             step-args [(or invariant start) element]
             calls (cond-> [] empty-call? (conj []) step? (conj step-args))
             ty (if (seq calls) (reduction-function ctx f calls) (infer ctx f))
@@ -19030,7 +19042,7 @@
         (when (or (and step? (or (nil? invariant) (= :unknown (:t step)))
                        (or (empty? (:arities ty)) (seq (matching-arities ty 2))))
                   (and empty-call? (not (or (= :all (:t ty)) (seq (:arities ty))))))
-          (unchecked-reduce-accumulator! ctx f 'clojure.core/reduce))
+          (unchecked-reduce-accumulator! ctx f 'clojure.core/reduce failure step ty))
         (t/with-assumption
          (cond
            (not step?) base
@@ -19097,7 +19109,7 @@
         empty-call? (and (not initial) (zero? lower))
         invariant (when step?
                     (if (and max-steps (<= max-steps 1)) start
-                        (reduction-accumulator ctx f start [element] empty-call?)))
+                        (first (reduction-accumulator ctx f start [element] empty-call?))))
         step-args [(or invariant start) element]
         calls (cond-> [] empty-call? (conj []) step? (conj step-args))
         ty (if (seq calls) (reduction-function ctx f calls) (infer ctx f))
@@ -19403,14 +19415,14 @@
                                                     (t/assumption ct)))
                                [:key :value])
                   start (reduction-start ctx f (widen (dissoc initial :fresh)))
-                  invariant (if repeat? (reduction-accumulator ctx f start inputs false) start)
+                  [invariant failure] (if repeat? (reduction-accumulator ctx f start inputs false) [start])
                   step-args (into [(or invariant start)] inputs)
                   ty (reduction-function ctx f [step-args])
                   [step stopped] (reduction-step ctx f ty step-args)
                   result (t/union step stopped)]
               (when (and (or (nil? invariant) (= :unknown (:t step)))
                          (or (empty? (:arities ty)) (seq (matching-arities ty 3))))
-                (unchecked-reduce-accumulator! ctx f 'clojure.core/reduce-kv))
+                (unchecked-reduce-accumulator! ctx f 'clojure.core/reduce-kv failure step ty))
               (cond
                 (nil? invariant) t/unknown
                 may-be-empty? (t/union initial result)
@@ -20606,7 +20618,7 @@
 (defn- transduce-step-plan [ctx f seed {:keys [element lower upper]} init-calls]
   (let [start (reduction-start ctx f (widen (dissoc seed :fresh)))
         repeat? (or (nil? upper) (> upper 1))
-        invariant (if repeat? (reduction-accumulator ctx f start [element] (seq init-calls)) start)
+        invariant (if repeat? (first (reduction-accumulator ctx f start [element] (seq init-calls))) start)
         args [(or invariant start) element]
         [step stopped] (probe ctx #(reduction-step % f (reduction-function % f (conj init-calls args)) args))]
     {:args args
@@ -23736,16 +23748,17 @@
          (not (pos? (compare (end pos) (end outer)))))))
 
 (defn- distinct-diagnostics [diagnostics]
-  ;; A location explaining an unknown is evidence about an existing diagnostic.
-  ;; Keep the original identity and discard attribution when proofs disagree.
+  ;; Keep diagnostic identity stable when different checks of the same source
+  ;; disagree about the cause of an unknown or a failed accumulator proof.
   (loop [pending (seq diagnostics), indices (transient {}), result (transient [])]
     (if-let [diagnostic (first pending)]
-      (let [origin (:unknown-origin diagnostic)
-            key (if origin (dissoc diagnostic :unknown-origin) diagnostic)]
+      (let [evidence-key (if (= #{:accumulator} (:reasons diagnostic)) :related :unknown-origin)
+            evidence (get diagnostic evidence-key)
+            key (if evidence (dissoc diagnostic evidence-key) diagnostic)]
         (if-some [i (get indices key)]
           (let [previous (nth result i)]
             (recur (next pending) indices
-                   (if (= origin (:unknown-origin previous)) result (assoc! result i key))))
+                   (if (= evidence (get previous evidence-key)) result (assoc! result i key))))
           (recur (next pending) (assoc! indices key (count result)) (conj! result diagnostic))))
       (persistent! result))))
 

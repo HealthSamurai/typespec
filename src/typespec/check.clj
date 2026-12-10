@@ -7288,7 +7288,9 @@
           {:kind :generic :type ty :label (parse/unparse node)}
           (if-let [shape (function-shape ctx ty)]
             {:kind :function :type shape}
-            (check-composable! ctx node ty "comp"))))))
+            (do (check-composable! ctx node ty "comp")
+                (when (unknown-leaf-origin ty)
+                  {:kind :opaque :type (located-unknown-result ty)})))))))
 
 (defn- composition-step [ctx node {:keys [kind values key index label type]} input default]
   (case kind
@@ -7344,6 +7346,7 @@
       inner
       (when-let [step (composition-stage ctx stage ty)]
         (cond
+          (= :opaque (:kind step)) (:type step)
           (and deferred? (not (unary-composition-stage? step))) (report-comp-arity! ctx stage)
           result (when-let [ret (composition-step ctx stage step result nil)] (assoc inner :ret ret))
           :else
@@ -7379,8 +7382,11 @@
                     :else (or (function-shape ctx resolved)
                               (when (return-type-without-arity resolved) resolved)
                               (check-composable! ctx right resolved "comp")))
-            composed (reduce (partial compose-shape ctx) shape stages)]
-        (if (and generic? composed)
+            composed (reduce (fn [inner stage]
+                               ;; A later stage can replace the result of the opaque call.
+                               (compose-shape ctx (when-not (= :unknown (:t inner)) inner) stage))
+                             shape stages)]
+        (if (and generic? composed (not= :unknown (:t composed)))
           ;; Instantiation checks the original parameters and result first.
           ;; The public shape carries the later stages and any partial captures.
           (assoc resolved :body composed :partial-target (or (:partial-target resolved) resolved))

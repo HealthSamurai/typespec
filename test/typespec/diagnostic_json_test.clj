@@ -667,6 +667,36 @@
            (into [] (comp (filter #(= "TSP721-01" (:code %))) (map :pos)) diagnostics)))
     (is (empty? (check typed)))))
 
+(deftest composed-results-retain-the-outermost-opaque-call-origin
+  (let [file (parse/parse-string "composed_origins.clj" "(ns composed-origins (:require [external.state :as ext]))
+(defn from-parameter [emit]
+  (inc (first (into [] (mapcat (comp emit vec)) [[1]]))))
+(defn direct []
+  (inc ((comp ext/emit vec) [1])))
+(defn inner-unknown [emit]
+  (inc ((comp vec emit) [1])))
+(defn ambiguous [emit f p]
+  (inc ((comp (if p emit f) vec) [1])))
+(defn typed []
+  (inc ((comp count vec) [1])))
+(defn wrong []
+  (subs ((comp count vec) [1]) 0))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))
+            origin (fn [d] (select-keys (:unknown-origin d) [:reason :symbol]))]
+        (is (= (concat (for [row [3 5 7 9], _ (range 2)] [row "TSP210-01"]) [[13 "TSP2345"]])
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
+            (pr-str issues))
+        (is (= [{:reason :untyped-parameter :symbol "emit"} {:reason :untyped-parameter :symbol "emit"}
+                {:reason :missing-extern-var :symbol "external.state/emit"}
+                {:reason :missing-extern-var :symbol "external.state/emit"}
+                {:reason :unknown} {:reason :untyped-parameter :symbol "emit"}
+                {:reason :unknown} {:reason :unknown} {}]
+               (mapv origin issues)))
+        (is (every? (fn [[a b]] (= (:unknown-origin a) (:unknown-origin b)))
+                    (partition 2 (take 4 issues))))))))
+
 (deftest higher-order-checks-explain-opaque-functions-and-composition-inputs
   (let [source (str/join "\n" ["(ns example)"
                                "(defn one {:t/sig '[int? :-> int?]} [x] (inc x))"

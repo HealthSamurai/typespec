@@ -552,7 +552,8 @@ the member access (`unknown-java-receiver`). It can also show when candidate
 overloads give different return types (`ambiguous-java-return`) or when a JVM
 contract is unavailable (`unresolved-java`). Known origins follow values
 through sequence element reads and key lookups. Invoking an opaque callback
-through `map`, `mapv`, or `juxt` can retain an origin in its result. A lookup in an open map
+through `map`, `mapv`, or `juxt` can retain an origin in its result. A composed
+function with a single opaque outermost stage can retain that stage's origin. A lookup in an open map
 without a known value type for the key can point to that key
 (`unknown-map-key`), including when a guard establishes that the key's value
 is present, `get` reads a known non-keyword key from a `map?` value, or a

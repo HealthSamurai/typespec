@@ -498,6 +498,8 @@ dependency sources. A symbolic link that cannot be followed is reported as
 is `partial` when there are input gaps, `empty` when the scan found no sources,
 and `complete` otherwise. SARIF carries the same summary in the run's
 `properties`. Per-expression proof coverage is available via `coverage`.
+Its report also marks skipped source paths, unreadable files, invalid UTF-8,
+and parse failures as gaps. `source-hashes` contains files decoded as valid UTF-8.
 
 Use `--require-sources` in CI. If `found` is zero, `check` exits with status
 1 and adds `require-sources: true` to the source summary. Usage errors and

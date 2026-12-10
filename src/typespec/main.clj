@@ -89,17 +89,21 @@
                                               (seq (:schema-specs externs)) (conj (entries (:schema-specs externs)))))}
       (seq (::dependency-fingerprints cfg)) (assoc :dependency-sources (::dependency-fingerprints cfg)))))
 
+(def ^:private invalid-source-encoding-message "source file is not valid UTF-8")
+
 (defn- parse-coverage-file [file]
   (try
-    (let [contents (slurp file)
-          hash (baseline/fingerprint contents)]
-      (try
-        {:file file :hash hash :source (parse/parse-string file contents)}
-        (catch Exception e
-          (let [{:keys [row col]} (ex-data e)]
-            {:file file :hash hash
-             :gap (cond-> {:file file :reason :parse-error :message (.getMessage e)}
-                    (and row col) (assoc :pos {:row row :col col :end-row row :end-col col}))}))))
+    (let [{:keys [text lossless?]} (edits/source-snapshot (edits/read-source-bytes file) nil)]
+      (if lossless?
+        (let [hash (baseline/fingerprint text)]
+          (try
+            {:file file :hash hash :source (parse/parse-string file text)}
+            (catch Exception e
+              (let [{:keys [row col]} (ex-data e)]
+                {:file file :hash hash
+                 :gap (cond-> {:file file :reason :parse-error :message (.getMessage e)}
+                        (and row col) (assoc :pos {:row row :col col :end-row row :end-col col}))}))))
+        {:file file :gap {:file file :reason :invalid-source-encoding :message invalid-source-encoding-message}}))
     (catch Exception e
       {:file file :gap {:file file :reason :unreadable-file :message (.getMessage e)}})))
 
@@ -217,7 +221,7 @@
                                (edits/source-snapshot (edits/read-source-bytes file) nil))))
               {:keys [text sha256 lossless?]} snapshot]
           (if (and require-utf8? (false? lossless?))
-            (let [message "source file is not valid UTF-8"]
+            (let [message invalid-source-encoding-message]
               (if recover?
                 (source-input-diagnostic file "TSP9006" :invalid-source-encoding message nil)
                 (throw (ex-info (str message " (" file ")") {:file file}))))
@@ -407,8 +411,7 @@
                                                                        (concat (keep :gap coverage-files)
                                                                                (for [{:keys [file pos]} (:diagnostics dependency-inputs)]
                                                                                  {:file file :pos pos :reason :unreadable-dependency-source})
-                                                                               (for [path roots :when (not (.exists path))]
-                                                                                 {:file (str path) :reason :missing-path})))))
+                                                                               (distinct @scan-gaps)))))
               {:keys [reused] :as cache-result} (when cache (::check/body-cache checked))
               res (cond-> (dissoc checked ::check/body-cache)
                     cache-result (assoc :incremental {:checked (- (count files) reused) :reused reused}))

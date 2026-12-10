@@ -3,7 +3,9 @@
             [clojure.test :refer [deftest is]]
             [typespec.check :as check]
             [typespec.main :as main]
-            [typespec.parse :as parse]))
+            [typespec.parse :as parse])
+  (:import [java.nio.file Files OpenOption]
+           [java.nio.file.attribute FileAttribute]))
 
 (defn- analyze [source & [opts]]
   (check/check-files [(parse/parse-string "src/example.cljc" source)] (assoc opts ::check/coverage true)))
@@ -198,3 +200,45 @@
         (is (= {:start [2 1] :end [2 3]} (get-in json [:expressions 0 :range]))))
       (finally
         (doseq [file (reverse (file-seq root))] (io/delete-file file))))))
+
+(deftest coverage-reports-unreadable-source-inputs
+  (let [attrs (make-array FileAttribute 0)
+        root (Files/createTempDirectory "typespec-coverage-inputs" attrs)
+        good (.resolve root "src/good.clj")
+        link (.resolve root "src/linked.clj")
+        target (.resolve root "target.clj")
+        prefix "(ns good)\n42\n;; "
+        run #(main/run-coverage (str root) ["src"] {})]
+    (try
+      (io/make-parents (.toFile good))
+      (spit (.toFile good) (str prefix "\uFFFD") :encoding "UTF-8")
+      (let [report (run)]
+        (is (:complete report))
+        (is (= ["src/good.clj"] (:files report)))
+        (is (= #{"src/good.clj"} (set (keys (:source-hashes report)))))
+        (is (= ["42"] (:types (at report 2 1)))))
+      (let [bytes (.getBytes prefix "UTF-8")
+            bad (byte-array (concat bytes [(unchecked-byte 0x80)]))]
+        (Files/write good bad (make-array OpenOption 0)))
+      (let [report (run)]
+        (is (false? (:complete report)))
+        (is (= ["src/good.clj"] (:files report)))
+        (is (empty? (:source-hashes report)))
+        (is (= [[:invalid-source-encoding "src/good.clj"]]
+               (mapv (juxt :reason :file) (:gaps report))))
+        (is (empty? (:expressions report))))
+      (spit (.toFile good) (str prefix "valid") :encoding "UTF-8")
+      (when (.supportsFileAttributeView (Files/getFileStore root) "posix")
+        (Files/createSymbolicLink link target attrs)
+        (let [report (run)]
+          (is (false? (:complete report)))
+          (is (= [[:unresolved-link "src/linked.clj"]]
+                 (mapv (juxt :reason :file) (:gaps report))))
+          (is (= ["42"] (:types (at report 2 1)))))
+        (spit (.toFile target) "(ns linked)\n18")
+        (let [report (run)]
+          (is (:complete report))
+          (is (= ["src/good.clj" "src/linked.clj"] (:files report)))))
+      (finally
+        (Files/deleteIfExists link)
+        (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file))))))

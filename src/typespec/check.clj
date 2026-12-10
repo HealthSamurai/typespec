@@ -17360,10 +17360,13 @@
       (empty? args) (infer ctx f)
       :else (or (partial-function ctx node f args) t/unknown))))
 
-(defn- mapping-source-summary [ctx source]
+(defn- sequence-source [ctx source]
   (let [members (t/members (:env ctx) source)
         normalized (apply t/union (map #(or (map-entry-sequence %) %) members))]
-    (sequence-summary ctx (t/with-assumption normalized (t/assumption source)))))
+    (t/with-assumption normalized (t/assumption source))))
+
+(defn- mapping-source-summary [ctx source]
+  (sequence-summary ctx (sequence-source ctx source)))
 
 (defmethod special 'mapcat [ctx node _]
   (let [[f & colls] (args-of node)
@@ -17934,7 +17937,7 @@
 
       (report-invalid-sequence-args! ctx 'vec args types) t/unknown
 
-      :else (sequence-with-kind ctx source :vector identity))))
+      :else (sequence-with-kind ctx (sequence-source ctx source) :vector identity))))
 
 (defmethod special 'reverse [ctx node _]
   (let [args (args-of node)

@@ -13,6 +13,22 @@
 (defn- codes [result] (mapv :code (:diagnostics result)))
 (defn- type-at [result row] (main/type-at result "sample.clj" row 1))
 
+(deftest vector-conversion-preserves-map-entries
+  (let [result (checked "(s/def ::by-name (s/map-of keyword? int? :min-count 1))
+(defn typed {:t/sig '[::by-name :-> int?]} [m]
+  (inc (val (first (vec m)))))
+(defn literal [] (inc (val (first (vec {:a 1 :b 2})))))
+(defn grouped [] (count (val (first (vec (group-by identity [:a :b]))))))
+(defn wrong-entry [] (val (first (vec [[:a 1]]))))
+(defn wrong-value [] (subs (val (first (vec {:a 1}))) 0))
+(defn empty-map [] (inc (val (first (vec {})))))")
+        issues (:diagnostics result)]
+    (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP210-01"] [9 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= 1 (val (first (vec {:a 1})))))
+  (is (thrown? ClassCastException (val (first (vec [[:a 1]]))))))
+
 (deftest explicit-row-edits-preserve-each-callers-rest-and-check-the-body
   (let [result (checked
                 "(defn stamp

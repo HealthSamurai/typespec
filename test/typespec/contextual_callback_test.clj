@@ -868,6 +868,36 @@
   (is (= {:nested {:items [4 6]}}
          (update-in {:nested {:items [1 2]}} [:nested :items] (partial mapv #(+ %1 %2)) [3 4]))))
 
+(deftest local-partial-mapv-checks-its-callback-at-each-known-invocation
+  (let [file (parse/parse-string "local_partial.clj" "(ns local-partial (:require [clojure.spec.alpha :as s]))
+(s/def ::numbers (s/coll-of int? :kind vector? :min-count 1))
+(s/def ::strings (s/coll-of string? :kind vector? :min-count 1))
+(defn valid {:t/sig '[::numbers :-> int?]} [xs]
+  (let [increment (partial mapv #(inc %)) alias increment]
+    (inc (first (alias xs)))))
+(defn valid-direct {:t/sig '[::numbers :-> int?]} [xs]
+  (inc (first ((partial mapv #(inc %)) xs))))
+(defn invalid {:t/sig '[::strings :-> any?]} [xs]
+  (let [increment (partial mapv #(inc %))]
+    (first (increment xs))))
+(defn mixed []
+  (let [increment (partial mapv #(inc %))]
+    (increment [1 2]) (increment [\"text\"])))
+(defn unused []
+  (let [increment (partial mapv #(inc %))]
+    :none))
+(defn escaped [] (let [increment (partial mapv #(inc %))] increment))
+(defn through-update []
+  (let [increment (partial mapv #(inc %))]
+    (-> {:items [1]} (update :items increment) :items first inc)))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[10 "TSP2345"] [13 "TSP2345"] [16 "TSP210-01"] [18 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues)))))
+  (let [increment (partial mapv #(inc %)) alias increment]
+    (is (= [2 3] (alias [1 2])))))
+
 (deftest first-class-vector-retains-argument-positions
   (let [file (parse/parse-string "vector_calls.clj" "(ns vector-calls (:require [clojure.spec.alpha :as s]))
 (s/def ::unknown-items (s/coll-of any? :kind vector?))

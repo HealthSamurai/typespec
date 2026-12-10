@@ -6284,9 +6284,21 @@
                     (t/resolve-class imports class-sym)
                     (compiler-call-return-class ctx callee (dec (count (:children node)))))))))))))
 
-(defn- local-callback [ctx node]
-  {:ctx ctx :node node :bodies (fn-bodies node)
-   :types (atom {}) :checked-branches (volatile! #{})
+(defn- inline-partial-mapv? [ctx node]
+  (when (and (= :list (:op node)) (= 3 (count (:children node))))
+    (let [[_ target callback] (:children node)]
+      (and (= :sym (:op target)) (#{:list :fn-lit} (:op callback))
+           (= 'partial (builtin-head ctx node)) (not (:guards-disabled? ctx))
+           (= 'clojure.core/mapv (guard-symbol ctx target))
+           (empty? (:directives target)) (not (env/tag-node target))
+           (inline-callback? ctx callback) (not (env/tag-node callback))
+           (stable-collection-callable? ctx 'clojure.core/partial) (stable-mapv? ctx)
+           (= 1 (count (fn-bodies callback)))
+           (not-any? :directives (tree-seq (comp seq :children) :children callback))))))
+
+(defn- local-callback [ctx node & [partial-mapv?]]
+  {:ctx ctx :node node :bodies (when-not partial-mapv? (fn-bodies node))
+   :partial-mapv? partial-mapv? :types (atom {}) :checked-branches (volatile! #{})
    :case-observations (or *case-observations* (volatile! {}))
    :owns-case-observations? (nil? *case-observations*)})
 
@@ -6453,10 +6465,11 @@
                               (empty? (:directives init)))
                   callback (when defer?
                              (or (deferred-callback ctx init)
-                                 (when (inline-callback? ctx init)
-                                   (let [callback (local-callback (dissoc ctx :pending-callbacks) init)]
-                                     (vswap! pending conj callback)
-                                     callback))))
+                                 (let [partial-mapv? (inline-partial-mapv? ctx init)]
+                                   (when (or partial-mapv? (inline-callback? ctx init))
+                                     (let [callback (local-callback (dissoc ctx :pending-callbacks) init partial-mapv?)]
+                                       (vswap! pending conj callback)
+                                       callback)))))
                   transducer (when (and defer? (not callback) (:pending-transducers ctx))
                                (capture-transducer ctx init (:pending-transducers ctx)))
                   when-test (when (and sym (not callback) (not transducer)
@@ -6842,14 +6855,23 @@
     (:guards-disabled? ctx) (assoc :guards-disabled? true)
     (::opaque-root-redefs? ctx) (assoc ::opaque-root-redefs? true)))
 
-(defn- infer-deferred-callback [analysis {:keys [node active? case-observations] :as callback} expected]
+(defn- infer-deferred-callback
+  [analysis {:keys [node active? case-observations partial-mapv? checked-branches] :as callback} expected]
   (binding [*case-observations* case-observations]
-    (if active?
+    (cond
+      partial-mapv?
+      (let [[arity & others] (:arities expected)]
+        (vswap! checked-branches conj 0)
+        (infer (cond-> analysis
+                 (and arity (empty? others) (not (:rest arity)) (not (:guards-disabled? analysis)))
+                 (assoc ::partial-invocation [node (:params arity)]))
+               node))
+      active?
       (do (vreset! active? true)
           (try
             (infer-callback analysis node expected callback)
             (finally (vreset! active? false))))
-      (infer-callback analysis node expected callback))))
+      :else (infer-callback analysis node expected callback))))
 
 (defn- force-callback [ctx {:keys [node types active? bodies] :as callback} expected]
   (let [analysis (callback-analysis-context ctx callback)
@@ -6877,8 +6899,8 @@
             (swap! types assoc cache-key {:expected expected :type ty :escapes escapes})))
         ty))))
 
-(defn- finish-callback! [ctx {:keys [bodies types checked-branches] :as callback}]
-  (when (< (count @checked-branches) (count bodies))
+(defn- finish-callback! [ctx {:keys [bodies types checked-branches partial-mapv?] :as callback}]
+  (when (< (count @checked-branches) (if partial-mapv? 1 (count bodies)))
     (if (empty? @types)
       (force-callback ctx callback nil)
       (infer-deferred-callback (callback-analysis-context ctx callback)
@@ -23574,8 +23596,12 @@
             (t/with-assumption (if optional? (t/union type t/nil-t) type) (t/assumption source)))
           :else (read-key ctx source (:val h) h)))
       (not= :sym (:op h))
-      (let [types (when (inline-callback? ctx h) (mapv #(infer ctx %) args))
-            ft (t/resolve-t (:env ctx) (eff ctx (infer ctx h (some-> types direct-callback-context))))]
+      (let [partial-mapv? (inline-partial-mapv? ctx h)
+            types (when (or partial-mapv? (inline-callback? ctx h)) (mapv #(infer ctx %) args))
+            inferred (if partial-mapv?
+                       (infer (assoc ctx ::partial-invocation [h types]) h)
+                       (infer ctx h (some-> types direct-callback-context)))
+            ft (t/resolve-t (:env ctx) (eff ctx inferred))]
         (call-typed-value ctx node h ft args types))
       (contains? (:locals ctx) (:val h))
       (do
@@ -23584,7 +23610,7 @@
           (let [types (mapv #(infer ctx %) args)]
             (if (some #{t/never} types)
               t/never
-              (let [ft (force-callback ctx callback (direct-callback-context types))]
+              (let [ft (force-callback ctx callback (direct-callback-context types (not (:partial-mapv? callback))))]
                 (when *callables* (record-callable! ctx h (:val h) ft))
                 (apply-type ctx ft types node (str (:val h))))))
           (let [type (get-in ctx [:locals (:val h)])]

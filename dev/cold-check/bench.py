@@ -23,7 +23,24 @@ p.add_argument("--heap", default="3072m")
 p.add_argument("--baseline-jvm-arg", action="append", default=[])
 p.add_argument("--candidate-jvm-arg", action="append", default=[])
 p.add_argument("--strict-nil", action="store_true")
+p.add_argument("--expected-reports", type=Path, help="JSON file with a reviewed sha256 and exit for each JAR")
 a = p.parse_args()
+expected_reports = None
+if a.expected_reports:
+    try:
+        expected_reports = json.loads(a.expected_reports.read_text())
+        if not isinstance(expected_reports, dict) or set(expected_reports) != {"baseline", "candidate"}:
+            raise ValueError("expected baseline and candidate entries")
+        for label, expected in expected_reports.items():
+            if not isinstance(expected, dict) or set(expected) != {"sha256", "exit"}:
+                raise ValueError(f"expected sha256 and exit for {label}")
+            digest, exit_code = expected["sha256"], expected["exit"]
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError(f"invalid SHA-256 for {label}")
+            if type(exit_code) is not int or exit_code not in (0, 1):
+                raise ValueError(f"invalid exit status for {label}")
+    except (OSError, ValueError) as error:
+        p.error(f"invalid --expected-reports: {error}")
 a.output.mkdir(parents=True, exist_ok=False)
 cp = a.classpath_file.read_text().strip() if a.classpath_file else ""
 
@@ -54,6 +71,8 @@ manifest = {
     "classpath": {p: digest_file(Path(p)) for p in cp.split(os.pathsep) if p},
     "config": digest_file(a.config) if a.config else None,
 }
+if expected_reports is not None:
+    manifest["expected_reports"] = expected_reports
 (a.output / "inputs.json").write_text(json.dumps(manifest, indent=2))
 java = shutil.which(a.java)
 version = subprocess.check_output([java, "-version"], stderr=subprocess.STDOUT, text=True)
@@ -86,11 +105,15 @@ for label in ["baseline", "candidate", "candidate", "baseline"]:
     (a.output / "runs.json").write_text(json.dumps(runs, indent=2))
     if proc.returncode not in (0, 1) or not isinstance(json.loads(data)["diagnostics"], list):
         raise ValueError(f"Invalid CLI report in {name}")
-    current = data, proc.returncode
-    if reference is None:
-        reference = current
-    if current != reference:
-        raise ValueError(f"Exit status or report differs in {name}")
+    if expected_reports is not None:
+        if {"sha256": digest, "exit": proc.returncode} != expected_reports[label]:
+            raise ValueError(f"Exit status or report differs from the reviewed result in {name}")
+    else:
+        current = data, proc.returncode
+        if reference is None:
+            reference = current
+        if current != reference:
+            raise ValueError(f"Exit status or report differs in {name}")
     print(name, round(seconds, 3), row["rss_bytes"], flush=True)
 for label in ["baseline", "candidate"]:
     print(label, statistics.median(r["seconds"] for r in runs if r["label"] == label))

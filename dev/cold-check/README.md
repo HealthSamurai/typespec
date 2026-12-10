@@ -38,6 +38,15 @@ inputs.json records the SHA-256 of every input file and classpath entry. Keep
 the absolute project root identical across builds because diagnostic IDs can
 depend on source paths. The driver requires POSIX wait4 for per-process RSS.
 
+The default comparison requires byte-for-byte reports and matching exit
+codes. For a checker change that intentionally changes the report, first
+run both JARs outside the benchmark and review the diagnostic delta.
+Pass `--expected-reports reviewed.json` with an object containing
+`baseline` and `candidate` entries, each with a lowercase `sha256` of the
+reviewed stdout and its integer `exit` status. Each ABBA observation must
+match the report and exit status for its JAR. The input manifest records
+both expectations.
+
 For phase timings build the optional Java agent against either uberjar. This
 also measures direct-linked methods. Run the same Java command shown in
 runs.json with -javaagent:/tmp/phases.jar before -cp. Keep these measurements

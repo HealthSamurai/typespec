@@ -1497,6 +1497,33 @@
     (is (< i n))
     (is (nil? (get (vec (repeat n 7)) i)))))
 
+(deftest padded-vectors-allow-the-original-size-as-an-index
+  (let [file (parse/parse-string "padded.clj" "(ns padded (:require [clojure.spec.alpha :as s]))
+(s/def ::size (s/int-in 1 20))
+(defn inclusive {:t/sig '[::size int? :-> any?]} [n i]
+  (let [xs (vec (repeat (inc n) 7))]
+    (when (and (<= 0 i) (<= i n)) (+ (get xs i) (nth xs i)))))
+(defn reverse {:t/sig '[::size int? :-> any?]} [n i]
+  (let [xs (vec (repeat (inc n) [\"ok\"]))]
+    (when (<= 0 i) (if (< n i) nil (subs (get-in xs [i 0]) 1)))))
+(defn unpadded {:t/sig '[::size int? :-> any?]} [n i]
+  (let [xs (vec (repeat n 7))]
+    (when (and (<= 0 i) (<= i n)) (inc (get xs i)))))
+(defn different {:t/sig '[::size ::size int? :-> any?]} [n m i]
+  (let [xs (vec (repeat (inc n) 7))]
+    (when (and (<= 0 i) (<= i m)) (inc (get xs i)))))
+(defn overflow {:t/sig '[int? int? :-> any?]} [n i]
+  (let [xs (vec (repeat (inc n) 7))]
+    (when (and (<= 0 i) (<= i n)) (inc (get xs i)))))
+(defn nil-item {:t/sig '[::size int? :-> any?]} [n i]
+  (let [xs (vec (repeat (inc n) nil))]
+    (when (and (<= 0 i) (<= i n)) (inc (get xs i 2)))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[11 "TSP2531"] [14 "TSP2531"] [17 "TSP2531"] [20 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

@@ -1698,18 +1698,26 @@
                   (fn [branch] (when branch (update branch ::index-below-count (fnil conj #{}) pair))))
           branches)))))
 
+(defn- repeated-vector-index-facts [ctx counts size index include-size?]
+  (when-not (or (env/tag-node size) (env/tag-node index))
+    (let [bindings (:binding-ids ctx)
+          size-id (get bindings (plain-local ctx size))
+          index-id (get bindings (plain-local ctx index))
+          padded (get counts [size-id 1])
+          receivers (if include-size? padded (concat padded (get counts [size-id 0])))]
+      (when index-id
+        (map #(vector % index-id) receivers)))))
+
 (defn- repeated-vector-count-contexts [ctx counts op a b contexts]
-  (let [[size index branch] (case op > [a b 0] <= [a b 1] < [b a 0] >= [b a 1])
-        bindings (:binding-ids ctx)
-        receivers (when-not (env/tag-node size) (get counts (get bindings (plain-local ctx size))))
-        index-id (when (and (seq receivers) (not (env/tag-node index)))
-                   (get bindings (plain-local ctx index)))]
-    (when index-id
-      (update (or contexts [ctx ctx]) branch
-              (fn [branch]
-                (when branch
-                  (update branch ::index-below-count (fnil into #{})
-                          (map #(vector % index-id) receivers))))))))
+  (let [[size index strict-branch] (case op > [a b 0] <= [a b 1] < [b a 0] >= [b a 1])
+        strict (seq (repeated-vector-index-facts ctx counts size index false))
+        inclusive (seq (repeated-vector-index-facts ctx counts index size true))
+        add-facts (fn [branch facts]
+                    (when branch (update branch ::index-below-count (fnil into #{}) facts)))]
+    (when (or strict inclusive)
+      (cond-> (or contexts [ctx ctx])
+        strict (update strict-branch add-facts strict)
+        inclusive (update (- 1 strict-branch) add-facts inclusive)))))
 
 (defn- split-below-fixed [cutoff]
   (let [below (t/fixed-int-range Long/MIN_VALUE cutoff)]
@@ -2675,10 +2683,10 @@
 
       (and (#{'< '<= '> '>=} h) (= 2 (count args))
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
-      (let [contexts (count-order-contexts ctx h a b)]
+      (let [contexts (or (count-order-contexts ctx h a b) (fixed-order-contexts ctx h a b))]
         (or (when-let [counts (::repeated-vector-counts ctx)]
               (repeated-vector-count-contexts ctx counts h a b contexts))
-            contexts (fixed-order-contexts ctx h a b) [ctx ctx]))
+            contexts [ctx ctx]))
 
       (and (= 'contains? h) (= 2 (count args)))
       (or (presence-contexts ctx a b) (membership-contexts ctx a b) [ctx ctx])
@@ -6458,9 +6466,17 @@
                  (= 'repeat (builtin-head ctx source)) (not (env/tag-node size))
                  (every? #(stable-collection-callable? ctx %)
                          '[clojure.core/vec clojure.core/repeat clojure.core/vector?]))
-        (when-let [local (plain-local ctx size)]
-          (when (fixed-long-input-bounds ctx (local-type ctx local))
-            (get-in ctx [:binding-ids local])))))))
+        (let [[operator argument] (:children size)
+              padded? (and (= :list (:op size)) (= 2 (count (:children size)))
+                           (empty? (:directives size)) (empty? (:directives operator))
+                           (not (env/tag-node operator)) (not (env/tag-node argument))
+                           (= 'clojure.core/inc (guard-symbol ctx operator))
+                           (stable-collection-callable? ctx 'clojure.core/inc))
+              local (plain-local ctx (if padded? argument size))]
+          (when-let [[_ upper] (when local (fixed-long-input-bounds ctx (local-type ctx local)))]
+            (when (or (not padded?) (< upper Long/MAX_VALUE))
+              (when-let [binding (get-in ctx [:binding-ids local])]
+                [binding (if padded? 1 0)]))))))))
 
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]

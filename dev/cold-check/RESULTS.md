@@ -2377,3 +2377,32 @@ strict nil respectively. A separate Metabase default series with
 the allocation agent measured 18.65 → 18.41 GiB. Both candidate
 allocation estimates were lower than both controls. The combined
 build with the string reader also matched all four reports and exits.
+
+### Parallel GC with a 2 GiB heap
+
+An isolated collector comparison used the `d94e4ad` JAR with 2304
+MiB on both sides. Switching to Parallel GC moved Metabase peak RSS
+from 2170.7 to 1564.0 MiB in default mode and from 2170.4 to 1565.4
+MiB in strict nil. The wall medians were 17.052 → 16.800 s and
+17.028 → 17.380 s. On data.json, peak RSS fell by 43–47 MiB and the
+wall medians differed by at most 0.007 s. All four reports and exit
+codes matched.
+
+The direct comparison used the published `d24cacd` JAR on both
+sides with Corretto 26. The control used a 3072 MiB maximum heap
+and the default collector. The candidate used `-Xmx2048m` and
+`-XX:+UseParallelGC`. All sixteen report hashes and exit statuses
+matched the verified corpora. The standalone `java -jar` command
+with those settings also matched the paired fixture report.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) | CPU (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 17.639 → 17.263 | 2661.9 → 1493.3 | 88.41 → 88.75 |
+| Metabase | Strict nil | 17.985 → 18.409 | 2673.3 → 1507.9 | 86.74 → 87.09 |
+| data.json 2.5.2 | Default | 1.624 → 1.685 | 268.6 → 237.0 | 5.55 → 5.62 |
+| data.json 2.5.2 | Strict nil | 1.766 → 1.707 | 283.9 → 243.5 | 6.11 → 5.81 |
+
+Metabase peak RSS fell by about 44% in each mode. The default
+control observations ranged from 17.105 to 18.172 s. The results
+establish the memory savings on these inputs. Strict-nil wall time
+increased by 0.424 s in this comparison.

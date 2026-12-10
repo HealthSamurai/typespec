@@ -107,6 +107,16 @@ java -jar typespec.jar check --root path/to/project src \
 For an intentionally empty check, use `:paths []` in `typespec.edn` and run
 `check` with the default source options. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
+For a CI job with a smaller memory budget, pass the heap limit and garbage
+collector settings before `-jar`. On the pinned Metabase checkout, this
+profile brought peak RSS to about 1.5 GiB in both nil modes.
+[Measured time and memory](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
+
+```sh
+java -Xmx2048m -XX:+UseParallelGC -jar typespec.jar check --root path/to/project src \
+  --require-sources --require-complete-sources --json
+```
+
 Use the origin notes on `TSP210-01` to find where a parameter needs a type,
 a dependency needs a declaration, or a skipped macro needs a checker rule.
 The summary groups warnings by origin and ranks missing external declarations

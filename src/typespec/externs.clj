@@ -100,6 +100,18 @@
                       {:code "TSP711-01" :reason :extern-clojure-mismatch})))
     bundle))
 
+(defn- locate-unknown-return [type file pos sym]
+  (let [path (if (= :all (:t type)) [:body :arities] [:arities])
+        origin (cond-> {:reason :unknown-extern-return :file (str file) :symbol (str sym)}
+                 pos (assoc :pos pos))]
+    (update-in type path
+               (fn [arities]
+                 (mapv (fn [{:keys [ret] :as arity}]
+                         (if (and (= :unknown (:t ret)) (contains? (t/unknown-origins ret) :explicit-unknown))
+                           (assoc arity :ret (t/with-unknown-source ret origin))
+                           arity))
+                       arities)))))
+
 (defn load-contracts
   "Reads namespace sidecars, explicit files and :extern-resources without loading namespaces or
   evaluating forms. Resource names must be relative slash-separated names, without dot
@@ -171,7 +183,9 @@
                                     (let [callable (if (= :all (:t ty)) (:body ty) ty)]
                                       (when-not (and (= :fn (:t callable)) (seq (:arities callable)))
                                         (throw (ex-info "extern var must have a callable signature" {:pos value-pos})))))
-                                ty (cond-> ty (and (symbol? k) (= :fn (:t ty))) (dissoc :ret))
+                                ty (cond-> ty
+                                     (symbol? k) (locate-unknown-return f key-pos k)
+                                     (and (symbol? k) (= :fn (:t ty))) (dissoc :ret))
                                 bucket (if (symbol? k) :vars :specs)
                                 old (get-in acc [bucket k])
                                 builtin? (and (symbol? k) (or (= "clojure.core" (namespace k)) (contains? core/table k)))]

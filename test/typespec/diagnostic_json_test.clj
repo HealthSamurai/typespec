@@ -1770,3 +1770,46 @@
         (is (str/includes? (run {} {}) "Skipped 3 macro call(s).\n  labels/label  2 call(s) in 2 file(s)."))
         (is (every? #(and (nil? (:macro-coverage %)) (empty? (:diagnostics %))) [silent declared])))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest explicit-unknown-extern-results-point-to-the-contract
+  (let [root (str (.toFile (java.nio.file.Files/createTempDirectory
+                            "typespec-unknown-extern-" (make-array java.nio.file.attribute.FileAttribute 0))))
+        source (io/file root "src/client.clj")
+        contract (io/file root "vendor.edn")
+        display {:externs ["vendor.edn"]}
+        run (fn [flags opts] (with-out-str (#'main/check-cli root ["src"] flags opts nil)))
+        at {:reason "unknown-extern-return" :file "vendor.edn" :symbol "vendor.math/read-num"}]
+    (try
+      (io/make-parents source)
+      (spit source (str "(ns client (:require [vendor.math :as vendor]))\n"
+                        "(inc (vendor/read-num 1))\n"
+                        "(inc (vendor/read-num 1 2))\n"
+                        "(inc (+ 1 (vendor/read-num 1 2)))"))
+      (spit contract "{vendor.math/read-num ([int? :-> int?] [int? int? :-> t/unknown])}")
+      (let [output (run {:json true} display)
+            report (json/read-str output :key-fn keyword)
+            diagnostics (:diagnostics report)]
+        (is (= [[3 "TSP210-01"] [4 "TSP210-01"] [4 "TSP210-01"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) diagnostics)))
+        (is (= (repeat 3 at) (map :unknown-origin diagnostics)))
+        (is (= {:diagnostics 3 :unlocated 0 :origins [(assoc at :count 3)]
+                :by-reason [{:reason "unknown-extern-return" :count 3 :origins 1}]}
+               (:unknown-summary report)))
+        (is (= {:cast 0 :any 0 :ignore 0} (:trust report)))
+        (is (str/includes? (run {} display)
+                           "vendor.edn  3 diagnostic(s), the declaration of vendor.math/read-num leaves its return type unknown"))
+        (let [filtered (json/read-str (run {:json true} (assoc display :suppress-warnings {'TSP210-01 #{:unknown}}))
+                                      :key-fn keyword)]
+          (is (empty? (:diagnostics filtered)))
+          (is (nil? (:unknown-summary filtered))))
+        (spit contract "{vendor.math/read-num ([int? :-> int?] [int? int? :-> int?])}")
+        (is (empty? (:diagnostics (json/read-str (run {:json true} display) :key-fn keyword)))))
+      (let [owned (io/file root "src/vendor/math.clj")]
+        (io/make-parents owned)
+        (spit owned "(ns vendor.math) (defn read-num ([x] x) ([x y] (+ x y)))")
+        (spit (io/file root "src/vendor/math.types.edn")
+              "\n{vendor.math/read-num ([int? :-> int?] [int? int? :-> t/unknown])}")
+        (let [report (json/read-str (run {:json true} {}) :key-fn keyword)]
+          (is (= (repeat 3 (assoc at :file "src/vendor/math.types.edn" :range {:start [2 2] :end [2 22]}))
+                 (map :unknown-origin (:diagnostics report))))))
+      (finally (doseq [item (reverse (file-seq (io/file root)))] (.delete item))))))

@@ -548,7 +548,10 @@ in a `deftype` or
 (`unknown-instance-field`). The checker can also trace a call with no available
 declaration or callable type (`missing-extern`, `missing-contract`,
 `unresolved-call`), an external Var reference with no available declaration
-(`missing-extern-var`), or a skipped macro (`unsupported-macro`). A standard
+(`missing-extern-var`), or a skipped macro (`unsupported-macro`). An external
+contract with an explicit `t/unknown` return type points to its declaration
+(`unknown-extern-return`). The origin includes the contract file or classpath
+resource and, for a namespace sidecar, the position of the declared Var. A standard
 function with a direct call rule can report `missing-core-function-signature`
 when its use as a value requires a signature the checker lacks. For a Var
 defined in the checked source, an unknown value or call result can point to its initializer

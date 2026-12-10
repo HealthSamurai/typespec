@@ -699,6 +699,7 @@
     :java-object-parameter (str "the JVM parameter " symbol " is declared as Object")
     :missing-extern (str "external call " symbol " has no type declaration")
     :missing-extern-var (str "external Var " symbol " has no type declaration")
+    :unknown-extern-return (str "the declaration of " symbol " leaves its return type unknown")
     :missing-spec-definition (str "the checker has no definition for spec " symbol)
     :missing-core-function-signature (str "the checker lacks a signature for " symbol " as a function value")
     :missing-multimethod-signature (str "multimethod " symbol " has no available callable signature")
@@ -1047,7 +1048,8 @@
                      diagnostics (count origins) unlocated))
     (print-origin-reasons by-reason)
     (doseq [{:keys [file pos count] :as origin} shown]
-      (println (format "  %s:%d:%d  %d diagnostic(s), %s" file (:row pos) (:col pos) count (unknown-description origin))))
+      (let [location (if pos (str file ":" (:row pos) ":" (:col pos)) file)]
+        (println (format "  %s  %d diagnostic(s), %s" location count (unknown-description origin)))))
     (when (> (count repeated) (count shown))
       (println (format "  %d more repeated origin(s). See --json for all groups." (- (count repeated) (count shown)))))
     (print-origin-symbols missing-external-declarations "Missing declarations for external Vars used in multiple locations."

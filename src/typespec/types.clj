@@ -1743,6 +1743,26 @@
         (sub? env source target))
       (sub? env source target))))
 
+(defn- ordinary-proof-result [env source target]
+  (let [reasons (atom #{})
+        existing-bypasses *bypasses*
+        new-bypasses (when (and (not existing-bypasses) (::track-bypasses? env))
+                       (volatile! #{}))
+        bypasses (or existing-bypasses new-bypasses)]
+    ;; Nested proofs can share an existing trust accumulator.
+    (push-thread-bindings (cond-> {#'*inconclusive* reasons}
+                            new-bypasses (assoc #'*bypasses* new-bypasses)))
+    (try
+      (if (ordinary-sub? env source target)
+        (if-let [assumptions (when bypasses (seq @bypasses))]
+          {:status :proved :reasons #{} :assumptions (set assumptions)}
+          {:status :proved :reasons #{}})
+        (let [failure-reasons @reasons]
+          (if (seq failure-reasons)
+            {:status :inconclusive :reasons failure-reasons}
+            {:status :mismatch :reasons #{}})))
+      (finally (pop-thread-bindings)))))
+
 (defn sub-result
   "Companion to sub?: {:status :proved|:mismatch|:inconclusive :reasons #{...}}.
   Unknown sources and exhausted recursion cannot prove a concrete mismatch.
@@ -1750,14 +1770,7 @@
   successful check. Reasons are gathered conservatively across alternatives."
   [env s t]
   (let [result (or (some-> (recursive-result env s t) (update :reasons #(or % #{})))
-                   (binding [*inconclusive* (atom #{})
-                             *bypasses* (or *bypasses* (when (::track-bypasses? env) (volatile! #{})))]
-                     (let [proved? (ordinary-sub? env s t)
-                           reasons @*inconclusive*
-                           assumptions (when *bypasses* (seq @*bypasses*))]
-                       (cond-> {:status (cond proved? :proved (seq reasons) :inconclusive :else :mismatch)
-                                :reasons (if proved? #{} reasons)}
-                         (and proved? assumptions) (assoc :assumptions (set assumptions))))))]
+                   (ordinary-proof-result env s t))]
     (if (and (= #{:map-entries} (:reasons result)) (nilable? env s) (not (nilable? env t)))
       {:status :mismatch :reasons #{}}
       result)))

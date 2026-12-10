@@ -2484,3 +2484,31 @@ the six-processor Parallel GC settings before enabling AOT. Body
 checking took 8.74 and 7.79 s, respectively. Reading and parsing
 took 2.69 and 2.49 s. These instrumented traces matched the default
 Metabase report.
+
+## Bindings for subtype results
+
+Ordinary subtype proofs isolate their reasons and reuse any active
+trust accumulator. A proof creates a new bypass binding only when
+the caller asks to record bypasses and has no accumulator. The test
+suite passed 2,239 tests and 7,334 assertions. A packaged check paired
+a valid string return with an incompatible branch and verified the
+unknown-type diagnostic and `any` count.
+
+With separate Corretto 26 ABBA runs and the same allocation agent on
+each side, estimated heap allocation for ordinary Metabase fell from
+18.03 to 17.66 GiB. Both candidate observations allocated less than
+both controls. The allocation figure is cumulative over the process.
+Standard peak RSS medians were 2611 and 2665 MiB in default mode.
+The default controls ranged from 2545 to 2676 MiB. Strict-nil
+medians were both about 2666 MiB.
+
+| Input | Mode | Standard wall time (s) | Repeat wall time (s) |
+|---|---|---:|---:|
+| Metabase | Default | 17.079 → 16.579 | |
+| Metabase | Strict nil | 16.976 → 16.971 | |
+| data.json 2.5.2 | Default | 1.611 → 1.708 | 1.957 → 1.951 |
+| data.json 2.5.2 | Strict nil | 1.676 → 1.742 | 1.978 → 1.912 |
+
+The first data.json series took longer on the candidate. Both modes
+overlapped in the repeat. The packaged reports from both corpora and
+the exit codes matched in every comparison.

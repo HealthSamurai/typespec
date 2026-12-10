@@ -46,6 +46,14 @@
   (is (false? (t/sub? {} {:t :coll :of t/unknown} {:t :coll :of string-t})))
   (is (false? (t/sub? {} (t/union t/unknown string-t) string-t))))
 
+(deftest sub-result-isolates-its-reasons-from-the-caller
+  (let [outer (atom #{:prior})]
+    (binding [t/*inconclusive* outer]
+      (is (= {:status :inconclusive :reasons #{:unknown}}
+             (t/sub-result {} t/unknown string-t)))
+      (is (= #{:prior} @outer))
+      (is (identical? outer t/*inconclusive*)))))
+
 (deftest singleton-union-keeps-facts-and-normalizes-its-type
   (let [assumed (t/with-assumption (assoc string-t :platform true) :hint)
         unknown (assoc (t/unknown-from :missing-extern) :upper-bound string-t :non-nil? true :platform true)

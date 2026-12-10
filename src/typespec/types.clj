@@ -355,7 +355,11 @@
   ([] never)
   ([type]
    (case (:t type)
-     (:any :never :unknown :union) (normalize-union [type])
+     (:any :never :unknown)
+     (if (or (identical? type any) (identical? type never) (identical? type unknown))
+       type
+       (normalize-union [type]))
+     :union (normalize-union [type])
      (let [unchecked (::unchecked-contract (meta type))]
        (if (and unchecked (not (true? unchecked)))
          (vary-meta type assoc ::unchecked-contract true)

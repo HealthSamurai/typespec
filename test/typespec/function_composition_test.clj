@@ -30,6 +30,32 @@
                ((juxt :reason :symbol) (:unknown-origin (second issues))))))))
   (is (= :value ((comp identity identity) :value))))
 
+(deftest first-class-not-empty-retains-nonempty-collections
+  (let [file (parse/parse-string "not_empty.clj" "(ns present-collections (:require [clojure.spec.alpha :as s] [external.data :as ext]))
+(s/def ::number-vector (s/coll-of int? :kind vector?))
+(defn proven {:t/sig '[::number-vector :-> any?]} [values]
+  (let [present not-empty]
+    (when-let [found (present values)] (inc (first found)))))
+(defn composed [] (inc ((comp first not-empty) [1 2])))
+(defn wrong-input [] (let [present not-empty] (present 42)))
+(defn known-empty [] ((comp inc first not-empty) []))
+(defn opaque [] (let [present not-empty] (inc (present (ext/value)))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= [:missing-extern "external.data/value"]
+               ((juxt :reason :symbol) (:unknown-origin (last issues))))))))
+  (let [file (parse/parse-string "rebound.clj" "(ns rebound-not-empty)
+(with-redefs [clojure.core/seq (constantly nil)]
+  (when-let [found (not-empty [1])]
+    (inc (first found))))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[4 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (= 2 ((comp inc first not-empty) [1])))
+  (is (nil? ((comp not-empty vec) []))))
+
 (deftest unary-when-wrappers-retain-the-result-for-truthy-arguments
   (let [result (checked "(defn cast-char [value] (when value (char value)))
 (defn wrapped [value] (cast-char value))

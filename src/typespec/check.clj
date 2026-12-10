@@ -982,6 +982,7 @@
          (case sym
            clojure.core/second (and (stable-proof-var? env 'clojure.core/first)
                                     (stable-proof-var? env 'clojure.core/next))
+           clojure.core/not-empty (stable-proof-var? env 'clojure.core/seq)
            clojure.core/reduce-kv (stable-proof-var? env 'clojure.core.protocols/kv-reduce)
            clojure.core/transduce (stable-proof-var? env 'clojure.core.protocols/coll-reduce)
            clojure.core/reductions (every? #(stable-proof-var? env %)
@@ -2359,7 +2360,9 @@
   (let [[source & extra] (rest (:children node))]
     (when (and source (empty? extra))
       (case (builtin-head ctx node)
-        (seq not-empty) (some-> (refine-path ctx source #(guards/count-parts 0 %)) rseq vec)
+        seq (some-> (refine-path ctx source #(guards/count-parts 0 %)) rseq vec)
+        not-empty (when (stable-collection-callable? ctx 'clojure.core/not-empty)
+                    (some-> (refine-path ctx source #(guards/count-parts 0 %)) rseq vec))
         peek (peek-contexts ctx node)
         empty? (when (and (not some?) (stable-empty-test? ctx)
                           (= 'clojure.core/empty? (guard-symbol ctx (first (:children node)))))
@@ -4784,6 +4787,8 @@
    'clojure.core/identity
    (assoc-in (get core/table 'clojure.core/identity) [:arities 0 :deferred-call]
              {:op :unary-identity :operator 'clojure.core/identity})
+   'clojure.core/not-empty
+   {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :not-empty}}]}
    'clojure.core/mapv
    {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret (t/prim :vector)
                      :deferred-call {:op :mapv}}]}
@@ -14029,7 +14034,8 @@
            clojure.core/unreduced
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
-(declare ^:private partition-call ^:private deref-result ^:private vec-result ^:private mapv-result)
+(declare ^:private partition-call ^:private deref-result ^:private vec-result
+         ^:private mapv-result ^:private not-empty-result)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
@@ -14065,6 +14071,9 @@
     :entry-position (if (stable-collection-callable? ctx operator)
                       (checked-entry-position ctx node (name operator) (first args) (entry-reader-indices operator))
                       t/unknown)
+    :not-empty (if (stable-collection-callable? ctx 'clojure.core/not-empty)
+                 (not-empty-result ctx node (first args))
+                 t/unknown)
     :mapv (if (stable-mapv? ctx)
             (mapv-result ctx node (first args) (rest args))
             t/unknown)
@@ -15878,32 +15887,34 @@
       (sequence-tail ctx source offset nullable?)
       t/unknown)))
 
+(defn- not-empty-result [ctx arg source]
+  (let [source (eff ctx source)]
+    (if (report-invalid-sequence-args! ctx 'not-empty [arg] [source])
+      t/unknown
+      (t/with-assumption
+       (apply t/union
+              (for [member (t/members (:env ctx) source)
+                    :let [[lo hi] (if-let [entries (map-entry-sequence member)]
+                                    (length/bounds entries)
+                                    (if (= :map (:t member))
+                                      [(count (:req member)) nil]
+                                      (sequence-member-bounds member)))]]
+                (cond
+                  (= t/never member) t/never
+                  (= 0 hi) t/nil-t
+                  (pos? lo) member
+                  (#{:coll :map-of} (:t member))
+                  (t/union t/nil-t (length/with-bounds member 1 hi))
+                  :else (t/union t/nil-t member))))
+       (t/assumption source)))))
+
 (defmethod special 'not-empty [ctx node _]
   (let [[arg :as args] (args-of node)]
-    (if (not= 1 (count args))
+    (if (= 1 (count args))
+      (not-empty-result ctx arg (infer ctx arg))
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "not-empty expects one argument")
-          t/unknown)
-      (let [source (eff ctx (infer ctx arg))
-            env (:env ctx)]
-        (if (report-invalid-sequence-args! ctx 'not-empty [arg] [source])
-          t/unknown
-          (t/with-assumption
-           (apply t/union
-                  (for [member (t/members env source)
-                        :let [[lo hi] (if-let [entries (map-entry-sequence member)]
-                                        (length/bounds entries)
-                                        (if (= :map (:t member))
-                                          [(count (:req member)) nil]
-                                          (sequence-member-bounds member)))]]
-                    (cond
-                      (= t/never member) t/never
-                      (= 0 hi) t/nil-t
-                      (pos? lo) member
-                      (#{:coll :map-of} (:t member))
-                      (t/union t/nil-t (length/with-bounds member 1 hi))
-                      :else (t/union t/nil-t member))))
-           (t/assumption source)))))))
+          t/unknown))))
 
 (defmethod special 'list [ctx node _]
   (constructed-list ctx (mapv #(infer ctx %) (args-of node))))

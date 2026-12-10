@@ -13587,6 +13587,27 @@
                   unchecked-presence? (update :unchecked-keys (fnil conj #{}) k)))))
           empty-map-shape keys))
 
+(defn- select-possible-map-keys [ctx source key-node key-source]
+  (let [env (:env ctx)
+        members (t/members env key-source)]
+    (when (and (every? #(or (= :nil (:t %))
+                            (and (= :coll (:t %)) (#{:seq :vector :set :sequential} (:kind %)))) members)
+               (not (:guards-disabled? ctx))
+               (every? #(stable-collection-callable? ctx %)
+                       '[clojure.core/select-keys clojure.core/seq clojure.core/first clojure.core/next
+                         clojure.core/conj clojure.core/with-meta clojure.core/meta]))
+      (let [{:keys [element lower upper]} (sequence-summary ctx key-source)
+            keys (vec (take (inc map-path-budget) (mapcat expand-boolean (t/members env element))))]
+        (cond
+          (= 0 upper) empty-map-shape
+          (and (seq keys) (<= (count keys) map-path-budget)
+               (every? lookup-key-choice keys))
+          ;; A member of a dynamic key domain need not occur in a caller's input.
+          (let [projected (project-map-keys (assoc ctx :quiet true) source (map #(vector key-node %) keys))]
+            (if (and (= 1 (count keys)) (pos? lower))
+              projected
+              (assoc projected :req {} :opt (merge (:req projected) (:opt projected))))))))))
+
 (defmethod special 'select-keys [ctx node _]
   (let [args (args-of node)
         [mty keys-type :as types] (mapv #(eff ctx (infer ctx %)) args)]
@@ -13597,11 +13618,13 @@
       (some #{t/never} types) t/never
 
       :else
-      (if-let [paths (fixed-map-key-sequences ctx (second args) keys-type (comp some? map-lookup-key))]
-        (t/with-assumption
-         (apply t/union (map #(project-map-keys ctx mty %) paths))
-         (or (t/assumption mty) (t/assumption keys-type)))
-        t/unknown))))
+      (let [path (second args)
+            result (if-let [paths (fixed-map-key-sequences ctx path keys-type (comp some? map-lookup-key))]
+                     (apply t/union (map #(project-map-keys ctx mty %) paths))
+                     (select-possible-map-keys ctx mty path keys-type))]
+        (if result
+          (t/with-assumption result (or (t/assumption mty) (t/assumption keys-type)))
+          t/unknown)))))
 
 ;; collections
 

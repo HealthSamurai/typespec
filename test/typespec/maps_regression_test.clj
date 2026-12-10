@@ -1568,6 +1568,37 @@
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
 
+(deftest select-keys-projects-a-finite-dynamic-key-domain
+  (let [file (parse/parse-string "finite_keys.clj" "(ns finite-keys (:require [clojure.spec.alpha :as s]))
+(s/def ::choices (s/coll-of #{:name :label} :kind vector?))
+(s/def ::name-selection (s/coll-of #{:name} :kind vector? :min-count 1))
+(s/def ::pos-selection (s/coll-of #{1 2} :kind vector?))
+(defn two-choices {:t/sig '[::choices :-> any?]} [ks]
+  (let [picked (select-keys {:name \"Ada\" :label \"person\" :amount 2} ks)]
+    (subs (get picked :name \"missing\") 1)))
+(defn one-nonempty {:t/sig '[::name-selection :-> any?]} [ks]
+  (subs (:name (select-keys {:name \"Ada\"} ks)) 1))
+(defn wrong-value {:t/sig '[::name-selection :-> any?]} [ks]
+  (inc (:name (select-keys {:name \"Ada\"} ks))))
+(defn optional-result {:t/sig '[::choices :-> any?]} [ks]
+  (subs (:name (select-keys {:name \"Ada\" :label \"person\"} ks)) 1))
+(defn typed-numeric {:t/sig '[::pos-selection :-> any?]} [ks]
+  (subs (get (select-keys {1 \"first\" 2 \"second\" :name 123} ks) 1 \"missing\") 1))
+(s/def ::name string?)
+(s/def ::only-nil (s/coll-of nil? :kind vector? :min-count 1))
+(s/def ::boolean-keys (s/coll-of boolean? :kind vector? :min-count 1))
+(defn open-map {:t/sig '[::choices (s/keys :req-un [::name]) :-> string?]} [ks input]
+  (subs (get (select-keys input ks) :name \"missing\") 0))
+(defn nil-key {:t/sig '[::only-nil :-> string?]} [ks]
+  (subs (get (select-keys {nil \"yes\" :name 123} ks) nil) 0))
+(defn false-key {:t/sig '[::boolean-keys :-> string?]} [ks]
+  (subs (get (select-keys {false \"yes\" :name 123} ks) false \"missing\") 0))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[11 "TSP2345"] [13 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
 (deftest stable-integer-lookups-refine-map-keys-and-vector-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::labels (s/map-of int? (s/nilable string?)))

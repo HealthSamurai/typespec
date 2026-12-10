@@ -1763,6 +1763,20 @@
         strict (update strict-branch add-facts strict)
         inclusive (update (- 1 strict-branch) add-facts inclusive)))))
 
+(defn- padded-size-order-contexts [ctx op a b contexts]
+  (let [[size index strict-branch] (case op > [a b 0] <= [a b 1] < [b a 0] >= [b a 1])
+        sizes (::rectangular-sizes ctx)
+        add-bound (fn [branch size index strict?]
+                    (if-let [[size-id index-id :as pair] (and branch (local-index-pair ctx size index))]
+                      (if (contains? sizes size-id)
+                        (cond-> (update branch ::padded-index-bounds (fnil conj #{}) pair)
+                          strict? (update ::padded-index-bounds conj [size-id ['clojure.core/inc index-id]]))
+                        branch)
+                      branch))]
+    (-> contexts
+        (update strict-branch add-bound size index true)
+        (update (- 1 strict-branch) add-bound index size false))))
+
 (defn- split-below-fixed [cutoff]
   (let [below (t/fixed-int-range Long/MIN_VALUE cutoff)]
     (if (= t/never below)
@@ -2727,10 +2741,14 @@
 
       (and (#{'< '<= '> '>=} h) (= 2 (count args))
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
-      (let [contexts (or (count-order-contexts ctx h a b) (fixed-order-contexts ctx h a b))]
-        (or (when-let [counts (::repeated-vector-counts ctx)]
-              (repeated-vector-count-contexts ctx counts h a b contexts))
-            contexts [ctx ctx]))
+      (let [contexts (or (count-order-contexts ctx h a b) (fixed-order-contexts ctx h a b))
+            contexts (or (when-let [counts (::repeated-vector-counts ctx)]
+                           (repeated-vector-count-contexts ctx counts h a b contexts))
+                         contexts [ctx ctx])]
+        (if (and (::rectangular-sizes ctx)
+                 (stable-collection-callable? ctx (guard-symbol ctx (first (:children test)))))
+          (padded-size-order-contexts ctx h a b contexts)
+          contexts))
 
       (and (= 'contains? h) (= 2 (count args)))
       (or (presence-contexts ctx a b) (membership-contexts ctx a b) [ctx ctx])
@@ -6582,6 +6600,8 @@
               (when-let [binding (get-in ctx [:binding-ids local])]
                 [binding (if padded? 1 0)]))))))))
 
+(declare ^:private padded-vector-axes)
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -6622,18 +6642,22 @@
                                      (or (logical-compiler-form? ctx init)
                                          (and (not (env/tag-node init))
                                               (contains? (::compiler-receiver-hints ctx) (plain-local ctx init)))))
-                  count-id (when (and sym (= :coll (:t ty)) (= :vector (:kind ty))
-                                      (empty? (:directives p)) (not (env/tag-node p)))
+                  plain-binding? (and sym (empty? (:directives p)) (not (env/tag-node p)))
+                  count-id (when (and plain-binding? (= :coll (:t ty)) (= :vector (:kind ty)))
                              (repeated-vector-count-id ctx init))
+                  axes (when (and plain-binding? (= :list (:op init)))
+                         (padded-vector-axes ctx init count-id))
                   next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (call-success-context init))
-                  ctx' (bind-pattern next-ctx p ty why (stable-path ctx init))]
+                  ctx' (bind-pattern next-ctx p ty why (stable-path ctx init))
+                  binding-id (get-in ctx' [:binding-ids sym])]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
               (cond-> ctx'
                 (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
                 captured (assoc-in [:conditions sym] captured)
                 non-nil-deps (assoc-in [::conditional-non-nil (get-in ctx' [:binding-ids sym])] non-nil-deps)
-                count-id (update-in [::repeated-vector-counts count-id] (fnil conj #{})
-                                    (get-in ctx' [:binding-ids sym]))
+                count-id (update-in [::repeated-vector-counts count-id] (fnil conj #{}) binding-id)
+                axes (assoc-in [::rectangular-vector-axes binding-id] axes)
+                axes (update ::rectangular-sizes (fnil into #{}) axes)
                 compiler-class (assoc-in [:compiler-local-classes sym] compiler-class)
                 scoped-class? (update ::compiler-receiver-hints (fnil conj #{}) sym)
                 (and sym (compiler-knows? ctx init)) (update :hinted (fnil conj #{}) sym))))
@@ -6828,10 +6852,11 @@
         c (if-let [{:keys [size row-width]} padded-reducer]
             (let [[receiver index] (mapv #(get-in c [:binding-ids (:val %)]) fixed)]
               (cond-> (-> c
-                          (assoc-in [::descending-index-sizes index] size)
+                          (update ::padded-index-bounds (fnil into #{})
+                                  [[size index] [size ['clojure.core/inc index]]])
                           (update ::index-below-count (fnil into #{})
                                   [[receiver index] [receiver ['clojure.core/inc index]]]))
-                row-width (assoc-in [::rectangular-row-widths receiver] row-width)))
+                row-width (assoc-in [::rectangular-vector-axes receiver] [size row-width])))
             c)
         declared-rest (:declared-rest-arity rest)
         rest-of (when (and rest (not kwargs))
@@ -12947,36 +12972,35 @@
           (when (or (not= :unknown (:t type)) (t/unknown-source type))
             {:type type :optional? false}))))))
 
-(defn- padded-row-path-step [ctx root width source key key-type]
+(defn- padded-vector-path-step [ctx root size source key key-type]
   (when-let [[_ expression] (count-index-pair ctx root key)]
-    (let [index (if (vector? expression)
-                  (when (= 'clojure.core/inc (first expression)) (second expression))
-                  expression)]
-      (when (= width (get-in ctx [::descending-index-sizes index]))
-        (when-let [[lo _ :as interval] (jvm-index-interval ctx key-type)]
-          (let [members (t/members (:env ctx) source)]
-            (when (and (<= 0 lo) (every? vector-member? members) (stable-get-in-indexing? ctx))
-              {:type (apply t/union (map #(indexed-interval-read ctx % interval true t/never) members))
-               :optional? false})))))))
+    (when (contains? (::padded-index-bounds ctx) [size expression])
+      (when-let [[lo _ :as interval] (jvm-index-interval ctx key-type)]
+        (let [members (t/members (:env ctx) source)]
+          (when (and (<= 0 lo) (every? vector-member? members) (stable-get-in-indexing? ctx))
+            {:type (apply t/union (map #(indexed-interval-read ctx % interval true t/never) members))
+             :optional? false}))))))
 
 (defn- path-value [ctx root ty path steps not-found]
-  ;; The first lookup must reach a row before its width can prove the column lookup.
-  (loop [ty ty, steps (seq steps), source-node root, row-width nil, missing? false]
+  (loop [ty ty, steps (seq steps), source-node root,
+         axes (when-let [shapes (::rectangular-vector-axes ctx)]
+                (get shapes (get-in ctx [:binding-ids (plain-local ctx root)]))),
+         missing? false]
     (if (and steps (not= :never (:t ty)))
       (let [[[key key-type] & more] steps
             current (eff ctx ty)
             key-type (quoted-map-key-type key (eff ctx key-type))
             guarded-step (when (and source-node key (not (literal-node? key)))
-                           (guarded-vector-path-step ctx source-node current key key-type))]
+                           (guarded-vector-path-step ctx source-node current key key-type))
+            padded-step (when (and (seq axes) key)
+                          (padded-vector-path-step ctx root (first axes) current key key-type))]
         (if-let [{:keys [type optional?]} (or guarded-step
-                                             (when (and row-width key)
-                                               (padded-row-path-step ctx root row-width current key key-type))
+                                             padded-step
                                              (if (and (literal-node? key) (literal-path-key? (:val key)))
                                                (literal-path-step ctx current key (:val key))
                                                (computed-path-step ctx current (or key path) key-type)))]
           (recur (t/with-assumption type (or (t/assumption current) (t/assumption key-type)))
-                 more nil (when (and guarded-step more (::rectangular-row-widths ctx))
-                            (get-in ctx [::rectangular-row-widths (get-in ctx [:binding-ids (:val source-node)])]))
+                 more nil (when-not optional? (next axes))
                  (or missing? optional?))
           (let [fallback (unknown-lookup-result current not-found)
                 reason (when key
@@ -19699,18 +19723,32 @@
         (let [[f seed collection] (args-of node)]
           (:size (descending-vector-update ctx f seed collection))))))
 
-(defn- padded-reduction-plan [ctx f seed collection initial]
-  (when (and (= :coll (:t initial)) (= :vector (:kind initial)))
-    (when-let [{:keys [size parameters value]} (descending-vector-update ctx f seed collection)]
-      (let [[repeat-form] (args-of seed)
-            [_ seed-row] (args-of repeat-form)
-            width (padded-vector-size ctx seed-row)]
-        (cond-> {:size size}
-          (and width
-               ;; The replacement must use the same captured size as the seed rows.
-               (let [body-ctx (reduce #(bind %1 (:val %2) t/unknown) ctx parameters)]
-                 (= width (padded-vector-result-size body-ctx value))))
-          (assoc :row-width width))))))
+(defn- padded-reduction-plan [ctx f seed collection]
+  (when-let [{:keys [size parameters value]} (descending-vector-update ctx f seed collection)]
+    (let [[repeat-form] (args-of seed)
+          [_ seed-row] (args-of repeat-form)
+          width (padded-vector-size ctx seed-row)]
+      (cond-> {:size size}
+        (and width
+             ;; The replacement must use the same captured size as the seed rows.
+             (let [body-ctx (reduce #(bind %1 (:val %2) t/unknown) ctx parameters)]
+               (= width (padded-vector-result-size body-ctx value))))
+        (assoc :row-width width)))))
+
+(defn- padded-vector-axes [ctx init count-id]
+  (let [[size padding] count-id]
+    (cond
+      (= 1 padding)
+      (let [[repeat-form] (args-of init)
+            [_ seed-row] (args-of repeat-form)]
+        (when-let [width (padded-vector-size ctx seed-row)]
+          [size width]))
+
+      (and (= 4 (count (:children init))) (= 'reduce (builtin-head ctx init))
+           (empty? (:directives init)) (not (env/tag-node init)))
+      (let [[f seed collection] (args-of init)
+            {:keys [size row-width]} (padded-reduction-plan ctx f seed collection)]
+        (when row-width [size row-width])))))
 
 (defn- reduce-over-sequence [ctx f initial collection source padded-plan]
   (let [members (t/members (:env ctx) source)]
@@ -19772,7 +19810,8 @@
           (some #{t/never} [initial source]) (do (infer ctx f) t/never)
           (report-invalid-sequence-args! ctx 'reduce [c] [source]) (do (infer ctx f) t/unknown)
           :else (reduce-over-sequence ctx f initial c source
-                                      (padded-reduction-plan ctx f init c initial)))))))
+                                      (when (and (= :coll (:t initial)) (= :vector (:kind initial)))
+                                        (padded-reduction-plan ctx f init c))))))))
 
 (defn- ordered-accumulator-sequence [items]
   (t/with-assumption (assoc (t/tuple (mapv #(dissoc % :fresh) items)) :kind :seq)

@@ -6244,3 +6244,64 @@
         (is (= [[14 "TSP2531"] [22 "TSP2531"] [30 "TSP2531"] [38 "TSP2531"] [46 "TSP2531"] [54 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) diagnostics))
             (pr-str diagnostics))))))
+
+(deftest guarded-loops-preserve-padded-table-bounds
+  (let [file (parse/parse-string "traversal.clj" "(ns traversal (:require [clojure.spec.alpha :as s]))
+(s/def ::size (s/int-in 0 80))
+(defn safe {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i (long 0), j (long 0)]
+      (if (and (<= 0 i) (< i n) (<= 0 j) (<= j m))
+        (if (< i 2)
+          (recur (inc i) (inc j))
+          (inc (get-in dp [(inc i) j])))
+        0))))
+(defn one-past-row {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i (long 0), j (long 0)]
+      (if (and (<= 0 i) (<= i n) (<= 0 j) (<= j m))
+        (if (< i 2)
+          (recur (inc i) (inc j))
+          (inc (get-in dp [(inc i) j])))
+        0))))
+(defn one-past-col {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i (long 0), j (long 0)]
+      (if (and (<= 0 i) (< i n) (<= 0 j) (<= j m))
+        (if (< i 2)
+          (recur (inc i) (inc j))
+          (inc (get-in dp [(inc i) (inc j)])))
+        0))))
+(defn safe-after-reduce {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (reduce (fn [dp i] (assoc dp i (vec (repeat (inc m) 1))))
+                   (vec (repeat (inc n) (vec (repeat (inc m) 0))))
+                   (range (dec n) -1 -1))]
+    (loop [i (long 0), j (long 0)]
+      (if (or (< i 0) (>= i n) (< j 0) (> j m))
+        0
+        (if (< i 2)
+          (recur (inc i) (inc j))
+          (inc (get-in dp [(inc i) j])))))))
+(defn wrong-column-width {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (reduce (fn [dp i] (assoc dp i (vec (repeat (inc n) 1))))
+                   (vec (repeat (inc n) (vec (repeat (inc m) 0))))
+                   (range (dec n) -1 -1))]
+    (loop [i (long 0), j (long 0)]
+      (if (and (<= 0 i) (< i n) (<= 0 j) (<= j m))
+        (if (< i 2)
+          (recur (inc i) (+ j 2))
+          (inc (get-in dp [i j])))
+        0))))
+(defn negative-column {:t/sig '[::size ::size :-> any?]} [n m]
+  (let [dp (vec (repeat (inc n) (vec (repeat (inc m) 1))))]
+    (loop [i (long 0), j (long -1)]
+      (if (and (<= 0 i) (< i n) (<= j m))
+        (if (< i 2)
+          (recur (inc i) j)
+          (inc (get-in dp [(inc i) j])))
+        0))))")]
+    (doseq [strict-nil [false true]]
+      (let [diagnostics (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[17 "TSP2531"] [25 "TSP2531"] [45 "TSP2531"] [53 "TSP2531"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics))))))

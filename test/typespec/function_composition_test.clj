@@ -1036,3 +1036,40 @@
                 [20 "TSP210-01" :unchecked-transducer-invocation] [28 "TSP210-01" :untyped-parameter]]
                (mapv (juxt (comp :row :pos) :code #(get-in % [:unknown-origin :reason])) issues))
             (pr-str issues))))))
+
+
+(deftest update-values-check-the-previous-and-replacement-types
+  (let [file (parse/parse-string "fixture.clj" "(ns fixture)
+(defn good-key []
+  (let [change update]
+    (inc (:n (change {:n 1} :n inc)))))
+(defn bad-key []
+  (let [change update]
+    (inc (:n (change {:n 1} :n str)))))
+(defn good-position []
+  (let [change update]
+    (inc (nth (change [\"label\" 1] 1 inc) 1))))
+(defn bad-position []
+  (let [change update]
+    (inc (nth (change [1 \"label\"] 1 inc) 1))))
+(defn good-path []
+  (let [change (partial update-in {:nested {:n 1}})]
+    (inc (get-in (change [:nested :n] + 3) [:nested :n]))))
+(defn bad-path []
+  (let [change (partial update-in {:nested {:n 1}})]
+    (inc (get-in (change [:nested :n] str) [:nested :n]))))
+(defn bad-callback []
+  (let [change update] (change {:n 1} :n 2)))
+(defn bad-arity []
+  (let [change update] (change {:n 1} :n)))
+(defn retains-map {:t/sig '[map? :-> map?]} [m]
+  (let [change update] (change m :n identity)))
+(defn map-is-not-number {:t/sig '[map? :-> any?]} [m]
+  (let [change update] (inc (change m :n identity))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[7 "TSP2345"] [13 "TSP210-01"] [13 "TSP2345"]
+                [19 "TSP2345"] [21 "TSP2345"] [23 "TSP2554"] [27 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (some #(re-find #"callback takes number" (:message %)) issues))))))

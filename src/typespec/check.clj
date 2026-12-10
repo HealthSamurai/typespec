@@ -4841,6 +4841,12 @@
    'clojure.core/dissoc
    {:t :fn :arities [{:params [t/any] :rest t/any :ret t/unknown
                       :deferred-call {:op :dissoc}}]}
+   'clojure.core/update
+   {:t :fn :arities [{:params [t/any t/any t/any] :rest t/any :ret t/unknown
+                      :deferred-call {:op :update :operator 'clojure.core/update}}]}
+   'clojure.core/update-in
+   {:t :fn :arities [{:params [t/any t/any t/any] :rest t/any :ret t/unknown
+                      :deferred-call {:op :update :operator 'clojure.core/update-in}}]}
    'clojure.core/into
    {:t :fn :arities [{:params [] :ret (length/with-bounds (t/tuple []) 0 0)}
                      {:params [t/any] :ret t/unknown
@@ -14374,6 +14380,19 @@
     :dissoc (if (and (not (::representative-spread? ctx))
                      (stable-collection-callable? ctx 'clojure.core/dissoc))
               (dissoc-call ctx node "dissoc" (repeat (count args) node) args)
+              t/unknown)
+    :update (if (and (not (::representative-spread? ctx))
+                     (stable-collection-callable? ctx operator)
+                     (every? #(stable-collection-callable? ctx %)
+                             '[clojure.core/get clojure.core/assoc clojure.core/apply]))
+              (let [source (first args)
+                    callback {:op :sym :val 'callback :pos (:pos node) :synthetic true}
+                    result (apply-update ctx node (name operator) [node node callback] args
+                                         (= operator 'clojure.core/update-in) false)]
+                (if (and (identical? t/unknown result)
+                         (every? map-assoc-source? (t/members (:env ctx) (eff ctx source))))
+                  (t/with-assumption (t/prim :map) (t/assumption source))
+                  result))
               t/unknown)
     :into-binary (if (and (not (::representative-spread? ctx))
                           (every? #(stable-collection-callable? ctx %)

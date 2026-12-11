@@ -24395,31 +24395,42 @@
          (t/assumption result)))
       result)))
 
-(defn- literal-split-result [ctx node result limit]
-  (let [[head text pattern & _] (:children node)]
-    (when (and (= :str (:op text)) (<= (count (:val text)) 4096)
-               (= :regex (:op pattern)) (= :coll (:t result)) (= :vector (:kind result))
-               (not (t/assumption result)) (not (:guards-disabled? ctx))
+(defn- literal-split-result [ctx node operation inputs result limit]
+  (let [pattern (nth (:children node) 2 nil)
+        text (single-member ctx (first inputs))
+        lines? (= 'clojure.string/split-lines operation)]
+    (when (and (= :lit (:t text)) (string? (:val text)) (<= (count (:val text)) 4096)
+               (= :coll (:t result)) (= :vector (:kind result))
+               (not (t/assumption result)) (not (some t/assumption inputs))
+               (not (:guards-disabled? ctx))
                (stable-proof-var? (:env ctx) 'clojure.core/vec)
                (stable-collection-callable? ctx 'clojure.string/split)
-               (= 'clojure.string/split (builtin-head ctx node))
+               (or (not lines?) (stable-proof-var? (:env ctx) operation))
+               (= operation (builtin-head ctx node))
                (every? #(and (empty? (:directives %)) (not (env/raw-tag-node %))) (:children node))
                ;; Never execute an arbitrary source regex during analysis.
-               (literal-regex-alternatives (:pattern pattern)))
-      (let [parts (.split (Pattern/compile (:pattern pattern)) ^String (:val text) (int limit))
-            size (alength parts)]
+               (or lines? (and (= :regex (:op pattern)) (literal-regex-alternatives (:pattern pattern)))))
+      (let [parts (if lines?
+                    (str/split-lines (:val text))
+                    (str/split (:val text) (Pattern/compile (:pattern pattern)) limit))
+            size (count parts)]
         (if (<= size 64)
           (t/tuple (mapv t/lit parts) (:of result))
           (length/with-bounds result size size))))))
 
-(defmethod special 'clojure.string/split [ctx node _]
+(defmethod special 'clojure.string/split-lines [ctx node operation]
+  (let [[inputs result] (core-call-result ctx node)]
+    (or (when (= 1 (count inputs)) (literal-split-result ctx node operation inputs result 0))
+        result)))
+
+(defmethod special 'clojure.string/split [ctx node operation]
   (let [[inputs result] (core-call-result ctx node)
         {:keys [t val]} (when (= 3 (count inputs)) (single-member ctx (peek inputs)))
         limit (cond (= 2 (count inputs)) 0
                     (and (= :lit t) (number? val)) (checked-int-index val))]
     (cond
       (some? limit)
-      (or (when-not (some t/assumption inputs) (literal-split-result ctx node result limit))
+      (or (literal-split-result ctx node operation inputs result limit)
           (if (or (zero? limit) (not= :coll (:t result)))
             result
             (t/with-assumption (length/with-bounds result 1 (when (pos? limit) limit))

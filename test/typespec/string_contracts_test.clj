@@ -616,6 +616,27 @@
     (is (= ["a" ""] (str/split "a," #"," -1)))
     (is (= ["a" "b,c"] (str/split "a:b,c" #":|," 2)))))
 
+(deftest literal-line-splits-and-local-strings-preserve-exact-positions
+  (let [source (str "(ns lines (:require [clojure.string :as str]))
+(nth (str/split-lines \"one\\r\\ntwo\\n\") 1)
+(nth (str/split-lines \"one\\r\\ntwo\\n\") 2)
+(nth (str/split-lines \"\\n\") 0)
+(nth (str/split-lines \"\") 0)
+(let [s \"one,two\"] (nth (str/split s #\",\") 2))
+(let [s \"one\\ntwo\"] (nth (str/split-lines s) 2))
+(let [split-lines (fn [_] [1 2])] (nth (split-lines \"one\") 1))
+(nth (str/split-lines " (pr-str (apply str (repeat 65 "x\n"))) ") 65)
+(nth (str/split-lines " (pr-str (apply str (repeat 4097 "x"))) ") 1)")
+        file (parse/parse-string "lines.clj" source)
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[3 "TSP330-02"] [4 "TSP330-02"] [6 "TSP330-02"] [7 "TSP330-02"] [9 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= ["one" "two"] (str/split-lines "one\r\ntwo\n")))
+    (is (= [] (str/split-lines "\n")))
+    (is (= [""] (str/split-lines ""))))
+  (is (empty? (diagnostics "(with-redefs [s/split-lines (fn [_] [\"a\" \"b\"])]
+                            (nth (s/split-lines \"one\") 1))"))))
+
 (deftest spit-returns-nil
   (is (= ["TSP2531"] (mapv :code (diagnostics "(subs (spit (java.io.StringWriter.) \"ab\") 0)"))))
   (let [writer (java.io.StringWriter.)]

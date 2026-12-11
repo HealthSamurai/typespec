@@ -1373,6 +1373,10 @@
                                       ::check/include-reference-declaration include-declaration?))]
     (mapv (fn [{:keys [file pos]}] {:file file :range (position->range pos)}) (::check/references result))))
 
+(defn- lsp-diagnostic-data [d]
+  (diagnostic-json (cond-> d
+                     (:unknown-origin d) (assoc :related (diagnostic-notes d)))))
+
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))]
     (lsp/serve! input output
@@ -1380,7 +1384,7 @@
                  :diagnostics (fn [root buffers]
                                 (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true)]
                                   (:diagnostics (run-check root paths opts))))
-                 :diagnostic-data diag->json
+                 :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
                  :references (fn [root buffers file row column include-declaration?]

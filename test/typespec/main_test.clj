@@ -891,6 +891,31 @@
         (is (not (.exists client))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
+(deftest language-server-links-unknown-origins-and-refreshes-moved-notes
+  (let [root (.getCanonicalPath (io/file "."))
+        uri #(str (.toUri (.toPath (io/file root %))))
+        state {:phase :ready :root root :documents {}}
+        origin {:file "src/provider.clj" :pos {:row 2 :col 10 :end-row 2 :end-col 11}
+                :reason :untyped-parameter :symbol 'x}
+        issue {:code "TSP210-01" :severity :warning :file "src/client.clj"
+               :pos {:row 5 :col 8} :message "compatibility not checked" :reasons #{:unknown}
+               :related [{:file "src/client.clj" :pos {:row 3 :col 1} :message "contract"}]}
+        pull (fn [source previous]
+               (let [opts {:diagnostics (fn [& _] [(assoc issue :unknown-origin source)])
+                           :diagnostic-data #'main/lsp-diagnostic-data}
+                     request {"jsonrpc" "2.0" "method" "textDocument/diagnostic" "id" 1
+                              "params" {"textDocument" {"uri" (uri (:file issue))} "previousResultId" previous}}]
+                 (:result (second (#'lsp/message-result state opts request)))))
+        {:keys [items resultId]} (pull origin nil)
+        notes (:relatedInformation (first items))]
+    (is (= ["contract" "parameter x has no type"] (mapv :message notes)))
+    (is (= {:uri (uri (:file origin)) :range {:start {:line 1 :character 9} :end {:line 1 :character 10}}}
+           (:location (second notes))))
+    (is (= "unchanged" (:kind (pull origin resultId))))
+    (is (= "full" (:kind (pull (assoc-in origin [:pos :col] 9) resultId))))
+    (doseq [source [nil (dissoc origin :pos) (assoc origin :file "classpath:provider.clj")]]
+      (is (= [(first notes)] (get-in (pull source resultId) [:items 0 :relatedInformation]))))))
+
 (deftest language-server-reuses-unchanged-document-diagnostic-reports
   (let [root (.getCanonicalPath (io/file "."))
         uri (str (.toUri (.toPath (io/file root "src/client.clj"))))

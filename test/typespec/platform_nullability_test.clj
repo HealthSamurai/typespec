@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [typespec.check :as check]
+            [typespec.main :as main]
             [typespec.parse :as parse]
             [typespec.types :as t]))
 
@@ -535,6 +536,46 @@
     (is (= [["temporal.clj" 8 "TSP2531" nil]]
            (mapv issue (filter #(= :error (:severity %)) diagnostics)))
         (pr-str diagnostics))))
+
+(deftest sql-date-start-of-day-conversions-preserve-present-results
+  (let [source (parse/parse-string
+                "sql-date.clj"
+                "(ns sql-date
+  (:require [clojure.spec.alpha :as s])
+  (:import [java.sql Date] [java.time Instant LocalDate ZoneId]))
+(.getEpochSecond (.toInstant (.atStartOfDay (.toLocalDate (Date. 0)) (ZoneId/systemDefault))))
+(.getHour (.atStartOfDay (LocalDate/now)))
+(.getId (ZoneId/systemDefault))
+(defn from-maybe {:t/sig '[(s/nilable Date) :-> Instant]} [^Date date]
+  (.toInstant (.atStartOfDay (.toLocalDate date) (ZoneId/systemDefault))))")
+        diagnostics (:diagnostics (check/check-files [source] {:strict-nil true}))]
+    (is (= [["sql-date.clj" 8 "TSP2531" nil]]
+           (mapv issue (filter #(= :error (:severity %)) diagnostics)))
+        (pr-str diagnostics))
+    (is (= "date may be nil" (:message (first diagnostics))))))
+
+(deftest nullable-throwable-cause-keeps-exit-from-the-loop-reachable
+  (let [source (parse/parse-string
+                "causes.clj"
+                "(ns causes)
+(defn messages [^Throwable e]
+  (loop [ex e messages []]
+    (if ex
+      (recur (.getCause ex) (conj messages (.getMessage ex)))
+      (seq (remove nil? messages)))))
+(messages (Exception. \"x\"))
+(defn guarded [^Throwable e]
+  (when e (when-let [cause (.getCause e)] (.getMessage cause))))
+(defn unguarded [^Throwable e]
+  (when e (.getMessage (.getCause e))))")]
+    (doseq [strict-nil [false true]]
+      (let [result (check/check-files [source] {:strict-nil strict-nil})
+            diagnostics (:diagnostics result)]
+        (is (= [["causes.clj" 11 "TSP2531" nil]]
+               (mapv issue (filter #(= :error (:severity %)) diagnostics)))
+            (pr-str diagnostics))
+        (is (= "(s/nilable (s/coll-of String :kind seq? :min-count 1))"
+               (main/type-at result "causes.clj" 7 1)))))))
 
 (deftest a-saved-when-result-is-present-after-the-same-local-tests-truthy
   (let [source (parse/parse-string "files.clj" "(ns files (:require [clojure.java.io :as io]))

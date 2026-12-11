@@ -170,6 +170,8 @@
     "plusSeconds" #{["long"]}}
    java.util.Date
    {"from" #{["java.time.Instant"]} "toInstant" #{[]}}
+   java.sql.Date
+   {"toLocalDate" #{[]}}
    java.sql.Timestamp
    {"toInstant" #{[]}}
    java.time.LocalDateTime
@@ -177,8 +179,13 @@
     "atZone" #{["java.time.ZoneId"]}}
    java.time.LocalDate
    {"now" #{[] ["java.time.Clock"] ["java.time.ZoneId"]}
+    "atStartOfDay" #{[] ["java.time.ZoneId"]}
     "getDayOfWeek" #{[]}
     "getMonth" #{[]}}
+   java.time.ZoneId
+   {"systemDefault" #{[]}}
+   java.time.chrono.ChronoZonedDateTime
+   {"toInstant" #{[]}}
    java.time.Duration
    {"between" #{["java.time.temporal.Temporal" "java.time.temporal.Temporal"]}
     "ofMillis" #{["long"]}
@@ -600,6 +607,7 @@
     ["java.lang.Class" "forName" ["java.lang.Module" "java.lang.String"]]
     ["java.lang.Thread" "getContextClassLoader"]
     ["java.lang.Thread" "getThreadGroup"]
+    ["java.lang.Throwable" "getCause" []]
     ["java.text.DateFormat" "parse" ["java.lang.String" "java.text.ParsePosition"]]
     ["java.util.regex.Matcher" "group"]})
 

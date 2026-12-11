@@ -2895,3 +2895,54 @@ report for its corpus and nil mode.
 
 Metabase median peak RSS fell by about 600 MiB in both modes.
 The candidate peak RSS increased on data.json in both modes.
+
+## Skipping top-level source separators
+
+`e003946` skips whitespace and semicolon comments between top-level forms
+on the indexing reader used by the ordinary check. The paired fixture
+checks the same directive and diagnostic coordinates with and without
+cancellation enabled. The suite passed 2,256 tests and 7,432 assertions.
+
+The 3072 MiB cold ABBA against `7c6fb14` matched the reviewed reports and
+exits for both nil modes on Metabase and data.json. The repeated Metabase
+series also matched. The median timings moved in different directions
+between series and median peak RSS stayed within 14 MiB of the Metabase
+controls.
+
+| Metabase mode | First wall time (s) | Repeat wall time (s) |
+|---|---:|---:|
+| Default | 11.768 → 12.184 | 11.581 → 11.463 |
+| Strict nil | 12.289 → 12.608 | 11.730 → 11.790 |
+
+A separate default-mode ABBA with the allocation agent estimated
+6.531 → 6.464 GiB of cumulative JVM heap allocation. Both candidate
+estimates were lower than both controls.
+
+## A 512 MiB heap on Metabase
+
+Both arms used the `e003946` JAR on Apple M1 with Amazon Corretto 26.0.2.1.
+The control used the default collector with `-Xmx3072m`. The candidate
+used `-Xmx512m -XX:+UseParallelGC -XX:ActiveProcessorCount=6`. Each row
+is an ABBA of fresh JVMs running `check --json --no-incremental`.
+Metabase `6b828bd31bf1cdd9875c367ea7d931a76463bac6` provided 965 files
+under `src/metabase`. The runs used the partial classpath and macro
+contracts alongside this report. Data.json 2.5.2 provided one file.
+
+| Corpus | Mode | Wall time (s) | Peak RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.290 → 12.533 | 2017.3 → 629.6 | 9,157 | 1 |
+| Metabase | Strict nil | 11.755 → 11.784 | 2100.4 → 633.7 | 10,019 | 1 |
+| data.json 2.5.2 | Default | 2.201 → 2.165 | 275.0 → 226.8 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 2.180 → 2.079 | 272.1 → 217.0 | 89 | 1 |
+
+Every JSON report and exit status matched its reviewed reference.
+The strict-nil Metabase time ranges overlapped. The default Metabase
+median increased by 1.243 s. All four Metabase candidate peaks were
+between 628 and 635 MiB. A strict-nil check with both source requirement
+flags also matched at 628.5 MiB peak RSS. The 1,966-file Metabase snapshot
+has separate [measurements with a 2 GiB heap](#parallel-gc-with-a-2-gib-heap).
+
+In a separate trace of the same Metabase default workload, G1 with
+`-Xmx3072m` expanded the heap to a capacity of 1,812 MiB. Late young
+collections left about 210–215 MiB occupied at that capacity. The
+allocation agent counted about 6.5 GiB cumulatively across each JVM run.

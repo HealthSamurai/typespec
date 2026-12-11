@@ -109,15 +109,19 @@ java -jar typespec.jar check --root path/to/project src \
 `check` с настройками охвата по умолчанию.
 [Формат отчёта и коды выхода](docs/reference.md#8-cli-and-json-for-agents)
 
-Для CI с ограниченной памятью передайте параметры JVM перед `-jar`. На
-зафиксированной версии Metabase этот режим снизил пиковый RSS примерно до
-1,5 ГиБ в обоих режимах проверки `nil`.
-[Замеры времени и памяти](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
+Для CI с ограниченной памятью передайте параметры JVM перед `-jar`.
+На Corretto 26 при проверке 965 файлов Metabase с этими параметрами
+пик RSS составил около 630 МиБ в обоих режимах проверки `nil`.
+[Замеры времени и памяти](dev/cold-check/RESULTS.md#a-512-mib-heap-on-metabase)
 
 ```sh
-java -Xmx2048m -XX:+UseParallelGC -jar typespec.jar check --root path/to/project src \
+java -Xmx512m -XX:+UseParallelGC -XX:ActiveProcessorCount=6 \
+  -jar typespec.jar check --root path/to/project src \
   --require-sources --require-complete-sources --json
 ```
+
+Для более крупной версии Metabase также есть
+[замеры с кучей 2 ГиБ](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap).
 
 По примечаниям к `TSP210-01` можно найти параметр без типа, вызов зависимости
 без декларации или макрос, для которого нужно правило проверки. Сводка

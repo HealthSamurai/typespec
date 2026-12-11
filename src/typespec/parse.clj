@@ -517,26 +517,23 @@
     (cond-> (assoc info :file file :forms forms :imports (top-level-imports info forms))
       ns-node (assoc ::namespace-declaration (npos ns-node)))))
 
-(defn- read-source-nodes [input]
-  (loop [forms (transient [])]
-    (if-let [node (p/parse input)]
-      (recur (if (skip-tags (n/tag node)) forms (conj! forms node)))
-      (persistent! forms))))
-
 (defn- skip-source-comment! [input]
-  ;; Advance the indexing reader through the comment and its line break.
   (loop []
     (let [character (reader/next input)]
       (when (and character (not (reader/linebreak? character)))
         (recur)))))
 
-(defn- read-source-nodes-skipping-comments [input]
+(defn- read-source-nodes [input]
   (loop [forms (transient [])]
-    (if (identical? \; (reader/peek input))
-      (do (skip-source-comment! input) (recur forms))
-      (if-let [node (p/parse input)]
-        (recur (if (skip-tags (n/tag node)) forms (conj! forms node)))
-        (persistent! forms)))))
+    (let [character (reader/peek input)]
+      ;; Top-level separators are discarded. Advance the indexing reader without constructing nodes for them.
+      (cond
+        (nil? character) (persistent! forms)
+        (identical? \; character) (do (skip-source-comment! input) (recur forms))
+        (reader/whitespace? character) (do (reader/next input) (recur forms))
+        :else (if-let [node (p/parse input)]
+                (recur (if (skip-tags (n/tag node)) forms (conj! forms node)))
+                (persistent! forms))))))
 
 (defn- read-cancellable-source-nodes [input]
   (loop [forms (transient []), parsed 0]
@@ -551,16 +548,9 @@
   [file src]
   (let [nodes (try
                 (let [input (reader/string-reader src)]
-                  (cond
-                    cancellation/*requested?*
+                  (if cancellation/*requested?*
                     (read-cancellable-source-nodes input)
-
-                    ;; Large sources can spend significant time building discarded comments.
-                    (and (>= (.length ^String src) (* 256 1024))
-                         (not= -1 (.indexOf ^String src (int \;))))
-                    (read-source-nodes-skipping-comments input)
-
-                    :else (read-source-nodes input)))
+                    (read-source-nodes input)))
                 (catch clojure.lang.ExceptionInfo e
                   (cancellation/rethrow-if-canceled! e)
                   (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e))))]

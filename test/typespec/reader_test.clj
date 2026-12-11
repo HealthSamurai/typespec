@@ -28,6 +28,25 @@
     (is (= [[5 6 "TSP2345"]] (mapv (juxt (comp :row :pos) (comp :col :pos) :code) invalid))
         (pr-str invalid))))
 
+(deftest top-level-separators-match-the-cancellable-reader
+  (let [prefix (str "#! fixture\r\n,\u2003(ns example)\r\n; header\r\n"
+                    "#_(t/ignore TSP2345 \"fixture\"),\u2003\r(inc \"ignored\")\r\n,\t")
+        source (str prefix "(inc \"wrong\") ; at EOF")
+        file (parse/parse-string "trivia.clj" source)
+        cancellable (binding [cancellation/*requested?* (constantly false)]
+                      (parse/parse-string "trivia.clj" source))
+        malformed (str prefix "]")
+        failure (fn [requested?]
+                  (binding [cancellation/*requested?* requested?]
+                    (try (parse/parse-string "trivia.clj" malformed)
+                         (catch clojure.lang.ExceptionInfo e (ex-data e)))))]
+    (is (= cancellable file))
+    (is (= [[6 8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos) :code)
+                 (:diagnostics (check/check-files [file] {})))))
+    (is (= (failure (constantly false)) (failure nil)))
+    (is (true? (::parse/reader-error (failure nil))))))
+
 (deftest plain-string-values-match-rewrite-clj-decoding
   (doseq [source ["\"\"" "\"αβ\"" "\"two\nlines\"" "\"two\r\nlines\""
                   "\"adjacent\\\\slashes\"" "\"escaped\\nnewline\""

@@ -24844,24 +24844,15 @@
                                        :message (str code " cannot be suppressed with t/ignore")))
           (not (or problem blocked?)) (update :valid conj entry)))))
 
-(defn- push-source-nodes! [^ArrayDeque pending nodes]
-  ;; Push siblings in reverse so the stack visits directives in source order.
-  (if (vector? nodes)
-    (loop [index (dec (count nodes))]
-      (when (>= index 0)
-        (when-let [node (nth nodes index)] (.push pending node))
-        (recur (dec index))))
-    (doseq [node (reverse nodes) :when node] (.push pending node))))
-
 (defn- collect-file-ignores [initial file forbidden]
   (let [pending (ArrayDeque.)]
-    (push-source-nodes! pending (:forms file))
+    (parse/push-source-nodes! pending (:forms file))
     (loop [acc initial]
       (if-let [node (.poll pending)]
         (do
           (when (:children node)
             (when-let [children (directive-children file node)]
-              (push-source-nodes! pending children)))
+              (parse/push-source-nodes! pending children)))
           (recur (if-let [directives (seq (:directives node))]
                    (reduce (fn [found directive]
                              (if (= 't/ignore (:val (first (:children directive))))

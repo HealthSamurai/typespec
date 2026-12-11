@@ -10,7 +10,8 @@
             [typespec.contract-sources :as contract-sources]
             [typespec.type-operators :as operators]
             [typespec.associated :as associated]
-            [typespec.externs :as externs]))
+            [typespec.externs :as externs])
+  (:import [java.util ArrayDeque]))
 
 (defn resolve-sym
   "Fully qualified symbol for a symbol used in `file`. Unqualified symbols stay unqualified."
@@ -2253,29 +2254,26 @@
       {:key key :runtime? (or dynamic? (not= node form)) :file (:file file) :pos (:pos node)
        :reason (if (= ::computed-spec-key key) :computed-spec-key :redefined-spec)})))
 
-(defn- collect-registry-sites [sites file form]
-  (loop [pending (list (list form)), sites sites]
-    (if-let [nodes (first pending)]
-      (let [node (first nodes)
-            op (:op node)
+(defn- collect-registry-sites [^ArrayDeque pending sites file form]
+  (loop [node form, sites sites]
+    (if node
+      (let [op (:op node)
             children (:children node)
-            operator (when (= :list op) (registry-name file (first children)))
+            operator (when (= :list op) (registry-name file (nth children 0 nil)))
             registrar-call? (= spec-registrar operator)
             registrar-value? (and (= :sym op) (= spec-registrar (registry-name file node)))
             site (when (or registrar-call? registrar-value? (= 'clojure.spec.alpha/def operator))
-                   (registry-site file form node (or registrar-call? registrar-value?)))
-            descendants (cond
-                          (or (#{'quote 'clojure.core/quote} operator) (#{:quote :opaque} op)) nil
-                          registrar-call? (next children)
-                          :else (seq children))
-            siblings (next nodes)
-            pending (cond-> (next pending) siblings (conj siblings) descendants (conj descendants))]
-        (recur pending (cond-> sites site (conj site))))
+                   (registry-site file form node (or registrar-call? registrar-value?)))]
+        (when (and children (not (#{'quote 'clojure.core/quote} operator)) (not (#{:quote :opaque} op)))
+          ;; A direct call already accounts for its operator. Only visit the arguments.
+          (parse/push-source-nodes! pending (if registrar-call? (next children) children)))
+        (recur (.poll pending) (cond-> sites site (conj site))))
       sites)))
 
 (defn- registry-sites [files]
   (reduce (fn [sites file]
-            (reduce (fn [acc form] (collect-registry-sites acc file form)) sites (:forms file)))
+            (let [pending (ArrayDeque.)]
+              (reduce (fn [acc form] (collect-registry-sites pending acc file form)) sites (:forms file))))
           [] files))
 
 (defn runtime-spec-mutation [env spec]

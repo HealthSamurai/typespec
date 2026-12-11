@@ -106,6 +106,24 @@
     (is (some #(and (= :checked (:proof %)) (= 7 (get-in % [:pos :row])))
               (mapcat :refinements (:types result))))))
 
+(deftest nested-registration-invalidates-only-the-executed-key
+  (let [run (fn [prefix]
+              (let [source (str "(ns registry (:require [clojure.spec.alpha :as s]))
+(s/def ::value string?)
+(s/def ::stable string?)
+(defn install! [] [0 [" prefix "(s/def-impl ::value 'keyword? keyword?)]])
+(defn read-value [x] (when (s/valid? ::value x) (subs x 0)))
+(defn read-stable [x] (when (s/valid? ::stable x) (subs x 0)))")]
+                (check/check-files [(parse/parse-string "registry.clj" source)]
+                                   {:levels {'TSP260-02 :warning}})))
+        quoted (run "'")
+        active (run "")]
+    (is (empty? (:diagnostics quoted)))
+    (is (= #{:registry/value} (set (keys (get-in active [:env :spec-mutations])))))
+    (is (= [[5 "TSP260-02"] [5 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics active))))
+    (is (= 4 (get-in active [:diagnostics 0 :related 0 :pos :row])))))
+
 (deftest a-computed-spec-registration-stops-runtime-narrowing
   (let [source "(ns mutable-spec (:require [clojure.spec.alpha :as s]))
 (s/def ::value string?)

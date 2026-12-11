@@ -5,9 +5,20 @@
             [rewrite-clj.node :as n]
             [rewrite-clj.reader :as reader]
             [typespec.cancellation :as cancellation])
-  (:import [rewrite_clj.node.stringz StringNode]))
+  (:import [java.util ArrayDeque]
+           [rewrite_clj.node.stringz StringNode]))
 
 (def ^:private skip-tags #{:whitespace :newline :comma :comment})
+
+(defn push-source-nodes!
+  "Push siblings onto a traversal stack for depth-first visits in source order."
+  [^ArrayDeque pending nodes]
+  (if (vector? nodes)
+    (loop [index (dec (count nodes))]
+      (when (>= index 0)
+        (when-let [node (nth nodes index)] (.push pending node))
+        (recur (dec index))))
+    (doseq [node (reverse nodes) :when node] (.push pending node))))
 
 (defn- npos [x]
   (let [m (meta x)

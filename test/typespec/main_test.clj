@@ -1347,3 +1347,34 @@
                                 (run-cli [])))
           (is (= vector-result (run-cli ["src"])))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest editor-declaration-index-follows-wrapped-functions-in-buffers
+  (let [root (.toFile (Files/createTempDirectory "typespec-declaration-index" (make-array FileAttribute 0)))
+        provider (io/file root "src/provider.clj")
+        client (io/file root "src/client.clj")
+        saved "(ns provider)\n(do (defn value [] \"ready\"))"
+        changed "(ns provider)\n(do (defn value [] 7))"
+        request {"command" "type-at" "file" "src/client.clj" "line" 2 "column" 1}
+        session (#'main/session-opts {})
+        index (::main/load-time-index-cache session)]
+    (try
+      (io/make-parents provider)
+      (spit provider saved)
+      (spit client "(ns client (:require [provider :as p]))\n(p/value)")
+      (let [initial (#'main/serve-request root [] session request)
+            client-index (get @index (str client))
+            provider-index (get @index (str provider))
+            edited (#'main/serve-request root [] session (assoc request "buffers" {"src/provider.clj" changed}))]
+        (is (= "string?" (:type initial)) initial)
+        (is (= "int?" (:type edited)) edited)
+        (is (some? client-index))
+        (is (identical? client-index (get @index (str client))))
+        (is (not (identical? provider-index (get @index (str provider)))))
+        (is (= "string?" (:type (#'main/serve-request root [] session request))))
+        (io/delete-file provider)
+        (#'main/serve-request root [] session request)
+        (is (not (contains? @index (str provider))))
+        (is (identical? client-index (get @index (str client))))
+        (spit provider changed)
+        (is (= "int?" (:type (#'main/serve-request root [] session request)))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))

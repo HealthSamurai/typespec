@@ -342,11 +342,12 @@
         editor-query? (::editor-query cfg)
         cli-report? (::cli-report cfg)
         parsed-sources (::parsed-sources cfg)
+        load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
         cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location ::editor-query ::cli-report
-                           ::decoded-cache ::dependency-scan-cache)
+                           ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
         scan-gaps (volatile! [])
@@ -443,6 +444,8 @@
                                                  (assoc ::check/parallel-bodies true)
                                                  (seq (:files dependency-inputs)) (assoc ::check/dependency-files (:files dependency-inputs))
                                                  location (assoc ::check/type-query (assoc location :file type-file))
+                                                 (and editor-query? load-time-index-cache)
+                                                 (assoc ::env/load-time-index-cache load-time-index-cache)
                                                  focused-files (assoc ::check/body-files focused-files)
                                                  cache (assoc ::check/body-cache
                                                               (select-keys cache [:keys :previous :previous-guard-results]))
@@ -1154,7 +1157,7 @@
 
 (defn- session-opts [opts]
   (assoc opts ::parsed-sources (atom {}) ::decoded-cache (atom nil)
-         ::dependency-scan-cache (atom nil)))
+         ::dependency-scan-cache (atom nil) ::load-time-index-cache (atom {})))
 
 (defn- watch-check [root paths opts copts]
   (try

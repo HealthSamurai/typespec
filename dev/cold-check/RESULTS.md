@@ -2664,3 +2664,38 @@ used the allocation agent in each JVM.
 
 Self-check allocations fell from 128.491 to 121.668 GiB. The wall time
 ranges overlapped in all five comparisons.
+
+## Source declaration indexing for editor requests
+
+An editor session reuses the load-time declaration index while it retains
+the same parsed file. A changed file is indexed again, and a removed file
+leaves the session snapshot. The suite passed 2,245 tests and 7,366
+assertions. Both packaged JARs returned the same check report and `serve`
+replies for saved, unsaved, and restored content.
+
+Each ABBA arm ran 11 measured rounds after 5 warm-up rounds in the
+same JVM. The 300-file comparison used `7e77e2b`. The 600-file comparison
+used `be7efad` with the same editor change. Each hover checked the type
+and definition returned for the symbol.
+
+| Input | Hover | Median latency (ms) | Median request thread allocation (MiB) |
+|---|---|---:|---:|
+| 300 files | Saved | 122.455 → 119.774 | 141.69 → 139.49 |
+| 300 files | Buffer | 123.307 → 119.407 | 141.79 → 139.59 |
+| 600 files | Saved | 250.829 → 243.193 | 281.95 → 283.80 |
+| 600 files | Buffer | 253.262 → 243.426 | 282.19 → 284.03 |
+
+Whole-process peak RSS for the warm harness moved from 1128.5 to
+1118.7 MiB for 300 files and from 1186.9 to 1145.5 MiB for 600 files.
+The 600-file peak RSS ranges overlapped. All four standard cold corpus
+reports and exits matched on the combined build.
+
+| Input | Mode | Wall time (s) |
+|---|---|---:|
+| Metabase | Default | 20.403 → 20.798 |
+| Metabase | Strict nil | 20.542 → 20.650 |
+| data.json 2.5.2 | Default | 1.929 → 1.956 |
+| data.json 2.5.2 | Strict nil | 1.946 → 1.931 |
+
+The default Metabase repeat was 20.299 → 20.136 s with the same
+report and exit. The timing ranges overlapped in both series.

@@ -598,6 +598,21 @@
            ::macro-declarations (:macro declarations)
            ::top-level-vars names)))
 
+(defn- index-source-files [files cache]
+  (if cache
+    (let [previous @cache
+          entries (mapv (fn [file]
+                          (let [[input :as saved] (get previous (:file file))]
+                            (if (and saved (identical? file input))
+                              (do (cancellation/checkpoint!) saved)
+                              [file (index-load-time-declarations file)])))
+                        files)]
+      ;; The index depends on the full parsed file, including its namespace
+      ;; resolution context. Deleted files leave this session snapshot.
+      (reset! cache (into {} (map (fn [[file :as entry]] [(:file file) entry])) entries))
+      (mapv peek entries))
+    (mapv index-load-time-declarations files)))
+
 (def ^:private import-vars-heads
   '#{potemkin/import-vars potemkin.namespaces/import-vars})
 
@@ -2802,7 +2817,7 @@
   ([files contracts] (build files contracts {}))
   ([files contracts opts]
   (let [diags (atom [])
-        files (mapv index-load-time-declarations (expand-wildcard-refers files))
+        files (index-source-files (expand-wildcard-refers files) (::load-time-index-cache opts))
         preliminary-macros (source-macro-definitions files)
         expanded-form-index (expanded-source-do-forms files preliminary-macros contracts opts)
         files (if (seq expanded-form-index)

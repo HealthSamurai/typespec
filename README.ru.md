@@ -118,19 +118,21 @@ java -jar typespec.jar check --root path/to/project src \
 `check` с настройками охвата по умолчанию.
 [Формат отчёта и коды выхода](docs/reference.md#8-cli-and-json-for-agents)
 
-Для CI с ограниченной памятью передайте параметры JVM перед `-jar`.
-На Corretto 26 при проверке 965 файлов Metabase с этими параметрами
-пик RSS составил около 630 МиБ в обоих режимах проверки `nil`.
-[Замеры времени и памяти](dev/cold-check/RESULTS.md#a-512-mib-heap-on-metabase)
+Для разовой проверки на машине с ограниченной памятью попробуйте эти
+параметры JVM. На Corretto 26 проверка 965 файлов Metabase заняла
+8,7–8,8 с с пиком RSS 480–489 МиБ в двух режимах проверки `nil`.
+[Замеры времени и памяти](dev/cold-check/RESULTS.md#cold-checks-with-a-smaller-heap)
 
 ```sh
-java -Xmx512m -XX:+UseParallelGC -XX:ActiveProcessorCount=6 \
+java -Xmx384m -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -XX:TieredStopAtLevel=1 \
   -jar typespec.jar check --root path/to/project src \
   --require-sources --require-complete-sources --json
 ```
 
-Для более крупной версии Metabase также есть
-[замеры с кучей 2 ГиБ](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap).
+`-Xmx` ограничивает размер кучи. Остальным компонентам JVM тоже нужна
+память. Для крупных проектов увеличьте кучу. Перед ограничением уровня
+компиляции в долгоживущем процессе редактора замерьте его отдельно.
+См. также [замеры на более крупной версии Metabase](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap).
 
 По примечаниям к `TSP210-01` можно найти параметр без типа, вызов зависимости
 без декларации или макрос, для которого нужно правило проверки. Сводка

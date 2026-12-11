@@ -115,19 +115,21 @@ java -jar typespec.jar check --root path/to/project src \
 For an intentionally empty check, use `:paths []` in `typespec.edn` and run
 `check` with the default source options. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
-For a CI job with a smaller memory budget, pass the JVM settings before `-jar`.
-On Corretto 26, the following profile kept peak RSS near 630 MiB on a
-965-file Metabase checkout in both nil modes.
-[Measured time and memory](dev/cold-check/RESULTS.md#a-512-mib-heap-on-metabase)
+For a one-shot check on a memory-constrained machine, try these JVM settings.
+On Corretto 26, checking 965 Metabase files took 8.7–8.8 seconds at
+480–489 MiB peak RSS across the two nil modes.
+[Measured time and memory](dev/cold-check/RESULTS.md#cold-checks-with-a-smaller-heap)
 
 ```sh
-java -Xmx512m -XX:+UseParallelGC -XX:ActiveProcessorCount=6 \
+java -Xmx384m -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -XX:TieredStopAtLevel=1 \
   -jar typespec.jar check --root path/to/project src \
   --require-sources --require-complete-sources --json
 ```
 
-The benchmark also records a [2 GiB heap profile](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
-for the larger Metabase checkout.
+`-Xmx` limits the Java heap. Allow extra memory for the rest of the JVM.
+Increase the heap for larger projects. Measure long-running editor sessions
+separately before limiting compilation to tier 1.
+See also the [larger Metabase checkout](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap).
 
 Use the origin notes on `TSP210-01` to find where a parameter needs a type,
 a dependency needs a declaration, or a skipped macro needs a checker rule.

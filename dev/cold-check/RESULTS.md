@@ -3047,3 +3047,44 @@ printer run rose from 1863 to 2008 MiB. The data.json ignore traversal
 repeat took 1.995 → 2.237 s and 2.093 → 1.979 s with strict nil.
 These samples establish a reduction in allocation volume. They leave
 the effect on process memory and wall time uncertain.
+
+## Cold checks with a smaller heap
+
+The `b01465d` JAR ran on Apple M1 with Corretto 26.0.2.1. The inputs
+were the [965-file Metabase checkout and data.json 2.5.2](#a-512-mib-heap-on-metabase).
+Each row compares fresh JVMs in ABBA order using `bench.py` with
+`check --json --no-incremental`. All 192 runs across 12 configurations
+matched the four reviewed JSON hashes and exit statuses. The Metabase
+reference includes the five new callback schema locations in each mode.
+
+Both arms used `-XX:+UseParallelGC -XX:ActiveProcessorCount=6`. The control
+used `-Xmx512m`. The following candidate used `-Xmx384m -XX:TieredStopAtLevel=1`.
+Values are medians of two samples per arm.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) | Diagnostics | Exit |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 10.632 → 8.655 | 641.8 → 479.9 | 9157 | 1 |
+| Metabase | Strict nil | 11.391 → 8.806 | 633.8 → 489.2 | 10019 | 1 |
+| data.json | Default | 2.005 → 1.494 | 211.7 → 207.5 | 48 | 0 |
+| data.json | Strict nil | 2.071 → 1.468 | 217.0 → 213.3 | 89 | 1 |
+
+With both source requirements enabled, Metabase returned the same reports
+and exits at 485.6 and 483.7 MiB peak RSS. The packaged CLI also accepted
+a clean file and returned exit 1 for an invalid file with `--summary`.
+
+For a smaller footprint, `-Xmx320m -XX:+UseParallelGC -XX:ActiveProcessorCount=6
+-XX:TieredStopAtLevel=1 -XX:NewRatio=4` gave the following results.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|
+| Metabase | Default | 11.015 → 9.412 | 633.9 → 428.5 |
+| Metabase | Strict nil | 11.199 → 9.273 | 635.6 → 433.2 |
+| data.json | Default | 1.972 → 1.347 | 221.8 → 180.0 |
+| data.json | Strict nil | 1.885 → 1.384 | 216.1 → 177.6 |
+
+At 320 MiB with tier 1 and the default young generation settings,
+two Metabase ABBAs per mode gave candidate medians of 8.79–8.96 seconds
+and 462–466 MiB peak RSS. At 288 MiB the medians rose to 9.68 and 10.26
+seconds. Tier 1 [slowed an earlier larger Metabase run](#hotspot-runtime-flag-experiments).
+Measure your own workload before adopting a small heap or limiting
+compilation for watch, serve or LSP. These flags are opt-in.

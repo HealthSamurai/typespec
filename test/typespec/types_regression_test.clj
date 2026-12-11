@@ -91,6 +91,31 @@
     (is (= platform nullable))
     (is (true? (t/nilable? {:strict-nil true} nullable)))))
 
+(deftest reading-types-preserves-alternatives-and-rigid-bounds
+  (let [plain (t/with-assumption string-t :cast)
+        platform (assoc string-t :platform true)
+        bound (t/union int-t t/nil-t)
+        rigid {:t :rigid :bound bound}
+        unbounded (assoc rigid :bound t/unknown)
+        non-nil (assoc rigid :non-nil? true)
+        ref (t/ref-t :fixture/maybe-int)
+        env {:specs {:fixture/maybe-int {:type bound}}}
+        shape {:t :map :req {:id int-t} :plain-map? true}
+        row (t/row-edit (assoc rigid :bound shape) [[:assoc :label string-t]])]
+    (is (identical? plain (first (t/read-members {} plain))))
+    (is (false? (t/nilable? {} plain)))
+    (is (true? (t/nilable? {} t/nil-t)))
+    (is (false? (t/nilable? {} platform)))
+    (is (true? (t/nilable? {:strict-nil true} platform)))
+    (is (true? (t/nilable? env ref)))
+    (is (= [rigid] (t/members {} rigid)))
+    (is (= [int-t t/nil-t] (t/read-members {} rigid)))
+    (is (= [unbounded] (t/read-members {} unbounded)))
+    (is (= [int-t] (t/read-members {} non-nil)))
+    (is (false? (t/nilable? {} non-nil)))
+    (is (= [string-t int-t] (t/read-members {} (t/union string-t non-nil))))
+    (is (= {:id int-t :label string-t} (:req (first (t/read-members {} row)))))))
+
 (deftest union-branches-retains-the-right-branch-evidence-after-any
   (let [left (t/with-assumption t/any :any)
         right (with-meta (t/union int-t string-t)

@@ -841,9 +841,12 @@
                     [unknown]))
        [t]))))
 
+(defn- expands-members? [env t]
+  (or (case (:t t) (:ref :union :row-edit :associated :merge) true false)
+      (and (:platform t) (:strict-nil env))))
+
 (defn resolve-t [env t]
-  (if (or (case (:t t) (:ref :union :row-edit :associated :merge) true false)
-          (and (:platform t) (:strict-nil env)))
+  (if (expands-members? env t)
     (apply union (members env t))
     (union t)))
 
@@ -855,20 +858,28 @@
                      node))
                  type))
 
+(defn- rigid-read-members [env member]
+  (let [row-edit? (= :row-edit (:t member))
+        input (if row-edit? (:input member) member)
+        bound (:bound input)]
+    (when (and (= :rigid (:t input)) bound (not= :unknown (:t bound)))
+      (let [read-type (if row-edit? (assoc member :input bound) bound)]
+        (cond->> (members env read-type)
+          (:non-nil? input) (remove #(= :nil (:t %))))))))
+
 (defn read-members
   "Read the properties guaranteed by a rigid parameter's bound.
   Keep the rigid type itself for assignment and substitution."
   [env ty]
-  (mapcat (fn [member]
-            (let [input (if (= :row-edit (:t member)) (:input member) member)
-                  bound (:bound input)]
-              (if (and (= :rigid (:t input)) bound (not= :unknown (:t bound)))
-                (let [read-type (if (= :row-edit (:t member)) (assoc member :input bound) bound)]
-                  (cond->> (members env read-type) (:non-nil? input) (remove #(= :nil (:t %)))))
-                [member])))
-          (members env ty)))
+  (let [alternatives (members env ty)]
+    (if (and (vector? alternatives) (= 1 (count alternatives)))
+      (or (rigid-read-members env (nth alternatives 0)) alternatives)
+      (mapcat #(or (rigid-read-members env %) [%]) alternatives))))
 
-(defn nilable? [env t] (boolean (some #(= :nil (:t %)) (read-members env t))))
+(defn nilable? [env t]
+  (if (or (= :rigid (:t t)) (expands-members? env t))
+    (boolean (some #(= :nil (:t %)) (read-members env t)))
+    (= :nil (:t t))))
 
 (defn remove-nil [env t]
   (letfn [(without-nil [ty seen]

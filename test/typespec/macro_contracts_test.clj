@@ -1998,6 +1998,33 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str (:diagnostics result)))))
 
+(deftest malli-callback-arity-errors-point-to-the-parameter-schema
+  (let [schemas (parse/parse-string "rules.clj" "(ns rules (:require [demo.registry :as reg]))
+(reg/def ::measure [:=> [:cat :int] :int])")
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [rules :as r]))
+(m/defn invoke [f :- [:=> [:cat :int] :int]] (f))
+(m/defn valid [f :- [:=> [:cat] :int]] (f))
+(m/defn one [f :- ::r/measure] (f 1))
+(m/defn two [f :- ::r/measure] (f 2))
+(m/defn shadow [f :- ::r/measure] (let [f (fn [a b] a)] (f)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/invoke (fn [] 1))
+(a/valid (fn [] 1))
+(a/one (fn [] 1))
+(a/two (fn [] 2))
+(a/one (fn [x] x))")
+        opts '{:macro-contracts {malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                        :registry-def demo.registry/def}}}
+        issues (:diagnostics (check/check-files [client api schemas] opts))]
+    (is (= (repeat 5 "TSP2554") (map :code issues)) (pr-str issues))
+    (is (= [["api.clj" 2 2 22] ["api.clj" 6 nil nil] ["client.clj" 2 2 22]
+            ["client.clj" 4 4 19] ["client.clj" 5 5 19]]
+           (mapv (fn [{:keys [file pos related]}]
+                   (let [schema (:pos (first related))]
+                     [file (:row pos) (:row schema) (:col schema)])) issues)))
+    (is (= (repeat 4 ["api.clj" "Malli callback schema"])
+           (map (juxt :file :message) (mapcat :related issues))))))
+
 (deftest malli-and-keeps-small-conjuncts-after-a-large-reference
   (let [slots (apply str (for [i (range 525)] (str " [:slot" i " {:optional true} :int]")))
         schemas (parse/parse-string "rules.clj"

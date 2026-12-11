@@ -4238,7 +4238,9 @@
   (let [check-arg (fn [n at pt origins]
                     (when at
                       (if-let [[expected actual] (::callback-arity-error (meta at))]
-                        [[n ["TSP2554" (str "callback expects " expected " parameter(s) in this call, got " actual)]]]
+                        (let [origin (or (::macros/callback-origin (meta pt)) (::argument-origin ctx))]
+                          [[n (cond-> ["TSP2554" (str "callback expects " expected " parameter(s) in this call, got " actual)]
+                                origin (conj {:related [origin]}))]])
                         (when-let [issues (seq (problems ctx n at pt))]
                           (for [[code msg details path :as problem] issues
                                 :let [related (cond-> (if (= "TSP2345" code) (vec origins) [])
@@ -4706,6 +4708,11 @@
        (not= 'clojure.core/keyword (get-in selected [:deferred-call :operator]))
        (next (distinct (map :ret matches)))))
 
+(defn- callback-parameter-origin [ctx node ftype]
+  (when-let [param (plain-local ctx (first (:children node)))]
+    (when (and (contains? (:params ctx) param) (identical? ftype (get (:locals ctx) param)))
+      (::macros/callback-origin (meta ftype)))))
+
 (defn- call-fn [ctx node fname ftype arg-nodes & [typed-args]]
   (if (= :all (:t ftype))
     (call-generic ctx node fname ftype arg-nodes typed-args)
@@ -4721,7 +4728,8 @@
       (and (seq ars) (empty? fits)) (do (apply report! ctx node "TSP2554"
                                          (str fname " expects " (str/join " or " (distinct (map #(str (t/arity-minimum %) (when (or (:rest %) (:kwargs %)) "+")) ars)))
                                               " argument(s), got " n)
-                                         (when origin [:related [origin]]))
+                                         (when-let [site (or origin (callback-parameter-origin ctx node ftype))]
+                                           [:related [site]]))
                         (if stopped? t/never (uncertain-call-return ctx (apply t/union (map :ret ars)))))
       stopped? t/never
       (empty? ars) (or (:ret ftype) t/unknown)

@@ -865,7 +865,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP2345` | argument is not assignable to the parameter |
 | `TSP2353` | unknown key in a map literal |
 | `TSP2531` | value may be nil |
-| `TSP2554` | wrong number of arguments |
+| `TSP2554` | wrong number of arguments. For inline callback arity errors, a note can point to the external declaration or the Malli parameter schema. A direct call to a Malli callback parameter can point to the same schema. |
 | `TSP2578` | unused `t/ignore` |
 | `TSP2678` | a `case` clause that can never match |
 | `TSP2741` | required key is missing |

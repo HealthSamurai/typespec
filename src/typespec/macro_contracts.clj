@@ -785,6 +785,17 @@
                          (mapv #(update-in % [:children 0] attach) arities)))]
         (when (seq children) (into [{:op :sym :val 'clojure.core/fn}] children))))))
 
+(defn- parameter-schema-reader [file read-schema]
+  (when read-schema
+    (fn [schema]
+      ;; A registry entry can be shared across files. Attach the use site
+      ;; only after reading the cached type.
+      (let [type (read-schema schema)]
+        (cond-> type
+          (and (= :fn (:t type)) (:pos schema))
+          (vary-meta assoc ::callback-origin {:file (:file file) :pos (:pos schema)
+                                              :message "Malli callback schema"}))))))
+
 (defn- malli-declaration [file form {:keys [private? read-schemas?]} registry root-types]
   (let [[head name & tail] (:children form)
         read-schema (when read-schemas? (partial prepared-schema-type registry (malli-type-context file) root-types))
@@ -793,7 +804,7 @@
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
         [doc tail] (if (= :str (:op (first tail))) [(first tail) (rest tail)] [nil tail])
         [attr tail] (if (= :map (:op (first tail))) [(first tail) (rest tail)] [nil tail])
-        arities (malli-arities read-schema tail)]
+        arities (malli-arities (parameter-schema-reader file read-schema) tail)]
     (when (and (= :sym (:op name)) (simple-symbol? (:val name)) arities)
       (let [head (assoc head :val (if private? 'clojure.core/defn- 'clojure.core/defn))
             name (cond-> name return-type (assoc :declared-return-type return-type))

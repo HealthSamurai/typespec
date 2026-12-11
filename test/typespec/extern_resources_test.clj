@@ -180,6 +180,20 @@
                          (mapv (juxt (comp :row :pos) :code) (:diagnostics checked)))
                       (pr-str (:diagnostics checked))))))))))))
 
+(deftest extern-callback-arity-error-links-to-the-declaration
+  (with-project []
+    (fn [root]
+      (let [source (io/file root "src" "sample.clj")]
+        (io/make-parents source)
+        (spit source "(ns sample (:require [vendor :as v]))
+(v/run (fn [] 1))
+(v/run (fn [x] x))")
+        (spit (io/file root "api.edn") "{vendor/run [[int? :-> int?] :-> int?]}")
+        (let [issues (:diagnostics (main/run-check root nil {:externs ["api.edn"]}))]
+          (is (= [[2 "TSP2554"]] (mapv (juxt (comp :row :pos) :code) issues)))
+          (is (= [["api.edn" "external declaration"]]
+                 (mapv (juxt :file :message) (mapcat :related issues)))))))))
+
 (deftest extern-files-check-all-visible-implementation-arities-and-bodies
   (with-project []
     (fn [root]

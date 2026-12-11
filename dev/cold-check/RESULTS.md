@@ -2512,3 +2512,25 @@ medians were both about 2666 MiB.
 The first data.json series took longer on the candidate. Both modes
 overlapped in the repeat. The packaged reports from both corpora and
 the exit codes matched in every comparison.
+
+## A 1792 MiB maximum heap
+
+This ABBA used the same `e0b2836` source JAR and Corretto 26.0.2.1
+in both arms. Each invocation used Parallel GC and
+`-XX:ActiveProcessorCount=6`. The candidate lowered `-Xmx` from
+2048m to 1792m. All 16 reports and exits matched the independent
+corpus checks.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) | CPU (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 20.329 → 19.944 | 1439.8 → 1353.0 | 86.85 → 90.32 |
+| Metabase | Strict nil | 21.181 → 21.246 | 1451.9 → 1351.3 | 85.22 → 85.49 |
+| data.json 2.5.2 | Default | 1.805 → 1.829 | 215.7 → 216.1 | 5.23 → 5.35 |
+| data.json 2.5.2 | Strict nil | 1.825 → 1.848 | 217.0 → 223.4 | 5.27 → 5.49 |
+
+Both Metabase candidate observations had lower peak RSS than either
+control in each mode. The default wall times overlapped and the
+candidate used about 3.46 more median CPU seconds. The strict-nil wall
+median rose by 0.065 s. A standalone `java -Xmx1792m
+-XX:+UseParallelGC -XX:ActiveProcessorCount=6 -jar` check also matched
+the paired fixture report and exit.

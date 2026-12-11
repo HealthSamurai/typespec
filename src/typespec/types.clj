@@ -1834,6 +1834,12 @@
   successful check. Reasons are gathered conservatively across alternatives."
   [env s t]
   (let [result (or (some-> (recursive-result env s t) (update :reasons #(or % #{})))
+                   ;; A plain top target accepts a single alternative without
+                   ;; consuming a bypass or producing an inconclusive reason.
+                   (when (and (#{:unknown :any} (:t t)) (not (:non-nil? t))
+                              (not *contract-subtyping*) (not *bypasses*) (<= *depth* 12)
+                              (not (expands-members? env s)) (not (expands-members? env t)))
+                     {:status :proved :reasons #{}})
                    (ordinary-proof-result env s t))]
     (if (and (= #{:map-entries} (:reasons result)) (nilable? env s) (not (nilable? env t)))
       {:status :mismatch :reasons #{}}

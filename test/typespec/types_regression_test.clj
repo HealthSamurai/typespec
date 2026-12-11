@@ -59,6 +59,20 @@
       (is (= #{:prior} @outer))
       (is (identical? outer t/*inconclusive*)))))
 
+(deftest top-targets-preserve-evidence-and-proof-limits
+  (let [tracked {::t/track-bypasses? true}
+        proved {:status :proved :reasons #{}}
+        unknown {:status :inconclusive :reasons #{:unknown}}]
+    (doseq [target [t/unknown t/any]]
+      (is (= proved (t/sub-result tracked (t/with-assumption t/any :cast) target)))
+      (is (= proved (t/sub-result tracked t/unknown target)))
+      (is (= :mismatch (:status (t/sub-result tracked t/nil-t (assoc target :non-nil? true)))))
+      (is (= unknown (t/contract-sub-result t/unknown target)))
+      (binding [t/*depth* 13]
+        (is (= {:status :inconclusive :reasons #{:depth}} (t/sub-result tracked int-t target)))))
+    (is (= unknown (t/sub-result tracked t/unknown int-t)))
+    (is (= #{:cast} (:assumptions (t/sub-result tracked (t/with-assumption t/any :cast) int-t))))))
+
 (deftest singleton-union-keeps-facts-and-normalizes-its-type
   (let [assumed (t/with-assumption (assoc string-t :platform true) :hint)
         unknown (assoc (t/unknown-from :missing-extern) :upper-bound string-t :non-nil? true :platform true)

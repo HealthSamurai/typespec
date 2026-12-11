@@ -190,3 +190,21 @@
       (is (false? (t/sub-preserving-map-keys? {} invalid target)))
       (binding [t/*depth* 12]
         (is (false? (t/sub-preserving-map-keys? {} valid target)))))))
+
+
+(deftest singleton-unions-keep-evidence-when-growing-an-index
+  (let [location {:reason :untyped-parameter :symbol "value" :file "union.clj" :pos {:row 3 :col 4}}
+        bound (assoc t/unknown :upper-bound string-t :non-nil? true ::t/truthy? true)
+        located (t/with-unknown-source bound location)
+        boxed (t/lit (int 3))
+        integer (t/lit (long 3))
+        keyword (t/lit :sample)
+        union (t/union boxed string-t keyword integer string-t)]
+    (let [collapsed (t/union located t/never located)]
+      (is (= bound collapsed))
+      (is (= location (t/unknown-source collapsed))))
+    (is (= t/unknown (t/union (assoc {:t :union :types [located]} :platform true))))
+    (is (= [boxed string-t keyword] (mapv t/strip (:types union))))
+    (is (true? (:ambiguous-number-box? (first (:types union)))))
+    (is (= :proved (:status (t/sub-result {} keyword union))))
+    (is (= :mismatch (:status (t/sub-result {} (t/lit :other) union))))))

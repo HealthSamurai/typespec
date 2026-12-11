@@ -2638,3 +2638,29 @@ and used less peak RSS than both `85b0d06` controls.
 The two pinned corpora used the standard 3072 MiB maximum heap.
 All their reports and exits matched. Their sources fell below the
 size threshold. The Metabase time ranges overlapped in both modes.
+
+## Normalizing a single distinct union member
+
+The normalizer keeps the first distinct shape and result in local bindings.
+It creates a shape index and member vector when it encounters a second
+shape. A test covers unknown provenance, nullability, distinct shape order,
+and merging JVM boxing facts. The suite passed 2,244 tests and 7,357
+assertions. A packaged fixture kept the same incompatible call and trust
+counts.
+
+The four cold corpus reports and exits matched the `be7efad` controls.
+On the pinned `d24cacd` Typespec source, all four default self-checks also
+matched. Both candidate self-checks had lower peak RSS and estimated
+cumulative JVM heap allocation than both controls. The self-check ABBA
+used the allocation agent in each JVM.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|
+| Metabase | Default | 20.360 → 20.794 | 2651.1 → 2678.9 |
+| Metabase | Strict nil | 20.619 → 20.861 | 2672.9 → 2640.4 |
+| data.json 2.5.2 | Default | 1.881 → 1.939 | 263.8 → 285.8 |
+| data.json 2.5.2 | Strict nil | 1.957 → 1.914 | 266.3 → 263.8 |
+| Typespec `d24cacd` source | Default | 75.763 → 72.684 | 2329.4 → 2109.9 |
+
+Self-check allocations fell from 128.491 to 121.668 GiB. The wall time
+ranges overlapped in all five comparisons.

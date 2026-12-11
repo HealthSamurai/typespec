@@ -24395,19 +24395,40 @@
          (t/assumption result)))
       result)))
 
+(defn- literal-split-result [ctx node result limit]
+  (let [[head text pattern & _] (:children node)]
+    (when (and (= :str (:op text)) (<= (count (:val text)) 4096)
+               (= :regex (:op pattern)) (= :coll (:t result)) (= :vector (:kind result))
+               (not (t/assumption result)) (not (:guards-disabled? ctx))
+               (stable-proof-var? (:env ctx) 'clojure.core/vec)
+               (stable-collection-callable? ctx 'clojure.string/split)
+               (= 'clojure.string/split (builtin-head ctx node))
+               (every? #(and (empty? (:directives %)) (not (env/raw-tag-node %))) (:children node))
+               ;; Never execute an arbitrary source regex during analysis.
+               (literal-regex-alternatives (:pattern pattern)))
+      (let [parts (.split (Pattern/compile (:pattern pattern)) ^String (:val text) (int limit))
+            size (alength parts)]
+        (if (<= size 64)
+          (t/tuple (mapv t/lit parts) (:of result))
+          (length/with-bounds result size size))))))
+
 (defmethod special 'clojure.string/split [ctx node _]
   (let [[inputs result] (core-call-result ctx node)
-        {:keys [t val]} (when (= 3 (count inputs)) (single-member ctx (peek inputs)))]
-    (if (and (= :lit t) (number? val))
-      (if-some [limit (checked-int-index val)]
-        (if (or (zero? limit) (not= :coll (:t result)))
-          result
-          (t/with-assumption (length/with-bounds result 1 (when (pos? limit) limit))
-                             (or (t/assumption result) (t/assumption (peek inputs)))))
-        (do (report! ctx (peek (args-of node)) "TSP2345"
-                     (str "split limit cannot be represented as a JVM int: " (pr-str val)))
-            t/never))
-      result)))
+        {:keys [t val]} (when (= 3 (count inputs)) (single-member ctx (peek inputs)))
+        limit (cond (= 2 (count inputs)) 0
+                    (and (= :lit t) (number? val)) (checked-int-index val))]
+    (cond
+      (some? limit)
+      (or (when-not (some t/assumption inputs) (literal-split-result ctx node result limit))
+          (if (or (zero? limit) (not= :coll (:t result)))
+            result
+            (t/with-assumption (length/with-bounds result 1 (when (pos? limit) limit))
+                               (or (t/assumption result) (t/assumption (peek inputs))))))
+      (and (= :lit t) (number? val))
+      (do (report! ctx (peek (args-of node)) "TSP2345"
+                   (str "split limit cannot be represented as a JVM int: " (pr-str val)))
+          t/never)
+      :else result)))
 
 (defmethod special 'clojure.string/escape [ctx node _]
   (let [[text mapper :as args] (args-of node)]

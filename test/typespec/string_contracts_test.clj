@@ -593,6 +593,29 @@
   (is (= [] (str/split "," #"," 0.5)))
   (is (thrown? ArithmeticException (str/split "a,b" #"," 2147483648))))
 
+(deftest literal-splits-check-exact-positions-and-dropped-trailing-fields
+  (let [source "(ns fields (:require [clojure.string :as str]))
+(nth (str/split \"a,b\" #\",\") 1)
+(nth (str/split \"a,b\" #\",\") 2)
+(nth (str/split \"a,\" #\",\") 1)
+(nth (str/split \"a,\" #\",\" -1) 1)
+(let [[_ x] (str/split \"a,b\" #\",\" 2)] (re-matches #\"x\" x))
+(let [[_ x] (str/split \"a\" #\",\" 2)] (re-matches #\"x\" x))
+(nth (str/split \"a:b,c\" #\":|,\" 2) 1)
+(nth (str/split \"a:b,c\" #\":|,\" 2) 2)
+(nth (str/split \"a.b\" #\"\\.\" 0) 2)
+(nth (str/split \"a,b\" #\",+\") 3)
+(let [split (fn [_ _] [1 2 3])] (nth (split \"a\" #\",\") 2))"
+        file (parse/parse-string "fields.clj" source)]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [[3 "TSP330-02"] [4 "TSP330-02"] [7 "TSP2531"] [9 "TSP330-02"] [10 "TSP330-02"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))
+    (is (= ["a"] (str/split "a," #",")))
+    (is (= ["a" ""] (str/split "a," #"," -1)))
+    (is (= ["a" "b,c"] (str/split "a:b,c" #":|," 2)))))
+
 (deftest spit-returns-nil
   (is (= ["TSP2531"] (mapv :code (diagnostics "(subs (spit (java.io.StringWriter.) \"ab\") 0)"))))
   (let [writer (java.io.StringWriter.)]

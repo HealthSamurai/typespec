@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [typespec.check :as check]
+            [typespec.java :as java]
             [typespec.main :as main]
             [typespec.parse :as parse]
             [typespec.types :as t]))
@@ -28,6 +29,13 @@
 
 (defn- issue [diagnostic]
   ((juxt :file (comp :row :pos) :code :type-path) diagnostic))
+
+(deftest nullable-methods-match-the-owner-and-overload
+  (is (java/nullable-return? "java.lang.System" "getProperty" ["java.lang.String"]))
+  (is (java/nullable-return? "java.util.Properties" "getProperty" ["java.lang.String"]))
+  (is (false? (java/nullable-return? "java.util.Properties" "getProperty" ["java.lang.String" "java.lang.String"])))
+  (is (java/nullable-return? "java.util.HashMap" "get" ["java.lang.Object"]))
+  (is (false? (java/nullable-return? "java.util.ArrayList" "get" ["int"]))))
 
 (deftest get-property-with-default-follows-fallback-nullability
   (let [api (parse/parse-string "api.clj" "(ns api (:import [java.util Properties]))

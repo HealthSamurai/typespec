@@ -592,32 +592,38 @@
 (defn has-class? [cname] (some? (t/load-class cname)))
 
 ;; An omitted parameter vector applies to every overload.
-(def ^:private nullable-returns
-  #{["java.util.Map" "get"] ["java.util.Map" "remove" ["java.lang.Object"]]
-    ["java.util.Map" "put" ["java.lang.Object" "java.lang.Object"]]
-    ["java.util.Map" "putIfAbsent" ["java.lang.Object" "java.lang.Object"]]
-    ["java.util.Map" "replace" ["java.lang.Object" "java.lang.Object"]]
-    ["java.util.Queue" "poll"] ["java.util.Queue" "peek"]
-    ["java.util.Deque" "pollFirst"] ["java.util.Deque" "pollLast"]
-    ["java.util.Deque" "peekFirst"] ["java.util.Deque" "peekLast"]
-    ["java.lang.System" "getenv" ["java.lang.String"]]
-    ["java.lang.System" "getProperty" ["java.lang.String"]]
-    ["java.util.Properties" "getProperty" ["java.lang.String"]]
-    ["java.lang.Class" "getResource"]
-    ["java.lang.Class" "forName" ["java.lang.Module" "java.lang.String"]]
-    ["java.lang.Thread" "getContextClassLoader"]
-    ["java.lang.Thread" "getThreadGroup"]
-    ["java.lang.Throwable" "getCause" []]
-    ["java.text.DateFormat" "parse" ["java.lang.String" "java.text.ParsePosition"]]
-    ["java.util.regex.Matcher" "group"]})
+(def ^:private nullable-returns-by-name
+  {"get" [["java.util.Map"]]
+   "remove" [["java.util.Map" ["java.lang.Object"]]]
+   "put" [["java.util.Map" ["java.lang.Object" "java.lang.Object"]]]
+   "putIfAbsent" [["java.util.Map" ["java.lang.Object" "java.lang.Object"]]]
+   "replace" [["java.util.Map" ["java.lang.Object" "java.lang.Object"]]]
+   "poll" [["java.util.Queue"]]
+   "peek" [["java.util.Queue"]]
+   "pollFirst" [["java.util.Deque"]]
+   "pollLast" [["java.util.Deque"]]
+   "peekFirst" [["java.util.Deque"]]
+   "peekLast" [["java.util.Deque"]]
+   "getenv" [["java.lang.System" ["java.lang.String"]]]
+   "getProperty" [["java.lang.System" ["java.lang.String"]]
+                  ["java.util.Properties" ["java.lang.String"]]]
+   "getResource" [["java.lang.Class"]]
+   "forName" [["java.lang.Class" ["java.lang.Module" "java.lang.String"]]]
+   "getContextClassLoader" [["java.lang.Thread"]]
+   "getThreadGroup" [["java.lang.Thread"]]
+   "getCause" [["java.lang.Throwable" []]]
+   "parse" [["java.text.DateFormat" ["java.lang.String" "java.text.ParsePosition"]]]
+   "group" [["java.util.regex.Matcher"]]})
 
 (defn nullable-return? [cname mname params]
-  (boolean (some (fn [[c m ps]]
-                   (and (= m mname)
-                        (or (nil? ps) (= ps params))
-                        (when-let [^Class owner (t/load-class c)]
-                          (when-let [^Class k (t/load-class cname)] (.isAssignableFrom owner k)))))
-                 nullable-returns)))
+  (boolean
+   (when-let [contracts (get nullable-returns-by-name mname)]
+     (some (fn [[owner-name overload]]
+             (when (or (nil? overload) (= overload params))
+               (when-let [^Class owner (t/load-class owner-name)]
+                 (when-let [^Class receiver (t/load-class cname)]
+                   (.isAssignableFrom owner receiver)))))
+           contracts))))
 
 (defn short-name [cname]
   (if (re-matches #"java\.lang\.[A-Z]\w*" cname) (subs cname 10) cname))

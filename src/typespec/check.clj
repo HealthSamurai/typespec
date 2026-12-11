@@ -8589,21 +8589,19 @@
               :java-boxed-class (if int? "java.lang.Integer" "java.lang.Long"))
        (some t/assumption inputs)))))
 
+(defn- java-null-return-message [method]
+  (str (java/short-name (:declaring method)) "." (:name method) " may return null"))
+
 (defn- java-ret [ctx node cname m arg-nodes arg-types]
   (let [nullness (:return-nullness m)
         base (jvm-value-type (:ret m))
-        shown (java/short-name (:ret m))
-        nil-explanation (str (java/short-name (:declaring m)) "." (:name m) " may return null")
         property-default? (and (#{"java.lang.System" "java.util.Properties"} (:declaring m))
                                (= "getProperty" (:name m))
                                (= ["java.lang.String" "java.lang.String"] (:params m)))
         fallback (when property-default? (eff ctx (second arg-types)))
         reflected-class (reflected-class-result ctx node m arg-nodes arg-types)
         empty-collection (when (empty? (:params m))
-                           (immutable-empty-java-collection (:declaring m) (:name m) (:ret m)))
-        nullable? (if property-default?
-                    (some t/may-be-nil-leaf? (t/members (:env ctx) fallback))
-                    (java/nullable-return? cname (:name m) (:params m)))]
+                           (immutable-empty-java-collection (:declaring m) (:name m) (:ret m)))]
     (cond
       (java-class-cast? m)
       (runtime-cast-result ctx (first arg-nodes) (or (:class-target m) (:ret m)) (first arg-types))
@@ -8675,7 +8673,7 @@
 
       (and (= "java.util.Arrays" (:declaring m))
            (#{["copyOf" 2] ["copyOf" 3] ["copyOfRange" 3] ["copyOfRange" 4]} [(:name m) (count (:params m))]))
-      (or (copied-array ctx m arg-nodes arg-types) (t/platform base shown))
+      (or (copied-array ctx m arg-nodes arg-types) (t/platform base (java/short-name (:ret m))))
 
       (and (= "java.lang.System" (:declaring m)) (= "arraycopy" (:name m))
            (= ["java.lang.Object" "int" "java.lang.Object" "int" "int"] (:params m)))
@@ -8690,7 +8688,7 @@
       (and (= "java.security.cert.CertificateFactory" (:declaring m))
            (= "getInstance" (:name m))
            (= (t/lit "X.509") (t/strip (first arg-types))))
-      (assoc (annotated-java-type (:ret m) :non-null nil-explanation) :java-x509-factory? true)
+      (assoc (annotated-java-type (:ret m) :non-null nil) :java-x509-factory? true)
 
       (and (= "java.util.Objects" (:declaring m)) (= "requireNonNull" (:name m)))
       (java-required-value ctx (first arg-types))
@@ -8704,12 +8702,17 @@
       (java-objects-index-check? m)
       (java-objects-index-result ctx m arg-types)
 
-      nullness (annotated-java-type (:ret m) nullness nil-explanation)
-      nullable? (with-meta (t/union base t/nil-t) {:null-return nil-explanation})
-      (:type-variable-nullness m) (annotated-java-type (:ret m) (:type-variable-nullness m) nil-explanation)
+      nullness (annotated-java-type (:ret m) nullness (when (= :nullable nullness) (java-null-return-message m)))
+      (if property-default?
+        (some t/may-be-nil-leaf? (t/members (:env ctx) fallback))
+        (java/nullable-return? cname (:name m) (:params m)))
+      (with-meta (t/union base t/nil-t) {:null-return (java-null-return-message m)})
+      (:type-variable-nullness m)
+      (let [nullness (:type-variable-nullness m)]
+        (annotated-java-type (:ret m) nullness (when (= :nullable nullness) (java-null-return-message m))))
       property-default? (t/with-assumption base (t/assumption fallback))
       (#{:nil :any} (:t base)) base
-      :else (t/platform base shown))))
+      :else (t/platform base (java/short-name (:ret m))))))
 
 (defn- java-rejected-args [ctx alternatives params]
   (into []

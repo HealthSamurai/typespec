@@ -12602,9 +12602,17 @@
         t/unknown)))
 
 (defmethod special 'as-> [ctx node _]
-  (let [[x nm & forms] (args-of node)]
-    (reduce (fn [ty f] (infer (bind ctx (:val nm) (dissoc ty :fresh) :declaration nm) f))
-            (infer ctx x) forms)))
+  (let [[x pattern & forms] (args-of node)]
+    (if pattern
+      ;; Each step rebinds the same let pattern in the preceding step's scope.
+      (loop [scope (dissoc ctx ::binding-stop), init x, steps forms]
+        (let [bound (bind-pairs scope {:children [pattern init]})]
+          (cond
+            (::binding-stop bound) (::binding-stop bound)
+            (next steps) (recur bound (first steps) (next steps))
+            :else (infer bound (or (first steps) pattern)))))
+      (do (report! ctx node "TSP2554" "as-> requires a value and a binding form")
+          t/unknown))))
 
 (defn- conditional-thread [ctx node first?]
   (let [[x & clauses] (args-of node)

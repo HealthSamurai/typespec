@@ -18,6 +18,23 @@
 (defn- effect-diagnostics [result]
   (filterv #(re-matches #"TSP450-\d+" (:code %)) (:diagnostics result)))
 
+(deftest as-thread-rebinds-patterns-and-stops-at-nonreturning-steps
+  (let [result (checked "(ns flow)
+(as-> [1] [x] (inc x))
+(as-> [\"wrong\"] [x] (inc x))
+(as-> {:n \"wrong\"} {:keys [n]} (inc n))
+(as-> 1 x (throw (Exception.)) (inc \"dead\"))
+(as-> (throw (Exception.)) x (inc \"dead\"))
+(as-> [1] [x] [(str x)] (inc x))
+(as-> 1)
+(inc (as-> 1 x))
+(inc (as-> \"wrong\" x))
+(as-> {:n 1} {:keys [n]} (inc n))")]
+    (is (= [[3 26 "TSP2345" :error] [4 37 "TSP2345" :error]
+            [7 30 "TSP2345" :error] [8 1 "TSP2554" :error]
+            [10 6 "TSP2345" :error]]
+           (issues result)) (pr-str (:diagnostics result)))))
+
 (deftest truthy-unknown-values-refine-truth-guarded-function-results
   (let [result (checked "(ns prefixes)
 (defn prefix [x] (when x (subs x 0 (min 2 (count x)))))

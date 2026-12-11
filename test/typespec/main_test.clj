@@ -1361,6 +1361,33 @@
         (is (= {:checked 0 :reused 1} (:incremental warm))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
+(deftest language-server-cancels-between-forms-in-a-parallel-body-check
+  (let [root (.toFile (Files/createTempDirectory "typespec-parallel-pull" (make-array FileAttribute 0)))
+        cache (atom nil)
+        opts (#'main/session-opts {::main/diagnostic-cache cache ::check/diagnostics-only true})
+        caller (Thread/currentThread)
+        seen (atom [])
+        infer check/infer]
+    (try
+      (doseq [n (range 32)]
+        (let [file (io/file root (str "src/f" n ".clj"))]
+          (io/make-parents file)
+          (spit file (str "(ns f" n ")\n"
+                          (if (zero? n) ":cancel/here\n:cancel/after\n(inc :bad)" "(inc 1)")))))
+      (with-redefs [check/infer (fn [ctx node & [arity]]
+                                 (when (#{:cancel/here :cancel/after} (:val node))
+                                   (swap! seen conj [(:val node) (identical? caller (Thread/currentThread))]))
+                                 (infer ctx node arity))]
+        (binding [cancellation/*requested?* #(seq @seen)]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"request canceled"
+                                (main/run-check root nil opts)))))
+      (is (= [[:cancel/here false]] @seen))
+      (is (nil? @cache))
+      (let [pull (:diagnostics (main/run-check root nil opts))]
+        (is (= ["TSP2345"] (mapv :code pull)))
+        (is (= (:diagnostics (main/run-check root nil {::check/diagnostics-only true})) pull)))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest language-server-resolves-a-versioned-quickfix
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-fix" (make-array FileAttribute 0))))
         file (io/file root "src/editor.clj")

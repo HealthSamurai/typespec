@@ -25351,6 +25351,7 @@
   (binding [*rets* (atom prefix) *batch-returns* prefix *ignores* (atom [])
             t/*cur-ns* (get-in (ffirst chunk) [:file :ns])]
     (mapv (fn [[ctx form]]
+            (cancellation/checkpoint!)
             (binding [*return-events* (java.util.ArrayList.) *diags* (atom [])
                       *trust* (atom {:cast 0 :any 0 :ignore 0})]
               (infer ctx form)

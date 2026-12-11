@@ -3110,3 +3110,14 @@ After edits the checker still ran in full. These requests took longer in
 this sequence, which also gave the JVM fewer checks to warm up. Metabase
 used the same source tree and partial classpath as the CLI benchmark,
 without the CLI macro configuration.
+
+A second ABBA compared 2bb6dfe against parallel body checks on diagnostic
+cache misses, with the same protocol and flags. Again all replies matched.
+
+| Input | First pull (s) | Unchanged (s) | Edit or revert (s) | Startup + seven pulls (s) | Peak RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Metabase | 10.75 → 6.96 | 0.100 → 0.125 | 4.48 → 2.88 | 21.87 → 14.69 | 716 → 666 |
+| data.json | 0.61 → 0.59 | 0.019 → 0.018 | 0.266 → 0.220 | 2.83 → 2.53 | 245 → 236 |
+
+The single-file run and unchanged requests do not enter the parallel
+body checker. Their differences illustrate run-to-run variation.

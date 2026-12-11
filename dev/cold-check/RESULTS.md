@@ -3121,3 +3121,26 @@ cache misses, with the same protocol and flags. Again all replies matched.
 
 The single-file run and unchanged requests do not enter the parallel
 body checker. Their differences illustrate run-to-run variation.
+
+### Language server heap settings
+
+At 5b22c45 each server opened the same document as above, pulled once,
+then alternated between appending `(inc "bad")` and reverting it for 13
+edits. After each edit it requested diagnostics twice, passing the last
+result ID. All 29 responses per process (initialize, 27 diagnostics,
+shutdown) matched byte for byte for each project. Two fresh processes per
+setting ran in forward and reverse order on each corpus with Corretto 26,
+Parallel GC and six active processors. Totals include initialization and
+all diagnostic requests. Edit latency is the median for edits 4 through 13.
+
+| Heap, compilation, extra flag | Metabase total (s) | Edit (s) | Unchanged (ms) | Peak RSS (MiB) | data.json total (s) | Peak RSS (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| 512m, tiered | 38.17 | 2.00 | 99 | 818 | 4.26 | 339 |
+| 384m, tiered | 38.82 | 2.09 | 103 | 672 | 4.23 | 316 |
+| 384m, tier 1 | 51.02 | 3.06 | 301 | 554 | 6.57 | 222 |
+| 320m, tier 1, `-XX:NewRatio=4` | 52.34 | 3.11 | 303 | 493 | 6.66 | 206 |
+| 320m, tiered, `-XX:NewRatio=4` | 40.36 | 2.13 | 99 | 608 | 4.28 | 277 |
+
+Tier 1 means `-XX:TieredStopAtLevel=1`. It improved startup but slowed
+repeated checks in both projects. Heap limits exclude native allocations
+and JIT code. Projects with larger live data may need more heap.

@@ -761,6 +761,15 @@ scan or read failures, effect analysis, unsupported class loaders and checks
 using the incremental disk cache. Canceled queued
 requests skip analysis. Running requests stop at the next checkpoint when
 every request sharing the analysis has been canceled.
+
+To limit editor memory use, try
+`java -Xmx384m -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -jar /path/to/typespec.jar lsp`.
+For a smaller heap try `-Xmx320m` with `-XX:NewRatio=4`. The heap limit
+excludes native memory. Increase it if the project needs more space.
+Keep normal tiered compilation for long sessions. Limiting compilation
+to tier 1 slowed repeated requests in our
+[editor measurements](../dev/cold-check/RESULTS.md#language-server-heap-settings).
+
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 The server offers a quick fix when the client supports diagnostic data,

@@ -2407,6 +2407,25 @@ control observations ranged from 17.105 to 18.172 s. The results
 establish the memory savings on these inputs. Strict-nil wall time
 increased by 0.424 s in this comparison.
 
+#### Corretto 25
+
+The same comparison ran on Corretto 25.0.5.1 with the `e8f5ba2`
+JAR in both arms. The control used the default collector and a
+3072 MiB maximum heap. The candidate used `-Xmx2048m` and
+`-XX:+UseParallelGC`. All 16 report hashes and exits matched the
+independently verified `e8f5ba2` reports.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) | CPU (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 20.208 → 19.252 | 1931.5 → 1513.1 | 92.95 → 91.59 |
+| Metabase | Strict nil | 21.215 → 20.312 | 1890.1 → 1499.7 | 95.58 → 89.25 |
+| data.json 2.5.2 | Default | 1.899 → 1.947 | 215.2 → 242.3 | 6.21 → 6.04 |
+| data.json 2.5.2 | Strict nil | 1.900 → 1.997 | 219.4 → 243.0 | 6.23 → 6.18 |
+
+Both Metabase candidates used less peak RSS than both controls in
+each mode. In the data.json comparisons, the candidate peak RSS
+was higher in both modes.
+
 ## Special-form dispatch in parallel body checks
 
 The parallel body workers use the current method table for exact

@@ -30,11 +30,12 @@
     base))
 (defn assumption [ty] (::assumption (meta ty)))
 (defn with-assumption [ty reason]
-  (if reason (vary-meta ty assoc ::assumption reason) ty))
+  (if reason (with-meta ty (assoc (meta ty) ::assumption reason)) ty))
 
 (defn unknown-origins [ty] (::unknown-origins (meta ty)))
 (defn unknown-source [ty] (::unknown-source (meta ty)))
-(defn with-unknown-source [ty source] (vary-meta ty assoc ::unknown-source source))
+(defn with-unknown-source [ty source]
+  (with-meta ty (assoc (meta ty) ::unknown-source source)))
 
 (defn map-key-presence-source [type k]
   (get (::map-key-presence-sources (meta type)) k))

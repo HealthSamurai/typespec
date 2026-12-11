@@ -208,3 +208,16 @@
     (is (true? (:ambiguous-number-box? (first (:types union)))))
     (is (= :proved (:status (t/sub-result {} keyword union))))
     (is (= :mismatch (:status (t/sub-result {} (t/lit :other) union))))))
+
+(deftest source-and-assumption-assignments-preserve-type-evidence
+  (let [origin {:reason :untyped-parameter :symbol "item" :file "sample.clj" :pos {:row 2 :col 1}}
+        previous (assoc-in origin [:pos :row] 1)
+        before (t/with-unknown-source (t/unknown-from :untyped-parameter) previous)
+        with-assumption (t/with-assumption before :cast)
+        result (t/with-unknown-source with-assumption origin)]
+    (is (= t/unknown result))
+    (is (= previous (t/unknown-source before)))
+    (is (= origin (t/unknown-source result)))
+    (is (= #{:untyped-parameter} (t/unknown-origins result)))
+    (is (= :cast (t/assumption result)))
+    (is (identical? result (t/with-assumption result nil)))))

@@ -2788,3 +2788,33 @@ one untyped parameter. A third calls it 623 times with a string. The
 packaged check returned exit 1 with all 4,144 diagnostics and a single
 unknown origin grouping 3,521 diagnostics. Both candidate peaks were
 lower than both controls in each mode.
+
+## Writing type evidence directly
+
+Type origins and assumptions update metadata with `assoc` and `with-meta`.
+The paired fixture kept its type mismatch, the unknown parameter origin,
+and the `any` trust count. The suite passed 2,247 tests and 7,373
+assertions. All four cold corpus reports and exits matched `2ae7670`.
+
+In a small ABBA with two million origin and assumption updates per run,
+benchmark-thread allocations fell from 1.136 to 0.400 GB. The harness
+checked that the unknown cause and assumption survived both updates.
+The pinned Typespec self-check also matched its output in all four runs.
+Its estimated cumulative JVM allocations fell from 121.847 to
+119.488 GiB, with both candidates below both controls. Peak RSS medians
+were 2121.3 and 2158.7 MiB.
+
+| Input | Mode | Standard wall time (s) |
+|---|---|---:|
+| Metabase | Default | 20.073 → 20.411 |
+| Metabase | Strict nil | 20.333 → 20.543 |
+| data.json 2.5.2 | Default | 1.948 → 1.966 |
+| data.json 2.5.2 | Strict nil | 1.932 → 1.943 |
+
+The standard wall-time ranges overlapped in all four comparisons.
+
+A separate default Metabase ABBA with the allocation agent reproduced
+all reports and exits. Estimated cumulative JVM allocation fell from
+17.402 to 17.290 GiB, with both candidate runs below both controls.
+Wall medians were 20.438 → 20.222 s and peak RSS was
+2583.3 → 2600.0 MiB in that series.

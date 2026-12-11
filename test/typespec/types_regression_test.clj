@@ -31,6 +31,10 @@
     (is (= '[inc nil nil nil map map map nil]
            (mapv #(t/core-name ctx %) '[bump inc dec map qualified clojure.core/map core/map library/map])))
     (is (= '[inc nil] (mapv #(t/core-name {} %) '[inc other.core/inc])))
+    (is (nil? (t/core-name '{:refer-clojure {:only []}} 'inc)))
+    (is (nil? (t/core-name '{:refer-clojure {:only nil}} 'inc)))
+    (is (= 'inc (t/core-name '{:refer-clojure {:exclude #{dec} :only (inc dec)}} 'inc)))
+    (is (nil? (t/core-name '{:refer-clojure {:exclude #{dec} :only (inc dec)}} 'dec)))
     (is (nil? (t/core-name {:locals {'inc t/unknown}} 'inc)))
     (is (nil? (t/core-name {:defined-symbols '#{inc}} 'inc)))))
 

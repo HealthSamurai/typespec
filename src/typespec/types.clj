@@ -2147,6 +2147,12 @@
 
 (declare parse-type)
 
+(defn- refers-name? [names sym]
+  (loop [names (seq names)]
+    (if names
+      (or (= sym (first names)) (recur (next names)))
+      false)))
+
 (defn core-name
   "Unqualified name of a core symbol in a source context, or nil."
   [ctx head]
@@ -2162,10 +2168,11 @@
           (if (empty? refers)
             sym
             (let [{:keys [only exclude rename]} refers
-                  original (or (some (fn [[from to]] (when (= sym to) from)) rename)
+                  original (or (when-let [renames (seq rename)]
+                                 (some (fn [[from to]] (when (= sym to) from)) renames))
                                (when-not (contains? rename sym) sym))]
-              (when (and original (not (some #{original} exclude))
-                         (or (not (contains? refers :only)) (some #{original} only)))
+              (when (and original (not (refers-name? exclude original))
+                         (or (not (contains? refers :only)) (refers-name? only original)))
                 original))))))))
 
 (defn- literal-set-member? [value]

@@ -4,6 +4,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [typespec.baseline :as baseline]
+            [typespec.cancellation :as cancellation]
             [typespec.parse :as parse]
             [typespec.types :as t])
   (:import [java.io UncheckedIOException]
@@ -51,6 +52,7 @@
 
 (defn- classpath-inputs []
   (mapv (fn [name]
+          (cancellation/checkpoint!)
           (let [file (.getCanonicalFile (io/file name))]
             [(str file)
              (cond
@@ -71,6 +73,19 @@
                :else :missing)]))
         (str/split (System/getProperty "java.class.path")
                    (re-pattern (java.util.regex.Pattern/quote java.io.File/pathSeparator)))))
+
+(defn diagnostic-session-key
+  "Identify a diagnostics pull within a single running server. The loaded
+  checker and JDK stay fixed, but class files and JARs can change on disk."
+  [root inputs opts contracts]
+  (when (and (cache-classloader?) (every? :sha256 inputs))
+    (try
+      (baseline/fingerprint [(str root) (mapv (juxt :file :sha256) inputs)
+                             (baseline/edn-string opts true)
+                             (baseline/edn-string contracts true)
+                             (classpath-inputs)])
+      (catch java.io.IOException _ nil)
+      (catch UncheckedIOException _ nil))))
 
 (defn- reduce-syntax [visit initial file]
   (let [literal-loaders (::parse/literal-loader-sites file)]

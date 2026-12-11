@@ -342,11 +342,12 @@
         editor-query? (::editor-query cfg)
         cli-report? (::cli-report cfg)
         parsed-sources (::parsed-sources cfg)
+        diagnostic-cache (::diagnostic-cache cfg)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::source-buffers ::type-location ::editor-query ::cli-report
+        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::source-buffers ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -419,7 +420,14 @@
                                (incremental/open-cache root check-cache-path inputs cache-opts contracts module-prefetch
                                                        decoded-cache dependency-scan-cache)))]
                  {:inputs inputs :files files :contracts contracts :cache cache
-                  :reader-diagnostics reader-diagnostics :dependency-inputs dependency-inputs})))))]
+                  :reader-diagnostics reader-diagnostics :dependency-inputs dependency-inputs})))))
+        diagnostic-key (when (and diagnostic-cache (not incremental?) (empty? @scan-gaps)
+                                  (empty? reader-diagnostics) (empty? (:diagnostics dependency-inputs))
+                                  (not (effects/active? files cfg)))
+                         (incremental/diagnostic-session-key root inputs cache-opts contracts))
+        report (or report (when diagnostic-key
+                            (let [saved @diagnostic-cache]
+                              (when (= diagnostic-key (:key saved)) (:report saved)))))]
     (cancellation/checkpoint!)
     (if report
       (assoc report :source-coverage (source-coverage rel sources sources @scan-gaps nil nil))
@@ -504,6 +512,10 @@
                                            (assoc ::snapshot (baseline/snapshot files rel policy checked))
                                            (dissoc ::check/trust-sites)))))]
         (cancellation/checkpoint!)
+        (when diagnostic-key
+          ;; Retain only the data used by the language server, never the
+          ;; checker environment, input text or the editor's buffer snapshots.
+          (reset! diagnostic-cache {:key diagnostic-key :report (select-keys result [:diagnostics])}))
         (when cache-result
           (incremental/publish-cache!
            cache
@@ -1391,11 +1403,13 @@
                      (:unknown-origin d) (assoc :related (diagnostic-notes d)))))
 
 (defn- lsp! [root paths copts explicit-root? input output]
-  (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))]
+  (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
+        diagnostic-cache (atom nil)]
     (lsp/serve! input output
                 {:default-root root :root (when explicit-root? root)
                  :diagnostics (fn [root buffers]
-                                (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true)]
+                                (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true
+                                                  ::diagnostic-cache diagnostic-cache)]
                                   (:diagnostics (run-check root paths opts))))
                  :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))

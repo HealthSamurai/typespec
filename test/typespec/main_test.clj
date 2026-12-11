@@ -952,6 +952,57 @@
     (doseq [source [nil (dissoc origin :pos) (assoc origin :file "classpath:provider.clj")]]
       (is (= [(first notes)] (get-in (pull source resultId) [:items 0 :relatedInformation]))))))
 
+(deftest language-server-reuses-only-an-identical-project-check
+  (let [root (.toFile (Files/createTempDirectory "typespec-pulls" (make-array FileAttribute 0)))
+        config (io/file root "typespec.edn")
+        external (io/file root "vendor.edn")
+        closed (io/file root "src/closed.clj")
+        cache (atom nil)
+        session (#'main/session-opts {::main/diagnostic-cache cache ::main/capture-sources true
+                                     ::check/diagnostics-only true :baseline nil})
+        calls (atom 0)
+        classpath (atom ["a"])
+        check-files check/check-files
+        pull (fn [expr]
+               (let [buffer (edits/source-snapshot (.getBytes (str "(ns open (:require [vendor :as v]))\n" expr)
+                                                             StandardCharsets/UTF_8))]
+                 (:diagnostics (main/run-check root nil (assoc session ::main/source-buffers {"src/open.clj" buffer})))))]
+    (try
+      (io/make-parents closed)
+      (spit closed "(ns closed) (inc 1)")
+      (spit config "{:externs [\"vendor.edn\"]}")
+      (spit external "{vendor/run [int? :-> int?]}")
+      (with-redefs-fn {#'check/check-files (fn [files opts] (swap! calls inc) (check-files files opts))
+                       #'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (fn [] @classpath)}
+        (fn []
+          (is (empty? (pull "(v/run 1)")))
+          (is (empty? (pull "(v/run 1)")))
+          (is (= 1 @calls))
+          (is (= #{:diagnostics} (set (keys (:report @cache)))))
+          (let [bad "(v/run \"x\")"
+                issues (pull bad)]
+            (is (= ["TSP2345"] (mapv :code issues)))
+            (is (= issues (pull bad)))
+            (is (= 2 @calls))
+            (spit external "{vendor/run [string? :-> int?]}")
+            (is (empty? (pull bad)))
+            (spit closed "(ns closed) (inc :x)")
+            (is (= ["src/closed.clj"] (mapv :file (pull bad))))
+            (io/delete-file closed)
+            (is (empty? (pull bad)))
+            (is (= 5 @calls))
+            (reset! classpath ["b"])
+            (pull bad)
+            (is (= 6 @calls))
+            (spit config "{:externs [\"vendor.edn\"] :strict-nil true}")
+            (pull bad)
+            (is (= 7 @calls))
+            (dotimes [_ 2] (is (seq (pull "("))))
+            (is (= 9 @calls))
+            (is (not (.exists (io/file root ".typespec/check-cache.edn")))))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
 (deftest language-server-reuses-unchanged-document-diagnostic-reports
   (let [root (.getCanonicalPath (io/file "."))
         uri (str (.toUri (.toPath (io/file root "src/client.clj"))))

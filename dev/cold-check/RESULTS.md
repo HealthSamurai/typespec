@@ -3088,3 +3088,25 @@ and 462–466 MiB peak RSS. At 288 MiB the medians rose to 9.68 and 10.26
 seconds. Tier 1 [slowed an earlier larger Metabase run](#hotspot-runtime-flag-experiments).
 Measure your own workload before adopting a small heap or limiting
 compilation for watch, serve or LSP. These flags are opt-in.
+
+### Repeated editor diagnostics
+
+This measures the language server separately from cold CLI runs. On the
+same M1 with Corretto 26, a fresh server per run used `-Xmx512m
+-XX:+UseParallelGC -XX:ActiveProcessorCount=6` with normal tiered
+compilation. ABBA compared f05498c with reuse of the last diagnostic
+report. The client opened one document, requested diagnostics three times,
+appended `(inc "bad")`, requested diagnostics twice, reverted and requested
+diagnostics twice more. Each request waited for the preceding response and
+sent the previous result ID when available. All response bytes matched.
+
+| Input | First pull (s) | Unchanged (s) | Edit or revert (s) | Startup + seven pulls (s) | Peak RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Metabase, src/metabase/actions/actions.clj | 11.00 → 11.34 | 3.584 → 0.109 | 3.13 → 4.65 | 34.10 → 22.48 | 754 → 710 |
+| data.json, src | 0.56 → 0.61 | 0.169 → 0.020 | 0.194 → 0.221 | 3.12 → 2.58 | 263 → 248 |
+
+Values are medians by request category or by process for totals and RSS.
+After edits the checker still ran in full. These requests took longer in
+this sequence, which also gave the JVM fewer checks to warm up. Metabase
+used the same source tree and partial classpath as the CLI benchmark,
+without the CLI macro configuration.

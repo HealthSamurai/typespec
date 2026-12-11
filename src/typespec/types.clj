@@ -552,12 +552,11 @@
   [name]
   (if (string? name)
     (let [loader (.getContextClassLoader (Thread/currentThread))]
-      (if *class-resolutions*
-        (let [key [loader name]]
-          (or (get @*class-resolutions* key)
-              (let [resolved (resolve-jvm-class loader name)]
-                (swap! *class-resolutions* assoc key resolved)
-                resolved)))
+      (if-let [cache *class-resolutions*]
+        (or (get (get @cache loader) name)
+            (let [resolved (resolve-jvm-class loader name)]
+              (swap! cache update loader assoc name resolved)
+              resolved))
         (resolve-jvm-class loader name)))
     {:reason :invalid-class-name}))
 

@@ -1,7 +1,8 @@
 (ns typespec.types-regression-test
   (:require [clojure.test :refer [deftest is testing]]
             [typespec.contract-sources :as contract-sources]
-            [typespec.types :as t]))
+            [typespec.types :as t])
+  (:import [java.net URL URLClassLoader]))
 
 (def string-t (t/prim :string))
 (def number-t (t/prim :number))
@@ -176,6 +177,29 @@
     (is (= :proved (:status (t/sub-result {} f f))))
     (is (= {:status :inconclusive :reasons #{:unsupported-function}}
            (t/sub-result {} f (ft (ar [] string-t)))))))
+
+(deftest class-resolution-cache-is-local-to-each-loader
+  (let [thread (Thread/currentThread)
+        original (.getContextClassLoader thread)
+        class-name "clojure.lang.RT"]
+    (with-open [isolated (URLClassLoader. (make-array URL 0) nil)]
+      (binding [t/*class-resolutions* (atom {})]
+        (try
+          (.setContextClassLoader thread isolated)
+          (let [missing (t/load-class-info class-name)]
+            (is (= {:reason :class-not-found} missing))
+            (is (identical? missing (t/load-class-info class-name)))
+            (.setContextClassLoader thread (.getClassLoader clojure.lang.RT))
+            (let [resolved (t/load-class-info class-name)]
+              (is (= {:class clojure.lang.RT} resolved))
+              (is (identical? resolved (t/load-class-info class-name))))
+            (.setContextClassLoader thread isolated)
+            (is (identical? missing (t/load-class-info class-name))))
+          (.setContextClassLoader thread nil)
+          (let [bootstrap (t/load-class-info "java.lang.String")]
+            (is (= {:class String} bootstrap))
+            (is (identical? bootstrap (t/load-class-info "java.lang.String"))))
+          (finally (.setContextClassLoader thread original)))))))
 
 (deftest repeated-union-fields-retain-their-invariant-proof
   (let [rows (fn [payload]

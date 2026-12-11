@@ -2980,3 +2980,40 @@ heap allocation fell from 2.488 to 2.420 GiB, with both candidates
 below both controls. A separate Metabase strict-nil run with the
 512 MiB profile and both source requirements matched at 623.8 MiB
 peak RSS.
+
+## Reusing flat union alternatives
+
+`members` and `read-members` reuse the existing types in short unions
+whose alternatives need no further expansion.
+The returned sequence still permits one-at-a-time consumption. The
+regression test exercises that behavior and checks unresolved-reference
+evidence and platform nullability. The full suite passed 2,258 tests
+and 7,452 assertions.
+
+The packaged comparison against `c190535` used Corretto 26.0.2.1 on
+Apple M1 with a 3072 MiB maximum heap. The 965-file Metabase checkout
+and data.json 2.5.2 matched their reviewed JSON bytes and exit statuses
+in both nil modes across all 28 cold and instrumented runs.
+
+| Input | Mode | First wall time (s) | First peak RSS (MiB) | Repeat wall time (s) | Repeat peak RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Metabase | Default | 11.738 → 11.404 | 1938.0 → 2057.7 | 12.213 → 12.109 | 1902.2 → 1824.3 |
+| Metabase | Strict nil | 11.821 → 12.286 | 2072.3 → 2033.0 | 13.059 → 13.065 | 1835.8 → 1905.3 |
+| data.json 2.5.2 | Default | 2.168 → 2.196 | 292.4 → 278.8 | | |
+| data.json 2.5.2 | Strict nil | 2.160 → 2.058 | 267.8 → 267.0 | | |
+
+Metabase peak RSS moved in opposite directions across the repeats. A
+separate strict-nil run with the 512 MiB profile and both source
+requirements matched at 632.4 MiB peak RSS.
+
+In an instrumented Metabase default ABBA, cumulative heap allocation
+fell from 6.413 to 6.187 GiB, a reduction of about 231 MiB. Both candidate
+runs allocated less than both controls. A separate warmed ABBA called
+the two operations directly and counted allocation on the caller thread.
+
+| Input | `members` (bytes/call) | `read-members` (bytes/call) |
+|---|---:|---:|
+| Two flat alternatives | 1072 → 248 | 2152 → 235 |
+| Eight flat alternatives | 4824 → 664 | 9728 → 664 |
+| Union with a platform member in strict nil | 2756 → 2103 | 4816 → 4248 |
+| 64 alternatives | 29360 → 29384 | 66072 → 66864 |

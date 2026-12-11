@@ -120,6 +120,30 @@
     (is (= [string-t int-t] (t/read-members {} (t/union string-t non-nil))))
     (is (= {:id int-t :label string-t} (:req (first (t/read-members {} row)))))))
 
+(deftest union-alternatives-expand-only-where-needed
+  (let [plain (t/with-assumption string-t :cast)
+        flat (t/union plain int-t)
+        origin {:reason :unresolved-type :symbol :fixture/missing}
+        unresolved (t/with-unknown-source (t/ref-t :fixture/missing) origin)
+        with-ref (assoc flat :types [plain unresolved])
+        platform-int (assoc int-t :platform true)
+        platform-member (assoc flat :types [plain platform-int])
+        platform-union (assoc flat :platform true)
+        strict {:strict-nil true}]
+    (doseq [alternatives [t/members t/read-members]]
+      (let [result (alternatives {} flat)]
+        (is (= [plain int-t] result))
+        (is (= :cast (t/assumption (first result))))
+        (let [visited (volatile! [])]
+          (first (map #(vswap! visited conj %) result))
+          (is (= [plain] @visited))))
+      (let [result (alternatives {} with-ref)]
+        (is (= [plain t/unknown] result))
+        (is (= origin (t/unknown-source (second result)))))
+      (is (= [plain platform-int] (alternatives {} platform-member)))
+      (is (= [plain int-t t/nil-t] (alternatives strict platform-member)))
+      (is (= [plain int-t t/nil-t] (alternatives strict platform-union))))))
+
 (deftest union-branches-retains-the-right-branch-evidence-after-any
   (let [left (t/with-assumption t/any :any)
         right (with-meta (t/union int-t string-t)

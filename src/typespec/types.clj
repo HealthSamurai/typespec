@@ -816,6 +816,23 @@
             shape edits)
     (if (= :never (:t member)) never (unknown-from :unresolved-row))))
 
+(defn- expands-members? [env t]
+  (or (case (:t t) (:ref :union :row-edit :associated :merge) true false)
+      (and (:platform t) (:strict-nil env))))
+
+(defn- flat-union-alternatives [env ty read?]
+  (let [alternatives (:types ty)]
+    ;; Inspect at most one vector chunk so a wide union stays lazy for early readers.
+    (when (and (vector? alternatives) (<= 2 (count alternatives) 32)
+               (every? #(and (not (expands-members? env %))
+                             (not (and read? (= :rigid (:t %)))))
+                       alternatives))
+      ;; Downstream lazy consumers must be able to stop after a single alternative.
+      (loop [index (dec (count alternatives)), result ()]
+        (if (neg? index)
+          result
+          (recur (dec index) (conj result (nth alternatives index))))))))
+
 (defn members
   "Flat list of alternatives of a type, with refs resolved."
   ([env t] (members env t #{}))
@@ -827,7 +844,8 @@
               (if-let [d (get-in env [:specs (:name t) :type])]
                 (recur env d (conj seen (:name t)))
                 [(if-let [origin (unknown-source t)] (with-unknown-source unknown origin) unknown)]))
-       :union (mapcat #(members env % seen) (:types t))
+       :union (or (flat-union-alternatives env t false)
+                  (mapcat #(members env % seen) (:types t)))
        :row-edit (if (symbolic-row? t)
                    [t]
                    (map #(with-assumption (apply-row-edits env % (:edits t)) (assumption t))
@@ -850,10 +868,6 @@
                       (seq (merge-spec-alternatives env seen parts)))
                     [unknown]))
        [t]))))
-
-(defn- expands-members? [env t]
-  (or (case (:t t) (:ref :union :row-edit :associated :merge) true false)
-      (and (:platform t) (:strict-nil env))))
 
 (defn resolve-t [env t]
   (if (expands-members? env t)
@@ -881,10 +895,12 @@
   "Read the properties guaranteed by a rigid parameter's bound.
   Keep the rigid type itself for assignment and substitution."
   [env ty]
-  (let [alternatives (members env ty)]
-    (if (and (vector? alternatives) (= 1 (count alternatives)))
-      (or (rigid-read-members env (nth alternatives 0)) alternatives)
-      (mapcat #(or (rigid-read-members env %) [%]) alternatives))))
+  (or (when (and (= :union (:t ty)) (not (and (:platform ty) (:strict-nil env))))
+        (flat-union-alternatives env ty true))
+      (let [alternatives (members env ty)]
+        (if (and (vector? alternatives) (= 1 (count alternatives)))
+          (or (rigid-read-members env (nth alternatives 0)) alternatives)
+          (mapcat #(or (rigid-read-members env %) [%]) alternatives)))))
 
 (defn nilable? [env t]
   (if (or (= :rigid (:t t)) (expands-members? env t))

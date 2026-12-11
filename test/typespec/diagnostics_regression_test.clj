@@ -158,6 +158,20 @@
       (is (= "error" (get-in json [:suppressed 0 :diagnostic :severity])))
       (is (= [3 7] (get-in json [:suppressed 0 :directive :range :start]))))))
 
+(deftest directive-order-survives-wide-and-nested-forms
+  (let [padding (apply str (repeat 80 "0 "))
+        run (fn [tail]
+              (result (str "[#_(t/ignore TSP2345 \"first\") (inc \"a\") " padding
+                           "'[#_(t/ignore) 1] [#_(t/ignore TSP2345 \"nested\") (inc \"b\")]]\n"
+                           tail "(inc \"c\")") {:audit-ignores true}))
+        covered (run "#_(t/ignore TSP2345 \"last\") ")
+        exposed (run "")]
+    (is (empty? (:diagnostics covered)))
+    (is (= ["TSP2345"] (mapv :code (:diagnostics exposed))))
+    (doseq [[report reasons] [[covered ["first" "nested" "last"]] [exposed ["first" "nested"]]]]
+      (is (= (count reasons) (get-in report [:trust :ignore])))
+      (is (= reasons (mapv (comp :reason :directive) (get-in report [:ignore-audit :suppressed])))))))
+
 (deftest ignores-apply-only-in-their-own-file
   (let [prefix "#_(t/ignore TSP2345 \"first file only\") "
         form "(inc \"bad\")"

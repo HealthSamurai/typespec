@@ -24844,22 +24844,32 @@
                                        :message (str code " cannot be suppressed with t/ignore")))
           (not (or problem blocked?)) (update :valid conj entry)))))
 
+(defn- push-source-nodes! [^ArrayDeque pending nodes]
+  ;; Push siblings in reverse so the stack visits directives in source order.
+  (if (vector? nodes)
+    (loop [index (dec (count nodes))]
+      (when (>= index 0)
+        (when-let [node (nth nodes index)] (.push pending node))
+        (recur (dec index))))
+    (doseq [node (reverse nodes) :when node] (.push pending node))))
+
 (defn- collect-file-ignores [initial file forbidden]
-  (loop [pending (when-let [forms (seq (:forms file))] (list forms))
-         acc initial]
-    (if-let [nodes (first pending)]
-      (let [node (first nodes)
-            siblings (next nodes)
-            children (when (seq (:children node)) (seq (directive-children file node)))
-            acc (if-let [directives (seq (:directives node))]
-                  (reduce (fn [found directive]
-                            (if (= 't/ignore (:val (first (:children directive))))
-                              (collect-ignore found (:file file) node directive forbidden)
-                              found))
-                          acc directives)
-                  acc)]
-        (recur (cond-> (next pending) siblings (conj siblings) children (conj children)) acc))
-      acc)))
+  (let [pending (ArrayDeque.)]
+    (push-source-nodes! pending (:forms file))
+    (loop [acc initial]
+      (if-let [node (.poll pending)]
+        (do
+          (when (:children node)
+            (when-let [children (directive-children file node)]
+              (push-source-nodes! pending children)))
+          (recur (if-let [directives (seq (:directives node))]
+                   (reduce (fn [found directive]
+                             (if (= 't/ignore (:val (first (:children directive))))
+                               (collect-ignore found (:file file) node directive forbidden)
+                               found))
+                           acc directives)
+                   acc)))
+        acc))))
 
 (defn- collect-ignores
   "Collect once from source AST, excluding data and opaque declaration contents.

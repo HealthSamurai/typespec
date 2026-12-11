@@ -17,6 +17,32 @@
 (defn alternatives [ty] (set (t/members {} ty)))
 (defn map-type [req opt] {:t :map :req req :opt opt})
 
+(deftest a-single-key-lookup-preserves-defaults-and-source-evidence
+  (let [integer (t/prim :int)
+        required (map-type {:value t/nil-t} {})
+        optional (map-type {} {:value t/nil-t})
+        local (t/with-assumption (map-type {:value integer} {}) :cast)
+        file (parse/parse-string
+              "amount.clj"
+              "(ns amount)
+(defn amount {:t/sig '[int? :-> int?]} [x] x)
+(amount (:value {:value 4}))
+(amount (:value {:value \"bad\"}))
+(defn open-amount {:t/sig '[map? :-> int?]} [m]
+  (amount (:value m)))")]
+    (is (= t/nil-t (infer-type "(:value m 42)" {'m required})))
+    (is (= #{t/nil-t (t/lit 42)} (alternatives (infer-type "(:value m 42)" {'m optional}))))
+    (let [value (infer-type "(:value m)" {'m local})]
+      (is (= integer value))
+      (is (= :cast (t/assumption value))))
+    (doseq [strict-nil [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
+        (is (= [[4 "TSP2345"] [6 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (= {:reason :unknown-map-key :file "amount.clj" :symbol ":value"}
+               (select-keys (:unknown-origin (second issues)) [:reason :file :symbol])))))))
+
 (deftest a-key-declared-in-one-map-alternative-can-be-read
   (let [value (parse/parse-string "database.clj"
                                  "(ns database (:require [clojure.spec.alpha :as s]))

@@ -333,51 +333,60 @@
     [:unknown (unknown-map-key-value ctx site k)]
     loose))
 
-(defn- lookup-key [ctx ty k & [path? site]]
-  (let [env (:env ctx)
-        ms (remove #(= :nil (:t %)) (t/read-members env ty))
-        spec (when (and (qualified-keyword? k) (get-in env [:specs k])) (t/ref-t k))
-        loose [:unknown (or spec t/unknown)]
-        one (fn [m]
-              (case (:t m)
-                :map (cond (contains? (:req m) k) [:req (get (:req m) k)]
-                           (contains? (:opt m) k) [:opt (get (:opt m) k) (contains? (:unchecked-keys m) k)]
-                           (:map-index m) (indexed-map-entry env (:map-index m) k)
-                           (:complete-keys? m) [:absent nil]
-                           spec [:opt spec]
-                           ;; a map whose type was inferred (a literal, a pattern) may hold more keys than we saw
-                           (:inferred m) (unknown-map-key ctx site k loose)
-                           :else [:missing nil])
-                :map-of (indexed-map-entry env m k)
-                :coll (cond
-                        (= :set (:kind m)) (set-key-entry ctx m k)
-                        (and (= :vector (:kind m)) (keyword? k)) [:scalar-miss nil]
-                        (and path? (nil? (:kind m))) loose
-                        :else [:not-map nil])
-                :class (if-let [field (source-record-field env m k)]
-                         [:req (source-record-field-type field)]
-                         (if-let [{:keys [type optional?]}
-                                  (java-map-content-lookup ctx m (if (nil? k) t/nil-t (t/lit k)))]
-                           (cond (= t/never type) [:absent nil]
-                                 optional? [:opt type]
-                                 :else [:req type])
-                           (if-let [value (java-map-value-type m)] [:opt value] loose)))
-                :unknown (if spec loose [:unknown (t/unknown-result m)])
-                (:any :var :rigid :ivar) loose
-                :prim (cond
-                        (= :set (:name m)) (set-key-entry ctx m k)
-                        (= :map (:name m)) (unknown-map-key ctx site k loose)
-                        (and path? (= :coll (:name m))) loose
-                        (or (and (= :vector (:name m)) (keyword? k))
-                            (guards/scalar-without-keys? m)) [:scalar-miss nil]
-                        :else [:not-map nil])
-                :lit (if (guards/scalar-without-keys? m) [:scalar-miss nil] [:not-map nil])
-                [:not-map nil]))
-        rs (map one ms)
-        ty-of #(t/with-assumption (apply t/union (keep second rs)) (t/assumption ty))]
-    (cond (= :never (:t ty)) {:status :req :type t/never}
-          (empty? ms) (if path? {:status :absent} {:status :nil :type t/nil-t})
-          (or (every? #(= :absent (first %)) rs)
+(defn- key-lookup-entry [ctx m k path? site spec loose]
+  (let [env (:env ctx)]
+    (case (:t m)
+      :map (cond (contains? (:req m) k) [:req (get (:req m) k)]
+                 (contains? (:opt m) k) [:opt (get (:opt m) k) (contains? (:unchecked-keys m) k)]
+                 (:map-index m) (indexed-map-entry env (:map-index m) k)
+                 (:complete-keys? m) [:absent nil]
+                 spec [:opt spec]
+                 ;; An inferred map can hold more keys than the ones already known.
+                 (:inferred m) (unknown-map-key ctx site k loose)
+                 :else [:missing nil])
+      :map-of (indexed-map-entry env m k)
+      :coll (cond
+              (= :set (:kind m)) (set-key-entry ctx m k)
+              (and (= :vector (:kind m)) (keyword? k)) [:scalar-miss nil]
+              (and path? (nil? (:kind m))) loose
+              :else [:not-map nil])
+      :class (if-let [field (source-record-field env m k)]
+               [:req (source-record-field-type field)]
+               (if-let [{:keys [type optional?]}
+                        (java-map-content-lookup ctx m (if (nil? k) t/nil-t (t/lit k)))]
+                 (cond (= t/never type) [:absent nil]
+                       optional? [:opt type]
+                       :else [:req type])
+                 (if-let [value (java-map-value-type m)] [:opt value] loose)))
+      :unknown (if spec loose [:unknown (t/unknown-result m)])
+      (:any :var :rigid :ivar) loose
+      :prim (cond
+              (= :set (:name m)) (set-key-entry ctx m k)
+              (= :map (:name m)) (unknown-map-key ctx site k loose)
+              (and path? (= :coll (:name m))) loose
+              (or (and (= :vector (:name m)) (keyword? k))
+                  (guards/scalar-without-keys? m)) [:scalar-miss nil]
+              :else [:not-map nil])
+      :lit (if (guards/scalar-without-keys? m) [:scalar-miss nil] [:not-map nil])
+      [:not-map nil])))
+
+(defn- lookup-without-member [path?]
+  (if path? {:status :absent} {:status :nil :type t/nil-t}))
+
+(defn- single-key-lookup [ty path? [status value unchecked?]]
+  (case status
+    (:not-map :scalar-miss) (if path? {:status :absent} {:status :not-map})
+    :absent {:status :absent}
+    :missing {:status :missing}
+    (:req :opt :unknown)
+    (let [type (t/with-assumption (if (nil? value) t/never (t/union value)) (t/assumption ty))]
+      (if (= :opt status)
+        {:status :opt :type type :unchecked-presence? (boolean unchecked?)}
+        {:status status :type type}))))
+
+(defn- combine-key-lookups [ty path? rs]
+  (let [ty-of #(t/with-assumption (apply t/union (keep second rs)) (t/assumption ty))]
+    (cond (or (every? #(= :absent (first %)) rs)
               (and path? (every? #(#{:absent :not-map :scalar-miss} (first %)) rs))) {:status :absent}
           (and (not path?) (or (some #(= :not-map (first %)) rs)
                                (every? #(= :scalar-miss (first %)) rs))) {:status :not-map}
@@ -392,6 +401,25 @@
           :else {:status :opt :type (ty-of)
                  :unchecked-presence? (every? (fn [[status _ unchecked?]]
                                                 (or (#{:req :unknown} status) unchecked?)) rs)})))
+
+(defn- lookup-key
+  ([ctx ty k] (lookup-key ctx ty k nil nil))
+  ([ctx ty k path?] (lookup-key ctx ty k path? nil))
+  ([ctx ty k path? site]
+   (if (= :never (:t ty))
+     {:status :req :type t/never}
+     (let [env (:env ctx)
+           members (t/read-members env ty)
+           spec (when (and (qualified-keyword? k) (get-in env [:specs k])) (t/ref-t k))
+           loose [:unknown (or spec t/unknown)]]
+       (if (and (vector? members) (= 1 (count members)))
+         (let [member (nth members 0)]
+           (if (= :nil (:t member))
+             (lookup-without-member path?)
+             (single-key-lookup ty path? (key-lookup-entry ctx member k path? site spec loose))))
+         (if-let [present (seq (remove #(= :nil (:t %)) members))]
+           (combine-key-lookups ty path? (map #(key-lookup-entry ctx % k path? site spec loose) present))
+           (lookup-without-member path?)))))))
 
 (defn- key-info
   "{:type :optional? :declared?} for reading key k from a value of type ty; reports unknown keys at node."

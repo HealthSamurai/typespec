@@ -3225,6 +3225,25 @@ api/delayed")
     (is (= [[6 "TSP2345"] [9 "TSP7032"] [10 "TSP7032"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest configured-methodical-methods-locate-unknown-inputs
+  (let [source "(ns example (:require [methodical.core :as m]))
+(m/defmethod render :typed [^long n] (inc n))
+(m/defmethod render :bad [^String n] (inc n))
+(m/defmethod render :primary [n] (inc n) (dec n))
+(m/defmethod render :before :primary [{:keys [n]}] (inc n))
+(m/defmethod render :around :primary [x & more] (inc (first more)))"
+        opts '{:macro-contracts {methodical.core/defmethod {:shape :methodical-defmethod}}}
+        diagnostics (:diagnostics (check/check-files [(parse/parse-string "example.clj" source)] opts))]
+    (is (= [[3 "TSP2345"] [4 "TSP210-01"] [4 "TSP210-01"] [5 "TSP210-01"] [6 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics)))
+    (is (nil? (:unknown-origin (first diagnostics))))
+    (is (= [[:untyped-parameter "n" 4 31] [:untyped-parameter "n" 4 31]
+            [:untyped-parameter-pattern nil 5 39] [:untyped-rest-element "more" 6 43]]
+           (mapv (fn [{:keys [unknown-origin]}]
+                   (let [{:keys [reason symbol pos]} unknown-origin]
+                     [reason symbol (:row pos) (:col pos)]))
+                 (rest diagnostics))))))
+
 (deftest incomplete-malli-dispatch-retains-proved-non-nil-elements
   (let [large-union (apply str (repeat 520 " :int"))
         row (str "[:merge [:map [:payload [:or " large-union "]]] [:map [:kind [:= :data]]]]")

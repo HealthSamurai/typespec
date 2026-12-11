@@ -22917,6 +22917,9 @@
               (multimethod-snapshot-issue! opts declaration "TSP440-04" :unproved-multimethod-domain
                                          (str "the dispatch domain of " sym " is not a supported finite set") []))))))))
 
+(defn- untyped-method-tail [ctx param]
+  (t/union t/nil-t (assoc (coll-of :seq (untyped-rest-element ctx param t/unknown)) :min-count 1)))
+
 (defmethod special 'defmethod [ctx node _]
   (let [{:keys [target dispatch local-name arities]} (env/defmethod-parts node)
         {:keys [env file]} ctx
@@ -22973,9 +22976,7 @@
                                (bind-pattern method-ctx rest
                                              (if (= :map (:op rest))
                                                (or (:kwargs expected) (env/pattern-type env file rest))
-                                               (or (:tail expected)
-                                                   (t/union t/nil-t (assoc (coll-of :seq (untyped-rest-element ctx rest t/unknown))
-                                                                           :min-count 1)))))
+                                               (or (:tail expected) (untyped-method-tail ctx rest))))
                                method-ctx)
                   actual (infer-body method-ctx body)
                   position (or (last body) params)]]
@@ -23950,8 +23951,14 @@
       (when unique-key (infer ctx unique-key))
       (doseq [[params & body] bodies]
         (let [{:keys [fixed rest]} (env/split-params params)
-              clause (reduce #(bind-pattern %1 %2 t/unknown) body-ctx fixed)
-              clause (if rest (bind-pattern clause rest t/unknown) clause)]
+              clause (reduce (fn [c param]
+                               (bind-pattern c param (untyped-parameter c param t/unknown)))
+                             body-ctx fixed)
+              clause (if rest
+                       (bind-pattern clause rest (if (= :map (:op rest))
+                                                   t/unknown
+                                                   (untyped-method-tail clause rest)))
+                       clause)]
           (infer-body clause body))))
     (report! ctx node "TSP7032"
              "macro arguments do not match a supported Methodical method declaration; body not checked"))

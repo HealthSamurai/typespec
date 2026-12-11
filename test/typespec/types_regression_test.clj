@@ -262,6 +262,21 @@
     (is (= :proved (:status (t/sub-result {} keyword union))))
     (is (= :mismatch (:status (t/sub-result {} (t/lit :other) union))))))
 
+(deftest wide-unions-preserve-order-and-merge-member-evidence
+  (let [prefix (t/with-assumption (apply t/union (map t/lit (range 8))) :cast)
+        suffix (assoc (apply t/union (map t/lit (range 7 40))) :platform true)
+        result (t/union prefix t/never suffix (t/lit (int 0)) (t/lit (int 17)))
+        members (:types result)
+        opaque (t/union result (t/unknown-from :missing-extern))]
+    (is (= (vec (range 40)) (mapv :val members)))
+    (is (true? (:ambiguous-number-box? (nth members 0))))
+    (is (true? (:ambiguous-number-box? (nth members 17))))
+    (is (true? (:platform result)))
+    (is (= :cast (t/assumption result)))
+    (is (= t/unknown opaque))
+    (is (= #{:missing-extern} (t/unknown-origins opaque)))
+    (is (= :cast (t/assumption opaque)))))
+
 (deftest source-and-assumption-assignments-preserve-type-evidence
   (let [origin {:reason :untyped-parameter :symbol "item" :file "sample.clj" :pos {:row 2 :col 1}}
         previous (assoc-in origin [:pos :row] 1)

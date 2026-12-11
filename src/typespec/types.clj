@@ -376,20 +376,30 @@
           (merge-member-evidence prior member)))))
 
 (defn- normalize-union-with-index [inputs remaining shapes members nullable?]
-  (loop [xs remaining, shapes shapes, members members, nullable? nullable?]
+  (loop [xs remaining, shapes shapes, members members, nullable? nullable?, editing? false]
     (if-let [xs (seq xs)]
       (let [member (first xs)
             remaining (rest xs)]
         (case (:t member)
-          :union (recur (concat (:types member) remaining) shapes members (or nullable? (:platform member)))
-          :never (recur remaining shapes members nullable?)
+          :union (recur (concat (:types member) remaining) shapes members (or nullable? (:platform member)) editing?)
+          :never (recur remaining shapes members nullable? editing?)
           (let [shape (union-member-shape member)]
             (if-some [index (get shapes shape)]
               (let [prior (nth members index)
-                    merged (merge-union-member prior member shape)]
-                (recur remaining shapes (if (identical? merged prior) members (assoc members index merged)) nullable?))
-              (recur remaining (assoc shapes shape (count members)) (conj members member) nullable?)))))
-      (finish-normalized-union members inputs nullable?))))
+                    merged (merge-union-member prior member shape)
+                    updated (cond
+                              (identical? merged prior) members
+                              editing? (assoc! members index merged)
+                              :else (assoc members index merged))]
+                (recur remaining shapes updated nullable? editing?))
+              (let [index (count members)]
+                (cond
+                  editing? (recur remaining (assoc! shapes shape index) (conj! members member) nullable? true)
+                  ;; Keep small unions on the persistent path. Wider unions reuse their builders.
+                  (= index 16) (recur remaining (assoc! (transient shapes) shape index)
+                                      (conj! (transient members) member) nullable? true)
+                  :else (recur remaining (assoc shapes shape index) (conj members member) nullable? false)))))))
+      (finish-normalized-union (if editing? (persistent! members) members) inputs nullable?))))
 
 (def ^:private empty-union-shape (Object.))
 

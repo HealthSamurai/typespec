@@ -7,6 +7,14 @@
             [typespec.env :as env]
             [typespec.parse :as parse]))
 
+(deftest repeated-symbols-keep-independent-source-locations-and-hints
+  (let [[a b c d] (:forms (parse/parse-string "names.clj" "^String x\nx\na/x\nb/x"))]
+    (is (identical? (:val a) (:val b)))
+    (is (= [1 2 3 4] (mapv #(get-in % [:pos :row]) [a b c d])))
+    (is (= 'String (get-in a [:meta 0 :val])))
+    (is (nil? (:meta b)))
+    (is (= '[x x a/x b/x] (mapv :val [a b c d])))))
+
 (deftest diagnostic-source-text-preserves-delimiters-and-escapes
   (let [text "(f   '[nil true 1] {:k #{:only}}  #'g #(h % \\space \"x\\n\\\"y\") [] () {})"
         form (first (:forms (parse/parse-string "example.clj" text)))]

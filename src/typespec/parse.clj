@@ -5,7 +5,7 @@
             [rewrite-clj.node :as n]
             [rewrite-clj.reader :as reader]
             [typespec.cancellation :as cancellation])
-  (:import [java.util ArrayDeque]
+  (:import [java.util ArrayDeque HashMap]
            [rewrite_clj.node.stringz StringNode]))
 
 (def ^:private skip-tags #{:whitespace :newline :comma :comment})
@@ -240,6 +240,14 @@
               (str/join "\n" lines))))
         (n/sexpr node opts))))
 
+(defn- source-symbol [opts sym]
+  ;; Share the immutable name only. Each occurrence keeps its own position,
+  ;; directives and type hints. The table dies when conversion finishes.
+  (let [^HashMap symbols (::symbols opts)]
+    (if (and symbols (nil? (meta sym)))
+      (or (.putIfAbsent symbols sym sym) sym)
+      sym)))
+
 (defn- convert-node [x tag opts]
   (let [pos (npos x)]
     (case tag
@@ -247,7 +255,7 @@
       (if (instance? StringNode x)
         {:op :str :val (string-node-value x opts) :pos pos}
         (let [v (n/sexpr x opts)]
-          (cond (symbol? v)  {:op :sym :val v :pos pos}
+          (cond (symbol? v)  {:op :sym :val (source-symbol opts v) :pos pos}
                 (keyword? v) {:op :kw :val v :pos pos}
                 (string? v)  {:op :str :val v :pos pos}
                 (number? v)  {:op :num :val v :pos pos}
@@ -524,7 +532,7 @@
                {:ns 'user :aliases {} :refers {} :imports {}})
         prelude (if ns-node (next ns-and-prelude) nodes)
         info (prelude-bindings info prelude)
-        forms (convert-seq nodes (reader-options info) true)]
+        forms (convert-seq nodes (assoc (reader-options info) ::symbols (HashMap.)) true)]
     (cond-> (assoc info :file file :forms forms :imports (top-level-imports info forms))
       ns-node (assoc ::namespace-declaration (npos ns-node)))))
 

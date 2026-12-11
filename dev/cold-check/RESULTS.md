@@ -3144,3 +3144,27 @@ all diagnostic requests. Edit latency is the median for edits 4 through 13.
 Tier 1 means `-XX:TieredStopAtLevel=1`. It improved startup but slowed
 repeated checks in both projects. Heap limits exclude native allocations
 and JIT code. Projects with larger live data may need more heap.
+
+### Share repeated symbols during source conversion
+
+Compared with d4f7abd, conversion now keeps one symbol per distinct
+metadata-free name within a file. The table is local to the conversion.
+A separate 512 MiB JVM warmed up by parsing 20 files, then retained
+all 965 Metabase parse trees. The difference in live bytes reported by
+`gcClassHistogram` before and after retaining the trees fell from
+125.8 to 112.8 MiB in both ABBA pairs. Walking the trees by identity
+counted 245,180 → 90,217 symbol objects.
+
+Cold CLI medians over two ABBAs per mode, with a 384 MiB heap, Parallel GC,
+six active processors and tier 1 on Corretto 26. All report bytes and
+exit codes matched.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|
+| Metabase | Default | 8.682 → 8.644 | 479.6 → 469.4 |
+| Metabase | Strict nil | 8.908 → 9.000 | 482.0 → 467.7 |
+| data.json | Default | 1.383 → 1.371 | 203.5 → 198.6 |
+| data.json | Strict nil | 1.380 → 1.374 | 203.3 → 206.0 |
+
+Metabase strict nil took 5.3% longer on the first ABBA and 1.6% less
+time on the second. The lower Metabase RSS repeated in both modes.

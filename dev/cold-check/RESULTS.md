@@ -3017,3 +3017,33 @@ the two operations directly and counted allocation on the caller thread.
 | Eight flat alternatives | 4824 → 664 | 9728 → 664 |
 | Union with a platform member in strict nil | 2756 → 2103 | 4816 → 4248 |
 | 64 alternatives | 29360 → 29384 | 66072 → 66864 |
+
+## Source traversal and diagnostic text
+
+Each change ran separately against the preceding JAR on Corretto 26
+with a 3072 MiB heap limit. Each pair below gives the two medians from
+one cold ABBA. All 48 runs matched the reviewed JSON bytes and exit
+codes for the 965-file Metabase input and data.json 2.5.2 in both nil
+modes. The printer also produced identical text across all 15,590
+top-level Metabase forms.
+
+| Change | Control | Metabase time (s) | Strict nil (s) | Metabase RSS (MiB) | Strict nil RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Ignore traversal | `42670ff` | 11.133 → 10.965 | 11.073 → 10.930 | 2110 → 2098 | 2107 → 2097 |
+| Spec registrations | `6a4ef3f` | 11.130 → 11.437 | 11.146 → 11.014 | 2097 → 2048 | 2110 → 2104 |
+| Expression printer | `a5796c2` | 11.577 → 11.080 | 10.873 → 10.870 | 2066 → 2066 | 2095 → 2052 |
+
+| Change | data.json time (s) | Strict nil (s) | data.json RSS (MiB) | Strict nil RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Ignore traversal | 2.038 → 2.070 | 2.033 → 2.075 | 279 → 284 | 264 → 294 |
+| Spec registrations | 2.108 → 1.980 | 2.014 → 2.031 | 280 → 261 | 270 → 291 |
+| Expression printer | 2.056 → 2.094 | 2.000 → 2.071 | 275 → 271 | 274 → 282 |
+
+Separate instrumented Metabase ABBA runs measured cumulative heap
+allocation of 6.242 → 6.178 GiB, 6.217 → 6.157 GiB and 6.154 → 6.120 GiB
+respectively. Both candidates in each run allocated less than either
+control. Peak RSS was less consistent. For example, the instrumented
+printer run rose from 1863 to 2008 MiB. The data.json ignore traversal
+repeat took 1.995 → 2.237 s and 2.093 → 1.979 s with strict nil.
+These samples establish a reduction in allocation volume. They leave
+the effect on process memory and wall time uncertain.

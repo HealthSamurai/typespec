@@ -7,6 +7,14 @@
             [typespec.env :as env]
             [typespec.parse :as parse]))
 
+(deftest diagnostic-source-text-preserves-delimiters-and-escapes
+  (let [text "(f   '[nil true 1] {:k #{:only}}  #'g #(h % \\space \"x\\n\\\"y\") [] () {})"
+        form (first (:forms (parse/parse-string "example.clj" text)))]
+    (is (= "(f '[nil true 1] {:k #{:only}} #'g #(h % \\space \"x\\n\\\"y\") [] () {})"
+           (parse/unparse form)))
+    (is (= "(f …)" (parse/unparse {:op :list :children (list {:op :sym :val 'f} {:op :opaque})})))
+    (is (= "…" (parse/unparse nil)))))
+
 (deftest reader-positions-retain-source-coordinates
   (let [token (reader/parse-string "label")
         position {:row 1 :col 1 :end-row 1 :end-col 6}]

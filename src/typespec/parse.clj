@@ -635,22 +635,36 @@
       {:fixed (subvec reader-fixed-parameters 0 arity)
        :rest (when rest? {:op :sym :val '%&})})))
 
+(def ^:private delimiters
+  {:list ["(" ")"] :vector ["[" "]"] :map ["{" "}"] :set ["#{" "}"]
+   :quote ["'" ""] :var ["#'" ""] :fn-lit ["#(" ")"]})
+
+(defn- token-text [node]
+  (case (:op node)
+    (:sym :kw :num :bool) (str (:val node))
+    (:str :char) (pr-str (:val node))
+    :nil "nil"
+    "…"))
+
+(defn- append-form-text! [^StringBuilder out node pair]
+  (.append out ^String (nth pair 0))
+  (loop [children (seq (:children node))]
+    (when children
+      (let [child (first children)]
+        (if-let [nested (delimiters (:op child))]
+          (append-form-text! out child nested)
+          (.append out ^String (token-text child))))
+      (when-let [more (next children)]
+        (.append out \space)
+        (recur more))))
+  (.append out ^String (nth pair 1)))
+
 (defn unparse
   "Short source text of a node, for messages."
   [node]
-  (let [kids #(str/join " " (map unparse (:children node)))]
-    (case (:op node)
-      (:sym :kw :num :bool) (str (:val node))
-      (:str :char) (pr-str (:val node))
-      :nil "nil"
-      :list (str "(" (kids) ")")
-      :vector (str "[" (kids) "]")
-      :map (str "{" (kids) "}")
-      :set (str "#{" (kids) "}")
-      :quote (str "'" (kids))
-      :var (str "#'" (kids))
-      :fn-lit (str "#(" (kids) ")")
-      "…")))
+  (if-let [pair (delimiters (:op node))]
+    (str (append-form-text! (StringBuilder.) node pair))
+    (token-text node)))
 
 (defn node->data
   "Plain Clojure data for a node. Type signatures can retain list positions as metadata."

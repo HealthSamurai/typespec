@@ -12,6 +12,7 @@
             [typespec.parse :as parse]
             [typespec.parallel :as parallel]
             [typespec.sarif :as sarif]
+            [typespec.signature-help :as signature-help]
             [typespec.types :as t]
             [typespec.check :as check]
             [typespec.env :as env]
@@ -1403,6 +1404,20 @@
   (diagnostic-json (cond-> d
                      (:unknown-origin d) (assoc :related (diagnostic-notes d)))))
 
+(defn- editor-signature [session root paths buffers file row col offsets?]
+  (let [parsed (::parsed-sources session)
+        previous (get @parsed file)
+        {:keys [source hash diagnostic]} (read-check-input file (get buffers file) previous
+                                                            {:hash? true :partial-files #{file} :recover? true})]
+    (when (and source (not diagnostic) (not (identical? source (:source previous))))
+      (swap! parsed assoc file {:source source :hash hash}))
+    (when-let [{:keys [head] :as site} (signature-help/call-site (:forms source) row col)]
+      (let [opts (assoc session ::source-buffers buffers ::editor-query true ::check/capture-callables true
+                        ::type-location {:file file :row (:row head) :col (:col head)})
+            callable (::check/callable (run-check root paths opts))]
+        (when (= head (:pos callable))
+          (signature-help/report site callable offsets?))))))
+
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
         diagnostic-cache (atom nil)]
@@ -1415,6 +1430,8 @@
                  :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
+                 :signature-help (fn [root buffers file row col offsets?]
+                                   (editor-signature session root paths buffers file row col offsets?))
                  :references (fn [root buffers file row column include-declaration?]
                                (editor-references root paths (assoc session ::source-buffers buffers)
                                                   file row column include-declaration?))

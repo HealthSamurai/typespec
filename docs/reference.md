@@ -732,6 +732,14 @@ server over standard input and output. Configure the editor to launch
 `java -jar /path/to/typespec.jar lsp`. It uses one workspace root, tracks
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, find references, a symbol outline, and document diagnostics.
+Use the editor's **Show Signature Help** command inside a call in an open
+buffer. Typespec lists the available signatures and highlights the current
+parameter. For example, in `(-> "abc" (subs 1))` the cursor on `1` selects
+the second parameter. The checker accounts for the value passed by the
+threading macro. Overloads are selected by argument count. For several
+signatures of the same arity, the first match is initially selected.
+The server leaves automatic trigger characters unset so typing spaces
+does not request a project check.
 When Typespec can locate the source of an unknown type, the editor receives
 a related location on `TSP210-01`. For example, a warning on `(inc x)` can
 link back to the untyped parameter `x` in the function declaration.

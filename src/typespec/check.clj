@@ -4840,7 +4840,8 @@
   (when (and (selected-editor-node? ctx node)
              (seq (:arities (if (= :all (:t type)) (:body type) type))))
     (vswap! *callables* conj {:name (get-in ctx [:env :var-imports sym] sym) :type type
-                              :pos (:pos node) :ns (get-in ctx [:file :ns])})))
+                              :pos (:pos node) :ns (get-in ctx [:file :ns])
+                              :thread-slot (::thread-slot ctx)})))
 
 (defn- add-definition! [kind name {:keys [file pos]}]
   (when (and file pos)
@@ -12477,7 +12478,10 @@
                (let [[h & args] (:children step)]
                  (assoc step :children (vec (if first? (concat [h acc] args) (concat [h] args [acc])))))
                {:op :list :pos (:pos step) :children [step acc]})]
-    (infer (bind ctx sym input :why (why-of ctx previous input) :hinted hinted?) call)))
+    (infer (cond-> (bind ctx sym input :why (why-of ctx previous input) :hinted hinted?)
+             (and *callables* (selected-editor-node? ctx (first (:children call))))
+             (assoc ::thread-slot (if first? :first :last)))
+           call)))
 
 (defn- thread-steps [ctx node first? some?]
   (let [[x & steps] (args-of node) env (:env ctx)]

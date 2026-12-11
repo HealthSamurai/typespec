@@ -106,6 +106,7 @@
   {:positionEncoding "utf-16"
    :textDocumentSync {:openClose true :change 2}
    :hoverProvider true
+   :signatureHelpProvider {}
    :definitionProvider true
    :referencesProvider true
    :documentSymbolProvider true
@@ -327,12 +328,17 @@
       (cond-> {:contents {:kind "plaintext" :value content}}
         range (assoc :range range)))))
 
-(defn- document-result [{:keys [root documents hierarchical-symbols? hover-refinements?]}
-                        {:keys [inspect symbols references]} method params]
+(defn- document-result [{:keys [root documents hierarchical-symbols? hover-refinements? label-offsets?]}
+                        {:keys [inspect symbols references signature-help]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
       "textDocument/codeAction" (quickfixes uri (get documents path) (get params "context"))
+
+      "textDocument/signatureHelp"
+      (let [[line col] (source-position (get params "position"))]
+        (when (and signature-help (contains? documents path))
+          (signature-help root (document-snapshots documents) path line col label-offsets?)))
 
       "textDocument/documentSymbol"
       (let [entries (when path (symbols path (some-> documents (get path) :snapshot deref)))]
@@ -387,7 +393,9 @@
                 hierarchical? (true? (get-in client ["documentSymbol" "hierarchicalDocumentSymbolSupport"]))]
             [(assoc state :phase :ready :root (initialize-root opts params)
                           :quickfix? quickfix? :related-diagnostics? related? :hierarchical-symbols? hierarchical?
-                          :hover-refinements? hover-refinements?)
+                          :hover-refinements? hover-refinements?
+                          :label-offsets? (true? (get-in client ["signatureHelp" "signatureInformation"
+                                                                 "parameterInformation" "labelOffsetSupport"])))
              (response id {:capabilities (cond-> capabilities
                                            quickfix? (assoc :codeActionProvider {:codeActionKinds ["quickfix"]
                                                                                 :resolveProvider true}))
@@ -406,7 +414,8 @@
         (= "workspace/symbol" method)
         [state (response id (workspace-result state (:workspace-symbols opts) params))]
 
-        (or (#{"textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"} method)
+        (or (#{"textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"
+               "textDocument/signatureHelp"} method)
             (and (:quickfix? state) (= "textDocument/codeAction" method)))
         [state (response id (document-result state opts method params))]
 
@@ -422,7 +431,7 @@
 
 (def ^:private cancellable-methods
   #{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"
-    "workspace/diagnostic" "workspace/symbol" "textDocument/codeAction" "codeAction/resolve"})
+    "textDocument/signatureHelp" "workspace/diagnostic" "workspace/symbol" "textDocument/codeAction" "codeAction/resolve"})
 
 (defn- track-request [^ConcurrentHashMap outstanding {:keys [message] :as item}]
   (let [{:strs [jsonrpc id method params]} message]

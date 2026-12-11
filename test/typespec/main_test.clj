@@ -722,6 +722,51 @@
 (defn- lsp-frame [^String text]
   (str "Content-Length: " (alength (.getBytes text StandardCharsets/UTF_8)) "\r\n\r\n" text))
 
+(deftest language-server-signature-help-selects-the-typed-call-and-parameter
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-signature" (make-array FileAttribute 0))))
+        uri (str (.toUri (.toPath (io/file root "src/example.clj"))))
+        samples ["(subs \"😀\" 1 |2)" "(subs \"abc\" |)" "(subs \"abc\" (inc |2))"
+                 "(-> \"abc\" (subs |1))" "(->> 1 (subs \"abc\" |0))"
+                 "(str 1 2 |3)" "(let [f (fn [^String x] (str x))] (f |\"x\"))"
+                 "'(inc |1)" "(inc 1)|" "(no-signature |)" "(inc |1)\n(defn unfinished"]
+        source (str "(ns example)\n" (str/join "\n" (map #(str/replace % "|" "") samples)))
+        run (fn [offsets?]
+              (let [options {:signatureHelp {:signatureInformation {:parameterInformation {:labelOffsetSupport offsets?}}}}
+                    messages (concat [{:id "init" :method "initialize" :params {:capabilities {:textDocument options}}}
+                                      {:method "textDocument/didOpen" :params {:textDocument {:uri uri :version 1 :text source}}}]
+                                     (map-indexed
+                                      (fn [i text]
+                                        {:id i :method "textDocument/signatureHelp"
+                                         :params {:textDocument {:uri uri}
+                                                  :position {:line (inc i) :character (str/index-of text "|")}}})
+                                      samples)
+                                     [{:id "end" :method "shutdown"} {:method "exit"}])
+                    wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0"))) messages))
+                    input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+                    output (ByteArrayOutputStream.)]
+                (is (= 0 (#'main/lsp! (str root) nil {} true input output)))
+                (into {} (map (fn [frame]
+                                (let [reply (json/read-str frame :key-fn keyword)]
+                                  (is (contains? reply :result) (pr-str reply))
+                                  [(:id reply) (:result reply)])))
+                      (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))))]
+    (try
+      (let [reports (run true)
+            signature (fn [i] (get-in reports [i :signatures (get-in reports [i :activeSignature])]))]
+        (is (= {} (get-in reports ["init" :capabilities :signatureHelpProvider])))
+        (is (= [1 0 0 1] (mapv #(get-in reports [% :activeSignature]) [0 1 3 4])))
+        (is (= [2 1 0 1 1 0] (mapv #(get-in reports [% :activeParameter]) (range 6))))
+        (is (= [2 1 0 1 1 0] (mapv #(:activeParameter (signature %)) (range 6))))
+        (is (= ["string?" "int?" "int?"]
+               (mapv (fn [{[start end] :label}] (subs (:label (signature 0)) start end))
+                     (:parameters (signature 0)))))
+        (is (= ["string?" "int?" "int?"] (mapv :label (get-in (run false) [0 :signatures 1 :parameters]))))
+        (is (str/starts-with? (:label (signature 2)) "clojure.core/inc "))
+        (is (str/starts-with? (:label (signature 6)) "f [String "))
+        (is (every? nil? (map reports [7 8 9])))
+        (is (= (signature 2) (signature 10))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest language-server-hover-shows-optional-evidence-and-partial-analysis
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-evidence" (make-array FileAttribute 0))))
         file (io/file root "src/sample.clj")

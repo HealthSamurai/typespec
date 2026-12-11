@@ -2554,6 +2554,23 @@ median rose by 0.065 s. A standalone `java -Xmx1792m
 -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -jar` check also matched
 the paired fixture report and exit.
 
+### A 1536 MiB maximum heap
+
+Both arms ran the same `e8f5ba2` JAR on Corretto 26 using Parallel GC
+and six active processors. The control used `-Xmx1792m` and the
+candidate used `-Xmx1536m`. All sixteen reports and exits matched.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) | CPU (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 19.554 → 19.466 | 1364.0 → 1288.4 | 90.75 → 89.88 |
+| Metabase | Strict nil | 19.984 → 20.521 | 1361.5 → 1299.9 | 91.11 → 86.88 |
+| data.json 2.5.2 | Default | 1.850 → 1.859 | 226.8 → 223.9 | 5.51 → 5.51 |
+| data.json 2.5.2 | Strict nil | 1.850 → 1.823 | 218.6 → 220.9 | 5.54 → 5.46 |
+
+Both Metabase candidate peaks were lower than both controls. In strict
+nil, elapsed times ranged from 19.850 to 20.119 s on the control and
+from 19.505 to 21.536 s on the candidate.
+
 ## Canceling an editor request during source reading
 
 The reader checks for cancellation every 64 parser steps when an
@@ -2747,3 +2764,27 @@ modes had overlapping wall-time ranges in the repeat.
 | Metabase | Strict nil | 20.564 → 20.109 | |
 | data.json 2.5.2 | Default | 1.930 → 2.025 | 2.168 → 2.167 |
 | data.json 2.5.2 | Strict nil | 1.912 → 1.999 | 1.993 → 2.031 |
+
+
+## A 512 MiB heap for small-source checks
+
+The `e8f5ba2` JAR ran in both arms. The control used the default
+collector and a 3072 MiB maximum heap. The candidate used
+`-Xmx512m -XX:+UseSerialGC`. Reports and exit statuses matched
+in each comparison.
+
+| Input | JVM | Mode | Wall time (s) | Peak RSS (MiB) |
+|---|---|---|---:|---:|
+| data.json 2.5.2 | Corretto 25 | Default | 2.029 → 1.867 | 233.2 → 246.8 |
+| data.json 2.5.2 | Corretto 25 | Strict nil | 1.978 → 1.960 | 223.0 → 253.9 |
+| data.json 2.5.2 | Corretto 26 | Default | 1.921 → 1.977 | 273.5 → 204.4 |
+| data.json 2.5.2 | Corretto 26 | Strict nil | 1.977 → 1.968 | 276.7 → 197.5 |
+| Generated report | Corretto 25 | Default | 2.162 → 2.214 | 296.9 → 256.0 |
+| Generated report | Corretto 25 | Strict nil | 2.180 → 2.167 | 297.0 → 256.3 |
+
+`src/report.clj` in the generated project defines a function with an
+`int?` argument contract. A second function calls it 3,521 times with
+one untyped parameter. A third calls it 623 times with a string. The
+packaged check returned exit 1 with all 4,144 diagnostics and a single
+unknown origin grouping 3,521 diagnostics. Both candidate peaks were
+lower than both controls in each mode.

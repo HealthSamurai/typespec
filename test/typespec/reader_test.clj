@@ -346,3 +346,13 @@
     (is (= [[4 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+(deftest large-source-comments-preserve-token-positions
+  (let [source (str "; ά first" (.repeat "x" (int (* 256 1024)))
+                    "\r\n(ns comments)\r; second\n"
+                    "(inc 7)\r\n; third\r(inc \"bad\")\n; at EOF")
+        file (parse/parse-string "comments.clj" source)
+        [diagnostic :as diagnostics] (:diagnostics (check/check-files [file] {}))]
+    (is (= 3 (count (:forms file))))
+    (is (= 1 (count diagnostics)) (pr-str diagnostics))
+    (is (= [6 6 "TSP2345"] ((juxt (comp :row :pos) (comp :col :pos) :code) diagnostic)))))

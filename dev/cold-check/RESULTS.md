@@ -2610,3 +2610,31 @@ mode was within 2 MiB of the control median in the first series.
 All reports and exits matched the `62f9bbb` control. The repeats
 reversed the initial wall-time changes for strict Metabase and
 ordinary data.json.
+
+## Top-level comments in large sources
+
+The ordinary reader skips top-level `;` comment text through the indexing
+reader when the source contains a semicolon and is at least 262,144
+UTF-16 code units long. This path is selected at the start of a file.
+Requests with a cancellation predicate use the cooperative reader.
+The packaged fixture combines a long comment, mixed line endings,
+a valid call, and an incompatible argument at line 6, column 6. The
+suite passed 2,243 tests and 7,350 assertions. The packaged LSP test
+also completed a cancellation followed by a healthy symbol request.
+
+The 32-file fixture contains 65.3 MiB of source dominated by comment
+text. The ABBA used a 1024 MiB maximum heap and matched the report
+and exit in all four invocations. Both candidate runs were faster
+and used less peak RSS than both `85b0d06` controls.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|
+| Comment fixture | Default | 4.855 → 3.068 | 423.8 → 274.2 |
+| Metabase | Default | 20.859 → 20.345 | 2671.1 → 2669.1 |
+| Metabase | Strict nil | 21.059 → 20.542 | 2667.3 → 2671.9 |
+| data.json 2.5.2 | Default | 1.923 → 1.996 | 290.9 → 265.4 |
+| data.json 2.5.2 | Strict nil | 2.024 → 1.966 | 276.6 → 282.2 |
+
+The two pinned corpora used the standard 3072 MiB maximum heap.
+All their reports and exits matched. Their sources fell below the
+size threshold. The Metabase time ranges overlapped in both modes.

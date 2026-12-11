@@ -1094,3 +1094,30 @@ p/ignored")
                 [13 "TSP210-01" nil nil nil nil]]
                (mapv origin issues))
             (pr-str issues))))))
+
+(deftest stable-keyword-roots-narrow-literal-comparisons
+  (let [result (checked "(def unrestricted :unrestricted)
+(def rebound :unrestricted)
+(def ^:dynamic *dynamic-mode* :unrestricted)
+(defonce once-mode :unrestricted)
+(def disabled :disabled)"
+                        "(defn proven {:t/sig '[(s/or :unrestricted #{:unrestricted} :groups (s/coll-of int? :kind vector?)) :-> boolean?]} [policy]
+  (boolean (or (= p/unrestricted policy) (seq policy))))
+(defn inverse {:t/sig '[(s/or :unrestricted #{:unrestricted} :groups (s/coll-of int? :kind vector?)) :-> boolean?]} [policy]
+  (if (not= policy p/unrestricted) (boolean (seq policy)) true))
+(defn mutable {:t/sig '[(s/or :unrestricted #{:unrestricted} :groups (s/coll-of int? :kind vector?)) :-> boolean?]} [policy]
+  (with-redefs [p/rebound :disabled]
+    (boolean (or (= policy p/rebound) (seq policy)))))
+(defn shadowed {:t/sig '[(s/or :unrestricted #{:unrestricted} :groups (s/coll-of int? :kind vector?)) keyword? :-> boolean?]} [policy unrestricted]
+  (boolean (or (= policy unrestricted) (seq policy))))
+(defn dynamic-root {:t/sig '[(s/or :unrestricted #{:unrestricted} :groups (s/coll-of int? :kind vector?)) :-> boolean?]} [policy]
+  (binding [p/*dynamic-mode* :disabled]
+    (boolean (or (= p/*dynamic-mode* policy) (seq policy)))))
+(defn once-root {:t/sig '[(s/or :unrestricted #{:unrestricted} :groups (s/coll-of int? :kind vector?)) :-> boolean?]} [policy]
+  (boolean (or (= policy p/once-mode) (seq policy))))
+(defn wrong-marker {:t/sig '[(s/or :unrestricted #{:unrestricted} :groups (s/coll-of int? :kind vector?)) :-> boolean?]} [policy]
+  (boolean (or (= p/disabled policy) (seq policy))))")
+        issues (:diagnostics result)]
+    (is (= [[8 "TSP2345"] [10 "TSP2345"] [13 "TSP2345"] [17 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))

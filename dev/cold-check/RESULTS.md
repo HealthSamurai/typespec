@@ -2699,3 +2699,32 @@ reports and exits matched on the combined build.
 
 The default Metabase repeat was 20.299 → 20.136 s with the same
 report and exit. The timing ranges overlapped in both series.
+
+## Equality with a stable keyword Var
+
+The checker uses a source keyword initializer in an ordinary `=` or
+`not=` guard on a local when the Var is stable. The paired packaged
+fixture passes in both nil modes for the matching sentinel. It retains
+`TSP2345` for a different keyword, a redefined Var, a dynamic binding,
+and a local that shadows the source name. The suite passed 2,246 tests
+and 7,367 assertions.
+
+In pinned Metabase, `mcp/permissions.clj` compares `policy` with
+`unrestricted-policy` before reaching `seq` or `some`. The comparison
+excludes `:unrestricted` from the second operand of `or`, removing the
+false `TSP2345` diagnostics at 59:52 and 75:46. The default count fell
+from 21,448 to 21,446 and the strict-nil count from 23,127 to 23,125.
+The remaining diagnostics, including their order, and other report fields
+matched. The data.json reports matched byte for byte in both modes.
+All exit statuses matched.
+
+Cold ABBA used the reviewed report hash and exit for each JAR. The
+ordinary Metabase timing change reversed in the repeat. Both data.json
+modes had overlapping wall-time ranges in the repeat.
+
+| Input | Mode | First wall time (s) | Repeat wall time (s) |
+|---|---|---:|---:|
+| Metabase | Default | 20.023 → 20.535 | 20.897 → 19.749 |
+| Metabase | Strict nil | 20.564 → 20.109 | |
+| data.json 2.5.2 | Default | 1.930 → 2.025 | 2.168 → 2.167 |
+| data.json 2.5.2 | Strict nil | 1.912 → 1.999 | 1.993 → 2.031 |

@@ -1605,6 +1605,23 @@
 (defn- equality-contexts [ctx expr value]
   (refine-path ctx expr #(equality-parts ctx value %)))
 
+(declare ^:private root-initialized?)
+
+(defn- stable-keyword-root [ctx node]
+  (when (and (= :sym (:op node)) (empty? (:directives node)) (not (env/tag-node node))
+             (not (contains? (:possible-bindings ctx) (:val node))))
+    (when-let [sym (guard-symbol ctx node)]
+      (let [initializer (env/stable-var-initializer (:env ctx) sym)
+            type (or (:literal-root initializer) (get-in initializer [:constant :type]))]
+        (when (and (= :lit (:t type)) (keyword? (:val type))
+                   (root-initialized? ctx sym [initializer] node))
+          (:val type))))))
+
+(defn- named-keyword-contexts [ctx subject marker]
+  (when (plain-local ctx subject)
+    (when-let [keyword (stable-keyword-root ctx marker)]
+      (equality-contexts ctx subject keyword))))
+
 (defn- keyword-tag-lookup [node value]
   (let [[key receiver & extra] (:children node)]
     (when (and (keyword? value) (= :list (:op node)) (= :kw (:op key)) receiver (empty? extra)
@@ -2819,6 +2836,13 @@
                                              (when stable-comparison? (namespace-equality-contexts ctx b value-a))
                                              (equality-contexts ctx b value-a)
                                              (keyword-tag-contexts ctx b value-a)))
+                         (when (and stable-comparison? (not (:guards-disabled? ctx))
+                                    (nil? literal-a) (nil? literal-b)
+                                    (empty? (:directives test)) (not (env/tag-node test))
+                                    (empty? (:directives (first (:children test))))
+                                    (not (env/tag-node (first (:children test)))))
+                           (or (named-keyword-contexts ctx a b)
+                               (named-keyword-contexts ctx b a)))
                          [ctx ctx])]
         (if (= '= h)
           (if (and stable-comparison? (::loop-index-limits ctx))

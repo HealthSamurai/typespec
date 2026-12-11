@@ -43,6 +43,42 @@
             (let [actual (with-out-str (is (= status (#'main/check-and-print nil [] {:json true} {}))))]
               (is (= expected actual)))))))))
 
+(deftest check-summary-keeps-counts-exit-and-source-gates
+  (let [root (.toFile (Files/createTempDirectory "typespec-summary" (make-array FileAttribute 0)))
+        [opts args] (#'main/parse-args ["--summary" "--stdin" "sample.clj"])
+        run (fn [source options]
+              (let [input (ByteArrayInputStream. (.getBytes ^String source StandardCharsets/UTF_8))
+                    status (volatile! nil)
+                    out (with-out-str (vreset! status (#'main/check-cli root args options {} input)))]
+                [@status out]))
+        source "(ns sample)\n(defn f [x] (inc x) (dec x))\n(->)\n(inc \"one\")\n(dec \"two\")"]
+    (try
+      (.mkdir (io/file root "src"))
+      (let [[status text] (run source opts)
+            [full-status full] (run source (dissoc opts :summary))]
+        (is (= 1 status full-status))
+        (is (str/starts-with? text "3 error(s), 2 warning(s). Trust: 0 cast, 0 any, 0 ignore."))
+        (is (str/includes? text "Sources complete. Found 1, read 1."))
+        (is (re-find #"(?s)Errors by code.*2  sample.clj:4:6  TSP2345.*1  sample.clj:3:1  TSP2554.*Warnings by code.*2  sample.clj:2:.*TSP210-01" text))
+        (is (str/includes? text "parameter x has no type"))
+        (is (str/includes? text "2 diagnostic(s), 1 known origin(s)"))
+        (is (not (str/includes? text "sample.clj:5:6")))
+        (is (str/includes? full "sample.clj:5:6")))
+      (let [[status text] (run "(ns sample) (inc 1)" opts)]
+        (is (= 0 status))
+        (is (str/includes? text "0 error(s), 0 warning(s)."))
+        (is (not (str/includes? text "by code"))))
+      (let [[status text] (run "(ns sample) (" (assoc opts :require-complete-sources true))]
+        (is (= 1 status))
+        (is (str/includes? text "Sources partial."))
+        (is (str/includes? text "--require-complete-sources")))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest check-summary-rejects-conflicting-output-modes
+  (doseq [[command opts] [["check" {:json true}] ["check" {:sarif true}] ["coverage" {}]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--summary"
+                          (#'main/dispatch-command (assoc opts :summary true) command [])))))
+
 (deftest check-reports-source-coverage-and-can-require-sources
   (let [root (.toFile (Files/createTempDirectory "typespec-source-coverage" (make-array FileAttribute 0)))
         valid (io/file root "src/valid.clj")

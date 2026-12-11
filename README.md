@@ -95,6 +95,14 @@ Pass the source directories you want to check. With no paths, Typespec uses
 many `.clj` and `.cljc` files were found and read. It lists up to five files
 read and identifies input gaps. Add `--json` for the complete file list.
 
+For a first pass on a large project, group diagnostics by code. The summary
+shows errors first, with a count and a source example for each group.
+Omit `--summary` to see every location.
+
+```sh
+java -jar typespec.jar check --root path/to/project src --summary
+```
+
 For CI, require both a nonempty scan and readable inputs. The JSON report
 contains the full source inventory, individual diagnostics, grouped unknown
 origins, and a summary of macro calls reported as skipped by `TSP7031`.

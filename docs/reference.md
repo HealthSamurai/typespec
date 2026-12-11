@@ -474,6 +474,7 @@ revision and review the changes before using it.
 ## 8. CLI and JSON for agents
 
 ```bash
+typespec check src --summary         # counts and first examples by code
 typespec check src --json            # diagnostics and source coverage
 typespec check src --require-sources # fail CI if no sources are found
 typespec check src --require-complete-sources # fail CI if any source input could not be read
@@ -510,6 +511,15 @@ and `complete` otherwise. SARIF carries the same summary in the run's
 `properties`. Per-expression proof coverage is available via `coverage`.
 Its report also marks skipped source paths, unreadable files, invalid UTF-8,
 and parse failures as gaps. `source-hashes` contains files decoded as valid UTF-8.
+
+`check --summary` begins with totals, trust counters and source coverage.
+It groups visible errors and warnings separately by code. Groups with more
+diagnostics come first, with ties sorted by code. Each shows the first
+example from the full report and its notes. Unknown origins and skipped
+macros still count every visible diagnostic. Warning filters, baseline
+details, source requirements and exit status are unchanged. Choose one
+output mode per check from `--summary`, `--json` and `--sarif`, or omit
+all three for the full text report.
 
 When a visible `TSP7031` reports a macro call whose body was skipped,
 `skipped-macro` identifies the qualified macro on the diagnostic.

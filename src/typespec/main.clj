@@ -936,6 +936,7 @@
           ("--help" "-h") (recur (rest args) (assoc opts :help true) rest-args)
           "--json" (recur (rest args) (assoc opts :json true) rest-args)
           "--sarif" (recur (rest args) (assoc opts :sarif true) rest-args)
+          "--summary" (recur (rest args) (assoc opts :summary true) rest-args)
           "--stdin" (recur (rest args) (assoc opts :stdin true) rest-args)
           "--apply" (recur (rest args) (assoc opts :apply? true) rest-args)
           "--sha256" (recur (drop 2 args) (assoc opts :sha256 (option-value args)) rest-args)
@@ -1079,6 +1080,16 @@
   (when (> (count by-symbol) 5)
     (println (format "  %d more macro(s). See --json for all groups." (- (count by-symbol) 5)))))
 
+(defn- print-diagnostic-summary [diagnostics]
+  (doseq [[severity heading] [[:error "Errors"] [:warning "Warnings"]]
+          :let [groups (group-by :code (filter #(= severity (:severity %)) diagnostics))]
+          :when (seq groups)]
+    (println (str heading " by code. Count and first example."))
+    (doseq [[_ entries] (sort-by (fn [[code entries]] [(- (count entries)) code]) groups)]
+      (println (format "  %5d  %s" (count entries) (format-diagnostic (first entries))))))
+  (when (seq diagnostics)
+    (println "Run without --summary to see every diagnostic.")))
+
 (defn- check-sarif [root status res]
   (let [ds (:diagnostics res)
         summary (unknown-summary ds)
@@ -1116,8 +1127,9 @@
                      (.flush out))
       (:sarif opts) (println (json/write-str (check-sarif root status res)))
       :else
-      (do (run! #(println (format-diagnostic %)) ds)
-          (println)
+      (do (when-not (:summary opts)
+            (run! #(println (format-diagnostic %)) ds)
+            (println))
           (let [{:keys [cast any ignore guard]} (:trust res)]
             (println (str (format "%d error(s), %d warning(s). Trust: %d cast, %d any, %d ignore."
                                   errors (- (count ds) errors) cast any ignore)
@@ -1128,6 +1140,7 @@
                             (format " %d diagnostic(s) suppressed by %d t/ignore directive(s)."
                                     (count (:suppressed audit)) (:used audit))))))
           (print-source-coverage (:source-coverage res))
+          (when (:summary opts) (print-diagnostic-summary ds))
           (when-let [summary (unknown-summary ds)] (print-unknown-summary summary))
           (when-let [macros (macro-coverage ds)] (print-macro-coverage macros))
           (doseq [{:keys [namespace mode status]} scopes]
@@ -1400,6 +1413,11 @@
                                             file line column))})))
 
 (defn- dispatch-command [opts cmd more]
+  (when (:summary opts)
+    (when-not (= "check" cmd)
+      (throw (ex-info "--summary is supported by check" {::usage-error true})))
+    (when (or (:json opts) (:sarif opts))
+      (throw (ex-info "--summary cannot be combined with --json or --sarif" {::usage-error true}))))
   (when (:sarif opts)
     (when-not (= "check" cmd)
       (throw (ex-info "--sarif is supported by check" {::usage-error true})))
@@ -1502,8 +1520,8 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
-  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif] [--root dir]")
+  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

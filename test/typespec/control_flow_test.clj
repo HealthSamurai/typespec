@@ -18,6 +18,14 @@
 (defn- effect-diagnostics [result]
   (filterv #(re-matches #"TSP450-\d+" (:code %)) (:diagnostics result)))
 
+(deftest threading-requires-an-initial-expression
+  (doseq [head '[-> ->> some-> some->>]]
+    (let [result (checked (str "(ns flow)\n(" head " nil)\n(" head " false)\n(" head ")\n"
+                               "(let [" head " (fn [] 1)] (inc (" head ")))"))]
+      (is (= [[4 1 "TSP2554" :error]] (issues result)) (pr-str (:diagnostics result)))
+      (is (= "nil?" (main/type-at result "flow.clj" 2 1)))
+      (is (= "false" (main/type-at result "flow.clj" 3 1))))))
+
 (deftest as-thread-rebinds-patterns-and-stops-at-nonreturning-steps
   (let [result (checked "(ns flow)
 (as-> [1] [x] (inc x))

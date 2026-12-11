@@ -12453,7 +12453,7 @@
                {:op :list :pos (:pos step) :children [step acc]})]
     (infer (bind ctx sym input :why (why-of ctx previous input) :hinted hinted?) call)))
 
-(defn- thread [ctx node first? some?]
+(defn- thread-steps [ctx node first? some?]
   (let [[x & steps] (args-of node) env (:env ctx)]
     (loop [ty (infer ctx x) prev x steps steps maybe-nil? false shown (parse/unparse x) n 0]
       (if (empty? steps)
@@ -12471,6 +12471,12 @@
               (recur (threaded-step ctx step first? prev display in hinted?)
                      step (rest steps) maybe-nil?
                      (str shown " " (parse/unparse step)) (inc n)))))))))
+
+(defn- thread [ctx node first? some?]
+  (if (> (count (:children node)) 1)
+    (thread-steps ctx node first? some?)
+    (do (report! ctx node "TSP2554" (str (:val (first (:children node))) " requires an initial value"))
+        t/unknown)))
 
 (defmethod special '-> [ctx node _] (thread ctx node true false))
 (defmethod special '->> [ctx node _] (thread ctx node false false))

@@ -2562,3 +2562,26 @@ and 7,344 assertions.
 The standard and repeat series used the `e8f5ba2` source JAR as the
 control. The data.json observations overlapped in both repeat series.
 Every packaged corpus report and exit status matched.
+
+## Incremental checks in fresh JVMs
+
+The ABBA uses an isolated copy of each pinned input. Each observation
+runs `check --json --incremental` twice. The first JVM starts with an
+empty Typespec cache. The second uses the cache written by the first.
+Both use Corretto 26.0.2.1 and a 3072 MiB maximum heap. The controls
+use `aa55e90`. The default candidates use `e0b2836` and the strict-nil
+candidates use `62f9bbb`.
+
+| Input | Mode | Empty cache (s) | Report reuse (s) | Report reuse RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 33.556 → 32.858 | 2.443 → 2.498 | 570.6 → 559.9 |
+| Metabase | Strict nil | 35.926 → 34.418 | 2.614 → 2.709 | 559.5 → 566.8 |
+| data.json 2.5.2 | Default | 2.111 → 1.986 | 1.511 → 1.497 | 254.4 → 252.1 |
+| data.json 2.5.2 | Strict nil | 2.348 → 2.206 | 1.597 → 1.690 | 245.8 → 236.2 |
+
+The Metabase cache was 22.9 MiB in default and 23.6 MiB in strict
+nil. The first check analyzed all 1,966 files. Each repeat verified
+the inputs and reused all 1,966 results. Reports matched byte for
+byte between JARs for each cache state and mode, with equal exit
+codes. The only report difference between the two cache states was
+the number of files checked or reused.

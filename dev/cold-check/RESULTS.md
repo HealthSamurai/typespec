@@ -2818,3 +2818,80 @@ all reports and exits. Estimated cumulative JVM allocation fell from
 17.402 to 17.290 GiB, with both candidate runs below both controls.
 Wall medians were 20.438 → 20.222 s and peak RSS was
 2583.3 → 2600.0 MiB in that series.
+
+## Rebuilt first-check checkpoint
+
+The workspace build of `2cec61b` passed `clojure -M:test` with
+2,247 tests and 7,373 assertions. `clojure -T:build uber`
+produced `target/typespec.jar` with SHA-256
+`67ce098d9e3bd6f76a29995317da16387c9eb8ed494e419adb8f8f4a7b52749d`.
+
+The packaged CLI reports the number of sources found and read. On the
+historical fixtures it reported `empty` for the explicit empty directory,
+`complete` for one valid file, and `partial` for a syntax error or invalid
+UTF-8. The empty scan exited with status 0. `--require-sources` gave
+status 1 on that scan. An intentionally empty `:paths []` succeeded
+with the default source options. The packaged examples also exercised
+unknown origins, suppression, trust counts, and the baseline status 2
+for a file removed from the input set.
+
+The package reproduced the passing and failing keyword-guard fixtures on
+Corretto 25. The generated 4,144-diagnostic report matched on the same
+JVM with a 512 MiB heap, grouping all 3,521 unknown consequences at one
+parameter.
+
+| Corpus | Mode | Source files read | Diagnostics | Exit |
+|---|---|---:|---:|---:|
+| Metabase | Default | 1,966 | 21,446 | 1 |
+| Metabase | Strict nil | 1,966 | 23,125 | 1 |
+| data.json 2.5.2 | Default | 1 | 48 | 0 |
+| data.json 2.5.2 | Strict nil | 1 | 91 | 1 |
+
+The independently rebuilt reports matched the accepted engine reports
+byte for byte. Compared with the session start at `57d8882`, the
+Metabase reports dropped six default and seven strict diagnostics.
+The removals came from dynamic map membership in
+`query_permissions/impl.clj` at line 867, guaranteed regex groups in
+`documents/markdown.clj` at lines 825 and 829 and at line 833 in strict
+nil, a saved truthy condition in `mcp/session.clj` at line 173, and
+keyword guards in `mcp/permissions.clj` at lines 59 and 75.
+
+One warning in `prompt_fingerprint.clj` now shows the inferred `some?`
+actual type at the same origin. The remaining diagnostic order, report
+fields, and exit statuses matched. Both data.json reports matched byte
+for byte.
+
+The stock cold ABBA used Corretto 26 with a 3072 MiB maximum heap.
+The comparison starts at the quality checkpoint `aa55e90`. The two
+reviewed keyword-guard removals account for the Metabase report deltas.
+Each run matched its reviewed report hash and exit status.
+
+| Corpus | Mode | Wall time (s) | Peak RSS (MiB) | CPU (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 20.888 → 20.020 | 2590.2 → 2652.2 | 100.00 → 95.37 |
+| Metabase | Strict nil | 20.897 → 20.452 | 2651.7 → 2567.4 | 99.80 → 97.15 |
+| data.json 2.5.2 | Default | 1.919 → 1.935 | 275.5 → 276.6 | 6.64 → 6.63 |
+| data.json 2.5.2 | Strict nil | 1.949 → 1.918 | 276.5 → 276.8 | 6.74 → 6.69 |
+
+The rebuilt package also matched the recorded core.async 1.8.741
+reports on 10 source files and next.jdbc 1.2.780 reports on 17 source
+files. Their default and strict-nil runs preserved the exit statuses
+and diagnostic counts of 273/317 and 229/350 respectively.
+
+### Current engine with a smaller Java 25 heap
+
+Both arms used the `2cec61b` package on Corretto 25.0.5.1. The control
+used the default collector with a 3072 MiB maximum heap. The candidate
+used `-Xmx1536m -XX:+UseParallelGC -XX:ActiveProcessorCount=6`. Each
+of the 16 reports and exit statuses matched the independently verified
+report for its corpus and nil mode.
+
+| Corpus | Mode | Wall time (s) | Peak RSS (MiB) | CPU (s) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 19.499 → 18.861 | 1910.4 → 1310.7 | 92.32 → 85.53 |
+| Metabase | Strict nil | 19.907 → 18.933 | 1915.0 → 1314.8 | 95.33 → 86.80 |
+| data.json 2.5.2 | Default | 1.851 → 1.799 | 212.5 → 245.0 | 6.18 → 5.44 |
+| data.json 2.5.2 | Strict nil | 1.956 → 1.824 | 222.8 → 238.0 | 6.65 → 5.48 |
+
+Metabase median peak RSS fell by about 600 MiB in both modes.
+The candidate peak RSS increased on data.json in both modes.

@@ -3168,3 +3168,35 @@ exit codes matched.
 
 Metabase strict nil took 5.3% longer on the first ABBA and 1.6% less
 time on the second. The lower Metabase RSS repeated in both modes.
+
+### Share reader row numbers
+
+At f636398 the live heap increase for the same 965 parse trees was
+112.8 MiB. Reusing boxed row numbers from 128 through 4095 reduced it to
+103.5 MiB. The reader still records the exact coordinates for longer
+files. The table occupies a fixed amount of memory per checker class
+loader. Sharing a row can require rebuilding a position map.
+
+The 384 MiB comparison used the same settings and two ABBAs per mode
+as the symbol experiment. At 288 and 256 MiB each side also used
+`-XX:NewRatio=4`, with one ABBA per mode. All 64 packaged reports and
+exit codes matched their respective controls.
+
+| Input | Mode | Heap | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 384m | 8.950 → 9.155 | 468.4 → 461.4 |
+| Metabase | Strict nil | 384m | 9.168 → 9.116 | 467.4 → 459.9 |
+| data.json | Default | 384m | 1.318 → 1.340 | 206.6 → 203.3 |
+| data.json | Strict nil | 384m | 1.347 → 1.327 | 202.8 → 203.1 |
+| Metabase | Default | 288m | 9.654 → 9.664 | 407.3 → 397.2 |
+| Metabase | Strict nil | 288m | 9.842 → 9.745 | 412.7 → 401.0 |
+| Metabase | Default | 256m | 9.787 → 9.647 | 406.5 → 391.3 |
+| Metabase | Strict nil | 256m | 10.166 → 10.178 | 405.5 → 396.7 |
+| data.json | Default | 256m | 1.390 → 1.445 | 180.3 → 178.3 |
+| data.json | Strict nil | 256m | 1.392 → 1.386 | 175.1 → 178.5 |
+
+The memory improvement repeated on Metabase. Wall time increased in
+both default 384m Metabase comparisons and varied at smaller heap sizes.
+Small projects may see little benefit. The 256m results apply to this
+snapshot and configuration, which may have a smaller live set than
+other projects.

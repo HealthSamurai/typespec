@@ -20,13 +20,24 @@
         (recur (dec index))))
     (doseq [node (reverse nodes) :when node] (.push pending node))))
 
+(def ^:private row-numbers
+  ;; The reader boxes both row numbers on every token. Keep a fixed bound
+  ;; independent of project size and leave non-reader metadata untouched.
+  (object-array (map #(Integer/valueOf (int %)) (range 4096))))
+
+(defn- shared-row [row]
+  (if (and (instance? Integer row) (<= 128 (int row)) (< (int row) (alength ^objects row-numbers)))
+    (aget ^objects row-numbers (int row))
+    row))
+
 (defn- npos [x]
   (let [m (meta x)
-        row (:row m)
+        row (shared-row (:row m))
         col (:col m)
-        end-row (:end-row m)
+        end-row (shared-row (:end-row m))
         end-col (:end-col m)]
     (if (and (= 4 (count m)) (nil? (meta m))
+             (identical? row (:row m)) (identical? end-row (:end-row m))
              (some? row) (some? col) (some? end-row) (some? end-col))
       m
       {:row row :col col :end-row end-row :end-col end-col})))

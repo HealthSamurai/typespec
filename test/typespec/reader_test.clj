@@ -33,6 +33,17 @@
     (is (= (assoc position :end-col nil)
            (:pos (parse/convert (with-meta token (dissoc position :end-col)) {}))))))
 
+(deftest shared-row-numbers-preserve-wide-and-multiline-positions
+  (doseq [line [127 128 4095 4096 5000]]
+    (let [text (str (apply str (repeat (dec line) "\n")) "(f x\n  y)")
+          form (first (:forms (parse/parse-string "line.clj" text)))
+          [f x y] (:children form)]
+      (is (= {:row line :col 1 :end-row (inc line) :end-col 5} (:pos form)))
+      (is (= {:row line :col 4 :end-row line :end-col 5} (:pos x)))
+      (is (= (inc line) (get-in y [:pos :row])))
+      (when (<= 128 line 4095)
+        (is (identical? (get-in f [:pos :row]) (get-in x [:pos :end-row])))))))
+
 (deftest top-level-trivia-preserves-directives-and-diagnostic-positions
   (let [run (fn [prefix]
               (let [source (str "; header\r\n(ns fixture),\r\n" prefix

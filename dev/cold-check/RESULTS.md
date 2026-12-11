@@ -2946,3 +2946,37 @@ In a separate trace of the same Metabase default workload, G1 with
 `-Xmx3072m` expanded the heap to a capacity of 1,812 MiB. Late young
 collections left about 210–215 MiB occupied at that capacity. The
 allocation agent counted about 6.5 GiB cumulatively across each JVM run.
+
+## Sorting and writing check reports
+
+The checker compares diagnostic file, row, column, and code directly.
+The CLI writes the JSON report through a buffered writer. The package
+was compared with `14abc62` on Apple M1 with Corretto 26.0.2.1 and a
+3072 MiB maximum heap, using the 965-file Metabase checkout above and
+data.json 2.5.2. Both nil modes preserved the reviewed JSON bytes and
+exit codes. The suite passed 2,257 tests and 7,436 assertions.
+
+An independent fixture has 128 source files with 256 invalid `inc`
+calls each. Its 6.5 MiB JSON report contains 32,768 instances of
+`TSP2345`. The comparison checked the exact position and order of every
+diagnostic, along with identical report bytes and exit 1.
+
+| Input | Mode | First wall time (s) | Repeat wall time (s) | Repeat peak RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 9.890 → 9.796 | 11.872 → 11.859 | 2077.7 → 2103.7 |
+| Metabase | Strict nil | 11.733 → 12.331 | 11.931 → 11.957 | 2107.5 → 2001.3 |
+| data.json 2.5.2 | Default | 2.249 → 2.209 | 2.167 → 2.251 | 270.9 → 281.7 |
+| data.json 2.5.2 | Strict nil | 2.362 → 3.241 | 2.241 → 2.240 | 266.5 → 273.6 |
+
+In a separate Metabase default ABBA, estimated cumulative JVM heap
+allocation fell from 6.464 to 6.444 GiB. Both candidate estimates were
+below both controls. The uninstrumented Metabase process still peaked
+at around 2 GiB RSS with the 3072 MiB heap limit.
+
+The large report took 5.404 → 4.624 s at 1002.3 → 1077.4 MiB peak RSS
+in the uninstrumented ABBA. With the allocation agent, it took
+4.583 → 4.918 s at 1084.4 → 1085.2 MiB peak RSS. Estimated cumulative
+heap allocation fell from 2.488 to 2.420 GiB, with both candidates
+below both controls. A separate Metabase strict-nil run with the
+512 MiB profile and both source requirements matched at 623.8 MiB
+peak RSS.

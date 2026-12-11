@@ -30,6 +30,19 @@
          (#'main/parse-args ["--root" "project" "check" "src" "--json" "--" "--literal" "--json"])))
   (is (= [{:help true} ["watch"]] (#'main/parse-args ["watch" "-h"]))))
 
+(deftest check-json-preserves-large-single-line-reports
+  (let [diagnostic {:id "fixture" :file "src/example.clj" :code "TSP2345" :severity :error
+                    :pos {:row 1 :col 1 :end-row 1 :end-col 4}
+                    :message "Unexpected \"λ\" at path\\name/part\nsecond line"}
+        base {:trust {:cast 0 :any 0 :ignore 0}}]
+    (doseq [[status diagnostics] [[0 []] [1 (vec (repeat 128 diagnostic))]]]
+      (let [result (assoc base :diagnostics diagnostics)
+            expected (str (json/write-str (#'main/check-report result)) (System/lineSeparator))]
+        (with-redefs-fn {#'main/run-check (constantly result)}
+          (fn []
+            (let [actual (with-out-str (is (= status (#'main/check-and-print nil [] {:json true} {}))))]
+              (is (= expected actual)))))))))
+
 (deftest check-reports-source-coverage-and-can-require-sources
   (let [root (.toFile (Files/createTempDirectory "typespec-source-coverage" (make-array FileAttribute 0)))
         valid (io/file root "src/valid.clj")

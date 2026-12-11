@@ -24893,6 +24893,18 @@
     ;; 128 bits of SHA-256: stable across runs, with practical collision resistance.
     (subs (baseline/fingerprint identity) 0 32)))
 
+(defn- compare-diagnostics [left right]
+  (let [files (compare (:file left) (:file right))]
+    (if (zero? files)
+      (let [left-pos (:pos left)
+            right-pos (:pos right)
+            rows (compare (:row left-pos) (:row right-pos))]
+        (if (zero? rows)
+          (let [columns (compare (:col left-pos) (:col right-pos))]
+            (if (zero? columns) (compare (:code left) (:code right)) columns))
+          rows))
+      files)))
+
 (defn- ignore-audit [total used matches]
   {:directives total
    :used (count used)
@@ -25484,7 +25496,7 @@
                          :ignore ignore-count)
             ds (->> visible
                     (map #(assoc % :id (diag-id %)))
-                    (sort-by (juxt :file #(:row (:pos %)) #(:col (:pos %)) :code)))
+                    (sort compare-diagnostics))
             observations (cond
                            (::diagnostics-only opts) []
                            type-query (let [{:keys [file row col]} type-query]

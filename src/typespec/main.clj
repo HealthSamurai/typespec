@@ -25,7 +25,7 @@
             [typespec.project-contracts :as project-contracts]
             [typespec.source-tree :as source-tree]
             [typespec.watch :as watch])
-  (:import [java.io IOException InputStream]
+  (:import [java.io BufferedWriter IOException InputStream]
            [java.nio.charset StandardCharsets]
            [java.nio.file LinkOption NoSuchFileException Path]
            [java.util Locale])
@@ -1110,7 +1110,10 @@
                  (pos? errors) 1
                  :else 0)]
     (cond
-      (:json opts) (println (json/write-str (check-report res)))
+      (:json opts) (let [out (BufferedWriter. *out*)]
+                     (json/write (check-report res) out)
+                     (.newLine out)
+                     (.flush out))
       (:sarif opts) (println (json/write-str (check-sarif root status res)))
       :else
       (do (run! #(println (format-diagnostic %)) ds)

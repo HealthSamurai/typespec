@@ -20,6 +20,9 @@
  clojure.core/persistent! [clojure.lang.ITransientCollection :-> t/unknown]
  clojure.core/format     [string? & any? :-> string?]
  clojure.core/boolean    [any? :-> boolean?]
+ clojure.core/hash       [any? :-> java.lang.Integer]
+ clojure.core/rand       ([:-> double?] [number? :-> double?])
+ clojure.core/rand-int   [number? :-> int?]
  clojure.core/long       [(t/or number? java.lang.Character) :-> int?]
  clojure.core/int        [(t/or number? java.lang.Character) :-> int?]
  clojure.core/short      [(t/or number? java.lang.Character) :-> int?]

@@ -4952,6 +4952,7 @@
   (into {}
         (for [[op operators] {:naming '[clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol]
                               :string-search '[clojure.string/index-of clojure.string/last-index-of]
+                              :rand-int '[clojure.core/rand-int]
                               :transient-map '[clojure.core/transient clojure.core/assoc! clojure.core/persistent!]
                               :reduced '[clojure.core/reduced clojure.core/reduced?
                                          clojure.core/ensure-reduced clojure.core/unreduced]}
@@ -14705,8 +14706,22 @@
          ^:private apply-map-sequences ^:private filter-collection-result ^:private mapv-result
          ^:private not-empty-result ^:private zipmap-result)
 
+(defn- random-integer-result [ctx input]
+  (if (and (not (:guards-disabled? ctx))
+           (every? #(stable-collection-callable? ctx %)
+                   '[clojure.core/rand-int clojure.core/rand clojure.core/* clojure.core/int]))
+    (let [[lo hi :as bounds] (fixed-integer-bounds ctx input)
+          ;; int truncates toward zero. For a negative n the possible
+          ;; results are strictly above n and include zero.
+          result (if (and bounds (<= Integer/MIN_VALUE lo hi Integer/MAX_VALUE))
+                   (t/fixed-int-range (min 0 (inc' lo)) (max 1 hi))
+                   (t/fixed-int-range Integer/MIN_VALUE (inc' Integer/MAX_VALUE)))]
+      (t/with-assumption (assoc result :java-boxed-class "java.lang.Integer") (t/assumption input)))
+    t/unknown))
+
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
+    :rand-int (random-integer-result ctx (first args))
     :naming (if (stable-collection-callable? ctx operator)
               (naming-call-result ctx operator args (:fallback descriptor))
               t/unknown)

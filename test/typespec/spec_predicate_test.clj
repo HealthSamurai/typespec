@@ -1526,6 +1526,37 @@
   (is (= [-4 -1 3 -1] [(quot -17 4) (rem -17 4) (mod -17 4) (mod -17 -4)]))
   (is (thrown? ArithmeticException (quot 17 0))))
 
+(deftest rand-int-infers-bounds-without-evaluating-random-calls
+  (let [source (parse/parse-string "random.clj" "(ns random (:require [clojure.spec.alpha :as s]))
+(defn hour {:t/sig '[:-> (s/int-in 0 24)]} [] (rand-int 24))
+(defn negative {:t/sig '[:-> (s/int-in -2 1)]} [] (rand-int -3))
+(defn zero {:t/sig '[:-> (s/int-in 0 1)]} [] (rand-int 0))
+(defn alias {:t/sig '[:-> (s/int-in 0 60)]} [] (let [r rand-int] (r 60)))
+(defn spread {:t/sig '[:-> (s/int-in 0 2)]} [] (apply rand-int [2]))
+(defn mixed {:t/sig '[(s/int-in -3 6) :-> (s/int-in -2 5)]} [n] (rand-int n))
+(inc (hash nil))
+(inc (hash {:key 1}))
+(+ (rand) (rand 10M))
+(let [rand-int identity hash identity] (subs (rand-int (hash \"x\")) 0))
+(subs (hash :key) 0)
+(rand-int \"24\")
+(rand :x)
+(hash)
+(rand 1 2)
+(rand-int)")
+        result (check/check-files [source] {})]
+    (is (= [[12 "TSP2345"] [13 "TSP2345"] [14 "TSP2345"]
+            [15 "TSP2554"] [16 "TSP2554"] [17 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (let [source (parse/parse-string "limits.clj" "(ns limits (:require [clojure.spec.alpha :as s]))
+(defn late {:t/sig '[:-> (s/int-in 1 24)]} [] (rand-int 24))
+(defn short {:t/sig '[:-> (s/int-in -1 1)]} [] (rand-int -3))")]
+    (is (= ["TSP2322" "TSP2322"] (mapv :code (:diagnostics (check/check-files [source] {}))))))
+  (is (= 0 (rand-int 0) (rand-int 1) (rand-int -1)))
+  (is (instance? Integer (hash nil)))
+  (is (double? (rand 10M))))
+
 (deftest fixed-integer-extrema-propagate-bounds-through-calls
   (let [source (parse/parse-string "extrema.clj" "(ns extrema (:require [clojure.spec.alpha :as s]))
 (defn clamp {:t/sig '[int? :-> (s/int-in 0 11)]} [n]

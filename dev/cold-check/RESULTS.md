@@ -2534,3 +2534,31 @@ candidate used about 3.46 more median CPU seconds. The strict-nil wall
 median rose by 0.065 s. A standalone `java -Xmx1792m
 -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -jar` check also matched
 the paired fixture report and exit.
+
+## Canceling an editor request during source reading
+
+The reader checks for cancellation every 64 parser steps when an
+editor request supplies a cancellation predicate. A parser step may
+read a top-level form, whitespace, or a comment. The packaged test
+sends `$/cancelRequest` 80 ms after requesting symbols from a file
+with 500,000 top-level literals. Both JARs reply with LSP error
+`-32800`, answer a symbol request for a small source file, and shut
+down normally. The interval from cancellation to the reply fell from
+697.9 ms to 1.5 ms in this test.
+
+In a separate Corretto 26 ABBA using the allocation agent, estimated
+JVM heap allocation over each process fell from 1.36 to 0.20 GiB.
+Control cancellation replies took 690–724 ms. Both candidate replies
+took 1 ms to the recorded precision. The suite passed 2,241 tests
+and 7,344 assertions.
+
+| Input | Mode | Standard wall time (s) | Repeat wall time (s) |
+|---|---|---:|---:|
+| Metabase | Default | 20.980 → 20.446 | |
+| Metabase | Strict nil | 20.670 → 20.897 | |
+| data.json 2.5.2 | Default | 1.918 → 2.043 | 1.987 → 1.998 |
+| data.json 2.5.2 | Strict nil | 1.995 → 1.998 | 1.913 → 1.948 |
+
+The standard and repeat series used the `e8f5ba2` source JAR as the
+control. The data.json observations overlapped in both repeat series.
+Every packaged corpus report and exit status matched.

@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [rewrite-clj.node :as node]
             [rewrite-clj.parser :as reader]
+            [typespec.cancellation :as cancellation]
             [typespec.check :as check]
             [typespec.env :as env]
             [typespec.parse :as parse]))
@@ -40,6 +41,26 @@
         failure (fn [f] (try (f) nil (catch Exception e (ex-message e))))]
     (is (= (failure #(node/sexpr parsed)) (failure #(parse/convert parsed {}))))
     (is (some? (failure #(parse/convert parsed {}))))))
+
+(deftest source-reader-cancels-without-reporting-a-read-error
+  (let [source (str (apply str (repeat 128 "0\n")) "(broken ]")
+        comments (str (apply str (repeat 128 "; comment\n")) "(broken ]")
+        checkpoints (atom 0)
+        failure (fn [text request-canceled?]
+                  (binding [cancellation/*requested?* request-canceled?]
+                    (try
+                      (parse/parse-string "large.clj" text)
+                      nil
+                      (catch clojure.lang.ExceptionInfo e (ex-data e)))))]
+    (doseq [text [source comments]]
+      (reset! checkpoints 0)
+      (let [canceled (failure text #(<= 2 (swap! checkpoints inc)))]
+        (is (true? (::cancellation/canceled canceled)))
+        (is (nil? (::parse/reader-error canceled)))))
+    (let [malformed (failure source (constantly false))]
+      (is (true? (::parse/reader-error malformed)))
+      (is (nil? (::cancellation/canceled malformed)))
+      (is (= 129 (:row malformed))))))
 
 (deftest tagged-literals-stay-opaque
   (let [source "(vector #js [(inc \"inside\")] #inst \"2020-01-01\" #sql/inline \"SELECT 1\" (inc \"bad\"))"

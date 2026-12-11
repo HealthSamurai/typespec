@@ -6,6 +6,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [typespec.cancellation :as cancellation]
             [typespec.classpath-resources :as resources]
             [typespec.contract-exports :as exports]
             [typespec.parse :as parse]
@@ -207,6 +208,7 @@
                                                            ", which is missing from the bundle")))))
                    (if (and bundle (< before (count @diags))) acc imported))
                  (catch Exception e
+                   (cancellation/rethrow-if-canceled! e)
                    (let [{:keys [code reason]} (ex-data e)]
                      (swap! diags conj
                             (cond-> (diagnostic f (or code "TSP9003") (str "cannot read extern: " (.getMessage e)))

@@ -3,7 +3,8 @@
   (:require [clojure.string :as str]
             [rewrite-clj.parser :as p]
             [rewrite-clj.node :as n]
-            [rewrite-clj.reader :as reader])
+            [rewrite-clj.reader :as reader]
+            [typespec.cancellation :as cancellation])
   (:import [rewrite_clj.node.stringz StringNode]))
 
 (def ^:private skip-tags #{:whitespace :newline :comma :comment})
@@ -516,20 +517,32 @@
     (cond-> (assoc info :file file :forms forms :imports (top-level-imports info forms))
       ns-node (assoc ::namespace-declaration (npos ns-node)))))
 
-(defn- read-source-nodes [src]
-  (try
-    (let [input (reader/string-reader src)]
-      (loop [forms (transient [])]
-        (if-let [node (p/parse input)]
-          (recur (if (skip-tags (n/tag node)) forms (conj! forms node)))
-          (persistent! forms))))
-    (catch clojure.lang.ExceptionInfo e
-      (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e)))))
+(defn- read-source-nodes [input]
+  (loop [forms (transient [])]
+    (if-let [node (p/parse input)]
+      (recur (if (skip-tags (n/tag node)) forms (conj! forms node)))
+      (persistent! forms))))
+
+(defn- read-cancellable-source-nodes [input]
+  (loop [forms (transient []), parsed 0]
+    (when (zero? (bit-and parsed 63))
+      (cancellation/checkpoint!))
+    (if-let [node (p/parse input)]
+      (recur (if (skip-tags (n/tag node)) forms (conj! forms node)) (inc parsed))
+      (persistent! forms))))
 
 (defn parse-string
   "Returns {:file :ns :aliases :refers :imports :forms}."
   [file src]
-  (source-nodes file (read-source-nodes src)))
+  (let [nodes (try
+                (let [input (reader/string-reader src)]
+                  (if cancellation/*requested?*
+                    (read-cancellable-source-nodes input)
+                    (read-source-nodes input)))
+                (catch clojure.lang.ExceptionInfo e
+                  (cancellation/rethrow-if-canceled! e)
+                  (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e))))]
+    (source-nodes file nodes)))
 
 (defn- ends-before? [node position]
   (let [{:keys [end-row end-col]} (meta node)]
@@ -542,6 +555,8 @@
     (let [input (reader/string-reader src)
           position [row col]
           nodes (loop [nodes []]
+                  (when (and cancellation/*requested?* (zero? (bit-and (count nodes) 63)))
+                    (cancellation/checkpoint!))
                   (let [node (try (p/parse input) (catch clojure.lang.ExceptionInfo _ nil))]
                     (if (and node (ends-before? node position))
                       (recur (conj nodes node))

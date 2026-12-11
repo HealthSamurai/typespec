@@ -137,12 +137,14 @@
           (try
             {:file file :hash hash :source (parse/parse-string file text)}
             (catch Exception e
+              (cancellation/rethrow-if-canceled! e)
               (let [{:keys [row col]} (ex-data e)]
                 {:file file :hash hash
                  :gap (cond-> {:file file :reason :parse-error :message (.getMessage e)}
                         (and row col) (assoc :pos {:row row :col col :end-row row :end-col col}))}))))
         {:file file :gap {:file file :reason :invalid-source-encoding :message invalid-source-encoding-message}}))
     (catch Exception e
+      (cancellation/rethrow-if-canceled! e)
       {:file file :gap {:file file :reason :unreadable-file :message (.getMessage e)}})))
 
 (defn- relative-diagnostic [relative diagnostic]
@@ -212,7 +214,9 @@
           :verify (schema/verify-artifact! artifact)))
       {:artifact (:path artifact) :declarations (count generated)
        :losses (vec (distinct (mapcat :schema-losses (vals generated)))) :diagnostics issues})
-    (catch clojure.lang.ExceptionInfo e {:diagnostics [(schema/error-diagnostic e)]})))
+    (catch clojure.lang.ExceptionInfo e
+      (cancellation/rethrow-if-canceled! e)
+      {:diagnostics [(schema/error-diagnostic e)]})))
 
 (defn- read-kondo-lint-as [root]
   (let [path ".clj-kondo/config.edn"]

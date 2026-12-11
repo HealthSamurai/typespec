@@ -2,6 +2,7 @@
   (:require [clojure.test :refer :all]
             [clojure.java.io :as io]
             [clojure.data.json :as json]
+            [typespec.cancellation :as cancellation]
             [typespec.main :as main]
             [typespec.externs :as externs]
             [typespec.types :as t]))
@@ -132,3 +133,22 @@
   (project "(ns app) (count 1) (clojure.core/count 1)"
            "{clojure.core/count [string? :-> int?]}" {:externs-core :override}
            #(is (= 2 (count (filter (fn [d] (= "TSP2345" (:code d))) (:diagnostics %)))))))
+
+
+(deftest namespace-sidecar-reading-propagates-cancellation
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory "typespec-sidecar-cancel"
+                       (make-array java.nio.file.attribute.FileAttribute 0)))
+        source (io/file root "sample.clj")
+        sidecar (io/file root "sample.types.edn")
+        load-sidecar #(externs/load-contracts root {} [{:ns 'sample :file (str source)}])]
+    (try
+      (spit source "(ns sample)")
+      (spit sidecar "{:sample/id int?}")
+      (is (empty? (:diagnostics (load-sidecar))))
+      (let [reason (binding [cancellation/*requested?* (constantly true)]
+                     (try (load-sidecar)
+                          (catch clojure.lang.ExceptionInfo error (ex-data error))))]
+        (is (= {::cancellation/canceled true} reason)))
+      (spit sidecar "{:sample/id")
+      (is (= ["TSP9003"] (mapv :code (:diagnostics (load-sidecar)))))
+      (finally (doseq [file (reverse (file-seq root))] (.delete file))))))

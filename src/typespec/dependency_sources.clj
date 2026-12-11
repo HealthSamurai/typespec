@@ -50,6 +50,7 @@
           {:source source}
           {:diagnostic (externs/diagnostic file "TSP9005" "dependency namespace must match its classpath resource name")}))
       (catch clojure.lang.ExceptionInfo error
+        (cancellation/rethrow-if-canceled! error)
         (let [{:keys [row col msg]} (ex-data error)
               pos (when (and row col) {:row row :col col :end-row row :end-col col})]
           {:diagnostic (externs/diagnostic file "TSP9005" (or msg (ex-message error)) pos)})))))

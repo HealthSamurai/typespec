@@ -19,6 +19,69 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest comp-uses-vector-positions-and-map-defaults
+  (let [ok (check-source "
+(defn colors [] [\"red\" \"blue\"])
+(defn pick [xs] (map (comp (colors) #(mod % 2) hash) xs))
+(inc ((comp identity [1 \"s\"]) 0))
+(subs ((comp [\"a\" 42] (constantly 0)) :ignored) 0)
+(inc ((comp inc {:a 1}) :a))
+(inc ((comp inc {:a \"x\"}) :b 2))
+(subs ((comp {:a \"x\"} (constantly :a)) 1) 0)")
+        bad (check-source "
+(inc ((comp identity [1 \"s\"]) 1))
+(inc ((comp [\"a\" 42] (constantly 0)) :ignored))
+((comp identity [1 \"s\"]) 2)
+((comp identity [1 \"s\"]) :bad)
+((comp identity [1 \"s\"]) 1 :extra)
+((comp inc {:a \"x\"}) :a)
+(inc ((comp identity {:a 1}) :b \"x\"))
+(inc ((comp {:a \"x\"} (constantly :a)) 1))
+(defrecord Row [k])
+((comp inc (->Row 2)) :k)")]
+    (is (empty? (codes ok)) (pr-str (:diagnostics ok)))
+    (is (= ["TSP2345" "TSP2345" "TSP330-02" "TSP2345" "TSP2554"
+            "TSP2345" "TSP2345" "TSP2345" "TSP2345"] (codes bad))
+        (pr-str (:diagnostics bad)))
+    (is (= "s" ((comp identity [1 "s"]) 1)))
+    (is (= 3 ((comp inc {:a "x"}) :b 2)))))
+
+(deftest comp-reports-an-unchecked-vector-index-once
+  (let [result (check-source "
+(defn untyped [x] x)
+(defn intermediate [x] ((comp [1 2] untyped) x))
+(defn initial [x] ((comp inc [1 2]) x))")]
+    (is (= ["TSP210-01" "TSP210-01"] (codes result)) (pr-str (:diagnostics result)))))
+
+(deftest every-lookup-requires-the-same-map-and-key-collection
+  (let [source (parse/parse-string "lookup.clj" "(ns lookup (:require [clojure.spec.alpha :as s]))
+(defn takes {:t/sig '[(s/coll-of int? :kind vector?) :-> int?]} [xs] (count xs))
+(defn good {:t/sig '[(s/map-of keyword? (s/nilable int?)) (s/coll-of keyword? :kind vector?) :-> any?]} [m ks]
+  (when (every? m ks)
+    (takes (mapv (comp identity m) ks))
+    (takes (mapv m ks)))
+  (when-not (not-every? m ks) (takes (mapv m ks))))
+(defn unsure {:t/sig '[(s/map-of keyword? int?) t/unknown :-> any?]} [m ks]
+  (when (every? m ks)
+    (takes (mapv (comp identity m) ks))))
+(defn bad {:t/sig '[(s/map-of keyword? int?) (s/coll-of keyword? :kind vector?) :-> any?]} [m ks]
+  (takes (mapv (comp identity m) ks))
+  (when (every? m ks)
+    (let [m {:x 1}] (takes (mapv (comp identity m) ks)))
+    (let [ks [:missing]] (takes (mapv (comp identity m) ks))))
+  (when-not (every? m ks)
+    (takes (mapv (comp identity m) ks)))
+  (when (or (every? m ks) (seq ks)) (takes (mapv m ks))))
+(defn direct {:t/sig '[(s/map-of keyword? string?) t/unknown :-> any?]} [m ks]
+  (when (every? m ks)
+    (takes (mapv m ks))))")
+        result (check/check-files [source] {})]
+    (is (= [[10 "TSP210-01"] [12 "TSP2345"] [14 "TSP2345"] [15 "TSP2345"]
+            [17 "TSP2345"] [18 "TSP2345"] [21 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "ks" (get-in result [:diagnostics 0 :unknown-origin :symbol])))))
+
 (deftest map-uses-a-callbacks-return-only-spec
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defmulti render class)

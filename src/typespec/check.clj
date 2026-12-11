@@ -2312,6 +2312,16 @@
     (mapv #(if (= t/never %) t/never (apply t/map-entry-type (assoc items index %)))
           (split (nth items index)))))
 
+(defn- every-lookup-contexts [ctx head predicate source]
+  (when-let [pair (local-index-pair ctx predicate source)]
+    (let [env (:env ctx)
+          receiver (eff ctx (local-type ctx (:val predicate)))]
+      (when (and (persistent-lookup-maps? (t/members env receiver))
+                 (every? #(stable-collection-callable? ctx %)
+                         '[clojure.core/every? clojure.core/seq clojure.core/first clojure.core/next]))
+        (let [passed (update ctx ::truthy-map-inputs (fnil conj #{}) pair)]
+          (if (= 'every? head) [passed ctx] [ctx passed]))))))
+
 (defn- every-collection-contexts [ctx head predicate source]
   (when-not (:guards-disabled? ctx)
     (when-let [split (filter-splitter ctx predicate)]
@@ -2911,7 +2921,8 @@
       (let [operator (guard-symbol ctx (first (:children test)))]
         (or (when (and (= operator (symbol "clojure.core" (name h)))
                        (stable-collection-callable? ctx operator))
-              (every-collection-contexts ctx h a b))
+              (or (every-collection-contexts ctx h a b)
+                  (when-not (:guards-disabled? ctx) (every-lookup-contexts ctx h a b))))
             [ctx ctx]))
 
       (and (= 'instance? h) (= 2 (count args)))
@@ -7660,11 +7671,17 @@
 
 (defn- composition-projection [ctx node ty]
   (let [index (positional-callback-index ctx node)
-        values (literal-set-members node)]
+        values (literal-set-members node)
+        members (when (#{:coll :map :map-of :prim :union} (:t ty))
+                  (seq (t/members (:env ctx) ty)))]
     (cond
       values {:kind :set :values values}
       (or (and (= :coll (:t ty)) (= :set (:kind ty))) (= (t/prim :set) (t/strip ty)))
       {:kind :typed-set :type ty}
+      (and members (every? vector-member? members)) {:kind :vector-lookup :type ty}
+      (and members (spread-map-target? members) (not-any? #(record-member? (:env ctx) %) members))
+      (cond-> {:kind :map-lookup :type ty}
+        (identical? node (::mapped-lookup ctx)) (assoc :lookup-proof (::lookup-proof ctx)))
       (and (= :lit (:t ty)) (keyword? (:val ty))) {:kind :key :key (:val ty)}
       (some? index) {:kind :position :index index :label (parse/unparse node)})))
 
@@ -7681,8 +7698,27 @@
                 (when (unknown-leaf-origin ty)
                   {:kind :opaque :type (located-unknown-result ty)})))))))
 
-(defn- composition-step [ctx node {:keys [kind values key index label type]} input default]
+(defn- guarded-lookup-result [ctx proof result]
+  (cond
+    (= :truthy proof) (truth-part (:env ctx) result true)
+    ;; When re-iteration is unproved, neither assume the lookup succeeds
+    ;; nor turn a potential miss into a definite type error.
+    (and proof (not= t/never (truth-part (:env ctx) result false))) (located-unknown-result proof)
+    :else result))
+
+(defn- composition-step [ctx node {:keys [kind values key index label type entry? lookup-proof]} input default]
   (case kind
+    (:vector-lookup :map-lookup)
+    (if (= t/never input)
+      t/never
+      (do
+        ;; The entry signature checks a caller's index. For a later vector
+        ;; stage also report an unproved index passed by the preceding stage.
+        (when (and (= :vector-lookup kind) (not entry?)
+                   (= :inconclusive (:status (t/sub-result (:env ctx) (eff ctx input) (t/prim :int)))))
+          (assignable! ctx node input (t/prim :int)))
+        (guarded-lookup-result ctx lookup-proof
+                               (callable-data-result ctx node nil "comp" type [node] (cond-> [input] default (conj default))))))
     :set (set-call-result ctx values input)
     :typed-set (typed-set-call-result ctx type input)
     :key (read-key ctx (eff ctx input) key node (or default t/nil-t) nil)
@@ -7708,10 +7744,12 @@
 (defn- composition-entry [projection]
   (when-let [params (case (:kind projection)
                      :position [[positional-composition-input]]
-                     :key [[t/any] [t/any t/any]]
+                     (:key :map-lookup) [[t/any] [t/any t/any]]
+                     :vector-lookup [[(t/prim :int)]]
                      (:set :typed-set) [[t/any]]
                      nil)]
-    {:t :fn :arities (mapv #(hash-map :params % :ret t/unknown :composition [projection]) params)}))
+    (let [projection (cond-> projection (= :vector-lookup (:kind projection)) (assoc :entry? true))]
+      {:t :fn :arities (mapv #(hash-map :params % :ret t/unknown :composition [projection]) params)})))
 
 (defn- unary-composition-stage? [{:keys [kind type]}]
   (case kind
@@ -18354,6 +18392,26 @@
                 :jvm-class "clojure.lang.PersistentVector")
          (or (some t/assumption sources) (t/assumption element)))))))
 
+(defn- mapped-lookup-context [ctx head callback colls source]
+  (or (when (and (::truthy-map-inputs ctx) (not (next colls)) (not (:guards-disabled? ctx)))
+        (let [composed? (= 'comp (builtin-head ctx callback))
+              lookup (if composed? (last (args-of callback)) callback)]
+          (when (and (contains? (::truthy-map-inputs ctx) (local-index-pair ctx lookup (first colls)))
+                     (or (not composed?) (stable-collection-callable? ctx 'clojure.core/comp))
+                     (case head map (stable-map? ctx) mapv (stable-mapv? ctx) false))
+            (let [env (:env ctx)
+                  proof (cond
+                          ;; A direct lookup already carries the complete value
+                          ;; type, including nil. Only mark an unproved link
+                          ;; when forwarding its result to another stage.
+                          (and composed? (next (args-of callback)) (= :unknown (:t source))) source
+                          (every? #(and (= :coll (:t %)) (#{:vector :set} (:kind %))
+                                        (not (:platform %))
+                                        (every? stable-dictionary-key? (t/members env (:of %))))
+                                  (t/members env source)) :truthy)]
+              (when proof (assoc ctx ::mapped-lookup lookup ::lookup-proof proof))))))
+      ctx))
+
 (doseq [[head kind] {'map :seq 'mapv :vector 'pmap :seq}]
   (defmethod special head [ctx node _]
     (let [[f & colls] (args-of node)
@@ -18378,11 +18436,15 @@
         :else
         (let [parts (mapv #(mapping-source-summary ctx %) sources)
               [minimum maximum] (shortest-sequence-bounds parts)
+              ctx (mapped-lookup-context ctx head f colls (first sources))
               positions (map-lookup-positions ctx f sources maximum)
               element (cond
                         (= 0 maximum) (do (infer ctx f) t/never)
                         positions (apply t/union positions)
-                        :else (apply-fn-node ctx f (mapv :element parts)))]
+                        :else (apply-fn-node ctx f (mapv :element parts)))
+              element (if (identical? f (::mapped-lookup ctx))
+                        (guarded-lookup-result ctx (::lookup-proof ctx) element)
+                        element)]
           (if (and (= :vector kind) (some #{t/never} positions))
             t/never
             (t/with-assumption

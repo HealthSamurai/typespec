@@ -20151,7 +20151,7 @@
                                       (when (and (= :coll (:t initial)) (= :vector (:kind initial)))
                                         (padded-reduction-plan ctx f init c))))))))
 
-(defn- ordered-accumulator-sequence [items]
+(defn- ordered-result-sequence [items]
   (t/with-assumption (assoc (t/tuple (mapv #(dissoc % :fresh) items)) :kind :seq)
                      (some t/assumption items)))
 
@@ -20160,14 +20160,14 @@
     (when (= t/never start) (infer-unused-callback ctx f))
     (loop [prefix (if (= t/never start) [] [start])
            remaining (seq items)
-           results (cond-> [] (not= t/never stopped) (conj (ordered-accumulator-sequence [stopped])))]
+           results (cond-> [] (not= t/never stopped) (conj (ordered-result-sequence [stopped])))]
       (cond
         (empty? prefix) (apply t/union results)
-        (empty? remaining) (apply t/union (ordered-accumulator-sequence prefix) results)
+        (empty? remaining) (apply t/union (ordered-result-sequence prefix) results)
         :else
         (let [[step early] (ordered-reduction-step ctx f (peek prefix) [(first remaining)])
               results (cond-> results
-                        (not= t/never early) (conj (ordered-accumulator-sequence (conj prefix early))))]
+                        (not= t/never early) (conj (ordered-result-sequence (conj prefix early))))]
           (cond
             (not= t/never step) (recur (conj prefix step) (next remaining) results)
             (not= t/never early) (apply t/union results)
@@ -24336,21 +24336,50 @@
           ;; An opaque callback can read rebound Vars regardless of its ordinary return type.
           :else t/unknown)))))
 
+(defn- infer-thunk [ctx callback]
+  (let [expected (when (callback-node? ctx callback) (direct-callback-context [] false))]
+    (eff ctx (infer ctx callback expected))))
+
+(defn- thunk-result [ctx callback callable]
+  (if (::callback-arity-error (meta callable))
+    ;; Contextual inference already reported the invalid inline parameter list.
+    t/never
+    (apply t/union
+           (map #(call-typed-value ctx callback callback % [] [])
+                (t/members (:env ctx) callable)))))
+
 (defmethod special 'future-call [ctx node _]
   (let [[callback :as args] (args-of node)]
     (if (not= 1 (count args))
       (second (core-call-result ctx node))
       (let [head (first (:children node))
             {:keys [type]} (read-var ctx (:val head) head :call)
-            expected (when (callback-node? ctx callback) (direct-callback-context [] false))
-            callable (eff ctx (infer ctx callback expected))
+            callable (infer-thunk ctx callback)
             future-type (call-fn ctx node (str (:val head)) type args [callable])]
         (if (= t/never future-type)
           t/never
-          (let [value (apply t/union
-                             (map #(call-typed-value ctx callback callback % [] [])
-                                  (t/members (:env ctx) callable)))]
-            (assoc future-type :future-result (dissoc value :fresh))))))))
+          (assoc future-type :future-result (dissoc (thunk-result ctx callback callable) :fresh)))))))
+
+(defn- ordered-pcalls? [ctx]
+  (and (not (:guards-disabled? ctx))
+       (every? #(stable-collection-callable? ctx %) '[clojure.core/pcalls clojure.core/pmap])))
+
+(defmethod special 'pcalls [ctx node _]
+  (let [head (first (:children node))
+        callbacks (args-of node)
+        {:keys [type]} (read-var ctx (:val head) head :call)
+        callables (mapv #(infer-thunk ctx %) callbacks)
+        result (call-fn ctx node (str (:val head)) type callbacks callables)]
+    ;; Evaluating a callback expression can throw immediately. Its body
+    ;; runs separately, so a throwing body does not prevent construction.
+    (if (or (= t/never result) (not (ordered-pcalls? ctx)))
+      result
+      (ordered-result-sequence (mapv #(thunk-result ctx %1 %2) callbacks callables)))))
+
+(defmethod special 'pvalues [ctx node _]
+  (let [body (dissoc ctx :recur-target)
+        items (mapv #(infer-body body [%]) (args-of node))]
+    (if (ordered-pcalls? ctx) (ordered-result-sequence items) t/unknown)))
 
 (defn- add-join-bounds [[lo hi] [lower upper]]
   [(+' lo lower) (when (and hi upper) (+' hi upper))])

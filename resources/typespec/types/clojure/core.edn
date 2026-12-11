@@ -177,6 +177,7 @@
  clojure.core/ex-cause   [any? :-> (s/nilable java.lang.Throwable)]
  clojure.core/force      [any? :-> t/unknown]
  clojure.core/future-call [clojure.lang.IFn :-> java.util.concurrent.Future]
+ clojure.core/pcalls      [& clojure.lang.IFn :-> (s/coll-of t/unknown :kind seq?)]
  clojure.core/future-cancel [java.util.concurrent.Future :-> boolean?]
  clojure.core/future-cancelled? [java.util.concurrent.Future :-> boolean?]
  clojure.core/future-done? [java.util.concurrent.Future :-> boolean?]

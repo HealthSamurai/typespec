@@ -1102,6 +1102,44 @@
     (is (= 3 (deref ready 1.5 :timeout)))
     (is (thrown? ClassCastException (deref ready "invalid" :timeout)))))
 
+(deftest pcalls-and-pvalues-preserve-result-order-and-check-each-position
+  (doseq [expr ["(pcalls (constantly 1) (fn [] \"x\"))"
+                "(clojure.core/pvalues 1 \"x\")"]]
+    (let [result (checked (str "(ns flow)\n"
+                               "(inc (first " expr "))\n"
+                               "(subs (second " expr ") 0)\n"
+                               "(inc (second " expr "))\n"
+                               "(subs (first " expr ") 0)\n"
+                               "(nth " expr " 2)"))]
+      (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP330-02"]]
+             (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+          (pr-str (:diagnostics result)))))
+  (is (= [1 "x"] (vec (pcalls (constantly 1) (fn [] "x"))) (vec (pvalues 1 "x")))))
+
+(deftest pcalls-checks-zero-argument-calls-while-pvalues-delays-expressions
+  (doseq [head '[pcalls future-call]]
+    (let [result (checked (str "(ns flow)\n(" head " (fn [] 1))\n(" head " (fn [x] x))"))]
+      (is (= [[3 "TSP2554"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+          (pr-str (:diagnostics result)))))
+  (let [result (checked "(ns flow)
+(pcalls inc)
+(clojure.core/pcalls 42)
+(pcalls :lookup)
+(pvalues (inc \"x\"))
+(nth (pcalls) 0)
+(nth (pvalues) 0)
+(let [pcalls identity pvalues identity] (inc (pcalls (pvalues 1))))
+(pcalls (throw (Exception.)))
+(pcalls (fn [] (throw (Exception.))))
+(pvalues (throw (Exception.)))")]
+    (is (= [[2 "TSP2554"] [3 "TSP2345"] [4 "TSP2554"] [5 "TSP2345"]
+            [6 "TSP330-02"] [7 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))
+    (is (= "t/never" (main/type-at result "flow.clj" 9 1)))
+    (doseq [line [10 11]]
+      (is (not= "t/never" (main/type-at result "flow.clj" line 1))))))
+
 (deftest future-call-runs-a-zero-argument-callback-and-preserves-its-result
   (let [api (parse/parse-string "api.clj" "(ns api)
 (defn calculate [] 3)

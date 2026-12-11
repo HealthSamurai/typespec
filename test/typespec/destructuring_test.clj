@@ -83,6 +83,38 @@
     (is (= "TSP2531" (:code issue)))
     (is (= [":profile" ":name"] (:binding-path (main/diag->json issue))))))
 
+(deftest nullable-sequence-bindings-keep-zero-based-index-and-location
+  (let [file (parse/parse-string "sample.clj" "(ns sample (:require [clojure.string :as str]))
+(defn field {:t/sig '[string? :-> any?]} [text]
+  (let [[_ second-field] (str/split text #\",\" 2)]
+    (re-matches #\"x\" second-field)))
+(defn safe {:t/sig '[string? :-> any?]} [text]
+  (let [[_ second-field] (str/split text #\",\" 2)]
+    (when second-field (re-matches #\"x\" second-field))))
+(defn shadow {:t/sig '[string? :-> any?]} [text]
+  (let [[_ x] (str/split text #\",\" 2) x (parse-long text)] (inc x)))")]
+    (doseq [strict? [false true]]
+      (let [issues (mapv main/diag->json (:diagnostics (check/check-files [file] {:strict-nil strict?})))
+            [field shadow] issues]
+        (is (= ["TSP2531" "TSP2531"] (mapv :code issues)) (pr-str issues))
+        (is (= [1] (:binding-path field)))
+        (is (= [{:file "sample.clj" :range {:start [3 12] :end [3 24]}
+                 :message "destructured from sequence index 1"}] (:related field)))
+        (is (nil? (:binding-path shadow)))
+        (is (nil? (:related shadow)))))))
+
+(deftest sequence-binding-location-survives-a-join-of-failed-guards
+  (let [file (parse/parse-string "branch.clj" "(ns branch (:require [clojure.string :as str]))
+(defn parse-time {:t/sig '[string? :-> any?]} [text]
+  (let [[a b c] (str/split text #\",\" 3)]
+    (cond
+      (and (= a \"0\") (= b \"0\") (= c \"*\")) :zero
+      (and (= a \"0\") (re-matches #\"x\" b)) :hour
+      (and (= a \"0\") (some? b) (re-matches #\"x\" b)) :safe)))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [[6 "TSP2531" [1]]] (mapv (juxt (comp :row :pos) :code :binding-path) issues)))
+    (is (= {:row 3 :col 12 :end-row 3 :end-col 13} (get-in issues [0 :related 0 :pos])))))
+
 (deftest alpha-nested-required-bindings-use-the-parent-missing-handler
   (let [file (parse/parse-string "bindings.clj" "(ns bindings)
 (let [{{:keys! [x]} :inner :missing absent} {}] [x absent])")

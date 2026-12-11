@@ -783,6 +783,19 @@
          (t/sub? env expected actual)
          (not (t/sub? env actual expected)))))
 
+(defn- nullable-binding-details [ctx local]
+  (let [{:keys [pos path]} (get (::sequence-bindings ctx) (get (:binding-ids ctx) local))
+        path (or path (get-in ctx [:projections local :path]))]
+    (when (seq path)
+      (let [step (peek path)
+            ;; Keep internal selectors out of public diagnostic paths.
+            public (mapv #(if (and (map? %) (contains? % :seq-index)) (:seq-index %) %) path)]
+        (cond-> {}
+          (every? #(or (ident? %) (string? %) (number? %) (boolean? %) (nil? %)) public)
+          (assoc :binding-path public)
+          pos (assoc :related [{:file (:file (:file ctx)) :pos pos
+                                :message (str "destructured from sequence index " (:seq-index step))}]))))))
+
 (defn- raw-problems
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
@@ -813,11 +826,10 @@
       (and (not (#{:nil :map} (:op node))) (t/nilable? env actual) (not (t/nilable? env expected))
            (t/sub? env (t/remove-nil env actual) expected))
       (let [local (when (= :sym (:op node)) (:val node))
-            path (get-in ctx [:projections local :path])
+            details (when local (nullable-binding-details ctx local))
             why (if local (get-in ctx [:why local]) (why-of ctx node actual))]
         [(cond-> ["TSP2531" (str (or (:display node) (parse/unparse node)) " may be nil" (when why (str ": " why)))]
-           (and (seq path) (every? #(or (ident? %) (string? %) (number? %) (boolean? %) (nil? %)) path))
-           (conj {:binding-path path}))])
+           (seq details) (conj details))])
       (and (or (env/tag-node node) (::explicit-hint (meta actual)))
            (possible-java-downcast? ctx actual expected))
       [(incomplete-problem ctx actual expected {:reasons #{:java-downcast}})]
@@ -4073,10 +4085,16 @@
                        (bind-pattern ctx (first more) ty why (project path))
                        :else
                        (let [step (cond (every? #(contains? (:items %) i) members) i
-                                        sequence-positions? {:seq-index i})]
-                         (recur (bind-pattern ctx p (positional-type ctx ty i position-members) nil
-                                              (when step (project (conj path step))))
-                                (inc i) more)))))
+                                        sequence-positions? {:seq-index i})
+                             slot (when step (project (conj path step)))
+                             bound (bind-pattern ctx p (positional-type ctx ty i position-members) nil slot)
+                             ;; Flow joins may drop a projection. The lexical binding
+                             ;; still identifies the slot until the name is rebound.
+                             bound (if (and slot (:seq-index step) (= :sym (:op p)) (:pos p))
+                                     (assoc-in bound [::sequence-bindings (get-in bound [:binding-ids (:val p)])]
+                                               {:pos (:pos p) :path (:path slot)})
+                                     bound)]
+                         (recur bound (inc i) more)))))
      ctx)))
 
 ;; ---- function calls ----

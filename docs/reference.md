@@ -219,6 +219,7 @@ Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was co
 
 | Construct | Rule |
 |---|---|
+| `some->`, `some->>` | check steps reached by non-nil values, including `false`. When a step can only return `nil`, skip the remaining steps. When a step throws on every path that reaches it, preserve any earlier `nil` result or infer `t/never`. |
 | `slurp`, `spit` | check the minimum arity and infer `string?` and `nil?` respectively. Sources, targets, and options remain open to `IOFactory` extensions. |
 | `alength` | checks JVM array arguments and returns the known literal length or `int?`. Array hints such as `^bytes` and `^objects` carry their JVM types. |
 | `byte-array`, `object-array`, other primitive array constructors | infer the concrete JVM array class and check arity and known invalid size arguments. |

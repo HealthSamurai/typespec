@@ -12426,17 +12426,20 @@
   (let [[x & steps] (args-of node) env (:env ctx)]
     (loop [ty (infer ctx x) prev x steps steps maybe-nil? false shown (parse/unparse x) n 0]
       (if (empty? steps)
-        (if (and some? maybe-nil?) (t/union ty t/nil-t) ty)
-        (let [step (first steps)
-              arrow (parse/unparse (first (:children node)))
-              display (if (zero? n) shown (str "(" arrow " " shown ")"))
-              in (if some? (t/remove-nil env ty) ty)
-              hinted? (if (and (pos? n) (= :sym (:op prev)))
-                        (compiler-hinted-var-return? ctx prev)
-                        (compiler-knows? ctx prev))]
-          (recur (threaded-step ctx step first? prev display in hinted?)
-                 step (rest steps) (or maybe-nil? (t/nilable? env ty))
-                 (str shown " " (parse/unparse step)) (inc n)))))))
+        (if maybe-nil? (t/union ty t/nil-t) ty)
+        (let [in (if some? (t/remove-nil env ty) ty)
+              maybe-nil? (or maybe-nil? (and some? (t/nilable? env ty)))]
+          (if (and some? (never-type? env in))
+            (if maybe-nil? t/nil-t t/never)
+            (let [step (first steps)
+                  arrow (parse/unparse (first (:children node)))
+                  display (if (zero? n) shown (str "(" arrow " " shown ")"))
+                  hinted? (if (and (pos? n) (= :sym (:op prev)))
+                            (compiler-hinted-var-return? ctx prev)
+                            (compiler-knows? ctx prev))]
+              (recur (threaded-step ctx step first? prev display in hinted?)
+                     step (rest steps) maybe-nil?
+                     (str shown " " (parse/unparse step)) (inc n)))))))))
 
 (defmethod special '-> [ctx node _] (thread ctx node true false))
 (defmethod special '->> [ctx node _] (thread ctx node false false))

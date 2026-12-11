@@ -2667,6 +2667,28 @@ api/delayed")
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
 
+(deftest nil-threading-stops-when-no-input-can-reach-the-next-step
+  (let [file (parse/parse-string
+              "thread.clj"
+              "(ns thread)
+(some-> nil (as-> value (subs \"text\" :bad)))
+(some->> nil (do (subs \"text\" :bad)))
+(some-> 1 (as-> value nil) (as-> value :unreachable))
+(some-> (Exception.) throw (as-> value :unreachable))
+(defn with-nil-path {:t/sig '[boolean? :-> nil?]} [flag]
+  (some-> (if flag nil (Exception.)) throw (as-> value :unreachable)))
+(some-> false (as-> value (subs \"text\" :bad)))
+(some->> 0 (do (subs \"text\" :bad)))")]
+    (doseq [strict-nil [false true]]
+      (let [result (check/check-files [file] {:strict-nil strict-nil})
+            diagnostics (:diagnostics result)]
+        (is (= [[8 "TSP2345"] [9 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) diagnostics))
+            (pr-str diagnostics))
+        (is (= ["nil?" "nil?" "nil?" "t/never" "nil?"]
+               (mapv #(main/type-at result "thread.clj" %1 %2)
+                     [2 3 4 5 7] [1 1 1 1 3])))))))
+
 (deftest conditional-thread-joins-shapes-and-uses-branch-narrowing
   (let [r (checked "\n(defn thread-value {:t/sig '[(t/or nil? string?) :-> (t/or nil? int?)]}
                           [s] (cond-> s (some? s) count))

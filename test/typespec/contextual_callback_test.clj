@@ -3532,11 +3532,18 @@
 (defn different-widths {:t/sig '[(s/coll-of int? :kind vector?) :-> any?]} [xs]
   (reduce (fn [[values size] n]
             (if (zero? n) [values] [(conj values n) (+ size n)]))
+          [[] 0] xs))
+
+(defn guarded-size {:t/sig '[(s/coll-of int? :kind vector?) :-> any?]} [xs]
+  (reduce (fn [[values size] n]
+            (if (zero? n) [values] [(conj values n) (+ (or size 0) n)]))
           [[] 0] xs))")]
     (doseq [strict-nil [false true]]
       (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict-nil}))]
-        (is (= [[13 "TSP2345"] [15 "TSP2345"] [20 "TSP2345"]]
+        (is (= [[13 "TSP2345"] [15 "TSP2345"] [20 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))
+        (is (= "size may be nil" (:message (last issues))))
+        (is (= [1] (:binding-path (last issues))))
         (is (re-find #"keyword\?" (:message (first issues))))
         (is (not (re-find #"vector\?" (:message (first issues)))))))))

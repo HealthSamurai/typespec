@@ -19692,6 +19692,23 @@
          (t/tuple (mapv (fn [index] (apply t/union (map #(nth (:items %) index) members))) (range width)))
          (t/assumption type))))))
 
+(declare ^:private join-accumulator)
+
+(defn- join-tuple-widths [ctx joined]
+  ;; Keep [items] and [items size] separate. Pooling their elements would
+  ;; put numbers into the items slot and lose the missing size.
+  (when (and (= :union (:t joined)) (not (:platform joined)))
+    (let [members (t/members (:env ctx) joined)]
+      (when (and (every? #(and (= :vector (:kind %)) (vector? (:items %))
+                               (not (:platform %))) members)
+                 (<= (reduce + (map #(inc (count (:items %))) members)) map-path-budget))
+        (let [widths (group-by #(count (:items %)) members)]
+          ;; Fall back to ordinary vector widening for growing accumulators.
+          (when (<= 2 (count widths) 4)
+            (t/with-assumption
+             (apply t/union (map #(reduce (partial join-accumulator ctx) %) (vals widths)))
+             (t/assumption joined))))))))
+
 (defn- join-accumulator
   ([ctx acc step] (join-accumulator ctx acc step true))
   ([ctx acc step align-positions?]
@@ -19716,7 +19733,9 @@
 
        :else
        (let [joined (t/union acc step)]
-         (or (widen-vector-growth (:env ctx) joined)
+         (or (when (and align-positions? (or (= :union (:t acc)) (= :union (:t step))))
+               (join-tuple-widths ctx joined))
+             (widen-vector-growth (:env ctx) joined)
              (join-indexed-map-growth (:env ctx) joined)
              joined))))))
 

@@ -1,8 +1,37 @@
 (ns typespec.signature-help
   "Call-site selection and LSP signature labels for editor queries."
   (:require [clojure.string :as str]
+            [typespec.cancellation :as cancellation]
             [typespec.check :as check]
             [typespec.types :as t]))
+
+(defn close-open-forms
+  "Try a single delimiter suffix for an unfinished buffer. The regular
+  reader must accept the resulting source before it is used for a query."
+  [^String text]
+  (loop [i 0 closing () state :code]
+    (when (zero? (bit-and i 4095)) (cancellation/checkpoint!))
+    (cond
+      (> (count closing) 64) nil
+      (>= i (.length text))
+      (when (and (= i (.length text)) (= state :code) (seq closing))
+        (apply str text closing))
+      :else
+      (let [ch (.charAt text i)]
+        (cond
+          (= state :comment) (recur (inc i) closing (if (#{\newline \return} ch) :code :comment))
+          ;; A character literal and an escaped string character both hide
+          ;; the next character from delimiter matching.
+          (= ch \\) (recur (+ i 2) closing state)
+          (= ch \") (recur (inc i) closing (if (= state :string) :code :string))
+          (= state :string) (recur (inc i) closing state)
+          (or (= ch \;) (and (= ch \#) (.startsWith text "#!" i))) (recur (inc i) closing :comment)
+          :else (case ch
+                  \( (recur (inc i) (conj closing \)) state)
+                  \[ (recur (inc i) (conj closing \]) state)
+                  \{ (recur (inc i) (conj closing \}) state)
+                  (\) \] \}) (when (= ch (first closing)) (recur (inc i) (rest closing) state))
+                  (recur (inc i) closing state)))))))
 
 (defn- end-position [{:keys [end-row end-col]}]
   [end-row end-col])

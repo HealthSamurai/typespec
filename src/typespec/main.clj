@@ -1405,18 +1405,27 @@
                      (:unknown-origin d) (assoc :related (diagnostic-notes d)))))
 
 (defn- editor-signature [session root paths buffers file row col offsets?]
-  (let [parsed (::parsed-sources session)
-        previous (get @parsed file)
-        {:keys [source hash diagnostic]} (read-check-input file (get buffers file) previous
-                                                            {:hash? true :partial-files #{file} :recover? true})]
-    (when (and source (not diagnostic) (not (identical? source (:source previous))))
-      (swap! parsed assoc file {:source source :hash hash}))
-    (when-let [{:keys [head] :as site} (signature-help/call-site (:forms source) row col)]
-      (let [opts (assoc session ::source-buffers buffers ::editor-query true ::check/capture-callables true
-                        ::type-location {:file file :row (:row head) :col (:col head)})
-            callable (::check/callable (run-check root paths opts))]
-        (when (= head (:pos callable))
-          (signature-help/report site callable offsets?))))))
+  (loop [session session buffers buffers recover? true]
+    (let [parsed (::parsed-sources session)
+          previous (get @parsed file)
+          buffer (get buffers file)
+          {:keys [source hash diagnostic]} (read-check-input file buffer previous
+                                                              {:hash? true :recover? true
+                                                               :partial-files (when recover? #{file})})]
+      (when (and source (not diagnostic) (not (identical? source (:source previous))))
+        (swap! parsed assoc file {:source source :hash hash}))
+      (if-let [{:keys [head] :as site} (signature-help/call-site (:forms source) row col)]
+        (let [opts (assoc session ::source-buffers buffers ::editor-query true ::check/capture-callables true
+                          ::type-location {:file file :row (:row head) :col (:col head)})
+              callable (::check/callable (run-check root paths opts))]
+          (when (= head (:pos callable))
+            (signature-help/report site callable offsets?)))
+        (when (and recover? (= "TSP9005" (:code diagnostic)))
+          (when-let [text (signature-help/close-open-forms (:text buffer))]
+            ;; Keep the repaired syntax out of the session's parsed sources.
+            (recur (assoc session ::parsed-sources (atom @parsed))
+                   (assoc buffers file (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8)))
+                   false)))))))
 
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))

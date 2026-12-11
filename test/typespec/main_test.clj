@@ -767,6 +767,30 @@
         (is (= (signature 2) (signature 10))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
+(deftest signature-recovery-never-repairs-the-buffer-used-for-diagnostics
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-unfinished" (make-array FileAttribute 0))))
+        file (.getCanonicalPath (io/file root "src/example.clj"))
+        session (#'main/session-opts {::main/capture-sources true})
+        snapshot (fn [text] (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8)))
+        query (fn [text]
+                (let [lines (str/split text #"\n" -1)]
+                  (#'main/editor-signature session root nil {file (snapshot text)} file
+                                           (count lines) (inc (count (last lines))) true)))
+        open "(ns example)\n(let [s \"😀)]\\\"\" c \\) r #\"[)]\"] ; }\n  (subs s 0 "]
+    (try
+      (let [result (query open)]
+        (is (= 1 (:activeSignature result)))
+        (is (= 2 (:activeParameter result)))
+        (is (nil? (get @(::main/parsed-sources session) file)))
+        (is (= ["TSP9005"] (mapv :code (:diagnostics (main/run-check root nil
+                                                       (assoc session ::main/source-buffers {file (snapshot open)}))))))
+        (is (= result (query open))))
+      (doseq [text ["(inc ]" "(inc \"unterminated" "(inc ; comment" "(inc \\" "(inc {:odd"
+                    (str (apply str (repeat 65 "(do ")) "(inc ")]]
+        (is (nil? (query text)) text))
+      (is (= 0 (:activeParameter (query "(let [x (inc "))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest language-server-hover-shows-optional-evidence-and-partial-analysis
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-evidence" (make-array FileAttribute 0))))
         file (io/file root "src/sample.clj")

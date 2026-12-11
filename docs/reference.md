@@ -740,6 +740,10 @@ threading macro. Overloads are selected by argument count. For several
 signatures of the same arity, the first match is initially selected.
 The server leaves automatic trigger characters unset so typing spaces
 does not request a project check.
+For an unfinished call such as `(subs "abc" `, signature help can supply
+missing closing delimiters at the end of the buffer for that query only.
+The ordinary reader must accept the completed form. Diagnostics still
+report reader errors in the original buffer.
 When Typespec can locate the source of an unknown type, the editor receives
 a related location on `TSP210-01`. For example, a warning on `(inc x)` can
 link back to the untyped parameter `x` in the function declaration.

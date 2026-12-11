@@ -82,6 +82,54 @@
         (pr-str (:diagnostics result)))
     (is (= "ks" (get-in result [:diagnostics 0 :unknown-origin :symbol])))))
 
+(deftest partial-captures-lookup-arguments-and-leaves-an-optional-default
+  (let [ok (check-source "
+(inc ((partial [1 \"x\"] 0)))
+(subs ((partial [1 \"x\"] 1)) 0)
+(inc ((partial {:a 1} :a)))
+(inc ((partial {:a \"x\"} :b) 2))
+(inc ((partial :key {:key 1})))
+(inc ((partial :key {} 1)))
+(inc ((partial #{1 2} 1)))
+(let [m {:a 1} p (partial m :a)] (inc (p \"x\")))
+(let [k :a f (partial k {:a 1})] (inc (f)))")
+        bad (check-source "
+(inc ((partial [1 \"x\"] 1)))
+((partial [1 \"x\"] 2))
+((partial [1 \"x\"] :bad))
+((partial [1 \"x\"] 0) 1)
+(inc ((partial {:a \"x\"} :a)))
+(inc ((partial {:a \"x\"} :b) \"x\"))
+(inc ((partial :key {:key \"x\"})))
+(inc ((partial :key {} \"x\")))
+(inc ((partial #{\"x\"} \"x\")))
+((partial #{1 2} 1) 2)
+((partial {:a 1} :a 1 2))")]
+    (is (empty? (codes ok)) (pr-str (:diagnostics ok)))
+    (is (= ["TSP2345" "TSP330-02" "TSP2345" "TSP2554" "TSP2345" "TSP2345"
+            "TSP2345" "TSP2345" "TSP2345" "TSP2554" "TSP2554"] (codes bad))
+        (pr-str (:diagnostics bad)))
+    (is (= 2 ((partial {:a "x"} :b) 2)))
+    (is (nil? ((partial :a {:a nil}) 2)))
+    (is (thrown? IndexOutOfBoundsException ((partial [1 "x"] 2))))))
+
+(deftest partial-lookup-defaults-apply-only-to-absent-keys
+  (let [result (check-source "
+(let [m {:a nil :b false}
+      get-a (partial m :a)
+      get-b (partial :b m)
+      get-c (partial :c m)
+      fallback (partial get-c 42)]
+  (inc (fallback))
+  (inc (get-b 1))
+  (inc (get-a 1))
+  (subs (fallback) 0))
+(let [get-value (partial :v {:v 10})] (inc (apply get-value [])))
+((partial {:x 1} :x) 1 2)
+(let [get-value (partial :v {:v nil})] (inc (get-value 42)))" {:strict-nil true})]
+    (is (= ["TSP2345" "TSP2531" "TSP2345" "TSP2554" "TSP2531"] (codes result))
+        (pr-str (:diagnostics result)))))
+
 (deftest map-uses-a-callbacks-return-only-spec
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (defmulti render class)

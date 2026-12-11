@@ -7916,7 +7916,8 @@
   (let [ty (t/resolve-t (:env ctx) (eff ctx (infer ctx f)))]
     (if (= :all (:t ty))
       (partial-generic ctx node ty args)
-      (if-let [shape (function-shape ctx (call-shape ty))]
+      (if-let [shape (or (function-shape ctx (call-shape ty))
+                         (composition-entry (composition-projection ctx f ty)))]
         ;; The residual function no longer receives the arguments used to
         ;; specialize a call to the original recursive function.
         (partial-from-shape ctx node (if (::contextual-self-call (meta shape))

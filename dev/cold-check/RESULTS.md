@@ -2585,3 +2585,28 @@ the inputs and reused all 1,966 results. Reports matched byte for
 byte between JARs for each cache state and mode, with equal exit
 codes. The only report difference between the two cache states was
 the number of files checked or reused.
+
+## Observation state in return inference
+
+The return memo captures the current diagnostic, type, trust, ignore,
+and case observation values. It compares their identities directly
+after inference. Replacing an ignore observation with an equal value
+that carries different metadata still invalidates reuse. The suite
+passed 2,242 tests and 7,347 assertions. A packaged 34-file fixture
+preserved its incompatible call and `any` trust count.
+
+In a separate Metabase default ABBA, estimated cumulative JVM heap
+allocation fell from 17.659 to 17.496 GiB. Both candidate observations
+allocated less than both controls. Standard peak RSS in each Metabase
+mode was within 2 MiB of the control median in the first series.
+
+| Input | Mode | Standard wall time (s) | Repeat wall time (s) |
+|---|---|---:|---:|
+| Metabase | Default | 20.237 → 20.217 | |
+| Metabase | Strict nil | 20.472 → 20.862 | 21.028 → 20.773 |
+| data.json 2.5.2 | Default | 1.986 → 2.058 | 2.018 → 1.924 |
+| data.json 2.5.2 | Strict nil | 2.009 → 1.980 | |
+
+All reports and exits matched the `62f9bbb` control. The repeats
+reversed the initial wall-time changes for strict Metabase and
+ordinary data.json.

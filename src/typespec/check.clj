@@ -5746,7 +5746,18 @@
     result))
 
 (defn- observed-inference-state []
-  (mapv #(when % @%) [*diags* *types* *trust* *ignores* *case-observations*]))
+  [(when-let [sink *diags*] @sink)
+   (when-let [sink *types*] @sink)
+   (when-let [sink *trust*] @sink)
+   (when-let [sink *ignores*] @sink)
+   (when-let [sink *case-observations*] @sink)])
+
+(defn- same-inference-state? [[diagnostics types trust ignores cases]]
+  (and (identical? diagnostics (when-let [sink *diags*] @sink))
+       (identical? types (when-let [sink *types*] @sink))
+       (identical? trust (when-let [sink *trust*] @sink))
+       (identical? ignores (when-let [sink *ignores*] @sink))
+       (identical? cases (when-let [sink *case-observations*] @sink))))
 
 (defn- inferred-var-result [sym provisional compute]
   (if-let [result (get (some-> *rets* deref) sym)]
@@ -5757,7 +5768,7 @@
       (let [nested (java.util.ArrayList.)
             before (observed-inference-state)
             result (binding [*return-events* nested] (compute-var-result sym provisional compute))
-            quiet? (every? true? (map identical? before (observed-inference-state)))]
+            quiet? (same-inference-state? before)]
         (.add ^java.util.ArrayList *return-events* [:infer sym result provisional nested quiet?])
         result)
       (compute-var-result sym provisional compute))))
@@ -6056,7 +6067,7 @@
           (vswap! t/*display-namespaces* into @display-namespaces))
         (when (and *nested-definition* @definition?)
           (vreset! *nested-definition* true))
-        (when (and (not @definition?) (every? true? (map identical? before (observed-inference-state))))
+        (when (and (not @definition?) (same-inference-state? before))
           (vreset! entry {:mode mode :display-namespaces @display-namespaces :ns t/*cur-ns*
                           :proofs @proofs :events events :result result :guard-validation *guard-validation*}))
         result))))

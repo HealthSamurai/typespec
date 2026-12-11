@@ -822,6 +822,16 @@
       (is (= [8] (mapv (comp :row :pos) argument-errors)))
       (is (= sequential (report (assoc opts ::check/parallel-bodies true)))))))
 
+(deftest inferred-return-reuse-preserves-ignore-observations
+  (let [observations (atom [{:reason :existing-ignore}])]
+    (with-bindings {#'check/*ignores* observations}
+      (let [original @observations
+            before (#'check/observed-inference-state)]
+        (is (#'check/same-inference-state? before))
+        (swap! observations with-meta {:updated true})
+        (is (= original @observations))
+        (is (not (#'check/same-inference-state? before)))))))
+
 (deftest publishing-a-return-preserves-recursive-and-probe-writes
   (let [provisional t/unknown
         result (with-meta (t/prim :string) {::t/assumption :cast})

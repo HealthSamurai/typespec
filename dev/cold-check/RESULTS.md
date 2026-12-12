@@ -3389,3 +3389,23 @@ The parallel pass starts with at least 32 selected files before the
 cursor's file. It publishes their inferred returns in order before checking
 the active file. Reference searches still visit the full component. The
 one-file data.json run never entered the parallel pass.
+
+### Primitive character appends for symbol tokens
+
+Baseline `0bb80c5`. ABBA with the same reader workload (15,590 forms,
+60 warm-up files) reduced second-pass thread allocations from 913.5 to
+801.5 MiB, with times of 1.74–1.77 and 1.70–1.71 seconds respectively.
+All 15,774 AST and error digests matched, including Unicode, token
+boundaries and malformed inputs.
+
+Cold CLI ABBA on Corretto 26 with six processors, Parallel GC and C1
+(`NewRatio=4` for 256m only) showed no consistent change to wall time.
+All reports and exit codes matched. Allocations are cumulative and the
+process RSS reduction was small.
+
+| Corpus | Heap | Default (s) | Strict nil (s) | Default RSS (MiB) | Strict nil RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Metabase | 256m | 7.66 → 7.61 | 7.62 → 7.70 | 343 → 341 | 343 → 341 |
+| Metabase | 384m | 7.13 → 7.27 | 7.30 → 7.20 | 408 → 408 | 410 → 409 |
+| data.json | 256m | 1.26 → 1.26 | 1.25 → 1.25 | 178 → 179 | 179 → 179 |
+| data.json | 384m | 1.25 → 1.23 | 1.25 → 1.24 | 202 → 203 | 203 → 203 |

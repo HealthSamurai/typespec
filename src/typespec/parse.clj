@@ -581,16 +581,25 @@
   (let [i (int c)]
     (or (<= 65 i 90) (<= 97 i 122) (= i 95))))
 
+(defn- read-word-part [input suffix?]
+  ;; Append the primitive char. Appending a boxed Character allocates a
+  ;; temporary String for every code unit, even for short ASCII names.
+  (let [buffer (StringBuilder.)]
+    (loop []
+      (if-let [c (rt/read-char input)]
+        (if (and (reader/whitespace-or-boundary? c)
+                 (not (and suffix? (#{\' \:} c))))
+          (do (rt/unread input c) (.toString buffer))
+          (do (.append buffer (char c)) (recur)))
+        (.toString buffer)))))
+
 (defn- read-word [input row col]
-  (let [token (reader/read-until input reader/whitespace-or-boundary?)
+  (let [token (read-word-part input false)
         value (reader/read-symbol token)
         ;; A quote or colon continues a symbol, but starts a new form
         ;; after a literal such as true, false or nil.
         suffix? (and (symbol? value) (#{\' \:} (reader/peek input)))
-        full (if suffix?
-               (str token (reader/read-until input #(and (not (#{\' \:} %))
-                                                         (reader/whitespace-or-boundary? %))))
-               token)]
+        full (if suffix? (str token (read-word-part input true)) token)]
     (with-meta (n/token-node (if suffix? (reader/read-symbol full) value) full)
       (syntax/->Position (shared-row row) col
                          (shared-row (rt/get-line-number input)) (rt/get-column-number input)))))

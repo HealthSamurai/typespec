@@ -3533,3 +3533,14 @@ In the separate cold CLI ABBA without incremental caching, Metabase took
 7.34 → 7.42 s and 7.32 → 7.43 s with strict nil. RSS was 333 → 333 MiB
 and 336 → 334 MiB. Both data.json modes stayed within 1% of baseline
 time. All reports and exits matched.
+
+## Bounded incremental cache reader
+
+Against 8e7b444, same incremental CLI ABBA as the writer. Decoding EDN
+from a bounded byte stream avoided the full intermediate String. The
+second CLI process reused 965 files. Default peak RSS went from 224 to
+201 MiB (2.572 → 2.629 s), strict nil from 222 to 206 MiB (2.624 →
+2.632 s). Fill times were 13.97 → 13.80 and 14.13 → 14.29 s respectively.
+The separate 256m non-incremental ABBA showed wall time differences up
+to 1.2% on both corpora. All reports, exits, and incremental body and
+result bytes matched.

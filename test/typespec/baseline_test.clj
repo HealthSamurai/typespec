@@ -154,13 +154,9 @@
             warm (with-redefs-fn {#'incremental/dependency-keys
                                    (fn [& _] (throw (ex-info "rebuilt dependencies for unchanged sources" {})))}
                    #(run opts))
-            read-edn edn/read-string
-            same-session (with-redefs [edn/read-string (fn [text & args]
-                                                        (when (or (str/starts-with? text "{:version")
-                                                                  (str/starts-with? text "{:entries"))
-                                                          (throw (AssertionError. "decoded an unchanged cache")))
-                                                        (apply read-edn text args))]
-                           (run opts))]
+            same-session (with-redefs-fn {#'incremental/decode-cache-section
+                                          (fn [& _] (throw (AssertionError. "decoded an unchanged cache")))}
+                           #(run opts))]
         (is (= {:checked 12 :reused 0} (:incremental cold)))
         (is (= {:checked 0 :reused 12} (:incremental warm) (:incremental same-session)))
         (is (= (checked cold) (checked warm) (checked same-session)))
@@ -278,21 +274,24 @@
         run (fn []
               (json/read-str (with-out-str (#'main/check-cli root [] {:json true} {:incremental true} nil))
                              :key-fn keyword))
-        read-edn edn/read-string
+        decode @#'incremental/decode-cache-section
         without-section (fn [prefix]
-                          (fn [text & args]
-                            (when (str/starts-with? text prefix)
-                              (throw (AssertionError. (str "read unused cache section " prefix))))
-                            (apply read-edn text args)))]
+                          (with-redefs-fn
+                            {#'incremental/decode-cache-section
+                             (fn [^bytes bytes offset length]
+                               (when (str/starts-with? (String. bytes (int offset) (int length) "UTF-8") prefix)
+                                 (throw (AssertionError. (str "read unused cache section " prefix))))
+                               (decode bytes offset length))}
+                            run))]
     (try
       (write-file root "src/api.clj" "(ns api)\n(inc :bad)")
       (write-file root "src/independent.clj" "(ns independent)\n(inc 1)")
       (let [cold (run)
-            warm (with-redefs [edn/read-string (without-section "{:entries")] (run))]
+            warm (without-section "{:entries")]
         (is (= {:checked 0 :reused 2} (:incremental warm)))
         (is (= (dissoc cold :incremental) (dissoc warm :incremental))))
       (write-file root "src/api.clj" "(ns api)\n(inc 1)")
-      (let [edited (with-redefs [edn/read-string (without-section "{:diagnostics")] (run))]
+      (let [edited (without-section "{:diagnostics")]
         (is (= {:checked 1 :reused 1} (:incremental edited)))
         (is (empty? (:diagnostics edited))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
@@ -670,3 +669,14 @@
                             (pr-str (assoc snapshot :version 42))]]
             (write-file root "baseline.edn" contents)
             (is (reject? {}))))))))
+
+(deftest cache-decoder-respects-section-boundaries-and-utf8
+  (let [v [(str (apply str (repeat 8189 "x")) "😀" (apply str (repeat 9000 "β")))]
+        prefix "λ\n"
+        start (alength (.getBytes prefix "UTF-8"))
+        size (alength (.getBytes (pr-str v) "UTF-8"))
+        bytes (.getBytes (str prefix (pr-str v) "{:extra 1}") "UTF-8")
+        decode @#'incremental/decode-cache-section]
+    (is (= v (decode bytes start size)))
+    (is (nil? (decode bytes start (dec size))))
+    (is (= {:extra 1} (decode bytes (+ start size) 10)))))

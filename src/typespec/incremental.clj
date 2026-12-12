@@ -7,7 +7,8 @@
             [typespec.cancellation :as cancellation]
             [typespec.parse :as parse]
             [typespec.types :as t])
-  (:import [java.io BufferedWriter OutputStreamWriter UncheckedIOException]
+  (:import [java.io BufferedReader BufferedWriter ByteArrayInputStream InputStreamReader OutputStreamWriter
+            PushbackReader UncheckedIOException]
            [java.nio.channels Channels WritableByteChannel]
            [java.nio.charset StandardCharsets]
            [java.nio.file FileVisitOption Files LinkOption OpenOption Path StandardCopyOption]
@@ -256,7 +257,11 @@
 
 (defn- decode-cache-section [^bytes bytes offset length]
   (try
-    (edn/read-string (String. bytes (int offset) (int length) StandardCharsets/UTF_8))
+    ;; Decode only this section. A String for the whole body or report can
+    ;; otherwise keep a second, wide copy alive until all EDN was read.
+    (let [stream (ByteArrayInputStream. bytes (int offset) (int length))]
+      (with-open [reader (PushbackReader. (BufferedReader. (InputStreamReader. stream StandardCharsets/UTF_8)))]
+        (edn/read reader)))
     (catch Exception _ nil)))
 
 (defn- manifest-end [^bytes bytes]

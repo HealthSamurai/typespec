@@ -635,6 +635,13 @@ Use `--require-complete-sources` to exit with status 1 when coverage is
 The failed gate adds `require-complete-sources: true` to the source summary.
 Combine both flags when CI requires a nonempty and complete scan.
 
+For a multi-line `let`, `letfn`, `do`, `binding` or `with-open` result,
+a type mismatch can include a related location on the final expression.
+For example, if `(inc (let [x :bad] x))` fails and the final `x` is on
+a later line, the note points to that read. A `TSP210-01` warning can use
+this hint when the origin is unknown. The hint does not identify a cause
+or change the primary range, diagnostic ID or unknown-origin counts.
+
 When `TSP210-01` includes the compatibility reason `unknown`, the JSON
 diagnostic includes `unknown-origin`. A known origin gives a `reason` and
 `file`, with a `range` when the position is available. It includes `symbol`

@@ -2123,3 +2123,35 @@
                (map :unknown-origin issues)))
         (is (= [{:reason :unknown}] (map :unknown-origin (diagnose schema ambiguous strict-nil))))
         (is (empty? (diagnose (str/replace schema "map?" "(s/map-of string? int?)") client strict-nil)))))))
+
+(deftest result-notes-lead-to-the-last-expression-without-guessing-an-origin
+  (let [source "(ns sample)
+(defn uncertain [p x y]
+  (inc (let [a x b y]
+         (if p a b))))
+(defn single [x]
+  (inc (let [a x]
+         a)))
+(inc (let [a 1]
+       a))
+(inc (let [a :wrong]
+       a))
+(inc (do
+       :ignored
+       1))
+(inc (do
+       :ignored
+       :wrong))
+(inc (let [a :wrong] a))"
+        file (parse/parse-string "sample.clj" source)
+        [ambiguous single binding body inline :as issues] (:diagnostics (check/check-files [file] {}))]
+    (is (= ["TSP210-01" "TSP210-01" "TSP2345" "TSP2345" "TSP2345"] (mapv :code issues)))
+    (is (= [3 6 10 15 18] (mapv #(get-in % [:pos :row]) issues)))
+    (is (= {:row 4 :col 10 :end-row 4 :end-col 20} (get-in ambiguous [:related 0 :pos])))
+    (is (nil? (:unknown-origin ambiguous)))
+    (is (= :untyped-parameter (get-in single [:unknown-origin :reason])))
+    (is (nil? (:related single)))
+    (is (= 11 (get-in binding [:related 0 :pos :row])))
+    (is (= 17 (get-in body [:related 0 :pos :row])))
+    (is (str/includes? (main/format-diagnostic body) "sample.clj:17:8  this expression supplies the result of do"))
+    (is (nil? (:related inline)))))

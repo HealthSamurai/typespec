@@ -129,9 +129,35 @@
               (reduced current)))
           node path))
 
+(declare ^:private stable-proof-head ^:private inside?)
+
+(defn- body-result-note [ctx node code details]
+  ;; A navigation target is not evidence for an unknown origin. Retain
+  ;; the diagnostic on the whole form, including its existing fingerprint.
+  (when (and (= :list (:op node)) (not (:synthetic node))
+             (or (#{"TSP2322" "TSP2345" "TSP2531"} code)
+                 (and (= "TSP210-01" code) (contains? (:reasons details) :unknown)
+                      (not (:unknown-origin details)))))
+    (let [head (stable-proof-head ctx node)
+          forms (:children node)]
+      (when (and (not (contains? (:macros (:env ctx)) head))
+                 (or (and (= 'clojure.core/do head) (next forms))
+                     (and (#{'clojure.core/let 'clojure.core/letfn 'clojure.core/binding
+                             'clojure.core/with-open} head)
+                          (= :vector (:op (second forms))) (<= 3 (count forms)))))
+        (let [value (last forms)
+              pos (:pos value)]
+          (when (and (not (:synthetic value)) (inside? pos (:pos node))
+                     (< (get-in node [:pos :row]) (:row pos)))
+            {:file (get-in ctx [:file :file]) :pos pos
+             :message (str "this expression supplies the result of " (name head))}))))))
+
 (defn- report! [ctx node code msg & {:as extra}]
   (when-not (:quiet ctx)
     (let [at (at-type-path node (:type-path extra))
+          extra (if-let [note (body-result-note ctx at code extra)]
+                  (update extra :related #(conj (vec %) note))
+                  extra)
           diagnostic (merge {:code code :severity :error :file (:file (:file ctx)) :pos (:pos at) :message msg} extra)]
       (swap! *diags* conj diagnostic)
       (when coverage/*state* (coverage/diagnostic! ctx node (assoc diagnostic :id (diag-id diagnostic))))))
@@ -6266,7 +6292,7 @@
             (dissoc :load-time? :pending-callbacks ::binding-stop)))
       fctx)))
 
-(declare ^:private sequence-with-kind ^:private stable-proof-head)
+(declare ^:private sequence-with-kind)
 
 (defn- source-contains? [pred node]
   ;; Search in source order without building a lazy tree per function.

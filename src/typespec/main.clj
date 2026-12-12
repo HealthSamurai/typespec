@@ -461,9 +461,10 @@
         read-opts {:hash? (or incremental? (some? parsed-sources))
                    :capture-sources? capture-sources?
                    :require-utf8? (or (::require-utf8 cfg) (= :required snapshot-mode))
-                   :partial-files (when location
-                                    (cond-> (if type-file #{type-file} #{})
-                                      editor-query? (into (keys buffer-snapshots))))
+                   :partial-files (cond
+                                    location (cond-> (if type-file #{type-file} #{})
+                                               editor-query? (into (keys buffer-snapshots)))
+                                    diagnostic-cache (set (keys buffer-snapshots)))
                    :recover? (not (or (= :required snapshot-mode) (::edit-context cfg)))}
         {:keys [inputs files contracts cache reader-diagnostics dependency-inputs report]}
         (incremental/with-module-fingerprint
@@ -569,7 +570,11 @@
                                                   (fn [diagnostic]
                                                     (let [d (relative-diagnostic rel diagnostic)
                                                           sha (get-in source-inputs [(:file d) :sha256])]
-                                                      (cond-> d (and sha (seq (:fixes d))) (assoc :file-sha sha))))))
+                                                      ;; Fix verification requires a complete project parse.
+                                                      (cond-> d
+                                                        (and sha (seq (:fixes d))
+                                                             (not (and diagnostic-cache (seq reader-diagnostics))))
+                                                        (assoc :file-sha sha))))))
                                  (update :types (fn [ts]
                                                   (mapv (fn [entry]
                                                           (cond-> (update entry :file rel)
@@ -578,8 +583,12 @@
                                  (update :uses (fn [uses] (mapv #(update % :file rel) uses)))
                                  (update :spec-uses (fn [uses] (mapv #(update % :file rel) uses)))
                                  (assoc :files (count (or inputs files))))
-                       inputs (assoc :source-coverage (source-coverage rel sources (mapv :file files) @scan-gaps
-                                                                        reader-diagnostics (:diagnostics dependency-inputs)))
+                       inputs (assoc :source-coverage
+                                     (source-coverage rel sources
+                                                      (if (seq reader-diagnostics)
+                                                        (into [] (comp (remove :diagnostic) (map :file)) inputs)
+                                                        (mapv :file files))
+                                                      @scan-gaps reader-diagnostics (:diagnostics dependency-inputs)))
                        source-inputs (assoc ::source-inputs source-inputs)
                        (::check/key-completion location)
                        (assoc ::completion-fields (key-completion/prepare (:env res) (:ns location)

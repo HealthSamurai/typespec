@@ -2271,3 +2271,40 @@
         (is (= 2 (#'main/diagnostic-prefix files (str path))))
         (is (nil? (#'main/diagnostic-prefix (pop files) (str path)))))
       (finally (doseq [p [alias path root]] (Files/deleteIfExists p))))))
+
+(deftest language-server-diagnostics-retain-complete-forms-before-a-reader-error
+  (let [root (.toFile (Files/createTempDirectory "typespec-buffer-recovery" (make-array FileAttribute 0)))
+        file (io/file root "src/a.clj")
+        cache (atom nil)
+        session (#'main/session-opts {::main/diagnostic-cache cache ::main/capture-sources true
+                                     ::check/diagnostics-only true})
+        pull (fn [text]
+               (let [snapshot (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8))]
+                 (main/run-check root nil (assoc session ::main/source-buffers {"src/a.clj" snapshot}))))
+        codes #(mapv (juxt :file :code (comp :row :pos)) (:diagnostics %))
+        clean "(ns a)\n(defn value [] 1)\n(inc 2)\n"
+        broken "(ns a)\n(defn value [] \"text\")\n(inc :bad)\n"]
+    (try
+      (io/make-parents file)
+      (spit file clean)
+      (spit (io/file root "src/b.clj") "(ns b (:require [a :as a]))\n(inc (a/value))")
+      (is (empty? (codes (pull clean))))
+      (let [unclosed (pull (str clean "(defn"))]
+        (is (= [["src/a.clj" "TSP9005" 4]] (codes unclosed)))
+        (is (= {:status :partial :found 2 :read 1 :files ["src/b.clj"]}
+               (dissoc (:source-coverage unclosed) :gaps))))
+      (doseq [suffix ["(defn" "{:bad}\n(inc :later)" "#\"[abc\"\n(inc :later)"]]
+        (is (= [["src/a.clj" "TSP2345" 3] ["src/a.clj" "TSP9005" 4] ["src/b.clj" "TSP2345" 2]]
+               (codes (pull (str broken suffix))))))
+      (is (= [["src/a.clj" "TSP2345" 3] ["src/b.clj" "TSP2345" 2]] (codes (pull broken))))
+      (is (empty? (codes (pull clean))))
+      (let [fixable (str clean "(defn label [f] (when (instance? java.io.File f) (.getName f)))\n")
+            fix #(first (filter edits/safe-fix (:diagnostics (pull %))))
+            partial (fix (str fixable "("))]
+        (is (some? partial))
+        (is (nil? (:file-sha partial)))
+        (is (some? (:file-sha (fix fixable)))))
+      (spit file (str broken "(defn"))
+      (is (= [["src/a.clj" "TSP9005" 4] ["src/b.clj" "TSP210-01" 2]]
+             (codes (main/run-check root nil {}))))
+      (finally (doseq [f (reverse (file-seq root))] (.delete f))))))

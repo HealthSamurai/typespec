@@ -896,6 +896,12 @@ predicate narrowed a type, on which branch, and where the narrowing occurred.
 Set `init_options = { hoverRefinements = true }` in the Neovim client config.
 Hover shows `Partial project analysis` alongside a type when project source
 files are incomplete or unreadable.
+While an open buffer has a reader error, diagnostics keep TSP9005 and
+check complete top-level forms before the error. Their declarations remain
+available to other files. Forms from the failing expression onward are
+omitted until the source parses. The server withholds quick fixes during
+reader errors and rechecks the project after repair. CLI checks continue
+to skip malformed files as a whole.
 Editors can send the previous diagnostic result ID to receive a short reply
 when the document's diagnostics are unchanged. Editors that support related
 document diagnostics also receive updates for other open files when their

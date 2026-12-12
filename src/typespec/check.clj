@@ -6618,6 +6618,28 @@
                   (when-let [guard (parameter-guard ctx head test (:val value))]
                     (assoc descriptor :index i :guard guard)))))))))))
 
+(defn- parameter-map [ctx sym params body arity]
+  (let [form (first body)
+        result (:ret arity)]
+    (when (and (= 1 (count body)) (= :map (:op form)) (= :map (:t result))
+               (= (* 2 (count (:req result))) (count (:children form)))
+               (<= 1 (count (:req result)) 8)
+               (empty? (:directives form)) (not (env/tag-node form))
+               (stable-proof-var? (:env ctx) sym))
+      (loop [remaining (partition 2 (:children form)), slots []]
+        (if-let [[k value] (first remaining)]
+          (let [key (map-literal-key k)]
+            ;; Qualified keys can impose a spec and recover with its type.
+            (when (and (some? key) (literal-node? k) (not (qualified-keyword? key))
+                       (contains? (:req result) key))
+              (if (literal-node? value)
+                (recur (next remaining) slots)
+                (when-let [i (returned-parameter ctx params arity value)]
+                  (recur (next remaining) (conj slots [key i]))))))
+          (when (seq slots)
+            {:op :parameter-result :guard :map :operator sym
+             :slots slots :arity (count (:params arity)) :fallback result}))))))
+
 (defn- lookup-operand [ctx params arity node]
   (if (literal-node? node)
     (literal-type (:val node))
@@ -6836,7 +6858,8 @@
                                                 (seq (infer-map-edits c (:val param) expr)))
                                         projection (when (and inferred? stable? (= :hints (:source v)) (not rest))
                                                      (or (parameter-result c sym params body a)
-                                                         (parameter-lookup c sym params body a)))
+                                                         (parameter-lookup c sym params body a)
+                                                         (parameter-map c sym params body a)))
                                         guarded-result
                                         (when (and shape-candidate? (= :hints (:source v))
                                                    (= :sym (:op param)) (= 1 (count body))
@@ -15596,6 +15619,16 @@
 
 (declare ^:private partition-by-result ^:private shuffle-result ^:private flattened-sequence)
 
+(defn- parameter-map-return [{:keys [arity slots fallback]} args]
+  (if (= arity (count args))
+    (let [fields (reduce (fn [fields [k i]] (assoc fields k (dissoc (nth args i) :fresh)))
+                         (:req fallback) slots)]
+      ;; Repeated fields can double the expanded type at every nested call.
+      (if (<= (bounded-count (inc map-path-budget) (tree-seq coll? seq fields)) map-path-budget)
+        (assoc fallback :req fields)
+        fallback))
+    fallback))
+
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args arg-nodes]
   (case op
     :conj (if (and (not (::representative-spread? ctx))
@@ -15716,10 +15749,13 @@
                      (last-sequence-result ctx node (first args))
                      t/unknown)
     :metadata (metadata-result ctx operator (deferred-argument-nodes node args arg-nodes) args false)
-    :parameter-result (if (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx)
-                              (::representative-spread? ctx)
-                              (not (stable-proof-var? (:env ctx) operator)))
+    :parameter-result (cond
+                        (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx)
+                            (::representative-spread? ctx)
+                            (not (stable-proof-var? (:env ctx) operator)))
                         (:fallback descriptor)
+                        (= :map (:guard descriptor)) (parameter-map-return descriptor args)
+                        :else
                         (if-let [arg (nth args (:index descriptor) nil)]
                           (let [input (eff ctx arg)
                                 env (assoc (:env ctx) :strict-nil true)]

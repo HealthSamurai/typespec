@@ -573,7 +573,7 @@
 (defn through [input] (inc (lib/returned input)))
 (inc (first (lib/mapped [5])))
 (inc (lib/produced (constantly 5)))
-(inc (:value (lib/enclosed 5)))
+(defn boxed [x] (inc (:value (lib/enclosed x))))
 (inc (lib/rest-item 5))
 (inc (lib/competing true 3 5))
 (inc (lib/typed 5))
@@ -588,11 +588,11 @@
                (mapv (juxt #(get-in % [:range :start 0]) :code) issues))
             (pr-str issues))
         (is (= [[:untyped-parameter "input" [2 16]] [:untyped-parameter "items" [3 15]]
-                [:untyped-parameter "callback" [4 17]] [:untyped-parameter "item" [5 17]]
+                [:untyped-parameter "callback" [4 17]] [:untyped-parameter "x" [5 14]]
                 [:untyped-rest-element "xs" [6 20]] [:unknown nil nil] [nil nil nil]
                 [:untyped-destructured-field "amount" [9 27]]]
                (mapv (juxt :reason :symbol #(get-in % [:range :start])) origins)))
-        (is (= (cons "client.clj" (repeat 5 "library.clj")) (keep :file origins)))))))
+        (is (= ["client.clj" "library.clj" "library.clj" "client.clj" "library.clj" "library.clj"] (keep :file origins)))))))
 
 (deftest untyped-dynamic-var-reads-point-to-the-declaration-through-functions
   (let [provider (str "(ns api)\n"

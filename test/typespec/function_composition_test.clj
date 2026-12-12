@@ -1494,3 +1494,41 @@
 (inc (*read-id* {:id \"s\"}))")]
     (is (= (mapv #(vector % "TSP210-01") (range 6 10))
            (mapv (juxt (comp :row :pos) :code) (:diagnostics (check/check-files [file] {})))))))
+
+(deftest literal-map-wrappers-retain-argument-types
+  (let [lib (parse/parse-string "lib.clj" "(ns lib)
+(defn box [x] {:value x})
+(defn named [n x] {:name n :value x :kind :example})
+(defn twice [x] {:left x :right x})
+(defn flipped [x y] {:left y :right x})")
+        app (parse/parse-string "app.clj" "(ns app (:require [lib :as l]))
+(inc (:value (l/box 1)))
+(inc (:value (l/box \"s\")))
+(inc (:left (l/flipped \"s\" 1)))
+(inc (:right (l/flipped \"s\" 1)))
+(inc (:left (l/twice 1)))
+(inc (:right (l/twice \"s\")))
+(inc ((comp :value l/box) 1))
+(inc ((comp :value l/box) \"s\"))
+(inc (:value (apply l/box [1])))
+(inc (:value (apply l/box [nil])))
+(inc (:value ((partial l/named \"s\") 1)))
+(inc (:value ((partial l/named 1) \"s\")))
+(inc (:value (:value (l/box (l/box 1)))))
+(inc (:value (:value (l/box (l/box \"s\")))))")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [app lib] {:strict-nil strict?}))]
+        (is (= (mapv #(vector "app.clj" % (if (= 11 %) "TSP2531" "TSP2345")) (range 3 16 2))
+               (mapv (juxt :file (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
+(deftest map-wrappers-fall-back-for-indirect-and-unstable-values
+  (is (= (repeat 4 "TSP210-01")
+         (codes (checked "(defn indirect [{:keys [x]}] {:value x})
+(defn changed [x] {:value x})
+(defn ^:dynamic *dynamic-box* [x] {:value x})
+(defn qualified [x] {::value x})
+(inc (:value (indirect {:x \"s\"})))
+(with-redefs [changed (constantly {:value 1})] (inc (:value (changed \"s\"))))
+(inc (:value (*dynamic-box* \"s\")))
+(inc (::value (qualified \"s\")))")))))

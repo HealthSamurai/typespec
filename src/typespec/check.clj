@@ -3781,7 +3781,7 @@
 
 (defn- sequence-prefix-items [member]
   (when-let [items (:prefix-items member)]
-    (when (and (= :seq (:kind member)) (<= (count items) (get member :min-count 0)))
+    (when (and (#{:seq :vector} (:kind member)) (<= (count items) (get member :min-count 0)))
       items)))
 
 (defn- sequence-prefix-item [member index]
@@ -12839,7 +12839,7 @@
   (cond
     (= :absent (length/position member index)) t/never
     (:items member) (nth (:items member) (int index))
-    :else (or (:of member) t/unknown)))
+    :else (or (sequence-prefix-item member index) (:of member) t/unknown)))
 
 (defn- indexed-get-source? [member]
   (or (vector-member? member)
@@ -13688,7 +13688,11 @@
       (= :prim (:t shape)) shape
 
       :else
-      (let [result (update (dissoc shape :items) :of t/union (widen value))]
+      (let [prefix (when index (sequence-prefix-items shape))
+            result (cond-> (update (dissoc shape :items :prefix-items) :of t/union (widen value))
+                     prefix (assoc :prefix-items (if (< index (count prefix))
+                                                   (assoc prefix (int index) value)
+                                                   prefix)))]
         (if index
           (let [written-length (inc' index)]
             (length/with-bounds result (max lower written-length) (some-> upper (max written-length))))
@@ -14778,7 +14782,8 @@
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
-    :conj (if (stable-collection-callable? ctx 'clojure.core/conj)
+    :conj (if (and (not (::representative-spread? ctx))
+                   (stable-collection-callable? ctx 'clojure.core/conj))
             (conj-input-types ctx node (first args) (repeat (count (next args)) node) (next args))
             t/unknown)
     :rand-int (random-integer-result ctx (first args))
@@ -15192,6 +15197,26 @@
                  (stable-proof-var? env sym))
         (symbol (name sym))))))
 
+(defn- spread-conj-vector [ctx shape prefix tail members]
+  ;; A representative call checks argument types, but its length is not
+  ;; the spread length. Append the actual tail to a known vector prefix.
+  (let [arities (:arities shape)
+        variadic (some #(when (:rest %) %) arities)]
+    (when (and (= :conj (get-in variadic [:deferred-call :op]))
+               (every? #(and (not (:composition %))
+                             (or (= :conj (get-in % [:deferred-call :op]))
+                                 (and (empty? (:params %)) (not (:rest %))))) arities)
+               (stable-collection-callable? ctx 'clojure.core/conj)
+               (every? spread-seqable? members))
+      (let [[target & items] (into (vec (:captured-args variadic)) prefix)
+            vectors (when target (t/members (:env ctx) (eff ctx target)))]
+        (when (and (seq vectors) (every? vector-member? vectors))
+          (let [base (if items (append-to-vectors ctx target vectors (constructed-vector ctx items)) target)
+                bases (t/members (:env ctx) (eff ctx base))]
+            (t/with-assumption
+             (apply t/union (map #(append-to-vectors ctx base bases %) members))
+             (t/assumption tail))))))))
+
 (defmethod special 'apply [ctx node _]
   (let [[f & args] (args-of node)]
     (if (empty? args)
@@ -15229,6 +15254,7 @@
                       (or (referenced-var-value ctx f type) type)))
             shape (call-shape ftype)
             candidates (when-not exact? (spread-call-candidates ctx shape (count prefix) tail-members spreads))
+            conj-vector (when-not exact? (spread-conj-vector ctx shape prefix-types tail-type tail-members))
             merged-maps (when (= 'merge constructor) (merge-spread-maps ctx prefix-types tail-type))
             invalid-tail (or (unsupported-sequence-member ctx tail-type)
                              (impossible-spread-member tail-members))
@@ -15248,6 +15274,7 @@
               t/unknown)
 
           merged-maps merged-maps
+          conj-vector conj-vector
 
           exact?
           (let [label (str "apply " (parse/unparse f))]
@@ -20667,13 +20694,20 @@
        (apply t/union
               (for [vector-type vectors
                     :let [[target-min target-max] (length/bounds vector-type)
+                          items (:items vector-type)
+                          exact? (and items (:items source))
+                          prefix (when-not exact?
+                                   (if items
+                                     (-> (append-sequence-prefix [] items)
+                                         (append-sequence-prefix (sequence-prefix-items source)))
+                                     (sequence-prefix-items vector-type)))
                           elements (t/union (elem-type ctx vector-type) element)
                           result (length/with-bounds (coll-of :vector elements)
                                                      (+' target-min lower)
                                                      (when (and target-max upper) (+' target-max upper)))]]
                 (cond-> result
-                  (and (:items vector-type) (:items source))
-                  (assoc :items (into (:items vector-type) (:items source)))))))
+                  exact? (assoc :items (into items (:items source)))
+                  (seq prefix) (assoc :prefix-items prefix)))))
      (or (t/assumption target) (t/assumption source)))))
 
 (defn- checked-vector-into [ctx at target vectors source]

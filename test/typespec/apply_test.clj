@@ -852,3 +852,36 @@
             (pr-str issues))
         (is (every? #(= (if (:strict opts) :error :warning) (:severity %)) spread-issues))
         (is (= [11] (mapv (comp :row :pos) (filter #(= "TSP2345" (:code %)) issues))))))))
+
+(deftest open-conj-spreads-use-the-tail-length-interval
+  (let [source "(defn f {:t/sig '[(s/coll-of int? :kind vector? :min-count 1 :max-count 100) :-> any?]} [xs]
+  (let [add conj]
+    (inc (first (apply add [] xs)))
+    (nth (apply add [] xs) 99)
+    (nth (apply conj [1] xs) 100)
+    (nth (apply (partial conj [] 1) 2 xs) 101)
+    (nth (apply add [] xs) 100)
+    (nth (apply conj [1] xs) 101)
+    (nth (apply (partial conj [] 1) 2 xs) 102)))"
+        r (checked source {:strict-nil true})]
+    (is (= [[8 "TSP330-02"] [9 "TSP330-02"] [10 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["1 to 100" "2 to 101" "3 to 102"]
+           (mapv #(last (str/split (:message %) #"length ")) (:diagnostics r))))))
+
+(deftest open-conj-spreads-preserve-and-rewrite-known-positions
+  (let [r (checked "(defn f {:t/sig '[(s/coll-of string? :kind vector?) :-> any?]} [xs]
+  (let [v (apply (partial conj [0]) 2 xs)]
+    (nth (apply conj [] xs) 5)
+    (inc (first v))
+    (inc (second v))
+    (inc (v 0))
+    (inc (get v 1))
+    (inc (nth v 1))
+    (inc (first (assoc v 1 \"s\")))
+    (subs (second (assoc v 1 \"s\")) 0)
+    (inc (second (assoc v 1 \"s\")))
+    (subs (first (assoc v 1 \"s\")) 0)))" {:strict-nil true})]
+    (is (= [[12 "TSP2345"] [13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))

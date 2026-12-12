@@ -251,7 +251,7 @@ Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was co
 | `reverse` | preserves the element type and known length bounds. Fixed positions retain their types in reverse order. [F330](../features/F330-tuples-and-nonempty.md) |
 | `(into vector source)` | adds the length bounds of the target vector and the source. [F330](../features/F330-tuples-and-nonempty.md) |
 | `vec` | converts the source to a vector while preserving length bounds and the types of known positions. [F330](../features/F330-tuples-and-nonempty.md) |
-| `conj` | preserves vector positions and grows both length bounds, including through `partial`, `update`, and `swap!`. A single argument passes through unchanged. With items, the target must be a persistent collection or `nil`. [F330](../features/F330-tuples-and-nonempty.md) |
+| `conj` | preserves vector positions and grows both length bounds, including through `partial`, `update`, and `swap!`. With an open tail, `(apply conj [1] xs)` adds the length bounds of `xs` to the initial length and keeps up to 16 known leading positions. A single argument passes through unchanged. With items, the target must be a persistent collection or `nil`. [F330](../features/F330-tuples-and-nonempty.md) |
 | `pop` on a vector | removes the last element, preserving the types of positions in the remaining prefix. A known empty alternative triggers `TSP330-02`. [F330](../features/F330-tuples-and-nonempty.md) |
 | `peek` on a vector | reads the final position when known. An empty vector returns `nil`. [F330](../features/F330-tuples-and-nonempty.md) |
 | `last` | uses the final position's type when known. A positive lower length bound guarantees that the last element exists. [F330](../features/F330-tuples-and-nonempty.md) |

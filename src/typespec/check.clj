@@ -5070,8 +5070,19 @@
              [operator {:t :fn :arities [(assoc arity :params (conj params t/seqable-type))
                                          (assoc arity :params (conj params t/any t/seqable-type))]}])))
 
+(def ^:private scan-callables
+  (into {} (for [operator '[clojure.core/some clojure.core/every? clojure.core/not-every?
+                            clojure.core/not-any? clojure.core/run! clojure.core/group-by]
+                 :let [ret (case operator
+                             clojure.core/some t/unknown
+                             clojure.core/group-by (t/prim :map)
+                             clojure.core/run! t/nil-t
+                             (t/prim :boolean))]]
+             [operator {:t :fn :arities [{:params [t/any t/any] :ret ret
+                                         :deferred-call {:op :scan :operator operator}}]}])))
+
 (def ^:private collection-callable-types
-  (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables)
+  (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables scan-callables)
    {'clojure.core/apply
     {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret t/unknown :deferred-call {:op :apply}}]}
    'clojure.core/conj
@@ -6811,6 +6822,9 @@
            (= 'partial (builtin-head ctx node)) (not (:guards-disabled? ctx))
            (let [operator (guard-symbol ctx target)]
              (case operator
+               (clojure.core/some clojure.core/every? clojure.core/not-every?
+                clojure.core/not-any? clojure.core/run! clojure.core/group-by)
+               (stable-collection-callable? ctx operator)
                clojure.core/map (stable-map? ctx)
                clojure.core/mapcat (stable-mapcat? ctx)
                clojure.core/mapv (stable-mapv? ctx)
@@ -15019,7 +15033,7 @@
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
 (declare ^:private partition-call ^:private deref-result ^:private vec-result
-         ^:private apply-map-sequences ^:private filter-collection-result ^:private mapv-result
+         ^:private scan-collection ^:private apply-map-sequences ^:private filter-collection-result ^:private mapv-result
          ^:private not-empty-result ^:private zipmap-result)
 
 (defn- random-integer-result [ctx input]
@@ -15087,6 +15101,11 @@
     :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
               (zipmap-result ctx (repeat node) args)
               t/unknown)
+    :scan (if (stable-collection-callable? ctx operator)
+            (scan-collection ctx node (symbol (name operator))
+                             (deferred-argument-nodes {:op :spread :synthetic true :pos (:pos node)}
+                                                      args arg-nodes) args)
+            t/unknown)
     :mapcat (if (and (stable-mapcat? ctx) (not (::representative-spread? ctx)))
               (if (= 1 (count args))
                 (t/prim :fn)
@@ -18712,7 +18731,7 @@
           :map (stable-map? ctx)
           :mapcat (stable-mapcat? ctx)
           :mapv (stable-mapv? ctx)
-          :filter-collection (stable-collection-callable? ctx operator)
+          (:scan :filter-collection) (stable-collection-callable? ctx operator)
           false)
     (let [sources (mapv #(eff ctx %) inputs)]
       (when-not (some #(or (= t/never %) (unsupported-sequence-member ctx %)) sources)
@@ -19131,9 +19150,10 @@
 
 (defn- apply-predicate
   ([ctx f el narrow?] (apply-predicate ctx f el narrow? nil))
-  ([ctx f el narrow? prepared-split]
+  ([ctx f el narrow? prepared-split] (apply-predicate ctx f el narrow? prepared-split nil))
+  ([ctx f el narrow? prepared-split callback]
    (let [before (when *diags* (count @*diags*))
-         ret (apply-fn-node ctx f [el])
+         ret (if callback (invoke-spread-callback ctx f callback [el]) (apply-fn-node ctx f [el]))
          split (when (and narrow? (not (:guards-disabled? ctx))
                           (or (nil? before) (= before (count @*diags*))))
                  (or prepared-split (filter-splitter ctx f)))
@@ -19501,13 +19521,21 @@
                    (reduced (inc index)))))
              nil items))
 
-(defn- short-circuit-predicate-input [ctx f members element stop-on-truthy?]
-  (let [layouts (fixed-source-layouts members)]
-    (if-let [split (when (some #(> (count %) 1) layouts)
-                     (filter-splitter ctx f))]
+(defn- short-circuit-predicate-input [ctx f members element stop-on-truthy? callback]
+  (let [layouts (fixed-source-layouts members)
+        identity-call? (and layouts (not (:guards-disabled? ctx))
+                            (stable-collection-callable? ctx 'clojure.core/identity)
+                            (if callback
+                              (= callback (get collection-callable-types 'clojure.core/identity))
+                              (core-callback-head ctx f #{'identity})))]
+    (if-let [split (cond
+                     identity-call? (fn [x] [(truth-part (:env ctx) x true) (truth-part (:env ctx) x false)])
+                     (some #(> (count %) 1) layouts) (filter-splitter ctx f))]
       (let [cutoffs (mapv (partial predicate-cutoff split stop-on-truthy?) layouts)
             prefixes (mapv (fn [items end] (if end (subvec items 0 end) items)) layouts cutoffs)
-            reachable (if (= layouts prefixes)
+            ;; The element summary widens false to boolean. Identity needs
+            ;; the original positions even if every item is reachable.
+            reachable (if (and (not identity-call?) (= layouts prefixes))
                         element
                         (t/with-assumption (apply t/union (mapcat identity prefixes)) (t/assumption element)))]
         {:reachable reachable :split split
@@ -19531,7 +19559,7 @@
               (if (= t/never (infer ctx f)) t/never
                   (t/with-assumption (transform normalized {:can-pass? false :can-fail? false} nil)
                                      (t/assumption ty)))
-              (let [{:keys [reachable split]} (short-circuit-predicate-input ctx f members element false)
+              (let [{:keys [reachable split]} (short-circuit-predicate-input ctx f members element false nil)
                     [ret yes no split] (apply-predicate ctx f reachable true split)
                     ret (eff ctx ret)
                     can-pass? (and (not= t/never yes) (not= t/never (truth-part (:env ctx) ret true)))
@@ -19598,40 +19626,12 @@
      (t/tuple [(lazy-seq-shape (take-while-type member predicate cuts))
                (lazy-seq-shape (drop-while-type ctx member predicate cuts))]))))
 
-(defn- check-collection-callback [ctx node head stop-on-truthy? finish]
-  (let [[f source :as args] (args-of node)]
-    (if (not= 2 (count args))
-      (do (run! #(infer ctx %) args)
-          (report! ctx node "TSP2554" (str head " expects two arguments"))
-          t/unknown)
-      (let [ty (eff ctx (infer ctx source))]
-        (cond
-          (= t/never ty) (do (infer ctx f) t/never)
-          (report-invalid-sequence-args! ctx head [source] [ty]) (do (infer ctx f) t/unknown)
-          :else
-          (let [members (map #(or (map-entry-sequence %) %) (t/members (:env ctx) ty))
-                normalized (apply t/union members)
-                {:keys [upper element] :as shape} (sequence-summary ctx normalized)]
-            (if (= 0 upper)
-              (if (= t/never (infer ctx f)) t/never
-                  (t/with-assumption (finish (assoc shape :ret t/never)) (t/assumption ty)))
-              (let [short-circuit? (some? stop-on-truthy?)
-                    {:keys [reachable split stops?] :or {reachable element}}
-                    (when short-circuit? (short-circuit-predicate-input ctx f members element stop-on-truthy?))
-                    [ret yes no confirmed-split] (apply-predicate ctx f reachable short-circuit? split)
-                    result (finish (cond-> (assoc shape :ret (eff ctx ret) :yes yes :no no)
-                                     (and confirmed-split stops?) (assoc :stops? true)))]
-                (t/with-assumption result (or (t/assumption ty) (t/assumption ret)))))))))))
-
 (defn- some-result [env {:keys [lower ret yes no stops?]}]
   (let [value (if (= t/never yes) t/never (truth-part env ret true))]
     (if (or stops? (and (pos? lower)
                         (or (= t/never no) (= t/never (truth-part env ret false)))))
       value
       (t/union value t/nil-t))))
-
-(defmethod special 'some [ctx node _]
-  (check-collection-callback ctx node 'some true (partial some-result (:env ctx))))
 
 (defn- every-result [env {:keys [lower ret yes no stops?]}]
   (cond
@@ -19640,35 +19640,6 @@
     (or (= t/never no) (= t/never (truth-part env ret false))) (t/lit true)
     (and (pos? lower) (or (= t/never yes) (= t/never (truth-part env ret true)))) (t/lit false)
     :else (t/prim :boolean)))
-
-(defmethod special 'every? [ctx node _]
-  (check-collection-callback ctx node 'every? false (partial every-result (:env ctx))))
-
-(defmethod special 'not-every? [ctx node _]
-  (check-collection-callback
-   ctx node 'not-every? false
-   (fn [shape]
-     (let [result (every-result (:env ctx) shape)]
-       (if (= :lit (:t result)) (t/lit (not (:val result))) result)))))
-
-(defmethod special 'not-any? [ctx node _]
-  (let [env (:env ctx)]
-    (check-collection-callback
-     ctx node 'not-any? true
-     (fn [shape]
-       (let [found (some-result env shape)]
-         (cond
-           (= t/never found) t/never
-           (:stops? shape) (t/lit false)
-           (= t/nil-t found) (t/lit true)
-           (or (#{:unknown :any} (:t found)) (t/nilable? env found)) (t/prim :boolean)
-           :else (t/lit false)))))))
-
-(defmethod special 'run! [ctx node _]
-  (check-collection-callback
-   ctx node 'run! nil
-   (fn [{:keys [lower ret]}]
-     (if (and (pos? lower) (= t/never ret)) t/never t/nil-t))))
 
 (defn- singleton-key-map [key value lower]
   (if (pos? lower)
@@ -19685,24 +19656,71 @@
                      types))
     (count (into #{} (map :val) (mapcat expand-boolean types)))))
 
-(defmethod special 'group-by [ctx node _]
-  (check-collection-callback
-   ctx node 'group-by nil
-   (fn [{:keys [element lower upper ret]}]
-     (if (= t/never ret)
-       (if (pos? lower) t/never empty-map-shape)
-       (let [key-types (when-not (or (:guards-disabled? ctx) (:platform ret))
-                         (t/members (:env ctx) ret))
-             key-count (finite-map-key-count key-types)
-             single-key (when (= 1 key-count) (first key-types))
-             bucket (length/with-bounds (coll-of :vector element)
-                                        (if single-key (max 1 lower) 1) upper)
-             groups {:t :map-of :k (if key-count (apply t/union key-types) (widen ret)) :v bucket}]
-         (cond
-           (literal-map-key-type? single-key) (singleton-key-map (:val single-key) bucket lower)
-           (:guards-disabled? ctx) groups
-           :else (length/with-bounds groups (min 1 lower)
-                                     (if key-count (min key-count (or upper key-count)) upper))))))))
+(defn- group-by-result [ctx {:keys [element lower upper ret]}]
+  (if (= t/never ret)
+    (if (pos? lower) t/never empty-map-shape)
+    (let [key-types (when-not (or (:guards-disabled? ctx) (:platform ret))
+                      (t/members (:env ctx) ret))
+          key-count (finite-map-key-count key-types)
+          single-key (when (= 1 key-count) (first key-types))
+          bucket (length/with-bounds (coll-of :vector element)
+                                     (if single-key (max 1 lower) 1) upper)
+          groups {:t :map-of :k (if key-count (apply t/union key-types) (widen ret)) :v bucket}]
+      (cond
+        (literal-map-key-type? single-key) (singleton-key-map (:val single-key) bucket lower)
+        (:guards-disabled? ctx) groups
+        :else (length/with-bounds groups (min 1 lower)
+                                  (if key-count (min key-count (or upper key-count)) upper))))))
+
+(defn- scan-result [ctx head {:keys [lower ret stops?] :as shape}]
+  (let [env (:env ctx)]
+    (case head
+      some (some-result env shape)
+      every? (every-result env shape)
+      not-every? (let [result (every-result env shape)]
+                   (if (= :lit (:t result)) (t/lit (not (:val result))) result))
+      not-any? (let [found (some-result env shape)]
+                 (cond
+                   (= t/never found) t/never
+                   stops? (t/lit false)
+                   (= t/nil-t found) (t/lit true)
+                   (or (#{:unknown :any} (:t found)) (t/nilable? env found)) (t/prim :boolean)
+                   :else (t/lit false)))
+      run! (if (and (pos? lower) (= t/never ret)) t/never t/nil-t)
+      group-by (group-by-result ctx shape))))
+
+(defn- scan-collection [ctx node head args inputs]
+  (let [[f source] args
+        stop-on-truthy? (case head (some not-any?) true (every? not-every?) false nil)
+        callback (fn [] (if inputs (first inputs) (infer ctx f)))]
+    (if (not= 2 (count args))
+      (do (run! #(infer ctx %) args)
+          (report! ctx node "TSP2554" (str head " expects two arguments"))
+          t/unknown)
+      (let [ty (eff ctx (if inputs (second inputs) (infer ctx source)))]
+        (cond
+          (= t/never ty) (do (callback) t/never)
+          (report-invalid-sequence-args! ctx head [source] [ty]) (do (callback) t/unknown)
+          :else
+          (let [members (map #(or (map-entry-sequence %) %) (t/members (:env ctx) ty))
+                normalized (apply t/union members)
+                {:keys [upper element] :as shape} (sequence-summary ctx normalized)]
+            (if (= 0 upper)
+              (if (= t/never (callback)) t/never
+                  (t/with-assumption (scan-result ctx head (assoc shape :ret t/never)) (t/assumption ty)))
+              (let [short-circuit? (some? stop-on-truthy?)
+                    {:keys [reachable split stops?] :or {reachable element}}
+                    (when short-circuit?
+                      (short-circuit-predicate-input ctx f members element stop-on-truthy? (first inputs)))
+                    [ret yes no confirmed-split] (apply-predicate ctx f reachable short-circuit? split (first inputs))
+                    result (scan-result ctx head
+                                        (cond-> (assoc shape :ret (eff ctx ret) :yes yes :no no)
+                                          (and confirmed-split stops?) (assoc :stops? true)))]
+                (t/with-assumption result (or (t/assumption ty) (t/assumption ret)))))))))))
+
+(doseq [head '[some every? not-every? not-any? run! group-by]]
+  (defmethod special head [ctx node _]
+    (scan-collection ctx node head (args-of node) nil)))
 
 (defn- frequencies-result [ctx node input]
   (let [source (eff ctx input)]

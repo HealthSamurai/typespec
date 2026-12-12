@@ -2820,6 +2820,55 @@
         (pr-str ds))
     (is (= "int?" (main/type-at r "client.clj" 4 8)))))
 
+(deftest scans-as-values-check-only-reachable-callbacks
+  (let [good "(defn search {:t/sig '[:-> int?]} [] ((partial some :id) [{:id 1}]))
+(defn present {:t/sig '[:-> boolean?]} [] (let [f every?] (f int? [1 2])))
+(defn skip {:t/sig '[:-> nil?]} [] ((partial some inc) []))
+(defn fallback {:t/sig '[:-> nil?]} [] ((partial some identity) [false nil]))
+(defn changed {:t/sig '[:-> int?]} [] ((partial some (fn [x] (inc x))) [2]))
+(defn run-it {:t/sig '[:-> nil?]} [] ((partial run! inc) [1]))
+(defn none {:t/sig '[:-> boolean?]} [] (let [f not-any?] (f false? [true])))
+(defn missing {:t/sig '[:-> boolean?]} [] ((partial not-every? int?) [1]))
+(defn first-id {:t/sig '[:-> int?]} [] (:id (first (:x ((partial group-by :key) [{:key :x :id 1}])))))
+((partial some inc) [])
+((partial run! inc) [])"
+        bad "(defn search {:t/sig '[:-> keyword?]} [] ((partial some :id) [{:id 1}]))
+(defn present {:t/sig '[:-> keyword?]} [] (let [f every?] (f int? [1 2])))
+(defn skip {:t/sig '[:-> keyword?]} [] ((partial some inc) []))
+(defn fallback {:t/sig '[:-> keyword?]} [] ((partial some identity) [false nil]))
+(defn changed {:t/sig '[:-> keyword?]} [] ((partial some (fn [x] (inc x))) [2]))
+((partial some inc) [\"wrong\"])
+((partial some inc) 4)
+((partial some inc) [nil])
+((partial every? inc) [\"wrong\"])
+(defn run-it {:t/sig '[:-> keyword?]} [] ((partial run! inc) [1]))
+(defn none {:t/sig '[:-> keyword?]} [] (let [f not-any?] (f false? [true])))
+(defn missing {:t/sig '[:-> keyword?]} [] ((partial not-every? int?) [1]))
+(defn first-id {:t/sig '[:-> keyword?]} [] (:id (first (:x ((partial group-by :key) [{:key :x :id 1}])))))
+((partial run! inc) [\"wrong\"])
+((partial not-any? inc) [\"wrong\"])
+((partial not-every? inc) [\"wrong\"])
+((partial group-by inc) [\"wrong\"])"
+        opts {:strict-nil true}]
+    (is (empty? (codes (check-source good opts))))
+    (is (= (concat (repeat 5 "TSP2322") ["TSP2345" "TSP2345" "TSP2531" "TSP2345"]
+                   (repeat 4 "TSP2322") (repeat 4 "TSP2345"))
+           (codes (check-source bad opts))))))
+
+(deftest identity-scans-preserve-false-and-stop-at-a-known-position
+  (let [good "(defn d {:t/sig '[:-> nil?]} [] (some identity [false nil]))
+(defn p {:t/sig '[:-> nil?]} [] ((partial some identity) [false nil]))
+(defn a {:t/sig '[:-> nil?]} [] (let [f (partial some identity)] (f [false nil])))
+(defn first-true {:t/sig '[:-> int?]} [] ((partial some identity) [2 \"bad\"]))
+(defn really-false {:t/sig '[:-> false?]} [] ((partial every? identity) [nil 4]))"
+        bad "(defn wrong {:t/sig '[:-> int?]} [] ((partial some identity) [false nil]))
+(defn wrong2 {:t/sig '[:-> string?]} [] ((partial some identity) [2 \"bad\"]))
+(defn shadow {:t/sig '[:-> nil?]} [] (let [identity (constantly 1)] ((partial some identity) [false])))
+(defn wrong3 {:t/sig '[:-> true?]} [] ((partial every? identity) [nil 4]))"
+        opts {:strict-nil true}]
+    (is (empty? (codes (check-source good opts))))
+    (is (= (repeat 4 "TSP2322") (codes (check-source bad opts))))))
+
 (deftest mapcat-flattens-bounded-results-through-partial-and-apply
   (let [good "(defn ids {:t/sig '[:-> int?]} [] (first (mapcat :items [{:items [1 2]}])))
 (defn joined {:t/sig '[:-> int?]} [] (nth ((partial mapcat vector) [1 2] [3 4]) 3))

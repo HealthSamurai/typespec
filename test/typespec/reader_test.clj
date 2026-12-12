@@ -3,6 +3,7 @@
             [clojure.test :refer [deftest is]]
             [rewrite-clj.node :as node]
             [rewrite-clj.parser :as reader]
+            [rewrite-clj.reader :as input]
             [typespec.cancellation :as cancellation]
             [typespec.check :as check]
             [typespec.env :as env]
@@ -148,7 +149,6 @@
                      (try (parse/parse-string "nested.cljc" source)
                           (catch clojure.lang.ExceptionInfo e
                             {:error [(ex-message e) (ex-data e)]}))))]
-    ;; The cancellable path delegates whole forms to rewrite-clj.
     (doseq [[text error?]
             [["(ns x (:require [demo ; alias\r\n :as d]))\r\n[1, ; ]\r\n {:k ::d/key}]" false]
              ["(f [\\] \\; \\) \";[]\"] #{:x :y} #\"[)]\")" false]
@@ -161,7 +161,10 @@
              ["{:x 1 :x 2}" true]]]
       (let [actual (read-one text nil)]
         (is (= error? (contains? actual :error)) text)
-        (is (= (read-one text (constantly false)) actual) text)))))
+        (is (= (read-one text (constantly false)) actual) text)
+        (when-not error?
+          (is (= (#'parse/source-nodes "nested.cljc" (#'parse/read-whole-forms (input/string-reader text)))
+                 actual) text))))))
 
 (deftest source-reader-cancels-without-reporting-a-read-error
   (let [source (str (apply str (repeat 128 "0\n")) "(broken ]")
@@ -173,7 +176,9 @@
                       (parse/parse-string "large.clj" text)
                       nil
                       (catch clojure.lang.ExceptionInfo e (ex-data e)))))]
-    (doseq [text [source comments]]
+    (doseq [text [source comments
+                  (str "(f " (apply str (repeat 96 "[a] ")) "]")
+                  (str "[" (apply str (repeat 96 "; comment\n")) ")")]]
       (reset! checkpoints 0)
       (let [canceled (failure text #(<= 2 (swap! checkpoints inc)))]
         (is (true? (::cancellation/canceled canceled)))

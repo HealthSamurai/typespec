@@ -552,19 +552,25 @@
 
 (declare ^:private read-source-nodes)
 
-(defn- read-collection [input close make-node]
+(defn- read-collection [input close make-node checkpoints]
   (let [row (rt/get-line-number input)
         col (rt/get-column-number input)]
     (reader/next input)
-    (let [children (read-source-nodes input close)]
+    (let [children (read-source-nodes input close checkpoints)]
       (with-meta (make-node children)
         (syntax/->Position (shared-row row) col
                            (shared-row (rt/get-line-number input)) (rt/get-column-number input))))))
 
-(defn- read-source-nodes [input close]
+(defn- read-source-nodes [input close ^longs checkpoints]
   ;; Ordinary collections need no printable separators. Let rewrite-clj
   ;; consume whole reader macros, strings, escapes and prefix forms.
   (loop [forms (transient [])]
+    ;; Count across collection boundaries so one large top-level form
+    ;; remains cancellable even when each nested group has few children.
+    (when checkpoints
+      (let [n (aget checkpoints 0)]
+        (when (zero? (bit-and n 63)) (cancellation/checkpoint!))
+        (aset checkpoints 0 (unchecked-inc n))))
     (let [character (reader/peek input)]
       (cond
         (nil? character) (if close (reader/throw-reader input "Unexpected EOF.") (persistent! forms))
@@ -573,13 +579,13 @@
         (reader/whitespace? character) (do (reader/next input) (recur forms))
         :else
         (let [node (case character
-                     \( (read-collection input \) n/list-node)
-                     \[ (read-collection input \] n/vector-node)
-                     \{ (read-collection input \} n/map-node)
+                     \( (read-collection input \) n/list-node checkpoints)
+                     \[ (read-collection input \] n/vector-node checkpoints)
+                     \{ (read-collection input \} n/map-node checkpoints)
                      (p/parse input))]
           (recur (if (skip-tags (n/tag node)) forms (conj! forms node))))))))
 
-(defn- read-cancellable-source-nodes [input]
+(defn- read-whole-forms [input]
   (loop [forms (transient []), parsed 0]
     (when (zero? (bit-and parsed 63))
       (cancellation/checkpoint!))
@@ -591,19 +597,17 @@
   "Returns {:file :ns :aliases :refers :imports :forms}."
   [file src]
   (let [nodes (try
-                (let [input (reader/string-reader src)]
-                  (if cancellation/*requested?*
-                    (read-cancellable-source-nodes input)
-                    (try
-                      (read-source-nodes input nil)
-                      (catch clojure.lang.ExceptionInfo e
-                        (cancellation/rethrow-if-canceled! e)
-                        ;; Prefix forms at a closing delimiter need the original
-                        ;; reader's delimiter context for the exact error.
-                        (read-cancellable-source-nodes (reader/string-reader src))))))
+                (read-source-nodes (reader/string-reader src) nil
+                                   (when cancellation/*requested?* (long-array 1)))
                 (catch clojure.lang.ExceptionInfo e
                   (cancellation/rethrow-if-canceled! e)
-                  (throw (ex-info (ex-message e) (assoc (ex-data e) ::reader-error true) e))))]
+                  ;; Preserve rewrite-clj's delimiter context on malformed input.
+                  (try
+                    (read-whole-forms (reader/string-reader src))
+                    (catch clojure.lang.ExceptionInfo original
+                      (cancellation/rethrow-if-canceled! original)
+                      (throw (ex-info (ex-message original)
+                                      (assoc (ex-data original) ::reader-error true) original))))))]
     (source-nodes file nodes)))
 
 (defn- ends-before? [node position]

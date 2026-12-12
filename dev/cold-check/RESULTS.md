@@ -1,6 +1,9 @@
 # Cold packaged CLI on Metabase
 
-The default check fell from 28.67 s to 19.62 s (32%) on the same Apple M1.
+See the [965-file adoption check](#adoption-check-on-965-metabase-files)
+for the report changes, editor latency and peak RSS with the POSIX launcher.
+
+In the original 1,966-file study, the default check fell from 28.67 s to 19.62 s (32%) on the same Apple M1.
 Strict nil fell from 30.66 s to 20.57 s (33%). The first target is 10 s.
 Body checking still took 10.14 s in the instrumented run.
 
@@ -3622,3 +3625,177 @@ instrumented ABBA. Without the agent at 256m, default elapsed time was
 7.43 → 7.38 s and strict nil was 7.56 → 7.55 s. Peak RSS was 334 → 336
 and 335 → 334 MiB respectively. The general path remains in use because
 the small process-level difference did not justify duplicating proof rules.
+
+## Adoption check on 965 Metabase files
+
+Compared `70fcc5d` with `6a759da` on the same Apple M1 using Corretto 26.
+The inputs were [Metabase at 6b828bd](https://github.com/metabase/metabase/tree/6b828bd31bf1cdd9875c367ea7d931a76463bac6/src/metabase)
+with the [21 dependency JARs](classpath.txt) and [macro contracts](metabase.edn),
+and the source of data.json 2.5.2. This is a smaller checkout than the
+1,966-file study above. The classpath covers only part of Metabase.
+
+### Report changes
+
+| Input | Mode | Diagnostics | Errors | TSP210-01 | Unknowns without a location | Exit |
+|---|---|---:|---:|---:|---:|---:|
+| Metabase | Default | 9,157 → 9,127 | 258 → 262 | 6,242 → 6,205 | 1,176 → 788 | 1 |
+| Metabase | Strict nil | 10,019 → 9,988 | 1,107 → 1,111 | 6,247 → 6,210 | 1,186 → 798 | 1 |
+| data.json | Default | 48 → 48 | 0 → 0 | 22 → 22 | 0 → 0 | 0 |
+| data.json | Strict nil | 89 → 89 | 41 → 41 | 22 → 22 | 0 → 0 | 1 |
+
+All four original reports matched the initial baseline byte for byte.
+Both builds agreed on every file, read status, trust counter and exit
+code. The default data.json JSON matched exactly. Strict nil added related
+locations to 39 diagnostics without changing their IDs or messages.
+
+On Metabase, more precise schema leaves exposed two possibly nil operands
+in `xrays/automagic_dashboards/comparison.clj:33`, a number passed where a
+nullable integer was expected in `lib/drill_thru/quick_filter.cljc:168`
+and a return contract mismatch in `lib/stage.cljc:383`. These are static
+contract gaps. Two more skipped calls to `metabase.util.i18n/tru` appear
+in both modes. The default run also gained one reflection warning in
+`util/retry.clj:97`, where the partial classpath lacks Resilience4j.
+Its runtime behavior remains unverified.
+
+The unknown summary counts checks with an unknown type or an identified
+origin. Other reasons for TSP210-01 include integer bounds and accumulator
+types. In the default run, 5,887 diagnostics entered this summary. Of
+those, 5,099 had a location across 3,929 origins. The single parameter
+`coll` at `util/performance.cljc:58:4` accounts for 58 checks. To review
+the remaining 788, run `check src/metabase --origin unknown` with the same
+classpath and configuration.
+
+Some diagnostic IDs changed when synthetic thread variables were replaced
+with source expressions. Recheck an accepted revision with the new build
+before adopting a new baseline.
+
+### First text report
+
+Ran the actual `bin/typespec check` launcher in ABBA order with and
+without `--summary` on the final Metabase build. The first table above
+counts diagnostics. This table counts output lines, including notes.
+
+| Mode | Lines | Bytes | Wall s | Peak RSS MiB |
+|---|---:|---:|---:|---:|
+| Default | 14,591 → 67 | 2,068,959 → 5,682 | 7.159 → 7.112 | 326 → 330 |
+| Strict nil | 15,883 → 67 | 2,187,258 → 5,641 | 7.173 → 7.173 | 331 → 327 |
+
+The summary shortens the report. The checker still analyzes all files.
+Both modes printed 22 lines with `--summary --errors-only`. The error,
+`--origin unknown` and `--origin untyped-parameter` counts matched the
+JSON in each mode. A separate project with an accepted baseline and a
+new TSP2345 exited 1 even when `--code TSP330-02` matched zero entries.
+
+### Cold checks
+
+Each pair is one ABBA in fresh JVMs with a warm filesystem cache. The
+tables give median wall time including JSON output, user CPU time and
+process peak RSS. Every run checked the SHA-256 and exit status against
+the corresponding build's reviewed report. Incremental caching was off.
+
+Both builds used `-Xmx384m`, `-XX:+UseParallelGC`, `-XX:ActiveProcessorCount=6`
+and `-XX:TieredStopAtLevel=1` to isolate the code changes.
+
+| Input | Mode | Wall s | User CPU s | Peak RSS MiB |
+|---|---|---:|---:|---:|
+| Metabase | Default | 8.375 → 6.825 | 29.48 → 23.60 | 486 → 401 |
+| Metabase | Strict nil | 8.742 → 6.892 | 30.12 → 24.08 | 483 → 401 |
+| data.json | Default | 1.245 → 1.242 | 1.85 → 1.85 | 202 → 200 |
+| data.json | Strict nil | 1.263 → 1.252 | 1.89 → 1.86 | 206 → 200 |
+
+A separate instrumented Metabase ABBA used the same flags plus
+`-XX:NewRatio=4`, the [allocation counter](README.md) and GC logging.
+Estimated cumulative heap allocation fell from 6.86 to 4.46 GB per
+default check. Median total GC pause time fell from 1.244 to 0.704 s.
+The four runs each included four full collections. Cumulative bytes count
+memory allocated repeatedly over the process lifetime.
+
+The next comparison includes the change in launch settings. The original
+build used JVM defaults. The final build used the `bin/typespec check`
+settings `-Xmx256m -XX:+UseParallelGC -XX:NewRatio=4 -XX:TieredStopAtLevel=1`.
+Both used the host processor count. The driver launches Java directly
+so that it can capture the JVM command and measure each process.
+
+| Input | Mode | Wall s | User CPU s | Peak RSS MiB |
+|---|---|---:|---:|---:|
+| Metabase | Default | 10.387 → 7.395 | 45.66 → 24.86 | 2,247 → 339 |
+| Metabase | Strict nil | 10.154 → 7.381 | 45.85 → 25.51 | 2,171 → 343 |
+| data.json | Default | 1.835 → 1.308 | 6.04 → 1.93 | 279 → 183 |
+| data.json | Strict nil | 1.746 → 1.255 | 5.75 → 1.92 | 269 → 179 |
+
+The 256 MiB limit applies to the Java heap. It excludes native JVM memory.
+Direct `java -jar` invocations still use the caller's JVM settings.
+
+### Launch settings on the final build
+
+With `6a759da` on both sides, changing only JVM defaults to the launcher
+settings above gave the following results. Each pair required byte-for-byte
+JSON equality and identical exit status.
+
+| Input | Mode | Wall s | Peak RSS MiB |
+|---|---|---:|---:|
+| Metabase | Default | 9.855 → 7.296 | 1,077 → 337 |
+| Metabase | Strict nil | 9.630 → 7.351 | 1,215 → 340 |
+| data.json | Default | 1.986 → 1.356 | 266 → 185 |
+| data.json | Strict nil | 1.821 → 1.275 | 268 → 185 |
+
+A separate ABBA with the same launcher settings reduced just the heap
+limit from 256 to 192 MiB. Metabase peak RSS went from 338 to 329 MiB
+and wall time from 7.257 to 7.411 s. Strict nil used 338 then 333 MiB
+and took 7.260 then 7.568 s. The smaller heap saved little resident
+memory and left less headroom. Both nil modes and both data.json runs
+kept identical JSON and exit status.
+
+
+### Editor diagnostics
+
+The [diagnostic pull benchmark](README.md#editor-diagnostics) used a
+384 MiB heap, six active processors, Parallel GC and normal tiered
+compilation. Metabase used `src/metabase/actions/actions.clj` with the
+same partial classpath, without CLI macro contracts. The second input
+was `src/clojure/data/json.clj`. Each JVM initialized the server and made
+seven requests, including an unsaved edit and revert. The edit column
+times the diagnostic request immediately following the change. Repeat
+is the median of the four unchanged requests per JVM across two runs.
+Total sums initialization and seven request round trips per JVM.
+
+| Input | First s | Repeat s | Edit s | Revert s | Total s | Peak RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Metabase | 9.537 → 5.758 | 3.173 → 0.132 | 3.050 → 2.955 | 2.748 → 2.416 | 30.11 → 12.93 | 687 → 531 |
+| data.json | 0.469 → 0.497 | 0.144 → 0.017 | 0.159 → 0.227 | 0.135 → 0.186 | 2.56 → 2.24 | 271 → 248 |
+
+The small file took longer on the first request, edit and revert.
+On Metabase, fresh edits still took nearly three seconds. The repeated
+requests benefit most. Each edit added exactly one probe error. Reverting
+restored the original diagnostics and ID. The two builds' diagnostic
+replies agreed after excluding related locations and derived result IDs.
+The final server advertised five additional capabilities for signature
+help, completion, inlay hints, document highlights and selection ranges.
+
+### Warm checks on 60 generated files
+
+Ran `typespec.bench 7 --components 20` from `dev` against each packaged
+JAR in ABBA order. The JVM settings matched the editor benchmark. Each
+process had five warmup rounds. Values are medians of 14 samples per
+build. Allocations cover the benchmark thread alone.
+
+| Scenario | Wall ms | Thread allocations MB |
+|---|---:|---:|
+| Full check | 68.0 → 63.3 | 66.3 → 47.0 |
+| Populate cache | 146.5 → 148.1 | 67.6 → 48.8 |
+| Reuse all 60 files | 103.6 → 101.8 | 35.9 → 18.7 |
+| Edit provider, recheck two files | 124.8 → 120.4 | 52.5 → 34.8 |
+| Saved hover | 35.2 → 34.1 | 28.5 → 26.8 |
+| Unsaved hover | 32.1 → 37.0 | 28.4 → 26.8 |
+
+The small generated project took longer to read from the incremental
+cache than to check in full. Allocation improvements did not make every
+operation faster. In particular, hover on an unsaved buffer regressed
+by about 5 ms in this comparison.
+
+A separate three-file CLI check used a named `(comp :table :lhs)` in one
+namespace, a consumer in another and an independent file. The initial
+incremental run checked all three and the next reused all three. Changing
+the projected input from `123` to `"orders"` rechecked two files, reused one
+and reported TSP2345. Reverting the edit restored a clean report. Full and
+incremental JSON agreed after removing the incremental counters.

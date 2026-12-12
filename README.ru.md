@@ -89,7 +89,7 @@ Typespec берёт сигнатуры из `s/fdef` и выводит тип р
 
 ```sh
 chmod +x typespec
-./typespec check --root path/to/project src
+./typespec check --root path/to/project src --summary
 ```
 
 Если первым аргументом идёт `check`, скрипт ограничивает кучу 256 МиБ.
@@ -101,7 +101,7 @@ chmod +x typespec
 На любой поддерживаемой платформе можно запустить JAR с настройками JVM по умолчанию.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src
+java -jar typespec.jar check --root path/to/project src --summary
 ```
 
 Передайте каталоги для проверки. Без явных путей Typespec берёт `:paths` из
@@ -110,37 +110,45 @@ java -jar typespec.jar check --root path/to/project src
 указывает, какие части проекта прочитать не удалось.
 Добавьте `--json`, чтобы получить полный список прочитанных файлов.
 
-Для первого запуска на большом проекте удобно сгруппировать диагностики
-по коду. Сначала идут ошибки, затем предупреждения. Для каждого кода
-показаны количество и первый пример с координатами. Уберите `--summary`,
-чтобы увидеть все места.
+В сводке диагностики сгруппированы по коду. Сначала идут ошибки, затем
+предупреждения. Для каждого кода показаны количество и первый пример
+с координатами. На большом проекте можно начать только с групп ошибок.
+Для прямого запуска JAR замените `./typespec` на `java -jar typespec.jar`
+в следующих командах.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src --summary
+./typespec check --root path/to/project src --summary --errors-only
 ```
 
-Чтобы перейти к исправлениям, добавьте `--errors-only` для списка ошибок
+Уберите `--summary`, чтобы увидеть все места. Добавьте `--errors-only` для списка ошибок
 или `--code` для одной группы. Для нескольких групп повторите `--code`.
 Итоговые счётчики и код выхода относятся ко всей проверке.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src --errors-only
-java -jar typespec.jar check --root path/to/project src --code TSP2345
+./typespec check --root path/to/project src --errors-only
+./typespec check --root path/to/project src --code TSP2345
 ```
 
 Для `TSP210-01` флаг `--origin` выбирает одну причину. Используйте
 `--origin unknown`, чтобы увидеть случаи без установленного источника.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src --origin missing-extern
+./typespec check --root path/to/project src --origin missing-extern
 ```
+
+Для повторных локальных проверок попробуйте
+`./typespec check --root path/to/project src --incremental --summary`.
+Кэш сохраняется в `.typespec/check-cache.edn` в корне проекта.
+Замените `--summary` на `--json`, чтобы узнать, сколько файлов проверено
+заново и сколько взято из кэша. На маленьких проектах полная проверка
+с `--no-incremental` может быть быстрее.
 
 В CI оба флага требуют, чтобы проверка нашла исходники и прочитала все
 настроенные входы. JSON содержит полный список файлов, отдельные диагностики,
 сгруппированные причины неизвестных типов и сводку вызовов макросов из `TSP7031`.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src \
+./typespec check --root path/to/project src \
   --require-sources --require-complete-sources --json
 ```
 
@@ -149,10 +157,10 @@ java -jar typespec.jar check --root path/to/project src \
 [Формат отчёта и коды выхода](docs/reference.md#8-cli-and-json-for-agents)
 
 На Corretto 26 параметры скрипта снизили пиковый RSS при проверке 965 файлов
-Metabase с 1 223–1 227 до 345–351 МиБ. Время проверки в двух режимах
-обработки `nil` сократилось с 9,7–9,9 до 7,6–7,7 секунды. RSS включает
-память за пределами кучи Java.
-[Замеры и параметры JVM](dev/cold-check/RESULTS.md#posix-launcher-settings)
+Metabase с 1 077–1 215 до 337–340 МиБ на одном и том же JAR. Время проверки
+в двух режимах обработки `nil` сократилось с 9,6–9,9 до 7,3–7,4 секунды.
+RSS включает память за пределами кучи Java.
+[Замеры и параметры JVM](dev/cold-check/RESULTS.md#launch-settings-on-the-final-build)
 · [Более крупная версия Metabase](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
 
 По примечаниям к `TSP210-01` можно найти параметр без типа, вызов зависимости
@@ -163,14 +171,28 @@ Vars и пропущенные макросы затрагивают неско�
 макросов описываются через `:macro-contracts`. [Настройка](docs/reference.md#7-configuration)
 
 Чтобы проверить Java-типы и декларации из зависимостей проекта, запустите
-команду из проекта с его classpath.
+скрипт из проекта с его classpath.
 
 ```sh
-java -cp "/path/to/typespec.jar:$(clojure -Spath)" typespec.main check
+TYPESPEC_CLASSPATH="$(clojure -Spath)" /path/to/typespec check --summary
 ```
 
-Пререлиз обновляется после успешной сборки текущего `main`. Локальная
-команда `clojure -T:build uber` собирает `target/typespec.jar`.
+Выполняйте команду в каталоге приложения. Если в его classpath уже есть
+Typespec, подключение отдельного JAR может продублировать встроенные
+декларации. В репозитории Typespec используйте команду ниже без
+`TYPESPEC_CLASSPATH`.
+
+Пререлиз обновляется после успешной сборки текущего `main`. Чтобы собрать
+JAR локально и проверить демо, выполните в корне репозитория две команды.
+
+```sh
+clojure -T:build uber
+TYPESPEC_JAR=target/typespec.jar bin/typespec check --root demo --summary
+```
+
+В демо специально оставлены ошибки. Проверка прочитает семь файлов
+и завершится с кодом 1.
+Команды можно запускать и из исходников.
 
 ```
 git clone https://github.com/HealthSamurai/typespec && cd typespec

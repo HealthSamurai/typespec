@@ -89,7 +89,7 @@ into the same directory. Verify both SHA-256 checksums against the release notes
 
 ```sh
 chmod +x typespec
-./typespec check --root path/to/project src
+./typespec check --root path/to/project src --summary
 ```
 
 The launcher limits the heap to 256 MiB when the first argument is `check`.
@@ -100,7 +100,7 @@ commands default to 384 MiB and keep tiered compilation for editor sessions.
 On any supported platform you can also run the JAR directly using the JVM defaults.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src
+java -jar typespec.jar check --root path/to/project src --summary
 ```
 
 Pass the source directories you want to check. With no paths, Typespec uses
@@ -108,46 +108,54 @@ Pass the source directories you want to check. With no paths, Typespec uses
 many `.clj` and `.cljc` files were found and read. It lists up to five files
 read and identifies input gaps. Add `--json` for the complete file list.
 
-For a first pass on a large project, group diagnostics by code. The summary
-shows errors first, with a count and a source example for each group.
-Omit `--summary` to see every location.
+The summary groups diagnostics by code and shows errors first, with a count
+and a source example for each group. On a large project, start with the
+error groups alone. If you run the JAR directly, replace `./typespec` with
+`java -jar typespec.jar` in the following commands.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src --summary
+./typespec check --root path/to/project src --summary --errors-only
 ```
 
-For the next pass, use `--errors-only` to list errors or `--code` to
+Omit `--summary` to see every location. Use `--errors-only` to list errors or `--code` to
 inspect one group. Repeat `--code` for multiple groups. The totals and
 exit status always describe the full check.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src --errors-only
-java -jar typespec.jar check --root path/to/project src --code TSP2345
+./typespec check --root path/to/project src --errors-only
+./typespec check --root path/to/project src --code TSP2345
 ```
 
 For `TSP210-01`, use `--origin` to focus on one cause. Try `--origin unknown`
 for cases with no reliable source.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src --origin missing-extern
+./typespec check --root path/to/project src --origin missing-extern
 ```
+
+For repeated local checks, try
+`./typespec check --root path/to/project src --incremental --summary`.
+This writes `.typespec/check-cache.edn` under
+the project root. Use `--json` in place of `--summary` to see how many
+files were checked and reused. Small projects can be faster with
+`--no-incremental`.
 
 For CI, require both a nonempty scan and readable inputs. The JSON report
 contains the full source inventory, individual diagnostics, grouped unknown
 origins, and a summary of macro calls reported as skipped by `TSP7031`.
 
 ```sh
-java -jar typespec.jar check --root path/to/project src \
+./typespec check --root path/to/project src \
   --require-sources --require-complete-sources --json
 ```
 
 For an intentionally empty check, use `:paths []` in `typespec.edn` and run
 `check` with the default source options. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
-On Corretto 26, the launcher settings reduced peak RSS from 1,223–1,227
-to 345–351 MiB for a 965-file Metabase check and cut wall time from
-9.7–9.9 to 7.6–7.7 seconds across the two nil modes. RSS includes memory
-outside the Java heap. [Measurements and JVM settings](dev/cold-check/RESULTS.md#posix-launcher-settings)
+On Corretto 26, the launcher settings reduced peak RSS from 1,077–1,215
+to 337–340 MiB for a 965-file Metabase check with the same JAR. Wall time
+fell from 9.6–9.9 to 7.3–7.4 seconds across the two nil modes. RSS includes
+memory outside the Java heap. [Measurements and JVM settings](dev/cold-check/RESULTS.md#launch-settings-on-the-final-build)
 · [Larger Metabase checkout](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
 
 Use the origin notes on `TSP210-01` to find where a parameter needs a type,
@@ -158,14 +166,29 @@ with `:externs` or `:extern-resources`, and supported macro forms with
 `:macro-contracts`. [Configuration](docs/reference.md#7-configuration)
 
 For Java types and declaration resources supplied by a Clojure CLI project's
-dependencies, run from that project with its classpath.
+dependencies, use the launcher from that project with its classpath.
 
 ```sh
-java -cp "/path/to/typespec.jar:$(clojure -Spath)" typespec.main check
+TYPESPEC_CLASSPATH="$(clojure -Spath)" /path/to/typespec check --summary
 ```
 
+Run this in the application directory. If its classpath already includes
+Typespec, adding the standalone JAR can load duplicate core declarations.
+When working in the Typespec checkout, use the local build command below
+without `TYPESPEC_CLASSPATH`.
+
 The preview is published after the current `main` build passes. To build the same standalone
-JAR locally, run `clojure -T:build uber` and use `target/typespec.jar`.
+JAR locally and try the launcher from this checkout, run the following
+commands from the repository root.
+
+```sh
+clojure -T:build uber
+TYPESPEC_JAR=target/typespec.jar bin/typespec check --root demo --summary
+```
+
+The demo contains intentional errors. This check reads seven files and exits
+with status 1.
+You can also run the commands from source.
 
 ```
 git clone https://github.com/HealthSamurai/typespec && cd typespec

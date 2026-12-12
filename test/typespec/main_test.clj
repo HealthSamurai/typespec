@@ -2946,3 +2946,36 @@
     (is (= [(second ds)] (select "a.clj:2:3")))
     (is (= [(last ds)] (select "classpath:spec/api.json:2:3")))
     (is (empty? (select "spec/api.json:2:3")))))
+
+(deftest check-ignore-audit-keeps-hidden-findings-separate
+  (let [root (.toFile (Files/createTempDirectory "typespec-ignore-cli" (make-array FileAttribute 0)))
+        run (fn [source & flags]
+              (let [[opts args] (#'main/parse-args (into ["--stdin" "sample.clj"] flags))
+                    input (ByteArrayInputStream. (.getBytes ^String source StandardCharsets/UTF_8))
+                    status (volatile! nil)
+                    out (with-out-str (vreset! status (#'main/check-cli root args opts {} input)))]
+                [@status out]))
+        source "(ns sample)\n#_(t/ignore TSP2345 \"legacy\") (inc :bad)"
+        decoded #(json/read-str (second %) :key-fn keyword)]
+    (try
+      (.mkdir (io/file root "src"))
+      (let [plain (run source "--json")
+            audited (run source "--json" "--audit-ignores")
+            sarif (run source "--sarif" "--audit-ignores")
+            audit (:ignore-audit (decoded audited))]
+        (is (= 0 (first plain) (first audited) (first sarif)))
+        (is (= (decoded plain) (dissoc (decoded audited) :ignore-audit)))
+        (is (= 1 (:used audit) (:directives audit) (get-in (decoded plain) [:trust :ignore])))
+        (is (= "TSP2345" (get-in audit [:suppressed 0 :diagnostic :code])))
+        (is (= "legacy" (get-in audit [:suppressed 0 :directive :reason])))
+        (is (= audit (get-in (decoded sarif) [:runs 0 :properties :ignore-audit])))
+        (is (empty? (get-in (decoded sarif) [:runs 0 :results]))))
+      (let [[status text] (run source "--summary" "--audit-ignores")]
+        (is (= 0 status))
+        (is (str/includes? text "0 error(s), 0 warning(s)"))
+        (is (re-find #"(?s)Suppressed by t/ignore.*sample.clj:2:\d+  TSP2345" text))
+        (is (not (str/includes? (second (run source "--audit-ignores" "--code" "TSP2531")) "TSP2345"))))
+      (is (= 1 (first (run (str source "\n(inc :bad)") "--audit-ignores" "--summary"))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--audit-ignores"
+                            (#'main/dispatch-command {:audit-ignores true} "coverage" [])))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))

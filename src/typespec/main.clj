@@ -1223,6 +1223,7 @@
           "--effects" (recur (rest args) (assoc opts :effects true) rest-args)
           "--trust" (recur (rest args) (assoc opts :coverage-trust true) rest-args)
           "--show-suppressed-warnings" (recur (rest args) (assoc opts :suppress-warnings {}) rest-args)
+          "--audit-ignores" (recur (rest args) (assoc opts :audit-ignores true) rest-args)
           "--root" (recur (drop 2 args) (assoc opts :root (option-value args)) rest-args)
           "--config" (recur (drop 2 args) (assoc opts :config-file (option-value args)) rest-args)
           (if (option? a)
@@ -1465,6 +1466,17 @@
                               (collect #(render (assoc % :related (diagnostic-notes %))) entries)))
               [:runs 0 :properties] properties)))
 
+(defn- print-ignored-diagnostics [audit opts]
+  (let [hidden (select-text-diagnostics (map :diagnostic (:suppressed audit)) opts)]
+    (when (seq hidden)
+      (println "Suppressed by t/ignore. Excluded from visible totals.")
+      (doseq [d (take 5 (concat (filter #(= :error (:severity %)) hidden)
+                                (remove #(= :error (:severity %)) hidden)))]
+        (println (str "  " (format-diag d))))
+      (when (> (count hidden) 5)
+        (println (format "  %d more. See --audit-ignores --json for all directives and reasons."
+                         (- (count hidden) 5)))))))
+
 (defn- check-and-print [root paths opts copts]
   (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true ::require-utf8 true)
                                     (:json opts) (assoc ::capture-sources true)))
@@ -1487,7 +1499,10 @@
                  :else 0)]
     (cond
       (:json opts) (write-json-line! (build-check-report res json-array))
-      (:sarif opts) (write-json-line! (check-sarif root status res json-array))
+      (:sarif opts) (write-json-line!
+                     (cond-> (check-sarif root status res json-array)
+                       (and (:audit-ignores opts) audit)
+                       (assoc-in [:runs 0 :properties :ignore-audit] (ignore-audit->json audit))))
       :else
       (let [filtered? (or (:errors-only opts) (:codes opts) (:origins opts) (:focus opts) (:related-sites opts))
             selected (if filtered? (select-text-diagnostics ds (assoc opts :root root)) ds)]
@@ -1508,6 +1523,7 @@
                                   (count (:suppressed audit)) (:used audit))))))
         (print-source-coverage (:source-coverage res))
         (when (:summary opts) (print-diagnostic-summary selected filtered?))
+        (when (:audit-ignores opts) (print-ignored-diagnostics audit (assoc opts :root root)))
         (when-let [summary (unknown-summary selected)] (print-unknown-summary summary))
         (when-let [macros (macro-coverage selected)] (print-macro-coverage macros))
         (doseq [{:keys [namespace mode status]} scopes]
@@ -1563,6 +1579,7 @@
       (throw (ex-info "check --stdin requires a .clj or .cljc file name" {::usage-error true})))
     (check-and-print root paths opts
                      (cond-> (assoc copts ::cli-report true)
+                       (:audit-ignores opts) (assoc :audit-ignores true)
                        stdin? (assoc ::source-buffers {file (edits/source-snapshot (.readAllBytes input))})))))
 
 (defn- type-at-report [root paths opts file row col]
@@ -1935,6 +1952,8 @@
     (throw (ex-info "--require-sources is supported by check" {::usage-error true})))
   (when (and (:require-complete-sources opts) (not= "check" cmd))
     (throw (ex-info "--require-complete-sources is supported by check" {::usage-error true})))
+  (when (and (:audit-ignores opts) (not= "check" cmd))
+    (throw (ex-info "--audit-ignores is supported by check" {::usage-error true})))
   (when (and (:config-file opts)
              (not (#{"check" "baseline" "coverage" "fix" "type-at" "contracts" "sig" "emit"} cmd)))
     (throw (ex-info (str cmd " does not accept --config") {::usage-error true})))
@@ -2026,7 +2045,7 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
+  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings] [--audit-ignores]")
   (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")

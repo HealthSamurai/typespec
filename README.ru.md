@@ -161,6 +161,12 @@ java -jar typespec.jar check --root path/to/project src --summary
 ./typespec check --root path/to/project src --origin missing-extern
 ```
 
+Если в строке `Trust` счётчик `ignore` больше нуля, посмотрите, что скрывают
+директивы. Команда `./typespec check --root path/to/project src --summary --audit-ignores`
+отдельно покажет до пяти подавленных диагностик, начиная с ошибок.
+Замените `--summary` на `--json`, чтобы увидеть их все вместе с причинами
+из исходного кода. Аудит сохраняет код выхода проверки.
+
 Для повторных локальных проверок попробуйте
 `./typespec check --root path/to/project src --incremental --summary`.
 Кэш сохраняется в `.typespec/check-cache.edn` в корне проекта.

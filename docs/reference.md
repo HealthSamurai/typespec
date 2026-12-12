@@ -464,6 +464,15 @@ produces `TSP830-02`. With `:audit-ignores true`, the check summary counts
 local suppressions and the JSON output includes the original diagnostics,
 their directive ranges, and reasons in `ignore-audit`.
 
+For a one-off review, run `typespec check src --summary --audit-ignores`.
+The text report shows up to five suppressed diagnostics, errors first.
+Text filters such as `--focus` also select these examples. The suppression
+count covers the full check. With this flag, JSON includes the complete
+`ignore-audit` and SARIF stores it under `runs[0].properties.ignore-audit`.
+Suppressed findings stay outside the visible diagnostics, SARIF results
+and error totals. The flag leaves the baseline policy and exit status
+unchanged. It applies only to `check`.
+
 `#_(t/const) [:active :pending]` preserves literal element types.
 `#_(t/satisfies ::patient) patient` checks compatibility and preserves the
 type of `patient`. These directives add no trust entries.

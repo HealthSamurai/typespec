@@ -6,14 +6,40 @@ Nothing in it was written specially for Typespec, except three `#_(t/...)` comme
 
 ```
 cd ..                                   # the repository root
-clojure -M:check check --root demo      # 27 errors, 3 warnings
+clojure -M:check check --root demo      # 26 errors, 6 warnings
 clojure -M:check check --root demo --json
 clojure -M:check sig clinic.billing --root demo
 clojure -M:check type-at src/clinic/patients.clj:57:9 --root demo
 clojure -M:test                         # compares the output with expected.txt
 ```
 
-The expected output is in [expected.txt](expected.txt).
+The expected diagnostic lines are in [expected.txt](expected.txt).
+The full check reads seven files and exits with status 1.
+
+To investigate a single issue, narrow the report to the two nullable
+values in `patients.clj`. The first call reads an optional name. The
+second passes the result of a lookup straight to `greeting`.
+
+```sh
+clojure -M:check check --root demo --focus src/clinic/patients.clj --code TSP2531
+clojure -M:check type-at src/clinic/patients.clj:57:9 --root demo
+clojure -M:check type-at src/clinic/patients.clj:59:17 --root demo
+```
+
+The two type queries show how `greet-or-default` handles a missing patient.
+At the binding the type is `(s/nilable :clinic/patient)`. Inside the
+truthy branch it is `:clinic/patient`.
+
+To see what the two broad ignores hide, run the following command.
+
+```sh
+clojure -M:check check --root demo --focus src/clinic/legacy.clj --summary --audit-ignores
+```
+
+The file has no visible diagnostics. Both directives hide warnings about
+the untyped `db` parameter. The first also hides the invalid numeric ID.
+Change the second directive to `#_(t/ignore TSP2345 "was needed before the fix")`
+to see both the unused directive warning and the compatibility warning.
 
 | File | What it shows |
 |---|---|
@@ -22,7 +48,7 @@ The expected output is in [expected.txt](expected.txt).
 | `billing.clj` | map literals, collections, `get-in` paths, types read from `:pre` |
 | `export.clj` | type hints as signatures, Java interop, reflection warnings with a ready fix |
 | `intake.clj` | Clojure 1.13 destructuring: `:keys!`, required keyword arguments, `:missing` |
-| `legacy.clj` | escape hatches: `#_(t/cast ...)`, `#_(t/ignore "reason")`, and an unused ignore |
+| `legacy.clj` | a cast and two broad ignores that hide diagnostics |
 | `unresolved.clj` | names that do not exist |
 
 ## What the same code does without Typespec
@@ -53,7 +79,7 @@ Every namespace except `unresolved.clj` loads without errors on Clojure 1.13.0-a
 | 20 | `:keys!` under an optional key | `IllegalArgumentException: Missing required key` | `TSP2741` |
 | 21 | a required keyword argument is missing | `IllegalArgumentException: Missing required key` | `TSP2741` |
 | 22 | `:missing` is bound but not checked | returns `"Welcome,  <a@b.c>"` | `TSP2531` ×2 |
-| 23 | an ignore that ignores nothing | — | `TSP2578` |
+| 23 | a broad ignore left after fixing the ID | hides a warning about `db` | `TSP210-01` in the ignore audit |
 | — | `str/uppercase`, `patients/find-patients` | the namespace does not compile | `TSP2305`, with a suggestion |
 
 Eight of the 23 fail silently: the code returns a wrong value and nothing is thrown.

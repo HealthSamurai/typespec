@@ -157,6 +157,12 @@ for cases with no reliable source.
 ./typespec check --root path/to/project src --origin missing-extern
 ```
 
+If the trust counters show any `ignore` directives, review what they hide
+with `./typespec check --root path/to/project src --summary --audit-ignores`.
+This lists up to five suppressed diagnostics separately, errors first.
+Use `--json` in place of `--summary` for all suppressed diagnostics and
+the reasons given in the source. The audit leaves the exit status unchanged.
+
 For repeated local checks, try
 `./typespec check --root path/to/project src --incremental --summary`.
 This writes `.typespec/check-cache.edn` under

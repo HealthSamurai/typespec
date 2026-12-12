@@ -1440,7 +1440,9 @@
                            :range {:start [9 25] :end [9 36]}}
         diagnostics (diagnose source)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
-    (is (= [key-origin key-origin expression-origin {:reason :unknown}
+    (is (= [key-origin key-origin expression-origin
+            {:reason :unknown-parameter-contract :file "example.clj" :symbol "default"
+             :range {:start [10 62] :end [10 69]}}
             {:reason :unknown-parameter-contract :file "example.clj" :symbol "source"
              :range {:start [12 54] :end [12 60]}}]
            (mapv :unknown-origin diagnostics)))
@@ -1474,7 +1476,9 @@
                            :range {:start [8 23] :end [8 32]}}
         diagnostics (diagnose source)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
-    (is (= [index-origin index-origin expression-origin {:reason :unknown}
+    (is (= [index-origin index-origin expression-origin
+            {:reason :unknown-parameter-contract :file "example.clj" :symbol "default"
+             :range {:start [9 60] :end [9 67]}}
             {:reason :unknown-parameter-contract :file "example.clj" :symbol "grid"
              :range {:start [11 51] :end [11 55]}}]
            (mapv :unknown-origin diagnostics)))
@@ -2021,3 +2025,22 @@
 (def missing 1)
 (let [n missing] (inc n) (dec n))
 (let [topic :ok] (name topic))")))))
+
+(deftest nested-branches-preserve-only-a-unique-unknown-location
+  (let [source "(ns sample (:require [vendor.util :as v]))
+(defn f [x y p q]
+  (inc (if p x (if q 1 2)))
+  (inc (if p (if q 1 2) x))
+  (inc (if p (v/read) (if q 1 2)))
+  (inc (or x (if q 1 2)))
+  (inc (if p x (if q 1 y)))
+  (inc (if p 3 (if q 1 2))))"
+        file (parse/parse-string "sample.clj" source)]
+    (doseq [strict-nil [true false]]
+      (let [ds (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil}))]
+        (is (= (repeat 5 "TSP210-01") (map :code ds)))
+        (is (= [[3 :untyped-parameter 2] [4 :untyped-parameter 2] [5 :missing-extern 5]
+                [6 :untyped-parameter 2] [7 nil nil]]
+               (mapv (fn [{:keys [pos unknown-origin]}]
+                       [(:row pos) (:reason unknown-origin) (get-in unknown-origin [:pos :row])]) ds))
+            (pr-str ds))))))

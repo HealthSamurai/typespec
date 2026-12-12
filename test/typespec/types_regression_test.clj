@@ -368,3 +368,15 @@
       (doseq [left inputs right inputs]
         (is (= (pr-str (#'t/normalize-union [left right]))
                (pr-str (t/union left right))) (pr-str [left right]))))))
+
+(deftest a-concrete-union-does-not-hide-a-single-unknown-source
+  (let [source {:reason :untyped-parameter :symbol "x"}
+        x (t/with-unknown-source t/unknown source)
+        y (t/with-unknown-source t/unknown (assoc source :symbol "y"))
+        known (t/union int-t string-t)]
+    (doseq [join [(t/union x known) (t/union known x) (t/union x known x)]]
+      (is (= t/unknown join))
+      (is (= source (t/unknown-source join))))
+    (doseq [other [y t/unknown (t/union known (t/ref-t :missing/key))
+                   {:t :union :types [int-t y]} {:t :union :types [int-t t/unknown]}]]
+      (is (nil? (t/unknown-source (t/union known x other)))))))

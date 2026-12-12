@@ -175,6 +175,16 @@
       (assoc result :array-length lower)
       (length/with-bounds result lower upper))))
 
+(defn- compatible-unknown-source? [source input]
+  (case (:t input)
+    :unknown (= source (unknown-source input))
+    ;; A previously checked branch may itself have several alternatives.
+    ;; Only accept a flat union with no competing or unresolved source.
+    :union (and (not (unknown-source input))
+                (every? #(not (or (#{:unknown :any :ref :union} (:t %)) (unknown-source %)))
+                        (:types input)))
+    true))
+
 (defn- carry-union-metadata [result inputs nullable?]
   (let [collect-origins? (#{:unknown :any} (:t result))]
     (loop [remaining (seq inputs), trusted nil, origins nil, source nil, unchecked? false]
@@ -189,7 +199,7 @@
         (cond-> (with-assumption result trusted)
           origins (vary-meta assoc ::unknown-origins origins)
           (and source (= :unknown (:t result))
-               (every? #(case (:t %) :unknown (= source (unknown-source %)) :union false true) inputs))
+               (every? #(compatible-unknown-source? source %) inputs))
           (with-unknown-source source)
           (and nullable? (not (#{:any :unknown :nil :never} (:t result)))) (assoc :platform true)
           unchecked? (vary-meta assoc ::unchecked-contract true))))))

@@ -769,7 +769,7 @@
           (str (when (some? (:schema-pointer d)) (str " (JSON pointer #" (:schema-pointer d) ")"))
                (when (= :warning (:severity d)) "  [warning]"))))
 
-(defn- unknown-description [{:keys [reason symbol]}]
+(defn- known-origin-description [{:keys [reason symbol]}]
   (case reason
     :unresolved-malli-schema (str "the checker could not resolve this Malli schema" (when symbol (str " (" symbol ")")))
     :malli-schema-reading-disabled "the macro contract does not enable :read-schemas?"
@@ -790,6 +790,8 @@
     :loop-analysis-budget "the checker reached its iteration limit while inferring this loop"
     :unchecked-transducer-invocation "the checker has no result type for this indirect transducer call"
     :unknown-keyword-receiver (str "the type of the value passed to keyword " symbol " is unknown")
+    :unresolved-map-selection (str "the checker could not determine which keys select-keys retains"
+                                   (when symbol (str " from selector " symbol)))
     :unresolved-map-path-key "the checker could not resolve this computed map key"
     :unresolved-vector-path-index "the checker could not resolve this computed index in the vector lookup path"
     :java-object-parameter (str "the JVM parameter " symbol " is declared as Object")
@@ -814,7 +816,12 @@
     :missing-contract (str "no callable type is available for " symbol)
     :unresolved-value (str "the checker could not resolve the value of " symbol " here")
     :unresolved-call (str "call to " symbol " could not be resolved")
-    :unsupported-macro (str "the body of macro " symbol " was skipped")))
+    :unsupported-macro (str "the body of macro " symbol " was skipped")
+    nil))
+
+(defn- unknown-description [{:keys [reason] :as origin}]
+  (or (known-origin-description origin)
+      (str "the type could not be determined here" (when reason (str " (" (name reason) ")")))))
 
 (defn- diagnostic-notes [diagnostic]
   (cond-> (vec (:related diagnostic))
@@ -1024,6 +1031,13 @@
           "--json" (recur (rest args) (assoc opts :json true) rest-args)
           "--sarif" (recur (rest args) (assoc opts :sarif true) rest-args)
           "--errors-only" (recur (rest args) (assoc opts :errors-only true) rest-args)
+          "--origin" (let [value (option-value args)
+                          reason (when (re-matches #"[a-z]+(?:-[a-z]+)*" value) (keyword value))]
+                      (when-not (or (= :unknown reason) (known-origin-description {:reason reason}))
+                        (throw (ex-info (str "--origin expects a TSP210-01 origin such as untyped-parameter, "
+                                             "missing-extern or unknown, got " value)
+                                        {::usage-error true})))
+                      (recur (drop 2 args) (update opts :origins (fnil conj #{}) reason) rest-args))
           "--code" (let [code (option-value args)]
                      (when-not (re-matches #"TSP(?:[0-9]{4}|[0-9]{3}-[0-9]{2})" code)
                        (throw (ex-info "--code expects a diagnostic code such as TSP2345 or TSP210-01"
@@ -1185,9 +1199,10 @@
                "Run without --summary to see every matching diagnostic."
                "Run without --summary to see every diagnostic."))))
 
-(defn- select-text-diagnostics [ds {:keys [errors-only codes]}]
+(defn- select-text-diagnostics [ds {:keys [errors-only codes origins]}]
   (filterv #(and (or (not errors-only) (= :error (:severity %)))
-                 (or (nil? codes) (contains? codes (:code %))))
+                 (or (nil? codes) (contains? codes (:code %)))
+                 (or (nil? origins) (contains? origins (:reason (diagnostic-unknown-origin %)))))
            ds))
 
 (defn- check-sarif [root status res]
@@ -1227,7 +1242,7 @@
                      (.flush out))
       (:sarif opts) (println (json/write-str (check-sarif root status res)))
       :else
-      (let [filtered? (or (:errors-only opts) (:codes opts))
+      (let [filtered? (or (:errors-only opts) (:codes opts) (:origins opts))
             selected (if filtered? (select-text-diagnostics ds opts) ds)]
         (when filtered?
           (println (format "Matched %d of %d diagnostic(s). Totals and exit status cover the full check."
@@ -1598,7 +1613,7 @@
                                             file line column))})))
 
 (defn- dispatch-command [opts cmd more]
-  (doseq [[key flag] [[:summary "--summary"] [:errors-only "--errors-only"] [:codes "--code"]]
+  (doseq [[key flag] [[:summary "--summary"] [:errors-only "--errors-only"] [:codes "--code"] [:origins "--origin"]]
           :when (get opts key)]
     (when-not (= "check" cmd)
       (throw (ex-info (str flag " is supported by check") {::usage-error true})))
@@ -1706,8 +1721,8 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--errors-only] [--code CODE] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
-  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--errors-only] [--code CODE] [--root dir]")
+  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

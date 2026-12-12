@@ -103,6 +103,22 @@
         (is (str/includes? text "2 error(s), 1 warning(s)."))
         (is (str/includes? text "Sources complete. Found 1, read 1."))
         (is (not (re-find #"Unknown types|by code|TSP" text))))
+      (let [[status text] (run valid "--origin" "untyped-parameter")]
+        (is (= 0 status))
+        (is (str/includes? text "Matched 1 of 1"))
+        (is (str/includes? text "parameter x has no type")))
+      (let [mixed (str invalid "\n(inc missing)\n(defn g [flag x y] (inc (if flag x y)))")
+            [status text] (run mixed "--origin" "unknown" "--origin" "unresolved-value"
+                               "--origin" "unknown" "--code" "TSP210-01")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 2 of 5"))
+        (is (str/includes? text "could not resolve the value of missing"))
+        (is (str/includes? text "1 diagnostic(s) with unknown origin"))
+        (is (not (str/includes? text "parameter x has no type"))))
+      (let [[status text] (run invalid "--summary" "--errors-only" "--origin" "untyped-parameter")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 0 of 3"))
+        (is (str/includes? text "2 error(s), 1 warning(s).")))
       (let [[status text] (run invalid "--summary" "--errors-only")]
         (is (= 1 status))
         (is (str/includes? text "Errors by code"))
@@ -112,9 +128,11 @@
 (deftest diagnostic-selection-requires-valid-codes-and-check-text-output
   (doseq [args [["--code"] ["--code" "--summary"] ["--code" "TSP"] ["--code" "TSP210-01x"]]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--code" (#'main/parse-args args))))
-  (doseq [flags [["--errors-only"] ["--code" "TSP2345"]]
+  (doseq [args [["--origin"] ["--origin" "--summary"] ["--origin" "untyped-param"] ["--origin" ":unknown"]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--origin" (#'main/parse-args args))))
+  (doseq [flags [["--errors-only"] ["--code" "TSP2345"] ["--origin" "missing-extern"]]
           [cmd format] [["coverage" {}] ["check" {:json true}] ["check" {:sarif true}]]]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code|--origin"
                           (#'main/dispatch-command (merge (first (#'main/parse-args flags)) format) cmd [])))))
 
 (deftest check-summary-rejects-conflicting-output-modes
@@ -2098,3 +2116,17 @@
           (doseq [^bytes chunk payload] (.write out chunk))
           (is (= [(assoc manifest :body-size (inc (count (pr-str body)))) body]
                  (mapv clojure.edn/read-string (str/split-lines (.toString out "UTF-8"))))))))))
+
+(deftest origin-filter-and-renderer-cover-computed-key-selections
+  (let [source "(ns selection (:require [clojure.spec.alpha :as s]))
+(defn numbers {:t/sig '[(s/map-of keyword? int?) :-> int?]} [x] (count x))
+(defn open-selector {:t/sig '[(s/coll-of keyword? :kind vector?) :-> int?]} [ks]
+  (numbers (select-keys {:n 1} ks)))
+(defn closed-selector [] (numbers (select-keys {:n 1} [:n])))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "selection.clj" source)] {}))
+        [opts] (#'main/parse-args ["--origin" "unresolved-map-selection"])]
+    (is (= 1 (count ds)))
+    (is (= ds (#'main/select-text-diagnostics ds opts)))
+    (is (str/includes? (main/format-diagnostic (first ds)) "which keys select-keys retains from selector ks"))
+    (is (str/includes? (main/format-diagnostic (assoc-in (first ds) [:unknown-origin :reason] :future-origin))
+                       "the type could not be determined here (future-origin)"))))

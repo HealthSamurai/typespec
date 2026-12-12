@@ -560,14 +560,18 @@ all three for the full text report.
 
 For text output, `--errors-only` selects errors and `--code CODE` selects an
 exact diagnostic code. Repeat `--code` to select any of several codes.
-Combining them selects errors with one of the requested codes. These options
+For `TSP210-01`, `--origin REASON` selects an exact `unknown-origin.reason`.
+For example, `--origin missing-extern --origin missing-extern-var` selects
+external calls and Var reads without declarations. Use `--origin unknown`
+for checks with no reliable source. Repeat the option to include any of
+several reasons. Other filters apply to the resulting set. These options
 also work with `--summary` and `--stdin`. The selected diagnostics determine
 the examples, unknown origins and skipped macro groups shown. The report
 includes the number of matches even when zero. Totals, source coverage,
 trust counters, baseline comparisons and exit status still cover the
 full check. For example, `check src --code TSP210-01` can show only
 warnings and exit 1 because another code reported an error. JSON and SARIF
-require the full diagnostic list and reject both display filters.
+require the full diagnostic list and reject these display filters.
 
 When a visible `TSP7031` reports a macro call whose body was skipped,
 `skipped-macro` identifies the qualified macro on the diagnostic.

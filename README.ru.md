@@ -128,6 +128,13 @@ java -jar typespec.jar check --root path/to/project src --errors-only
 java -jar typespec.jar check --root path/to/project src --code TSP2345
 ```
 
+Для `TSP210-01` флаг `--origin` выбирает одну причину. Используйте
+`--origin unknown`, чтобы увидеть случаи без установленного источника.
+
+```sh
+java -jar typespec.jar check --root path/to/project src --origin missing-extern
+```
+
 В CI оба флага требуют, чтобы проверка нашла исходники и прочитала все
 настроенные входы. JSON содержит полный список файлов, отдельные диагностики,
 сгруппированные причины неизвестных типов и сводку вызовов макросов из `TSP7031`.

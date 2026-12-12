@@ -125,6 +125,13 @@ java -jar typespec.jar check --root path/to/project src --errors-only
 java -jar typespec.jar check --root path/to/project src --code TSP2345
 ```
 
+For `TSP210-01`, use `--origin` to focus on one cause. Try `--origin unknown`
+for cases with no reliable source.
+
+```sh
+java -jar typespec.jar check --root path/to/project src --origin missing-extern
+```
+
 For CI, require both a nonempty scan and readable inputs. The JSON report
 contains the full source inventory, individual diagnostics, grouped unknown
 origins, and a summary of macro calls reported as skipped by `TSP7031`.

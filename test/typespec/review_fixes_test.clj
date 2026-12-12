@@ -13,7 +13,7 @@
    (s/def ::nick (s/nilable string?))
    (s/def ::item (s/keys :req-un [::title]))
    (s/def ::user (s/keys :req-un [::title ::nick]))
-   (defn unk [x] x)
+   (defn unk {:t/sig '[any? :-> t/unknown]} [x] x)
    (defn id {:t/sig '(t/all [a] [a :-> a])} [x] x)
    (defn pick {:t/sig '(t/all [a] [a a :-> a])} [x y] x)
    (defn two {:t/sig '(t/all [a b] [a b :-> a])} [x y] x)

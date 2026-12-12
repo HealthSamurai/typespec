@@ -6541,6 +6541,22 @@
   (let [{:keys [row end-row]} (:pos definition)]
     (and row end-row (>= (- end-row row) 16))))
 
+(defn- parameter-result [ctx sym params body arity]
+  ;; A direct read of a unique, unhinted fixed parameter returns the
+  ;; caller's value. Destructuring or a primitive hint can change it.
+  (let [form (first body)]
+    (when (and (= :sym (:op form)) (= 1 (count body))
+               (not (env/tag-node form)) (stable-proof-var? (:env ctx) sym))
+      (when-let [param (plain-local ctx form)]
+        (when (= 1 (get (frequencies (env/parameter-bindings params)) param))
+          (first
+           (keep-indexed (fn [i node]
+                           (when (and (= :sym (:op node)) (= param (:val node))
+                                      (empty? (:directives node)) (not (env/tag-node node))
+                                      (= :unknown (get-in arity [:params i :t])))
+                             {:op :parameter-result :operator sym :index i :fallback (:ret arity)}))
+                         (:children params))))))))
+
 (defn- literal-case-capture [ctx sym params body]
   (let [form (peek body)]
     (when (and (= :list (:op form)) (= 'case (builtin-head ctx form))
@@ -6713,6 +6729,8 @@
                                         edits (when (and shape-candidate? (not rest) (= :sym (:op param)) (= 1 (count body))
                                                          (not (source-contains? :directives expr)))
                                                 (seq (infer-map-edits c (:val param) expr)))
+                                        projection (when (and inferred? stable? (= :hints (:source v)) (not rest))
+                                                     (parameter-result c sym params body a))
                                         guarded-result
                                         (when (and shape-candidate? (= :hints (:source v))
                                                    (= :sym (:op param)) (= 1 (count body))
@@ -6725,6 +6743,7 @@
                                             (hinted-conditional-return c (:val param) expr (:ret a))))]
                                     (cond-> a
                                       edits (assoc :map-edits (vec edits))
+                                      projection (assoc :deferred-call projection)
                                       (and capture (seq @(:results capture)))
                                       (assoc :deferred-call {:op :literal-case :index (:index capture)
                                                              :results @(:results capture) :default @(:default capture)
@@ -15576,6 +15595,11 @@
                      (last-sequence-result ctx node (first args))
                      t/unknown)
     :metadata (metadata-result ctx operator (deferred-argument-nodes node args arg-nodes) args false)
+    :parameter-result (if (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx)
+                              (::representative-spread? ctx)
+                              (not (stable-proof-var? (:env ctx) operator)))
+                        (:fallback descriptor)
+                        (nth args (:index descriptor) (:fallback descriptor)))
     :literal-case (select-case-return ctx descriptor (nth args (:index descriptor) nil))
     :apply (if (and (not (::representative-spread? ctx))
                     (stable-collection-callable? ctx 'clojure.core/apply)

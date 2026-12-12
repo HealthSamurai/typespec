@@ -1324,3 +1324,36 @@
                   "(def f (comp inc count)) (with-redefs [comp str] (subs (f []) 0))"
                   "(def f (partial + (rand-int 1))) (subs (f 1) 0)"]]
     (is (= ["TSP210-01"] (codes (checked source))) source)))
+
+(deftest unhinted-parameter-returns-follow-the-actual-argument
+  (let [provider (parse/parse-string "provider.clj" "(ns provider)
+(defn pass [x] x)
+(defn choose ([x] x) ([_ x] x))
+(defn ^:dynamic maybe [x] x)
+(defn replaced [x] x)
+(defn unpack [[x]] x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [provider :as p]))
+(inc (p/pass 5))
+(inc (p/choose :a 5))
+(inc (apply p/choose [:a 5]))
+(inc ((partial p/choose :a) 5))
+(inc ((comp p/pass inc) 5))
+(inc (:n (p/pass {:n 5})))
+(if (p/pass false) (inc :bad) 1)
+(inc (p/choose \"bad\"))
+(inc (p/choose 5 \"bad\"))
+(inc (apply p/choose [5 \"bad\"]))
+(inc ((partial p/choose 5) \"bad\"))
+(inc ((comp p/pass str) 5))
+(inc (:n (p/pass {:n \"bad\"})))
+(nth (p/pass [1 2]) 2)
+(inc (p/maybe \"bad\"))
+(with-redefs [p/replaced (constantly 1)] (inc (p/replaced \"bad\")))
+(inc (p/unpack [5]))")]
+    (doseq [files [[provider client] [client provider]] strict? [false true]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil strict?}))]
+        (is (= [[9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"]
+                [13 "TSP2345"] [14 "TSP2345"] [15 "TSP330-02"]
+                [16 "TSP210-01"] [17 "TSP210-01"] [18 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))

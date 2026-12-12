@@ -454,7 +454,7 @@
                                                  (assoc ::check/parallel-bodies true)
                                                  (seq (:files dependency-inputs)) (assoc ::check/dependency-files (:files dependency-inputs))
                                                  location (assoc ::check/type-query (assoc location :file type-file))
-                                                 (and editor-query? load-time-index-cache)
+                                                 (and (or editor-query? diagnostic-key) load-time-index-cache)
                                                  (assoc ::env/load-time-index-cache load-time-index-cache)
                                                  focused-files (assoc ::check/body-files focused-files)
                                                  cache (assoc ::check/body-cache

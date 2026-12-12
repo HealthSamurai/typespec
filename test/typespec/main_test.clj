@@ -1569,6 +1569,37 @@
           (is (= vector-result (run-cli ["src"])))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 
+(deftest diagnostic-pulls-reuse-only-identical-declaration-inputs
+  (let [root (.toFile (Files/createTempDirectory "typespec-pull-index" (make-array FileAttribute 0)))
+        provider (io/file root "src/provider.clj")
+        client (io/file root "src/client.clj")
+        session (#'main/session-opts {::main/diagnostic-cache (atom nil) ::main/capture-sources true
+                                     ::check/diagnostics-only true :baseline nil})
+        index (::main/load-time-index-cache session)
+        pull (fn [text]
+               (let [buffers (when text {"src/provider.clj" (edits/source-snapshot
+                                                             (.getBytes ^String text StandardCharsets/UTF_8))})]
+                 (mapv :code (:diagnostics (main/run-check root nil (assoc session ::main/source-buffers buffers))))))]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns provider) (do (defn value [] 1))")
+      (spit client "(ns client (:require [provider :as p])) (inc (p/value))")
+      (with-redefs-fn {#'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (constantly [])}
+        (fn []
+          (is (empty? (pull nil)))
+          (let [before @index]
+            (is (some? (get before (str client))))
+            (is (= ["TSP2345"] (pull "(ns provider) (do (defn value [] \"wrong\"))")))
+            (is (identical? (get before (str client)) (get @index (str client))))
+            (is (not (identical? (get before (str provider)) (get @index (str provider)))))
+            (is (empty? (pull nil)))
+            (io/delete-file provider)
+            (pull nil)
+            (is (not (contains? @index (str provider))))
+            (is (identical? (get before (str client)) (get @index (str client)))))))
+      (finally (doseq [file (reverse (file-seq root))] (.delete file))))))
+
 (deftest editor-declaration-index-follows-wrapped-functions-in-buffers
   (let [root (.toFile (Files/createTempDirectory "typespec-declaration-index" (make-array FileAttribute 0)))
         provider (io/file root "src/provider.clj")

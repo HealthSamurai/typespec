@@ -11,6 +11,62 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest inferred-results-follow-fixed-arity-delegation-in-either-order
+  (let [r (checked "(defn code ([] (code 1)) ([x] (code x 2)) ([x y] 42))
+(defn label ([x] :ok) ([] (sample/label nil)))
+(defn items ([xs] (items xs 1)) ([xs n] (for [x xs] [x n])))
+(code)
+(label)
+(comp doall items)
+(inc (code))
+(subs (code) 0)
+(inc (label))
+(inc (items [1]))")]
+    (is (= ["int?" "simple-keyword?"] (mapv #(main/type-at r "composition.clj" % 1) [5 6])))
+    (is (= [[9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest delegation-skips-shadowed-calls-cycles-and-rebound-vars
+  (doseq [source ["(defn f ([f] (f 1 2)) ([x y] :keyword)) (inc (f +))"
+                  "(defn f ([] (f nil)) ([x] (f))) (inc (f))"
+                  "(defn f ([] (f nil)) ([x] :keyword)) (with-redefs [f (constantly 1)] (inc (f)))"
+                  "(defn f ([] (f 1)) ([x] (first [x]))) (inc (f))"]]
+    (let [r (checked source)]
+      (is (not-any? #{"TSP2345"} (codes r)) (pr-str (:diagnostics r))))))
+
+(deftest stable-keyword-case-results-preserve-the-selected-branch
+  (let [r (checked "(defn bound [v op]
+  (case op (:> :>=) {:start v} (:< :<=) {:end v} := {:start v :end v}))
+(defn span ([v] (span v v)) ([x y] (merge (bound x :>=) (bound y :<=))))
+(s/def ::start any?)
+(s/def ::end any?)
+(s/def ::range (s/keys :req-un [::start ::end]))
+(defn consume {:t/sig '[::range :-> any?]} [m] m)
+(consume (span 42))
+(consume (bound 1 :=))
+(consume (bound 1 :>=))
+(consume ((partial bound 1) :<))
+(defn scalar [k] (case k :n 2 :s \"s\" false))
+(inc (scalar :n))
+(inc (scalar :s))
+(subs (apply scalar [:s]) 0)
+(let [k :s] (inc (scalar k)))")]
+    (is (= [[11 "TSP2741"] [12 "TSP2741"] [15 "TSP2345"] [17 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (re-find #"required key :end" (:message (first (:diagnostics r)))))))
+
+(deftest case-results-do-not-assume-a-branch-after-recur-or-shadowing
+  (let [r (checked "(defn looped [k] (case k :start (recur :end) :end 1))
+(inc (looped :start))
+(defn shadowed [k] (let [k :end] (case k :start :wrong :end 1)))
+(inc (shadowed :start))
+(defn opaque [k] (case k :a :wrong :b 1))
+(defn unknown [k] (opaque k))")]
+    (is (not-any? #{"TSP2345"} (codes r)) (pr-str (:diagnostics r)))
+    (is (= "#{:wrong 1}" (main/type-at r "composition.clj" 7 19)))))
+
 (deftest identity-retains-the-passed-type-through-function-values
   (let [file (parse/parse-string "identity_calls.clj" "(ns identity-calls)
 (defn kept []

@@ -210,6 +210,13 @@ Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was co
 - **Tagged conformation.** `s/conform` of a known `s/or` yields tagged entries or `:clojure.spec.alpha/invalid`. After checking `s/invalid?`, destructure the entry and use `case` on its tag to narrow the payload. The `contracts` command adds a `conform` field to referenced tagged specs. [Supported specs and example](../features/F261-spec-conform.md)
 - **Exhaustiveness**: `case` over literal unions, `cond`/`condp` using `=` on a single variable, and `defmulti` with closed dispatch (`{:t/closed true}`). A `cond` without `:else` yields `T | nil`; this is not an error.
 - **nil-punning**: `(first nil)` → `nil`, `(seq x)` narrows to a non-empty collection, lookup on an unknown receiver may yield an unknown result. Passing an unknown value to a concrete contract gives `TSP210-01`.
+- **Keyword dispatch.** If a stable function's body is a `case` on a
+  parameter, a known keyword argument can select the return type of its
+  branch. For example, `(defn bound [v op] (case op :>= {:start v} :<= {:end v}))`
+  makes `(bound x :>=)` a map with a required `:start`. This works with
+  grouped keyword labels, up to 32 distinct labels, and fixed arities with
+  inferred returns. Unknown arguments, unmatched labels and bodies with
+  `recur` keep the ordinary inferred return type.
 - **Collection length.** Literal `:min-count` and `:max-count` bounds participate in assignability. `:count` is exact for Spec vector and set kinds. A successful `seq` or a false `empty?` guarantees a first position. Its element type can still include `nil`. Direct `partition-all` calls preserve nested group types. Direct `interpose` calls propagate length bounds and include the separator type when there can be at least two input elements. Direct `concat` calls combine element types and sum known length bounds. Comparing `count` with an integer literal using `=`, `not=`, `<`, `<=`, `>` or `>=` narrows length in both branches. [Length and positions](../features/F330-tuples-and-nonempty.md)
 - **Unknown, any, and never.** An explicit unknown callee needs a callable guard such as `ifn?`. Coverage reports origins of unknown values and compatibility steps that rely on `any?`. A cast cannot prove that an expression never returns. [F210](../features/F210-unknown-any-never.md)
 - **Exceptions and assertions.** `throw` checks a `Throwable | nil` operand and yields `t/never`. A `finally` without a normal exit makes the whole `try` yield `t/never`. `assert` checks its condition and reachable failure message. Subsequent types account for compilation with assertions disabled. [F420](../features/F420-control-flow.md)
@@ -606,7 +613,10 @@ resource and, for a namespace sidecar, the position of the declared Var. An
 explicit `t/unknown` return in `:t/sig` points to that signature
 (`unknown-return-contract`). If a recursive call needs a return type before
 inference finishes, `recursive-return` points to the parameter vector of
-the called arity. This includes a call from one arity to another.
+the called arity. For a stable unannotated `defn`, a plain tail call
+such as `(defn code ([] (code 1)) ([x] 42))` can use the inferred return
+of the other fixed arity. Chains that cycle without a known return, shadow
+the function name or require checking a parameter hint remain conservative.
 A standard function with a direct call rule can report `missing-core-function-signature`
 when its use as a value requires a signature the checker lacks. For a Var
 defined in the checked source, an unknown value or call result can point to its initializer

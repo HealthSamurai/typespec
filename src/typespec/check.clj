@@ -6312,6 +6312,53 @@
   (let [{:keys [row end-row]} (:pos definition)]
     (and row end-row (>= (- end-row row) 16))))
 
+(defn- keyword-case-capture [ctx sym params body]
+  (let [form (peek body)]
+    (when (and (= :list (:op form)) (= 'case (builtin-head ctx form))
+               (= 1 (count body)) (empty? (:directives form)) (not (env/tag-node form))
+               (stable-proof-var? (:env ctx) sym)
+               (stable-proof-var? (:env ctx) 'clojure.core/case))
+      (let [[test & clauses] (args-of form)
+            param (:val test)
+            index (first (keep-indexed #(when (and (= :sym (:op %2)) (= param (:val %2))) %1)
+                                       (:children params)))]
+        (when (and index (= :sym (:op test)) (empty? (:directives test)) (not (env/tag-node test))
+                   (= 1 (get (frequencies (env/parameter-bindings params)) param))
+                   (<= 2 (count clauses) 65) (plain-conditional-return? form))
+          {:form form :index index :results (volatile! {})})))))
+
+(defn- delegated-return [ctx sym bodies arities index]
+  ;; Follow only a plain tail call to another fixed arity of the same
+  ;; definition. Use results already inferred for all inputs. A cycle
+  ;; or a parameter hint requiring a call-site proof ends the search.
+  (loop [i index remaining (count arities)]
+    (let [{:keys [params body]} (nth bodies i)
+          call (peek body)
+          head (first (:children call))]
+      (when (and (pos? remaining) (= :list (:op call)) (= :sym (:op head))
+                 (empty? (:directives call)) (empty? (:directives head))
+                 (not (env/tag-node call)) (not (env/tag-node head))
+                 (every? #(and (= :sym (:op %)) (not= (:val head) (:val %))) (:children params))
+                 (= sym (guard-symbol ctx head)))
+        (let [argc (dec (count (:children call)))
+              [j & others] (keep-indexed #(when (t/arity-fits? %2 argc) %1) arities)
+              {:keys [params ret inferred rest kwargs]} (get arities j)]
+          (when (and j (not= i j) (empty? others) inferred (not rest) (not kwargs)
+                     (every? #(= :unknown (:t %)) params))
+            (case (:t ret)
+              :unknown (recur j (dec remaining))
+              (:any :never) nil
+              ret)))))))
+
+(defn- resolve-arity-delegates [ctx sym bodies arities]
+  (reduce-kv (fn [result i {:keys [inferred ret]}]
+               (if (and inferred (= :unknown (:t ret)))
+                 (if-let [resolved (delegated-return ctx sym bodies arities i)]
+                   (assoc-in result [i :ret] resolved)
+                   result)
+                 result))
+             arities arities))
+
 (defn- recursive-return-origins [sym file bodies provisional]
   ;; Only a read during inference sees this provisional signature. A solved
   ;; arity (including one with an explicit unknown contract) keeps its source.
@@ -6413,6 +6460,9 @@
                                                                          (arity-body-tail c (count fixed) tail))
                                                                       (:kwargs a) t/unknown)))
                                             c)
+                                        capture (when (and inferred? stable? (= :hints (:source v)) (not rest))
+                                                  (keyword-case-capture c sym params body))
+                                        c (cond-> c capture (assoc ::tail-case capture))
                                         a (if (or inferred? hinted? verify? string-tail?)
                                             (let [{:keys [forms tests]} (env/function-conditions params body)
                                                   facts (when tests
@@ -6446,8 +6496,15 @@
                                             (hinted-conditional-return c (:val param) expr (:ret a))))]
                                     (cond-> a
                                       edits (assoc :map-edits (vec edits))
+                                      (and capture (seq @(:results capture)))
+                                      (assoc :deferred-call {:op :keyword-case :index (:index capture)
+                                                             :results @(:results capture) :fallback (:ret a)})
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
                             arities (:arities fallback) (or spec-bodies bodies) (or reify-tails (repeat nil)))
+                  ars (if (and stable? (= :hints (:source v)) (< 1 (count ars))
+                               (= (count ars) (count bodies)) (stable-proof-var? env sym))
+                        (resolve-arity-delegates fctx sym bodies ars)
+                        ars)
                   ty (assoc (:type v) :arities ars)]
               ty))]
           (fn [ctx]
@@ -12167,6 +12224,10 @@
         pairs (partition 2 clauses)
         labels (mapcat (comp case-labels first) pairs)
         literal-labels? (every? case-label? labels)
+        capture (::tail-case ctx)
+        results (when (and capture (identical? node (:form capture)) (<= 1 (count labels) 32)
+                           (every? #(= :kw (:op %)) labels) (apply distinct? (map :val labels)))
+                  (:results capture))
         subject (stable-path ctx test)
         int-mode? (every? #(case-int? (:val %)) labels)
         count-test? (and literal-labels? int-mode? (some? (count-source ctx test)))
@@ -12203,7 +12264,13 @@
                                      (and local (not closed?) (every? case-label? branch-labels))
                                      (assoc-in ctx [:locals local] (apply t/union (map literal-type values)))
                                      :else ctx)]]
-              (infer-variant branch-ctx (set values) branch))
+              (let [result (infer-variant branch-ctx (set values) branch)]
+                ;; Retain the inferred types only. The call may select one branch
+                ;; when the caller supplies the dispatch keyword.
+                (when (and results (not (#{:unknown :never :any} (:t result))))
+                  (let [type (if (= :lit (:t result)) result (inferred-return-type ctx node result))]
+                    (doseq [value values] (vswap! results assoc value type))))
+                result))
             (when default?
               [(infer-variant (if count-test? (second (case-count-contexts ctx test (map :val labels))) ctx)
                               (set (map :val missing)) (last clauses))])))))
@@ -15004,6 +15071,12 @@
                                '[clojure.core/last clojure.core/next clojure.core/first])
                      (last-sequence-result ctx node (first args))
                      t/unknown)
+    :keyword-case (let [input (eff ctx (nth args (:index descriptor) nil))]
+                    (if (and (= :lit (:t input)) (keyword? (:val input))
+                             (not (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))))
+                      (t/with-assumption (get (:results descriptor) (:val input) (:fallback descriptor))
+                                         (t/assumption input))
+                      (:fallback descriptor)))
     :realize (realization-result ctx node operator (deferred-argument-nodes node args arg-nodes)
                                  (mapv #(eff ctx %) args))
     :composed-sequence (composed-sequence-result ctx (or (first arg-nodes) node) operator (first args))

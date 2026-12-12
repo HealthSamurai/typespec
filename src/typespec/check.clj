@@ -6848,6 +6848,10 @@
                               (stable-collection-callable? ctx op))
                          [:position op]
 
+                         (and positions? (= 'clojure.core/nth op) (<= 3 n 4)
+                              (stable-collection-callable? ctx op))
+                         (cond-> [:nth (operand key)] default (conj (operand default)))
+
                          (and (= :kw (:op head)) (literal-node? head) (<= 2 n 3))
                          [:keyword (:val head) (if key (operand key) t/nil-t)]
 
@@ -15974,16 +15978,23 @@
 (defn- literal-list? [member]
   (#{"clojure.lang.PersistentList" "clojure.lang.PersistentList$EmptyList"} (:jvm-class member)))
 
-(defn- parameter-position-result [ctx operator input]
+(defn- parameter-position-result [ctx operator input index missing]
   ;; Require a known order and extent. A generic seq is not necessarily
   ;; a stack, and a list exposes the opposite end from a vector.
   (when (stable-collection-callable? ctx operator)
     (let [members (t/read-members (:env ctx) (eff ctx input))
+          i (when (and (= :lit (:t index)) (integer? (:val index)))
+              (checked-int-index (:val index)))
           read-one (fn [{:keys [t kind items] :as member}]
                      (cond
+                       (and index (nil? i)) nil
+                       (and index (= :nil t)) (or missing member)
                        (#{:nil :never} t) member
                        (and items (#{:vector :seq} kind))
                        (case operator
+                         ;; An invalid two-argument access cannot produce a value.
+                         ;; Leave it unresolved instead of inferring a nil return.
+                         clojure.core/nth (get items i missing)
                          clojure.core/first (get items 0 t/nil-t)
                          clojure.core/second (get items 1 t/nil-t)
                          clojure.core/last (or (peek items) t/nil-t)
@@ -15992,14 +16003,17 @@
                                              (literal-list? member) (get items 0 t/nil-t)))))
           values (mapv read-one members)]
       (when (and (seq values) (every? some? values))
-        (t/with-assumption (apply t/union values) (t/assumption input))))))
+        (t/with-assumption (apply t/union values)
+                           (or (t/assumption input) (t/assumption index)))))))
 
 (defn- lookup-return [ctx {:keys [steps fallback]} source args]
   (let [value #(if (integer? %) (nth args % nil) %)]
     (reduce (fn [current [operation key default]]
               (let [missing (value default)]
                 (case operation
-                  :position (or (parameter-position-result ctx key current) (reduced fallback))
+                  :position (or (parameter-position-result ctx key current nil nil) (reduced fallback))
+                  :nth (or (parameter-position-result ctx 'clojure.core/nth current (eff ctx (value key)) missing)
+                           (reduced fallback))
                   :keyword (apply-key-lookup ctx nil key key [current missing])
                   :get (checked-get ctx nil nil current (eff ctx (value key)) missing)
                   :get-in (if (stable-get-in-indexing? ctx)

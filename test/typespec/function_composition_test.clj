@@ -1980,3 +1980,36 @@
 (with-redefs [next (constantly nil)] (inc (tail-val [1 :bad])))"
         issues (:diagnostics (checked source))]
     (is (= (repeat 4 "TSP210-01") (map :code issues)) (pr-str issues))))
+
+(deftest nth-helpers-use-the-index-and-only-default-for-absent-slots
+  (let [source "(defn selected [row i d] (nth (:items row) i d))
+(defn amount [xs] (:value (nth xs 1 nil) 0))
+(defn direct [xs] (nth xs 1))
+(inc (selected {:items [1 :bad]} 0 :bad))
+(inc (selected {:items [1 :bad]} 1 0))
+(inc (selected {:items [nil]} 0 1))
+(inc (apply selected [{:items []} 2 1]))
+(inc (apply selected [{:items []} 2 :bad]))
+(inc ((partial selected {:items nil}) 1 0))
+(inc ((partial selected {:items nil}) 1 :bad))
+((comp inc amount) [{}])
+((comp inc amount) [{} {:value :bad}])
+(inc (direct '(0 1)))
+(inc (direct '(0 :bad)))
+(inc (selected {:items [1]} -1 :bad))"
+        issues (:diagnostics (checked source))]
+    (is (= [[6 "TSP2345"] [7 "TSP2531"] [9 "TSP2345"] [11 "TSP2345"]
+            [13 "TSP2345"] [15 "TSP2345"] [16 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest nth-helpers-need-a-stable-call-and-a-known-valid-read
+  (let [source "(defn shadow [nth xs] (nth xs 1 0))
+(defn direct [xs] (nth xs 1))
+(defn selected [xs i] (nth xs i 0))
+(inc (shadow (constantly 0) [0 :bad]))
+(inc (direct []))
+(inc (selected #{:bad} 0))
+(inc (selected [:bad] 999999999999))
+(with-redefs [nth (constantly 0)] (inc (selected [:bad] 0)))"
+        issues (:diagnostics (checked source))]
+    (is (= (repeat 5 "TSP210-01") (map :code issues)) (pr-str issues))))

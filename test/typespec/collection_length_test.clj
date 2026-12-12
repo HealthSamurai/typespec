@@ -3435,6 +3435,22 @@
             "(s/coll-of t/never :kind seq? :max-count 0)"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest distinct-as-a-value-preserves-positions-and-checks-its-input
+  (let [r (checked "(second ((comp distinct conj) [:a :a] :b))
+(let [f distinct] (first (f [1 1 :b])))
+(second ((partial distinct) [:a :a]))
+(let [f distinct] (f))
+(let [f distinct] (f 42))
+(let [f distinct] (f {:a 1}))
+(let [f distinct] (f [] []))
+(let [distinct identity] (second (distinct [:a :a])))")]
+    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= [":b" "1" "nil?" ":a"] (mapv #(at r %) [2 3 4 9])))
+    (is (= :b (second ((comp distinct conj) [:a :a] :b))))
+    (is (thrown? UnsupportedOperationException (vec (distinct {:a 1}))))))
+
 (deftest shuffle-returns-a-vector-with-the-input-cardinality
   (let [r (checked "(shuffle [1 2 3])
 (second (shuffle [:only]))

@@ -68,7 +68,7 @@
          apply-body-preconditions check-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems boxed-java-value-type report-store-problem! bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          assoc-call dissoc-call constructed-map apply-arity! assoc-vector-value record-write-value
-         checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
+         distinct-result checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
@@ -1076,6 +1076,9 @@
                                     (stable-proof-var? env 'clojure.core/next))
            clojure.core/assoc-in (and (stable-proof-var? env 'clojure.core/get)
                                       (stable-proof-var? env 'clojure.core/assoc))
+           clojure.core/distinct (every? #(stable-proof-var? env %)
+                                          '[clojure.core/nth clojure.core/seq clojure.core/contains?
+                                            clojure.core/rest clojure.core/cons clojure.core/conj])
            clojure.core/not-empty (stable-proof-var? env 'clojure.core/seq)
            clojure.core/filter (every? #(stable-proof-var? env %)
                                         '[clojure.core/seq clojure.core/first clojure.core/rest clojure.core/cons
@@ -5065,6 +5068,10 @@
    {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :sequence-last}}]}
    'clojure.core/pop
    {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :pop-vector}}]}
+   'clojure.core/distinct
+   {:t :fn :arities [{:params [] :ret t/unknown}
+                     {:params [t/seqable-type] :ret {:t :coll :kind :seq :of t/unknown}
+                      :deferred-call {:op :distinct}}]}
    'clojure.core/set
    {:t :fn :arities [{:params [(t/union t/seqable-type (t/class-type "clojure.lang.IReduceInit"))]
                       :ret {:t :coll :kind :set :of t/unknown}
@@ -14927,6 +14934,9 @@
     :sequence-position (let [index (:index descriptor)]
                          (or (checked-sequence-position ctx node (name (sequence-position-var index)) (first args) index)
                              t/unknown))
+    :distinct (if (stable-collection-callable? ctx 'clojure.core/distinct)
+                (distinct-result ctx (or (first arg-nodes) node) (first args))
+                t/unknown)
     :set (if (stable-collection-callable? ctx 'clojure.core/set)
            (set-result ctx (first args))
            t/unknown)
@@ -16855,15 +16865,19 @@
                   (and items (= :seq kind)) (assoc :items items))))))
    (t/assumption source)))
 
+(defn- distinct-result [ctx arg source]
+  ;; distinct destructures the original input before calling seq.
+  (if-let [bad (some #(when (unordered-collection? %) %) (t/members (:env ctx) (eff ctx source)))]
+    (do (report! ctx arg "TSP2345"
+                 (str "distinct cannot read the first position from " (t/show bad)))
+        t/unknown)
+    (unique-sequence ctx source :seq)))
+
 (defmethod special 'distinct [ctx node _]
   (if (empty? (args-of node))
     t/unknown
     (if-let [source (unary-sequence-source ctx node 'distinct)]
-      (if-let [bad (some #(when (unordered-collection? %) %) (t/members (:env ctx) (eff ctx source)))]
-        (do (report! ctx (first (args-of node)) "TSP2345"
-                     (str "distinct cannot read the first position from " (t/show bad)))
-            t/unknown)
-        (unique-sequence ctx source :seq))
+      (distinct-result ctx (first (args-of node)) source)
       t/unknown)))
 
 (defmethod special 'distinct? [ctx node _]

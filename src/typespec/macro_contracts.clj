@@ -1026,6 +1026,24 @@
          :request (s/? ::endpoint-binding)
          :async (s/? (s/cat :respond endpoint-callback? :raise endpoint-callback?))))
 
+(defn- endpoint-parameters [nodes]
+  ;; Spec tries several optional positions for each binding. For up to
+  ;; four valid bindings its first match always takes the leftmost slots.
+  ;; Leave ambiguous callback tails and malformed inputs to the full spec.
+  (or (loop [items (seq nodes), slots [:route :query :body :request], result {}]
+        (if-let [node (first items)]
+          (when (and (seq slots) (endpoint-binding? node))
+            (let [tail (next items)
+                  separator (first tail)]
+              (if (= :- (:val separator))
+                (when-let [schema (second tail)]
+                  (recur (nnext tail) (next slots)
+                         (assoc result (first slots)
+                                {:binding node :annotation {:separator separator :schema schema}})))
+                (recur tail (next slots) (assoc result (first slots) {:binding node})))))
+          result))
+      (s/conform ::endpoint-params nodes)))
+
 (defn- preserves-map-input? [registry context root]
   (let [literals (::literal-schema-vars context)
         budget (volatile! 64)]
@@ -1066,7 +1084,7 @@
           tail (if (= :map (:op (first tail))) (rest tail) tail)
           [params & body] tail]
       (when (= :vector (:op params))
-        (let [{:keys [async] :as parsed} (s/conform ::endpoint-params (:children params))]
+        (let [{:keys [async] :as parsed} (endpoint-parameters (:children params))]
           (when-not (= ::s/invalid parsed)
             (let [read-schema (when read-schemas? (partial malli-schema-type registry context))
                   callbacks (when async (map (fn [k] {:binding (get async k)}) [:respond :raise]))

@@ -4210,3 +4210,21 @@ RSS 431 → 433 MiB. The data.json series took 1.516 → 1.500 s.
 Decoded responses matched in each run and in a separate sequence
 including shadowed names, incomplete inputs and workspace pulls.
 Cold CLI JSON and exit codes matched on both projects in both modes.
+
+### Parsing Malli endpoint parameters
+
+On 378 Metabase parameter vectors the direct reader and the existing
+Spec grammar returned identical bindings, annotations and positions.
+With Corretto 26 at tier 1, eight passes per arm in ABBA order averaged
+117 → 3.6 ms per pass, allocating 79.21 → 2.25 MiB on the calling thread.
+A separate comparison included 20,000 generated inputs with callback
+pairs, invalid tails, destructuring, arbitrary schemas and missing values.
+
+Against `35f11aa` the full default Metabase check allocated an estimated
+4.34 → 4.25 GB on the heap. At 256 MiB with Parallel GC, NewRatio 4 and
+six processors, ABBA elapsed times were 7.799 → 7.709 s in default mode
+and 8.106 → 7.963 s with strict nil. Peak RSS was 321 → 325 MiB and
+322 → 326 MiB. At 384 MiB elapsed time changed by less than 1% in both
+modes. On data.json a 6% increase in the first default series did not
+repeat. Across three 256 MiB ABBA series the medians were 1.418 → 1.417 s
+and 1.434 → 1.434 s. All JSON and exit codes matched.

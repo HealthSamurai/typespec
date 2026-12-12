@@ -1,8 +1,10 @@
 (ns typespec.macro-contracts-test
   (:require [clojure.java.io :as io]
+            [clojure.spec.alpha :as s]
             [clojure.string :as str]
             [clojure.test :refer :all]
             [typespec.check :as check]
+            [typespec.macro-contracts :as macros]
             [typespec.main :as main]
             [typespec.parse :as parse]
             [typespec.parallel :as parallel]
@@ -556,6 +558,17 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))
     (is (= "t/unknown" (main/type-at result "client.clj" 20 1)))))
+
+(deftest endpoint-parameters-preserve-spec-positions-and-callbacks
+  (doseq [source ["[]" "[a b]" "[a b c d]" "[a b c d e]" "[a b c d e f]"
+                  "[a :- :int {:keys [b]} :- [:map [:b :string]] [c] d :- nil]"
+                  "[a b c :- :int respond raise]" "[a b c d :- :int respond raise]"
+                  "[&]" "[a &]" "[a :-]" "[a :- :int :- :string]"
+                  "[a b c d :- :int raise]" "[a b c d e f g]" "[a [:as]]"]]
+    (let [nodes (:children (first (:forms (parse/parse-string "params.clj" source))))]
+      (is (= (s/conform ::macros/endpoint-params nodes)
+             (#'macros/endpoint-parameters nodes))
+          source))))
 
 (deftest malli-endpoint-bodies-are-checked-in-binding-scope
   (let [framework (parse/parse-string "framework.clj" "(ns framework)

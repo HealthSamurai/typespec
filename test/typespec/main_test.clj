@@ -74,6 +74,49 @@
         (is (str/includes? text "--require-complete-sources")))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
+(deftest text-selection-does-not-change-the-check-result
+  (let [root (.toFile (Files/createTempDirectory "typespec-filter" (make-array FileAttribute 0)))
+        run (fn [source & flags]
+              (let [[opts args] (#'main/parse-args (into ["--stdin" "sample.clj"] flags))
+                    input (ByteArrayInputStream. (.getBytes ^String source StandardCharsets/UTF_8))
+                    status (volatile! nil)
+                    out (with-out-str (vreset! status (#'main/check-cli root args opts {} input)))]
+                [@status out]))
+        valid "(ns sample)\n(defn f [x] (inc x))"
+        invalid (str valid "\n(inc :bad)\n(inc)")]
+    (try
+      (.mkdir (io/file root "src"))
+      (let [[status text] (run valid "--errors-only")]
+        (is (= 0 status))
+        (is (str/includes? text "Matched 0 of 1"))
+        (is (str/includes? text "0 error(s), 1 warning(s). Trust: 0 cast, 0 any, 0 ignore."))
+        (is (not (str/includes? text "TSP210-01"))))
+      (let [[status text] (run invalid "--code" "TSP210-01" "--code" "TSP2554" "--code" "TSP2554")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 2 of 3"))
+        (is (str/includes? text "parameter x has no type"))
+        (is (str/includes? text "TSP2554"))
+        (is (not (str/includes? text "TSP2345"))))
+      (let [[status text] (run invalid "--summary" "--errors-only" "--code" "TSP210-01")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 0 of 3"))
+        (is (str/includes? text "2 error(s), 1 warning(s)."))
+        (is (str/includes? text "Sources complete. Found 1, read 1."))
+        (is (not (re-find #"Unknown types|by code|TSP" text))))
+      (let [[status text] (run invalid "--summary" "--errors-only")]
+        (is (= 1 status))
+        (is (str/includes? text "Errors by code"))
+        (is (not (str/includes? text "Warnings by code"))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest diagnostic-selection-requires-valid-codes-and-check-text-output
+  (doseq [args [["--code"] ["--code" "--summary"] ["--code" "TSP"] ["--code" "TSP210-01x"]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--code" (#'main/parse-args args))))
+  (doseq [flags [["--errors-only"] ["--code" "TSP2345"]]
+          [cmd format] [["coverage" {}] ["check" {:json true}] ["check" {:sarif true}]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code"
+                          (#'main/dispatch-command (merge (first (#'main/parse-args flags)) format) cmd [])))))
+
 (deftest check-summary-rejects-conflicting-output-modes
   (doseq [[command opts] [["check" {:json true}] ["check" {:sarif true}] ["coverage" {}]]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--summary"

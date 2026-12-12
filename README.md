@@ -116,6 +116,15 @@ Omit `--summary` to see every location.
 java -jar typespec.jar check --root path/to/project src --summary
 ```
 
+For the next pass, use `--errors-only` to list errors or `--code` to
+inspect one group. Repeat `--code` for multiple groups. The totals and
+exit status always describe the full check.
+
+```sh
+java -jar typespec.jar check --root path/to/project src --errors-only
+java -jar typespec.jar check --root path/to/project src --code TSP2345
+```
+
 For CI, require both a nonempty scan and readable inputs. The JSON report
 contains the full source inventory, individual diagnostics, grouped unknown
 origins, and a summary of macro calls reported as skipped by `TSP7031`.

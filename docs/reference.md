@@ -494,6 +494,8 @@ different JVM implementation, use `java -jar typespec.jar` directly.
 
 ```bash
 typespec check src --summary         # counts and first examples by code
+typespec check src --errors-only     # error locations and notes
+typespec check src --code TSP2345 --code TSP2554 # two groups of diagnostics
 typespec check src --json            # diagnostics and source coverage
 typespec check src --require-sources # fail CI if no sources are found
 typespec check src --require-complete-sources # fail CI if any source input could not be read
@@ -539,6 +541,17 @@ macros still count every visible diagnostic. Warning filters, baseline
 details, source requirements and exit status are unchanged. Choose one
 output mode per check from `--summary`, `--json` and `--sarif`, or omit
 all three for the full text report.
+
+For text output, `--errors-only` selects errors and `--code CODE` selects an
+exact diagnostic code. Repeat `--code` to select any of several codes.
+Combining them selects errors with one of the requested codes. These options
+also work with `--summary` and `--stdin`. The selected diagnostics determine
+the examples, unknown origins and skipped macro groups shown. The report
+includes the number of matches even when zero. Totals, source coverage,
+trust counters, baseline comparisons and exit status still cover the
+full check. For example, `check src --code TSP210-01` can show only
+warnings and exit 1 because another code reported an error. JSON and SARIF
+require the full diagnostic list and reject both display filters.
 
 When a visible `TSP7031` reports a macro call whose body was skipped,
 `skipped-macro` identifies the qualified macro on the diagnostic.

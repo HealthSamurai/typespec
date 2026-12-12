@@ -119,6 +119,15 @@ java -jar typespec.jar check --root path/to/project src
 java -jar typespec.jar check --root path/to/project src --summary
 ```
 
+Чтобы перейти к исправлениям, добавьте `--errors-only` для списка ошибок
+или `--code` для одной группы. Для нескольких групп повторите `--code`.
+Итоговые счётчики и код выхода относятся ко всей проверке.
+
+```sh
+java -jar typespec.jar check --root path/to/project src --errors-only
+java -jar typespec.jar check --root path/to/project src --code TSP2345
+```
+
 В CI оба флага требуют, чтобы проверка нашла исходники и прочитала все
 настроенные входы. JSON содержит полный список файлов, отдельные диагностики,
 сгруппированные причины неизвестных типов и сводку вызовов макросов из `TSP7031`.

@@ -976,6 +976,12 @@
           ("--help" "-h") (recur (rest args) (assoc opts :help true) rest-args)
           "--json" (recur (rest args) (assoc opts :json true) rest-args)
           "--sarif" (recur (rest args) (assoc opts :sarif true) rest-args)
+          "--errors-only" (recur (rest args) (assoc opts :errors-only true) rest-args)
+          "--code" (let [code (option-value args)]
+                     (when-not (re-matches #"TSP(?:[0-9]{4}|[0-9]{3}-[0-9]{2})" code)
+                       (throw (ex-info "--code expects a diagnostic code such as TSP2345 or TSP210-01"
+                                       {::usage-error true})))
+                     (recur (drop 2 args) (update opts :codes (fnil conj #{}) code) rest-args))
           "--summary" (recur (rest args) (assoc opts :summary true) rest-args)
           "--stdin" (recur (rest args) (assoc opts :stdin true) rest-args)
           "--apply" (recur (rest args) (assoc opts :apply? true) rest-args)
@@ -1120,7 +1126,7 @@
   (when (> (count by-symbol) 5)
     (println (format "  %d more macro(s). See --json for all groups." (- (count by-symbol) 5)))))
 
-(defn- print-diagnostic-summary [diagnostics]
+(defn- print-diagnostic-summary [diagnostics filtered?]
   (doseq [[severity heading] [[:error "Errors"] [:warning "Warnings"]]
           :let [groups (group-by :code (filter #(= severity (:severity %)) diagnostics))]
           :when (seq groups)]
@@ -1128,7 +1134,14 @@
     (doseq [[_ entries] (sort-by (fn [[code entries]] [(- (count entries)) code]) groups)]
       (println (format "  %5d  %s" (count entries) (format-diagnostic (first entries))))))
   (when (seq diagnostics)
-    (println "Run without --summary to see every diagnostic.")))
+    (println (if filtered?
+               "Run without --summary to see every matching diagnostic."
+               "Run without --summary to see every diagnostic."))))
+
+(defn- select-text-diagnostics [ds {:keys [errors-only codes]}]
+  (filterv #(and (or (not errors-only) (= :error (:severity %)))
+                 (or (nil? codes) (contains? codes (:code %))))
+           ds))
 
 (defn- check-sarif [root status res]
   (let [ds (:diagnostics res)
@@ -1167,29 +1180,34 @@
                      (.flush out))
       (:sarif opts) (println (json/write-str (check-sarif root status res)))
       :else
-      (do (when-not (:summary opts)
-            (run! #(println (format-diagnostic %)) ds)
-            (println))
-          (let [{:keys [cast any ignore guard]} (:trust res)]
-            (println (str (format "%d error(s), %d warning(s). Trust: %d cast, %d any, %d ignore."
-                                  errors (- (count ds) errors) cast any ignore)
-                          (when guard (format " %d trusted guard(s)." guard))
-                          (when-let [suppressed (:suppressed-warnings res)]
-                            (format " %d warning(s) suppressed." suppressed))
-                          (when audit
-                            (format " %d diagnostic(s) suppressed by %d t/ignore directive(s)."
-                                    (count (:suppressed audit)) (:used audit))))))
-          (print-source-coverage (:source-coverage res))
-          (when (:summary opts) (print-diagnostic-summary ds))
-          (when-let [summary (unknown-summary ds)] (print-unknown-summary summary))
-          (when-let [macros (macro-coverage ds)] (print-macro-coverage macros))
-          (doseq [{:keys [namespace mode status]} scopes]
-            (println (format "Strict namespace %s (%s): %s" namespace (name mode) (name status))))
-          (when-let [{:keys [checked reused]} (:incremental res)]
-            (println (format "Incremental check: checked %d file(s), reused %d." checked reused)))
-          (when-let [effects (:effects res)]
-            (println (format "Effect summaries for %d function(s)." (count (:functions effects)))))
-          (when gate (print-baseline gate))))
+      (let [filtered? (or (:errors-only opts) (:codes opts))
+            selected (if filtered? (select-text-diagnostics ds opts) ds)]
+        (when filtered?
+          (println (format "Matched %d of %d diagnostic(s). Totals and exit status cover the full check."
+                           (count selected) (count ds))))
+        (when-not (:summary opts)
+          (run! #(println (format-diagnostic %)) selected)
+          (println))
+        (let [{:keys [cast any ignore guard]} (:trust res)]
+          (println (str (format "%d error(s), %d warning(s). Trust: %d cast, %d any, %d ignore."
+                                errors (- (count ds) errors) cast any ignore)
+                        (when guard (format " %d trusted guard(s)." guard))
+                        (when-let [suppressed (:suppressed-warnings res)]
+                          (format " %d warning(s) suppressed." suppressed))
+                        (when audit
+                          (format " %d diagnostic(s) suppressed by %d t/ignore directive(s)."
+                                  (count (:suppressed audit)) (:used audit))))))
+        (print-source-coverage (:source-coverage res))
+        (when (:summary opts) (print-diagnostic-summary selected filtered?))
+        (when-let [summary (unknown-summary selected)] (print-unknown-summary summary))
+        (when-let [macros (macro-coverage selected)] (print-macro-coverage macros))
+        (doseq [{:keys [namespace mode status]} scopes]
+          (println (format "Strict namespace %s (%s): %s" namespace (name mode) (name status))))
+        (when-let [{:keys [checked reused]} (:incremental res)]
+          (println (format "Incremental check: checked %d file(s), reused %d." checked reused)))
+        (when-let [effects (:effects res)]
+          (println (format "Effect summaries for %d function(s)." (count (:functions effects)))))
+        (when gate (print-baseline gate))))
     status))
 
 (defn- watched-inputs [root paths cfg]
@@ -1507,11 +1525,12 @@
                                             file line column))})))
 
 (defn- dispatch-command [opts cmd more]
-  (when (:summary opts)
+  (doseq [[key flag] [[:summary "--summary"] [:errors-only "--errors-only"] [:codes "--code"]]
+          :when (get opts key)]
     (when-not (= "check" cmd)
-      (throw (ex-info "--summary is supported by check" {::usage-error true})))
+      (throw (ex-info (str flag " is supported by check") {::usage-error true})))
     (when (or (:json opts) (:sarif opts))
-      (throw (ex-info "--summary cannot be combined with --json or --sarif" {::usage-error true}))))
+      (throw (ex-info (str flag " cannot be combined with --json or --sarif") {::usage-error true}))))
   (when (:sarif opts)
     (when-not (= "check" cmd)
       (throw (ex-info "--sarif is supported by check" {::usage-error true})))
@@ -1614,8 +1633,8 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
-  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--root dir]")
+  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--errors-only] [--code CODE] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--errors-only] [--code CODE] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

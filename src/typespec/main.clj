@@ -377,6 +377,11 @@
        (sort-by :at)
        vec))
 
+(defn- signature-size [{:keys [name arities]}]
+  (reduce (fn [n {:keys [params rest ret]}]
+            (+ n (count ret) (count rest) (transduce (map count) + params)))
+          (count name) arities))
+
 (defn- hover-labels [result]
   ;; A type can retain a large inference graph. Keep only positions and
   ;; rendered text for one document, with separate entry and text budgets.
@@ -384,16 +389,20 @@
         calls (::check/hover-callables result)]
     (when (<= (+ (count types) (count calls)) 8192)
       (let [remaining (volatile! 524288)
-            labels (fn [entries]
-                     (reduce (fn [acc {:keys [pos ns type name]}]
+            labels (fn [entries calls?]
+                     (reduce (fn [acc {:keys [pos ns type name] :as entry}]
                                (cancellation/checkpoint!)
-                               (let [label (binding [t/*cur-ns* ns] (t/show type))]
-                                 (if (neg? (vswap! remaining - (+ (count label) (count (str name)))))
+                               (let [label (binding [t/*cur-ns* ns] (t/show type))
+                                     signature (when calls? (signature-help/prepare entry))
+                                     size (+ (count label) (count (str name)) (if signature (signature-size signature) 0))]
+                                 (if (neg? (vswap! remaining - size))
                                    (reduced nil)
-                                   (conj acc (cond-> {:pos pos :label label} name (assoc :name (str name)))))))
+                                   (conj acc (cond-> {:pos pos :label label}
+                                               name (assoc :name (str name))
+                                               signature (assoc :signature signature))))))
                              [] entries))]
-        (when-let [expressions (labels types)]
-          (when-let [callables (labels calls)]
+        (when-let [expressions (labels types false)]
+          (when-let [callables (labels calls true)]
             {:expressions expressions :callables callables}))))))
 
 (defn- document-labels [result location]
@@ -1644,12 +1653,12 @@
          vec)))
 
 (defn- editor-document [root paths opts file]
-  ;; All three views use the same snapshot and project identity. A cursor
+  ;; All document views use the same snapshot and project identity. A cursor
   ;; move or change of viewport does not affect the cache key.
   (let [text (get-in opts [::source-buffers file :text])
         hover? (and text (<= (count text) 65536))]
     (run-check root paths
-               (assoc opts :baseline nil :incremental false ::editor-query true
+               (assoc (dissoc opts ::signature-cache) :baseline nil :incremental false ::editor-query true
                       ::check/capture-callables hover?
                       ::type-location (cond-> {:file file ::check/inlay-hints true ::check/highlights true}
                                         hover? (assoc ::check/hover-file true))))))
@@ -1712,6 +1721,20 @@
                                               (get previous file) (assoc file (get previous file))))
           (key-completion/items source (::completion-fields result) query))))))
 
+(defn- signature-at-head [session root paths buffers file {:keys [row col]}]
+  (if (and (::document-cache session) (<= (count (get-in buffers [file :text])) 65536))
+    (let [opts (assoc session ::source-buffers buffers)
+          result (editor-document root paths opts file)
+          calls (or (get-in result [::hover-labels :callables]) (::check/hover-callables result))
+          [call other] (filter #(check/position-covers? (:pos %) row col) calls)]
+      ;; Match the single-position query even for ambiguous macro expansions.
+      (when (and call (not other))
+        (or (:signature call) (signature-help/prepare call))))
+    (let [opts (assoc (dissoc session ::document-cache) ::source-buffers buffers ::editor-query true
+                      ::check/capture-callables true ::type-location {:row row :col col :file file})
+          result (run-check root paths opts)]
+      (or (::signature result) (signature-help/prepare (::check/callable result))))))
+
 (defn- editor-signature [session root paths buffers file row col offsets?]
   (loop [session session buffers buffers recover? true]
     (let [parsed (::parsed-sources session)
@@ -1723,10 +1746,7 @@
       (when (and source (not diagnostic) (not (identical? source (:source previous))))
         (swap! parsed assoc file {:source source :hash hash}))
       (if-let [{:keys [head] :as site} (signature-help/call-site (:forms source) row col)]
-        (let [opts (assoc session ::source-buffers buffers ::editor-query true ::check/capture-callables true
-                          ::type-location {:file file :row (:row head) :col (:col head)})
-              result (run-check root paths opts)
-              callable (or (::signature result) (signature-help/prepare (::check/callable result)))]
+        (let [callable (signature-at-head session root paths buffers file head)]
           (when (= head (:pos callable))
             (signature-help/report site callable offsets?)))
         (when (and recover? (= "TSP9005" (:code diagnostic)))
@@ -1744,7 +1764,7 @@
                                             ::diagnostic-cache diagnostic-cache ::diagnostic-path path)]
                             (:diagnostics (run-check root paths opts))))
         document-session (assoc session ::document-cache (atom nil))
-        signature-session (assoc session ::signature-cache (atom nil))
+        signature-session (assoc document-session ::signature-cache (atom nil))
         completion-session (assoc session ::completion-cache (atom nil))]
     (lsp/serve! input output
                 {:default-root root :root (when explicit-root? root)

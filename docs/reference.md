@@ -840,12 +840,13 @@ server over standard input and output. Configure the editor to launch
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, find references, document highlights, a symbol outline, and document diagnostics.
 
-Hover, inlay hints and document highlights share a single analysis of the
-open file. The server revalidates project inputs before reusing rendered
+Hover, signature help, inlay hints and document highlights share one
+analysis of the open file. The server revalidates project inputs before reusing rendered
 text and positions. It keeps one document, with up to 8,192 entries per
-view and 524,288 UTF-16 code units of hover text. Documents larger than
-65,536 UTF-16 code units and hovers with branch refinements use a
-separate single-position hover query.
+view and 524,288 UTF-16 code units of hover and signature text combined.
+Documents larger than 65,536 UTF-16 code units use separate single-position
+queries for hover and signature help. Hovers with branch refinements also
+use a separate query.
 
 Enable **inlay hints** in your editor to see inferred types after local names
 and destructured bindings in an open file. In `(let [n (inc 1)] n)`, the
@@ -876,7 +877,7 @@ threading macro. Overloads are selected by argument count. For several
 signatures of the same arity, the first match is initially selected.
 The server leaves automatic trigger characters unset so typing spaces
 does not request a project check.
-Moving between parameters of the same call can reuse its last signature
+Moving between calls in a cached document can reuse signature
 labels. The server revalidates the project inputs as for diagnostic pulls
 and selects the overload and parameter again at the new cursor position.
 For an unfinished call such as `(subs "abc" `, signature help can supply

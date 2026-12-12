@@ -3989,3 +3989,23 @@ fixture for lower peak memory. At one or two active processors Corretto
 two compiler threads increased RSS by about 10 MiB at those processor
 counts. The GC thread count stays automatic. Editor and watch sessions
 keep their normal tiered compilation settings.
+
+### Signature help following hover
+
+ABBA against `b38b8a1` in fresh LSP processes with Corretto 26, Parallel
+GC, six processors and a 384 MiB heap. Open a buffer with an appended
+`(inc 7)`, request hover, signature, diagnostics and hover. Replace the
+argument with `"oops"`, request diagnostics, hover and signature. Undo,
+request hover, diagnostics and hover. All decoded replies matched,
+including the added diagnostic, type ranges and overloads. Means of two
+runs per JAR, excluding initialization and shutdown.
+
+| Document | Signature after edit, ms | Ten requests, s | Peak RSS, MiB |
+| --- | --- | --- | --- |
+| Metabase actions/actions.clj | 968 → 56 | 10.230 → 8.328 | 457 → 448 |
+| Metabase xrays/transforms/specs.clj | 2,503 → 60 | 21.463 → 16.639 | 605 → 553 |
+| data.json | 152 → 20 | 1.821 → 1.546 | 264 → 264 |
+
+This saves a separate check when a signature follows a document view.
+The first diagnostic in the last Metabase file took 3.182 s after the
+change versus 2.653 s before it, with one fewer warm-up check.

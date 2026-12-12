@@ -1072,7 +1072,7 @@
           (let [{:keys [expressions callables]} (get-in @cache [:report ::main/hover-labels])]
             (is (seq callables))
             (is (every? #(and (string? (:label %)) (= #{:label :pos} (set (keys %)))) expressions))
-            (is (every? #(= #{:label :name :pos} (set (keys %))) callables)))
+            (is (every? #(= #{:label :name :pos :signature} (set (keys %))) callables)))
           (spit provider "(ns provider) (defn result [] \"new\")")
           (is (= "string?" (:type (query source 6))))
           (is (= 2 @checks))
@@ -1150,12 +1150,12 @@
           (is (= 3 @checks))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 
-(deftest signature-pulls-share-labels-only-for-the-same-head-and-project
+(deftest signature-pulls-share-document-labels-across-heads-and-revalidate-inputs
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-sig-cache" (make-array FileAttribute 0))))
         provider (io/file root "src/provider.clj")
         file (.getCanonicalPath (io/file root "src/client.clj"))
         cache (atom nil)
-        session (#'main/session-opts {::main/capture-sources true ::main/signature-cache cache})
+        session (#'main/session-opts {::main/capture-sources true ::main/document-cache cache ::main/signature-cache (atom nil)})
         source "(ns client (:require [provider :as p]))\n(p/f 1 2)\n(subs \"x\" 0)"
         query (fn [text row col offsets?]
                 (#'main/editor-signature session root [] {file (edits/source-snapshot
@@ -1177,21 +1177,28 @@
             (is (= "int?" (get-in first-param [:signatures 0 :parameters 0 :label])))
             (is (vector? (get-in second-param [:signatures 0 :parameters 0 :label])))
             (is (= 1 @checks))
-            (is (= #{::main/signature} (set (keys (:report @cache)))))
-            (is (= ["int?" "int?"] (get-in @cache [:report ::main/signature :arities 0 :params]))))
+            (is (= ["int?" "int?"] (get-in @cache [:report ::main/hover-labels :callables 0 :signature :arities 0 :params])))
+            (is (= "int?" (:type (#'main/editor-hover session root []
+                                                     {file (edits/source-snapshot (.getBytes ^String source StandardCharsets/UTF_8))}
+                                                     file 2 1)))))
           (is (str/starts-with? (get-in (query source 3 7 false) [:signatures 0 :label]) "clojure.core/subs "))
-          (is (= 2 @checks))
+          (is (= 1 @checks))
           (query source 2 6 false)
           (spit provider "(ns provider) (defn f {:t/sig '[string? int? :-> string?]} [x y] x)")
           (is (= "string?" (get-in (query source 2 6 false) [:signatures 0 :parameters 0 :label])))
-          (is (= 4 @checks))
+          (is (= 2 @checks))
           (reset! cp ["b"])
           (query source 2 6 false)
           (query (str source "\n; edit") 2 6 false)
-          (is (= 6 @checks))
+          (is (= 4 @checks))
           (spit provider "(ns provider) (")
           (dotimes [_ 2] (query source 2 6 false))
-          (is (= 8 @checks))))
+          (is (= 6 @checks))
+          (let [large (str source "\n;" (apply str (repeat 65536 "x")))]
+            (spit provider "(ns provider) (defn f {:t/sig '[int? int? :-> int?]} [x y] x)")
+            (is (= 0 (:activeParameter (query large 2 6 false))))
+            (is (= 1 (:activeParameter (query large 2 8 true))))
+            (is (= 7 @checks)))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
 (deftest signature-recovery-never-repairs-the-buffer-used-for-diagnostics

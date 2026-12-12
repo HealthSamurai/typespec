@@ -803,7 +803,7 @@ same in-memory check policy as `typespec serve`.
 server over standard input and output. Configure the editor to launch
 `java -jar /path/to/typespec.jar lsp`. It uses one workspace root, tracks
 range changes in open `.clj` and `.cljc` documents, and provides hover,
-go to definition, find references, a symbol outline, and document diagnostics.
+go to definition, find references, document highlights, a symbol outline, and document diagnostics.
 
 Moving the pointer between expressions in the same open file can reuse
 the last hover labels after rechecking project inputs. The server caches
@@ -856,6 +856,11 @@ link back to the untyped parameter `x` in the function declaration.
 Find references uses the current buffers and saved project sources for Vars
 and qualified Spec keywords. It distinguishes lexical bindings that share a
 name. Clients can request the declarations alongside their uses.
+Document highlights (`textDocument/documentHighlight`) mark uses and
+declarations of the same local, project Var or registered Spec keyword in
+the current file. A shadowing binding has its own group. Moving the cursor
+can reuse up to 8,192 positions from the last document after project inputs
+have been revalidated.
 The outline lists declarations from the current buffer, including complete
 forms before a reader error. Workspace symbol search includes saved sources
 and open buffers and accepts namespace-qualified names. Positions use UTF-16.

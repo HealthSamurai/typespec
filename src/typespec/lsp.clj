@@ -110,6 +110,7 @@
    :completionProvider {}
    :inlayHintProvider {}
    :definitionProvider true
+   :documentHighlightProvider true
    :referencesProvider true
    :documentSymbolProvider true
    :workspaceSymbolProvider true
@@ -331,7 +332,7 @@
         range (assoc :range range)))))
 
 (defn- document-result [{:keys [root documents hierarchical-symbols? hover-refinements? label-offsets?]}
-                        {:keys [inspect hover symbols references signature-help completion inlay-hints]} method params]
+                        {:keys [inspect hover symbols references highlights signature-help completion inlay-hints]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
@@ -365,6 +366,12 @@
           (mapv document-symbol entries)
           (into [] (mapcat #(symbol-information uri nil %)) entries)))
 
+      "textDocument/documentHighlight"
+      (let [[line col] (source-position (get params "position"))]
+        (when (and path highlights)
+          (not-empty (mapv (fn [range] {:range (document-range range)})
+                           (highlights root (document-snapshots documents) path line col)))))
+
       "textDocument/references"
       (let [[line col] (source-position (get params "position"))]
         (when path
@@ -385,7 +392,7 @@
               (not-empty (into [] (keep (partial location root)) (:definitions report))))))))))
 
 (def ^:private document-methods
-  #{"textDocument/hover" "textDocument/definition" "textDocument/references"
+  #{"textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentHighlight"
     "textDocument/documentSymbol" "textDocument/signatureHelp" "textDocument/completion" "textDocument/inlayHint"})
 
 (defn- message-result [state opts message]

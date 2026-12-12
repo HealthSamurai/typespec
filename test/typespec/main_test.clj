@@ -1592,6 +1592,8 @@
                   {:id id :method "textDocument/references"
                    :params {:textDocument {:uri (uri file)} :position {:line line :character character}
                             :context {:includeDeclaration declaration?}}})
+        highlight (fn [id file line character]
+                    (assoc (request id file line character false) :method "textDocument/documentHighlight"))
         save {:method "textDocument/didOpen"
               :params {:textDocument {:uri (uri client) :version 1 :text current-source}}}
         messages [{:id "init" :method "initialize"}
@@ -1602,6 +1604,10 @@
                   (request "private" provider 3 1 true)
                   (request "local" client 2 (.indexOf ^String shadow-line "renamed") false)
                   (request "shadow" client 2 (.indexOf ^String shadow-line "renamed 1") true)
+                  (highlight "here" client 1 (.indexOf ^String use-line "renamed"))
+                  (highlight "inner" client 2 (.indexOf ^String shadow-line "renamed inc"))
+                  (highlight "blank" client 1 0)
+                  (highlight "self" provider 2 7)
                   {:id "shutdown" :method "shutdown"}
                   {:method "exit"}]
         wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0") :escape-unicode false)) messages))
@@ -1623,6 +1629,11 @@
                         (site client 1 (.indexOf ^String use-line "renamed") 7)
                         (site client 1 (.lastIndexOf ^String use-line "api/label") 9)]]
         (is (true? (get-in replies ["init" :capabilities :referencesProvider])))
+        (is (true? (get-in replies ["init" :capabilities :documentHighlightProvider])))
+        (is (= (mapv #(dissoc % :uri) references) (get replies "here")))
+        (is (= (mapv #(dissoc % :uri) (get replies "shadow")) (get replies "inner")))
+        (is (nil? (get replies "blank")))
+        (is (= (mapv #(dissoc % :uri) (get replies "private")) (get replies "self")))
         (is (= [(site client 1 1 9)] (get replies "saved")))
         (is (= (into [(site provider 1 6 5)] references) (get replies "declaration")))
         (is (= references (get replies "use")))
@@ -1658,11 +1669,34 @@
                    (site "src/client.cljc" 2 (inc (.lastIndexOf ^String metadata-line "::p/code")) 8)
                    (site "src/client.cljc" 3 (inc (.indexOf ^String map-line ":code")) 5)]
             [definition] (:definitions (#'main/type-at-report root [] session (str client) 2 column))]
+        (is (= (mapv :range sites) (#'main/editor-highlights root [] session (str client) 2 column)))
         (is (= sites (#'main/editor-references root [] session (str client) 2 column false)))
         (is (= (into sites [(site "src/provider.clj" 2 8 6) (site "src/second.clj" 2 8 19)])
                (#'main/editor-references root [] session (str provider) 2 9 true)))
         (is (= [:spec ":spec.provider/code"] ((juxt :kind :name) definition)))
         (is (not (.exists client))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
+(deftest editor-highlights-revalidate-open-buffers-between-cursor-moves
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-highlights" (make-array FileAttribute 0))))
+        file (str (io/file root "src/example.clj"))
+        session (assoc (#'main/session-opts {}) ::main/highlight-cache (atom nil))
+        calls (atom 0)
+        run check/check-files
+        query (fn [source col]
+                (let [snapshot (edits/source-snapshot (.getBytes ^String source StandardCharsets/UTF_8))]
+                  (#'main/editor-highlights root [] (assoc session ::main/source-buffers {file snapshot}) file 2 col)))
+        source "(ns example)\n(let [x 1] [x x])"
+        edited "(ns example)\n(let [x 1] [x 0])"]
+    (try
+      (io/make-parents file)
+      (with-redefs [check/check-files (fn [& args] (swap! calls inc) (apply run args))]
+        (is (= [7 13 15] (mapv (comp second :start) (query source 7))))
+        (is (= [7 13 15] (mapv (comp second :start) (query source 15))))
+        (is (= 1 @calls))
+        (is (empty? (query edited 15)))
+        (is (= [7 13] (mapv (comp second :start) (query edited 13))))
+        (is (= 2 @calls)))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
 (deftest editor-references-check-only-the-connected-sources

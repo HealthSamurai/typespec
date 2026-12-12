@@ -4927,11 +4927,35 @@
     (vec (sort-by reference-order
                   (if include-declaration? (into sites declarations) (set/difference sites declarations))))))
 
+(defn- document-highlight-groups [env {:keys [file forms]} uses]
+  ;; Group by resolved identity, including the declaration position for
+  ;; locals. Keep only positions in the editor cache.
+  (let [specs (:specs env)
+        uses (reduce-keyword-nodes forms nil
+                                   (fn [groups {:keys [val pos]}]
+                                     (if (contains? specs val)
+                                       (update groups val (fnil conj #{}) {:file file :pos pos})
+                                       groups))
+                                   uses)]
+    (into []
+          (keep
+           (fn [[target sites]]
+             (cancellation/checkpoint!)
+             (let [declarations (cond
+                                  (vector? target) [{:file (nth target 2) :pos (nth target 3)}]
+                                  (keyword? target) (let [entry (get specs target)]
+                                                      (or (:declarations entry) [entry]))
+                                  :else (get-in env [:var-declarations target ::env/reference-declarations]))
+                   positions (into #{} (keep #(when (= file (:file %)) (:pos %))) (concat sites declarations))]
+               (when (seq positions)
+                 (vec (sort-by (juxt :row :col :end-row :end-col) positions))))))
+          uses)))
+
 (defn- selected-editor-node? [ctx node]
   (when (and (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
     (let [{:keys [file row col] :as query} (get-in ctx [:opts ::type-query])]
       (and (= file (get-in ctx [:file :file]))
-           (or (::hover-file query) (position-covers? (:pos node) row col))))))
+           (or (::hover-file query) (and row col (position-covers? (:pos node) row col)))))))
 
 (defn- record-callable! [ctx node sym type]
   (when (and (selected-editor-node? ctx node)
@@ -26229,7 +26253,9 @@
         {:keys [files malli-registries]} (macros/prepare-files files definition-contracts
                                                              (when valid-selectors? instance-selectors))
         [env0 env-diags] (env/build files (:extern-contracts opts)
-                                   (cond-> opts (::capture-references opts) (assoc ::env/capture-reference-declarations true)))
+                                   (cond-> opts
+                                     (or (::capture-references opts) (::highlights (::type-query opts)))
+                                     (assoc ::env/capture-reference-declarations true)))
         apply-source-expansions (when-let [index (not-empty (::env/expanded-source-forms env0))]
                                   (fn [files]
                                     (mapv (fn [file]
@@ -26286,6 +26312,8 @@
                          (keyword-at (:forms source) row col)))
         spec-entry (when selected-key (get-in env [:specs selected-key]))
         spec-references? (and (::capture-references opts) spec-entry)
+        highlight-sites (when (and (::highlights type-query) (:file type-query))
+                          (volatile! {:targets #{} :uses {}}))
         scope (strict-namespaces/scopes files env)
         cache-result (when cache (volatile! {:reused 0 :entries (sorted-map)
                                              :guard-results (:validation-results guard-result)}))
@@ -26338,9 +26366,11 @@
                                    :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}
                             (contains? private-inputs (:file f)) (assoc :private-arguments (get private-inputs (:file f))))]
                   (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
-                (if observe?
-                  (check-source-file! f env file-opts)
-                  (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts))))))))
+                (cond
+                  (and highlight-sites (= (:file type-query) (:file f)))
+                  (binding [*reference-sites* highlight-sites] (check-source-file! f env file-opts))
+                  observe? (check-source-file! f env file-opts)
+                  :else (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts))))))))
       (cancellation/checkpoint!)
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
             _ (when effect-result (swap! *diags* into (remove dependency-site?) (:diagnostics effect-result)))
@@ -26389,6 +26419,9 @@
           *definitions* (assoc ::definitions
                                (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) (comp str :name))
                                              @*definitions*)))
+          highlight-sites (assoc ::highlights
+                                 (document-highlight-groups env (some #(when (= (:file type-query) (:file %)) %) source-files)
+                                                            (:uses @highlight-sites)))
           spec-references? (assoc ::references (spec-reference-sites source-files selected-key spec-entry
                                                                      (::include-reference-declaration opts)))
           *reference-sites* (assoc ::references (editor-reference-result env type-query @*reference-sites*

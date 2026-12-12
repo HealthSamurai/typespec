@@ -397,13 +397,14 @@
         signature-cache (::signature-cache cfg)
         completion-cache (::completion-cache cfg)
         inlay-cache (::inlay-cache cfg)
+        highlight-cache (::highlight-cache cfg)
         hover-cache (::hover-cache cfg)
-        session-cache (or diagnostic-cache signature-cache completion-cache inlay-cache hover-cache)
+        session-cache (or diagnostic-cache signature-cache completion-cache inlay-cache hover-cache highlight-cache)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::inlay-cache ::hover-cache ::source-buffers ::type-location ::editor-query ::cli-report
+        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::inlay-cache ::hover-cache ::highlight-cache ::source-buffers ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -577,12 +578,14 @@
         (cancellation/checkpoint!)
         (when session-key
           ;; Cache only display data. The result also carries source text and analysis state.
-          (when-let [report (if hover-cache
-                              (when-let [labels (hover-labels result)] {::hover-labels labels})
-                              (select-keys result (cond signature-cache [::signature]
-                                                        inlay-cache [::inlay-hints]
-                                                        completion-cache [::completion-fields]
-                                                        :else [:diagnostics])))]
+          (when-let [report (cond
+                              hover-cache (when-let [labels (hover-labels result)] {::hover-labels labels})
+                              highlight-cache (when (<= (transduce (map count) + (::check/highlights result)) 8192)
+                                                (select-keys result [::check/highlights]))
+                              :else (select-keys result (cond signature-cache [::signature]
+                                                              inlay-cache [::inlay-hints]
+                                                              completion-cache [::completion-fields]
+                                                              :else [:diagnostics])))]
             (reset! session-cache {:key session-key :report report})))
         (when cache-result
           (incremental/publish-cache!
@@ -1497,6 +1500,15 @@
          (sort-by (juxt :rank :qualified :file (comp :start :selection-range)))
          vec)))
 
+(defn- editor-highlights [root paths opts file row col]
+  (let [result (run-check root paths
+                          (assoc opts :baseline nil :incremental false
+                                      ::editor-query true ::check/diagnostics-only true
+                                      ::type-location {:file file ::check/highlights true}))
+        [group other] (filter #(some (fn [pos] (check/position-covers? pos row col)) %)
+                              (::check/highlights result))]
+    (when-not other (mapv position->range group))))
+
 (defn- editor-references [root paths opts file row col include-declaration?]
   (let [result (run-check root paths
                           (assoc opts :baseline nil :incremental false
@@ -1577,6 +1589,7 @@
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
         diagnostic-cache (atom nil)
+        highlight-session (assoc session ::highlight-cache (atom nil))
         hover-session (assoc session ::hover-cache (atom nil))
         inlay-session (assoc session ::inlay-cache (atom nil))
         signature-session (assoc session ::signature-cache (atom nil))
@@ -1600,6 +1613,9 @@
                                (editor-key-completion completion-session root paths buffers file row col))
                  :signature-help (fn [root buffers file row col offsets?]
                                    (editor-signature signature-session root paths buffers file row col offsets?))
+                 :highlights (fn [root buffers file row column]
+                               (editor-highlights root paths (assoc highlight-session ::source-buffers buffers)
+                                                  file row column))
                  :references (fn [root buffers file row column include-declaration?]
                                (editor-references root paths (assoc session ::source-buffers buffers)
                                                   file row column include-declaration?))

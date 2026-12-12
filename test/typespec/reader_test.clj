@@ -142,6 +142,27 @@
     (is (= (failure #(node/sexpr parsed)) (failure #(parse/convert parsed {}))))
     (is (some? (failure #(parse/convert parsed {}))))))
 
+(deftest nested-separators-preserve-reader-macros-and-delimiter-errors
+  (let [read-one (fn [source requested?]
+                   (binding [cancellation/*requested?* requested?]
+                     (try (parse/parse-string "nested.cljc" source)
+                          (catch clojure.lang.ExceptionInfo e
+                            {:error [(ex-message e) (ex-data e)]}))))]
+    ;; The cancellable path delegates whole forms to rewrite-clj.
+    (doseq [[text error?]
+            [["(ns x (:require [demo ; alias\r\n :as d]))\r\n[1, ; ]\r\n {:k ::d/key}]" false]
+             ["(f [\\] \\; \\) \";[]\"] #{:x :y} #\"[)]\")" false]
+             ["[:a #_ignored #_(t/any \"legacy\") (g #?@(:clj [1 2]))]" false]
+             ["(let [a ^String s] [@x '[] `(~a) #:a{:k 1}])" false]
+             ["(f ; skipped\n [1 2)" true]
+             ["[1 ; ]\n #_]" true]
+             ["{:k ^String}" true]
+             ["[(inc 1) ; unfinished" true]
+             ["{:x 1 :x 2}" true]]]
+      (let [actual (read-one text nil)]
+        (is (= error? (contains? actual :error)) text)
+        (is (= (read-one text (constantly false)) actual) text)))))
+
 (deftest source-reader-cancels-without-reporting-a-read-error
   (let [source (str (apply str (repeat 128 "0\n")) "(broken ]")
         comments (str (apply str (repeat 128 "; comment\n")) "(broken ]")

@@ -3259,3 +3259,29 @@ On Metabase the default run went from 8.345 to 8.644 s and from 343.1
 to 334.0 MiB peak RSS. Strict nil went from 8.476 to 8.892 s and from
 346.4 to 336.4 MiB. For this snapshot 256m leaves more room for growth
 at a modest RSS cost. Larger projects may require a larger heap.
+
+### Nested collection separators
+
+Compared with `c10c065`, reading ordinary lists, vectors and maps
+without building nodes for separators reduced allocation in a single
+reader thread from 2,812 to 1,161 MiB for 15,590 forms in 965 files.
+This uses the thread allocation counter after warming the reader on
+60 files. A full scan took 3.67–3.87 s before and 1.95–2.00 s after
+in two passes per JVM, with four JVMs in ABBA order. The allocation
+counter includes garbage collected during the scan.
+
+The packaged checker used one ABBA per mode with the settings above.
+Each of the 32 reports matched the reference JSON and exit code.
+
+| Input | Mode | Heap | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 256m | 8.420 → 7.742 | 341.9 → 342.9 |
+| Metabase | Strict nil | 256m | 8.499 → 7.730 | 344.0 → 343.8 |
+| data.json | Default | 256m | 1.254 → 1.232 | 177.1 → 176.1 |
+| data.json | Strict nil | 256m | 1.256 → 1.248 | 176.2 → 177.3 |
+| Metabase | Default | 384m | 7.944 → 7.293 | 408.0 → 409.4 |
+| Metabase | Strict nil | 384m | 7.993 → 7.339 | 409.2 → 410.3 |
+| data.json | Default | 384m | 1.256 → 1.228 | 213.8 → 200.0 |
+| data.json | Strict nil | 384m | 1.287 → 1.291 | 207.4 → 204.4 |
+
+The Metabase runs finished 8–9% sooner with little change in peak RSS.

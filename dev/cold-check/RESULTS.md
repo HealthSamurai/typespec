@@ -3883,3 +3883,18 @@ workspace report matched the original. A previous workspace pull alone
 does not populate the document history, so the first undo after switching
 files can still need a full check. Both nil modes of each CLI corpus
 matched byte for byte, including exit status.
+
+### One pass over key lookup alternatives
+
+Compared with `d4610bc`, 74,896 ordered combinations of one to five
+key statuses matched with metadata, including both ordinary and path
+lookups. The four JSON reports and exit statuses matched in every run.
+The allocation agent estimated 4,484 → 4,437 MB allocated per Metabase
+process at 256 MiB with NewRatio 4. This is cumulative allocation.
+
+| Metabase ABBA | Default (s) | Strict nil (s) | Peak RSS default / strict (MiB) |
+| --- | ---: | ---: | ---: |
+| 256 MiB | 8.56 → 8.29 | 8.56 → 8.58 | 330 → 333 / 332 → 337 |
+| 384 MiB | 7.72 → 7.56 | 7.93 → 7.83 | 404 → 404 / 404 → 406 |
+
+The change reduced temporary allocations without a clear peak RSS benefit.

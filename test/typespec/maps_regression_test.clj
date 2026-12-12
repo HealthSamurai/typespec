@@ -3907,3 +3907,19 @@
         (is (= [[13 "TSP2531"] [15 "TSP210-01"] [16 "TSP210-01"] [19 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest union-lookup-preserves-known-absence-and-present-nil
+  (let [a (map-type {:value (t/lit 1) :a t/nil-t} {})
+        b (map-type {:value t/nil-t :b t/nil-t} {})
+        c (assoc (map-type {:c t/nil-t} {}) :complete-keys? true)
+        read-value #(alternatives (infer-type "(get row :value 9)" {'row %}))
+        file (parse/parse-string "choice.clj" "(ns choice)
+(defn amount [b] (inc (get (if b {:value 1} {:other true}) :value 9)))
+(defn wrong [b] (inc (get (if b {:value \"s\"} {:other true}) :value 9)))")]
+    (is (= #{(t/lit 1) t/nil-t} (read-value (t/union a b))))
+    (is (= #{(t/lit 1) (t/lit 9)} (read-value (t/union a c))))
+    (is (= #{(t/lit 1) t/nil-t (t/lit 9)} (read-value (t/union a b c))))
+    (doseq [strict? [false true]]
+      (is (= [[3 "TSP2345"]]
+             (mapv (juxt (comp :row :pos) :code)
+                   (:diagnostics (check/check-files [file] {:strict-nil strict?}))))))))

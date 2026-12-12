@@ -385,23 +385,35 @@
         {:status :opt :type type :unchecked-presence? (boolean unchecked?)}
         {:status status :type type}))))
 
-(defn- combine-key-lookups [ty path? rs]
-  (let [ty-of #(t/with-assumption (apply t/union (keep second rs)) (t/assumption ty))]
-    (cond (or (every? #(= :absent (first %)) rs)
-              (and path? (every? #(#{:absent :not-map :scalar-miss} (first %)) rs))) {:status :absent}
-          (and (not path?) (or (some #(= :not-map (first %)) rs)
-                               (every? #(= :scalar-miss (first %)) rs))) {:status :not-map}
-          (some #(= :missing (first %)) rs)
-          (if (and (every? #(#{:req :opt :absent :missing} (first %)) rs)
-                   (some #(#{:req :opt} (first %)) rs))
-            ;; An open alternative can still store an undeclared value at this key.
-            {:status :opt :type (t/with-assumption t/unknown (t/assumption ty)) :unchecked-presence? true}
-            {:status :missing})
-          (every? #(= :req (first %)) rs) {:status :req :type (ty-of)}
-          (every? #(= :unknown (first %)) rs) {:status :unknown :type (ty-of)}
-          :else {:status :opt :type (ty-of)
-                 :unchecked-presence? (every? (fn [[status _ unchecked?]]
-                                                (or (#{:req :unknown} status) unchecked?)) rs)})))
+(defn- combine-key-lookups [ty path? members lookup]
+  ;; Consume resolved alternatives once. Keep values in source order so
+  ;; union normalization sees the same evidence and unknown origins.
+  (loop [remaining (seq members) statuses #{} values [] unchecked? true]
+    (if-let [member (first remaining)]
+      (if (= :nil (:t member))
+        (recur (next remaining) statuses values unchecked?)
+        (let [[status value unchecked] (lookup member)]
+          (if (and (not path?) (= :not-map status))
+            {:status :not-map}
+            (recur (next remaining) (conj statuses status)
+                   (if value (conj values value) values)
+                   (and unchecked? (or (#{:req :unknown} status) unchecked))))))
+      (cond
+        (empty? statuses) (lookup-without-member path?)
+        (or (= statuses #{:absent})
+            (and path? (every? #{:absent :not-map :scalar-miss} statuses))) {:status :absent}
+        (= statuses #{:scalar-miss}) {:status :not-map}
+        (statuses :missing)
+        (if (and (every? #{:req :opt :absent :missing} statuses) (some statuses [:req :opt]))
+          ;; An open alternative can still store an undeclared value at this key.
+          {:status :opt :type (t/with-assumption t/unknown (t/assumption ty)) :unchecked-presence? true}
+          {:status :missing})
+        :else
+        (let [type (t/with-assumption (apply t/union values) (t/assumption ty))]
+          (cond
+            (= statuses #{:req}) {:status :req :type type}
+            (= statuses #{:unknown}) {:status :unknown :type type}
+            :else {:status :opt :type type :unchecked-presence? (boolean unchecked?)}))))))
 
 (defn- lookup-key
   ([ctx ty k] (lookup-key ctx ty k nil nil))
@@ -418,9 +430,7 @@
            (if (= :nil (:t member))
              (lookup-without-member path?)
              (single-key-lookup ty path? (key-lookup-entry ctx member k path? site spec loose))))
-         (if-let [present (seq (remove #(= :nil (:t %)) members))]
-           (combine-key-lookups ty path? (map #(key-lookup-entry ctx % k path? site spec loose) present))
-           (lookup-without-member path?)))))))
+         (combine-key-lookups ty path? members #(key-lookup-entry ctx % k path? site spec loose)))))))
 
 (declare ^:private selected-editor-node?)
 

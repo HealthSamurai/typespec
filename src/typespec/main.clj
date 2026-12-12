@@ -251,8 +251,17 @@
           issue)
         (throw e)))))
 
+(defn- editor-snapshot [file previous]
+  ;; Editor responses use the parsed tree and the hash for fixes. A changed
+  ;; file must be decoded from the exact bytes we just hashed.
+  (let [bytes (edits/read-source-bytes file)
+        sha (baseline/fingerprint-bytes bytes 0 (alength bytes))]
+    (if (= sha (:hash previous))
+      {:sha256 sha}
+      (edits/source-snapshot bytes sha))))
+
 (defn- read-check-input [file override previous
-                         {:keys [hash? capture-sources? recover? partial-files require-utf8?]}]
+                         {:keys [hash? capture-sources? recover? partial-files require-utf8? editor-hashes?]}]
   (cancellation/checkpoint!)
   (try
     (let [partial? (contains? partial-files file)]
@@ -260,9 +269,10 @@
         (let [snapshot (if-let [bytes (:bytes override)]
                          (edits/source-snapshot bytes (:hash override))
                          (or override
-                             (if (or hash? capture-sources? partial?)
-                               (edits/read-source file)
-                               (edits/source-snapshot (edits/read-source-bytes file) nil))))
+                             (cond
+                               (and editor-hashes? previous) (editor-snapshot file previous)
+                               (or hash? capture-sources? partial?) (edits/read-source file)
+                               :else (edits/source-snapshot (edits/read-source-bytes file) nil))))
               {:keys [text sha256 lossless?]} snapshot]
           (if (and require-utf8? (false? lossless?))
             (let [message invalid-source-encoding-message]
@@ -276,7 +286,8 @@
                            :else {:file file :source (parse/parse-string file text)})]
               (cond-> parsed
                 hash? (assoc :hash hash)
-                capture-sources? (assoc :text text :sha256 sha256 :lossless? lossless?)))))
+                capture-sources? (assoc :sha256 sha256)
+                (and capture-sources? (not editor-hashes?)) (assoc :text text :lossless? lossless?)))))
         {:file file :source (parse/parse-file file)}))
     (catch clojure.lang.ExceptionInfo e
       (or (and recover? (reader-input-failure file e)) (throw e)))
@@ -459,6 +470,8 @@
         cache-opts (dissoc cfg ::capture-sources)
         rel (project-relative root)
         read-opts {:hash? (or incremental? (some? parsed-sources))
+                   :editor-hashes? (and session-cache parsed-sources
+                                        (not (or snapshot? (::require-utf8 cfg) (::edit-context cfg))))
                    :capture-sources? capture-sources?
                    :require-utf8? (or (::require-utf8 cfg) (= :required snapshot-mode))
                    :partial-files (cond

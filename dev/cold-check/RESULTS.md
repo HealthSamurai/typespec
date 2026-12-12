@@ -3818,3 +3818,19 @@ three unsaved edits. All replies agreed. In data.json the edit took
 optimization, so that difference is run variation. Both ABBA series
 produced identical decoded replies. The four cold CLI JSON reports and
 exit statuses were unchanged.
+
+### UTF-8 decoding on repeat editor requests
+
+Compared with `31f9e75` on the same Metabase project, Corretto 26, Parallel
+GC, six processors and a 384 MiB heap. In an ABBA run of the first document
+followed by 60 diagnostic pulls with unchanged content, GC pauses per
+process fell from 63 and 65 to 48 and 49. The median of the two repeat
+medians changed from 89 to 87 ms and median peak RSS from 391 to 381 MiB.
+All four processes returned the same decoded messages.
+
+The standard seven-pull ABBA on the last file
+(`xrays/transforms/specs.clj`) showed 525 → 514 MiB peak RSS and
+3.44 → 3.55 s for the edit. The first file showed 411 → 403 MiB and
+0.96 → 0.99 s. These runs support lower allocation pressure. Edit latency
+still depends on checking prior files. Both documents and data.json
+matched across JARs, as did all four CLI reports and exit statuses.

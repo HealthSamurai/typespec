@@ -2308,3 +2308,38 @@
       (is (= [["src/a.clj" "TSP9005" 4] ["src/b.clj" "TSP210-01" 2]]
              (codes (main/run-check root nil {}))))
       (finally (doseq [f (reverse (file-seq root))] (.delete f))))))
+
+(deftest editor-reuses-decoded-input-only-for-matching-bytes
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-utf8" (make-array FileAttribute 0))))
+        client (io/file root "src/a.clj")
+        provider (io/file root "src/b.clj")
+        good "(ns b) (defn n [] 11)"
+        bad  "(ns b) (defn n [] :x)"
+        server (with-redefs [lsp/serve! (fn [_ _ opts] opts)]
+                 (#'main/lsp! root nil {} true nil nil))
+        pull #((:diagnostics server) root {})
+        decode edits/source-snapshot
+        decoded (atom [])]
+    (try
+      (io/make-parents client)
+      (spit client "(ns a (:require [b :as b])) (inc (b/n))")
+      (spit provider good)
+      (is (empty? (pull)))
+      (let [stamp (.lastModified provider)]
+        (with-redefs [edits/source-snapshot
+                      (fn [& args]
+                        (let [snapshot (apply decode args)]
+                          (swap! decoded conj (:text snapshot))
+                          snapshot))]
+          (is (empty? (pull)))
+          (is (empty? @decoded))
+          (spit provider bad)
+          (is (.setLastModified provider stamp))
+          (is (= ["TSP2345"] (mapv :code (pull))))
+          (is (= [bad] @decoded))
+          (is (= ["TSP2345"] (mapv :code (pull))))
+          (is (= [bad] @decoded))
+          (spit provider good)
+          (is (empty? (pull)))
+          (is (= [bad good] @decoded))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

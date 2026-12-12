@@ -315,6 +315,7 @@ Typespec checks macros through these sources of information:
 | Way | When |
 |---|---|
 | built-in rule | Core forms such as `let`, `fn`, `for`, `doseq`, `->`, `cond->`, and `with-open`. Diagnostics refer to the original form. |
+| source function wrapper | a single syntax-quoted call passes the original expressions to a public source function in order. The checker uses the function’s argument and return types at the macro call. [F610](../features/F610-macro-contracts.md) |
 | source Spec check | a fixed syntax-quoted `s/conform` guard rejects invalid input and forwards the original arguments to a known function. The original Spec checks the argument at macro call sites. [F610](../features/F610-macro-contracts.md) |
 | `:lint-as` | use the rules of a supported built-in form, for example `{my.app/with-item clojure.core/let}` |
 | `:macro-contracts` | describe a binding body or a function-like macro with `{:shape :expression-args :sig [...]}` |

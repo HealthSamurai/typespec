@@ -25506,17 +25506,32 @@
                :severity :warning)))
   t/unknown)
 
-(defn- forwarded-expression-contract [env forwarder argc]
-  (loop [{:keys [target arity variadic? prefix]} forwarder, argc argc, unchanged? true, seen #{}]
-    (when (and target (not (contains? seen target))
-               (if variadic? (<= arity argc) (= arity argc)))
-      (let [origin (get-in env [:var-imports target])
-            contract (or (get-in env [:macro-contracts target]) (get-in env [:macro-contracts origin]))
-            unchanged? (and unchanged? (zero? prefix))]
-        (if contract
-          (when (and (= :expression-args (:shape contract)) (or unchanged? (not (:sig contract)))) contract)
-          (recur (get-in env [:expression-argument-forwarders (or origin target)])
-                 (+ argc prefix) unchanged? (conj seen target)))))))
+(defn- forwarded-expression-contract [ctx macro-sym forwarder argc]
+  (let [env (:env ctx)]
+    (loop [{:keys [target arity variadic? prefix direct-call?]} forwarder, argc argc,
+           unchanged? true, direct? (and (not (:guards-disabled? ctx))
+                                        (stable-collection-callable? ctx macro-sym)), seen #{}]
+      (when (and target (not (contains? seen target))
+                 (if variadic? (<= arity argc) (= arity argc)))
+        (let [origin (get-in env [:var-imports target])
+              resolved (or origin target)
+              contract (or (get-in env [:macro-contracts target]) (get-in env [:macro-contracts origin]))
+              unchanged? (and unchanged? (zero? prefix))
+              direct? (and direct? direct-call? (stable-collection-callable? ctx target)
+                           (or (not origin) (stable-collection-callable? ctx origin)))]
+          (cond
+            contract
+            (when (and (= :expression-args (:shape contract)) (or unchanged? (not (:sig contract)))) contract)
+
+            (and direct? (get-in env [:vars resolved :parts])
+                 (not (get-in env [:vars resolved :private?]))
+                 (= 1 (get-in env [:root-definitions resolved]))
+                 (not (contains? (:macros env) resolved)))
+            {:shape ::forwarded-function :target resolved}
+
+            :else
+            (recur (get-in env [:expression-argument-forwarders resolved])
+                   (+ argc prefix) unchanged? direct? (conj seen target))))))))
 
 (defn- check-spec-macro [ctx node sym {:keys [spec index arity]} args]
   (if (= arity (count args))
@@ -25954,6 +25969,10 @@
     (do (report! ctx head "TSP610-02"
                  (str "macro " sym " expects a top-level function name and compatible parameter vectors"))
         t/unknown)
+    ::forwarded-function
+    (let [type (var-type ctx (:target contract))]
+      (when *callables* (record-callable! ctx head (:target contract) type))
+      (call-typed-value (non-tail ctx) node head type args nil))
     :expression-args (check-macro-expressions ctx node sym args contract)
     :deferred-body (check-deferred-body ctx node args contract)
     :named-function-body (check-named-function-body ctx node args contract)
@@ -26047,7 +26066,7 @@
                              (when (#{:binding-body :expression-args :deferred-body :named-function-body
                                       :malli-fn :literal-codepoint :codepoint-case :methodical-defmethod} (:shape original)) original)))
                          (when-let [forwarder (get (:expression-argument-forwarders env) (or origin contract-sym))]
-                           (forwarded-expression-contract env forwarder (count args))))
+                           (forwarded-expression-contract ctx (or origin contract-sym) forwarder (count args))))
             spec-contract (when-not (:guards-disabled? ctx)
                             (let [contracts (:spec-macro-contracts env)]
                               (or (get contracts contract-sym) (when origin (get contracts origin)))))

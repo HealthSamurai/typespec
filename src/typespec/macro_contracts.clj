@@ -1838,7 +1838,8 @@
         [fixed [ampersand tail & extra]] (split-with #(not= '& (:val %)) (:children params))
         names (mapv binding-name fixed)
         tail-name (binding-name tail)
-        [head & arguments] (:children (:syntax-template (env/clj-macro-body file quoted)))
+        template (:syntax-template (env/clj-macro-body file quoted))
+        [head & arguments] (:children template)
         splice (when ampersand (last arguments))
         [prefix forwarded] (split-with #(#{:str :num :char :kw :bool :nil} (:op %))
                                        (if ampersand (butlast arguments) arguments))
@@ -1851,7 +1852,17 @@
                         (= :unquote-splicing (:op splice)) (= 1 (count (:children splice)))
                         (= tail-name (binding-name (first (:children splice)))))))
       {:target (if (qualified-symbol? target) target (symbol (str (:ns file)) (name target)))
-       :arity (count names) :variadic? (some? ampersand) :prefix (count prefix)})))
+       :arity (count names) :variadic? (some? ampersand) :prefix (count prefix)
+       ;; A bare core name may resolve differently when the template is read
+       ;; than it does after all definitions have been collected.
+       :direct-call? (and (= :list (:op template)) (empty? prefix)
+                          (empty? (:meta head)) (empty? (:meta template))
+                          (not (special-symbol? target))
+                          (not (str/starts-with? (name target) "."))
+                          (not (str/ends-with? (name target) "."))
+                          (not (str/ends-with? (name target) "#"))
+                          (or (qualified-symbol? target)
+                              (not (find-var (symbol "clojure.core" (name target))))))})))
 
 (defn- catch-nil-branch [form binder]
   (cond

@@ -3444,3 +3444,20 @@ Corretto 26, six processors, Parallel GC and C1, `NewRatio=4` at 256m.
 | Metabase | 384m | 6.85 → 6.92 | 7.35 → 7.41 | 410 → 412 | 410 → 411 |
 | data.json | 256m | 1.28 → 1.24 | 1.24 → 1.26 | 183 → 178 | 175 → 183 |
 | data.json | 384m | 1.23 → 1.23 | 1.24 → 1.25 | 201 → 197 | 203 → 201 |
+
+### String and keyword reader positions
+
+Baseline `258a7a2`. All 29,494 AST and error digests matched on project
+sources and generated cases, including malformed literals. In ABBA on
+15,590 Metabase forms, second-pass thread allocations fell from 801.5 to
+664.9 MiB and parse time from 1.68 to 1.58–1.59 seconds. Cold CLI ABBA
+(Corretto 26, Parallel GC, six processors, C1, `NewRatio=4` at 256m)
+showed no consistent change in peak RSS or wall time on Metabase.
+Reports and exit codes were identical.
+
+| Corpus | Heap | Default (s) | Strict nil (s) | Default RSS (MiB) | Strict nil RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Metabase | 256m | 7.37 → 7.54 | 7.39 → 7.35 | 343 → 341 | 340 → 343 |
+| Metabase | 384m | 7.07 → 6.93 | 7.05 → 7.00 | 408 → 408 | 408 → 411 |
+| data.json | 256m | 1.25 → 1.23 | 1.25 → 1.25 | 176 → 177 | 178 → 178 |
+| data.json | 384m | 1.23 → 1.23 | 1.25 → 1.25 | 195 → 195 | 202 → 198 |

@@ -593,28 +593,60 @@
           (do (.append buffer (char c)) (recur)))
         (.toString buffer)))))
 
-(defn- read-word [input row col]
+(defn- read-word [input]
   (let [token (read-word-part input false)
         value (reader/read-symbol token)
         ;; A quote or colon continues a symbol, but starts a new form
         ;; after a literal such as true, false or nil.
         suffix? (and (symbol? value) (#{\' \:} (reader/peek input)))
         full (if suffix? (str token (read-word-part input true)) token)]
-    (with-meta (n/token-node (if suffix? (reader/read-symbol full) value) full)
-      (syntax/->Position (shared-row row) col
-                         (shared-row (rt/get-line-number input)) (rt/get-column-number input)))))
+    (n/token-node (if suffix? (reader/read-symbol full) value) full)))
+
+(defn- read-source-keyword [input]
+  (reader/next input)
+  (let [c (reader/peek input)
+        auto? (identical? c \:)]
+    (when-not c (reader/throw-reader input "unexpected EOF while reading keyword."))
+    (when auto? (reader/next input))
+    ;; Leave validation, embedded colons and alias resolution to rewrite-clj.
+    (n/keyword-node (reader/read-keyword input) auto?)))
+
+(defn- read-source-string [input]
+  ;; Retain escaped source lines for StringNode. Decoding happens in
+  ;; string-node-value so malformed escapes keep their source locations.
+  (reader/next input)
+  (let [buffer (StringBuilder.)]
+    (loop [lines [] escaped? false]
+      (let [c (reader/next input)]
+        (cond
+          (nil? c) (reader/throw-reader input "Unexpected EOF while reading string.")
+          (and (identical? c \") (not escaped?)) (n/string-node (conj lines (.toString buffer)))
+          (identical? c \newline)
+          (let [line (.toString buffer)]
+            (.setLength buffer 0)
+            (recur (conj lines line) escaped?))
+          :else
+          (do (.append buffer (char c))
+              (recur lines (and (not escaped?) (identical? c \\)))))))))
 
 (defn- read-source-form [input character]
   (let [row (rt/get-line-number input)
         col (rt/get-column-number input)]
     (try
-      (if (word-start? character) (read-word input row col) (p/parse input))
+      (if-let [node (cond
+                      (identical? character \:) (read-source-keyword input)
+                      (identical? character \") (read-source-string input)
+                      (word-start? character) (read-word input))]
+        (with-meta node
+          (syntax/->Position (shared-row row) col
+                             (shared-row (rt/get-line-number input)) (rt/get-column-number input)))
+        (p/parse input))
       (catch clojure.lang.ExceptionInfo e
         (throw (located-reader-exception e row col))))))
 
 (defn- read-source-nodes [input close ^longs checkpoints]
   ;; Ordinary collections need no printable separators. Let rewrite-clj
-  ;; consume whole reader macros, strings, escapes and prefix forms.
+  ;; consume whole reader macros, character literals and prefix forms.
   (loop [forms (transient [])]
     ;; Count across collection boundaries so one large top-level form
     ;; remains cancellable even when each nested group has few children.

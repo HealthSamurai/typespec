@@ -1120,6 +1120,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP350-04` | `empty` on a known native record throws (opt-in) |
 | `TSP410-01` | the length or positions of an `apply` tail could not be verified |
 | `TSP410-02` | matching overloads have no proved common return, or the implementation exceeds the overload checking budget (opt-in) |
+| `TSP420-02` | invalid `try` clauses, `recur` across a cleanup boundary (including `binding`, `locking`, and nonempty `with-open`), or a non-tail `recur` in `time` or `with-out-str` |
 | `TSP430-01` | method or arity conflicts with its protocol declaration |
 | `TSP430-02` | an implementation is missing a protocol method or arity |
 | `TSP430-03` | missing method contract, unresolved extension, or unproved receiver dispatch |

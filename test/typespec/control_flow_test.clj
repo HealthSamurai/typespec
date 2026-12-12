@@ -2452,3 +2452,19 @@
     (is (= ["TSP2554" "TSP2554" "TSP2345" "TSP2345"]
            (mapv :code (:diagnostics (checked "(set?) (seq? 1 2) (NaN? :bad) (infinite? :bad)
 (let [set? inc] (inc (set? 1)))")))))))
+
+(deftest core-wrappers-establish-their-own-recur-boundaries
+  (doseq [head ["with-open [r (java.io.StringReader. \"\")]" "binding []"
+                "binding [*print-length* 5]" "with-local-vars [x 1]"
+                "locking (Object.)" "with-in-str \"\"" "time" "with-out-str"]]
+    (let [r (checked (str "(ns flow)\n(defn ok [x] (" head " (loop [i x] (recur i))))"
+                          "\n(defn bad [x] (" head " (recur x)))"))]
+      (is (= [[3 "TSP420-02"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) head)))
+  (doseq [head ["with-bindings {}" "with-redefs [inc dec]" "lazy-seq" "delay" "future"]]
+    (let [r (checked (str "(ns flow)\n(defn ok [x] (try (" head " (recur)) (finally nil)))"
+                          "\n(defn bad [x] (" head " (recur x)))"))]
+      (is (= [[3 "TSP2554"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) head)))
+  (is (= [[3 29 "TSP2554" :error]]
+         (issues (checked "(ns flow)
+(defn ok [x] (with-open [] (recur x)))
+(defn bad [x] (with-open [] (recur)))")))))

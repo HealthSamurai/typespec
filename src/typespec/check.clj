@@ -11933,10 +11933,18 @@
     (record-var-use! ctx target operator :call))
   (infer-body (dissoc ctx ::callback-result) (args-of node) (::callback-result ctx) (form-continuation ctx node)))
 
+(defn- try-boundary [ctx]
+  ;; Cleanup prevents jumps to the enclosing target. Never feed such
+  ;; arguments back into the enclosing loop's fixed point.
+  (cond-> ctx (:recur-target ctx) (assoc :recur-target {:crosses-try? true})))
+
+(defn- thunk-body [ctx]
+  (assoc ctx :recur-target {:arity 0}))
+
 (defmethod special 'time [ctx node _]
   (let [[expr & more :as args] (args-of node)]
     (if (and expr (empty? more))
-      (infer ctx expr)
+      (infer (assoc ctx :recur-target {:non-tail? true}) expr)
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "time expects one expression")
           t/unknown))))
@@ -11944,7 +11952,7 @@
 (doseq [[head class-name result-key] '[[future "java.util.concurrent.Future" :future-result]
                                        [delay "clojure.lang.Delay" :delay-result]]]
   (defmethod special head [ctx node _]
-    (let [value (infer-body (dissoc ctx :recur-target) (args-of node))]
+    (let [value (infer-body (thunk-body ctx) (args-of node))]
       (assoc (t/class-type class-name) result-key (dissoc value :fresh)))))
 
 (def ^:private promise-type
@@ -12023,7 +12031,7 @@
 
 (defmethod special 'with-out-str [ctx node _]
   (let [body (args-of node)
-        result (infer-body (dissoc ctx :recur-target) body)]
+        result (infer-body (assoc ctx :recur-target {:non-tail? true}) body)]
     (cond
       (= t/never result) result
       (empty? body) (t/lit "")
@@ -12035,7 +12043,7 @@
       (assignable! ctx input type (t/prim :string))
       (if (= t/never type)
         t/never
-        (infer-body (dissoc ctx :recur-target) body)))
+        (infer-body (try-boundary ctx) body)))
     (do (report! ctx node "TSP2554" "with-in-str expects an input string")
         t/unknown)))
 
@@ -12060,7 +12068,7 @@
       (check-thread-binding-keys! ctx bindings type)
       (if (= t/never type)
         t/never
-        (infer-body (dissoc ctx :recur-target) body)))
+        (infer-body (thunk-body ctx) body)))
     (do (report! ctx node "TSP2554" "with-bindings expects a binding map")
         t/unknown)))
 
@@ -12072,7 +12080,7 @@
       (if (= t/never (t/remove-nil env type))
         t/never
         (let [locked (or (first (some-contexts ctx monitor)) ctx)]
-          (infer-body (dissoc locked :recur-target) body))))
+          (infer-body (try-boundary locked) body))))
     (do (report! ctx node "TSP2554" "locking expects a monitor")
         t/unknown)))
 
@@ -12498,8 +12506,9 @@
 
 (defmethod special 'recur [ctx node _]
   (let [inputs (mapv #(infer ctx %) (args-of node))
-        {:keys [arity calls crosses-try?]} (:recur-target ctx)]
+        {:keys [arity calls crosses-try? non-tail?]} (:recur-target ctx)]
     (cond
+      non-tail? (report! ctx node "TSP420-02" "recur is not in tail position")
       crosses-try? (report! ctx node "TSP420-02" "recur cannot cross a try boundary")
       (and arity (not= arity (count inputs)))
       (report! ctx node "TSP2554" (str "recur expects " arity " argument(s), got " (count inputs)))
@@ -13255,7 +13264,7 @@
         types))))
 
 (defmethod special 'try [ctx node _]
-  (let [ctx (cond-> ctx (:recur-target ctx) (update :recur-target assoc :crosses-try? true :calls nil))
+  (let [ctx (try-boundary ctx)
         [body clauses] (split-with (complement parse/try-clause) (args-of node))
         [catches [cleanup & after]] (split-with #(= 'catch (parse/try-clause %)) clauses)
         finally? (= 'finally (parse/try-clause cleanup))
@@ -13426,7 +13435,7 @@
                               (if (= t/never actual)
                                 (vreset! reachable? false)
                                 (check-close! c binding init actual)))))
-            result (infer-body (cond-> c (not @reachable?) (dissoc :recur-target)) body)]
+            result (infer-body (cond-> c (seq forms) try-boundary) body)]
         (if @reachable? result t/never))
       (do (report! ctx (or bindings node) "TSP2345" "with-open expects a binding vector of symbol and initializer pairs")
           (when (= :vector (:op bindings))
@@ -13437,8 +13446,10 @@
   (defmethod special h [ctx node _]
     (let [[bindings & body] (args-of node)
           inputs (mapv #(infer ctx (second %)) (partition 2 (:children bindings)))
-          analysis (cond-> (reduce note-binding-stop (dissoc ctx ::binding-stop) inputs)
-                     (= 'with-redefs h) (assoc :guards-disabled? true))]
+          bound (reduce note-binding-stop (dissoc ctx ::binding-stop) inputs)
+          analysis (if (= 'with-redefs h)
+                     (thunk-body (assoc bound :guards-disabled? true))
+                     (try-boundary bound))]
       (infer-bound-body analysis body nil))))
 
 (defmethod special 'doto [ctx node _]
@@ -16535,7 +16546,7 @@
 
 (defmethod special 'lazy-seq [ctx node _]
   (let [forms (args-of node)
-        body (eff ctx (infer-body (dissoc ctx :recur-target) forms))
+        body (eff ctx (infer-body (thunk-body ctx) forms))
         bad (or (unsupported-sequence-member ctx body)
                 (impossible-spread-member (t/members (:env ctx) body)))]
     (lazy-seq-shape

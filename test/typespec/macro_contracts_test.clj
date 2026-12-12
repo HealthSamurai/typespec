@@ -586,6 +586,32 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest large-malli-siblings-do-not-hide-builtin-leaves
+  (let [check-fields
+        (fn [width]
+          (let [file (parse/parse-string
+                      "api.clj"
+                      (str "(ns api (:refer-clojure :exclude [boolean?]) (:require [framework :as f]))
+(f/defendpoint :post \"/api\"
+  [_ _ {:keys [id label flag shadow nested]} :-
+   [:map
+    [:payload [:tuple " (apply str (repeat width ":int ")) "]]
+    [:id nat-int?]
+    [:label :string]
+    [:flag clojure.core/boolean?]
+    [:shadow boolean?]
+    [:nested [:map [:x :int]]]]]
+  [(inc id) (subs label 0) (inc label) (inc flag) (inc shadow) (inc (:x nested))])"))
+                opts {:macro-contracts '{framework/defendpoint {:shape :malli-defendpoint :read-schemas? true}}}]
+            (:diagnostics (check/check-files [file] opts))))
+        small (check-fields 1)]
+    (is (= ["TSP2345" "TSP2345" "TSP210-01"] (mapv :code small)))
+    (doseq [width [512 1024]]
+      (let [large (check-fields width)]
+        (is (= ["TSP2345" "TSP2345" "TSP210-01" "TSP210-01"] (mapv :code large)))
+        (is (= (mapv :message small) (mapv :message (take 3 large))))
+        (is (= [9 10] (mapv (comp :row :pos) (keep :unknown-origin large))))))))
+
 (deftest endpoint-unknowns-distinguish-missing-unreadable-and-disabled-schemas
   (let [file (parse/parse-string "core.clj" "(ns api (:require [framework :as f]))
 (f/defendpoint :get \"/untyped\"

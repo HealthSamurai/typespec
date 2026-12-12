@@ -623,6 +623,9 @@ or destructuring pattern. An unreadable schema points to the annotation
 (`unresolved-malli-schema`). For a map field, tuple slot or collection element,
 the location can be in a separate registry file. If the endpoint contract omits
 `:read-schemas? true`, the annotation is marked `malli-schema-reading-disabled`.
+When a large schema exhausts the expansion budget, the reader can still
+recognize built-in keyword types and core predicates in sibling fields.
+Further nested forms and named references can remain unknown.
 An existing input origin can also follow a keyword called through a local
 binding or a function returned by `juxt`.
 When `get` or `get-in` cannot resolve a computed key on a known map, the

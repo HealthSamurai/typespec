@@ -623,6 +623,15 @@
                 false)))]
     (map-schema? context node seen)))
 
+(defn- malli-leaf-type [context node]
+  ;; Resolve only built-ins. Never follow a source Var, a registered schema
+  ;; or a nested form once the expansion budget has been spent.
+  (case (:op node)
+    :kw (malli-builtin-types (:val node))
+    :sym (malli-predicate-type context (:val node))
+    :regex malli-regex-contract
+    nil))
+
 (defn- malli-schema-type [registry context root]
   (let [budget (volatile! 512)
         conjunct-budget (volatile! 64)
@@ -665,8 +674,10 @@
                       result)))))
             (read-schema [context node seen depth]
               (when (and node (empty? (:directives node)))
-                (if (or (>= depth 64) (zero? @budget))
-                  (stop!)
+                (cond
+                  (>= depth 64) (stop!)
+                  (zero? @budget) (or (malli-leaf-type context node) (stop!))
+                  :else
                   (do
                     (vswap! budget dec)
                     (case (:op node)

@@ -1189,3 +1189,21 @@
         (is (= [[5 "TSP2345"] [7 "TSP330-02"] [15 "TSP330-02"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest literal-case-follows-closed-inputs-and-an-explicit-default
+  (let [r (checked "(defn choose [k] (case k (:a :b) 1 :text \"ok\" false))
+(defn good [flag] (inc (choose (if flag :a :b))))
+(defn bad [flag] (inc (choose (if flag :text :b))))
+(inc (choose :other))
+(defn read-value [k] (case k \"key\" 1 nil 2 false 3 \"unknown\"))
+(inc (read-value nil))
+(inc (read-value false))
+(inc (apply read-value [\"key\"]))
+(subs (read-value \"other\") 0)
+(inc (read-value \"other\"))
+(defn opaque [k x] (case k :x x 1))
+(inc (opaque :x 1))
+(inc (opaque :y 1))")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [11 "TSP2345"] [13 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))

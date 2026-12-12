@@ -6404,7 +6404,7 @@
   (let [{:keys [row end-row]} (:pos definition)]
     (and row end-row (>= (- end-row row) 16))))
 
-(defn- keyword-case-capture [ctx sym params body]
+(defn- literal-case-capture [ctx sym params body]
   (let [form (peek body)]
     (when (and (= :list (:op form)) (= 'case (builtin-head ctx form))
                (= 1 (count body)) (empty? (:directives form)) (not (env/tag-node form))
@@ -6417,7 +6417,7 @@
         (when (and index (= :sym (:op test)) (empty? (:directives test)) (not (env/tag-node test))
                    (= 1 (get (frequencies (env/parameter-bindings params)) param))
                    (<= 2 (count clauses) 65) (plain-conditional-return? form))
-          {:form form :index index :results (volatile! {})})))))
+          {:form form :index index :results (volatile! {}) :default (volatile! nil)})))))
 
 (defn- delegated-return [ctx sym bodies arities index]
   ;; Follow only a plain tail call to another fixed arity of the same
@@ -6553,7 +6553,7 @@
                                                                       (:kwargs a) t/unknown)))
                                             c)
                                         capture (when (and inferred? stable? (= :hints (:source v)) (not rest))
-                                                  (keyword-case-capture c sym params body))
+                                                  (literal-case-capture c sym params body))
                                         c (cond-> c capture (assoc ::tail-case capture))
                                         a (if (or inferred? hinted? verify? string-tail?)
                                             (let [{:keys [forms tests]} (env/function-conditions params body)
@@ -6589,8 +6589,9 @@
                                     (cond-> a
                                       edits (assoc :map-edits (vec edits))
                                       (and capture (seq @(:results capture)))
-                                      (assoc :deferred-call {:op :keyword-case :index (:index capture)
-                                                             :results @(:results capture) :fallback (:ret a)})
+                                      (assoc :deferred-call {:op :literal-case :index (:index capture)
+                                                             :results @(:results capture) :default @(:default capture)
+                                                             :fallback (:ret a)})
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
                             arities (:arities fallback) (or spec-bodies bodies) (or reify-tails (repeat nil)))
                   ars (if (and stable? (= :hints (:source v)) (< 1 (count ars))
@@ -12308,6 +12309,12 @@
     (report-impossible-case-labels! ctx type labels (distinct members)))
   (vreset! cases {}))
 
+(defn- captured-case-type [ctx node result]
+  (case (:t result)
+    (:unknown :never :any) nil
+    :lit result
+    (inferred-return-type ctx node result)))
+
 (defmethod special 'case [ctx node _]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -12321,7 +12328,8 @@
         literal-labels? (every? case-label? labels)
         capture (::tail-case ctx)
         results (when (and capture (identical? node (:form capture)) (<= 1 (count labels) 32)
-                           (every? #(= :kw (:op %)) labels) (apply distinct? (map :val labels)))
+                           (every? #(#{:kw :str :bool :nil} (:op %)) labels)
+                           (apply distinct? (map :val labels)))
                   (:results capture))
         subject (stable-path ctx test)
         int-mode? (every? #(case-int? (:val %)) labels)
@@ -12360,15 +12368,16 @@
                                      (assoc-in ctx [:locals local] (apply t/union (map literal-type values)))
                                      :else ctx)]]
               (let [result (infer-variant branch-ctx (set values) branch)]
-                ;; Retain the inferred types only. The call may select one branch
-                ;; when the caller supplies the dispatch keyword.
-                (when (and results (not (#{:unknown :never :any} (:t result))))
-                  (let [type (if (= :lit (:t result)) result (inferred-return-type ctx node result))]
+                ;; A matched but opaque branch must never select the default.
+                (when results
+                  (let [type (captured-case-type ctx node result)]
                     (doseq [value values] (vswap! results assoc value type))))
                 result))
             (when default?
-              [(infer-variant (if count-test? (second (case-count-contexts ctx test (map :val labels))) ctx)
-                              (set (map :val missing)) (last clauses))])))))
+              (let [result (infer-variant (if count-test? (second (case-count-contexts ctx test (map :val labels))) ctx)
+                                          (set (map :val missing)) (last clauses))]
+                (when results (vreset! (:default capture) (captured-case-type ctx node result)))
+                [result]))))))
 
 (defn- literal-domain [ctx expr]
   (when-let [{:keys [type path]} (stable-path ctx expr)]
@@ -15092,6 +15101,20 @@
   (let [offset (- (count args) (count arg-nodes))]
     (if (zero? offset) arg-nodes (concat (repeat offset node) arg-nodes))))
 
+(defn- select-case-return [ctx {:keys [results default fallback]} arg]
+  (if (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
+    fallback
+    (let [input (eff ctx arg)
+          members (t/members (:env ctx) input)
+          select (fn [{:keys [t val] :as member}]
+                   (when (and (finite-value? member)
+                              (or (= :nil t) (keyword? val) (string? val) (boolean? val)))
+                     (t/with-assumption (or (get results val default) fallback) (t/assumption member))))
+          types (when (<= 1 (count members) 32) (mapv select members))]
+      (if (and types (every? some? types))
+        (t/with-assumption (apply t/union types) (t/assumption input))
+        fallback))))
+
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args arg-nodes]
   (case op
     :conj (if (and (not (::representative-spread? ctx))
@@ -15184,12 +15207,7 @@
                                '[clojure.core/last clojure.core/next clojure.core/first])
                      (last-sequence-result ctx node (first args))
                      t/unknown)
-    :keyword-case (let [input (eff ctx (nth args (:index descriptor) nil))]
-                    (if (and (= :lit (:t input)) (keyword? (:val input))
-                             (not (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))))
-                      (t/with-assumption (get (:results descriptor) (:val input) (:fallback descriptor))
-                                         (t/assumption input))
-                      (:fallback descriptor)))
+    :literal-case (select-case-return ctx descriptor (nth args (:index descriptor) nil))
     :apply (if (and (not (::representative-spread? ctx))
                     (stable-collection-callable? ctx 'clojure.core/apply)
                     (< (::apply-depth ctx 0) 16))

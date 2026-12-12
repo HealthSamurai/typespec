@@ -2431,3 +2431,24 @@
                 [28 "TSP210-01" :loop-analysis-budget]]
                (mapv (juxt (comp :row :pos) :code (comp :reason :unknown-origin)) issues))
             (pr-str issues))))))
+
+(deftest core-predicates-return-booleans-through-aliases-and-apply
+  (let [predicates '[any? associative? bytes? char? chunked-seq? coll? decimal? double? float?
+                     fn? ifn? indexed? inst? integer? list? map-entry? nat-int? neg-int? pos-int?
+                     ratio? rational? reader-conditional? record? seq? seqable? sequential? set?
+                     sorted? special-symbol? tagged-literal? uri? uuid? NaN? infinite?]
+        calls (for [pred predicates
+                    :let [arg (when (#{'NaN? 'infinite?} pred) 1.0)]
+                    call [(list pred arg) (list 'let ['p pred] (list 'p arg)) (list 'apply pred [arg])]]
+                call)
+        source (fn [consumer]
+                 (str "(ns predicates)\n(defn accept {:t/sig '[boolean? :-> boolean?]} [x] x)\n"
+                      (apply str (map #(str (pr-str (list consumer %)) "\n") calls))))]
+    (doseq [opts [{} {:strict-nil true}]]
+      (is (empty? (:diagnostics (checked (source 'accept) opts))))
+      (let [ds (:diagnostics (checked (source 'inc) opts))]
+        (is (= (range 3 (+ 3 (count calls))) (map (comp :row :pos) ds)))
+        (is (every? #(= "TSP2345" (:code %)) ds))))
+    (is (= ["TSP2554" "TSP2554" "TSP2345" "TSP2345"]
+           (mapv :code (:diagnostics (checked "(set?) (seq? 1 2) (NaN? :bad) (infinite? :bad)
+(let [set? inc] (inc (set? 1)))")))))))

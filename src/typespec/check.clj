@@ -25452,11 +25452,7 @@
           (distinct-diagnostics diagnostics))))
 
 (defn- diag-id [d]
-  (let [identity [(:code d) (str (:file d))
-                  (mapv #(get (:pos d) %) [:row :col :end-row :end-col])
-                  (:message d)]]
-    ;; 128 bits of SHA-256: stable across runs, with practical collision resistance.
-    (subs (baseline/fingerprint identity) 0 32)))
+  (baseline/diagnostic-id d))
 
 (defn- compare-diagnostics [left right]
   (let [files (compare (:file left) (:file right))]

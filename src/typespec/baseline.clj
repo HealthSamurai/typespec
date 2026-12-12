@@ -31,9 +31,36 @@
                *print-readably* true *print-dup* false *print-namespace-maps* true]
        (pr-str data)))))
 
-(defn fingerprint [data]
-  (let [bytes (.getBytes ^String (edn-string data) StandardCharsets/UTF_8)]
+(defn- fingerprint-text [^String text]
+  (let [bytes (.getBytes text StandardCharsets/UTF_8)]
     (fingerprint-bytes bytes 0 (alength bytes))))
+
+(defn fingerprint [data]
+  (fingerprint-text (edn-string data)))
+
+(defn- unescaped? [^String s]
+  (and (string? s)
+       (neg? (.indexOf s (int \")))
+       (neg? (.indexOf s (int \\)))
+       (neg? (.indexOf s (int \newline)))
+       (neg? (.indexOf s (int \return)))
+       (neg? (.indexOf s (int \tab)))
+       (neg? (.indexOf s (int \formfeed)))
+       (neg? (.indexOf s (int \backspace)))))
+
+(defn diagnostic-id
+  "First 128 bits of the SHA-256 fingerprint of [code file range message]."
+  [{:keys [code file pos message]}]
+  ;; Avoid setting up an EDN printer per diagnostic in the common case.
+  ;; Keep the generic printer for escaped strings and nonstandard ranges.
+  (let [path (str file)
+        {:keys [row col end-row end-col]} pos]
+    (subs
+     (if (and (int? row) (int? col) (int? end-row) (int? end-col)
+              (unescaped? code) (unescaped? path) (unescaped? message))
+       (fingerprint-text (str "[\"" code "\" \"" path "\" [" row " " col " " end-row " " end-col "] \"" message "\"]"))
+       (fingerprint [code path [row col end-row end-col] message]))
+     0 32)))
 
 (defn stream-fingerprint
   "Hashes the remaining bytes of an open stream. The caller closes it."

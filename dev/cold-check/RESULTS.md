@@ -3409,3 +3409,20 @@ process RSS reduction was small.
 | Metabase | 384m | 7.13 → 7.27 | 7.30 → 7.20 | 408 → 408 | 410 → 409 |
 | data.json | 256m | 1.26 → 1.26 | 1.25 → 1.25 | 178 → 179 | 179 → 179 |
 | data.json | 384m | 1.25 → 1.23 | 1.25 → 1.24 | 202 → 203 | 203 → 203 |
+
+### Diagnostic IDs with plain EDN strings
+
+Baseline `ebc06a6`. On a fixed set of 9,121 Metabase diagnostic records,
+hashing their relative paths, ranges, codes and messages took 51.9 → 23.3 MiB
+of cumulative thread allocations per pass. Each hash matched the EDN printer.
+Cold CLI ABBA used Corretto 26, six processors, Parallel GC and C1
+(`NewRatio=4` for 256m only). Both reports and exit codes matched in all
+runs. The large reports finished sooner in these samples, with little
+change in peak RSS. Small reports showed no consistent speedup.
+
+| Corpus | Heap | Default (s) | Strict nil (s) | Default RSS (MiB) | Strict nil RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Metabase | 256m | 7.72 → 7.41 | 7.70 → 7.57 | 341 → 343 | 345 → 343 |
+| Metabase | 384m | 7.20 → 6.90 | 7.57 → 7.04 | 408 → 408 | 411 → 407 |
+| data.json | 256m | 1.24 → 1.25 | 1.26 → 1.25 | 179 → 183 | 183 → 181 |
+| data.json | 384m | 1.26 → 1.26 | 1.25 → 1.24 | 201 → 196 | 203 → 199 |

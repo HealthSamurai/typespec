@@ -1,5 +1,6 @@
 (ns typespec.diagnostics-regression-test
   (:require [clojure.test :refer [deftest is testing]]
+            [typespec.baseline :as baseline]
             [typespec.parse :as parse]
             [typespec.check :as check]
             [typespec.main :as main]))
@@ -54,6 +55,21 @@
         id #'check/diag-id]
     (doseq [key [:row :col :end-row :end-col]]
       (is (not= (id base) (id (update-in base [:pos key] inc)))))))
+
+(deftest diagnostic-identity-matches-edn
+  (let [base {:code "TSP2345" :file "src/имя 🐱.clj" :message "bad value"
+              :pos {:row (int 20) :col 1 :end-row 21 :end-col Long/MAX_VALUE}}
+        same? (fn [{:keys [code file pos message] :as d}]
+                (= (subs (baseline/fingerprint
+                          [code (str file) (mapv pos [:row :col :end-row :end-col]) message]) 0 32)
+                   (#'check/diag-id d)))]
+    (binding [*print-length* 1 *print-level* 1 *print-readably* false]
+      (is (same? base))
+      (is (same? (assoc base :pos {} :message nil)))
+      (is (same? (assoc-in base [:pos :row] 20N)))
+      (doseq [field [:code :file :message]
+              ch (concat (map char (range 32)) [\" \\ \λ])]
+        (is (same? (update base field str ch "tail")))))))
 
 (deftest suggestions-preserve-precedence-and-distance
   (let [suggest #'check/hint-suffix]

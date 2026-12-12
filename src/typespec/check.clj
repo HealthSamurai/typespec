@@ -3227,8 +3227,13 @@
         branches)
       branches)))
 
+(defn- non-tail [ctx]
+  (if (get-in ctx [:recur-target :non-tail?])
+    ctx
+    (assoc ctx :recur-target {:non-tail? true})))
+
 (defn- condition-contexts [ctx test]
-  (let [ty (eff ctx (infer ctx test))
+  (let [ty (eff ctx (infer (non-tail ctx) test))
         [tc fc] (tested-branch-contexts ctx test)]
     [(when-not (= :never (:t (truth-part (:env ctx) ty true))) tc)
      (when-not (= :never (:t (truth-part (:env ctx) ty false))) fc)]))
@@ -7472,7 +7477,7 @@
                        callback (callback-local-type callback)
                        transducer (record! ctx init (:type transducer))
                        :else (let [analysis (cond-> ctx when-result (assoc ::saved-when [init when-result]))
-                                   inferred (infer analysis init)]
+                                   inferred (infer (non-tail analysis) init)]
                                (cond-> (dissoc inferred :fresh)
                                  (and (= :map (:t inferred)) (:fresh inferred) (not (:record inferred)))
                                  (assoc :plain-map? true))))
@@ -7618,12 +7623,17 @@
                             (volatile! nil))
              analysis (cond-> ctx
                         (not reachable?) (dissoc :recur-target)
+                        (seq more) non-tail
                         continuation (assoc ::form-continuation [form continuation]))
              ;; Keep diagnostics for later forms without adding dead loop edges.
              inferred (infer-with-expected analysis form (when-not (seq more) expected))
              result (if reachable? inferred result)
              ctx (if-let [surviving (some-> continuation deref)]
+                   ;; Keep narrowing from this statement, but only the final
+                   ;; expression can jump back to the enclosing function or loop.
                    (cond-> (dissoc surviving ::form-continuation)
+                     (:recur-target ctx) (assoc :recur-target (:recur-target ctx))
+                     (nil? (:recur-target ctx)) (dissoc :recur-target)
                      (::form-continuation ctx) (assoc ::form-continuation (::form-continuation ctx)))
                    ctx)
              ctx (if (and reachable? (or after (seq more)) (not= t/never inferred))
@@ -11944,7 +11954,7 @@
 (defmethod special 'time [ctx node _]
   (let [[expr & more :as args] (args-of node)]
     (if (and expr (empty? more))
-      (infer (assoc ctx :recur-target {:non-tail? true}) expr)
+      (infer (non-tail ctx) expr)
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "time expects one expression")
           t/unknown))))
@@ -12031,7 +12041,7 @@
 
 (defmethod special 'with-out-str [ctx node _]
   (let [body (args-of node)
-        result (infer-body (assoc ctx :recur-target {:non-tail? true}) body)]
+        result (infer-body (non-tail ctx) body)]
     (cond
       (= t/never result) result
       (empty? body) (t/lit "")
@@ -12427,7 +12437,7 @@
                        compiler-class (update ::compiler-receiver-hints (fnil conj #{}) (:val p))))
         ;; Initializers have let-like scope and are checked exactly once.
         [initial slots] (reduce (fn [[c slots] [p init]]
-                                  (let [ty (widen (infer c init))
+                                  (let [ty (widen (infer (non-tail c) init))
                                         ;; The initializer's compiler class survives recur for reference locals.
                                         compiler-class (when (and (= :sym (:op p)) (not (env/tag-node p)))
                                                          (if (and (= :sym (:op init))
@@ -12505,7 +12515,8 @@
       (infer-body (bind-loop stable nil) body))))
 
 (defmethod special 'recur [ctx node _]
-  (let [inputs (mapv #(infer ctx %) (args-of node))
+  (let [analysis (non-tail ctx)
+        inputs (mapv #(infer analysis %) (args-of node))
         {:keys [arity calls crosses-try? non-tail?]} (:recur-target ctx)]
     (cond
       non-tail? (report! ctx node "TSP420-02" "recur is not in tail position")
@@ -12605,7 +12616,7 @@
         ctx (dissoc ctx ::callback-result)
         [test then else] (args-of node)
         branches (if (and inverted? (not (stable-collection-callable? ctx 'clojure.core/not)))
-                   (if (= t/never (infer ctx test)) [nil nil] [ctx ctx])
+                   (if (= t/never (infer (non-tail ctx) test)) [nil nil] [ctx ctx])
                    (condition-contexts ctx test))
         [tc fc] (if inverted? (reverse branches) branches)]
     (conditional-result ctx node [tc fc]
@@ -12668,7 +12679,7 @@
         ctx (dissoc ctx ::callback-result)
         [bindings then else] (args-of node)
         [p init] (:children bindings)
-        ty (eff ctx (infer ctx init))
+        ty (eff ctx (infer (non-tail ctx) init))
         positive (if some? (t/remove-nil (:env ctx) ty) (truth-part (:env ctx) ty true))
         negative (if some? (nil-part (:env ctx) ty) (truth-part (:env ctx) ty false))
         [tc fc] (binding-test-contexts ctx init some?)]
@@ -12684,7 +12695,7 @@
 (defn- when-bound [ctx node p init body some?]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
-        ty (eff ctx (infer ctx init))
+        ty (eff ctx (infer (non-tail ctx) init))
         positive (if some? (t/remove-nil (:env ctx) ty) (truth-part (:env ctx) ty true))
         negative (if some? (nil-part (:env ctx) ty) (truth-part (:env ctx) ty false))
         [tc fc] (binding-test-contexts ctx init some?)]
@@ -12732,7 +12743,8 @@
   (if (empty? args)
     (t/lit and?)
     (let [[a & more] args
-          ty (infer-with-expected ctx a (when (or (not and?) (empty? more)) expected))]
+          ty (infer-with-expected (if more (non-tail ctx) ctx) a
+                                  (when (or (not and?) (empty? more)) expected))]
       (if (empty? more)
         ty
         (let [branches (tested-branch-contexts ctx a)

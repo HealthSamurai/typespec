@@ -2468,3 +2468,24 @@
          (issues (checked "(ns flow)
 (defn ok [x] (with-open [] (recur x)))
 (defn bad [x] (with-open [] (recur)))")))))
+
+(deftest recur-needs-the-last-expression-of-a-tail-branch
+  (doseq [[ok bad] [["(do 1 (recur a))" "(do (recur a) 1)"]
+                    ["(let [n a] (recur n))" "(let [n (recur a)] n)"]
+                    ["(loop [n a] (recur n))" "(loop [n (recur a)] n)"]
+                    ["(if a (recur a) nil)" "(if (recur a) a nil)"]
+                    ["(when a (recur a))" "(when a (recur a) 1)"]
+                    ["(if-let [x a] (recur x) nil)" "(if-let [x (recur a)] x nil)"]
+                    ["(when-some [x a] (recur x))" "(when-some [x (recur a)] x)"]
+                    ["(cond a (recur a))" "(cond (recur a) a)"]
+                    ["(and a (recur a))" "(and (recur a) a)"]
+                    ["(or a (recur a))" "(or (recur a) a)"]
+                    ["(recur (fn [x] (recur x)))" "(recur (recur a))"]]]
+    (let [r (checked (str "(ns flow)\n(defn ok [a] " ok ")\n(defn bad [a] " bad ")"))]
+      (is (= [[3 "TSP420-02" "recur is not in tail position"]]
+             (mapv (juxt (comp :row :pos) :code :message) (:diagnostics r))) (str ok " / " bad))))
+  (is (empty? (:diagnostics
+               (checked "(ns flow)
+(defn step [a]
+  (when-not a (throw (Exception.)))
+  (do (if a 1 2) (recur a)))")))))

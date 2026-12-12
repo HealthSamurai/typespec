@@ -2863,3 +2863,39 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))
     (is (= "double" (main/type-at result "tiles.clj" 3 10)))))
+
+(deftest absolute-values-preserve-fixed-ranges-and-long-overflow
+  (let [source (parse/parse-string "absolute.clj" "(ns absolute (:require [clojure.spec.alpha :as s]))
+(defn amount {:t/sig '[(s/int-in -5 4) :-> (s/int-in 0 6)]} [n] (abs n))
+(defn short-range {:t/sig '[(s/int-in -5 4) :-> (s/int-in 0 5)]} [n] (abs n))
+(defn offset {:t/sig '[(s/int-in -9 -1) :-> (s/int-in 2 10)]} [n] (apply abs [n]))
+(defn shifted {:t/sig '[(s/int-in -9 -1) :-> (s/int-in 3 10)]} [n] (apply abs [n]))
+(defn natural {:t/sig '[nat-int? :-> nat-int?]} [n] n)
+(natural (abs (int -2147483648)))
+(natural (abs -9223372036854775808))
+(let [f abs] (f -8))
+(abs -9223372036854775808)
+(abs -1N)
+(abs -0.5)")
+        rebound (parse/parse-string "rebound.clj" "(ns rebound)
+(with-redefs-fn {#'abs identity} (fn [] nil))
+(abs -7)")
+        result (check/check-files [source] {})]
+    (is (= [[3 "TSP2322"] [5 "TSP2322"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result))) (pr-str (:diagnostics result)))
+    (is (= ["8" "-9223372036854775808" "integer?" "number?"]
+           (mapv #(main/type-at result "absolute.clj" % 1) (range 9 13))))
+    (is (= "int?" (main/type-at (check/check-files [rebound] {}) "rebound.clj" 3 1)))
+    (is (= [2147483648 Long/MIN_VALUE] [(abs Integer/MIN_VALUE) (abs Long/MIN_VALUE)]))))
+
+(deftest unknown-absolute-values-trace-a-single-input
+  (let [source (parse/parse-string "absolute.clj" "(ns absolute)
+(defn untyped [x] (odd? (abs x)))
+(defn typed [^long x] (odd? (abs x)))
+(defn multiple [x y] (odd? (max (abs x) (abs y))))")
+        issues (:diagnostics (check/check-files [source] {}))
+        sites (group-by #(get-in % [:pos :row]) issues)]
+    (is (= {"TSP210-01" 7} (frequencies (map :code issues))) (pr-str issues))
+    (is (empty? (sites 3)))
+    (is (= ["x" "x"] (mapv #(get-in % [:unknown-origin :symbol]) (sites 2))))
+    (is (= [nil "x" "x" "y" "y"] (mapv #(get-in % [:unknown-origin :symbol]) (sites 4))))))

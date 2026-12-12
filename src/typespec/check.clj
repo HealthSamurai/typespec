@@ -5189,7 +5189,7 @@
     clojure.core/unchecked-multiply [clojure.core/*' 2]})
 
 (def ^:private arithmetic-operator-types
-  (into {} (for [sym (concat arithmetic-operators (keys promoting-operators) (keys fixed-step-operators)
+  (into {} (for [sym (concat ['clojure.core/abs] arithmetic-operators (keys promoting-operators) (keys fixed-step-operators)
                              (keys fixed-division-operators) fixed-order-operators (keys fixed-bitwise-operators)
                              (keys integral-cast-bounds) (keys unchecked-fixed-operators))]
              [sym (update (get core/table sym) :arities
@@ -6016,6 +6016,24 @@
           (t/with-assumption (assoc (t/fixed-int-range lo (inc' hi)) :java-boxed-class "java.lang.Long")
                              (t/assumption input)))))))
 
+(defn- fixed-abs-result [ctx [input :as inputs]]
+  (when (and (= 1 (count inputs)) (not (:guards-disabled? ctx))
+             (stable-proof-var? (:env ctx) 'clojure.core/abs))
+    (when-let [[lo hi] (fixed-integer-bounds ctx input)]
+      ;; abs promotes smaller fixed integers to long. Long/MIN_VALUE
+      ;; alone stays negative, outside the image of the other inputs.
+      (let [minimum? (= lo Long/MIN_VALUE)
+            left (if minimum? (inc Long/MIN_VALUE) (long lo))
+            right (long hi)
+            magnitude (when (<= left right)
+                        (let [lower (max 0 left (- right))
+                              upper (max (abs left) (abs right))]
+                          (if (= lower upper)
+                            (t/lit lower)
+                            (assoc (t/fixed-int-range lower (inc' upper)) :java-boxed-class "java.lang.Long"))))]
+        (t/with-assumption (if minimum? (t/union (t/lit Long/MIN_VALUE) (or magnitude t/never)) magnitude)
+                           (t/assumption input))))))
+
 (defn- fixed-long-input-bounds [ctx input]
   (or (fixed-integer-bounds ctx input)
       (when (= :proved (:status (t/contract-sub-result (:env ctx) (eff ctx input) t/fixed-integer-type)))
@@ -6196,6 +6214,7 @@
       (let [operator (::arithmetic-operator arity)]
         (or (cond
               (fixed-step-operators operator) (fixed-step-result ctx operator inputs)
+              (= 'clojure.core/abs operator) (fixed-abs-result ctx inputs)
               (fixed-division-operators operator) (fixed-division-result ctx node operator inputs)
               (fixed-extremum-operators operator) (fixed-extremum-result ctx operator inputs)
               (fixed-order-operators operator) (fixed-order-result ctx operator inputs)

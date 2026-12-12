@@ -822,7 +822,7 @@
      clojure.core/boolean clojure.core/class clojure.core/type clojure.core/when
      clojure.core/get-in clojure.core/assoc!
      clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
-     clojure.core/min clojure.core/max
+     clojure.core/min clojure.core/max clojure.core/abs
      clojure.core/byte clojure.core/short clojure.core/int clojure.core/long
      clojure.core/unchecked-inc clojure.core/unchecked-dec clojure.core/unchecked-negate
      clojure.core/unchecked-add clojure.core/unchecked-subtract clojure.core/unchecked-multiply

@@ -938,6 +938,18 @@
                  "'(let [{:keys [|]} {:id 1}] nil)"
                  "(vector {:keys [|]})"
                  "(let [{:strs [|]} {:id 1}] nil)"
+                 "(let [{:strs [|]} {\"id\" 1 :key 2 'sym 3}] nil)"
+                 "(let [{:syms [|]} {\"id\" 1 :key 2 'sym 3}] nil)"
+                 "(let [{:syms [api/|]} {'api/name 1 'other/id 2}] nil)"
+                 "(let [{::a/syms [|]} {'api/name 1 'other/id 2}] nil)"
+                 "(let [{:keys [id] :strs [|]} {:id 1 \"id\" 2 \"name\" 3}] nil)"
+                 "(let [{:strs [|]} {\"api/id\" 0 \"first name\" 1 \"false\" 2 \"x\" 3}] nil)"
+                 "(let [{:syms [|]} {\"name\" 1 :id 2}] nil)"
+                 "(str \"😀\" (let [{:strs [n|am]} {\"name\" 1}] nil))"
+                 "(let [{:strs [|]} (if test {\"a\" 1} {\"b\" 2})] nil)"
+                 "(let [{:syms [|] :as id} {'id 1 'name 2}] nil)"
+                 "(let [{:keys [|]} {\"id\" 1 'name 2 :key 3}] nil)"
+                 "(let [{:strs [id & |]} {\"id\" 1 \"name\" 2}] nil)"
                  "(let [{:keys [|]} {:id 1}]"]
         messages (concat
                   [{:id "init" :method "initialize" :params {:capabilities {}}}
@@ -988,7 +1000,19 @@
         (doseq [i [23 24 25 28 38 39 40 41]] (is (empty? (replies i)) (samples i)))
         (is (= ["id" "name"] (labels 29)))
         (is (= ["required · int?" "optional · string?"] (mapv :detail (replies 29))))
-        (is (= ["id"] (labels 30) (labels 42)))
+        (is (= ["id"] (labels 30) (labels 42) (labels 54)))
+        (is (empty? (labels 53)))
+        (is (= ["sym"] (labels 43)))
+        (is (= ["api/name"] (labels 44)))
+        (is (= ["name"] (labels 45) (labels 46) (labels 49) (labels 51)))
+        (is (= ["x"] (labels 47)))
+        (is (empty? (labels 48)))
+        (is (= ["a" "b"] (labels 50)))
+        (is (every? #(str/starts-with? (:detail %) "optional") (replies 50)))
+        (is (= ["key"] (labels 52)))
+        (let [start (str/index-of (samples 49) "n|am")]
+          (is (= {:newText "name" :range {:start {:line 1 :character start} :end {:line 1 :character (+ start 3)}}}
+                 (get-in replies [49 0 :textEdit]))))
         (is (= ["api/id"] (labels 31)))
         (is (= ["name"] (labels 32) (labels 33) (labels 34)))
         (is (= ["name" "nest"] (labels 35)))

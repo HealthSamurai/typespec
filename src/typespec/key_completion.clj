@@ -15,9 +15,12 @@
   ;; The syntax tree and the checker confirm the actual binding context.
   (let [open (.lastIndexOf text "[" (dec start))]
     (and (pos? open) (> open (.lastIndexOf text "]" (dec start)))
-         (let [k (.lastIndexOf text "keys" open)]
-           (and (pos? k) (#{\: \/} (.charAt text (dec k)))
-                (re-matches #"!?[\s,]*(?:;[^\n]*\n[\s,]*)*" (subs text (+ k 4) open)))))))
+         (some (fn [^String directive]
+                 (let [k (.lastIndexOf text directive open)]
+                   (and (pos? k) (#{\: \/} (.charAt text (dec k)))
+                        (re-matches #"!?[\s,]*(?:;[^\n]*\n[\s,]*)*"
+                                    (subs text (+ k (.length directive)) open)))))
+               ["keys" "strs" "syms"]))))
 
 (defn query
   "Temporarily replace a partial keyword or selector with a readable token. The range
@@ -40,13 +43,20 @@
 (defn- selector-context [pattern selectors marker]
   (when (and (= :map (:op pattern)) (= :vector (:op selectors)))
     (let [pairs (partition 2 (:children pattern))
-          directive (some (fn [[k v]] (when (and (identical? v selectors) (= :kw (:op k))) (:val k))) pairs)]
-      (when (and directive (#{"keys" "keys!"} (name directive)))
-        (let [extras (for [[k v] pairs :when (#{:as :missing :all :select :excess} (:val k))] v)
-              bindings (keep #(when-not (identical? marker (:at %)) (:binding %))
-                             (destructuring/alpha-bindings pattern))]
-          {:pattern (:pos pattern) :scope (namespace directive)
-           :bound (into #{} (keep #(when (= :sym (:op %)) (name (:val %)))) (concat extras bindings))})))))
+          directive (some (fn [[k v]] (when (and (identical? v selectors) (= :kw (:op k))) (:val k))) pairs)
+          kind (case (some-> directive name)
+                 ("keys" "keys!") :keyword
+                 ("strs" "strs!") (when-not (namespace directive) :string)
+                 ("syms" "syms!") :symbol
+                 nil)]
+      (when kind
+        (let [entries (destructuring/alpha-bindings pattern)
+              extras (for [[k v] pairs :when (#{:as :missing :all :select :excess} (:val k))] v)
+              bindings (keep #(when-not (identical? marker (:at %)) (:binding %)) entries)]
+          ;; Selectors after & do not introduce local names.
+          (when (some #(and (identical? marker (:at %)) (:binding %)) entries)
+            {:pattern (:pos pattern) :scope (namespace directive) :key-kind kind
+             :bound (into #{} (keep #(when (= :sym (:op %)) (name (:val %)))) (concat extras bindings))}))))))
 
 (defn context [forms {:keys [row col] :as query}]
   (loop [nodes forms, parent nil, outer nil]
@@ -64,13 +74,13 @@
 
 (defn- selector-spelling [{:keys [scope bound]} key]
   (let [local (name key)
-        label (if scope local (subs (str key) 1))]
-    (when (and (or (nil? scope) (= scope (namespace key)))
+        ns-part (when-not (string? key) (namespace key))]
+    (when (and (or (nil? scope) (= scope ns-part))
                (not (contains? bound local))
                (not (#{"nil" "true" "false" "."} local))
                (symbol-part? local)
-               (or scope (nil? (namespace key)) (symbol-part? (namespace key))))
-      label)))
+               (or scope (nil? ns-part) (symbol-part? ns-part)))
+      (if (and ns-part (not scope)) (str ns-part "/" local) local))))
 
 (defn- spelling [{:keys [ns aliases]} prefix key]
   (when (keyword? key)
@@ -88,14 +98,15 @@
 (defn prepare
   "Keep only field names and display strings. The spelling, prefix filter and
   replacement range depend on the current token and are applied per request."
-  [env current-ns members]
-  (let [fields (keep (fn [member]
+  [env current-ns members & [key-kind]]
+  (let [accept? (case key-kind :string string? :symbol symbol? keyword?)
+        fields (keep (fn [member]
                        (when (= :map (:t member)) (merge (:opt member) (:req member))))
                      members)]
     (binding [t/*cur-ns* current-ns]
       (into []
             (keep (fn [key]
-                    (when (keyword? key)
+                    (when (accept? key)
                       (let [values (remove #(= :never (:t %)) (keep #(get % key) fields))
                             required? (every? #(contains? (:req %) key) members)]
                         (when (seq values)

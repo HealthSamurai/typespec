@@ -943,6 +943,10 @@ bound directly in the same pattern, including the `:as` alias. For a
 field `:account/id`, use `:keys [account/id]` or `:account/keys [id]`.
 A qualified directive such as `::a/keys` uses the namespace alias in
 the current file. A field must have a name usable as a local symbol.
+Use `:strs [|]` for string keys and `:syms [|]` for symbol keys. Given
+`{"age" 1 :active true 'account/id 2}`, `:strs` offers `age`, `:keys`
+offers `active` and `:account/syms` offers `id`. Names such as `"first name"`
+need an explicit binding, for example `{first-name "first name"}`.
 
 Use the editor's **Show Signature Help** command inside a call in an open
 buffer. Typespec lists the available signatures and highlights the current

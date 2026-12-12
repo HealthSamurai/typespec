@@ -671,7 +671,7 @@
                        source-inputs (assoc ::source-inputs source-inputs)
                        (::check/key-completion location)
                        (assoc ::completion-fields (key-completion/prepare (:env res) (:ns location)
-                                                                         (::check/key-sources res)))
+                                                                         (::check/key-sources res) (:key-kind location)))
                        (::check/inlay-hints location) (assoc ::inlay-hints (binding-labels (::check/bindings res)))
                        signature-cache (assoc ::signature (signature-help/prepare (::check/callable res)))
                        type-file (assoc ::type-file (rel type-file))
@@ -1831,7 +1831,8 @@
               parsed (atom (cond-> previous (not diagnostic) (assoc file {:source source :hash hash})))
               opts (assoc session ::parsed-sources parsed ::source-buffers (assoc buffers file buffer)
                           ::editor-query true ::type-location {:file file :row row :col col
-                                                               :ns (:ns source) ::check/key-completion (or (:pattern query) true)})
+                                                               :ns (:ns source) :key-kind (:key-kind query)
+                                                               ::check/key-completion (or (:pattern query) true)})
               result (run-check root paths opts)]
           ;; Keep parsed siblings for the next query. Never replace the
           ;; original open document with the synthetic token.

@@ -1109,6 +1109,10 @@
            clojure.core/distinct (every? #(stable-proof-var? env %)
                                           '[clojure.core/nth clojure.core/seq clojure.core/contains?
                                             clojure.core/rest clojure.core/cons clojure.core/conj])
+           clojure.core/flatten (and (stable-collection-callable? ctx 'clojure.core/filter)
+                                     (every? #(stable-proof-var? env %)
+                                             '[clojure.core/tree-seq clojure.core/sequential? clojure.core/seq
+                                               clojure.core/complement clojure.core/rest clojure.core/mapcat clojure.core/cons]))
            clojure.core/not-empty (stable-proof-var? env 'clojure.core/seq)
            clojure.core/filter (every? #(stable-proof-var? env %)
                                         '[clojure.core/seq clojure.core/first clojure.core/rest clojure.core/cons
@@ -5163,7 +5167,11 @@
 (def ^:private collection-callable-types
   (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables scan-callables
                indexed-and-keep-callables while-callables)
-   {'clojure.core/with-meta
+   {'clojure.core/shuffle
+    {:t :fn :arities [{:params [t/any] :ret (t/prim :vector) :deferred-call {:op :shuffle}}]}
+    'clojure.core/flatten
+    {:t :fn :arities [{:params [t/any] :ret (t/prim :seq) :deferred-call {:op :flatten}}]}
+    'clojure.core/with-meta
     {:t :fn :arities [{:params [t/any t/any] :ret t/unknown
                        :deferred-call {:op :metadata :operator 'clojure.core/with-meta}}]}
     'clojure.core/vary-meta
@@ -15314,6 +15322,8 @@
         (t/with-assumption (apply t/union types) (t/assumption input))
         fallback))))
 
+(declare ^:private shuffle-result ^:private flattened-sequence)
+
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args arg-nodes]
   (case op
     :conj (if (and (not (::representative-spread? ctx))
@@ -15438,6 +15448,12 @@
     :sequence-position (let [index (:index descriptor)]
                          (or (checked-sequence-position ctx node (name (sequence-position-var index)) (first args) index)
                              t/unknown))
+    :shuffle (if (stable-collection-callable? ctx 'clojure.core/shuffle)
+               (shuffle-result ctx (or (first arg-nodes) node) (eff ctx (first args)))
+               t/unknown)
+    :flatten (if (stable-collection-callable? ctx 'clojure.core/flatten)
+               (lazy-seq-shape (flattened-sequence ctx (eff ctx (first args))))
+               t/unknown)
     :distinct (if (stable-collection-callable? ctx 'clojure.core/distinct)
                 (distinct-result ctx (or (first arg-nodes) node) (first args))
                 t/unknown)
@@ -19621,6 +19637,20 @@
               result)))
    (t/assumption source)))
 
+(defn- shuffle-result [ctx arg source]
+  (let [env (:env ctx)
+        expected (t/class-type "java.util.Collection")
+        bad (some (fn [member]
+                    (when (and (not (and (= :prim (:t member)) (= :coll (:name member))))
+                               (not (and (= :coll (:t member)) (nil? (:kind member))))
+                               (= :mismatch (:status (t/sub-result env member expected))))
+                      member))
+                  (t/members env source))]
+    (if bad
+      (do (report! ctx arg "TSP2345" (str "shuffle needs a java.util.Collection, got " (t/show bad)))
+          t/unknown)
+      (sequence-with-kind ctx source :vector nil))))
+
 (defmethod special 'shuffle [ctx node _]
   (let [[arg :as args] (args-of node)
         [source :as types] (mapv #(eff ctx (infer ctx %)) args)]
@@ -19630,19 +19660,7 @@
 
       (= t/never source) t/never
 
-      :else
-      (let [env (:env ctx)
-            expected (t/class-type "java.util.Collection")
-            bad (some (fn [member]
-                        (when (and (not (and (= :prim (:t member)) (= :coll (:name member))))
-                                   (not (and (= :coll (:t member)) (nil? (:kind member))))
-                                   (= :mismatch (:status (t/sub-result env member expected))))
-                          member))
-                      (t/members env source))]
-        (if bad
-          (do (report! ctx arg "TSP2345" (str "shuffle needs a java.util.Collection, got " (t/show bad)))
-              t/unknown)
-          (sequence-with-kind ctx source :vector nil))))))
+      :else (shuffle-result ctx arg source))))
 
 (defn- vec-result [ctx arg source]
   (cond

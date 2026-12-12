@@ -6475,3 +6475,36 @@
                 [42 "TSP2531"] [49 "TSP2531"] [57 "TSP2531"] [64 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) diagnostics))
             (pr-str diagnostics))))))
+
+(deftest flatten-and-shuffle-as-values-preserve-elements-and-bounds
+  (let [good "(let [f shuffle] (inc (first (f [1 2]))))
+(inc (first (apply shuffle [[3]])))
+(subs ((comp first shuffle) [\"a\" \"b\"]) 0)
+(inc (first (first (mapv shuffle [[1]]))))
+(let [f flatten] (inc (first (f [[1]]))))
+(inc (second (apply flatten [[[1] [2]]])))
+(subs ((comp first flatten) [[\"a\"]]) 0)
+(let [shuffle inc flatten inc] [(shuffle 2) (flatten 2)])"
+        bad "(let [f shuffle] (inc (first (f [\"hello\"]))))
+(inc (first (apply shuffle [[\"a\"]])))
+(subs ((comp first shuffle) [1 2]) 0)
+(inc (first (first (mapv shuffle [[\"bad\"]]))))
+(let [f shuffle] (f \"not a collection\"))
+(let [f shuffle] (f nil))
+(let [f shuffle] (f [] []))
+(nth ((partial shuffle) [1 2]) 2)
+(let [f flatten] (inc (first (f [[\"bad\"]]))))
+(inc (second (apply flatten [[[1] [\"bad\"]]])))
+(subs ((comp first flatten) [[2]]) 0)
+(let [f flatten] (f [] []))
+(nth ((partial flatten) [[1] [2]]) 2)"
+        changed "(with-redefs [shuffle identity] (let [f shuffle] (inc (first (f [1])))))
+(with-redefs [flatten identity] (let [f flatten] (inc (first (f [[1]])))))"]
+    (doseq [opts [{} {:strict-nil true}]]
+      (is (empty? (:diagnostics (checked good opts))))
+      (let [issues (:diagnostics (checked bad opts))]
+        (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"]
+                [7 "TSP2345"] [8 "TSP2554"] [9 "TSP330-02"] [10 "TSP2345"] [11 "TSP2345"]
+                [12 "TSP2345"] [13 "TSP2554"] [14 "TSP330-02"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+      (is (= ["TSP210-01" "TSP210-01"] (mapv :code (:diagnostics (checked changed opts))))))))

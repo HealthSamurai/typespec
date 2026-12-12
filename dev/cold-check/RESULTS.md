@@ -3582,3 +3582,15 @@ peak RSS was 544 → 452 MiB. Within-document followups took 1.535 →
 2.95 → 3.53 s respectively. Collecting all views can cost more for a
 single request. For data.json the total was 2.35 → 1.97 s, peak RSS
 237 → 216 MiB. The four CLI reports and exits were unchanged.
+
+## Flat pair unions
+
+Against d152c52, avoid building a shape index for a pair of types.
+Corretto 26 C1, checking-thread bytes per operation over 100,000 calls
+after warmup were 344 → 128 for int plus nil, 464 → 320 for a located
+unknown plus int, and 1,104 → 1,088 for a nested union plus string.
+28,224 pairs matched general normalization including metadata.
+
+In a 256m cold CLI ABBA, Metabase took 7.80 → 7.57 s and 8.19 → 8.07 s
+with strict nil. Peak RSS was 333 → 335 and 334 → 334 MiB. Both data.json
+modes took 1.32 s. All JSON reports and exit codes matched.

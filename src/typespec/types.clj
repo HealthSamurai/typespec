@@ -403,20 +403,19 @@
 
 (def ^:private empty-union-shape (Object.))
 
-(defn- finish-single-union [shape member inputs nullable?]
-  (let [result (if (identical? empty-union-shape shape)
-                 never
-                 (case (:t member)
-                   :any any
-                   :unknown (if nullable?
-                              unknown
-                              (unknown-union-type (:upper-bound member) (:non-nil? member) (::truthy? member)))
-                   member))]
+(defn- finish-single-union [member inputs nullable?]
+  (let [result (case (:t member)
+                 :never never
+                 :any any
+                 :unknown (if nullable?
+                            unknown
+                            (unknown-union-type (:upper-bound member) (:non-nil? member) (::truthy? member)))
+                 member)]
     (carry-union-metadata result inputs nullable?)))
 
 (defn- normalize-union [inputs]
   ;; A single distinct alternative needs no shape index or members vector.
-  (loop [xs inputs, first-shape empty-union-shape, first-member nil, nullable? false]
+  (loop [xs inputs, first-shape empty-union-shape, first-member never, nullable? false]
     (if-let [xs (seq xs)]
       (let [member (first xs)
             remaining (rest xs)
@@ -429,10 +428,11 @@
               (identical? first-shape empty-union-shape) (recur remaining shape member nullable?)
               (and (= tag (:t first-shape)) (= shape first-shape))
               (recur remaining first-shape (merge-union-member first-member member shape) nullable?)
+              (empty? remaining) (finish-normalized-union [first-member member] inputs nullable?)
               :else
               (normalize-union-with-index inputs remaining
                                           (array-map first-shape 0 shape 1) [first-member member] nullable?)))))
-      (finish-single-union first-shape first-member inputs nullable?))))
+      (finish-single-union first-member inputs nullable?))))
 
 (defn union
   ([] never)
@@ -447,7 +447,21 @@
        (if (and unchecked (not (true? unchecked)))
          (vary-meta type assoc ::unchecked-contract true)
          type))))
-  ([type & more] (normalize-union (cons type more))))
+  ([left right]
+   ;; A flat pair needs neither a sequence nor a shape index. Preserve
+   ;; the original inputs if they carry assumptions or unknown origins.
+   (let [l (:t left) r (:t right)]
+     (if (or (= l :union) (= r :union))
+       (normalize-union (cons left (cons right nil)))
+       (let [inputs (when (or (meta left) (meta right)) (cons left (cons right nil)))
+             shape (when (= l r) (union-member-shape right))]
+         (cond
+           (= l :never) (finish-single-union right inputs false)
+           (= r :never) (finish-single-union left inputs false)
+           (and (= l r) (= (union-member-shape left) shape))
+           (finish-single-union (merge-union-member left right shape) inputs false)
+           :else (finish-normalized-union [left right] inputs false))))))
+  ([left right & more] (normalize-union (cons left (cons right more)))))
 
 (defn union-branches
   "Join the types of two branches that have already been checked."

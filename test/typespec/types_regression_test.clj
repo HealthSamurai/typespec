@@ -327,3 +327,17 @@
     (is (= #{:untyped-parameter} (t/unknown-origins result)))
     (is (= :cast (t/assumption result)))
     (is (identical? result (t/with-assumption result nil)))))
+
+(deftest flat-pairs-match-general-normalization-including-evidence
+  (let [origin {:reason :untyped-parameter :symbol "x"}
+        inputs [t/never (t/with-assumption t/never :cast) t/nil-t t/any
+                t/unknown (t/with-unknown-source t/unknown origin)
+                (t/unknown-from :missing-extern) (assoc t/unknown :non-nil? true)
+                (t/lit (int 2)) (t/lit 2) (t/lit 2N)
+                int-t (assoc int-t :platform true)
+                (vary-meta string-t assoc ::t/unchecked-contract :external)
+                (t/union int-t string-t)]]
+    (binding [*print-meta* true]
+      (doseq [left inputs right inputs]
+        (is (= (pr-str (#'t/normalize-union [left right]))
+               (pr-str (t/union left right))) (pr-str [left right]))))))

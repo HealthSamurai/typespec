@@ -315,6 +315,18 @@
     (is (= :proved (:status (t/sub-result {} keyword union))))
     (is (= :mismatch (:status (t/sub-result {} (t/lit :other) union))))))
 
+(deftest indexed-unions-keep-colliding-shapes-and-merge-equal-numbers
+  (let [a (t/lit "Aa")
+        b (t/lit "BB")
+        prefix (t/with-assumption (t/union a b) :cast)
+        result (t/union prefix (t/lit (int 7)) (t/lit 7N) (t/union b a))]
+    (is (= (hash a) (hash b)))
+    (is (= ["Aa" "BB" 7] (mapv :val (:types result))))
+    (is (:ambiguous-number-box? (peek (:types result))))
+    (is (= :cast (t/assumption result)))
+    (is (= [a b] (:types (t/union prefix))))
+    (is (= [a b] (:types (t/union a b (t/union b a)))))))
+
 (deftest wide-unions-preserve-order-and-merge-member-evidence
   (let [prefix (t/with-assumption (apply t/union (map t/lit (range 8))) :cast)
         suffix (assoc (apply t/union (map t/lit (range 7 40))) :platform true)

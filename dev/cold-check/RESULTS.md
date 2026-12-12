@@ -3947,3 +3947,20 @@ The reader allocation saving is repeatable. Whole-process RSS moved in
 both directions. The separate 256 MiB allocation probe on Metabase
 estimated 4.431 → 4.416 GB across the whole check. The closest pair
 differed by less than 1 MB.
+
+### Indexing distinct union shapes
+
+ABBA against `7176f8d`. A transient hash index avoids comparing a new
+shape with every existing map key twice. Expanding a final union uses its
+alternatives directly. All 60,000 generated unions matched with metadata,
+including nested groups, repeated numbers with different JVM boxes,
+platform nullability and unknown sources. All CLI reports and exits matched.
+
+For eight distinct keyword literals the checking thread allocated
+9,296 → 1,816 bytes per normalization, taking 7.30 → 2.52 µs. At 512
+alternatives the cost was 105,704 → 83,120 bytes and 156 → 153 µs.
+On Metabase the separate allocation probe found 4.407 → 4.311 GB per
+check. With a 256 MiB heap the cold check took 8.232 → 7.877 s and
+8.054 → 7.988 s under strict nil. Peak RSS was 334 → 334 MiB and
+334 → 335 MiB. With a 384 MiB heap the times were 7.444 → 7.317 s and
+7.563 → 7.445 s. Both data.json modes stayed between 1.38 and 1.44 s.

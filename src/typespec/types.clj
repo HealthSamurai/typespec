@@ -375,13 +375,22 @@
           (merge-member-java-collections prior member)
           (merge-member-evidence prior member)))))
 
+(defn- prepend-alternatives [member remaining]
+  (let [types (:types member)]
+    (cond
+      ;; Do not force a lazy tail before normalizing the current union.
+      (identical? remaining clojure.lang.PersistentList/EMPTY) types
+      (and (vector? types) (= 2 (count types)))
+      (cons (nth types 0) (cons (nth types 1) remaining))
+      :else (concat types remaining))))
+
 (defn- normalize-union-with-index [inputs remaining shapes members nullable?]
   (loop [xs remaining, shapes shapes, members members, nullable? nullable?, editing? false]
     (if-let [xs (seq xs)]
       (let [member (first xs)
             remaining (rest xs)]
         (case (:t member)
-          :union (recur (concat (:types member) remaining) shapes members (or nullable? (:platform member)) editing?)
+          :union (recur (prepend-alternatives member remaining) shapes members (or nullable? (:platform member)) editing?)
           :never (recur remaining shapes members nullable? editing?)
           (let [shape (union-member-shape member)]
             (if-some [index (get shapes shape)]
@@ -392,13 +401,12 @@
                               editing? (assoc! members index merged)
                               :else (assoc members index merged))]
                 (recur remaining shapes updated nullable? editing?))
-              (let [index (count members)]
+              (let [index (count members)
+                    shapes (assoc! shapes shape index)]
                 (cond
-                  editing? (recur remaining (assoc! shapes shape index) (conj! members member) nullable? true)
-                  ;; Keep small unions on the persistent path. Wider unions reuse their builders.
-                  (= index 16) (recur remaining (assoc! (transient shapes) shape index)
-                                      (conj! (transient members) member) nullable? true)
-                  :else (recur remaining (assoc shapes shape index) (conj members member) nullable? false)))))))
+                  editing? (recur remaining shapes (conj! members member) nullable? true)
+                  (= index 16) (recur remaining shapes (conj! (transient members) member) nullable? true)
+                  :else (recur remaining shapes (conj members member) nullable? false)))))))
       (finish-normalized-union (if editing? (persistent! members) members) inputs nullable?))))
 
 (def ^:private empty-union-shape (Object.))
@@ -421,7 +429,7 @@
             remaining (rest xs)
             tag (:t member)]
         (case tag
-          :union (recur (concat (:types member) remaining) first-shape first-member (or nullable? (:platform member)))
+          :union (recur (prepend-alternatives member remaining) first-shape first-member (or nullable? (:platform member)))
           :never (recur remaining first-shape first-member nullable?)
           (let [shape (union-member-shape member)]
             (cond
@@ -430,8 +438,13 @@
               (recur remaining first-shape (merge-union-member first-member member shape) nullable?)
               (empty? remaining) (finish-normalized-union [first-member member] inputs nullable?)
               :else
+              ;; Linear map-key equality walks each earlier shape twice on insertion.
+              ;; Keep only the ordered members and discard the transient index.
               (normalize-union-with-index inputs remaining
-                                          (array-map first-shape 0 shape 1) [first-member member] nullable?)))))
+                                          (-> (transient clojure.lang.PersistentHashMap/EMPTY)
+                                              (assoc! first-shape 0)
+                                              (assoc! shape 1))
+                                          [first-member member] nullable?)))))
       (finish-single-union first-member inputs nullable?))))
 
 (defn union

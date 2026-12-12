@@ -116,12 +116,12 @@ For an intentionally empty check, use `:paths []` in `typespec.edn` and run
 `check` with the default source options. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
 For a one-shot check on a memory-constrained machine, try these JVM settings.
-On Corretto 26, checking 965 Metabase files took 8.7–8.8 seconds at
-480–489 MiB peak RSS across the two nil modes.
-[Measured time and memory](dev/cold-check/RESULTS.md#cold-checks-with-a-smaller-heap)
+On Corretto 26, checking 965 Metabase files took 8.4–8.5 seconds at
+340–346 MiB peak RSS across the two nil modes.
+[Measured time and memory](dev/cold-check/RESULTS.md#compact-tokens-and-branches)
 
 ```sh
-java -Xmx384m -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -XX:TieredStopAtLevel=1 \
+java -Xmx256m -XX:NewRatio=4 -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -XX:TieredStopAtLevel=1 \
   -jar typespec.jar check --root path/to/project src \
   --require-sources --require-complete-sources --json
 ```

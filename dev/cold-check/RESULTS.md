@@ -3226,3 +3226,36 @@ processors and tier 1 compilation. The 256m runs also used
 
 Metabase peak RSS dropped about 6% in all four comparisons. Small
 projects showed no consistent RSS benefit and slightly longer launches.
+
+### Compact tokens and branches
+
+Compared with `7194873`, field-backed token and branch maps reduced the
+live parse tree from 79.2 to 55.2 MiB in both halves of a heap histogram
+ABBA. The same 965 files contained 364,804 compact tokens and 169,739
+compact branches. Edits return ordinary persistent maps. Repeated
+lookups use the original fields.
+
+One cold ABBA per mode used the same settings as the compact position
+experiment. All 32 JSON reports and exit codes matched.
+
+| Input | Mode | Heap | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 384m | 7.873 → 8.012 | 433.9 → 409.0 |
+| Metabase | Strict nil | 384m | 7.894 → 7.992 | 436.8 → 409.9 |
+| data.json | Default | 384m | 1.240 → 1.250 | 208.8 → 209.7 |
+| data.json | Strict nil | 384m | 1.253 → 1.265 | 205.7 → 206.1 |
+| Metabase | Default | 256m | 8.295 → 8.371 | 367.7 → 339.5 |
+| Metabase | Strict nil | 256m | 8.622 → 8.479 | 371.2 → 346.4 |
+| data.json | Default | 256m | 1.241 → 1.252 | 178.1 → 176.4 |
+| data.json | Strict nil | 256m | 1.255 → 1.276 | 182.5 → 182.8 |
+
+Peak RSS fell by 5.7–7.7% on Metabase. The 384m runs took 1.2–1.8%
+longer. The 256m runs varied by mode. Small projects still saw little
+memory benefit and slightly slower starts.
+
+A separate same-JAR ABBA changed only the maximum heap from 256m to
+192m with `-XX:NewRatio=4`. All 16 reports and exit codes matched.
+On Metabase the default run went from 8.345 to 8.644 s and from 343.1
+to 334.0 MiB peak RSS. Strict nil went from 8.476 to 8.892 s and from
+346.4 to 336.4 MiB. For this snapshot 256m leaves more room for growth
+at a modest RSS cost. Larger projects may require a larger heap.

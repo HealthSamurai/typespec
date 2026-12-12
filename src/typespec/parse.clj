@@ -5,7 +5,7 @@
             [rewrite-clj.node :as n]
             [rewrite-clj.reader :as reader]
             [typespec.cancellation :as cancellation]
-            [typespec.position :as position])
+            [typespec.syntax :as syntax])
   (:import [java.util ArrayDeque HashMap]
            [rewrite_clj.node.stringz StringNode]))
 
@@ -33,7 +33,7 @@
 
 (defn- npos [x]
   (let [m (meta x)]
-    (position/->Position (shared-row (:row m)) (:col m)
+    (syntax/->Position (shared-row (:row m)) (:col m)
                          (shared-row (:end-row m)) (:end-col m))))
 
 (def directive-heads '#{t/ignore t/cast t/any t/const t/satisfies})
@@ -106,7 +106,7 @@
             :else {:op :splice :pos (npos x)
                    :children (case op
                                (:list :vector) children
-                               (:quote :var) (into [{:op :sym :val (if (= :quote op) 'quote 'var) :pos pos}] children)
+                               (:quote :var) (into [(syntax/->Token :sym (if (= :quote op) 'quote 'var) pos)] children)
                                ;; The runtime expansion contains reader-generated symbols.
                                :fn-lit [{:op :opaque :pos pos}]
                                (reader-error! (npos x) "Spliced reader conditional must produce a list or vector"))})))
@@ -258,24 +258,24 @@
     (case tag
       (:token :multi-line)
       (if (instance? StringNode x)
-        {:op :str :val (string-node-value x opts) :pos pos}
+        (syntax/->Token :str (string-node-value x opts) pos)
         (let [v (n/sexpr x opts)]
-          (cond (symbol? v)  {:op :sym :val (source-symbol opts v) :pos pos}
-                (keyword? v) {:op :kw :val v :pos pos}
-                (string? v)  {:op :str :val v :pos pos}
-                (number? v)  {:op :num :val v :pos pos}
+          (cond (symbol? v)  (syntax/->Token :sym (source-symbol opts v) pos)
+                (keyword? v) (syntax/->Token :kw v pos)
+                (string? v)  (syntax/->Token :str v pos)
+                (number? v)  (syntax/->Token :num v pos)
                 (nil? v)     {:op :nil :pos pos}
-                (char? v)    {:op :char :val v :pos pos}
-                (boolean? v) {:op :bool :val v :pos pos}
+                (char? v)    (syntax/->Token :char v pos)
+                (boolean? v) (syntax/->Token :bool v pos)
                 :else        {:op :opaque :pos pos})))
       :map (let [children (check-map-arity (convert-seq (n/children x) opts) pos false)]
-             {:op :map :children (check-literal-duplicates children true nil) :pos pos})
-      :set {:op :set :children (check-literal-duplicates (convert-seq (n/children x) opts) false nil) :pos pos}
-      (:list :vector) {:op tag :children (convert-seq (n/children x) opts) :pos pos}
+             (syntax/->Branch :map (check-literal-duplicates children true nil) pos))
+      :set (syntax/->Branch :set (check-literal-duplicates (convert-seq (n/children x) opts) false nil) pos)
+      (:list :vector) (syntax/->Branch tag (convert-seq (n/children x) opts) pos)
       (:meta :meta*) (let [[m t] (convert-seq (n/children x) opts)
                            m (update m :pos merge (select-keys pos [:row :col]))] ; include the ^
                        (when t (update t :meta #(into [m] %))))
-      :quote {:op :quote :children (convert-seq (n/children x) opts) :pos pos}
+      :quote (syntax/->Branch :quote (convert-seq (n/children x) opts) pos)
       :syntax-quote
       (let [[body & more] (remove #(skip-tags (n/tag %)) (n/children x))
             token (when (and body (empty? more) (= :token (n/tag body))) (convert body opts))]
@@ -285,10 +285,10 @@
           (and body (empty? more) (= :list (n/tag body)))
           (assoc :syntax-template (template-node body opts 8))
           (= :sym (:op token)) (assoc :syntax-symbol (:val token))))
-      :var {:op :var :children (convert-seq (n/children x) opts) :pos pos}
+      :var (syntax/->Branch :var (convert-seq (n/children x) opts) pos)
       :fn {:op :fn-lit :children (convert-seq (n/children x) opts) :pos pos}
       :deref {:op :list :pos pos
-              :children (into [{:op :sym :val 'clojure.core/deref :pos pos}] (convert-seq (n/children x) opts))}
+              :children (into [(syntax/->Token :sym 'clojure.core/deref pos)] (convert-seq (n/children x) opts))}
       :regex {:op :regex :pattern (second (n/sexpr x opts)) :pos pos}
       :namespaced-map (namespaced-map x opts)
       :reader-macro (reader-macro x opts)

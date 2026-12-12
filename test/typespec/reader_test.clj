@@ -64,6 +64,29 @@
     (is (nil? (get pos :end-col :missing)))
     (is (not (contains? pos :other)))))
 
+(deftest reader-nodes-support-map-edits-without-changing-the-source
+  (let [form (first (:forms (parse/parse-string "nodes.clj" "(str false :k)")))
+        [head flag key] (:children form)
+        edited (-> form
+                   (assoc-in [:children 0 :val] 'vector)
+                   (update-in [:children 1] assoc :meta [key])
+                   (assoc :directives [head]))]
+    (is (= "(str false :k)" (parse/unparse form)))
+    (is (= "(vector false :k)" (parse/unparse edited)))
+    (is (= [key] (get-in edited [:children 1 :meta])))
+    (is (= [head] (:directives edited)))
+    (is (nil? (:meta flag)))
+    (is (false? (get flag :val :missing)))
+    (is (= (map :pos (:children form)) (map :pos (:children edited))))
+    (doseq [node [form head flag key]]
+      (let [plain (edn/read-string (pr-str node))]
+        (is (= node plain node))
+        (is (= (hash plain) (hash node)))
+        (is (= (keys plain) (keys node)))
+        (is (= (assoc plain :extra 1) (persistent! (assoc! (transient node) :extra 1))))
+        (is (= (dissoc plain :pos) (dissoc node :pos)))
+        (is (= (select-keys plain [:op :val :children]) (select-keys node [:op :val :children])))))))
+
 (deftest shared-row-numbers-preserve-wide-and-multiline-positions
   (doseq [line [127 128 4095 4096 5000]]
     (let [text (str (apply str (repeat (dec line) "\n")) "(f x\n  y)")

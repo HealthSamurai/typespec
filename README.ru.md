@@ -120,11 +120,11 @@ java -jar typespec.jar check --root path/to/project src \
 
 Для разовой проверки на машине с ограниченной памятью попробуйте эти
 параметры JVM. На Corretto 26 проверка 965 файлов Metabase заняла
-8,7–8,8 с с пиком RSS 480–489 МиБ в двух режимах проверки `nil`.
-[Замеры времени и памяти](dev/cold-check/RESULTS.md#cold-checks-with-a-smaller-heap)
+8,4–8,5 с с пиком RSS 340–346 МиБ в двух режимах проверки `nil`.
+[Замеры времени и памяти](dev/cold-check/RESULTS.md#compact-tokens-and-branches)
 
 ```sh
-java -Xmx384m -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -XX:TieredStopAtLevel=1 \
+java -Xmx256m -XX:NewRatio=4 -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -XX:TieredStopAtLevel=1 \
   -jar typespec.jar check --root path/to/project src \
   --require-sources --require-complete-sources --json
 ```

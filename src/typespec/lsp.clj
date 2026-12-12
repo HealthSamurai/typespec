@@ -110,6 +110,7 @@
    :completionProvider {}
    :inlayHintProvider {}
    :definitionProvider true
+   :selectionRangeProvider true
    :documentHighlightProvider true
    :referencesProvider true
    :documentSymbolProvider true
@@ -332,7 +333,7 @@
         range (assoc :range range)))))
 
 (defn- document-result [{:keys [root documents hierarchical-symbols? hover-refinements? label-offsets?]}
-                        {:keys [inspect hover symbols references highlights signature-help completion inlay-hints]} method params]
+                        {:keys [inspect hover symbols references highlights selections signature-help completion inlay-hints]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
@@ -359,6 +360,19 @@
       (let [[line col] (source-position (get params "position"))]
         (when (and signature-help (contains? documents path))
           (signature-help root (document-snapshots documents) path line col label-offsets?)))
+
+      "textDocument/selectionRange"
+      (let [positions (get params "positions")]
+        (when-not (vector? positions)
+          (throw (ex-info "positions must be an array" {::error-code -32602})))
+        (when-let [paths (when (and selections path)
+                           (selections path (some-> documents (get path) :snapshot deref)
+                                       (mapv source-position positions)))]
+          (mapv (fn [ranges]
+                  (reduce (fn [parent range]
+                            (cond-> {:range (document-range range)} parent (assoc :parent parent)))
+                          nil ranges))
+                paths)))
 
       "textDocument/documentSymbol"
       (let [entries (when path (symbols path (some-> documents (get path) :snapshot deref)))]
@@ -393,7 +407,7 @@
 
 (def ^:private document-methods
   #{"textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentHighlight"
-    "textDocument/documentSymbol" "textDocument/signatureHelp" "textDocument/completion" "textDocument/inlayHint"})
+    "textDocument/selectionRange" "textDocument/documentSymbol" "textDocument/signatureHelp" "textDocument/completion" "textDocument/inlayHint"})
 
 (defn- message-result [state opts message]
   (let [{:strs [id jsonrpc method params]} message

@@ -2168,3 +2168,45 @@
     (is (str/includes? (main/format-diagnostic (first ds)) "which keys select-keys retains from selector ks"))
     (is (str/includes? (main/format-diagnostic (assoc-in (first ds) [:unknown-origin :reason] :future-origin))
                        "the type could not be determined here (future-origin)"))))
+
+(deftest language-server-selects-enclosing-forms-without-project-checks
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-select" (make-array FileAttribute 0))))
+        file (io/file root "client.clj")
+        doc {:uri (str (.toUri (.toPath file)))}
+        text "[\"😀\" (inc 1)]\n(def ^String sample \"ok\")\n("
+        point (fn [line col] {:line line :character col})
+        request (fn [id positions]
+                  {:method "textDocument/selectionRange" :id id
+                   :params {:textDocument doc :positions positions}})
+        messages [{:id "init" :method "initialize" :params {:capabilities {}}}
+                  {:method "textDocument/didOpen" :params {:textDocument (assoc doc :version 1 :text text)}}
+                  (request 1 [(point 0 7) (point 0 10) (point 0 14) (point 1 7)])
+                  (request 2 nil)
+                  (request 3 [(point -1 0)])
+                  {:method "textDocument/didChange"
+                   :params {:textDocument (assoc doc :version 2) :contentChanges [{:text "(inc 11)"}]}}
+                  (request 4 [(point 0 6)])
+                  {:method "textDocument/didClose" :params {:textDocument doc}}
+                  (request 5 [(point 0 6)])
+                  {:id "end" :method "shutdown"} {:method "exit"}]
+        wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0"))) messages))
+        input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+        output (ByteArrayOutputStream.)
+        path (fn [line & spans]
+               (reduce (fn [parent [a b]]
+                         (cond-> {:range {:start (point line a) :end (point line b)}}
+                           parent (assoc :parent parent))) nil spans))]
+    (try
+      (spit file "[false true]")
+      (with-redefs [check/check-files (fn [& _] (throw (AssertionError. "unexpected check")))]
+        (is (zero? (#'main/lsp! (str root) nil {} true input output))))
+      (let [turns (into {} (map #(let [response (json/read-str % :key-fn keyword)] [(:id response) response]))
+                        (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))]
+        (is (true? (get-in turns ["init" :result :capabilities :selectionRangeProvider])))
+        (is (= [(path 0 [0 14] [6 13] [7 10]) (path 0 [0 14] [6 13])
+                (path 0 [14 14]) (path 1 [0 25] [5 12])]
+               (:result (turns 1))))
+        (is (= -32602 (get-in turns [2 :error :code]) (get-in turns [3 :error :code])))
+        (is (= [(path 0 [0 8] [5 7])] (:result (turns 4))))
+        (is (= [(path 0 [0 12])] (:result (turns 5)))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

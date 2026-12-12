@@ -870,6 +870,11 @@ the current file. A shadowing binding has its own group. Moving the cursor
 can reuse up to 8,192 positions from the last document after project inputs
 have been revalidated.
 
+Expand selection (`textDocument/selectionRange`) walks from a token through
+its enclosing forms for each cursor. It uses the buffer or saved file alone.
+Complete forms before a reader error remain available. Outside a form the
+selection stays at the cursor.
+
 The outline lists declarations from the current buffer, including complete
 forms before a reader error. Workspace symbol search includes saved sources
 and open buffers and accepts namespace-qualified names. Positions use UTF-16.

@@ -1458,19 +1458,45 @@
                           nil)]
             (cond-> entry (seq members) (assoc :children (vec members)))))))))
 
-(defn- source-outline [session path buffer]
+(defn- editor-syntax [session path buffer]
   (when (re-find #"\.cljc?$" path)
     (let [cached (::parsed-sources session)
           previous (get @cached path)
           {:keys [source hash diagnostic]} (read-check-input path buffer previous
                                                               {:hash? true :partial-files #{path} :recover? true})]
       (when source
-        (or (when (identical? source (:source previous)) (:outline previous))
-            (let [outline {:namespace (str (:ns source))
-                           :entries (into [] (keep #(outline-form source %)) (:forms source))}]
-              (when (nil? diagnostic)
-                (swap! cached assoc path {:source source :hash hash :outline outline}))
-              outline))))))
+        (if (identical? source (:source previous))
+          previous
+          (let [entry {:source source :hash hash :diagnostic diagnostic}]
+            (when-not diagnostic (swap! cached assoc path entry))
+            entry))))))
+
+(defn- source-outline [session path buffer]
+  (when-let [{:keys [source outline diagnostic] :as entry} (editor-syntax session path buffer)]
+    (or outline
+        (let [outline {:namespace (str (:ns source))
+                       :entries (into [] (keep #(outline-form source %)) (:forms source))}]
+          (when-not diagnostic
+            (swap! (::parsed-sources session) assoc path (assoc entry :outline outline)))
+          outline))))
+
+(defn- selection-path [forms [row col :as cursor]]
+  (letfn [(visit [nodes parents]
+            (some (fn [{:keys [pos children meta directives]}]
+                    ;; Prefix metadata and directives can precede the node's range.
+                    (or (when (seq directives) (visit directives parents))
+                        (when (seq meta) (visit meta parents))
+                        (when (and pos (check/position-covers? pos row col))
+                          (let [range (position->range pos)
+                                path (if (= range (peek parents)) parents (conj parents range))]
+                            (or (visit children path) path)))))
+                  nodes))]
+    (cancellation/checkpoint!)
+    (or (visit forms []) [{:start cursor :end cursor}])))
+
+(defn- editor-selections [session path buffer positions]
+  (when-let [forms (get-in (editor-syntax session path buffer) [:source :forms])]
+    (mapv #(selection-path forms %) positions)))
 
 (defn- outline-members [{:keys [namespace entries]}]
   (mapcat (fn [{:keys [kind name children] :as entry}]
@@ -1613,6 +1639,7 @@
                                   (:diagnostics (run-check root paths opts))))
                  :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
+                 :selections (partial editor-selections session)
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
                  :hover (fn [root buffers file row col] (editor-hover document-session root paths buffers file row col))
                  :inlay-hints (fn [root buffers file]

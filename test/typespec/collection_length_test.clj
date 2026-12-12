@@ -5582,6 +5582,29 @@
     (is (= ["(s/coll-of (t/or keyword? string?) :kind vector?)" "nil?" ":empty" ":head"]
            (mapv #(at r %) [2 3 4 18])))))
 
+(deftest realization-calls-respect-shape-and-check-the-limit-only-when-used
+  (let [r (checked "(second ((partial doall 1) [:head :tail]))
+(first ((comp doall vector) :kept))
+(let [f dorun] (f 1 [2]))
+(dorun :unused [])
+(first ((partial doall :unused) []))
+(apply doall [[1 2]])
+(dorun :bad [1])
+((partial doall :bad) [2])
+(dorun 42)
+(let [f doall] (f 42))
+(dorun)
+((partial dorun 2) [] [])
+(let [dorun identity] (dorun :kept))")]
+    (is (= [":tail" ":kept" "nil?" "nil?" "nil?" ":kept"]
+           (mapv #(at r %) [2 3 4 5 6 14])))
+    (is (= [[8 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2554"] [13 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (nil? (dorun :unused [])))
+    (is (thrown? ClassCastException (dorun :bad [1])))
+    (let [items [:head :tail]] (is (identical? items ((partial doall 1) items))))))
+
 (deftest butlast-returns-a-bounded-prefix-or-nil
   (let [r (checked "(first (butlast [\"kept\" :tail]))
 (butlast [1])

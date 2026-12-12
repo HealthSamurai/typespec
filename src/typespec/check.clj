@@ -1072,6 +1072,9 @@
     ;; with-redefs names its Vars in source. A binding map can be opaque.
     (and (not (::opaque-root-redefs? ctx)) (stable-proof-var? env sym)
          (case sym
+           (clojure.core/doall clojure.core/dorun)
+           (every? #(stable-proof-var? env %)
+                   '[clojure.core/dorun clojure.core/seq clojure.core/next clojure.core/pos? clojure.core/dec])
            clojure.core/ffirst (stable-proof-var? env 'clojure.core/first)
            clojure.core/nnext (stable-proof-var? env 'clojure.core/next)
            (clojure.core/second clojure.core/nfirst clojure.core/fnext)
@@ -5044,8 +5047,15 @@
              [operator {:t :fn :arities [{:params [t/seqable-type] :ret t/unknown
                                           :deferred-call {:op :composed-sequence :operator operator}}]}])))
 
+(def ^:private realization-callables
+  (into {} (for [operator '[clojure.core/doall clojure.core/dorun]
+                 :let [ret (if (= operator 'clojure.core/dorun) t/nil-t t/unknown)
+                       arity {:ret ret :deferred-call {:op :realize :operator operator}}]]
+             [operator {:t :fn :arities [(assoc arity :params [t/seqable-type])
+                                         (assoc arity :params [t/any t/seqable-type])]}])))
+
 (def ^:private collection-callable-types
-  (into (merge partition-callable-types composed-sequence-readers)
+  (into (merge partition-callable-types composed-sequence-readers realization-callables)
    {'clojure.core/conj
    {:t :fn :arities [{:params [] :ret (length/with-bounds (t/tuple []) 0 0)}
                      {:params [t/any] :ret t/unknown :deferred-call {:op :conj}}
@@ -6302,6 +6312,19 @@
   (let [{:keys [row end-row]} (:pos definition)]
     (and row end-row (>= (- end-row row) 16))))
 
+(defn- recursive-return-origins [sym file bodies provisional]
+  ;; Only a read during inference sees this provisional signature. A solved
+  ;; arity (including one with an explicit unknown contract) keeps its source.
+  (update provisional :arities
+          #(mapv (fn [{:keys [ret] :as arity} body]
+                   (let [pos (get-in body [:params :pos])]
+                     (if (and pos (= :unknown (:t ret)) (not (t/unknown-source ret))
+                              (not (t/unknown-origins ret)))
+                       (assoc arity :ret (t/with-unknown-source ret {:reason :recursive-return
+                                                                   :file file :pos pos :symbol (str sym)}))
+                       arity)))
+                 % bodies)))
+
 (defn- function-type-plan [env sym v]
     (let [arities (get-in v [:type :arities])
           bodies (get-in v [:parts :arities])
@@ -6428,7 +6451,11 @@
                   ty (assoc (:type v) :arities ars)]
               ty))]
           (fn [ctx]
-            (inferred-var-result sym fallback #(memoized-return entry ctx compute pending)))))))
+            (let [result (inferred-var-result sym fallback #(memoized-return entry ctx compute pending))]
+              (if (and (identical? result fallback) infer-return? (= :hints (:source v))
+                       (= (count arities) (count bodies)) (not coverage/*state*))
+                (recursive-return-origins sym (get-in v [:pfile :file]) bodies result)
+                result)))))))
 
 (defn- closed-return? [v]
   ;; These bodies can read only literals and their own unhinted parameters.
@@ -14335,6 +14362,29 @@
       (report! ctx arg "TSP2345" (str head " cannot sequence " (t/show member))))
     (boolean (seq invalid))))
 
+(defn- realization-result [ctx node operator args types]
+  (let [head (name operator)
+        source (last types)]
+    (cond
+      (not (#{1 2} (count types)))
+      (do (report! ctx node "TSP2554" (str head " expects one or two arguments")) t/unknown)
+
+      (some #{t/never} types) t/never
+      (not (stable-collection-callable? ctx operator)) t/unknown
+      (report-invalid-sequence-args! ctx head [(last args)] [source]) t/unknown
+
+      :else
+      (do
+        ;; The bounded arity checks (seq coll) before (pos? n).
+        (when (and (= 2 (count types)) (not= 0 (:upper (sequence-summary ctx source))))
+          (assignable! ctx (first args) (first types) (t/prim :number)))
+        (if (= operator 'clojure.core/dorun) t/nil-t source)))))
+
+(doseq [operator (keys realization-callables)]
+  (defmethod special (symbol (name operator)) [ctx node _]
+    (let [args (args-of node)]
+      (realization-result ctx node operator args (mapv #(eff ctx (infer ctx %)) args)))))
+
 (defn- unary-sequence-source [ctx node head]
   (let [args (args-of node)]
     (if (= 1 (count args))
@@ -14954,6 +15004,8 @@
                                '[clojure.core/last clojure.core/next clojure.core/first])
                      (last-sequence-result ctx node (first args))
                      t/unknown)
+    :realize (realization-result ctx node operator (deferred-argument-nodes node args arg-nodes)
+                                 (mapv #(eff ctx %) args))
     :composed-sequence (composed-sequence-result ctx (or (first arg-nodes) node) operator (first args))
     :sequence-position (let [index (:index descriptor)]
                          (or (checked-sequence-position ctx node (name (sequence-position-var index)) (first args) index)
@@ -18153,23 +18205,6 @@
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "partition-by expects 1 or 2 arguments")
           t/unknown))))
-
-(defmethod special 'doall [ctx node _]
-  (let [args (args-of node)
-        types (mapv #(eff ctx (infer ctx %)) args)
-        source (peek types)]
-    (cond
-      (not (#{1 2} (count args)))
-      (do (report! ctx node "TSP2554" "doall expects one or two arguments") t/unknown)
-
-      (some #{t/never} types) t/never
-
-      (report-invalid-sequence-args! ctx 'doall [(peek args)] [source]) t/unknown
-
-      :else
-      (do (when (and (= 2 (count args)) (not= 0 (:upper (sequence-summary ctx source))))
-            (assignable! ctx (first args) (first types) (t/prim :number)))
-          source))))
 
 (defn- concatenated-layouts [ctx sources parts upper]
   (when (and upper (<= 1 upper map-path-budget))

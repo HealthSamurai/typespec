@@ -253,6 +253,7 @@ Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was co
 | `(into vector source)` | adds the length bounds of the target vector and the source. [F330](../features/F330-tuples-and-nonempty.md) |
 | `vec` | converts the source to a vector while preserving length bounds and the types of known positions. [F330](../features/F330-tuples-and-nonempty.md) |
 | `ffirst`, `fnext`, `nfirst`, `nnext` | Track nested positions and empty tails through direct calls and callbacks. For example, `(first (nfirst [[:key 1]]))` returns `1` and `(nnext [1 2])` returns `nil`. |
+| `doall`, `dorun` | Check the sequence and the optional numeric limit, including through `partial` and `comp`. A known empty sequence leaves the limit unused. `doall` returns the original collection even when a limit is given. `dorun` returns `nil`. |
 | `distinct` | Keeps the first occurrence of each known literal and the resulting sequence length, including through `comp` and `partial`. For example, `(second ((comp distinct conj) [:a :a] :b))` has type `:b`. Calling `distinct` on a map or set fails when the sequence is realized. |
 | `conj` | preserves vector positions and grows both length bounds, including through `partial`, `update`, and `swap!`. With an open tail, `(apply conj [1] xs)` adds the length bounds of `xs` to the initial length and keeps up to 16 known leading positions. A single argument passes through unchanged. With items, the target must be a persistent collection or `nil`. [F330](../features/F330-tuples-and-nonempty.md) |
 | `pop` on a vector | removes the last element, preserving the types of positions in the remaining prefix. A known empty alternative triggers `TSP330-02`. [F330](../features/F330-tuples-and-nonempty.md) |
@@ -603,7 +604,10 @@ contract with an explicit `t/unknown` return type points to its declaration
 (`unknown-extern-return`). The origin includes the contract file or classpath
 resource and, for a namespace sidecar, the position of the declared Var. An
 explicit `t/unknown` return in `:t/sig` points to that signature
-(`unknown-return-contract`). A standard function with a direct call rule can report `missing-core-function-signature`
+(`unknown-return-contract`). If a recursive call needs a return type before
+inference finishes, `recursive-return` points to the parameter vector of
+the called arity. This includes a call from one arity to another.
+A standard function with a direct call rule can report `missing-core-function-signature`
 when its use as a value requires a signature the checker lacks. For a Var
 defined in the checked source, an unknown value or call result can point to its initializer
 (`missing-source-var-type`) or its multimethod declaration

@@ -696,6 +696,33 @@
            (into [] (comp (filter #(= "TSP721-01" (:code %))) (map :pos)) diagnostics)))
     (is (empty? (check typed)))))
 
+(deftest recursive-return-gaps-identify-the-called-arity
+  (let [stage (parse/parse-string "stage.clj" "(ns stage)
+(defn items
+  ([xs] (items xs 1))
+  ([xs n] (for [x xs] [x n])))
+(defn self [x] (self x))
+(defn cap {:t/sig '[any? :-> t/unknown]} [x] x)
+(defn other [x] (first x))
+(defn known [x] [x])")
+        client (parse/parse-string "client.clj" "(ns client (:require [stage :as s]))
+(comp doall s/items)
+(comp doall s/self)
+(comp doall s/cap)
+(comp doall s/other)
+(comp doall s/known)")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [stage client] {::check/diagnostics-only true
+                                                                           :strict-nil strict-nil})))]
+        (is (= (repeat 4 "TSP210-01") (map :code issues)) (pr-str issues))
+        (is (= [[:recursive-return "stage/items" [4 4]]
+                [:recursive-return "stage/self" [5 12]]
+                [:unknown-return-contract "stage/cap" [6 19]]
+                [:untyped-parameter "x" [7 14]]]
+               (mapv (comp (juxt :reason :symbol #(get-in % [:range :start])) :unknown-origin) issues)))
+        (is (every? #(= "stage.clj" (get-in % [:unknown-origin :file])) issues))))))
+
 (deftest composed-results-retain-the-outermost-opaque-call-origin
   (let [file (parse/parse-string "composed_origins.clj" "(ns composed-origins (:require [external.state :as ext]))
 (defn from-parameter [emit]

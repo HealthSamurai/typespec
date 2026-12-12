@@ -6608,6 +6608,50 @@
                   (when-let [guard (parameter-guard ctx head test (:val value))]
                     (assoc descriptor :index i :guard guard)))))))))))
 
+(defn- lookup-operand [ctx params arity node]
+  (if (literal-node? node)
+    (literal-type (:val node))
+    (returned-parameter ctx params arity node)))
+
+(defn- parameter-lookup [ctx sym params body arity]
+  ;; Retain only a bounded list of lookups, never syntax or a lexical
+  ;; context. Integer operands refer to argument slots, literals are types.
+  (let [form (first body)]
+    (when (and (= 1 (count body)) (= :list (:op form))
+               (#{:unknown :union} (:t (:ret arity)))
+               (some #(= :unknown (:t %)) (t/members (:env ctx) (:ret arity)))
+               (stable-proof-var? (:env ctx) sym))
+      (let [operand #(lookup-operand ctx params arity %)
+            [_ source & keys] (:children form)
+            threaded? (and (<= 1 (count keys) 8)
+                           (every? #(and (= :kw (:op %)) (literal-node? %)) keys)
+                           (= 'clojure.core/-> (stable-proof-head ctx form)))]
+        (loop [node (if threaded? source form)
+               steps (if threaded? (map #(vector :keyword (:val %) t/nil-t) keys) ())]
+          (if-let [index (returned-parameter ctx params arity node)]
+            {:op :parameter-result :guard :lookup :operator sym :index index
+             :steps (vec steps) :arity (count (:params arity)) :fallback (:ret arity)}
+            (when (and (< (count steps) 8) (= :list (:op node))
+                       (empty? (:directives node)) (not (env/tag-node node)))
+              (let [[head source key default] (:children node)
+                    n (count (:children node))
+                    op (stable-proof-head ctx node)
+                    step (cond
+                           (and (= :kw (:op head)) (literal-node? head) (<= 2 n 3))
+                           [:keyword (:val head) (if key (operand key) t/nil-t)]
+
+                           (and (= 'clojure.core/get op) (<= 3 n 4))
+                           [:get (operand key) (if default (operand default) t/nil-t)]
+
+                           (and (= 'clojure.core/get-in op) (<= 3 n 4)
+                                (= :vector (:op key)) (empty? (:directives key))
+                                (not (env/tag-node key)) (<= 1 (count (:children key)) 8))
+                           (let [path (mapv operand (:children key))]
+                             (when (every? some? path)
+                               [:get-in path (if default (operand default) t/nil-t)])))]
+                (when (and step (every? some? step))
+                  (recur source (conj steps step)))))))))))
+
 (defn- literal-case-capture [ctx sym params body]
   (let [form (peek body)]
     (when (and (= :list (:op form)) (= 'case (builtin-head ctx form))
@@ -6781,7 +6825,8 @@
                                                          (not (source-contains? :directives expr)))
                                                 (seq (infer-map-edits c (:val param) expr)))
                                         projection (when (and inferred? stable? (= :hints (:source v)) (not rest))
-                                                     (parameter-result c sym params body a))
+                                                     (or (parameter-result c sym params body a)
+                                                         (parameter-lookup c sym params body a)))
                                         guarded-result
                                         (when (and shape-candidate? (= :hints (:source v))
                                                    (= :sym (:op param)) (= 1 (count body))
@@ -15510,6 +15555,21 @@
                        (into [(infer ctx value) nil] (map #(infer ctx %)) more) true)
       ::none)))
 
+(defn- lookup-return [ctx {:keys [steps fallback]} source args]
+  (let [value #(if (integer? %) (nth args % nil) %)]
+    (reduce (fn [current [operation key default]]
+              (let [missing (value default)]
+                (case operation
+                  :keyword (apply-key-lookup ctx nil key key [current missing])
+                  :get (checked-get ctx nil nil current (eff ctx (value key)) missing)
+                  :get-in (if (stable-get-in-indexing? ctx)
+                            (let [path (mapv value key)]
+                              (t/with-assumption
+                               (path-value ctx nil current nil (map #(vector nil %) path) missing)
+                               (some t/assumption path)))
+                            (reduced fallback)))))
+            source steps)))
+
 (defn- select-case-return [ctx {:keys [results default fallback]} arg]
   (if (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
     fallback
@@ -15655,6 +15715,9 @@
                                 env (assoc (:env ctx) :strict-nil true)]
                             (case (:guard descriptor)
                               :identity arg
+                              :lookup (if (= (:arity descriptor) (count args))
+                                        (lookup-return ctx descriptor arg args)
+                                        (:fallback descriptor))
                               :truthy (if (boolean-cast-preserves-truth? env input)
                                         (t/with-assumption
                                          (t/union (truth-part env input true)

@@ -3555,3 +3555,14 @@ took 7.29 → 7.24 s and 7.63 → 7.69 s with strict nil. Peak RSS rose by
 about 3 MiB in each mode. Only messages and derived IDs changed for 9
 and 32 diagnostics respectively. Both data.json reports and all exits
 matched.
+
+## Reader child buffers
+
+Against a1702c4, grow the private child buffer from four slots and freeze
+it at each delimiter. Across 15,590 Metabase forms, the reader thread
+allocated 665 → 619 MiB after warmup (384m, C1, Corretto 26). All 29,494
+syntax and reader failure digests matched. In the separate 256m ABBA,
+Metabase took 7.74 → 7.74 s and 7.74 → 7.85 s with strict nil. Peak RSS
+was 337 → 332 and 335 → 335 MiB. Both data.json modes took about 1.3 s.
+All four JSON reports and exit codes matched. Allocation fell without a
+consistent change in process RSS.

@@ -7,7 +7,7 @@
             [rewrite-clj.reader :as reader]
             [typespec.cancellation :as cancellation]
             [typespec.syntax :as syntax])
-  (:import [java.util ArrayDeque HashMap]
+  (:import [java.util ArrayDeque ArrayList HashMap]
            [java.util.concurrent.atomic AtomicReferenceArray]
            [java.util.regex Pattern PatternSyntaxException]
            [rewrite_clj.node.stringz StringNode]))
@@ -668,7 +668,9 @@
 (defn- read-source-nodes [input close ^longs checkpoints]
   ;; Ordinary collections need no printable separators. Let rewrite-clj
   ;; consume whole reader macros, character literals and prefix forms.
-  (loop [forms (transient [])]
+  ;; Most nodes have only a few children. A transient vector eagerly
+  ;; allocates two 32-slot arrays per group, including empty groups.
+  (loop [forms (ArrayList. 4)]
     ;; Count across collection boundaries so one large top-level form
     ;; remains cancellable even when each nested group has few children.
     (when checkpoints
@@ -677,8 +679,8 @@
         (aset checkpoints 0 (unchecked-inc n))))
     (let [character (reader/peek input)]
       (cond
-        (nil? character) (if close (reader/throw-reader input "Unexpected EOF.") (persistent! forms))
-        (identical? close character) (do (reader/next input) (persistent! forms))
+        (nil? character) (if close (reader/throw-reader input "Unexpected EOF.") (vec forms))
+        (identical? close character) (do (reader/next input) (vec forms))
         (identical? \; character) (do (skip-source-comment! input) (recur forms))
         (reader/whitespace? character) (do (reader/next input) (recur forms))
         :else
@@ -687,7 +689,8 @@
                      \[ (read-collection input \] n/vector-node checkpoints)
                      \{ (read-collection input \} n/map-node checkpoints)
                      (read-source-form input character))]
-          (recur (if (skip-tags (n/tag node)) forms (conj! forms node))))))))
+          (when-not (skip-tags (n/tag node)) (.add forms node))
+          (recur forms))))))
 
 (defn- read-whole-forms [input]
   (loop [forms (transient []), parsed 0]

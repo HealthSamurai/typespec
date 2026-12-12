@@ -555,3 +555,13 @@
       (is (= (hash plain) (hash pos)))
       (is (= (assoc plain :end-row 9) (assoc pos :end-row 9)))
       (is (= (dissoc plain :row) (dissoc pos :row))))))
+
+(deftest reader-preserves-sibling-order-across-buffer-growth
+  (doseq [width [0 1 4 5 31 32 33 1025]]
+    (let [prefix (str "[() {:items [" (str/join " " (range width)) "]}")
+          form (first (:forms (parse/parse-string "siblings.clj" (str prefix "]"))))
+          items (get-in form [:children 1 :children 1 :children])]
+      (is (vector? items))
+      (is (= (range width) (map :val items)))
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (parse/parse-string "siblings.clj" (str prefix ")")))))))

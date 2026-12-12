@@ -4124,3 +4124,20 @@ initialization and shutdown. RSS covers the process lifetime.
 The last Metabase completion took 2.669 → 1.008 s. The smaller data.json
 project is below the reuse threshold. Its timing differences include
 run-to-run variation. CLI JSON and exit statuses matched in both modes.
+
+### Accumulating parsed siblings
+
+Compared with `86a3404`. A private buffer holds converted siblings until
+the reader publishes their vector. The SHA-256 digests of printed ASTs
+with metadata or reader errors matched on 48,114 inputs, including
+conditional splices, discarded nodes and directives. Both CLI JSON and
+exit status matched on all four project and mode combinations.
+
+In a standalone ABBA on Corretto 26 with six active processors, Parallel
+GC, C1 and a 384 MiB heap, reading 15,590 top-level Metabase forms twice
+per process after warming up on 60 files took 1.615 → 1.576 s per pass.
+The parsing thread allocated 589.3 → 572.5 MiB per pass. In separate
+cold CLI ABBA runs, Metabase with a 256 MiB heap took 7.835 → 7.942 s
+(default) and 7.822 → 7.775 s (strict nil). Peak RSS was 319 → 319 MiB
+and 326 → 320 MiB. At 384 MiB both modes were within 2 MiB of the
+control. There was no consistent improvement in cold wall time or RSS.

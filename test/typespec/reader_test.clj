@@ -606,3 +606,20 @@
           (is (= :present (get {(:pos node) :present} (:pos node))))
           (is (= (assoc node :pos pos) node))
           (is (= (hash (assoc node :pos pos)) (hash node))))))))
+
+(deftest converted-siblings-keep-order-and-directives-across-vector-boundaries
+  (doseq [n [0 1 31 32 33 64 129]]
+    (let [prefix (str/join " " (range n))
+          text (str "[" prefix " #_99 #_(t/const) #?@(:cljs [1]) #?@(:clj [])"
+                    " #?@(:clj [:a :b :c]) :end]")
+          [form] (:forms (parse/parse-string "many.cljc" text))
+          children (:children form)]
+      (is (vector? children))
+      (is (= (read-string {:read-cond :allow} text) (parse/node->data form)))
+      (is (= [:a :b :c :end] (mapv :val (subvec children n))))
+      (is (= ['t/const] (mapv #(-> % :children first :val) (:directives (nth children n)))))
+      (is (= 1 (count (filter :directives children))))))
+  (doseq [[item codes] [["2" []] [":bad" ["TSP2345"]]]]
+    (let [text (str "(inc (nth [#?@(:cljs [:omit]) #_99 #?@(:clj [1 " item "]) 3] 1))")
+          source (parse/parse-string "example.cljc" text)]
+      (is (= codes (mapv :code (:diagnostics (check/check-files [source] {}))))))))

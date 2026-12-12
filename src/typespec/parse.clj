@@ -43,8 +43,8 @@
 
 (declare convert convert-node node->data quoted-node quoted-symbol)
 
-(defn- append-form [out pending form]
-  (conj out (cond-> form (seq pending) (update :directives #(into pending %)))))
+(defn- append-form! [^ArrayList out pending form]
+  (.add out (cond-> form (seq pending) (update :directives #(into pending %)))))
 
 (defn- reader-error! [pos message]
   (throw (ex-info message (assoc pos ::reader-error true))))
@@ -53,28 +53,35 @@
   "Converts sibling nodes. A `#_(t/...)` form is not dropped: it becomes a directive on the next form."
   ([nodes opts] (convert-seq nodes opts false))
   ([nodes opts top-level?]
-   (loop [xs (seq nodes), pending [], out []]
-     (if xs
-       (let [x (first xs) more (next xs) tag (n/tag x)]
-         (cond
-           (skip-tags tag) (recur more pending out)
-           (= :uneval tag) (let [c (first (remove #(skip-tags (n/tag %)) (n/children x)))
-                                 d (when c (convert c opts))]
-                             (recur more (cond-> pending (directive? d) (conj d)) out))
-           :else (let [form (convert-node x tag opts)]
-                   (cond
-                     (= :splice (:op form))
-                     (if top-level?
-                       (reader-error! (:pos form) "Reader conditional splicing not allowed at the top level")
-                       (let [[first-form & following] (:children form)]
-                         (if first-form
-                           (recur more [] (into (append-form out pending first-form) following))
-                           (recur more pending out))))
-                     form (recur more [] (append-form out pending form))
-                     :else (recur more pending out)))))
-       (cond-> out
-         (seq pending) (conj {:op :opaque :pos (:pos (first pending))
-                             :directives pending :missing-directive-target true}))))))
+   ;; Most siblings produce exactly one form. Accumulate in a private
+   ;; buffer so each append doesn't copy the current vector's tail.
+   (let [out (ArrayList. (int (if (counted? nodes) (count nodes) 4)))]
+     (loop [xs (seq nodes), pending []]
+       (if xs
+         (let [x (first xs) more (next xs) tag (n/tag x)]
+           (cond
+             (skip-tags tag) (recur more pending)
+             (= :uneval tag) (let [c (first (remove #(skip-tags (n/tag %)) (n/children x)))
+                                   d (when c (convert c opts))]
+                               (recur more (cond-> pending (directive? d) (conj d))))
+             :else (let [form (convert-node x tag opts)]
+                     (cond
+                       (= :splice (:op form))
+                       (if top-level?
+                         (reader-error! (:pos form) "Reader conditional splicing not allowed at the top level")
+                         (let [[first-form & following] (:children form)]
+                           (if first-form
+                             (do (append-form! out pending first-form)
+                                 (doseq [child following] (.add out child))
+                                 (recur more []))
+                             (recur more pending))))
+                       form (do (append-form! out pending form) (recur more []))
+                       :else (recur more pending)))))
+         (do
+           (when (seq pending)
+             (.add out {:op :opaque :pos (:pos (first pending))
+                        :directives pending :missing-directive-target true}))
+           (vec out)))))))
 
 (defn- conditional-branch [x body opts]
   (loop [branches (seq (remove #(or (skip-tags (n/tag %)) (= :uneval (n/tag %))) (n/children body)))]

@@ -410,13 +410,20 @@
   ;; LSP groups reports by canonical path. A link later in source order
   ;; can contribute to the same document as an earlier regular file.
   (try
-    (loop [i (count files)]
-      (when (pos? i)
-        (cancellation/checkpoint!)
-        (let [file (:file (nth files (dec i)))]
-          (if (or (= path file) (= path (.getCanonicalPath (io/file file))))
-            (when (< i (count files)) i)
-            (recur (dec i))))))
+    (let [matches? (fn [{:keys [file]}]
+                     (cancellation/checkpoint!)
+                     (or (= path file) (= path (.getCanonicalPath (io/file file)))))]
+      ;; Search backwards in bounded windows. Most pulls near the end
+      ;; finish in the small sequential tail without submitting work.
+      (loop [end (count files) window 32]
+        (when (pos? end)
+          (let [start (max 0 (- end window))
+                matches (parallel/ordered-mapv matches? (subvec files start end))
+                index (.lastIndexOf ^java.util.List matches true)]
+            (if (neg? index)
+              (recur start 512)
+              (let [limit (+ start index 1)]
+                (when (< limit (count files)) limit)))))))
     (catch IOException _ nil)))
 
 (defn- check-project [root paths cfg snapshot-mode]

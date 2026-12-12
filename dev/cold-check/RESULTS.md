@@ -3834,3 +3834,14 @@ The standard seven-pull ABBA on the last file
 0.96 → 0.99 s. These runs support lower allocation pressure. Edit latency
 still depends on checking prior files. Both documents and data.json
 matched across JARs, as did all four CLI reports and exit statuses.
+
+### Canonical path matching for diagnostic pulls
+
+With `4e56b98` as baseline and the same LSP setup, searching in bounded
+parallel windows took the first Metabase document from 88 to 75 ms over
+60 unchanged pulls (median of ABBA process medians). The standard
+seven-pull series showed 131 → 108 ms for repeats and 975 → 959 ms
+for the edit. On the last document the search stops in the sequential
+tail. Repeats there took 125 → 131 ms and edits 3.25 → 3.22 s. Median
+peak RSS changed from 416 to 403 MiB for the first document and 512 to
+521 MiB for the last. All decoded replies matched, including data.json.

@@ -2266,9 +2266,17 @@
     (try
       (when (.supportsFileAttributeView (Files/getFileStore root) "posix")
         (spit (.toFile path) "(ns a)")
-        (is (= 1 (#'main/diagnostic-prefix files (str path))))
-        (Files/createSymbolicLink alias path attrs)
-        (is (= 2 (#'main/diagnostic-prefix files (str path))))
+        (let [large (into (into [(first files)] (repeat 700 (last files)))
+                          (cons (second files) (repeat 160 (last files))))]
+          (is (= 1 (#'main/diagnostic-prefix files (str path))))
+          (is (= 1 (#'main/diagnostic-prefix large (str path))))
+          (Files/createSymbolicLink alias path attrs)
+          (is (= 702 (#'main/diagnostic-prefix large (str path))))
+          (is (= 2 (#'main/diagnostic-prefix files (str path))))
+          (let [checks (atom 0)]
+            (binding [cancellation/*requested?* #(> (swap! checks inc) 64)]
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"request canceled"
+                                    (#'main/diagnostic-prefix large (str path)))))))
         (is (nil? (#'main/diagnostic-prefix (pop files) (str path)))))
       (finally (doseq [p [alias path root]] (Files/deleteIfExists p))))))
 

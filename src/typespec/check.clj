@@ -27014,6 +27014,18 @@
              (same-return? source (:guard-input previous)))
     (:guard-result previous)))
 
+(defn- body-prefix [{:keys [guards-only? source key result] :as prefix} guard-result]
+  ;; A large project can have very few files before the cursor. Reuse
+  ;; the project proofs even when there is no body prefix to retain.
+  (let [proofs (when (and (<= (count (:guards guard-result)) 4096)
+                          (<= (count (:diagnostics guard-result)) 1024))
+                 guard-result)]
+    (if guards-only?
+      (do
+        (when proofs (vreset! result {:key key :guard-input source :guard-result proofs}))
+        nil)
+      (assoc prefix :guard-result proofs))))
+
 (defn- check-prefix! [files env opts-for {:keys [key source previous result guard-result]}]
   ;; Body replay can additionally ignore a change behind a fixed signature.
   ;; Compare declaration positions, private inputs and multimethod results.
@@ -27153,10 +27165,7 @@
         guard-env (assoc guard-env ::function-type-plans plans)
         prefix (when prefix (assoc prefix :source (editor-guard-input guard-env (:source prefix))))
         guard-result (or (when prefix (previous-guards prefix)) (compile-guards guard-env opts cache))
-        prefix (cond-> prefix
-                 (and prefix (<= (count (:guards guard-result)) 4096)
-                      (<= (count (:diagnostics guard-result)) 1024))
-                 (assoc :guard-result guard-result))
+        prefix (when prefix (body-prefix prefix guard-result))
         private-inputs (private-argument-inputs all-files guard-env)
         env (cond-> (assoc guard-env :guards (:guards guard-result))
               (seq dependency-paths) (assoc ::dependency-paths dependency-paths)

@@ -4180,3 +4180,15 @@ invalidated guard proofs. Its edited pull took 1.021 → 1.122 s and
 448 → 451 MiB. The gain was specific to standalone expression edits.
 All decoded replies matched, including mixed edits with workspace
 pulls. Cold CLI JSON and exit statuses matched on both projects in both modes.
+
+### Guard proofs in early files
+
+With `f99f98d` as the control and the same LSP ABBA setup, checking the
+first Metabase file after a trailing expression edit took 1.040 → 0.771 s.
+In the ten-request series, hovering after the change took 1.325 → 0.596 s
+and after undo 1.174 → 0.558 s. Total time was 8.587 → 6.927 s and
+peak RSS 434 → 424 MiB. For the last file total time was 12.414 → 12.543 s
+and peak RSS 512 → 507 MiB. The small data.json session took 1.564 → 1.599 s
+and 255 → 264 MiB. All responses matched, including document highlights
+and workspace diagnostics in the separate mixed edit run. Both CLI reports
+and exit codes matched in default and strict nil modes.

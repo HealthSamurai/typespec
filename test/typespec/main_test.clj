@@ -2746,3 +2746,43 @@
           (is (empty? (pull valid "(inc 5)")))
           (is (= 1 @calls))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest first-document-reuses-guard-proofs-without-retaining-body-results
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-first-guard" (make-array FileAttribute 0))))
+        path (.getPath (io/file root "src/a.clj"))
+        guard (io/file root "src/z.clj")
+        report (atom nil)
+        view-prefix (atom nil)
+        session (#'main/session-opts {::main/capture-sources true})
+        opts (assoc session ::main/diagnostic-cache report ::main/diagnostic-path path ::check/diagnostics-only true)
+        views (assoc session ::main/view-prefix view-prefix ::main/document-cache (atom nil))
+        calls (atom 0)
+        compile-guards @#'check/compile-guards
+        query (fn [text]
+                (reset! calls 0)
+                (let [source (str "(ns a (:require [z :as z]))\n"
+                                  "(defn read-value [x] (when (z/text? x) (subs x 1)))\n" text)
+                      buffers {path (edits/source-snapshot (.getBytes source StandardCharsets/UTF_8))}
+                      issues (:diagnostics (main/run-check root [] (assoc opts ::main/source-buffers buffers)))
+                      label (:type (#'main/editor-hover views root [] buffers path 3 6))]
+                  [(mapv :code issues) label @calls]))]
+    (try
+      (io/make-parents guard)
+      (spit guard "(ns z) (defn text? [x] (string? x))")
+      (doseq [i (range 62)]
+        (spit (io/file root (str "src/m" i ".clj")) (str "(ns m" i ")")))
+      (with-redefs-fn {#'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (constantly [])
+                       #'check/compile-guards (fn [env opts cache]
+                                                (swap! calls inc)
+                                                (compile-guards env opts cache))}
+        (fn []
+          (is (= [[] "1" 2] (query "(inc 1)")))
+          (is (= [["TSP2345"] ":wrong" 0] (query "(inc :wrong)")))
+          (doseq [entry [(:prefix @report) @view-prefix]]
+            (is (contains? (get-in entry [:guard-result :guards]) 'z/text?))
+            (is (not (contains? entry :returns))))
+          (spit guard "(ns z) (defn text? [x] (number? x))")
+          (is (= [["TSP2345"] "2" 2] (query "(inc 2)")))
+          (is (= [["TSP2345"] "3" 0] (query "(inc 3)")))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

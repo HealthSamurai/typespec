@@ -977,8 +977,11 @@ and indexes declarations and private call sites across the project. Workspace
 pulls and requests for related documents use a complete check. A later
 request outside the checked range triggers a new check.
 
+In projects with at least 64 files, the server can reuse guard proofs and
+their diagnostics while editing a trailing standalone expression. This
+also works in the first file. Changing a definition rechecks the proofs.
 For a document at position 64 or later, the server can also reuse earlier
-body checks while editing a trailing standalone expression. Diagnostics
+body checks. Diagnostics
 and document views keep separate results. Hover, signatures, inlay hints,
 highlights and key completion can share earlier checks when the same
 set of at least 64 files is selected. The server still computes completion
@@ -986,10 +989,8 @@ items for each new key position using the current buffer. For example,
 changing `(inc 1)` to `(inc "bad")` after the last definition still checks
 the entire edited file. Typespec compares the original declarations and
 their locations, checks the other files and project inputs, and rebuilds
-the environment. With unchanged definitions it can also reuse guard proofs
-and their diagnostics. A change inside a definition always rechecks those
-proofs. This optimization covers literals, literal collections and selected
-core operations. A single-expression
+the environment. This optimization covers literals, literal collections
+and selected core operations. A single-expression
 function with simple parameters and an explicit primitive result in
 `:t/sig` or `s/fdef` can also use this path. The definition is still checked
 against its contract. Changes to a signature, an inferred return, a guard,

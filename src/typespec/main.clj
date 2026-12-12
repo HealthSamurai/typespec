@@ -596,15 +596,15 @@
                                        (not (effects/active? files cfg)))
                               (editor-body-files inputs (assoc cfg :extern-contracts contracts)
                                                  type-file dependency-scan-cache))
-              prefix (when (and session-key classpath-prefetch (not saved)
-                                (or document-pull? (and view-prefix (<= 64 (count focused-files)))))
+              prefix (when (and session-key classpath-prefetch (not saved) (<= 64 (count files))
+                                (or document-pull? (and view-prefix (seq focused-files))))
                        ;; Focused views can omit unrelated earlier files. Their
                        ;; selected set is part of the key, separate from pulls.
                        (let [path (if document-pull? diagnostic-path type-file)
                              index (if document-pull?
                                      (dec (or diagnostic-limit (count files)))
                                      (first (keep-indexed #(when (= path (:file %2)) %1) files)))
-                             source (when (and index (<= 63 index)) (nth files index))]
+                             source (when index (nth files index))]
                          (when (and source (= path (:file source)) (vector? (:forms source)))
                            (let [others (assoc-in inputs [index :sha256] "")]
                              (when-let [key (incremental/diagnostic-session-key
@@ -614,6 +614,7 @@
                                              (cond-> cache-opts view-prefix (dissoc ::check/capture-callables))
                                              contracts classpath-prefetch)]
                                {:key [key focused-files] :source source
+                                :guards-only? (or (< index 63) (and view-prefix (< (count focused-files) 64)))
                                 :previous (if view-prefix @view-prefix (:prefix previous-report))
                                 :result (volatile! nil)})))))
               checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)

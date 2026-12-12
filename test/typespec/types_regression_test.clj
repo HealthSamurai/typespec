@@ -73,6 +73,21 @@
     (is (= unknown (t/sub-result tracked t/unknown int-t)))
     (is (= #{:cast} (:assumptions (t/sub-result tracked (t/with-assumption t/any :cast) int-t))))))
 
+(deftest plain-primitive-proofs-respect-constraints-and-trust
+  (let [env {::t/track-bypasses? true}
+        proved {:status :proved :reasons #{}}
+        mismatch {:status :mismatch :reasons #{}}]
+    (is (= proved (t/sub-result env int-t number-t)))
+    (is (= mismatch (t/sub-result env (t/lit "x") int-t)))
+    (is (= proved (t/sub-result env (assoc t/unknown :upper-bound int-t) number-t)))
+    (is (= #{:integer-range} (:reasons (t/sub-result env int-t (t/fixed-int-range 0 10)))))
+    (is (= #{:string-length} (:reasons (t/sub-result env string-t (assoc string-t :min-count 2)))))
+    (is (= mismatch (t/sub-result (assoc env :strict-nil true) (assoc int-t :platform true) number-t)))
+    (is (= #{:custom} (:reasons (t/contract-sub-result (assoc t/unknown :contract-reason :custom) int-t))))
+    (is (= #{:cast} (:assumptions (t/sub-result env (t/with-assumption t/any :cast) number-t))))
+    (binding [t/*depth* 13]
+      (is (= #{:depth} (:reasons (t/sub-result env int-t number-t)))))))
+
 (deftest singleton-union-keeps-facts-and-normalizes-its-type
   (let [assumed (t/with-assumption (assoc string-t :platform true) :hint)
         unknown (assoc (t/unknown-from :missing-extern) :upper-bound string-t :non-nil? true :platform true)

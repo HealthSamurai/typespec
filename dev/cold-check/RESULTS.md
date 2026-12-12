@@ -3608,3 +3608,17 @@ heap allocation. In a separate 256m ABBA without the agent, default
 elapsed time was 7.50 → 7.44 s and strict nil was 7.68 → 7.60 s. Peak RSS
 was slightly higher, 330 → 335 and 333 → 339 MiB. Both data.json runs
 stayed within 1% of baseline time. All JSON reports and exits matched.
+
+## Primitive proof experiment
+
+Against f357dd5, tested a separate path for simple primitive targets,
+skipping dynamic bindings for trust and failure evidence. All 35,904
+comparisons agreed with the general path. Checking-thread allocations
+fell from 952 to 96 bytes for unknown to int and 776 to 256 bytes for
+int to string. All four CLI reports and exit codes matched.
+
+Whole-process heap allocation on Metabase stayed near 4.46 GB in the
+instrumented ABBA. Without the agent at 256m, default elapsed time was
+7.43 → 7.38 s and strict nil was 7.56 → 7.55 s. Peak RSS was 334 → 336
+and 335 → 334 MiB respectively. The general path remains in use because
+the small process-level difference did not justify duplicating proof rules.

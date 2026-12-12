@@ -6508,3 +6508,34 @@
                 [12 "TSP2345"] [13 "TSP2554"] [14 "TSP330-02"]]
                (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
       (is (= ["TSP210-01" "TSP210-01"] (mapv :code (:diagnostics (checked changed opts))))))))
+
+(deftest partition-by-as-a-value-preserves-groups-and-checks-key-functions
+  (let [good "(let [f partition-by] (inc (first (first (f identity [1 2])))))
+(inc (first (first (apply partition-by [identity [1 2]]))))
+(inc (first (first ((partial partition-by identity) [1 2]))))
+((partial partition-by inc) [])
+(inc ((comp count (partial partition-by identity)) [1 2]))
+(let [partition-by +] (inc (partition-by 1 2)))
+(let [group (partial partition-by :kind)] (nth (group [{:kind :a} {:kind :a} {:kind :b}]) 1))"
+        bad "(let [f partition-by] (inc (first (first (f identity [\"s\"])))))
+(inc (first (first (apply partition-by [identity [\"s\"]]))))
+(inc (first (first ((partial partition-by identity) [\"s\"]))))
+((partial partition-by inc) [\"bad\"])
+(let [f partition-by] (f inc 42))
+(let [f partition-by] (f 1 [1]))
+(let [f partition-by] (f identity [1] [1]))
+(nth ((partial partition-by identity) [1 1 2]) 2)
+(nth (first ((partial partition-by identity) [1 1 2])) 2)
+((partial partition-by (fn [x] (inc x))) [\"bad\"])
+(let [f partition-by] (nth (f identity [nil nil false false]) 2))
+((comp count (partial partition-by identity)))
+(nth ((partial partition-by :kind) [{:kind :a} {:kind :a} {:kind :b}]) 2)
+(let [group (partial partition-by :kind)] (nth (group [{:kind :a} {:kind :a} {:kind :b}]) 2))
+(let [group (partial partition-by identity)] (nth (group [1 1 2]) 2))"]
+    (doseq [opts [{} {:strict-nil true}]]
+      (is (empty? (:diagnostics (checked good opts))))
+      (let [issues (:diagnostics (checked bad opts))]
+        (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"]
+                [7 "TSP2345"] [8 "TSP2554"] [9 "TSP330-02"] [10 "TSP330-02"] [11 "TSP2345"]
+                [12 "TSP330-02"] [13 "TSP2345"] [14 "TSP330-02"] [15 "TSP330-02"] [16 "TSP330-02"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))

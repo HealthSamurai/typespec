@@ -427,7 +427,7 @@
 
 (deftest core-functions-without-value-signatures-have-a-located-origin
   (let [source (str "(ns example)\n"
-                    "(defn aliased [] (let [f partition-by] (partial f identity)))\n"
+                    "(defn aliased [] (let [f interleave] (partial f identity)))\n"
                     "(defn composed [] (comp count clojure.core/cycle))\n"
                     "(defn spread [] (partial tree-seq odd?))\n"
                     "(defn opaque [f] (partial f 1))\n"
@@ -448,10 +448,10 @@
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
     (is (= (concat (repeat 3 :missing-core-function-signature) [:untyped-parameter :unresolved-value]) (map :reason sites)))
-    (is (= ["clojure.core/partition-by" "clojure.core/cycle" "clojure.core/tree-seq" "f" "missing"] (mapv :symbol sites)))
+    (is (= ["clojure.core/interleave" "clojure.core/cycle" "clojure.core/tree-seq" "f" "missing"] (mapv :symbol sites)))
     (is (= [2 3 4 5 6] (mapv #(get-in % [:pos :row]) sites)))
     (is (str/includes? (main/format-diagnostic (first diagnostics))
-                       "the checker lacks a signature for clojure.core/partition-by as a function value"))
+                       "the checker lacks a signature for clojure.core/interleave as a function value"))
     (is (empty? (check typed)))))
 
 (deftest partial-results-retain-a-shared-unknown-origin
@@ -459,13 +459,13 @@
         source (str "(defn invoke [x] (odd? ((partial combine x) 1)))\n"
                     "(defn shared [x] (odd? ((partial combine x x))))\n"
                     "(defn different [x y] (odd? ((partial combine x y))))\n"
-                    "(defn chain [] (comp count (partial partition-by identity)))\n"
+                    "(defn chain [] (comp count (partial interleave identity)))\n"
                     "(defn bound [f] (comp count (partial f 1)))")
         typed (str "(defn render {:t/sig '[int? :-> string?]} [x] (str x))\n"
                    (-> source
                        (str/replace "[x]" "[^long x]")
                        (str/replace "[x y]" "[^long x ^long y]")
-                       (str/replace "(partial partition-by identity)" "(partial render 1)")
+                       (str/replace "(partial interleave identity)" "(partial render 1)")
                        (str/replace "bound [f]" "bound {:t/sig '[[int? :-> string?] :-> any?]} [f]")))
         check (fn [text]
                 (:diagnostics (check/check-files [(parse/parse-string "example.clj" (str header text))]
@@ -480,7 +480,7 @@
     (is (= ["x" "x" "x"] (symbols 4)))
     (is (apply = (origins 4)))
     (is (= [nil "x" "y"] (symbols 5)))
-    (is (= ["clojure.core/partition-by" "clojure.core/partition-by"] (symbols 6)))
+    (is (= ["clojure.core/interleave" "clojure.core/interleave"] (symbols 6)))
     (is (apply = (origins 6)))
     (is (= ["f" "f"] (symbols 7)))
     (is (apply = (origins 7)))

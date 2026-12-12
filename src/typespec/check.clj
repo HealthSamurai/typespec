@@ -1113,6 +1113,10 @@
                                      (every? #(stable-proof-var? env %)
                                              '[clojure.core/tree-seq clojure.core/sequential? clojure.core/seq
                                                clojure.core/complement clojure.core/rest clojure.core/mapcat clojure.core/cons]))
+           clojure.core/partition-by
+           (every? #(stable-proof-var? env %)
+                   '[clojure.core/seq clojure.core/first clojure.core/next clojure.core/cons
+                     clojure.core/take-while clojure.core/drop clojure.core/count clojure.core/=])
            clojure.core/not-empty (stable-proof-var? env 'clojure.core/seq)
            clojure.core/filter (every? #(stable-proof-var? env %)
                                         '[clojure.core/seq clojure.core/first clojure.core/rest clojure.core/cons
@@ -5167,7 +5171,11 @@
 (def ^:private collection-callable-types
   (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables scan-callables
                indexed-and-keep-callables while-callables)
-   {'clojure.core/shuffle
+   {'clojure.core/partition-by
+    (let [call {:op :partition-by :operator 'clojure.core/partition-by}]
+      {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call call}
+                        {:params [t/any t/any] :ret (t/prim :seq) :deferred-call call}]})
+    'clojure.core/shuffle
     {:t :fn :arities [{:params [t/any] :ret (t/prim :vector) :deferred-call {:op :shuffle}}]}
     'clojure.core/flatten
     {:t :fn :arities [{:params [t/any] :ret (t/prim :seq) :deferred-call {:op :flatten}}]}
@@ -6955,7 +6963,7 @@
                clojure.core/mapv (stable-mapv? ctx)
                (clojure.core/filter clojure.core/remove clojure.core/filterv
                 clojure.core/keep clojure.core/keep-indexed clojure.core/map-indexed
-                clojure.core/take-while clojure.core/drop-while clojure.core/split-with)
+                clojure.core/take-while clojure.core/drop-while clojure.core/split-with clojure.core/partition-by)
                (stable-collection-callable? ctx operator)
                false))
            (empty? (:directives target)) (not (env/tag-node target))
@@ -15322,7 +15330,7 @@
         (t/with-assumption (apply t/union types) (t/assumption input))
         fallback))))
 
-(declare ^:private shuffle-result ^:private flattened-sequence)
+(declare ^:private partition-by-result ^:private shuffle-result ^:private flattened-sequence)
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args arg-nodes]
   (case op
@@ -15370,6 +15378,12 @@
     :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
               (zipmap-result ctx (repeat node) args)
               t/unknown)
+    :partition-by (if (and (stable-collection-callable? ctx operator) (not (::representative-spread? ctx)))
+                    (if (= 1 (count args))
+                      (t/prim :fn)
+                      (partition-by-result ctx (deferred-argument-nodes {:op :spread :synthetic true :pos (:pos node)}
+                                                                       args arg-nodes) args))
+                    t/unknown)
     :while-sequence (if (and (stable-collection-callable? ctx operator) (not (::representative-spread? ctx)))
                       (if (= 1 (count args))
                         (t/prim :fn)
@@ -18635,39 +18649,48 @@
 
 (declare ^:private mapped-transducer-items ^:private exact-runtime-literal?)
 
-(defn- positional-partition-by [ctx f source]
+(defn- positional-partition-by [ctx f source callback]
   (let [items (:items (t/resolve-t (:env ctx) source))]
     (when (and (seq items) (<= (count items) map-path-budget))
-      (when-let [keys (mapped-transducer-items ctx 'partition-by f items)]
+      (when-let [keys (cond
+                        (and callback (= callback (get collection-callable-types 'clojure.core/identity))
+                             (stable-collection-callable? ctx 'clojure.core/identity))
+                        items
+                        (and (= :lit (:t callback)) (keyword? (:val callback)) (not (t/assumption callback)))
+                        (mapped-transducer-items ctx 'partition-by {:op :kw :val (:val callback)
+                                                                    :synthetic true :pos (:pos f)} items)
+                        (not (:synthetic f)) (mapped-transducer-items ctx 'partition-by f items))]
         (when (every? exact-runtime-literal? keys)
           (let [groups (partition-by (comp :val second) (map vector items keys))]
             (mapv (fn [group]
                     (assoc (t/tuple (mapv first group)) :kind :seq :jvm-class "clojure.lang.Cons"))
                   groups)))))))
 
-(defmethod special 'partition-by [ctx node _]
-  (let [[f coll :as args] (args-of node)]
-    (case (count args)
-      1 (do (infer ctx f) t/unknown)
-      2 (let [source (eff ctx (infer ctx coll))]
-          (cond
-            (= t/never source) (do (infer ctx f) t/never)
-            (report-invalid-sequence-args! ctx 'partition-by [coll] [source])
-            (do (infer ctx f) t/unknown)
+(defn- partition-by-result [ctx [f coll] [callback input :as inputs]]
+  (let [source (eff ctx (if inputs input (infer ctx coll)))]
+    (cond
+      (or (= t/never source) (= t/never callback)) (do (when-not inputs (infer ctx f)) t/never)
+      (report-invalid-sequence-args! ctx 'partition-by [coll] [source])
+      (do (when-not inputs (infer ctx f)) t/unknown)
+      :else
+      (let [{:keys [lower upper element]} (sequence-summary ctx source)
+            group (if (= 0 upper)
+                    (do (when-not inputs (infer ctx f)) t/never)
+                    (do (if inputs
+                          (invoke-spread-callback ctx f callback [element])
+                          (apply-fn-node ctx f [element]))
+                        (length/with-bounds (coll-of :seq element) 1 upper)))
+            groups (when (pos? lower) (positional-partition-by ctx f source callback))
+            shape (if groups
+                    (assoc (t/tuple groups) :kind :seq)
+                    (length/with-bounds (coll-of :seq group) (min 1 lower) upper))]
+        (t/with-assumption (lazy-seq-shape shape) (t/assumption source))))))
 
-            :else
-            (let [{:keys [lower upper element]} (sequence-summary ctx source)
-                  group (if (= 0 upper)
-                          (do (infer ctx f) t/never)
-                          (do (apply-fn-node ctx f [element])
-                              (length/with-bounds (coll-of :seq element) 1 upper)))
-                  groups (when (pos? lower) (positional-partition-by ctx f source))
-                  shape (if groups
-                          (assoc (t/tuple groups) :kind :seq)
-                          (length/with-bounds (coll-of :seq group) (min 1 lower) upper))]
-              (t/with-assumption
-               (lazy-seq-shape shape)
-               (t/assumption source)))))
+(defmethod special 'partition-by [ctx node _]
+  (let [args (args-of node)]
+    (case (count args)
+      1 (do (infer ctx (first args)) t/unknown)
+      2 (partition-by-result ctx args nil)
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "partition-by expects 1 or 2 arguments")
           t/unknown))))
@@ -19020,7 +19043,7 @@
           :map (stable-map? ctx)
           :mapcat (stable-mapcat? ctx)
           :mapv (stable-mapv? ctx)
-          (:scan :filter-collection :indexed-or-keep :while-sequence) (stable-collection-callable? ctx operator)
+          (:scan :filter-collection :indexed-or-keep :while-sequence :partition-by) (stable-collection-callable? ctx operator)
           false)
     (let [sources (mapv #(eff ctx %) inputs)]
       (when-not (some #(or (= t/never %) (unsupported-sequence-member ctx %)) sources)

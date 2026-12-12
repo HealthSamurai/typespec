@@ -566,7 +566,7 @@
 (defn produced [callback] (callback))
 (defn enclosed [item] {:value item})
 (defn rest-item [& xs] (first xs))
-(defn competing [p left right] (if p left right))
+(defn competing [p left right] (if p (first left) (first right)))
 (defn typed {:t/sig '[int? :-> int?]} [n] n)
 (defn open-field [{:keys [amount]}] (identity amount))")
         client (parse/parse-string "client.clj" "(ns client (:require [library :as lib]))
@@ -575,7 +575,7 @@
 (inc (lib/produced (constantly 5)))
 (defn boxed [x] (inc (:value (lib/enclosed x))))
 (inc (lib/rest-item 5))
-(inc (lib/competing true 3 5))
+(inc (lib/competing true [3] [5]))
 (inc (lib/typed 5))
 (subs (lib/typed 5) 1)
 (inc (lib/open-field {:amount 5}))")]
@@ -704,7 +704,7 @@
   (let [provider (parse/parse-string "provider.clj" "(ns provider)
 (defn choose
   ([p x y] (if p (first x) (first y)))
-  ([p x] (if p 1 x))
+  ([p x] (if p 1 (identity x)))
   ([] 1))
 (defn other [p x y] (if p (first x) (first y)))")
         client (parse/parse-string "client.clj" "(ns client (:require [provider :as p]))

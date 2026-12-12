@@ -1669,3 +1669,48 @@
 (inc (first (map :id [{:id nil} {:id 1}])))
 (inc (second (map :id [{:id nil} {:id 1}])))"))]
     (is (= [3 4] (mapv (comp :row :pos) issues)) (pr-str issues))))
+
+(deftest inferred-choices-select-arguments-and-literals-by-clojure-truth
+  (let [lib (parse/parse-string "lib.clj" "(ns lib)
+(defn choose [p x y] (if p x y))
+(defn pick [p x] (if-not p x 1))
+(defn alone [p x] (if p x))
+(defn fallback [x] (if x x 1))
+(defn label [p] (if p \"label\" 1))")
+        client (parse/parse-string "client.clj" "(ns client (:require [lib :as l]))
+(inc (l/choose 0 2 :bad))
+(inc (l/choose false 2 :bad))
+(inc (apply l/choose [nil :bad 2]))
+(inc (apply l/choose [[] :bad 2]))
+(inc ((partial l/choose :yes) 1 :bad))
+(inc ((partial l/choose nil) 1 :bad))
+((comp inc l/choose) nil :bad 1)
+((comp inc l/choose) {} :bad 1)
+(inc (l/pick true nil))
+(inc (l/pick false nil))
+(inc (l/alone true 1))
+(inc (l/alone nil 1))
+(inc (l/fallback false))
+(inc (l/fallback :bad))
+(inc (l/label false))
+(inc (l/label true))
+(defn opaque [p] (inc (l/choose p 1 2)))
+(defn partial-result [p] (inc (l/choose p 1 :bad)))")]
+    (doseq [files [[lib client] [client lib]] strict? [false true]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil strict?}))]
+        (is (= [[3 "TSP2345"] [5 "TSP2345"] [7 "TSP2345"] [9 "TSP2345"]
+                [11 "TSP2531"] [13 "TSP2531"] [15 "TSP2345"] [17 "TSP2345"] [19 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
+(deftest conditional-parameter-results-require-a-stable-definition-and-plain-operands
+  (let [source "(defn ^:dynamic choose [p x y] (if p x y))
+(defn changed [p x y] (if p x y))
+(defn tested [f p x y] (if (f p) x y))
+(defn nested [p x y] (if p (first x) (first y)))
+(inc (choose true :bad 1))
+(with-redefs [changed (constantly 1)] (inc (changed true :bad 1)))
+(inc (tested not true :bad 1))
+(inc (nested false [:bad] [1]))"
+        issues (:diagnostics (checked source))]
+    (is (= (repeat 4 "TSP210-01") (map :code issues)) (pr-str issues))))

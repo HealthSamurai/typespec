@@ -6735,10 +6735,30 @@
             {:op :parameter-result :guard :literal :operator sym :field field
              :slots slots :arity (count (:params arity)) :fallback result}))))))
 
-(defn- lookup-operand [ctx params arity node]
+(defn- parameter-operand [ctx params arity node]
   (if (literal-node? node)
     (literal-type (:val node))
     (returned-parameter ctx params arity node)))
+
+(defn- parameter-choice [ctx sym params body arity]
+  ;; Store only literal types and argument indices. An omitted else
+  ;; returns nil, including when if-not reverses the two branches.
+  (let [form (first body)]
+    (when (and (= 1 (count body)) (= :list (:op form)) (<= 3 (count (:children form)) 4)
+               (= :sym (:op (second (:children form)))))
+      (let [head (stable-proof-head ctx form)
+            [_ test then else] (:children form)
+            inverted? (= 'clojure.core/if-not head)]
+        (when (and (or (= 'clojure.core/if head)
+                       (and inverted? (stable-proof-var? (:env ctx) 'clojure.core/not)))
+                   (stable-proof-var? (:env ctx) sym))
+          (when-let [index (returned-parameter ctx params arity test)]
+            (let [yes (parameter-operand ctx params arity then)
+                  no (if else (parameter-operand ctx params arity else) t/nil-t)]
+              (when (and yes no)
+                {:op :parameter-result :guard :choice :operator sym :index index
+                 :positive (if inverted? no yes) :negative (if inverted? yes no)
+                 :arity (count (:params arity)) :fallback (:ret arity)}))))))))
 
 (defn- parameter-lookup [ctx sym params body arity]
   ;; Retain only a bounded list of lookups, never syntax or a lexical
@@ -6748,7 +6768,7 @@
                (#{:unknown :union} (:t (:ret arity)))
                (some #(= :unknown (:t %)) (t/members (:env ctx) (:ret arity)))
                (stable-proof-var? (:env ctx) sym))
-      (let [operand #(lookup-operand ctx params arity %)
+      (let [operand #(parameter-operand ctx params arity %)
             [_ source & keys] (:children form)
             threaded? (and (<= 1 (count keys) 8)
                            (every? #(and (= :kw (:op %)) (literal-node? %)) keys)
@@ -6966,6 +6986,7 @@
                                                 (seq (infer-map-edits c (:val param) expr)))
                                         projection (when (and inferred? stable? (= :hints (:source v)) (not rest))
                                                      (or (parameter-result c sym params body a)
+                                                         (parameter-choice c sym params body a)
                                                          (returned-binding c sym params body a)
                                                          (parameter-lookup c sym params body a)
                                                          (parameter-literal c sym params body a)))
@@ -15820,6 +15841,22 @@
 
 (declare ^:private partition-by-result ^:private shuffle-result ^:private flattened-sequence)
 
+(defn- parameter-choice-return [ctx {:keys [arity index positive negative fallback]} args]
+  (if (= arity (count args))
+    (let [env (assoc (:env ctx) :strict-nil true)
+          test (eff ctx (nth args index))
+          split? (or (::t/truthy? test) (boolean-cast-preserves-truth? env test))
+          branch (fn [operand truthy?]
+                   (let [part (if split? (truth-part env test truthy?) test)]
+                     (cond
+                       (= t/never part) t/never
+                       (= index operand) part
+                       (integer? operand) (nth args operand)
+                       :else operand)))]
+      (t/with-assumption (t/union (branch positive true) (branch negative false))
+                         (t/assumption test)))
+    fallback))
+
 (defn- parameter-literal-return [ctx {:keys [arity field slots fallback]} args]
   (if (= arity (count args))
     (let [fields (reduce (fn [fields [k i]] (assoc fields k (dissoc (nth args i) :fresh)))
@@ -15960,6 +15997,7 @@
                             (::representative-spread? ctx)
                             (not (stable-proof-var? (:env ctx) operator)))
                         (:fallback descriptor)
+                        (= :choice (:guard descriptor)) (parameter-choice-return ctx descriptor args)
                         (= :literal (:guard descriptor)) (parameter-literal-return ctx descriptor args)
                         :else
                         (if-let [arg (nth args (:index descriptor) nil)]

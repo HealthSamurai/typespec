@@ -115,8 +115,9 @@ read and identifies input gaps. Add `--json` for the complete file list.
 
 The summary groups diagnostics by code and shows errors first, with a count
 and a source example for each group. When errors span several files,
-it lists up to five files with the most errors. It also ranks up to five
-notes shared by errors of the same code. For example, if three calls use
+it lists up to five files with the most errors. It ranks shared notes
+separately for errors and warnings, showing up to five of each.
+For example, if three calls use
 a value that may be `nil`, the shared note can take you to its initializer.
 On a large project, start
 with the error groups alone. If you run the JAR directly, replace `./typespec` with
@@ -151,7 +152,8 @@ copy its location from the summary. This includes callers in other files.
 ```
 
 For `TSP210-01`, use `--origin` to focus on one cause. Try `--origin unknown`
-for cases with no reliable source.
+for cases with no reliable source. Add `--summary` to find repeated uses
+of the same local value and pass its location to `--related`.
 
 ```sh
 ./typespec check --root path/to/project src --origin missing-extern

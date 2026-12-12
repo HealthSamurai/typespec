@@ -1380,11 +1380,11 @@
   (when (> (count by-symbol) 5)
     (println (format "  %d more macro(s). See --json for all groups." (- (count by-symbol) 5)))))
 
-(defn- print-shared-error-notes [diagnostics]
+(defn- print-shared-notes [diagnostics level]
   ;; Several checks on the same expression can report the same note.
   ;; Count distinct use sites, preserving JSON pointers and full ranges.
   (let [sites (for [{:keys [file pos code related severity]} diagnostics
-                    :when (and (= :error severity) pos)
+                    :when (and (= level severity) pos)
                     note related
                     :when (get-in note [:pos :row])]
                 [[code (assoc note :file (or (:file note) file))] file pos])
@@ -1394,7 +1394,7 @@
                                  [(- n) code file (:row pos) (:col pos) (:end-row pos) (:end-col pos)
                                   schema-pointer message])))]
     (when (seq repeated)
-      (println "Shared error notes. Use sites, code and location for --related FILE:LINE:COLUMN.")
+      (println (str "Shared " (name level) " notes. Use sites, code and location for --related FILE:LINE:COLUMN."))
       (doseq [[[code note] n] (take 5 repeated)]
         (println (format "  %5d  %s  %s" n code (note-text note)))))))
 
@@ -1411,7 +1411,8 @@
     (doseq [[_ entries] (sort-by (fn [[code entries]] [(- (count entries)) code]) groups)]
       (println (format "  %5d  %s" (count entries) (format-diagnostic (first entries))))))
   (when (seq diagnostics)
-    (print-shared-error-notes diagnostics)
+    (print-shared-notes diagnostics :error)
+    (print-shared-notes diagnostics :warning)
     (println (if filtered?
                "Run without --summary to see every matching diagnostic."
                "Run without --summary to see every diagnostic."))))

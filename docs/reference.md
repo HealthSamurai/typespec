@@ -612,11 +612,15 @@ count of visible errors, breaking ties by path. It groups visible errors
 and warnings separately by code. Groups with more
 diagnostics come first, with ties sorted by code. Each shows the first
 example from the full report and its notes. When the same note appears
-at several error sites with one code, the summary lists up to five such
-notes, most frequent first. The count is the number of distinct visible
-source ranges for that code and note. The grouping keeps different JSON
+at several sites with one code, the summary lists up to five shared
+notes for errors and five for warnings, most frequent first. Each count
+is the number of distinct visible source ranges for that severity,
+code and note. The grouping keeps different JSON
 Schema pointers separate. For example, three uses of an unchecked
-`parse-long` result can lead back to the same initializer. Unknown origins and skipped
+`parse-long` result can lead back to the same initializer. Use
+`check src --summary --origin unknown` to find expressions shared by
+warnings without a known cause, then pass a location from the list to
+`--related FILE:LINE:COLUMN`. Unknown origins and skipped
 macros still count every visible diagnostic. Warning filters, baseline
 details, source requirements and exit status are unchanged. Choose one
 output mode per check from `--summary`, `--json` and `--sarif`, or omit

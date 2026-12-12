@@ -2893,13 +2893,43 @@
              (assoc (problem 6) :code "TSP2345")
              (assoc (problem 7) :related [(assoc note :schema-pointer "/other")])]]
     (is (not (str/includes? (render one) "Shared error notes")))
+    (is (not (str/includes? (render one) "Shared warning notes")))
     (is (str/includes? (render (conj one (problem 5) (problem 6)))
                        "3  TSP2531  contract.clj:3:11  this expression can produce nil"))
     (let [sites (for [k (range 6 0 -1) n [1 2]]
                   (assoc (problem n) :related [(assoc note :schema-pointer (str "/" k))]))
           section (last (str/split (render sites) #"Shared error notes"))]
       (is (= (mapv #(str "JSON pointer #/" %) (range 1 6))
-             (re-seq #"JSON pointer #/\d+" section))))))
+             (re-seq #"JSON pointer #/\d+" section)))
+      (let [both (render (concat sites (map #(assoc % :severity :warning) sites)))]
+        (is (= 2 (count (re-seq #"Shared (?:error|warning) notes" both))))
+        (is (= 10 (count (re-seq #"2  TSP2531  contract.clj:3:11" both))))))))
+
+(deftest shared-warning-notes-count-only-distinct-visible-uses
+  (let [root (.toFile (Files/createTempDirectory "typespec-warning-notes" (make-array FileAttribute 0)))
+        run (fn [expr & flags]
+              (let [source (str "(ns sample)\n(defn choose [p x y]\n  (let [n (if p x y) alias n]\n"
+                                "    [(inc n) (dec " expr ")]))")
+                    input (ByteArrayInputStream. (.getBytes source StandardCharsets/UTF_8))
+                    [opts args] (#'main/parse-args (into ["--stdin" "sample.clj" "--summary"] flags))
+                    status (volatile! nil)
+                    text (with-out-str (vreset! status (#'main/check-cli root args opts {} input)))]
+                [@status text]))]
+    (try
+      (.mkdir (io/file root "src"))
+      (let [[status text] (run "alias" "--origin" "unknown")]
+        (is (= 0 status))
+        (is (str/includes? text "Shared warning notes."))
+        (is (str/includes? text "2  TSP210-01  sample.clj:3:11  this expression supplies the local value"))
+        (is (str/includes? text "2 diagnostic(s) with unknown origin"))
+        (is (= text (second (run "alias" "--related" "sample.clj:3:11")))))
+      (is (not (str/includes? (second (run "1")) "Shared warning notes.")))
+      (is (not (str/includes? (second (run "alias" "--errors-only")) "Shared warning notes.")))
+      (let [[status text] (run ":bad" "--origin" "unknown")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 1 of 2"))
+        (is (not (str/includes? text "Shared warning notes."))))
+      (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
 (deftest related-sites-select-consequences-across-files
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-related" (make-array FileAttribute 0))))

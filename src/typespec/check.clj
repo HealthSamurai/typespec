@@ -6805,16 +6805,50 @@
     (literal-type (:val node))
     (returned-parameter ctx params arity node)))
 
+(defn- parameter-read [ctx params arity form]
+  ;; Only capture steps rooted in a plain parameter. Keys and defaults
+  ;; remain simple operands, so paths cannot contain further lookups.
+  (when (= :list (:op form))
+    (let [operand #(parameter-operand ctx params arity %)
+          [_ source & keys] (:children form)
+          threaded? (and (<= 1 (count keys) 8)
+                         (every? #(and (= :kw (:op %)) (literal-node? %)) keys)
+                         (= 'clojure.core/-> (stable-proof-head ctx form)))]
+      (loop [node (if threaded? source form)
+             steps (if threaded? (map #(vector :keyword (:val %) t/nil-t) keys) ())]
+        (if-let [index (returned-parameter ctx params arity node)]
+          {:index index :steps (vec steps)}
+          (when (and (< (count steps) 8) (= :list (:op node))
+                     (empty? (:directives node)) (not (env/tag-node node)))
+            (let [[head source key default] (:children node)
+                  n (count (:children node))
+                  op (stable-proof-head ctx node)
+                  step (cond
+                         (and (= :kw (:op head)) (literal-node? head) (<= 2 n 3))
+                         [:keyword (:val head) (if key (operand key) t/nil-t)]
+
+                         (and (= 'clojure.core/get op) (<= 3 n 4))
+                         [:get (operand key) (if default (operand default) t/nil-t)]
+
+                         (and (= 'clojure.core/get-in op) (<= 3 n 4)
+                              (= :vector (:op key)) (empty? (:directives key))
+                              (not (env/tag-node key)) (<= 1 (count (:children key)) 8))
+                         (let [path (mapv operand (:children key))]
+                           (when (every? some? path)
+                             [:get-in path (if default (operand default) t/nil-t)])))]
+              (when (and step (every? some? step))
+                (recur source (conj steps step))))))))))
+
 (defn- parameter-test [ctx params arity test]
   (if-let [index (returned-parameter ctx params arity test)]
-    {:index index}
+    {:subject index}
     (when (and (= :list (:op test)) (= 2 (count (:children test))))
       (let [head (stable-proof-head ctx test)]
         (when-let [plan (or (guards/unary-type-test head)
                             (when (= head 'clojure.core/integer?) [:integer]))]
           (when (stable-collection-callable? ctx head)
             (when-let [index (returned-parameter ctx params arity (second (:children test)))]
-              {:index index :plan plan})))))))
+              {:subject index :plan plan})))))))
 
 (defn- parameter-binding-test [ctx params arity head bindings]
   (let [[binding init] (:children bindings)
@@ -6824,12 +6858,13 @@
                (= :sym (:op binding)) (simple-symbol? (:val binding))
                (empty? (:directives binding)) (not (env/tag-node binding))
                (or (not some?) (stable-proof-var? (:env ctx) 'clojure.core/nil?)))
-      (when-let [index (returned-parameter ctx params arity init)]
-        (cond-> {:index index :local (:val binding)}
+      (when-let [subject (or (returned-parameter ctx params arity init)
+                             (parameter-read ctx params arity init))]
+        (cond-> {:subject subject :local (:val binding)}
           some? (assoc :plan [:nil false]))))))
 
 (defn- parameter-choice [ctx sym params body arity]
-  ;; Store only literal types and argument indices. An omitted else
+  ;; Store only literal types, argument indices and paths. An omitted else
   ;; returns nil, including when if-not reverses the two branches.
   (let [form (first body)]
     (when (and (= 1 (count body)) (= :list (:op form)) (<= 3 (count (:children form)) 9)
@@ -6839,7 +6874,7 @@
             operand #(parameter-operand ctx params arity %)]
         (cond
           (#{'clojure.core/and 'clojure.core/or} head)
-          (let [operands (mapv operand (args-of form))]
+          (let [operands (mapv #(or (operand %) (parameter-read ctx params arity %)) (args-of form))]
             (when (every? some? operands)
               {:op :parameter-result :guard :logical :operator sym
                :and? (= 'clojure.core/and head) :operands operands
@@ -6860,7 +6895,7 @@
               (let [yes (if (and (:local condition) (= :sym (:op then))
                                  (= (:local condition) (:val then)))
                           (when (and (empty? (:directives then)) (not (env/tag-node then)))
-                            (:index condition))
+                            (:subject condition))
                           (operand then))
                     no (if else (operand else) t/nil-t)]
                 (when (and yes no)
@@ -6876,36 +6911,9 @@
                (#{:unknown :union} (:t (:ret arity)))
                (some #(= :unknown (:t %)) (t/members (:env ctx) (:ret arity)))
                (stable-proof-var? (:env ctx) sym))
-      (let [operand #(parameter-operand ctx params arity %)
-            [_ source & keys] (:children form)
-            threaded? (and (<= 1 (count keys) 8)
-                           (every? #(and (= :kw (:op %)) (literal-node? %)) keys)
-                           (= 'clojure.core/-> (stable-proof-head ctx form)))]
-        (loop [node (if threaded? source form)
-               steps (if threaded? (map #(vector :keyword (:val %) t/nil-t) keys) ())]
-          (if-let [index (returned-parameter ctx params arity node)]
-            {:op :parameter-result :guard :lookup :operator sym :index index
-             :steps (vec steps) :arity (count (:params arity)) :fallback (:ret arity)}
-            (when (and (< (count steps) 8) (= :list (:op node))
-                       (empty? (:directives node)) (not (env/tag-node node)))
-              (let [[head source key default] (:children node)
-                    n (count (:children node))
-                    op (stable-proof-head ctx node)
-                    step (cond
-                           (and (= :kw (:op head)) (literal-node? head) (<= 2 n 3))
-                           [:keyword (:val head) (if key (operand key) t/nil-t)]
-
-                           (and (= 'clojure.core/get op) (<= 3 n 4))
-                           [:get (operand key) (if default (operand default) t/nil-t)]
-
-                           (and (= 'clojure.core/get-in op) (<= 3 n 4)
-                                (= :vector (:op key)) (empty? (:directives key))
-                                (not (env/tag-node key)) (<= 1 (count (:children key)) 8))
-                           (let [path (mapv operand (:children key))]
-                             (when (every? some? path)
-                               [:get-in path (if default (operand default) t/nil-t)])))]
-                (when (and step (every? some? step))
-                  (recur source (conj steps step)))))))))))
+      (when-let [read (parameter-read ctx params arity form)]
+        (assoc read :op :parameter-result :guard :lookup :operator sym
+               :arity (count (:params arity)) :fallback (:ret arity))))))
 
 (defn- literal-case-capture [ctx sym params body]
   (let [form (peek body)]
@@ -15969,10 +15977,17 @@
 
       :else (guards/split env plan test))))
 
-(defn- parameter-choice-return [ctx {:keys [arity index plan positive negative fallback]} args]
+(defn- choice-value [ctx operand args]
+  (cond
+    (integer? operand) (nth args operand)
+    (:steps operand) (lookup-return ctx (assoc operand :fallback t/unknown)
+                                    (nth args (:index operand)) args)
+    :else operand))
+
+(defn- parameter-choice-return [ctx {:keys [arity subject plan positive negative fallback]} args]
   (if (= arity (count args))
     (let [env (assoc (:env ctx) :strict-nil true)
-          test (eff ctx (nth args index))
+          test (eff ctx (choice-value ctx subject args))
           [yes no] (cond
                      plan (choice-parts ctx env plan test)
                      (or (::t/truthy? test) (boolean-cast-preserves-truth? env test))
@@ -15981,7 +15996,7 @@
           branch (fn [operand part]
                    (cond
                      (= t/never part) t/never
-                     (= index operand) part
+                     (= subject operand) part
                      (integer? operand) (nth args operand)
                      :else operand))]
       (t/with-assumption (t/union (branch positive yes) (branch negative no))
@@ -15994,7 +16009,7 @@
   (if (= arity (count args))
     (let [env (assoc (:env ctx) :strict-nil true)]
       (loop [[operand & more] operands, out t/never]
-        (let [value (if (integer? operand) (nth args operand) operand)]
+        (let [value (choice-value ctx operand args)]
           (if more
             (let [test (eff ctx value)
                   split? (or (::t/truthy? test) (boolean-cast-preserves-truth? env test))

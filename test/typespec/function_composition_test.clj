@@ -1855,3 +1855,35 @@
     (is (= (conj (mapv #(vector % "TSP2345") [4 6 8 10]) [13 "TSP2554"])
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result))))
     (is (= {:any 1 :cast 1 :ignore 0} (:trust result)))))
+
+(deftest field-defaults-distinguish-absence-nil-false-and-zero
+  (let [source "(defn fallback [r d] (or (:value r) d))
+(defn some-value [r d] (if-some [v (get r :value)] v d))
+(defn choose [r d] (if-let [v (get-in r [:inner :value])] v d))
+(defn gated [r] (and (:enabled r) (:value r)))
+(defn other [r] (or (:first r) (:second r) 0))
+(defn original [r] (if-let [x (:value r)] r 1))
+(inc (fallback {:value false} 1))
+(inc (fallback {:value :bad} 1))
+(inc (some-value {:value nil} 1))
+(inc (some-value {:value false} 1))
+(inc (apply choose [{:inner {:value 0}} :bad]))
+(inc (apply choose [{:inner {:value false}} :bad]))
+((comp inc gated) {:enabled 0 :value 1})
+((comp inc gated) {:enabled false :value 1})
+(inc (other {}))
+(inc (other {:first nil :second :bad}))
+(inc (original {:value false}))
+(inc (original {:value 1}))"
+        issues (:diagnostics (checked source))]
+    (is (= (mapv #(vector % "TSP2345") [9 11 13 15 17 19])
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest conditional-reads-skip-shadowed-lookups-and-bodies-with-effects
+  (let [source "(defn shadowed [get row] (or (get row :v) 0))
+(defn changed [row] (if-let [x (get row :v)] x 0))
+(defn noisy [row] (or (do (println row) (:v row)) 1))
+(inc (shadowed (constantly :bad) {:v 1}))
+(with-redefs [get (constantly :bad)] (inc (changed {:v 1})))
+(inc (noisy {:v :bad}))"]
+    (is (= ["TSP210-01" "TSP210-01" "TSP210-01"] (codes (checked source))))))

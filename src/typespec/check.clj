@@ -5106,8 +5106,15 @@
              [operator {:t :fn :arities [{:params [t/any t/any] :ret ret
                                          :deferred-call {:op :scan :operator operator}}]}])))
 
+(def ^:private indexed-and-keep-callables
+  (into {} (for [operator '[clojure.core/keep clojure.core/keep-indexed clojure.core/map-indexed]
+                 :let [call {:op :indexed-or-keep :operator operator}]]
+             [operator {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call call}
+                                         {:params [t/any t/any] :ret (t/prim :seq) :deferred-call call}]}])))
+
 (def ^:private collection-callable-types
-  (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables scan-callables)
+  (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables scan-callables
+               indexed-and-keep-callables)
    {'clojure.core/with-meta
     {:t :fn :arities [{:params [t/any t/any] :ret t/unknown
                        :deferred-call {:op :metadata :operator 'clojure.core/with-meta}}]}
@@ -6876,7 +6883,9 @@
                clojure.core/map (stable-map? ctx)
                clojure.core/mapcat (stable-mapcat? ctx)
                clojure.core/mapv (stable-mapv? ctx)
-               (clojure.core/filter clojure.core/remove clojure.core/filterv) (stable-collection-callable? ctx operator)
+               (clojure.core/filter clojure.core/remove clojure.core/filterv
+                clojure.core/keep clojure.core/keep-indexed clojure.core/map-indexed)
+               (stable-collection-callable? ctx operator)
                false))
            (empty? (:directives target)) (not (env/tag-node target))
            (inline-callback? ctx callback) (not (env/tag-node callback))
@@ -15088,7 +15097,8 @@
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
 (declare ^:private partition-call ^:private deref-result ^:private vec-result
-         ^:private scan-collection ^:private apply-map-sequences ^:private filter-collection-result ^:private mapv-result
+         ^:private indexed-or-keep-result ^:private scan-collection ^:private apply-map-sequences
+         ^:private filter-collection-result ^:private mapv-result
          ^:private not-empty-result ^:private zipmap-result)
 
 (defn- random-integer-result [ctx input]
@@ -15226,6 +15236,11 @@
     :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
               (zipmap-result ctx (repeat node) args)
               t/unknown)
+    :indexed-or-keep (if (and (stable-collection-callable? ctx operator) (not (::representative-spread? ctx)))
+                       (if (= 1 (count args))
+                         (t/prim :fn)
+                         (indexed-or-keep-result ctx operator (deferred-argument-nodes node args arg-nodes) args))
+                       t/unknown)
     :scan (if (stable-collection-callable? ctx operator)
             (scan-collection ctx node (symbol (name operator))
                              (deferred-argument-nodes {:op :spread :synthetic true :pos (:pos node)}
@@ -18845,14 +18860,14 @@
             (length/with-bounds (coll-of :seq element) minimum maximum)))
          (or (some t/assumption sources) (t/assumption element)))))))
 
-(declare ^:private filter-source-shape)
+(declare ^:private filter-source-shape ^:private bounded-callback-index)
 
 (defn- partial-collection-callback-context [ctx {:keys [op operator]} inputs]
   (when (case op
           :map (stable-map? ctx)
           :mapcat (stable-mapcat? ctx)
           :mapv (stable-mapv? ctx)
-          (:scan :filter-collection) (stable-collection-callable? ctx operator)
+          (:scan :filter-collection :indexed-or-keep) (stable-collection-callable? ctx operator)
           false)
     (let [sources (mapv #(eff ctx %) inputs)]
       (when-not (some #(or (= t/never %) (unsupported-sequence-member ctx %)) sources)
@@ -18860,7 +18875,12 @@
                       [(second (filter-source-shape ctx (first sources)))]
                       (mapv #(mapping-source-summary ctx %) sources))]
           (when-not (some #(= 0 (:upper %)) parts)
-            (direct-callback-context (mapv :element parts) false)))))))
+            (direct-callback-context
+             (if (and (= :indexed-or-keep op) (not= operator 'clojure.core/keep))
+               [(bounded-callback-index ctx (first sources) (:upper (first parts)) false)
+                (:element (first parts))]
+               (mapv :element parts))
+             false)))))))
 
 (defn- mapv-result [ctx node callback inputs]
   (let [sources (mapv #(eff ctx %) inputs)]
@@ -19096,6 +19116,31 @@
       (apply t/union (map (partial filtered-layout :seq) layouts))
       (cond-> (lazy-seq-shape (length/with-bounds (coll-of :seq element) lo hi))
         (:items positioned) (assoc :items (:items positioned))))))
+
+(defn- indexed-or-keep-result [ctx operator [f coll] [callback input]]
+  (let [source (eff ctx input)
+        head (symbol (name operator))]
+    (cond
+      (some #{t/never} [source callback]) t/never
+      (report-invalid-sequence-args! ctx head [coll] [source]) t/unknown
+      :else
+      (let [indexed? (not= head 'keep)
+            identity? (and (not indexed?) (= callback (get collection-callable-types 'clojure.core/identity))
+                           (stable-collection-callable? ctx 'clojure.core/identity))
+            {:keys [lower upper element] :as shape} (mapping-source-summary ctx source)
+            result (cond
+                     (= 0 upper) t/never
+                     identity? element
+                     :else (invoke-spread-callback
+                            ctx f callback (if indexed?
+                                             [(bounded-callback-index ctx source upper false) element]
+                                             [element])))]
+        (t/with-assumption
+         (if (= head 'map-indexed)
+           (lazy-seq-shape (length/with-bounds (coll-of :seq result) lower upper))
+           (keep-result-type ctx shape (if (= 0 upper) t/nil-t (eff ctx result))
+                             (when (and identity? (not (:platform source))) (:items source))))
+         (or (t/assumption source) (t/assumption result)))))))
 
 (defn- check-keep [ctx node head indexed?]
   (let [[f coll :as args] (args-of node)]

@@ -4934,6 +4934,29 @@
        args positions)
       args)))
 
+(declare ^:private selected-editor-node?)
+
+(defn- record-overload! [ctx node arities argc selected]
+  ;; The same call can be visited under different assumptions. Only
+  ;; publish a choice if the observations agree at this source position.
+  (let [head (first (:children node))]
+    (when (and (= :sym (:op head)) (selected-editor-node? ctx head))
+      (let [pos (:pos head)
+            index (when selected (first (keep-indexed #(when (identical? selected %2) %1) arities)))
+            choice (when index [arities argc index])
+            prior (get (:choices @*callables*) pos choice)]
+        (vswap! *callables* assoc-in [:choices pos] (when (= prior choice) choice))))))
+
+(defn- editor-callables [{:keys [entries choices]}]
+  (if (seq choices)
+    (mapv (fn [{:keys [pos type] :as entry}]
+            (let [[arities argc index] (get choices pos)]
+              (if (and index (= arities (:arities type)))
+                (assoc entry :overload [argc index])
+                entry)))
+          entries)
+    entries))
+
 (defn- call-fn [ctx node fname ftype arg-nodes & [typed-args]]
   (if (= :all (:t ftype))
     (call-generic ctx node fname ftype arg-nodes typed-args)
@@ -4964,11 +4987,14 @@
                              (map #(arg-problems argument-ctx % arg-nodes arg-types node) fits))
                   passing (if single?
                             (when (empty? (first problems)) [0])
-                            (keep-indexed (fn [i ps] (when (empty? ps) i)) problems))]
-              (if-let [i (first passing)]
-                (let [vague? (and (not single?)
-                                  (some #(#{:unknown :any} (:t (t/resolve-t (:env ctx) %))) arg-types))
-                      dispatch-proved? (if-let [[protocol method] (::t/protocol-method (meta target))]
+                            (keep-indexed (fn [i ps] (when (empty? ps) i)) problems))
+                  i (first passing)
+                  vague? (and i (not single?)
+                              (some #(#{:unknown :any} (:t (t/resolve-t (:env ctx) %))) arg-types))]
+              (when (and *callables* (not single?))
+                (record-overload! ctx node ars n (when (and i (not vague?)) (nth fits i))))
+              (if i
+                (let [dispatch-proved? (if-let [[protocol method] (::t/protocol-method (meta target))]
                                          (check-protocol-call! ctx (or (first arg-nodes) node) protocol method n (first arg-types))
                                          true)
                       matches (if single? fits (map #(nth fits %) passing))
@@ -5075,9 +5101,10 @@
 (defn- record-callable! [ctx node sym type]
   (when (and (selected-editor-node? ctx node)
              (seq (:arities (if (= :all (:t type)) (:body type) type))))
-    (vswap! *callables* conj {:name (get-in ctx [:env :var-imports sym] sym) :type type
-                              :pos (:pos node) :ns (get-in ctx [:file :ns])
-                              :thread-slot (::thread-slot ctx)})))
+    (vswap! *callables* update :entries conj
+            {:name (get-in ctx [:env :var-imports sym] sym) :type type
+             :pos (:pos node) :ns (get-in ctx [:file :ns])
+             :thread-slot (::thread-slot ctx)})))
 
 (defn- add-definition! [kind name {:keys [file pos]}]
   (when (and file pos)
@@ -27364,7 +27391,7 @@
               *reference-sites* (when (and type-query (:file type-query) (::capture-references opts) (not spec-references?))
                                   (volatile! {:targets #{} :uses {}}))
               *key-sources* (when (::key-completion type-query) (volatile! #{}))
-              *callables* (when (and type-query (::capture-callables opts)) (volatile! #{}))
+              *callables* (when (and type-query (::capture-callables opts)) (volatile! {:entries #{}}))
               *var-uses* (when (:track-uses opts) (atom #{}))
               *spec-uses* (when (:track-uses opts) (atom #{}))
               *ignores* (atom [])
@@ -27436,6 +27463,7 @@
             ds (->> visible
                     (map #(assoc % :id (diag-id %)))
                     (sort compare-diagnostics))
+            callables (when *callables* (editor-callables @*callables*))
             observations (cond
                            (::diagnostics-only opts) []
                            (::hover-file type-query) (filterv #(and (not (::binding %)) (= (:file type-query) (:file %))) @*types*)
@@ -27462,8 +27490,8 @@
           *reference-sites* (assoc ::references (editor-reference-result env type-query @*reference-sites*
                                                                          (::include-reference-declaration opts)))
           *key-sources* (assoc ::key-sources @*key-sources*)
-          (and *callables* (::hover-file type-query)) (assoc ::hover-callables @*callables*)
-          (and *callables* (= 1 (count @*callables*))) (assoc ::callable (first @*callables*))
+          (and callables (::hover-file type-query)) (assoc ::hover-callables callables)
+          (= 1 (count callables)) (assoc ::callable (first callables))
           (pos? suppressed) (assoc :suppressed-warnings suppressed)
           effect-result (assoc :effects (if (seq dependency-paths)
                                            (update (:report effect-result) :functions #(filterv (complement dependency-site?) %))

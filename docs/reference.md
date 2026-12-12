@@ -931,8 +931,12 @@ Use the editor's **Show Signature Help** command inside a call in an open
 buffer. Typespec lists the available signatures and highlights the current
 parameter. For example, in `(-> "abc" (subs 1))` the cursor on `1` selects
 the second parameter. The checker accounts for the value passed by the
-threading macro. Overloads are selected by argument count. For several
-signatures of the same arity, the first match is initially selected.
+threading macro. Argument count selects the arity. When signatures
+tie, the editor can highlight the first overload that accepted the checked
+arguments. For example, `(inc 1.5)` selects the `number?` parameter. All
+signatures remain visible in declaration order. If the checker cannot
+choose, observations disagree, or the cursor has moved to another argument
+beyond the checked call, the editor falls back to argument count.
 The server leaves automatic trigger characters unset so typing spaces
 does not request a project check.
 Moving between calls in a cached document can reuse signature

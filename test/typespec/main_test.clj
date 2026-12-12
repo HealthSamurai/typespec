@@ -2807,3 +2807,27 @@
           (is (= [["TSP2345"] "2" 2] (query "(inc 2)")))
           (is (= [["TSP2345"] "3" 0] (query "(inc 3)")))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest signature-help-follows-checked-arguments-for-equal-arities
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-overload" (make-array FileAttribute 0))))
+        file (.getCanonicalPath (io/file root "src/overloads.clj"))
+        session (#'main/session-opts {::main/capture-sources true ::main/signature-cache (atom nil)})
+        cached (assoc session ::main/document-cache (atom nil))
+        header "(ns overloads)\n(defn choose {:t/sig '([int? :-> int?] [string? :-> string?] [int? int? :-> int?] [string? int? :-> string?])} ([x] x) ([x y] x))\n"
+        forms ["(choose |1)" "(choose |\"abc\")" "(let [v \"abc\"] (choose |v))"
+               "(choose |:wrong)" "(choose \"abc\" |)" "(choose 1 |2)" "(inc |1.5)"
+               "(defn unknown [v] (choose |v))" "(-> \"abc\" (choose |2))" "(->> 2 (choose |\"abc\"))"]
+        source (str header (str/join "\n" (map #(str/replace % "|" "") forms)))
+        query (fn [session source i]
+                (let [snapshot (edits/source-snapshot (.getBytes ^String source StandardCharsets/UTF_8))]
+                  (#'main/editor-signature session root nil {file snapshot} file
+                                           (+ 3 i) (inc (str/index-of (forms i) "|")) true)))]
+    (try
+      (doseq [view [session cached]]
+        (let [calls (mapv #(query view source %) (range (count forms)))]
+          (is (= [0 1 1 0 2 2 2 0 3 3] (mapv :activeSignature calls)))
+          (is (= [0 0 0 0 1 1 0 0 1 0] (mapv :activeParameter calls)))
+          (is (= (:signatures (calls 0)) (:signatures (calls 1)))))
+        (is (= 0 (:activeSignature (query view (str/replace source "\"abc\"" "2") 1))))
+        (is (= 1 (:activeSignature (query view source 1)))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))

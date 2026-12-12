@@ -59,11 +59,11 @@
 (defn prepare
   "Keep only display strings and arity information for a single call head.
   A callable type can otherwise retain a deferred analysis or its environment."
-  [{:keys [name type ns pos thread-slot]}]
+  [{:keys [name type ns pos thread-slot overload]}]
   (let [arities (:arities (if (= :all (:t type)) (:body type) type))]
     (when (seq arities)
       (binding [t/*cur-ns* ns]
-        {:name (str name) :pos pos :thread-slot thread-slot
+        {:name (str name) :pos pos :thread-slot thread-slot :overload overload
          :arities (mapv (fn [{:keys [params rest rest-min kwargs ret]}]
                           {:params (mapv t/show params) :rest (some-> (or rest kwargs) t/show)
                            :rest-min (or rest-min 0) :ret (t/show ret)})
@@ -91,11 +91,16 @@
       (> minimum argc) [2 minimum]
       :else [3 (- minimum)])))
 
-(defn report [{:keys [argument argc]} {:keys [name arities thread-slot]} offsets?]
+(defn report [{:keys [argument argc]} {:keys [name arities thread-slot overload]} offsets?]
   (when (seq arities)
     (let [size (+ (max argc (inc argument)) (if thread-slot 1 0))
           argument (if (= thread-slot :first) (inc argument) argument)
-          active (first (sort-by #(arity-rank (nth arities %) size) (range (count arities))))
+          rank #(arity-rank (nth arities %) size)
+          default (first (sort-by rank (range (count arities))))
+          [checked-size preferred] overload
+          ;; Completing another argument can move the cursor to a new arity.
+          active (if (and (= size checked-size) (= (rank preferred) (rank default)))
+                   preferred default)
           signatures (mapv #(signature name % argument offsets?) arities)
           parameter (:activeParameter (nth signatures active))]
       (cond-> {:signatures signatures :activeSignature active}

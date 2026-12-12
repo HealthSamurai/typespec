@@ -1049,7 +1049,7 @@
         provider (io/file root "src/provider.clj")
         file (.getCanonicalPath (io/file root "src/client.clj"))
         cache (atom nil)
-        session (#'main/session-opts {::main/capture-sources true ::main/hover-cache cache})
+        session (#'main/session-opts {::main/capture-sources true ::main/document-cache cache})
         source "(ns client (:require [provider :as p]))\n(inc (p/result))"
         query (fn [text col]
                 (let [buffer (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8))]
@@ -1068,7 +1068,7 @@
           (is (= "provider/result" (get-in (query source 7) [:callable :name])))
           (is (= "int?" (:type (query source 6))))
           (is (= 1 @checks))
-          (is (= #{::main/hover-labels} (set (keys (:report @cache)))))
+          (is (= #{::main/hover-labels ::main/inlay-hints ::check/highlights} (set (keys (:report @cache)))))
           (let [{:keys [expressions callables]} (get-in @cache [:report ::main/hover-labels])]
             (is (seq callables))
             (is (every? #(and (string? (:label %)) (= #{:label :pos} (set (keys %)))) expressions))
@@ -1092,9 +1092,8 @@
         cache (atom nil)
         source "(ns client (:require [provider :as p]))\n(let [value (p/result)] value)"
         buffer (edits/source-snapshot (.getBytes ^String source StandardCharsets/UTF_8))
-        opts (#'main/session-opts {::main/inlay-cache cache ::main/editor-query true ::main/source-buffers {file buffer}
-                                  ::main/type-location {:file file ::check/inlay-hints true}})
-        query #(::main/inlay-hints (main/run-check root [] opts))
+        opts (#'main/session-opts {::main/document-cache cache ::main/source-buffers {file buffer}})
+        query #(::main/inlay-hints (#'main/editor-document root [] opts file))
         checks (atom 0)
         check-files check/check-files]
     (try
@@ -1107,7 +1106,7 @@
           (let [expected [{:at [2 12] :type "int?"}]]
             (is (= expected (query) (query)))
             (is (= 1 @checks))
-            (is (= {::main/inlay-hints expected} (:report @cache))))
+            (is (= expected (get-in @cache [:report ::main/inlay-hints]))))
           (spit provider "(ns provider) (defn result [] \"text\")")
           (is (= [{:at [2 12] :type "string?"}] (query)))
           (is (= 2 @checks))))
@@ -1680,7 +1679,7 @@
 (deftest editor-highlights-revalidate-open-buffers-between-cursor-moves
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-highlights" (make-array FileAttribute 0))))
         file (str (io/file root "src/example.clj"))
-        session (assoc (#'main/session-opts {}) ::main/highlight-cache (atom nil))
+        session (assoc (#'main/session-opts {}) ::main/document-cache (atom nil))
         calls (atom 0)
         run check/check-files
         query (fn [source col]
@@ -1693,6 +1692,11 @@
       (with-redefs [check/check-files (fn [& args] (swap! calls inc) (apply run args))]
         (is (= [7 13 15] (mapv (comp second :start) (query source 7))))
         (is (= [7 13 15] (mapv (comp second :start) (query source 15))))
+        (let [snapshot (edits/source-snapshot (.getBytes ^String source StandardCharsets/UTF_8))
+              buffers {file snapshot}]
+          (is (= "1" (:type (#'main/editor-hover session root [] buffers file 2 13))))
+          (is (= [{:at [2 8] :type "int?"}]
+                 (::main/inlay-hints (#'main/editor-document root [] (assoc session ::main/source-buffers buffers) file)))))
         (is (= 1 @calls))
         (is (empty? (query edited 15)))
         (is (= [7 13] (mapv (comp second :start) (query edited 13))))

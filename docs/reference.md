@@ -805,21 +805,19 @@ server over standard input and output. Configure the editor to launch
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, find references, document highlights, a symbol outline, and document diagnostics.
 
-Moving the pointer between expressions in the same open file can reuse
-the last hover labels after rechecking project inputs. The server caches
-positions and rendered text for one document, up to 8,192 entries and
-524,288 UTF-16 code units of labels. Documents larger than 65,536 UTF-16
-code units and hovers with branch refinements use a single-position
-query.
+Hover, inlay hints and document highlights share a single analysis of the
+open file. The server revalidates project inputs before reusing rendered
+text and positions. It keeps one document, with up to 8,192 entries per
+view and 524,288 UTF-16 code units of hover text. Documents larger than
+65,536 UTF-16 code units and hovers with branch refinements use a
+separate single-position hover query.
 
 Enable **inlay hints** in your editor to see inferred types after local names
 and destructured bindings in an open file. In `(let [n (inc 1)] n)`, the
 editor can show `: int?` next to the first `n`. The hint leaves the source
 unchanged. Scalar literals show their wider type. Use hover for detail.
 Typespec skips bindings with explicit Java hints, names starting with `_`,
-unknown types and labels longer than 64 characters. It keeps the last
-file's display labels in memory and revalidates project inputs before
-serving another visible range.
+unknown types and labels longer than 64 characters.
 
 Request completion after the colon in `(: user)`, `(get user :)` or
 `(get-in state [:user :])` in an open document. Typespec offers known
@@ -856,11 +854,13 @@ link back to the untyped parameter `x` in the function declaration.
 Find references uses the current buffers and saved project sources for Vars
 and qualified Spec keywords. It distinguishes lexical bindings that share a
 name. Clients can request the declarations alongside their uses.
+
 Document highlights (`textDocument/documentHighlight`) mark uses and
 declarations of the same local, project Var or registered Spec keyword in
 the current file. A shadowing binding has its own group. Moving the cursor
 can reuse up to 8,192 positions from the last document after project inputs
 have been revalidated.
+
 The outline lists declarations from the current buffer, including complete
 forms before a reader error. Workspace symbol search includes saved sources
 and open buffers and accepts namespace-qualified names. Positions use UTF-16.

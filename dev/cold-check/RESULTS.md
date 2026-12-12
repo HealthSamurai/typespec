@@ -3566,3 +3566,19 @@ Metabase took 7.74 → 7.74 s and 7.74 → 7.85 s with strict nil. Peak RSS
 was 337 → 332 and 335 → 335 MiB. Both data.json modes took about 1.3 s.
 All four JSON reports and exit codes matched. Allocation fell without a
 consistent change in process RSS.
+
+## Shared document analysis in LSP
+
+Against 35fe3e1, ABBA with Corretto 26, normal tiered compilation,
+-Xmx256m, Parallel GC, NewRatio=4 and six active processors. Append a
+local binding to each open buffer and rotate document highlights, hover
+and inlay hints, repeating the first request in each document. Metabase
+used three files in source order, data.json one. All 80 replies,
+including initialization and shutdown, matched byte for byte.
+
+Metabase initialization plus 12 requests took 24.07 → 12.81 s. Median
+peak RSS was 544 → 452 MiB. Within-document followups took 1.535 →
+0.085 s. The first request per file took 4.40 → 4.03, 2.65 → 3.01 and
+2.95 → 3.53 s respectively. Collecting all views can cost more for a
+single request. For data.json the total was 2.35 → 1.97 s, peak RSS
+237 → 216 MiB. The four CLI reports and exits were unchanged.

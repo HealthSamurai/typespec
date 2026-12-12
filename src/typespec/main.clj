@@ -385,6 +385,16 @@
           (when-let [callables (labels calls)]
             {:expressions expressions :callables callables}))))))
 
+(defn- document-labels [result location]
+  ;; Keep inference graphs out of the session. If a document exceeds a
+  ;; budget, answer this request directly and skip caching its views.
+  (when (and (<= (transduce (map count) + (::check/highlights result)) 8192)
+             (<= (count (::inlay-hints result)) 8192))
+    (let [report (select-keys result [::check/highlights ::inlay-hints])]
+      (if (::check/hover-file location)
+        (when-let [labels (hover-labels result)] (assoc report ::hover-labels labels))
+        report))))
+
 (defn- check-project [root paths cfg snapshot-mode]
   (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
@@ -396,15 +406,13 @@
         diagnostic-cache (::diagnostic-cache cfg)
         signature-cache (::signature-cache cfg)
         completion-cache (::completion-cache cfg)
-        inlay-cache (::inlay-cache cfg)
-        highlight-cache (::highlight-cache cfg)
-        hover-cache (::hover-cache cfg)
-        session-cache (or diagnostic-cache signature-cache completion-cache inlay-cache hover-cache highlight-cache)
+        document-cache (::document-cache cfg)
+        session-cache (or diagnostic-cache signature-cache completion-cache document-cache)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::inlay-cache ::hover-cache ::highlight-cache ::source-buffers ::type-location ::editor-query ::cli-report
+        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::document-cache ::source-buffers ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -548,7 +556,7 @@
                        (::check/key-completion location)
                        (assoc ::completion-fields (key-completion/prepare (:env res) (:ns location)
                                                                          (::check/key-sources res)))
-                       inlay-cache (assoc ::inlay-hints (binding-labels (:types res)))
+                       (::check/inlay-hints location) (assoc ::inlay-hints (binding-labels (::check/bindings res)))
                        signature-cache (assoc ::signature (signature-help/prepare (::check/callable res)))
                        type-file (assoc ::type-file (rel type-file))
                        (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
@@ -578,14 +586,11 @@
         (cancellation/checkpoint!)
         (when session-key
           ;; Cache only display data. The result also carries source text and analysis state.
-          (when-let [report (cond
-                              hover-cache (when-let [labels (hover-labels result)] {::hover-labels labels})
-                              highlight-cache (when (<= (transduce (map count) + (::check/highlights result)) 8192)
-                                                (select-keys result [::check/highlights]))
-                              :else (select-keys result (cond signature-cache [::signature]
-                                                              inlay-cache [::inlay-hints]
-                                                              completion-cache [::completion-fields]
-                                                              :else [:diagnostics])))]
+          (when-let [report (if document-cache
+                              (document-labels result location)
+                              (select-keys result (cond signature-cache [::signature]
+                                                        completion-cache [::completion-fields]
+                                                        :else [:diagnostics])))]
             (reset! session-cache {:key session-key :report report})))
         (when cache-result
           (incremental/publish-cache!
@@ -1500,11 +1505,19 @@
          (sort-by (juxt :rank :qualified :file (comp :start :selection-range)))
          vec)))
 
+(defn- editor-document [root paths opts file]
+  ;; All three views use the same snapshot and project identity. A cursor
+  ;; move or change of viewport does not affect the cache key.
+  (let [text (get-in opts [::source-buffers file :text])
+        hover? (and text (<= (count text) 65536))]
+    (run-check root paths
+               (assoc opts :baseline nil :incremental false ::editor-query true
+                      ::check/capture-callables hover?
+                      ::type-location (cond-> {:file file ::check/inlay-hints true ::check/highlights true}
+                                        hover? (assoc ::check/hover-file true))))))
+
 (defn- editor-highlights [root paths opts file row col]
-  (let [result (run-check root paths
-                          (assoc opts :baseline nil :incremental false
-                                      ::editor-query true ::check/diagnostics-only true
-                                      ::type-location {:file file ::check/highlights true}))
+  (let [result (editor-document root paths opts file)
         [group other] (filter #(some (fn [pos] (check/position-covers? pos row col)) %)
                               (::check/highlights result))]
     (when-not other (mapv position->range group))))
@@ -1525,9 +1538,8 @@
 (defn- editor-hover [session root paths buffers file row col]
   (let [opts (assoc session ::source-buffers buffers ::check/capture-callables true)]
     (if (> (count (get-in buffers [file :text])) 65536)
-      (type-at-report root paths (dissoc opts ::hover-cache) file row col)
-      (let [result (run-check root paths (assoc opts ::editor-query true
-                                                 ::type-location {:file file ::check/hover-file true}))
+      (type-at-report root paths (dissoc opts ::document-cache) file row col)
+      (let [result (editor-document root paths opts file)
             labels (::hover-labels result)
             hits #(filter (fn [entry] (check/position-covers? (:pos entry) row col)) %)
             calls (hits (or (:callables labels) (::check/hover-callables result)))
@@ -1589,9 +1601,7 @@
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
         diagnostic-cache (atom nil)
-        highlight-session (assoc session ::highlight-cache (atom nil))
-        hover-session (assoc session ::hover-cache (atom nil))
-        inlay-session (assoc session ::inlay-cache (atom nil))
+        document-session (assoc session ::document-cache (atom nil))
         signature-session (assoc session ::signature-cache (atom nil))
         completion-session (assoc session ::completion-cache (atom nil))]
     (lsp/serve! input output
@@ -1603,18 +1613,15 @@
                  :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
-                 :hover (fn [root buffers file row col] (editor-hover hover-session root paths buffers file row col))
+                 :hover (fn [root buffers file row col] (editor-hover document-session root paths buffers file row col))
                  :inlay-hints (fn [root buffers file]
-                                (::inlay-hints
-                                 (run-check root paths
-                                            (assoc inlay-session ::source-buffers buffers ::editor-query true
-                                                   ::type-location {:file file ::check/inlay-hints true}))))
+                                (::inlay-hints (editor-document root paths (assoc document-session ::source-buffers buffers) file)))
                  :completion (fn [root buffers file row col]
                                (editor-key-completion completion-session root paths buffers file row col))
                  :signature-help (fn [root buffers file row col offsets?]
                                    (editor-signature signature-session root paths buffers file row col offsets?))
                  :highlights (fn [root buffers file row column]
-                               (editor-highlights root paths (assoc highlight-session ::source-buffers buffers)
+                               (editor-highlights root paths (assoc document-session ::source-buffers buffers)
                                                   file row column))
                  :references (fn [root buffers file row column include-declaration?]
                                (editor-references root paths (assoc session ::source-buffers buffers)

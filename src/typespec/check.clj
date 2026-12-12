@@ -943,7 +943,7 @@
 ;; ---- locals and narrowing ----
 
 (defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration binding-path]}]
-  (when (and *reference-sites* declaration (selected-editor-node? ctx declaration))
+  (when (and *reference-sites* declaration (not (::highlights *observed-position*)) (selected-editor-node? ctx declaration))
     (vswap! *reference-sites* update :targets conj [:local sym (get-in ctx [:file :file]) (:pos declaration)]))
   (let [ty (if (and (= :ref (:t ty)) (:pos declaration) (not (t/unknown-source ty))
                     (or (not (:quiet ctx)) (::infer-return-provenance ctx))
@@ -4971,7 +4971,7 @@
 (defn- record-editor-reference! [ctx target node]
   (when (and (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
     (let [site {:file (get-in ctx [:file :file]) :pos (:pos node)}
-          selected? (selected-editor-node? ctx node)]
+          selected? (and (not (::highlights *observed-position*)) (selected-editor-node? ctx node))]
       (vswap! *reference-sites*
               (fn [references]
                 (cond-> (update-in references [:uses target] (fnil conj #{}) site)
@@ -26404,8 +26404,8 @@
                     (sort compare-diagnostics))
             observations (cond
                            (::diagnostics-only opts) []
-                           (::hover-file type-query) (filterv #(= (:file type-query) (:file %)) @*types*)
-                           (::inlay-hints type-query) (filterv ::binding @*types*)
+                           (::hover-file type-query) (filterv #(and (not (::binding %)) (= (:file type-query) (:file %))) @*types*)
+                           (::inlay-hints type-query) []
                            type-query (let [{:keys [file row col]} type-query]
                                         (filterv #(and (= file (:file %)) (position-covers? (:pos %) row col)) @*types*))
                            :else @*types*)]
@@ -26419,6 +26419,7 @@
           *definitions* (assoc ::definitions
                                (vec (sort-by (juxt :file (comp :row :pos) (comp :col :pos) (comp str :name))
                                              @*definitions*)))
+          (and *types* (::inlay-hints type-query)) (assoc ::bindings (filterv ::binding @*types*))
           highlight-sites (assoc ::highlights
                                  (document-highlight-groups env (some #(when (= (:file type-query) (:file %)) %) source-files)
                                                             (:uses @highlight-sites)))

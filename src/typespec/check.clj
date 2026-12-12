@@ -5002,7 +5002,11 @@
 
 (def ^:private collection-callable-types
   (into partition-callable-types
-   {'clojure.core/get
+   {'clojure.core/conj
+   {:t :fn :arities [{:params [] :ret (length/with-bounds (t/tuple []) 0 0)}
+                     {:params [t/any] :ret t/unknown :deferred-call {:op :conj}}
+                     {:params [t/any t/any] :rest t/any :ret t/unknown :deferred-call {:op :conj}}]}
+   'clojure.core/get
    {:t :fn :arities [{:params [t/any t/any] :ret t/unknown :deferred-call {:op :get}}
                      {:params [t/any t/any t/any] :ret t/unknown :deferred-call {:op :get}}]}
    'clojure.core/seq
@@ -5417,13 +5421,27 @@
   (or (= :vector (:kind member))
       (and (= :prim (:t member)) (= :vector (:name member)))))
 
-(defn- widen-vector-growth [env ty]
+(defn- widen-collection-growth [env ty]
   (when (= :union (:t ty))
-    (let [members (t/members env ty)]
-      (when (every? vector-member? members)
-        (t/with-assumption
-         {:t :coll :kind :vector :of (widen (apply t/union (map #(or (:of %) t/unknown) members)))}
-         (t/assumption ty))))))
+    (let [members (t/members env ty)
+          kind (fn [m] (cond (vector-member? m) :vector
+                             (= :nil (:t m)) :nil
+                             (and (= :coll (:t m)) (= :seq (:kind m))) :seq))]
+      ;; A reducer can alternate between appending to a vector and prepending
+      ;; to a list. Widen the growing positions separately for each kind.
+      (when (every? kind members)
+        (let [groups (group-by kind members)]
+          (when (some next (vals groups))
+            (t/with-assumption
+             (apply t/union
+                    (for [[k group] groups]
+                      (if (next group)
+                        (length/with-bounds
+                         {:t :coll :kind k :of (widen (apply t/union (map #(or (:of %) t/unknown) group)))}
+                         ;; A guarded recur on (seq more) never binds an empty tail.
+                         (if (every? #(pos? (first (length/bounds %))) group) 1 0) nil)
+                        (first group))))
+             (t/assumption ty))))))))
 
 (defn- map-edit-key [node]
   (when (and (empty? (:directives node)) (not (env/tag-node node)))
@@ -11719,7 +11737,7 @@
                                              (let [joined (widen (apply t/union ty (map #(nth % i) @calls)))]
                                                ;; Repeated vector appends may grow the shape on every back edge.
                                                (or (when (and (>= n 2) (not= ty joined))
-                                                     (or (widen-vector-growth (:env ctx) joined)
+                                                     (or (widen-collection-growth (:env ctx) joined)
                                                          ;; Widen just before the final back-edge check.
                                                          (when (>= n 6)
                                                            (widen-loop-integer-growth (:env ctx) joined))))
@@ -14760,6 +14778,9 @@
 
 (defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
   (case op
+    :conj (if (stable-collection-callable? ctx 'clojure.core/conj)
+            (conj-input-types ctx node (first args) (repeat (count (next args)) node) (next args))
+            t/unknown)
     :rand-int (random-integer-result ctx (first args))
     :naming (if (stable-collection-callable? ctx operator)
               (naming-call-result ctx operator args (:fallback descriptor))
@@ -15261,10 +15282,7 @@
                           (= 'assoc-in constructor) (apply-assoc-in ctx node label nodes types)
                           (= 'get-in constructor) (apply-get-in ctx node label nodes types)
                           (= 'conj constructor)
-                          (let [[target & items] types]
-                            (when (seq items)
-                              (check-collection-target! ctx (first nodes) target "clojure.lang.IPersistentCollection"))
-                            (conj-input-types ctx target (rest nodes) items))
+                          (conj-input-types ctx (first nodes) (first types) (rest nodes) (rest types))
                           (= 'dissoc constructor) (dissoc-call ctx node label nodes types)
                           overlap (set-overlap-result ctx node overlap nodes types)
                           selector (checked-key-selection ctx node selector label nodes types)
@@ -19488,7 +19506,7 @@
       (= :ref (:t ty)) (t/resolve-t (:env ctx) ty)
       (and reducer (case reducer
                      merge (and (= ty (get core/table sym)) (not (:guards-disabled? ctx)))
-                     (dissoc into) (or (= :unknown (:t ty)) (= ty (get collection-callable-types sym)))
+                     (conj dissoc into) (or (= :unknown (:t ty)) (= ty (get collection-callable-types sym)))
                      (= :unknown (:t ty))))
       (with-meta collection-reducer-type {::collection-reducer reducer})
       :else ty)))
@@ -19658,6 +19676,30 @@
 (defn- reduction-step [ctx f ty args]
   (split-reduced ctx (reduction-result ctx f ty args)))
 
+(defn- join-vector-fields [env type]
+  ;; A common reducer partitions items with (update acc key conj item).
+  ;; Only merge maps that agree everywhere except growing vector fields.
+  (when (= :union (:t type))
+    (let [members (t/members env type)
+          base (first members)
+          ks (keys (:req base))]
+      (when (and (= :map (:t base)) (:complete-keys? base) (seq ks)
+                 (not (or (:map-index base) (:record base) (:jvm-class base)))
+                 (<= (* (count ks) (count members)) map-path-budget)
+                 (every? #(and (= (dissoc base :req) (dissoc % :req))
+                               (= (set ks) (set (keys (:req %))))
+                               (not (t/assumption %))) members))
+        (when-let [fields
+                   (reduce (fn [fields k]
+                             (let [field (apply t/union (map #(get (:req %) k) members))]
+                               (cond
+                                 (every? #(= field (get (:req %) k)) members) (assoc fields k field)
+                                 (every? vector-member? (t/members env field))
+                                 (assoc fields k (or (widen-collection-growth env field) field))
+                                 :else (reduced nil))))
+                           {} ks)]
+          (t/with-assumption (assoc base :req fields) (t/assumption type)))))))
+
 (defn- join-indexed-map-growth [env type]
   (when (= :union (:t type))
     (let [members (t/members env type)
@@ -19735,7 +19777,8 @@
        (let [joined (t/union acc step)]
          (or (when (and align-positions? (or (= :union (:t acc)) (= :union (:t step))))
                (join-tuple-widths ctx joined))
-             (widen-vector-growth (:env ctx) joined)
+             (widen-collection-growth (:env ctx) joined)
+             (join-vector-fields (:env ctx) joined)
              (join-indexed-map-growth (:env ctx) joined)
              joined))))))
 
@@ -20713,18 +20756,27 @@
         (if (some #{t/never} items)
           t/never
           (append-to-vectors ctx target members (t/tuple items))))
+      ;; A union need not have a common element type or insertion order.
+      (next members)
+      (t/with-assumption (apply t/union (map #(conj-present ctx % [%] nodes types) members))
+                         (t/assumption target))
+      (and (= :seq (:kind member)) (:items member)
+           (#{"clojure.lang.PersistentList" "clojure.lang.PersistentList$EmptyList"} (:jvm-class member)))
+      (t/with-assumption (constructed-list ctx (concat (reverse types) (:items member)))
+                         (t/assumption target))
       (= :coll (:t member)) (assoc (dissoc (forget-list-kind member) :items :prefix-items :seqable-element
                                           :min-count :max-count :entry-map :iterate-seed)
                                    :of (apply t/union (:of member) (map widen types)))
       :else target)))
 
-(defn- conj-input-types [ctx target nodes inputs]
+(defn- conj-input-types [ctx at target nodes inputs]
   (cond
     (nil? target) (length/with-bounds (t/tuple []) 0 0)
     (= t/never target) t/never
     (empty? nodes) target
     :else
-    (let [env (:env ctx)
+    (let [_ (check-collection-target! ctx at target "clojure.lang.IPersistentCollection")
+          env (:env ctx)
           types (map #(dissoc % :fresh) inputs)
           members (t/members env target)
           nil-target? (some #(= :nil (:t %)) members)
@@ -20737,7 +20789,7 @@
 (defmethod special 'conj [ctx node _]
   (let [[collection & nodes] (args-of node)
         target (when collection (infer ctx collection))]
-    (conj-input-types ctx target nodes (map #(infer ctx %) nodes))))
+    (conj-input-types ctx collection target nodes (mapv #(infer ctx %) nodes))))
 
 (defmethod special 'record? [ctx node _]
   (let [[value :as args] (args-of node)

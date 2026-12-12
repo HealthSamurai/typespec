@@ -19,6 +19,97 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest loop-widening-preserves-guarded-nonempty-tails
+  (let [result (check-source "
+(defn present {:t/sig '[number? :-> string?]} [n]
+  (loop [n n [[unit divisor] & more] [[:a 1] [:b 2] [:c 3] [:d 4] [:e 5] [:f 6] [:g 7] [:h 8] [:i 9]]]
+    (if (and (> n divisor) (seq more))
+      (recur (/ n divisor) more)
+      (name unit))))
+(defn absent {:t/sig '[number? :-> string?]} [n]
+  (loop [n n [[unit divisor] & more] [[:a 1] [:b 2] [:c 3] [:d 4] [:e 5] [:f 6] [:g 7] [:h 8] [:i 9]]]
+    (if (> n divisor)
+      (recur (/ n divisor) more)
+      (name unit))))" {:strict-nil true})]
+    (is (= [[13 "TSP2531" [0 1]] [14 "TSP2531" [0 1]] [15 "TSP2531" [0 0]]]
+           (mapv (juxt (comp :row :pos) :code :binding-path) (:diagnostics result))))))
+
+(deftest growing-conj-accumulators-preserve-element-types
+  (let [source (fn [item callback]
+                 (str "
+(defn path {:t/sig '[int? :-> (s/coll-of int?)]} [x]
+  (loop [i x path '(1)] (if (pos? i) (recur (dec i) (conj path " item ")) path)))
+(defn mixed {:t/sig '[(s/coll-of int?) :-> (s/coll-of int?)]} [xs]
+  (reduce (fn [acc x] (if (odd? x) (conj acc " item ") (concat acc [x]))) [] xs))
+(defn optional {:t/sig '[(s/coll-of int?) :-> any?]} [xs]
+  (reduce (fn [[acc] x] [(when (odd? x) (conj acc x))]) [[]] xs))
+(defn split {:t/sig '[(s/coll-of int?) :-> any?]} [xs]
+  (let [m (reduce (fn [acc x] (if (odd? x) (update acc :a conj x) (update acc :b conj (str x))))
+                  {:a [] :b []} xs)]
+    (mapv inc (:a m))
+    (mapv " callback " (:b m))))"))]
+    (doseq [strict-nil [false true]]
+      (let [opts {:strict-nil strict-nil}
+            ok (check-source (source "x" "str") opts)
+            bad (check-source (source "(str x)" "inc") opts)]
+        (is (empty? (:diagnostics ok)))
+        (is (= [[7 "TSP2322"] [9 "TSP2322"] [16 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) (:diagnostics bad))))
+        (is (= "inc takes number?, but gets string?" (-> bad :diagnostics last :message)))))))
+
+(deftest conj-visits-every-item-and-respects-each-branch-insertion-order
+  (let [ok (check-source "
+(defn both [x] (let [c conj] (inc (first (c (if x #{1} #{2}) 3)))))
+(defn list-first [x] (let [c conj] (inc (first (c (if x '(\"x\") [2]) 1)))))
+(defn vector-first [x] (let [c conj] (inc (first (c (if x [2] '(\"x\")) 1)))))
+(let [c conj] (inc (first (c '(\"x\") \"s\" 1))))
+(let [c conj] (subs (second (c '(\"x\") 1)) 0))
+(defn open [x] (conj x (inc 1)))")
+        bad (check-source "
+(defn mixed [x] (let [c conj] (inc (first (c (if x #{1} #{\"x\"}) 3)))))
+(defn reverse-mixed [x] (let [c conj] (inc (first (c (if x #{\"x\"} #{1}) 3)))))
+(defn list-first [x] (let [c conj] (inc (first (c (if x '(\"x\") [2]) \"s\")))))
+(defn vector-first [x] (let [c conj] (inc (first (c (if x [2] '(\"x\")) \"s\")))))
+(let [c conj] (inc (first (c '(\"x\") 1 \"s\"))))
+(let [c conj] (inc (second (c '(\"x\") 1))))
+(defn open [x] (conj x (inc \"s\")))")]
+    (is (empty? (:diagnostics ok)))
+    (is (= (range 6 13) (mapv (comp :row :pos) (:diagnostics bad))))
+    (is (= (repeat 7 "TSP2345") (codes bad)))))
+
+(deftest conj-preserves-collection-shapes-as-a-function-value
+  (doseq [strict-nil [false true]]
+    (let [opts {:strict-nil strict-nil}
+          ok (check-source "
+(def values (atom #{}))
+(swap! values conj :a)
+(let [c conj] (inc (second (c [\"a\"] 2))))
+(let [c conj] (inc (c 4)))
+(inc (first ((partial conj []) 1)))
+(inc (second (:k (update {:k [\"s\"]} :k conj 2))))
+(inc (first (:k (update {} :k conj 2))))
+(let [c conj] (inc (:k (c {} [:k 3]))))
+(let [conj str] (subs (conj 1 2) 0))
+(defn add {:t/sig '[(t/atom (s/coll-of int? :kind vector?)) :-> any?]} [xs] (swap! xs conj 1))
+(let [c conj] (inc (first (c nil \"s\" 3))))
+(let [c conj] (inc (second (c (c) \"s\" 3))))" opts)
+          bad (check-source "
+(let [c conj] (inc (second (c [:a] \"x\"))))
+(let [c conj] (c 4 :x))
+(inc (first ((partial conj []) \"x\")))
+(inc (second (:k (update {:k [1]} :k conj \"x\"))))
+(inc (first (:k (update {} :k conj \"x\"))))
+(let [c conj] (inc (:k (c {} [:k \"s\"]))))
+(let [c conj] (c {} [:k :a :v]))
+(conj 42 :x)
+(defn add {:t/sig '[(t/atom (s/coll-of int? :kind vector?)) :-> any?]} [xs] (swap! xs conj :wrong))
+(let [c conj] (inc (first (c nil 3 \"s\"))))
+(let [c conj] (inc (second (c (c) 3 \"s\"))))
+(conj 2 (inc \"s\"))" opts)]
+      (is (empty? (:diagnostics ok)))
+      (is (= (conj (vec (range 6 18)) 17) (mapv (comp :row :pos) (:diagnostics bad))))
+      (is (= (repeat 13 "TSP2345") (codes bad))))))
+
 (deftest comp-uses-vector-positions-and-map-defaults
   (let [ok (check-source "
 (defn colors [] [\"red\" \"blue\"])

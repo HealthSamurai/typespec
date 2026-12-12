@@ -582,3 +582,15 @@
                             (when auto? (input/next r))
                             (node/keyword-node (input/read-keyword r) auto?))) s)
              (parse-one #'parse/read-source-keyword s)) s))))
+
+(deftest reader-position-storage-preserves-wide-coordinates
+  (doseq [[row col] [[1 1] [127 128] [128 1022] [2048 513] [4095 1022] [4095 1023]
+                     [4096 3] [4097 1024] [65537 65537]]]
+    (let [text (str (str/join (repeat (dec row) "\n")) (str/join (repeat (dec col) " ")) "x")
+          pos (:pos (first (:forms (parse/parse-string "wide.clj" text))))
+          expected {:row row :col col :end-row row :end-col (inc col)}]
+      (is (= expected pos expected))
+      (is (= (hash expected) (hash pos)))
+      (is (every? #(instance? Integer %) (vals pos)))
+      (is (= (pr-str expected) (pr-str pos)))
+      (is (= (assoc expected :row 3) (assoc pos :row 3))))))

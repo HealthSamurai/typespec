@@ -75,10 +75,37 @@
 (def-fixed-map LinePosition [row col end-col]
   {:row row :col col :end-row row :end-col end-col})
 
+(def ^:private coordinates
+  ;; Preserve the reader's boxed Integer values without boxing every lookup.
+  (object-array (map #(Integer/valueOf (int %)) (range 4096))))
+
+(def-fixed-map PackedLinePosition [^int bits]
+  {:row (aget ^objects coordinates (bit-and 4095 (bit-shift-right bits 20)))
+   :col (aget ^objects coordinates (bit-and 1023 (bit-shift-right bits 10)))
+   :end-row (aget ^objects coordinates (bit-and 4095 (bit-shift-right bits 20)))
+   :end-col (aget ^objects coordinates (bit-and 1023 bits))})
+
+(defn- shared-row [row]
+  (if (and (instance? Integer row) (<= 128 (int row)) (< (int row) 4096))
+    (aget ^objects coordinates (int row))
+    row))
+
 (defn position [row col end-row end-col]
-  (if (identical? row end-row)
-    (->LinePosition row col end-col)
-    (->Position row col end-row end-col)))
+  ;; A 12-bit row and two 10-bit columns cover ordinary source lines.
+  ;; Binary comparisons keep the hot path free of variadic argument arrays.
+  (if (and (instance? Integer row) (instance? Integer end-row)
+           (instance? Integer col) (instance? Integer end-col)
+           (== (int row) (int end-row))
+           (<= 0 (int row)) (< (int row) 4096)
+           (<= 0 (int col)) (< (int col) 1024)
+           (<= 0 (int end-col)) (< (int end-col) 1024))
+    (PackedLinePosition. (unchecked-int (bit-or (bit-shift-left (int row) 20)
+                                              (bit-or (bit-shift-left (int col) 10) (int end-col)))))
+    (let [row (shared-row row)
+          end-row (shared-row end-row)]
+      (if (identical? row end-row)
+        (->LinePosition row col end-col)
+        (->Position row col end-row end-col)))))
 
 (def-fixed-map Token [op val pos])
 (def-fixed-map Branch [op children pos])

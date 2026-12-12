@@ -26,22 +26,13 @@
         (recur (dec index))))
     (doseq [node (reverse nodes) :when node] (.push pending node))))
 
-(def ^:private row-numbers
-  ;; The reader boxes both row numbers on every token. Keep a fixed bound
-  ;; independent of project size and leave non-reader metadata untouched.
-  (object-array (map #(Integer/valueOf (int %)) (range 4096))))
-
-(defn- shared-row [row]
-  (if (and (instance? Integer row) (<= 128 (int row)) (< (int row) (alength ^objects row-numbers)))
-    (aget ^objects row-numbers (int row))
-    row))
-
 (defn- npos [x]
   (let [m (meta x)]
-    (if (or (instance? typespec.syntax.LinePosition m) (instance? typespec.syntax.Position m))
+    (if (or (instance? typespec.syntax.PackedLinePosition m)
+            (instance? typespec.syntax.LinePosition m) (instance? typespec.syntax.Position m))
       m
-      (syntax/position (shared-row (:row m)) (:col m)
-                       (shared-row (:end-row m)) (:end-col m)))))
+      (syntax/position (:row m) (:col m)
+                       (:end-row m) (:end-col m)))))
 
 (def directive-heads '#{t/ignore t/cast t/any t/const t/satisfies})
 
@@ -596,8 +587,8 @@
     (reader/next input)
     (let [children (read-source-nodes input close checkpoints)]
       (with-meta (make-node children)
-        (syntax/position (shared-row row) col
-                         (shared-row (rt/get-line-number input)) (rt/get-column-number input))))))
+        (syntax/position row col
+                         (rt/get-line-number input) (rt/get-column-number input))))))
 
 (defn- word-start? [c]
   ;; Leave signed numbers, escapes and dispatch forms to the full reader.
@@ -675,8 +666,8 @@
                       (identical? character \") (read-source-string input)
                       (word-start? character) (read-word input))]
         (with-meta node
-          (syntax/position (shared-row row) col
-                           (shared-row (rt/get-line-number input)) (rt/get-column-number input)))
+          (syntax/position row col
+                           (rt/get-line-number input) (rt/get-column-number input)))
         (p/parse input))
       (catch clojure.lang.ExceptionInfo e
         (throw (located-reader-exception e row col))))))

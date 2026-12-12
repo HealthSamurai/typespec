@@ -4051,3 +4051,28 @@ Metabase changed from 7.970 to 7.859 s and 336 to 336 MiB, strict nil
 from 8.290 to 8.109 s and 338 to 335 MiB. data.json took 1.404 to
 1.405 s and 1.401 to 1.437 s. These smaller reports showed no
 consistent peak memory improvement across heap settings.
+
+### Packed single-line positions
+
+ABBA against `c555e5a` on Corretto 26. A live class histogram after
+batch parsing 965 files found 482,137 single-line ranges. Their storage
+fell from 11,571,288 to 7,714,192 bytes. Measured live heap above the
+warmed empty process fell from 47.05 to 43.42 MiB. Wider coordinates
+and multiline ranges use the original layouts. All 44,314 digests of
+reader trees and reader errors matched. The suite passed 2,411 tests
+with 9,094 assertions. A preliminary implementation used variadic
+bounds checks that allocated about 150 MB per check. With binary
+checks, cumulative allocation was 4.319 → 4.308 GB.
+
+Cold CLI with six processors, Parallel GC, C1 and NewRatio 4 at 256 MiB.
+All four JSON outputs and exit codes matched.
+
+| Metabase heap | Default (s) | Strict nil (s) | Peak RSS default / strict (MiB) |
+| --- | --- | --- | --- |
+| 256 MiB | 7.965 → 7.998 | 8.688 → 8.688 | 336 → 327 / 330 → 329 |
+| 384 MiB | 7.809 → 7.416 | 7.647 → 7.536 | 402 → 402 / 405 → 402 |
+
+data.json at 256 MiB initially took 1.479 → 1.593 s. Four additional
+ABBAs gave medians of 1.411 → 1.422 s and 181 → 180 MiB, strict nil
+1.406 → 1.408 s and 182 → 181 MiB. The repeatable gain is in retained
+syntax tree size.

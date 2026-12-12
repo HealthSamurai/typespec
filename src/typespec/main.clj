@@ -426,7 +426,7 @@
                 (when (< limit (count files)) limit)))))))
     (catch IOException _ nil)))
 
-(defn- check-project [root paths cfg snapshot-mode]
+(defn- check-project* [root paths cfg snapshot-mode session-cache classpath-prefetch]
   (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
         buffers (::source-buffers cfg)
@@ -439,7 +439,6 @@
         signature-cache (::signature-cache cfg)
         completion-cache (::completion-cache cfg)
         document-cache (::document-cache cfg)
-        session-cache (or diagnostic-cache signature-cache completion-cache document-cache)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
@@ -526,7 +525,7 @@
         session-key (when (and session-cache (not incremental?) (empty? @scan-gaps)
                                (empty? reader-diagnostics) (empty? (:diagnostics dependency-inputs))
                                (not (effects/active? files cfg)))
-                      (when-let [key (incremental/diagnostic-session-key root inputs cache-opts contracts)]
+                      (when-let [key (incremental/diagnostic-session-key root inputs cache-opts contracts classpath-prefetch)]
                         [key location]))
         saved (when session-key
                 (let [entry @session-cache]
@@ -660,6 +659,13 @@
                              :result (select-keys result [:diagnostics :trust :files :strict-namespaces
                                                           :suppressed-warnings :ignore-audit])}))))
         result))))
+
+(defn- check-project [root paths cfg snapshot-mode]
+  (let [session-cache (or (::diagnostic-cache cfg) (::signature-cache cfg)
+                          (::completion-cache cfg) (::document-cache cfg))]
+    (if (and session-cache (not (:incremental cfg)))
+      (incremental/with-session-classpath #(check-project* root paths cfg snapshot-mode session-cache %))
+      (check-project* root paths cfg snapshot-mode session-cache nil))))
 
 (defn run-baseline [root paths opts]
   (let [cfg (assoc (configured-options root opts) ::check/diagnostics-only true)

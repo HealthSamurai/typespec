@@ -3845,3 +3845,13 @@ for the edit. On the last document the search stops in the sequential
 tail. Repeats there took 125 → 131 ms and edits 3.25 → 3.22 s. Median
 peak RSS changed from 416 to 403 MiB for the first document and 512 to
 521 MiB for the last. All decoded replies matched, including data.json.
+
+### Reading the editor classpath during source discovery
+
+Compared with `0a2f947`, the first Metabase document's 60-pull ABBA
+repeat median changed from 73 to 62 ms. With the standard seven-pull
+driver, repeat medians changed from 109 to 88 ms for the first document,
+133 to 118 ms for the last and 20 to 19 ms for data.json. Edit medians
+were 988 → 933 ms, 3.17 → 3.13 s and 230 → 222 ms respectively. Peak
+RSS was within 7 MiB in each comparison. Decoded messages matched across
+JARs in every run. The classpath is read afresh for each request.

@@ -2351,3 +2351,27 @@
           (is (empty? (pull)))
           (is (= [bad good] @decoded))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest editor-classpath-prefetch-is-request-local-and-preserves-failures
+  (let [cp (atom ["library-a"])
+        inputs [{:file "a.clj" :sha256 "one"}]
+        key-for #(incremental/diagnostic-session-key "." inputs {} {} %)
+        request #(incremental/with-session-classpath key-for)]
+    (with-redefs-fn
+      {#'incremental/cache-classloader? (constantly true)
+       #'incremental/classpath-inputs
+       (fn []
+         (cancellation/checkpoint!)
+         (if-let [paths @cp] paths (throw (java.io.IOException. "unreadable classpath"))))}
+      (fn []
+        (let [original (request)]
+          (is (some? original))
+          (is (= original (incremental/diagnostic-session-key "." inputs {} {})))
+          (reset! cp ["library-b"])
+          (is (not= original (request)))
+          (reset! cp nil)
+          (is (nil? (request)))
+          (binding [cancellation/*requested?* (constantly true)]
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"request canceled" (request))))
+          (reset! cp ["library-a"])
+          (is (= original (request))))))))

@@ -31,24 +31,31 @@
           file (io/file home "lib" "modules")]
       (when (.isFile file) [home file]))))
 
+(defn- with-prefetch [thread-name ^Callable compute prepare]
+  (let [task (FutureTask. compute)]
+    (doto (Thread. task ^String thread-name)
+      (.setDaemon true)
+      .start)
+    (try
+      (prepare task)
+      (finally (.cancel task true)))))
+
+(defn- prefetched [^FutureTask task]
+  (try
+    (.get task)
+    (catch ExecutionException e (throw (.getCause e)))))
+
 (defn with-module-fingerprint
   "Runs source preparation while hashing the JDK image and cancels unused work on exit."
   [enabled? prepare]
   (if-let [[home file] (module-to-prefetch enabled?)]
-    (let [task (FutureTask. ^Callable (fn [] (file-digest file)))]
-      (doto (Thread. task "typespec-jdk-fingerprint")
-        (.setDaemon true)
-        .start)
-      (try
-        (prepare {:home home :task task})
-        (finally (.cancel task true))))
+    (with-prefetch "typespec-jdk-fingerprint" #(file-digest file)
+      #(prepare {:home home :task %}))
     (prepare nil)))
 
 (defn- module-fingerprint [home prefetch]
   (if (and prefetch (= home (:home prefetch)))
-    (try
-      (.get ^FutureTask (:task prefetch))
-      (catch ExecutionException e (throw (.getCause e))))
+    (prefetched (:task prefetch))
     (let [file (io/file home "lib" "modules")]
       (when (.isFile file) (file-digest file)))))
 
@@ -76,18 +83,27 @@
         (str/split (System/getProperty "java.class.path")
                    (re-pattern (java.util.regex.Pattern/quote java.io.File/pathSeparator)))))
 
+(defn with-session-classpath
+  "Read the live classpath during editor source discovery. Never share it across requests."
+  [prepare]
+  (if (and (cache-classloader?) (> (.availableProcessors (Runtime/getRuntime)) 1))
+    (with-prefetch "typespec-editor-classpath" (bound-fn [] (classpath-inputs)) prepare)
+    (prepare nil)))
+
 (defn diagnostic-session-key
   "Identify a diagnostics pull within a single running server. The loaded
   checker and JDK stay fixed, but class files and JARs can change on disk."
-  [root inputs opts contracts]
-  (when (and (cache-classloader?) (every? :sha256 inputs))
-    (try
-      (baseline/fingerprint [(str root) (mapv (juxt :file :sha256) inputs)
-                             (baseline/edn-string opts true)
-                             (baseline/edn-string contracts true)
-                             (classpath-inputs)])
-      (catch java.io.IOException _ nil)
-      (catch UncheckedIOException _ nil))))
+  ([root inputs opts contracts]
+   (diagnostic-session-key root inputs opts contracts nil))
+  ([root inputs opts contracts prefetch]
+   (when (and (cache-classloader?) (every? :sha256 inputs))
+     (try
+       (baseline/fingerprint [(str root) (mapv (juxt :file :sha256) inputs)
+                              (baseline/edn-string opts true)
+                              (baseline/edn-string contracts true)
+                              (if prefetch (prefetched prefetch) (classpath-inputs))])
+       (catch java.io.IOException _ nil)
+       (catch UncheckedIOException _ nil)))))
 
 (defn- reduce-syntax [visit initial file]
   (let [literal-loaders (::parse/literal-loader-sites file)]

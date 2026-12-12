@@ -1357,3 +1357,59 @@
                 [16 "TSP210-01"] [17 "TSP210-01"] [18 "TSP210-01"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest guarded-parameter-returns-preserve-values-and-falsy-branches
+  (let [good (parse/parse-string "ok.clj" "(ns ok)
+(defn some-id [x] (when (some? x) x))
+(defn unless-nil [x] (when-not (nil? x) x))
+(defn truthy [x] (when x x))
+(defn items [xs] (when (seq xs) xs))
+(defn filled [xs] (when-not (empty? xs) xs))
+(inc (some-id 1))
+(inc (unless-nil 1))
+(inc (truthy 1))
+(inc (first (items [1])))
+(inc (first (filled [1])))
+(if (nil? (some-id false)) (inc \"bad\") 1)
+(if (nil? (unless-nil false)) (inc \"bad\") 1)
+(if (nil? (truthy false)) 1 (inc \"bad\"))
+(if (nil? (filled [])) 1 (inc \"bad\"))
+(if (nil? (items [])) 1 (inc \"bad\"))
+(inc ((comp first filled) [2]))
+(defn only-strings [x] (when (string? x) x))
+(when-some [s (only-strings 1)] (subs s 0))
+(defn constant [x] (when false x))
+(if (nil? (constant 1)) 1 (inc :bad))")
+        bad (parse/parse-string "bad.clj" "(ns bad)
+(defn some-id [x] (when (some? x) x))
+(defn unless-nil [x] (when-not (nil? x) x))
+(defn truthy [x] (when x x))
+(defn items [xs] (when (seq xs) xs))
+(defn filled [xs] (when-not (empty? xs) xs))
+(inc (some-id \"a\"))
+(inc (unless-nil \"a\"))
+(inc (truthy \"a\"))
+(inc (first (items [\"a\"])))
+(inc (first (filled [\"a\"])))
+(if (nil? (some-id false)) 1 (inc \"bad\"))
+(if (nil? (unless-nil false)) 1 (inc \"bad\"))
+(if (nil? (truthy false)) (inc \"bad\") 1)
+(if (nil? (filled [])) (inc \"bad\") 1)
+(if (nil? (items [])) (inc \"bad\") 1)
+(inc ((comp first filled) [\"s\"]))")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [good bad] {:strict-nil strict?}))]
+        (is (= (mapv #(vector "bad.clj" % "TSP2345") (range 7 18))
+               (mapv (juxt :file (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
+(deftest opaque-conditions-do-not-turn-unreachable-values-into-errors
+  (let [file (parse/parse-string "opaque.clj" "(ns opaque)
+(defn shadow [empty? x] (when-not (empty? x) x))
+(defn optional [pred x] (when (pred x) x))
+(when-some [v (shadow (constantly true) [\"a\"])] (inc (first v)))
+(when-some [v (optional number? \"a\")] (inc v))")]
+    (doseq [strict? [false true]]
+      (is (= [[4 "TSP210-01"] [5 "TSP210-01"]]
+             (mapv (juxt (comp :row :pos) :code)
+                   (:diagnostics (check/check-files [file] {:strict-nil strict?}))))))))

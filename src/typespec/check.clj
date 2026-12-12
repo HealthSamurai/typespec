@@ -6541,21 +6541,53 @@
   (let [{:keys [row end-row]} (:pos definition)]
     (and row end-row (>= (- end-row row) 16))))
 
+(defn- returned-parameter [ctx params arity node]
+  (when (and (= :sym (:op node)) (not (env/tag-node node)))
+    (when-let [param (plain-local ctx node)]
+      (when (= 1 (get (frequencies (env/parameter-bindings params)) param))
+        (first
+         (keep-indexed (fn [i binding]
+                         (when (and (= :sym (:op binding)) (= param (:val binding))
+                                    (empty? (:directives binding)) (not (env/tag-node binding))
+                                    (= :unknown (get-in arity [:params i :t])))
+                           i))
+                       (:children params)))))))
+
+(defn- parameter-guard [ctx head test param]
+  (let [positive? (= head 'clojure.core/when)
+        subject? #(and (= param (plain-local ctx %)) (not (env/tag-node %)))
+        op (when (and (= :list (:op test)) (= 2 (count (:children test)))
+                      (subject? (second (:children test))))
+             (stable-proof-head ctx test))]
+    (cond
+      (and (not positive?) (not (stable-proof-var? (:env ctx) 'clojure.core/not))) nil
+      (and positive? (subject? test)) :truthy
+      (= op (if positive? 'clojure.core/some? 'clojure.core/nil?)) :identity
+      (and (= op (if positive? 'clojure.core/seq 'clojure.core/empty?))
+           (stable-proof-var? (:env ctx) 'clojure.core/seq)) :nonempty
+      :else nil)))
+
 (defn- parameter-result [ctx sym params body arity]
   ;; A direct read of a unique, unhinted fixed parameter returns the
   ;; caller's value. Destructuring or a primitive hint can change it.
   (let [form (first body)]
-    (when (and (= :sym (:op form)) (= 1 (count body))
-               (not (env/tag-node form)) (stable-proof-var? (:env ctx) sym))
-      (when-let [param (plain-local ctx form)]
-        (when (= 1 (get (frequencies (env/parameter-bindings params)) param))
-          (first
-           (keep-indexed (fn [i node]
-                           (when (and (= :sym (:op node)) (= param (:val node))
-                                      (empty? (:directives node)) (not (env/tag-node node))
-                                      (= :unknown (get-in arity [:params i :t])))
-                             {:op :parameter-result :operator sym :index i :fallback (:ret arity)}))
-                         (:children params))))))))
+    (when (and (= 1 (count body))
+               (or (= :sym (:op form))
+                   (and (= :list (:op form)) (= 3 (count (:children form)))
+                        (= :sym (:op (peek (:children form))))))
+               (stable-proof-var? (:env ctx) sym))
+      (let [descriptor {:op :parameter-result :operator sym :fallback (:ret arity)}]
+        (if-let [i (returned-parameter ctx params arity form)]
+          (assoc descriptor :index i :guard :identity)
+          (when (and (= :list (:op form))
+                     (some #(= :unknown (:t %)) (t/members (:env ctx) (:ret arity))))
+            (let [[_ test value] (:children form)
+                  head (stable-proof-head ctx form)]
+              (when (and (#{'clojure.core/when 'clojure.core/when-not} head)
+                         (plain-conditional-return? form))
+                (when-let [i (returned-parameter ctx params arity value)]
+                  (when-let [guard (parameter-guard ctx head test (:val value))]
+                    (assoc descriptor :index i :guard guard)))))))))))
 
 (defn- literal-case-capture [ctx sym params body]
   (let [form (peek body)]
@@ -15599,7 +15631,19 @@
                               (::representative-spread? ctx)
                               (not (stable-proof-var? (:env ctx) operator)))
                         (:fallback descriptor)
-                        (nth args (:index descriptor) (:fallback descriptor)))
+                        (if-let [arg (nth args (:index descriptor) nil)]
+                          (let [input (eff ctx arg)
+                                env (assoc (:env ctx) :strict-nil true)]
+                            (case (:guard descriptor)
+                              :identity arg
+                              :truthy (if (boolean-cast-preserves-truth? env input)
+                                        (t/with-assumption
+                                         (t/union (truth-part env input true)
+                                                  (if (= t/never (truth-part env input false)) t/never t/nil-t))
+                                         (t/assumption arg))
+                                        (:fallback descriptor))
+                              :nonempty (not-empty-result ctx (or (nth arg-nodes (:index descriptor) nil) node) arg)))
+                          (:fallback descriptor)))
     :literal-case (select-case-return ctx descriptor (nth args (:index descriptor) nil))
     :apply (if (and (not (::representative-spread? ctx))
                     (stable-collection-callable? ctx 'clojure.core/apply)

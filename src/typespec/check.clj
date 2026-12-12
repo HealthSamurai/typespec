@@ -27041,22 +27041,57 @@
      vector list hash-map hash-set assoc dissoc conj disj cons concat into vec set
      boolean not some? nil? integer? number? string? keyword? symbol? map? vector? set?})
 
+(declare ^:private standalone-expression?)
+
+(defn- plain-editor-node? [node]
+  (and (empty? (:directives node)) (empty? (:meta node))))
+
+(defn- editor-binding-names [binding]
+  ;; Accept only flat patterns without executable defaults or metadata.
+  (letfn [(local? [node]
+            (and (= :sym (:op node)) (simple-symbol? (:val node))
+                 (not= '& (:val node)) (plain-editor-node? node)))
+          (names [v]
+            (when (and (= :vector (:op v)) (plain-editor-node? v) (every? local? (:children v)))
+              (mapv :val (:children v))))]
+    (case (:op binding)
+      :sym (when (local? binding) [(:val binding)])
+      :vector (names binding)
+      :map (let [[k v] (:children binding)]
+             (when (and (= 2 (count (:children binding))) (= :keys (:val k))
+                        (plain-editor-node? binding) (plain-editor-node? k))
+               (names v)))
+      nil)))
+
+(defn- standalone-let? [ctx [bindings & body] depth]
+  (when (and (= :vector (:op bindings)) (plain-editor-node? bindings)
+             (even? (count (:children bindings))) (seq body))
+    ;; A binding can shadow a core operator only after its initializer.
+    (loop [scope ctx, remaining (seq (:children bindings))]
+      (if remaining
+        (when-let [names (editor-binding-names (first remaining))]
+          (when (standalone-expression? scope (second remaining) depth)
+            (recur (update scope :locals into (zipmap names (repeat t/unknown))) (nnext remaining))))
+        (every? #(standalone-expression? scope % depth) body)))))
+
 (defn- standalone-expression? [ctx form depth]
   ;; These expressions cannot introduce declarations, expand user macros
   ;; or rebind Vars. Require plain syntax even inside literal collections.
-  (and (pos? depth) (empty? (:directives form)) (empty? (:meta form))
+  (and (pos? depth) (plain-editor-node? form)
        (case (:op form)
          (:str :kw :num :bool :nil) true
          :sym (contains? (:locals ctx) (:val form))
          (:map :vector :set) (every? #(standalone-expression? ctx % (dec depth)) (:children form))
          :list (let [[head & args] (:children form)
                      op (stable-proof-head ctx form)]
-                 (and (empty? (:meta head))
-                      (or (and (= :kw (:op head)) (literal-node? head))
-                          (and op (= "clojure.core" (namespace op))
-                               (not (contains? (:macros (:env ctx)) op))
-                               (expression-operators (symbol (name op)))))
-                      (every? #(standalone-expression? ctx % (dec depth)) args)))
+                 (and (plain-editor-node? head)
+                      (not (contains? (:macros (:env ctx)) op))
+                      (if (= 'clojure.core/let op)
+                        (standalone-let? ctx args (dec depth))
+                        (and (or (and (= :kw (:op head)) (literal-node? head))
+                                 (and op (= "clojure.core" (namespace op))
+                                      (expression-operators (symbol (name op)))))
+                             (every? #(standalone-expression? ctx % (dec depth)) args)))))
          false)))
 
 (defn- fixed-editor-signature [{:keys [env file] :as ctx} form]

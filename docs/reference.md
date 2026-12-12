@@ -993,7 +993,10 @@ changing `(inc 1)` to `(inc "bad")` after the last definition still checks
 the entire edited file. Typespec compares the original declarations and
 their locations, checks the other files and project inputs, and rebuilds
 the environment. This optimization covers literals, literal collections
-and selected core operations. A single-expression
+and selected core operations. It also covers nested `let` expressions with
+simple names, flat vectors and flat `{:keys […]}` patterns. A local that
+shadows a core operator, a default expression in `:or` or an initializer
+that calls a project function can require a fresh check. A single-expression
 function with simple parameters and an explicit primitive result in
 `:t/sig` or `s/fdef` can also use this path. The definition is still checked
 against its contract. Changes to a signature, an inferred return, a guard,

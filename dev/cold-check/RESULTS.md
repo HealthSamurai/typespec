@@ -4192,3 +4192,21 @@ and peak RSS 512 → 507 MiB. The small data.json session took 1.564 → 1.599 s
 and 255 → 264 MiB. All responses matched, including document highlights
 and workspace diagnostics in the separate mixed edit run. Both CLI reports
 and exit codes matched in default and strict nil modes.
+
+### Editing local bindings
+
+With `745d6cf` as the control, the LSP ABBA run used Corretto 26, six
+processors, Parallel GC and a 384 MiB heap. Appending
+`(let [x "typespec-pull-probe"] (inc x))` changed the diagnostic pull
+from 1.004 to 0.640 s in the first Metabase file and from 3.373 to
+0.798 s in the last. Editing a similar `let` inside a function with
+an explicit integer signature in the last file took 3.389 → 1.046 s.
+
+A ten-request series checking diagnostics, hover and signatures around
+edits to the local initializer and undo took 19.373 → 13.051 s in the
+last file. Peak RSS was 585 → 501 MiB and the first hover still took
+7.342 → 7.182 s. In the first file total time was 8.600 → 7.000 s and
+RSS 431 → 433 MiB. The data.json series took 1.516 → 1.500 s.
+Decoded responses matched in each run and in a separate sequence
+including shadowed names, incomplete inputs and workspace pulls.
+Cold CLI JSON and exit codes matched on both projects in both modes.

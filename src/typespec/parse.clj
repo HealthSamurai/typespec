@@ -561,6 +561,27 @@
         (syntax/->Position (shared-row row) col
                            (shared-row (rt/get-line-number input)) (rt/get-column-number input))))))
 
+(defn- word-start? [c]
+  ;; Leave signed numbers, escapes and dispatch forms to the full reader.
+  (let [i (int c)]
+    (or (<= 65 i 90) (<= 97 i 122) (= i 95))))
+
+(defn- read-word [input]
+  (let [row (rt/get-line-number input)
+        col (rt/get-column-number input)
+        token (reader/read-until input reader/whitespace-or-boundary?)
+        value (reader/read-symbol token)
+        ;; A quote or colon continues a symbol, but starts a new form
+        ;; after a literal such as true, false or nil.
+        suffix? (and (symbol? value) (#{\' \:} (reader/peek input)))
+        full (if suffix?
+               (str token (reader/read-until input #(and (not (#{\' \:} %))
+                                                         (reader/whitespace-or-boundary? %))))
+               token)]
+    (with-meta (n/token-node (if suffix? (reader/read-symbol full) value) full)
+      (syntax/->Position (shared-row row) col
+                         (shared-row (rt/get-line-number input)) (rt/get-column-number input)))))
+
 (defn- read-source-nodes [input close ^longs checkpoints]
   ;; Ordinary collections need no printable separators. Let rewrite-clj
   ;; consume whole reader macros, strings, escapes and prefix forms.
@@ -582,7 +603,7 @@
                      \( (read-collection input \) n/list-node checkpoints)
                      \[ (read-collection input \] n/vector-node checkpoints)
                      \{ (read-collection input \} n/map-node checkpoints)
-                     (p/parse input))]
+                     (if (word-start? character) (read-word input) (p/parse input)))]
           (recur (if (skip-tags (n/tag node)) forms (conj! forms node))))))))
 
 (defn- read-whole-forms [input]

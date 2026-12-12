@@ -3285,3 +3285,34 @@ Each of the 32 reports matched the reference JSON and exit code.
 | data.json | Strict nil | 384m | 1.287 → 1.291 | 207.4 → 204.4 |
 
 The Metabase runs finished 8–9% sooner with little change in peak RSS.
+
+### Ordinary source symbols
+
+Compared with `14a7077`, the reader handles words beginning with ASCII
+letters or an underscore using rewrite-clj's symbol and token functions.
+The parsed values, positions, metadata and reader failures matched on
+14,700 generated fragments and 1,073 files. Reading the 15,590 Metabase
+forms on one thread after a 60-file warmup allocated 912–914 MiB per pass,
+down from 1,160–1,162 MiB. This measures cumulative allocation.
+
+One cold ABBA per input and mode used Corretto 26, Parallel GC, six active
+processors and tier 1. The 256m runs also used `-XX:NewRatio=4`. All 32
+reports and exit codes matched. The observed time differences are small.
+
+| Input | Mode | Heap | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 256m | 7.693 → 7.551 | 340.0 → 338.8 |
+| Metabase | Strict nil | 256m | 7.674 → 7.590 | 343.2 → 343.1 |
+| data.json | Default | 256m | 1.273 → 1.252 | 181.3 → 178.1 |
+| data.json | Strict nil | 256m | 1.266 → 1.242 | 175.4 → 174.7 |
+| Metabase | Default | 384m | 7.250 → 7.135 | 409.5 → 408.0 |
+| Metabase | Strict nil | 384m | 7.316 → 7.239 | 410.7 → 411.0 |
+| data.json | Default | 384m | 1.250 → 1.236 | 203.0 → 200.7 |
+| data.json | Strict nil | 384m | 1.256 → 1.236 | 205.9 → 202.3 |
+
+On the preceding build (`14a7077`) an additional ABBA compared the 256m
+profile against 192m with `-XX:+UseCompactObjectHeaders`. Peak RSS fell
+from 338–342 to 317–320 MiB on Metabase while wall time rose 1.7–3.6%.
+The 160m variant peaked at 316–319 MiB. These smaller heaps leave less
+room for larger inputs. All three compact-header variants (256m, 192m
+and 160m) preserved both corpora's JSON and exit codes in both modes.

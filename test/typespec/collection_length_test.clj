@@ -6579,3 +6579,38 @@
   (let [r (checked "(with-redefs [drop identity] (inc (first ((partial take-last 1) [1]))))")]
     (is (= [[35 "TSP210-01"] [52 "TSP210-01"]]
            (mapv (juxt (comp :col :pos) :code) (:diagnostics r))))))
+
+(deftest unreachable-reduction-steps-do-not-invent-unknown-inputs
+  (let [good "(reduce (fn [a x] (inc x)) 1 [])
+(reduce (fn [a x] (inc x)) [1])
+(reduce #(conj! %1 %2) (transient []) [])
+(inc (reduce (fn [] 1) []))
+(reductions (fn [_ x] (inc x)) 1 [])
+(reductions (fn [_ x] (inc x)) [1])
+(reductions (fn [_ x] (inc x)) (reduced 1) [:bad])
+(reduce-kv (fn [acc k v] (inc v)) 0 {})
+(update-vals {} (fn [x] (inc x)))
+(update-keys {} (fn [x] (inc x)))
+(inc (reduce (throw (Exception.)) \"s\" []))
+(inc (reductions (throw (Exception.)) \"s\" []))
+(inc (reduce-kv (throw (Exception.)) \"s\" {}))"
+        bad "(reduce (fn [a x] (inc x)) 1 [:bad])
+(reduce (fn [a x] (inc x)) [1 :bad])
+(reduce (fn [x y] 1) [])
+(reduce (do (inc \"bad\") +) 1 [])
+(reductions (fn [_ x] (inc x)) 1 [:bad])
+(reductions (fn [_ x] (inc x)) [1 :bad])
+(reductions (fn [x y] 1) [])
+(reduce-kv (fn [acc k v] (inc v)) 0 {:a :bad})
+(update-vals {:x :bad} (fn [x] (inc x)))
+(update-keys {:x 1} (fn [x] (inc x)))
+(inc (reduce + \"s\" []))
+(inc (reductions + \"s\" []))
+(inc (reduce-kv + \"s\" {}))"]
+    (doseq [opts [{} {:strict-nil true}]]
+      (is (empty? (:diagnostics (checked good opts))))
+      (let [issues (:diagnostics (checked bad opts))]
+        (is (= (mapv (fn [line] [line (if (#{4 8} line) "TSP2554" "TSP2345")]) (range 2 15))
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))))
+  (is (= 1 (reduce (fn [_ _] (throw (Exception.))) 1 [])))
+  (is (= [1] (vec (reductions (fn [_ _] (throw (Exception.))) (reduced 1) [:bad])))))

@@ -21010,7 +21010,7 @@
             [invariant failure] (if repeat? (reduction-accumulator ctx f start [element] empty-call?) [start])
             step-args [(or invariant start) element]
             calls (cond-> [] empty-call? (conj []) step? (conj step-args))
-            ty (if (seq calls) (reduction-function ctx f calls) (infer ctx f))
+            ty (if (seq calls) (reduction-function ctx f calls) (infer-unused-callback ctx f))
             [step stopped] (when step? (reduction-step ctx f ty step-args))
             base (if initial
                    (if may-be-empty? initial t/never)
@@ -21022,6 +21022,7 @@
           (unchecked-reduce-accumulator! ctx f 'clojure.core/reduce failure step ty))
         (t/with-assumption
          (cond
+           (= t/never ty) t/never
            (not step?) base
            (nil? invariant) t/unknown
            :else (t/union base step stopped))
@@ -21091,7 +21092,7 @@
                         (first (reduction-accumulator ctx f start [element] empty-call?))))
         step-args [(or invariant start) element]
         calls (cond-> [] empty-call? (conj []) step? (conj step-args))
-        ty (if (seq calls) (reduction-function ctx f calls) (infer ctx f))
+        ty (if (seq calls) (reduction-function ctx f calls) (infer-unused-callback ctx f))
         empty-value (if empty-call? (reduction-result ctx f ty []) t/never)
         [next-value stopped] (if step? (reduction-step ctx f ty step-args) [t/never t/never])
         complete? (and (= t/never initial-stop) (= t/never stopped)
@@ -21106,7 +21107,7 @@
              upper (max 1 (if initial (inc' upper) upper)))]
     (when (and (seq calls) (noncallable-scalar? ty))
       (report! ctx f "TSP2345" (str "reductions expects a callable value, got " (t/show ty))))
-    (length/with-bounds (coll-of :seq value) lo hi)))
+    (if (= t/never ty) t/never (length/with-bounds (coll-of :seq value) lo hi))))
 
 (defmethod special 'reductions [ctx node _]
   (let [[f a b :as args] (args-of node)]
@@ -21120,8 +21121,9 @@
         (cond
           (some #{t/never} [initial source]) (do (infer ctx f) t/never)
           (and initial (every? reduced-type? (t/members (:env ctx) initial)))
-          (do (infer ctx f)
-              (length/with-bounds (coll-of :seq (second (split-reduced ctx initial))) 1 1))
+          (if (= t/never (infer-unused-callback ctx f))
+            t/never
+            (length/with-bounds (coll-of :seq (second (split-reduced ctx initial))) 1 1))
           (report-invalid-sequence-args! ctx 'reductions [coll] [source])
           (do (infer ctx f) t/unknown)
           :else
@@ -21204,7 +21206,7 @@
           (let [members (mapv kv-rewrite-input (t/members (:env ctx) source))
                 active (remove #(= 0 (second (:bounds %))) members)
                 input (apply t/union (map #(kv-input-type ctx coll axis (:source %) (axis %)) active))
-                result (if (seq active) (apply-fn-node ctx f [input]) (infer ctx f))]
+                result (if (seq active) (apply-fn-node ctx f [input]) (infer-unused-callback ctx f))]
             (if (and (empty? active) (= t/never result))
               t/never
               (t/with-assumption
@@ -21382,7 +21384,7 @@
                 t/unknown))
 
           (empty? active)
-          (do (infer ctx f) initial)
+          (if (= t/never (infer-unused-callback ctx f)) t/never initial)
 
           :else
           (if-let [exact (positional-kv-reduction ctx f initial members)]

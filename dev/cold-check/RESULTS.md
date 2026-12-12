@@ -4228,3 +4228,16 @@ and 8.106 → 7.963 s with strict nil. Peak RSS was 321 → 325 MiB and
 modes. On data.json a 6% increase in the first default series did not
 repeat. Across three 256 MiB ABBA series the medians were 1.418 → 1.417 s
 and 1.434 → 1.434 s. All JSON and exit codes matched.
+
+### Single matching signatures
+
+Against `992baed`, the one-candidate call path reduced estimated heap
+allocation for the default Metabase check from 4.26 to 4.21 GB. In ABBA
+using the launcher JVM settings, default and strict checks took
+7.996 → 8.047 s and 8.101 → 8.048 s, with peak RSS around 313 and 314 MiB.
+Both data.json modes stayed within 1%. The six-processor, 384 MiB runs
+were less stable. Across two series Metabase took 7.536 → 7.424 s and
+7.634 → 7.837 s. The allocation agent series itself took 8.324 → 9.111 s.
+There was no consistent elapsed-time or RSS benefit. All CLI JSON and
+exit codes matched, as did coverage JSON on data.json and the call fixture
+in both modes.

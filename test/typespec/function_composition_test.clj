@@ -1837,3 +1837,21 @@
 (inc (with-shadow (constantly 1) :bad))"
         issues (:diagnostics (checked source))]
     (is (= ["TSP210-01" "TSP210-01"] (mapv :code issues)) (pr-str issues))))
+
+(deftest single-signature-calls-keep-errors-and-trust-at-their-sites
+  (let [source "(defn twice {:t/sig '[int? :-> int?]} [x] (+ x x))
+(inc (twice 2))
+(inc (twice :wrong))
+(inc (apply twice [1]))
+(inc (apply twice [:wrong]))
+((comp inc twice) 1)
+((comp inc twice) :wrong)
+(map twice [1 2])
+(map twice [1 :wrong])
+(twice #_(t/cast int?) :trusted)
+(twice #_(t/any \"interop\") :unchecked)
+(twice)"
+        result (checked source)]
+    (is (= (conj (mapv #(vector % "TSP2345") [4 6 8 10]) [13 "TSP2554"])
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result))))
+    (is (= {:any 1 :cast 1 :ignore 0} (:trust result)))))

@@ -4249,9 +4249,14 @@
 
 (defn- matching-arities [ftype n]
   (let [arities (:arities ftype)
-        fits (if (::t/dispatch (meta ftype))
+        fits (cond
+               (and (vector? arities) (= 1 (count arities)))
+               (if (t/arity-fits? (first arities) n) arities [])
+
+               (::t/dispatch (meta ftype))
                (when-let [arity (t/dispatch-arity arities n)] [arity])
-               (filter #(t/arity-fits? % n) arities))]
+
+               :else (filter #(t/arity-fits? % n) arities))]
     (if-let [shape (::recursive-callback-shape (meta ftype))]
       (when-let [implemented (seq (matching-arities shape n))]
         (or (seq fits) implemented))
@@ -4925,15 +4930,22 @@
       stopped? t/never
       (empty? ars) (or (:ret ftype) t/unknown)
       :else (let [argument-ctx (cond-> ctx origin (assoc ::argument-origin origin))
-                  problems (map #(arg-problems argument-ctx % arg-nodes arg-types node) fits)
-                  passing (keep-indexed (fn [i ps] (when (empty? ps) i)) problems)]
+                  ;; Keep overload checks lazy. With a single signature there is
+                  ;; no need to build lazy sequences of candidates and indices.
+                  single? (not (next fits))
+                  problems (if single?
+                             [(arg-problems argument-ctx (first fits) arg-nodes arg-types node)]
+                             (map #(arg-problems argument-ctx % arg-nodes arg-types node) fits))
+                  passing (if single?
+                            (when (empty? (first problems)) [0])
+                            (keep-indexed (fn [i ps] (when (empty? ps) i)) problems))]
               (if-let [i (first passing)]
-                (let [vague? (and (next fits)
+                (let [vague? (and (not single?)
                                   (some #(#{:unknown :any} (:t (t/resolve-t (:env ctx) %))) arg-types))
                       dispatch-proved? (if-let [[protocol method] (::t/protocol-method (meta target))]
                                          (check-protocol-call! ctx (or (first arg-nodes) node) protocol method n (first arg-types))
                                          true)
-                      matches (map #(nth fits %) passing)
+                      matches (if single? fits (map #(nth fits %) passing))
                       selected (nth fits (if vague? (last passing) i))
                       multiple? (and (::t/written-overloads (meta target)) (next passing))
                       result (cond

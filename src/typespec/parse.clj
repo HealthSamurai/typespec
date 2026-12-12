@@ -8,6 +8,7 @@
             [typespec.cancellation :as cancellation]
             [typespec.syntax :as syntax])
   (:import [java.util ArrayDeque HashMap]
+           [java.util.concurrent.atomic AtomicReferenceArray]
            [java.util.regex Pattern PatternSyntaxException]
            [rewrite_clj.node.stringz StringNode]))
 
@@ -263,12 +264,32 @@
                (let [{:keys [row col]} (meta node)]
                  (throw (located-reader-exception e row col))))))))
 
+(def ^:dynamic ^:private *batch-symbols* nil)
+
+(defn with-batch-symbols
+  "Share immutable symbol names during a single multi-file read. The table
+  has a fixed size and is released before checking or caching the ASTs."
+  [f]
+  (binding [*batch-symbols* (AtomicReferenceArray. 32768)]
+    (f)))
+
+(defn- batch-symbol [sym]
+  (if-let [^AtomicReferenceArray table *batch-symbols*]
+    (let [index (bit-and (hash sym) (dec (.length table)))
+          previous (.get table index)]
+      ;; Races and hash collisions can only cost a cache hit.
+      (if (= previous sym) previous (do (.lazySet table index sym) sym)))
+    sym))
+
 (defn- source-symbol [opts sym]
-  ;; Share the immutable name only. Each occurrence keeps its own position,
-  ;; directives and type hints. The table dies when conversion finishes.
+  ;; Only the immutable name is shared. Locations, hints and directives
+  ;; belong to the occurrence. Keep per-file sharing across slot collisions.
   (let [^HashMap symbols (::symbols opts)]
     (if (and symbols (nil? (meta sym)))
-      (or (.putIfAbsent symbols sym sym) sym)
+      (or (.get symbols sym)
+          (let [shared (batch-symbol sym)]
+            (.put symbols shared shared)
+            shared))
       sym)))
 
 (defn- convert-node [x tag opts]

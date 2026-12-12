@@ -290,7 +290,9 @@
         (throw e)))))
 
 (defn- read-check-inputs [sources overrides previous opts]
-  (parallel/ordered-mapv #(read-check-input % (get overrides %) (get previous %) opts) sources))
+  (let [read-all (fn [] (parallel/ordered-mapv #(read-check-input % (get overrides %) (get previous %) opts)
+                                              sources))]
+    (if (>= (count sources) 32) (parse/with-batch-symbols read-all) (read-all))))
 
 (defn- source-coverage [relative sources read-files scan-gaps reader-diagnostics dependency-diagnostics]
   (let [gaps (into (into (vec (distinct (sort-by (juxt :file :reason) scan-gaps)))

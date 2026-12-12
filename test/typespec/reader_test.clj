@@ -531,3 +531,16 @@
       (is (= 1 (count (:forms (parse/recover-prefix "sample.cljc" invalid (ex-data failure))))) context)
       (is (= 2 (count (:forms (parse/parse-string "sample.cljc" valid)))) context)))
   (is (= 3 (count (:forms (parse/parse-string "plain.clj" "; #\"[\"\n\"[\" (re-pattern \"[\") #\"(a)\""))))))
+
+(deftest batch-symbols-share-names-without-sharing-source-information
+  (let [read-one (fn [file text] (first (:forms (parse/parse-string file text))))
+        [a b c] (parse/with-batch-symbols
+                 #(vector (read-one "a.clj" "^String shared/x")
+                          (read-one "b.clj" "\nshared/x")
+                          (read-one "c.clj" "other/x")))]
+    (is (identical? (:val a) (:val b)))
+    (is (= [1 2] (mapv #(get-in % [:pos :row]) [a b])))
+    (is (= 'String (get-in a [:meta 0 :val])))
+    (is (nil? (:meta b)))
+    (is (= 'other/x (:val c)))
+    (is (not (identical? (:val a) (:val (read-one "new.clj" "shared/x")))))))

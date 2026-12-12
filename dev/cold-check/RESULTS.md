@@ -3474,3 +3474,23 @@ helped repeated queries. The first query on a new document was slower.
 |---|---:|---:|---:|---:|
 | Metabase, three documents | 3.87 → 4.00 | 1.899 → 0.087 | 27.54 → 12.58 | 551 → 448 |
 | data.json, one document | 0.49 → 0.60 | 0.183 → 0.016 | 2.40 → 2.00 | 238 → 211 |
+
+## Share names during a batch of source reads
+
+Baseline 4bab652. Repeated names across 965 Metabase files now share
+immutable symbols through a 32,768-slot table during reading. After a
+140-file warmup, comparing live class histograms before and after reading
+all files gave 55.25 → 50.64 MiB in ABBA. There were 25,618 unique
+names and 90,217 → 28,663–28,671 distinct symbol instances. A 160-file
+collision test and all four cold reports matched byte for byte.
+
+Cold ABBA on Corretto 26, Parallel GC, C1, six processors and NewRatio=4
+at 256m. Metabase RSS was lower across both heaps and nil modes. No
+consistent timing change. The one-file data.json input skips the table.
+
+| Corpus | Heap | Default (s) | Strict nil (s) | Default RSS (MiB) | Strict nil RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Metabase | 256m | 7.80 → 7.84 | 7.85 → 7.81 | 342 → 336 | 344 → 338 |
+| Metabase | 384m | 7.17 → 7.05 | 7.14 → 7.26 | 406 → 402 | 411 → 406 |
+| data.json | 256m | 1.24 → 1.24 | 1.25 → 1.26 | 174 → 176 | 179 → 182 |
+| data.json | 384m | 1.27 → 1.30 | 1.24 → 1.25 | 193 → 201 | 198 → 199 |

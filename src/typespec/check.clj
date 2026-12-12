@@ -6839,16 +6839,20 @@
               (when (and step (every? some? step))
                 (recur source (conj steps step))))))))))
 
+(defn- parameter-source [ctx params arity node]
+  (or (returned-parameter ctx params arity node)
+      (parameter-read ctx params arity node)))
+
 (defn- parameter-test [ctx params arity test]
-  (if-let [index (returned-parameter ctx params arity test)]
-    {:subject index}
+  (if-let [source (parameter-source ctx params arity test)]
+    {:subject source}
     (when (and (= :list (:op test)) (= 2 (count (:children test))))
       (let [head (stable-proof-head ctx test)]
         (when-let [plan (or (guards/unary-type-test head)
                             (when (= head 'clojure.core/integer?) [:integer]))]
           (when (stable-collection-callable? ctx head)
-            (when-let [index (returned-parameter ctx params arity (second (:children test)))]
-              {:subject index :plan plan})))))))
+            (when-let [source (parameter-source ctx params arity (second (:children test)))]
+              {:subject source :plan plan})))))))
 
 (defn- parameter-binding-test [ctx params arity head bindings]
   (let [[binding init] (:children bindings)
@@ -6858,8 +6862,7 @@
                (= :sym (:op binding)) (simple-symbol? (:val binding))
                (empty? (:directives binding)) (not (env/tag-node binding))
                (or (not some?) (stable-proof-var? (:env ctx) 'clojure.core/nil?)))
-      (when-let [subject (or (returned-parameter ctx params arity init)
-                             (parameter-read ctx params arity init))]
+      (when-let [subject (parameter-source ctx params arity init)]
         (cond-> {:subject subject :local (:val binding)}
           some? (assoc :plan [:nil false]))))))
 
@@ -6870,11 +6873,11 @@
     (when (and (= 1 (count body)) (= :list (:op form)) (<= 3 (count (:children form)) 9)
                (stable-proof-var? (:env ctx) sym))
       (let [head (stable-proof-head ctx form)
-            inverted? (= 'clojure.core/if-not head)
-            operand #(parameter-operand ctx params arity %)]
+            inverted? (#{'clojure.core/if-not 'clojure.core/when-not} head)
+            operand #(or (parameter-operand ctx params arity %) (parameter-read ctx params arity %))]
         (cond
           (#{'clojure.core/and 'clojure.core/or} head)
-          (let [operands (mapv #(or (operand %) (parameter-read ctx params arity %)) (args-of form))]
+          (let [operands (mapv operand (args-of form))]
             (when (every? some? operands)
               {:op :parameter-result :guard :logical :operator sym
                :and? (= 'clojure.core/and head) :operands operands
@@ -6884,19 +6887,21 @@
           (let [[_ test then else] (:children form)
                 condition (cond
                             (or (= 'clojure.core/if head)
-                                (and inverted? (stable-proof-var? (:env ctx) 'clojure.core/not)))
+                                (and (= 'clojure.core/if-not head) (stable-proof-var? (:env ctx) 'clojure.core/not))
+                                (and (not else) (#{'clojure.core/when 'clojure.core/when-not} head)))
                             (parameter-test ctx params arity test)
 
                             (or (#{'clojure.core/if-let 'clojure.core/if-some} head)
                                 (and (not else) (#{'clojure.core/when-let 'clojure.core/when-some} head)))
                             (parameter-binding-test ctx params arity head test))]
             (when condition
-              ;; In the else branch a shadowed parameter is visible again.
-              (let [yes (if (and (:local condition) (= :sym (:op then))
-                                 (= (:local condition) (:val then)))
-                          (when (and (empty? (:directives then)) (not (env/tag-node then)))
-                            (:subject condition))
-                          (operand then))
+              ;; A local may shadow a parameter or even get. Don't resolve
+              ;; lookups in that scope using the outer environment.
+              (let [yes (cond
+                          (not (:local condition)) (operand then)
+                          (and (= :sym (:op then)) (= (:local condition) (:val then)))
+                          (when (and (empty? (:directives then)) (not (env/tag-node then))) :bound)
+                          :else (parameter-operand ctx params arity then))
                     no (if else (operand else) t/nil-t)]
                 (when (and yes no)
                   (assoc (dissoc condition :local) :op :parameter-result :guard :choice :operator sym
@@ -15996,9 +16001,10 @@
           branch (fn [operand part]
                    (cond
                      (= t/never part) t/never
-                     (= subject operand) part
-                     (integer? operand) (nth args operand)
-                     :else operand))]
+                     ;; Only the binding or a direct parameter denotes the
+                     ;; tested value. A repeated lookup is a separate read.
+                     (or (= :bound operand) (and (integer? operand) (= subject operand))) part
+                     :else (choice-value ctx operand args)))]
       (t/with-assumption (t/union (branch positive yes) (branch negative no))
                          (t/assumption test)))
     fallback))
@@ -26407,7 +26413,7 @@
                           {:key key
                            :known? (or (some? key) (= :nil (:t key-type)))
                            :key-type key-type
-                           :value-type (dissoc (check-key-value! ctx key vnode value-type) :fresh)}))
+                           :value-type (stored-value (check-key-value! ctx key vnode value-type))}))
                       pairs static-keys (partition 2 types))
         known (filterv :known? entries)
         dynamic (remove :known? entries)
@@ -26518,7 +26524,7 @@
                                                (contains? (:key-nss (:env ctx)) (namespace kk))
                                                (or (:strict (:opts ctx)) (similar kk (keys (:specs (:env ctx))))))
                                       (report! ctx k "TSP2304" (str "no spec for " kk (hint-suffix kk (keys (:specs (:env ctx)))))))
-                                    [kk (dissoc vty :fresh)]))
+                                    [kk (stored-value vty)]))
                                 pairs static-keys)]
                (if (some #{t/never} (map second fields))
                  t/never

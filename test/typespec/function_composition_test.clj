@@ -1887,3 +1887,55 @@
 (with-redefs [get (constantly :bad)] (inc (changed {:v 1})))
 (inc (noisy {:v :bad}))"]
     (is (= ["TSP210-01" "TSP210-01" "TSP210-01"] (codes (checked source))))))
+
+(deftest field-tests-and-branch-lookups-use-the-callers-arguments
+  (let [lib (parse/parse-string "lib.clj" "(ns lib)
+(defn choose [r] (if (:flag r) (:a r) (:b r)))
+(defn prefer [r] (if-not (nil? (get r :a)) (get r :a) 0))
+(defn suffix [r k] (if (integer? (get r k)) (get r k) (:default r)))
+(defn enabled [r] (when (get-in r [:settings :enabled]) (-> r :settings :v)))
+(defn absent [r] (when-not (:off r) (:v r)))
+(defn either [p r] (if p (:x r) (:y r)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [lib :as l]))
+(inc (l/choose {:flag 0 :a 1 :b :bad}))
+(inc (l/choose {:flag nil :a 1 :b :bad}))
+(inc (l/choose {:flag false :a :bad :b 2}))
+(inc (l/choose {:flag 0 :a :bad :b 2}))
+(inc (apply l/prefer [{:a nil}]))
+(inc (apply l/prefer [{:a false}]))
+((comp inc l/suffix) {:a false :default 1} :a)
+((comp inc l/suffix) {:a false :default :bad} :a)
+(inc ((partial l/suffix {:a 1 :default :bad}) :a))
+(inc ((partial l/suffix {:a nil :default :bad}) :a))
+(inc (l/enabled {:settings {:enabled true :v 1}}))
+(inc (l/enabled {:settings {:enabled false :v 1}}))
+(inc (l/absent {:off nil :v 1}))
+(inc (l/absent {:off true :v 1}))
+(inc (l/either true {:x 1 :y :bad}))
+(inc (l/either false {:x 1 :y :bad}))")]
+    (doseq [files [[lib client] [client lib]] strict? [false true]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil strict?}))]
+        (is (= [[3 "TSP2345"] [5 "TSP2345"] [7 "TSP2345"] [9 "TSP2345"] [11 "TSP2345"]
+                [13 "TSP2531"] [15 "TSP2531"] [17 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))
+
+(deftest field-choices-respect-shadowing-and-extra-body-forms
+  (let [source "(defn shadow [get r] (if (get r :a) (:a r) (:b r)))
+(defn hide [r] (if-let [r (:child r)] (:a r) 1))
+(defn many [r] (when (:flag r) (:a r) (:b r)))
+(defn changed [r] (if (:flag r) (get r :a) 0))
+(inc (shadow (constantly false) {:a :bad :b 1}))
+(inc (hide {:child {:a 1} :a :bad}))
+(inc (many {:flag true :a :bad :b 1}))
+(with-redefs [get (constantly 1)] (inc (changed {:flag true :a :bad})))"]
+    (is (= (repeat 4 "TSP210-01") (codes (checked source))))))
+
+(deftest nested-map-literals-are-not-integers
+  (let [source "(defn choose [r] (if (integer? (:v r)) (:v r) (:fallback r)))
+(inc (choose {:v {} :fallback 1}))
+(inc (choose {:v {} :fallback :bad}))
+(let [k :v] (inc (choose {k {} :fallback 1})))
+(let [k :v] (inc (choose {k {} :fallback :bad})))"
+        issues (:diagnostics (checked source))]
+    (is (= [[4 "TSP2345"] [6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))

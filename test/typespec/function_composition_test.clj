@@ -1282,3 +1282,45 @@
     (is (= [9 13] (mapv (comp :col :pos) (rows 6))))
     (is (nil? (rows 7)))
     (is (= [17 23] (mapv (comp :col :pos) (rows 8))))))
+
+(deftest stable-combinators-preserve-projections-and-captures-across-files
+  (let [provider (parse/parse-string "provider.clj" "(ns provider)
+(def source-node (comp :table :lhs))
+(def add-slot (partial assoc {} :n))
+(def bump-count (clojure.core/comp clojure.core/inc count))
+(def suffix (partial subs \"hello\"))
+(def section (partial get {:id 1 :name \"a\"}))
+(def fallback (partial :key {}))")
+        client (parse/parse-string "client.clj" "(ns client (:require [provider :as p]))
+(inc (p/source-node {:lhs {:table 1}}))
+(inc (:n (p/add-slot 2)))
+(inc (p/bump-count [1 2]))
+(subs (p/suffix 1) 0)
+(inc (p/section :id))
+(inc (p/fallback 2))
+(inc (apply p/source-node [{:lhs {:table \"a\"}}]))
+(inc (:n (p/add-slot \"x\")))
+(subs (p/bump-count [1 2]) 0)
+(p/suffix :kw)
+(inc (p/section :name))
+(inc (p/fallback \"bad\"))
+(p/suffix)")]
+    (doseq [files [[client provider] [provider client]] strict? [false true]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil strict?}))]
+        (is (= [[8 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"]
+                [12 "TSP2345"] [13 "TSP2345"] [14 "TSP2554"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+        (is (every? #(= "client.clj" (:file %)) issues))
+        (is (= 11 (get-in issues [3 :pos :col])))))))
+
+(deftest unstable-combinators-cannot-prove-a-call
+  (let [issues (:diagnostics (checked "(def f (comp inc count)) (with-redefs [count str] (subs (f []) 0))"))]
+    (is (= [[18 "TSP210-01"] [57 "TSP210-01"]] (mapv (juxt (comp :col :pos) :code) issues))))
+  (doseq [source ["(def ^:dynamic *f* (comp inc count)) (subs (*f* []) 0)"
+                  "(def f (partial + 1)) (def f str) (subs (f 2) 0)"
+                  "(def f (partial + 1)) (with-redefs [+ str] (subs (f 2) 0))"
+                  "(def f (partial + 1)) (with-redefs [partial str] (subs (f 2) 0))"
+                  "(def f (partial subs \"abc\")) (with-redefs [subs count] (inc (f 2)))"
+                  "(def f (comp inc count)) (with-redefs [comp str] (subs (f []) 0))"
+                  "(def f (partial + (rand-int 1))) (subs (f 1) 0)"]]
+    (is (= ["TSP210-01"] (codes (checked source))) source)))

@@ -887,17 +887,23 @@
                      (mapcat #(literal-var-names file (first %)) (partition 2 (:children target))))
     nil))
 
-(defn- fnil-initializer [file node]
-  (when (and (= :list (:op node)) (<= 3 (count (:children node)) 5)
+(defn- combinator-initializer [file node]
+  (when (and (= :list (:op node)) (<= 3 (count (:children node)))
              (empty? (:directives node)) (not (tag-node node)))
-    (let [[head callback & defaults] (:children node)]
-      (when (and (= :sym (:op head)) (= :sym (:op callback))
-                 (= 'fnil (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (:val head)))
-                 (every? #(and (empty? (:directives %)) (not (tag-node %))) (:children node))
-                 (every? #(or (literal-constant? %)
-                              (and (= :sym (:op %)) (qualified-symbol? (:val %))
-                                   (#{"MIN_VALUE" "MAX_VALUE"} (name (:val %))))) defaults))
-        {:file file :node node}))))
+    (let [[head callback & args] (:children node)
+          op (when (= :sym (:op head))
+               (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (:val head)))]
+      ;; Resolve callbacks against the complete namespace index at use time.
+      (when (and (case op
+                   comp (every? #(#{:sym :kw} (:op %)) (rest (:children node)))
+                   partial (and (#{:sym :kw} (:op callback)) (every? literal-constant? args))
+                   fnil (and (= :sym (:op callback)) (<= (count args) 3)
+                             (every? #(or (literal-constant? %)
+                                          (and (= :sym (:op %)) (qualified-symbol? (:val %))
+                                               (#{"MIN_VALUE" "MAX_VALUE"} (name (:val %))))) args))
+                   false)
+                 (every? #(and (empty? (:directives %)) (not (tag-node %))) (:children node)))
+        {:file file :node node :operator (symbol "clojure.core" (name op))}))))
 
 (defn- scalar-conversion-initializer [file initializer]
   (when (and (= :list (:op initializer)) (= 2 (count (:children initializer)))
@@ -975,7 +981,7 @@
                   hinted-function (when data-initializer (hinted-var-function file target))
                   hint (when (and data-initializer (not hinted-function)) (hint-type file target))
                   nondynamic-root? (and data-initializer (not (dynamic-var? target)))
-                  fnil-root (when nondynamic-root? (fnil-initializer file value))
+                  combinator-root (when nondynamic-root? (combinator-initializer file value))
                   conversion (when nondynamic-root? (scalar-conversion-initializer file value))
                   constant (when data-initializer (constant-initializer file target value conversion))
                   literal-root (when (and nondynamic-root? (not constant))
@@ -1004,7 +1010,7 @@
                                        (empty? (:directives value)) (not (raw-tag-node value)))
                                   (assoc-in [:hint :java-initializer] {:node value :file file})
                                   constant (assoc :constant constant)
-                                  fnil-root (assoc :fnil-initializer fnil-root)
+                                  combinator-root (assoc :combinator-initializer combinator-root)
                                   literal-root (assoc :literal-root literal-root)
                                   collection-initializer (assoc :collection-initializer collection-initializer)
                                   set-root (assoc :set-root set-root)

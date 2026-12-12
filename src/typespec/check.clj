@@ -6128,16 +6128,25 @@
            type (dissoc (quietly context node) :fresh)]
        (cond-> type literal? (vary-meta assoc ::known-map-fields true))))))
 
-(defn- fnil-root-type [ctx sym {:keys [file node] :as initializer}]
+(defn- combinator-root-type [ctx sym {:keys [file node operator] :as initializer}]
   (let [context {:env (:env ctx) :file file :locals {} :opts (:opts ctx)}
-        [head callback & defaults] (:children node)
-        target (guard-symbol context callback)]
-    (when (and (= 'clojure.core/fnil (guard-symbol context head))
-               (= "clojure.core" (some-> target namespace))
-               (every? #(stable-collection-callable? ctx %) ['clojure.core/fnil 'clojure.core/apply target])
-               (every? #(or (not= :sym (:op %))
-                            (#{"java.lang.Long" "java.lang.Integer" "java.lang.Byte" "java.lang.Short"}
-                             (java-static? context (:val %)))) defaults))
+        [head callback & args] (:children node)
+        stable-stage? (fn [stage]
+                        (or (= :kw (:op stage))
+                            (let [target (guard-symbol context stage)]
+                              (and (= "clojure.core" (some-> target namespace))
+                                   (stable-collection-callable? ctx target)))))]
+    (when (and (= operator (guard-symbol context head))
+               (stable-collection-callable? ctx operator)
+               (stable-collection-callable? ctx 'clojure.core/apply)
+               (stable-stage? callback)
+               (case operator
+                 clojure.core/comp (and (every? stable-stage? args)
+                                        (or (nil? (next args)) (stable-collection-callable? ctx 'clojure.core/list*)))
+                 clojure.core/partial (or (<= (count args) 3) (stable-collection-callable? ctx 'clojure.core/concat))
+                 clojure.core/fnil (every? #(or (not= :sym (:op %))
+                                                (#{"java.lang.Long" "java.lang.Integer" "java.lang.Byte" "java.lang.Short"}
+                                                 (java-static? context (:val %)))) args)))
       (initializer-type ctx sym initializer))))
 
 (defn- function-context [ctx {:keys [pfile bindings]}]
@@ -6738,7 +6747,7 @@
                            #(quietly {:env (:env ctx) :file file :opts (:opts ctx)
                                       :locals {} :load-time? true} node))
       (let [{:keys [constant hint hinted-function literal-root collection-initializer
-                    conversion-initializer regex-initializer fnil-initializer]}
+                    conversion-initializer regex-initializer combinator-initializer]}
             (env/unique-var-initializer (:env ctx) sym)
             rewritten? (get-in ctx [:env :var-declarations sym :root-may-change?])]
         (or (:type constant)
@@ -6761,8 +6770,8 @@
               (or literal-root
                   (when (and collection-initializer (env/stable-var-initializer (:env ctx) sym))
                     (initializer-type ctx sym collection-initializer))
-                  (when (and fnil-initializer (env/stable-var-initializer (:env ctx) sym))
-                    (fnil-root-type ctx sym fnil-initializer))
+                  (when (and combinator-initializer (env/stable-var-initializer (:env ctx) sym))
+                    (combinator-root-type ctx sym combinator-initializer))
                   (when conversion-initializer (initializer-type ctx sym conversion-initializer)))))))))
 
 (defn- why-of [ctx init ty]

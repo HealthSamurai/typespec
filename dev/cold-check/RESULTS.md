@@ -3855,3 +3855,13 @@ driver, repeat medians changed from 109 to 88 ms for the first document,
 were 988 → 933 ms, 3.17 → 3.13 s and 230 → 222 ms respectively. Peak
 RSS was within 7 MiB in each comparison. Decoded messages matched across
 JARs in every run. The classpath is read afresh for each request.
+
+### Source digests in editor session keys
+
+Compared with `5fc9a23`, streaming ordered path and SHA pairs into a
+digest brought the first Metabase document's 60-pull median from 62
+to 56 ms (ABBA). Seven-pull repeats changed from 94 to 76 ms for that
+document, 120 to 108 ms for the last and 19 to 17 ms for data.json.
+Median peak RSS stayed within 9 MiB. All decoded replies and the four
+CLI reports matched. This digest is local to the running editor process.
+Persistent incremental keys and baseline hashes are unchanged.

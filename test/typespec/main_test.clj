@@ -2375,3 +2375,21 @@
             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"request canceled" (request))))
           (reset! cp ["library-a"])
           (is (= original (request))))))))
+
+(deftest editor-session-keys-preserve-order-paths-and-field-boundaries
+  (with-redefs-fn
+    {#'incremental/cache-classloader? (constantly true)
+     #'incremental/classpath-inputs (constantly [])}
+    (fn []
+      (let [a {:file "src/α.clj" :sha256 "xyz"}
+            b {:file "src/β.clj" :sha256 "xyz"}
+            key-for #(incremental/diagnostic-session-key "." % {} {})
+            k (key-for [a b])]
+        (is (some? k))
+        (is (= k (key-for [(assoc a :text "ignored") b])))
+        (is (not= k (key-for [b a])))
+        (is (not= k (key-for [a a])))
+        (is (not= k (key-for [a (assoc b :sha256 "xyZ")])))
+        (is (not= k (key-for [a {:file "src/β.cljx" :sha256 "yz"}])))
+        (is (nil? (key-for [a (dissoc b :sha256)])))
+        (is (nil? (key-for [(assoc a :file (str/join (repeat 65536 "a")))])))))))

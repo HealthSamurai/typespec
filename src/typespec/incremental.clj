@@ -7,13 +7,13 @@
             [typespec.cancellation :as cancellation]
             [typespec.parse :as parse]
             [typespec.types :as t])
-  (:import [java.io BufferedReader BufferedWriter ByteArrayInputStream InputStreamReader OutputStreamWriter
+  (:import [java.io BufferedReader BufferedWriter ByteArrayInputStream DataOutputStream InputStreamReader OutputStream OutputStreamWriter
             PushbackReader UncheckedIOException]
            [java.nio.channels Channels WritableByteChannel]
            [java.nio.charset StandardCharsets]
            [java.nio.file FileVisitOption Files LinkOption OpenOption Path StandardCopyOption]
            [java.nio.file.attribute FileAttribute]
-           [java.security MessageDigest]
+           [java.security DigestOutputStream MessageDigest]
            [java.util HexFormat]
            [java.util.concurrent Callable ExecutionException FutureTask]
            [java.util.jar JarFile]))
@@ -90,6 +90,17 @@
     (with-prefetch "typespec-editor-classpath" (bound-fn [] (classpath-inputs)) prepare)
     (prepare nil)))
 
+(defn- editor-source-digest [inputs]
+  ;; Frame each path and hash separately in source order. writeUTF prefixes
+  ;; each field with its byte length. Oversized fields disable session reuse
+  ;; through the same IOException fallback as unreadable classpath entries.
+  (let [digest (MessageDigest/getInstance "SHA-256")]
+    (with-open [out (DataOutputStream. (DigestOutputStream. (OutputStream/nullOutputStream) digest))]
+      (doseq [{:keys [file sha256]} inputs]
+        (.writeUTF out file)
+        (.writeUTF out sha256)))
+    (.formatHex (HexFormat/of) (.digest digest))))
+
 (defn diagnostic-session-key
   "Identify a diagnostics pull within a single running server. The loaded
   checker and JDK stay fixed, but class files and JARs can change on disk."
@@ -98,7 +109,7 @@
   ([root inputs opts contracts prefetch]
    (when (and (cache-classloader?) (every? :sha256 inputs))
      (try
-       (baseline/fingerprint [(str root) (mapv (juxt :file :sha256) inputs)
+       (baseline/fingerprint [(str root) (editor-source-digest inputs)
                               (baseline/edn-string opts true)
                               (baseline/edn-string contracts true)
                               (if prefetch (prefetched prefetch) (classpath-inputs))])

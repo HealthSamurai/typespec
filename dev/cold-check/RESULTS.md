@@ -3898,3 +3898,18 @@ process at 256 MiB with NewRatio 4. This is cumulative allocation.
 | 384 MiB | 7.72 → 7.56 | 7.93 → 7.83 | 404 → 404 / 404 → 406 |
 
 The change reduced temporary allocations without a clear peak RSS benefit.
+
+### Editing a trailing expression in a late document
+
+Baseline `f6e6381`. Same seven-pull LSP ABBA and inputs as above. Appending
+an invalid call to the last source file, `xrays/transforms/specs.clj`,
+changed the median edit from 3.238 s to 0.945 s and peak RSS from 492 to
+459 MiB. First pull was 6.284 → 6.239 s, repeat 99 → 99 ms, undo 105 →
+113 ms. The first document and data.json skip this path. Their edits
+were 985 → 973 ms and 222 → 263 ms respectively.
+
+A second run compared ten documents, workspace diagnostics and 22 unsaved
+edits across two documents, including changed definitions, a shadowing
+binding and a reader failure. All replies matched and the workspace report
+was restored on close. Changes to function bodies still require the full
+prefix. All four CLI JSON reports and exit codes were unchanged.

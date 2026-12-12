@@ -2456,3 +2456,52 @@
         (Files/createSymbolicLink alias path attrs)
         (is (nil? (restore 4))))
       (finally (doseq [p [alias path root]] (Files/deleteIfExists p))))))
+
+(deftest editing-trailing-expressions-reuses-only-an-unchanged-project-prefix
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-earlier" (make-array FileAttribute 0))))
+        early (io/file root "src/a.clj")
+        target (io/file root "src/z.clj")
+        path (.getPath target)
+        base "(ns z (:require [a :as a]))\n(defn value [] 1)\n(inc (a/value))\n"
+        cache (atom nil)
+        opts (#'main/session-opts {::main/diagnostic-cache cache ::main/diagnostic-path path
+                                  ::main/capture-sources true ::check/diagnostics-only true})
+        cp (atom ["one"])
+        checked (atom [])
+        check-bodies @#'check/check-files-parallel!
+        pull (fn [text]
+               (reset! checked [])
+               (spit target text)
+               (mapv (juxt :file :code) (:diagnostics (main/run-check root nil opts))))
+        parallel? (> (.availableProcessors (Runtime/getRuntime)) 1)]
+    (try
+      (io/make-parents early)
+      (spit early "(ns a (:require [z :as z])) (defn value [] 2) (inc (z/value))")
+      (doseq [i (range 62)]
+        (spit (io/file root (str "src/m" i ".clj")) (str "(ns m" i ")")))
+      (with-redefs-fn {#'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (fn [] @cp)
+                       #'check/check-files-parallel! (fn [files env opts-for]
+                                                      (swap! checked into (map :file files))
+                                                      (check-bodies files env opts-for))}
+        (fn []
+          (is (empty? (pull base)))
+          (is (= 64 (count @checked)))
+          (is (= [["src/z.clj" "TSP2345"]] (pull (str base "(inc (:x {:x \"bad\"}))"))))
+          (when parallel? (is (= [path] @checked)))
+          (is (empty? (pull (str base "(inc (get {:x 1} :x))"))))
+          (when parallel? (is (= [path] @checked)))
+          (let [changed (str/replace base "[] 1" "[] :x")]
+            (is (= [["src/a.clj" "TSP2345"]] (pull changed)))
+            (is (= 64 (count @checked)))
+            (is (= [["src/a.clj" "TSP2345"]] (pull (str changed "(inc 1)"))))
+            (when parallel? (is (= [path] @checked)))
+            (is (= [["src/a.clj" "TSP2345"]] (pull (str changed "(a/value)"))))
+            (is (= 64 (count @checked))))
+          (spit early "(ns a) (defn value [] :wrong)")
+          (is (= [["src/z.clj" "TSP2345"]] (pull base)))
+          (is (= 64 (count @checked)))
+          (reset! cp ["two"])
+          (is (= [["src/z.clj" "TSP2345"]] (pull (str base "(inc 2)"))))
+          (is (= 64 (count @checked)))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

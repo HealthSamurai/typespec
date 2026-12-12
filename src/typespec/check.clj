@@ -26588,6 +26588,65 @@
         (binding [*out* *err*] (println "Sequential fallback forms:" @fallback-count)))
       (finally (.shutdownNow pool)))))
 
+(def ^:private expression-operators
+  '#{+ - * / inc dec max min quot rem mod = not= < <= > >= str subs name namespace
+     first second last rest next seq count empty? not-empty nth get get-in contains?
+     vector list hash-map hash-set assoc dissoc conj disj cons concat into vec set
+     boolean not some? nil? integer? number? string? keyword? symbol? map? vector? set?})
+
+(defn- standalone-expression? [ctx form depth]
+  ;; These expressions cannot introduce declarations, expand user macros
+  ;; or rebind Vars. Require plain syntax even inside literal collections.
+  (and (pos? depth) (empty? (:directives form)) (empty? (:meta form))
+       (case (:op form)
+         (:str :kw :num :bool :nil) true
+         (:map :vector :set) (every? #(standalone-expression? ctx % (dec depth)) (:children form))
+         :list (let [[head & args] (:children form)
+                     op (stable-proof-head ctx form)]
+                 (and (empty? (:meta head))
+                      (or (and (= :kw (:op head)) (literal-node? head))
+                          (and op (= "clojure.core" (namespace op))
+                               (not (contains? (:macros (:env ctx)) op))
+                               (expression-operators (symbol (name op)))))
+                      (every? #(standalone-expression? ctx % (dec depth)) args)))
+         false)))
+
+(defn- editor-declarations [env file]
+  (let [ctx {:env env :file file :locals {}}]
+    (update file :forms
+            (fn [forms]
+              (loop [forms forms]
+                (if (and (seq forms) (standalone-expression? ctx (peek forms) 24))
+                  (recur (pop forms))
+                  forms))))))
+
+(defn- check-document-last! [files env opts-for {:keys [key source previous result]}]
+  ;; Only the selected source is omitted from key. Compare its original
+  ;; reader tree, including declaration positions, before replaying earlier
+  ;; bodies. Guard checks, private inputs and multimethods run on every edit.
+  (let [target (peek files)
+        declarations (editor-declarations env source)
+        private-inputs (::private-argument-inputs env)
+        start (count @*diags*)
+        initial [@*rets* @*trust*]]
+    (if (and (= key (:key previous))
+             (same-return? declarations (:declarations previous))
+             (same-return? initial (:initial previous))
+             (same-return? private-inputs (:private-inputs previous)))
+      (do
+        (reset! *rets* (:returns previous))
+        (swap! *diags* into (:diagnostics previous))
+        (reset! *trust* (:trust previous))
+        (vreset! result previous))
+      (do
+        (check-files-parallel! (pop files) env opts-for)
+        (when (and (<= (count @*rets*) 8192) (<= (count @*diags*) 12000))
+          (vreset! result {:key key :declarations declarations :initial initial
+                           :private-inputs private-inputs :returns @*rets*
+                           :diagnostics (subvec @*diags* start)
+                           :trust @*trust*}))))
+    (check-files-parallel! [target] env opts-for)))
+
 (defn- check-editor-prefix! [files env scoped-opts target]
   ;; Earlier bodies can publish inferred returns used by the selected form.
   ;; Replay those in source order before enabling observations on the caller.
@@ -26623,7 +26682,9 @@
 (defn- check-files-with-class-resolutions
   [files opts]
   (cancellation/checkpoint!)
-  (let [dependency-files (::dependency-files opts)
+  (let [prefix (::editor-prefix opts)
+        opts (dissoc opts ::editor-prefix)
+        dependency-files (::dependency-files opts)
         dependency-paths (into #{} (map :file) dependency-files)
         dependency-site? (comp dependency-paths :file)
         source-files (env/expand-wildcard-refers (if (seq dependency-files) (into (vec files) dependency-files) files))
@@ -26752,7 +26813,9 @@
       (if (and (::parallel-bodies opts) (>= (count body-inputs) 32)
                (not (or cache effects? type-query *types* *var-uses* coverage/*state*)))
         (binding [*parallel-special-dispatch* true]
-          (check-files-parallel! body-inputs env scoped-opts))
+          (if (and prefix (not scope) (= (get-in prefix [:source :file]) (:file (last body-inputs))))
+            (check-document-last! (vec body-inputs) env scoped-opts prefix)
+            (check-files-parallel! body-inputs env scoped-opts)))
         (let [selected (if body-files (filter #(contains? body-files (:file %)) body-inputs) body-inputs)
               remaining (if (and (<= 33 (count body-files)) (:file type-query)
                                  (not (or cache (::capture-references opts) *var-uses* coverage/*state*)))

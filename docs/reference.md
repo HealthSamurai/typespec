@@ -917,6 +917,17 @@ can stop checking bodies after the requested file. It still reads all files
 and indexes declarations and private call sites across the project. Workspace
 pulls and requests for related documents use a complete check. A later
 request outside the checked range triggers a new check.
+
+For a document at position 64 or later, the server can also reuse earlier
+body checks while editing a trailing standalone expression. For example,
+changing `(inc 1)` to `(inc "bad")` after the last definition still checks
+the entire edited file. Typespec compares the original declarations and
+their locations, checks the other files and project inputs, and rebuilds
+the environment and guard proofs. This optimization covers literals,
+literal collections and selected core operations. Changes to definitions,
+custom calls or directives in that suffix normally require rechecking
+earlier bodies. Only one bounded set of earlier results is retained.
+
 Adjacent diagnostic pulls already in the request queue share one project
 check before the next buffer change. The server can also reuse the last
 diagnostics in memory across separate pulls. It rechecks the contents of

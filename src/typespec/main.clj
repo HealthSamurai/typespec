@@ -586,6 +586,16 @@
                                        (not (effects/active? files cfg)))
                               (editor-body-files inputs (assoc cfg :extern-contracts contracts)
                                                  type-file dependency-scan-cache))
+              checked-count (or diagnostic-limit (count files))
+              prefix (when (and document-pull? classpath-prefetch (not saved) (<= 64 checked-count))
+                       (let [index (dec checked-count)
+                             source (nth files index)]
+                         (when (and (= diagnostic-path (:file source)) (vector? (:forms source)))
+                           (let [others (assoc-in inputs [index :sha256] "")]
+                             (when-let [key (incremental/diagnostic-session-key
+                                             root others cache-opts contracts classpath-prefetch)]
+                               {:key key :source source :previous (:prefix previous-report)
+                                :result (volatile! nil)})))))
               checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                                  (and (or cli-report? diagnostic-cache)
                                                       (not incremental?) (::check/diagnostics-only cfg)
@@ -597,6 +607,7 @@
                                                  (and (or editor-query? session-key) load-time-index-cache)
                                                  (assoc ::env/load-time-index-cache load-time-index-cache)
                                                  diagnostic-limit (assoc ::check/diagnostic-limit diagnostic-limit)
+                                                 prefix (assoc ::check/editor-prefix prefix)
                                                  focused-files (assoc ::check/body-files focused-files)
                                                  cache (assoc ::check/body-cache
                                                               (select-keys cache [:keys :previous :previous-guard-results]))
@@ -676,7 +687,8 @@
                                                         completion-cache [::completion-fields]
                                                         :else [:diagnostics])))]
             (let [entry (cond-> {:key session-key :report report}
-                          diagnostic-limit (assoc :limit diagnostic-limit))
+                          diagnostic-limit (assoc :limit diagnostic-limit)
+                          (and prefix @(:result prefix)) (assoc :prefix @(:result prefix)))
                   history (when document-pull?
                             (remember-document (:history previous-report) diagnostic-path (rel diagnostic-path) entry))]
               (reset! session-cache (cond-> entry history (assoc :history history))))))

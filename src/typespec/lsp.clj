@@ -107,6 +107,7 @@
    :textDocumentSync {:openClose true :change 2}
    :hoverProvider true
    :signatureHelpProvider {}
+   :completionProvider {}
    :definitionProvider true
    :referencesProvider true
    :documentSymbolProvider true
@@ -329,11 +330,16 @@
         range (assoc :range range)))))
 
 (defn- document-result [{:keys [root documents hierarchical-symbols? hover-refinements? label-offsets?]}
-                        {:keys [inspect symbols references signature-help]} method params]
+                        {:keys [inspect symbols references signature-help completion]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
       "textDocument/codeAction" (quickfixes uri (get documents path) (get params "context"))
+
+      "textDocument/completion"
+      (let [[line col] (source-position (get params "position"))]
+        (when (and completion (contains? documents path))
+          (completion root (document-snapshots documents) path line col)))
 
       "textDocument/signatureHelp"
       (let [[line col] (source-position (get params "position"))]
@@ -415,7 +421,7 @@
         [state (response id (workspace-result state (:workspace-symbols opts) params))]
 
         (or (#{"textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"
-               "textDocument/signatureHelp"} method)
+               "textDocument/signatureHelp" "textDocument/completion"} method)
             (and (:quickfix? state) (= "textDocument/codeAction" method)))
         [state (response id (document-result state opts method params))]
 

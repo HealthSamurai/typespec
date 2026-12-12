@@ -50,6 +50,11 @@
                            (Character/isLowSurrogate (.charAt text index)))))
         index))))
 
+(defn source-offset
+  "Return the UTF-16 offset at a one-based source position, or nil outside the document."
+  [text row col]
+  (offset text (lines text row) [row col] false))
+
 (defn- edit-span [source positions {:keys [range text]} clamp-column?]
   (let [start (offset source positions (:start range) clamp-column?)
         end (offset source positions (:end range) clamp-column?)]

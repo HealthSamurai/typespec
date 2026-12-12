@@ -760,6 +760,14 @@ server over standard input and output. Configure the editor to launch
 `java -jar /path/to/typespec.jar lsp`. It uses one workspace root, tracks
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, find references, a symbol outline, and document diagnostics.
+Request completion after the colon in `(: user)`, `(get user :)` or
+`(get-in state [:user :])` in an open document. Typespec offers known
+keyword fields of the receiver, showing their types and whether they are
+required. Keys present in just some branches of a union are optional.
+Use `::alias/` to filter qualified keys by a namespace alias. Selecting a
+field replaces the keyword at the cursor. Completion can temporarily close
+open delimiters without changing the document or its diagnostics.
+
 Use the editor's **Show Signature Help** command inside a call in an open
 buffer. Typespec lists the available signatures and highlights the current
 parameter. For example, in `(-> "abc" (subs 1))` the cursor on `1` selects

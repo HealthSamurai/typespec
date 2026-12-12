@@ -13,6 +13,7 @@
             [typespec.parallel :as parallel]
             [typespec.sarif :as sarif]
             [typespec.signature-help :as signature-help]
+            [typespec.key-completion :as key-completion]
             [typespec.types :as t]
             [typespec.check :as check]
             [typespec.env :as env]
@@ -1423,6 +1424,22 @@
   (diagnostic-json (cond-> d
                      (:unknown-origin d) (assoc :related (diagnostic-notes d)))))
 
+(defn- editor-key-completion [session root paths buffers file line column]
+  (when-let [{:keys [text row col] :as query}
+             (key-completion/query (get-in buffers [file :text]) line column)]
+    (let [text (or (signature-help/close-open-forms text) text)
+          buffer (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8))
+          {:keys [source hash diagnostic]} (read-check-input file buffer nil
+                                                              {:hash? true :recover? true :partial-files #{file}})]
+      (when (and source (key-completion/at-keyword? (:forms source) row col))
+        ;; A placeholder key must never leak into ordinary buffer diagnostics.
+        (let [parsed (cond-> @(::parsed-sources session)
+                       (not diagnostic) (assoc file {:source source :hash hash}))
+              opts (assoc session ::parsed-sources (atom parsed) ::source-buffers (assoc buffers file buffer)
+                          ::editor-query true ::type-location {:file file :row row :col col ::check/key-completion true})
+              result (run-check root paths opts)]
+          (key-completion/items (:env result) source (::check/key-sources result) query))))))
+
 (defn- editor-signature [session root paths buffers file row col offsets?]
   (loop [session session buffers buffers recover? true]
     (let [parsed (::parsed-sources session)
@@ -1460,6 +1477,8 @@
                  :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
+                 :completion (fn [root buffers file row col]
+                               (editor-key-completion session root paths buffers file row col))
                  :signature-help (fn [root buffers file row col offsets?]
                                    (editor-signature signature-session root paths buffers file row col offsets?))
                  :references (fn [root buffers file row column include-declaration?]

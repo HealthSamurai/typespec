@@ -40,6 +40,7 @@
 (def ^:dynamic ^:private *definitions* nil)
 (def ^:dynamic ^:private *reference-sites* nil)
 (def ^:dynamic ^:private *callables* nil)
+(def ^:dynamic ^:private *key-sources* nil)
 (def ^:dynamic *var-uses* nil)
 (def ^:dynamic *spec-uses* nil)
 (def ^:dynamic *ignores* nil)
@@ -421,9 +422,14 @@
            (combine-key-lookups ty path? (map #(key-lookup-entry ctx % k path? site spec loose) present))
            (lookup-without-member path?)))))))
 
+(declare ^:private selected-editor-node?)
+
 (defn- key-info
   "{:type :optional? :declared?} for reading key k from a value of type ty; reports unknown keys at node."
   [ctx ty k node & [path? unknown-default?]]
+  (when (and *key-sources* (= :kw (:op node)) (selected-editor-node? ctx node))
+    (let [env (:env ctx)]
+      (vswap! *key-sources* into (map #(source-record-shape env %) (t/read-members env ty)))))
   (let [env (:env ctx)
         {:keys [status type unchecked-presence?]} (lookup-key ctx ty k path? (when-not unknown-default? node))
         spec-keys (keys (:specs env))]
@@ -918,8 +924,6 @@
       (apply report! ctx node code msg (mapcat identity extra)))))
 
 ;; ---- locals and narrowing ----
-
-(declare ^:private selected-editor-node?)
 
 (defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration]}]
   (when (and *reference-sites* declaration (selected-editor-node? ctx declaration))
@@ -25790,6 +25794,7 @@
               *definitions* (when (and type-query (::capture-definitions opts)) (atom #{}))
               *reference-sites* (when (and type-query (:file type-query) (::capture-references opts) (not spec-references?))
                                   (volatile! {:targets #{} :uses {}}))
+              *key-sources* (when (::key-completion type-query) (volatile! #{}))
               *callables* (when (and type-query (::capture-callables opts)) (volatile! #{}))
               *var-uses* (when (:track-uses opts) (atom #{}))
               *spec-uses* (when (:track-uses opts) (atom #{}))
@@ -25871,6 +25876,7 @@
                                                                      (::include-reference-declaration opts)))
           *reference-sites* (assoc ::references (editor-reference-result env type-query @*reference-sites*
                                                                          (::include-reference-declaration opts)))
+          *key-sources* (assoc ::key-sources @*key-sources*)
           (and *callables* (= 1 (count @*callables*))) (assoc ::callable (first @*callables*))
           (pos? suppressed) (assoc :suppressed-warnings suppressed)
           effect-result (assoc :effects (if (seq dependency-paths)

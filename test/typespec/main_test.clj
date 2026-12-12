@@ -781,6 +781,65 @@
 (defn- lsp-frame [^String text]
   (str "Content-Length: " (alength (.getBytes text StandardCharsets/UTF_8)) "\r\n\r\n" text))
 
+(deftest language-server-completes-observed-map-keys-in-open-buffers
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-keys" (make-array FileAttribute 0))))
+        api (io/file root "src/api.clj")
+        uri (str (.toUri (.toPath (io/file root "src/example.clj"))))
+        samples ["(defn f {:t/sig '[::a/user :-> any?]} [u] (:| u))"
+                 "(defn f {:t/sig '[::a/state :-> any?]} [s] (get-in s [:user :|]))"
+                 "(defn f {:t/sig '[::a/state :-> any?]} [s] (get s ::a/|))"
+                 "(let [m {:id 42}] (get m :|"
+                 "(str \"😀\" (get {:name 1 :id 2} :n|a))"
+                 "(get (if test {:x 1} {:y 2}) :|)"
+                 "(defn f [x] (:| x))" "(get 1 :|)" "(get {:id 2} :zz|)"
+                 "(let [get str] (get {:a 1} :|))" "'(:| {:id 1})" "(get {:a 1} \":|\")"
+                 "; (get {:a 1} :|)" "(get {:new 1} :|)"]
+        messages (concat
+                  [{:id "init" :method "initialize" :params {:capabilities {}}}
+                   {:method "textDocument/didOpen" :params {:textDocument {:uri uri :version 0 :text ""}}}]
+                  (mapcat (fn [i sample]
+                            [{:method "textDocument/didChange"
+                              :params {:textDocument {:uri uri :version (inc i)}
+                                       :contentChanges [{:text (str "(ns example (:require [api :as a]))\r\n"
+                                                                    (str/replace sample "|" ""))}]}}
+                             {:id i :method "textDocument/completion"
+                              :params {:textDocument {:uri uri} :position {:line 1 :character (str/index-of sample "|")}}}])
+                          (range) samples)
+                  [{:id "diag" :method "textDocument/diagnostic" :params {:textDocument {:uri uri}}}
+                   {:id "end" :method "shutdown"} {:method "exit"}])
+        wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0"))) messages))
+        input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+        output (ByteArrayOutputStream.)]
+    (try
+      (io/make-parents api)
+      (spit api "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::id int?)
+(s/def ::name string?)
+(s/def ::user (s/keys :req-un [::id] :opt-un [::name]))
+(s/def ::state (s/keys :req-un [::user] :req [::id]))")
+      (is (= 0 (#'main/lsp! (str root) nil {} true input output)))
+      (let [replies (into {} (map (fn [frame]
+                                    (let [reply (json/read-str frame :key-fn keyword)]
+                                      (is (contains? reply :result) (pr-str reply))
+                                      [(:id reply) (:result reply)])))
+                          (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))
+            labels #(mapv :label (replies %))
+            start (str/index-of (samples 4) ":n|")]
+        (is (= {} (get-in replies ["init" :capabilities :completionProvider])))
+        (is (= [":id" ":name"] (labels 0) (labels 1)))
+        (is (= ["required · int?" "optional · string?"] (mapv :detail (replies 0))))
+        (is (= ["::a/id"] (labels 2)))
+        (is (= [":id"] (labels 3)))
+        (is (= [":name"] (labels 4)))
+        (is (= {:newText ":name" :range {:start {:line 1 :character start} :end {:line 1 :character (+ start 3)}}}
+               (get-in replies [4 0 :textEdit])))
+        (is (= [":x" ":y"] (labels 5)))
+        (is (every? #(str/starts-with? (:detail %) "optional") (replies 5)))
+        (doseq [i (range 6 13)] (is (empty? (replies i)) (samples i)))
+        (is (= [":new"] (labels 13)))
+        (is (= ["TSP9005"] (mapv :code (get-in replies ["diag" :items])))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest language-server-signature-help-selects-the-typed-call-and-parameter
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-signature" (make-array FileAttribute 0))))
         uri (str (.toUri (.toPath (io/file root "src/example.clj"))))

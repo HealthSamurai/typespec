@@ -68,7 +68,7 @@
          apply-body-preconditions check-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems boxed-java-value-type report-store-problem! bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          assoc-call dissoc-call constructed-map apply-arity! assoc-vector-value record-write-value
-         distinct-result checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
+         sort-result distinct-result checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
@@ -1072,6 +1072,9 @@
     ;; with-redefs names its Vars in source. A binding map can be opaque.
     (and (not (::opaque-root-redefs? ctx)) (stable-proof-var? env sym)
          (case sym
+           (clojure.core/sort clojure.core/sort-by)
+           (every? #(stable-proof-var? env %)
+                   '[clojure.core/sort clojure.core/seq clojure.core/to-array clojure.core/with-meta])
            (clojure.core/doall clojure.core/dorun)
            (every? #(stable-proof-var? env %)
                    '[clojure.core/dorun clojure.core/seq clojure.core/next clojure.core/pos? clojure.core/dec])
@@ -5054,8 +5057,16 @@
              [operator {:t :fn :arities [(assoc arity :params [t/seqable-type])
                                          (assoc arity :params [t/any t/seqable-type])]}])))
 
+(def ^:private sort-callables
+  (into {} (for [operator '[clojure.core/sort clojure.core/sort-by]
+                 :let [params (if (= operator 'clojure.core/sort-by) [t/any] [])
+                       arity {:ret {:t :coll :kind :seq :of t/unknown}
+                              :deferred-call {:op :sort :operator operator}}]]
+             [operator {:t :fn :arities [(assoc arity :params (conj params t/seqable-type))
+                                         (assoc arity :params (conj params t/any t/seqable-type))]}])))
+
 (def ^:private collection-callable-types
-  (into (merge partition-callable-types composed-sequence-readers realization-callables)
+  (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables)
    {'clojure.core/conj
    {:t :fn :arities [{:params [] :ret (length/with-bounds (t/tuple []) 0 0)}
                      {:params [t/any] :ret t/unknown :deferred-call {:op :conj}}
@@ -15095,6 +15106,9 @@
                       (t/with-assumption (get (:results descriptor) (:val input) (:fallback descriptor))
                                          (t/assumption input))
                       (:fallback descriptor)))
+    :sort (if (stable-collection-callable? ctx operator)
+            (sort-result ctx (symbol (name operator)) (vec (deferred-argument-nodes node args arg-nodes)) args)
+            t/unknown)
     :realize (realization-result ctx node operator (deferred-argument-nodes node args arg-nodes)
                                  (mapv #(eff ctx %) args))
     :composed-sequence (composed-sequence-result ctx (or (first arg-nodes) node) operator (first args))
@@ -19332,9 +19346,18 @@
             (when (or (= :all (:t member)) (seq (matching-arities member 2)))
               (assignable! ctx node result expected))))))))
 
-(defn- sort-result [ctx head args]
+(defn- sort-callback-type [ctx node supplied stable? called? inputs]
+  ;; Higher-order calls already evaluated each argument, possibly at a
+  ;; partial application site. Only direct calls have an inline body to type.
+  (cond
+    supplied supplied
+    (and stable? (not called?)) (infer-unused-callback ctx node)
+    :else (infer ctx node (when (and called? (callback-node? ctx node))
+                            (direct-callback-context inputs false)))))
+
+(defn- sort-result [ctx head args types]
   (let [source-node (peek args)
-        source (eff ctx (infer ctx source-node))
+        source (eff ctx (if types (last types) (infer ctx source-node)))
         sort-by? (= 'sort-by head)
         key-node (when sort-by? (first args))
         comparator-node (when (= (count args) (if sort-by? 3 2)) (nth args (if sort-by? 1 0)))
@@ -19350,11 +19373,7 @@
         comparing? (boolean (seq comparable))
         element (when comparing? (apply t/union (map #(elem-type ctx %) comparable)))
         key-type (when key-node
-                   (if (and stable? (not comparing?))
-                     (infer-unused-callback ctx key-node)
-                     (infer ctx key-node
-                            (when (and comparing? (callback-node? ctx key-node))
-                              (direct-callback-context [element] false)))))
+                   (sort-callback-type ctx key-node (first types) stable? comparing? [element]))
         compared (if (and key-node comparing? (not= t/never key-type))
                    (let [target (checked-call-target ctx head key-node key-type)]
                      (refine-callback-result ctx key-node [element]
@@ -19363,11 +19382,8 @@
         comparator-called? (and comparing? (not= t/never key-type) (not= t/never compared))
         comparison-inputs [compared compared]
         comparator-type (when comparator-node
-                          (if (and stable? (not comparator-called?))
-                            (infer-unused-callback ctx comparator-node)
-                            (infer ctx comparator-node
-                                   (when (and comparator-called? (callback-node? ctx comparator-node))
-                                     (direct-callback-context comparison-inputs false)))))]
+                          (sort-callback-type ctx comparator-node (when types (nth types (if sort-by? 1 0)))
+                                              stable? comparator-called? comparison-inputs))]
     (cond
       (some #{t/never} [source key-type comparator-type]) t/never
       (not stable?) t/unknown
@@ -19392,7 +19408,7 @@
     (let [args (args-of node)
           arity (count args)]
       (if (<= minimum arity (inc minimum))
-        (sort-result ctx head args)
+        (sort-result ctx head args nil)
         (do (run! #(infer ctx %) args)
             (apply-arity! ctx node (str head) [minimum (inc minimum)] arity))))))
 

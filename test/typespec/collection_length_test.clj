@@ -1817,6 +1817,31 @@
     (is (= [-1 0 1] [(compare-number 1 2) (compare-number 1 1) (compare-number 2 1)])))
   (is (= -1 ((comparator (constantly 0)) :a :b))))
 
+(deftest sort-values-keep-length-and-check-called-key-functions-and-comparators
+  (let [r (checked "(first ((comp vec sort) [2 1]))
+(first ((partial sort-by count >) [\"a\" \"bbb\"]))
+(first (apply sort [[:only]]))
+(first ((partial sort-by inc) [:only]))
+(second ((partial sort-by :id) [{:id 1}]))
+(let [f sort-by] (f 42 []))
+(let [f sort] (f 42 []))
+(let [f sort] (f 42))
+(let [f sort-by] (f 42 [1 2]))
+((partial sort-by inc) [\"bad\" \"worse\"])
+((partial sort-by identity nil) [1 2])
+(let [f sort] (f 42 [1]))
+(let [f sort] (f (fn [x] x) [1 2]))
+(let [f sort-by] (f :id))
+(let [sort identity] (first (sort [:a :b])))")]
+    (is (= ["int?" "string?" ":only" ":only" "nil?" ":a"]
+           (mapv #(at r %) [2 3 4 5 6 16])))
+    (is (= [[9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"]
+            [13 "TSP2345"] [14 "TSP2554"] [15 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))
+    (is (= [19 28] (mapv (comp :col :pos) (take 2 (drop 2 (:diagnostics r))))))
+    (is (= [:only] ((partial sort-by inc) [:only])))
+    (is (thrown? ClassCastException ((partial sort-by inc) ["a" "b"])))))
+
 (deftest sort-by-preserves-element-types-and-lengths
   (let [r (checked "(sort-by identity > [3 1 2])
 (sort-by identity [])

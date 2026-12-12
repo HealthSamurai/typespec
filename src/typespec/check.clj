@@ -6929,6 +6929,12 @@
         (cond-> {:subject subject :local (:val binding)}
           some? (assoc :plan [:nil false]))))))
 
+(defn- threaded-call [step first? acc]
+  (if (= :list (:op step))
+    (let [[h & args] (:children step)]
+      (assoc step :children (vec (if first? (concat [h acc] args) (concat [h] args [acc])))))
+    {:op :list :pos (:pos step) :children [step acc]}))
+
 (defn- parameter-choice [ctx sym params body arity]
   ;; Store only literal types, argument indices and paths. An omitted else
   ;; returns nil, including when if-not reverses the two branches.
@@ -6939,6 +6945,19 @@
             inverted? (#{'clojure.core/if-not 'clojure.core/when-not} head)
             operand #(or (parameter-operand ctx params arity %) (parameter-read ctx params arity %))]
         (cond
+          (and (#{'clojure.core/cond-> 'clojure.core/cond->>} head)
+               (= 4 (count (:children form))))
+          ;; A single conditional step either reads a field or returns
+          ;; the original argument. Subsequent steps can change the accumulator.
+          (let [[_ input test step] (:children form)]
+            (when-let [index (returned-parameter ctx params arity input)]
+              (when-let [condition (parameter-test ctx params arity test)]
+                (let [call (threaded-call step (= 'clojure.core/cond-> head) input)]
+                  (when-let [read (parameter-read ctx params arity call)]
+                    (assoc condition :op :parameter-result :guard :choice :operator sym
+                           :positive read :negative index
+                           :arity (count (:params arity)) :fallback (:ret arity)))))))
+
           (#{'clojure.core/and 'clojure.core/or} head)
           (let [operands (mapv operand (args-of form))]
             (when (every? some? operands)
@@ -13549,10 +13568,7 @@
                                (map #(symbol (str "__threaded_" %)) (range)))))
               '__threaded)
         acc {:op :sym :val sym :pos (:pos previous) :synthetic true ::parse/display-form display}
-        call (if (= :list (:op step))
-               (let [[h & args] (:children step)]
-                 (assoc step :children (vec (if first? (concat [h acc] args) (concat [h] args [acc])))))
-               {:op :list :pos (:pos step) :children [step acc]})]
+        call (threaded-call step first? acc)]
     (infer (cond-> (bind ctx sym input :why (why-of ctx previous input) :hinted hinted?)
              (and *callables* (selected-editor-node? ctx (first (:children call))))
              (assoc ::thread-slot (if first? :first :last)))
@@ -14179,20 +14195,49 @@
                       {:reason :missing-map-value-type :file file :pos pos :symbol (str declaration)}))))
         nil))))
 
+(defn- plain-closed-fields? [shape]
+  (and (closed-clojure-map? shape)
+       (or (:fresh shape) (:plain-map? shape))
+       (not (:map-index shape))
+       (not (:unchecked-extra-keys? shape))
+       (<= (+ (count (:req shape)) (count (:opt shape))) map-path-budget)))
+
+(defn- singleton-map-key [shape]
+  (when (and (plain-closed-fields? shape) (empty? (:opt shape))
+             (every? finite-value? (vals (:req shape))))
+    (update-vals (:req shape) :val)))
+
+(defn- present-map-key? [source key-type]
+  ;; A nonempty dictionary whose keys can denote only one map
+  ;; must contain that map, even if the lookup uses a fresh literal.
+  (and (= :map-of (:t source)) (pos? (get source :min-count 0))
+       (when-let [key (singleton-map-key key-type)]
+         (= key (singleton-map-key (:k source))))))
+
 (defn- read-map-get [ctx type key-node key-type not-found]
   (if (= :kw (:op key-node))
     (read-key ctx type (:val key-node) key-node not-found t/unknown)
     (let [env (:env ctx)
           source (eff ctx type)
-          keys (when (some #(or (= :map (:t %)) (source-record-member? env %)) (t/members env source))
-                 (finite-lookup-keys env key-type))
+          lookup-keys (when (some #(or (= :map (:t %)) (source-record-member? env %)) (t/members env source))
+                        (finite-lookup-keys env key-type))
           open-map-key (when (and (= :prim (:t source)) (= :map (:name source)))
                          (lookup-key-choice key-type))]
       (cond
-        keys
+        lookup-keys
         (t/with-assumption
-         (apply t/union (map #(read-literal-map-key ctx source % not-found key-node) keys))
+         (apply t/union (map #(read-literal-map-key ctx source % not-found key-node) lookup-keys))
          (or (t/assumption source) (t/assumption key-type)))
+
+        (present-map-key? source key-type)
+        (:v source)
+
+        ;; A projected get may have no key node. A plain map still
+        ;; cannot equal any keyword in a fully known set of fields.
+        (and (plain-closed-fields? key-type) (plain-closed-fields? source)
+             (every? keyword? (keys (:req source)))
+             (every? keyword? (keys (:opt source))))
+        not-found
 
         (and open-map-key (not (#{:unknown :any} (:t (t/resolve-t env not-found)))))
         (unknown-map-key-value ctx key-node (first open-map-key))

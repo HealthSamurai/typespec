@@ -342,6 +342,10 @@ Set `:clj-kondo-lint-as true` to import `:lint-as` from `.clj-kondo/config.edn`.
 
 `cond->` and `cond->>` check each reachable step and combine the accumulator types from executed and skipped steps. [Examples](../features/F611-conditional-threading.md)
 
+For a helper such as `(defn amount [x] (cond-> x (map? x) :amount))`, Typespec uses the caller’s arguments to choose between the field and the original value. This refinement requires a single recognized read and a test Typespec can track.
+
+In `(cond->> k flag (get m))`, the threaded argument is the key. A plain map used as a key misses a closed plain map with only keyword fields, so `get` returns its default or `nil`. Conversely, `(get {{} 1} {})` returns `1` because the only possible key is an empty map.
+
 `time`, `lazy-seq` and `future` check their bodies and report diagnostics at the original expressions. [Wrapper types](../features/F612-core-wrapper-bodies.md)
 
 ---

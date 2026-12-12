@@ -2044,3 +2044,52 @@
         issues (:diagnostics (checked source))]
     (is (= [[5 "TSP210-01"] [6 "TSP210-01"] [7 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest conditional-field-reads-use-the-actual-step-and-skipped-value
+  (let [source "(defn amount [x] (cond-> x (map? x) :amount))
+(defn pick [x flag] (cond-> x flag (get :v 0)))
+(defn nested [x] (cond-> x (map? x) (get-in [:a :b] 1)))
+(defn lookup [k m flag] (cond->> k flag (get m)))
+(defn last-slot [x] (cond->> x (map? x) :v))
+(inc (amount {:amount 1}))
+(inc (amount {:amount :bad}))
+(inc (amount 1))
+(inc (amount :bad))
+(inc (pick {} true))
+(inc (pick {:v nil} true))
+(inc (apply pick [1 false]))
+(inc (apply pick [{:v 1} false]))
+((comp inc nested) {:a {}})
+((comp inc nested) {:a {:b :bad}})
+(inc (lookup :v {:v 1} true))
+(inc (lookup :v {:v 1} false))
+(inc ((partial last-slot) {:v 1}))
+(inc ((partial last-slot) {:v :bad}))"
+        issues (:diagnostics (checked source))]
+    (is (= [[8 "TSP2345"] [10 "TSP2345"] [12 "TSP2531"] [14 "TSP2345"]
+            [16 "TSP2345"] [18 "TSP2345"] [20 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest conditional-field-reads-require-stable-operators-and-one-step
+  (let [source "(defn shadow [get x p] (cond-> x p (get :v)))
+(defn opaque [map? x] (cond-> x (map? x) :v))
+(defn twice [x p q] (cond-> x p :v q :nested))
+(inc (shadow (constantly 1) {:v :bad} true))
+(inc (opaque (constantly false) 1))
+(inc (twice {:v {:nested 1}} true true))"
+        issues (:diagnostics (checked source))]
+    (is (= (repeat 3 "TSP210-01") (map :code issues)) (pr-str issues))))
+
+(deftest threaded-map-keys-miss-only-proven-keyword-fields
+  (let [source "(defn lookup [k m flag] (cond->> k flag (get m)))
+(inc (get {:v 1} {} 0))
+(inc (get {:v 1} {} :bad))
+(inc (lookup {} {:v 1} true))
+(inc (lookup :v {:v 1} true))
+(inc (lookup {} {{} 1} true))
+(inc (lookup {:a nil} {{:a nil} 1} true))
+(inc (lookup {:a nil} {{:a nil} :bad} true))
+(inc (lookup {:a nil} {{:b nil} 1} true))"
+        issues (:diagnostics (checked source))]
+    (is (= [[4 "TSP2345"] [5 "TSP2531"] [9 "TSP2345"] [10 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))

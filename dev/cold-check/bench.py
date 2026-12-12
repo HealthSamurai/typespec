@@ -53,6 +53,7 @@ def digest_file(path):
 
 src = a.root / a.source
 files = sorted(f for f in src.rglob("*") if f.suffix in (".clj", ".cljc")) if src.is_dir() else [src]
+metabase_revision = None
 if a.config and a.config.resolve() == Path(__file__).with_name("metabase.edn").resolve():
     artifacts = Path(__file__).with_name("classpath.txt").read_text().splitlines()
     classpath = cp.split(os.pathsep)
@@ -66,13 +67,20 @@ if a.config and a.config.resolve() == Path(__file__).with_name("metabase.edn").r
     if sources != {path for path in tracked if path.endswith((".clj", ".cljc"))}:
         raise ValueError("Source paths differ from the committed tree")
     subprocess.run(["git", "-C", str(a.root), "diff", "--quiet", "HEAD", "--", a.source], check=True)
-    if head != "41c8541962e84ce7e3202d01875c0c56ff8d407f" or len(files) != 1966:
+    fixtures = {
+        "41c8541962e84ce7e3202d01875c0c56ff8d407f": 1966,
+        "6b828bd31bf1cdd9875c367ea7d931a76463bac6": 965,
+    }
+    if fixtures.get(head) != len(files):
         raise ValueError(f"Unexpected Metabase fixture: {head}, {len(files)} source files")
+    metabase_revision = head
 manifest = {
     "sources": {str(f.relative_to(a.root)): digest_file(f) for f in files},
     "classpath": {p: digest_file(Path(p)) for p in cp.split(os.pathsep) if p},
     "config": digest_file(a.config) if a.config else None,
 }
+if metabase_revision:
+    manifest["metabase_revision"] = metabase_revision
 if expected_reports is not None:
     manifest["expected_reports"] = expected_reports
 (a.output / "inputs.json").write_text(json.dumps(manifest, indent=2))

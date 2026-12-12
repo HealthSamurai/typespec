@@ -3,9 +3,20 @@
 The Metabase and data.json measurements are in [RESULTS.md](RESULTS.md).
 
 Build each revision with `clojure -T:build uber` and save target/typespec.jar
-under a separate name. Check out Metabase at
-41c8541962e84ce7e3202d01875c0c56ff8d407f. Use the same clean checkout for
-both builds. The partial Maven classpath, in classloader order, is listed in
+under a separate name. The examples use `target/base.jar` for the original
+build and `target/typespec.jar` for the candidate. Use the same clean
+Metabase checkout for both builds.
+With `--config dev/cold-check/metabase.edn` the driver checks the commit,
+source inventory, tracked contents and classpath order. It records the
+revision in `inputs.json` under `metabase_revision`. Compare runs within
+one fixture.
+
+| Metabase revision | Source files under `src/metabase` |
+|---|---:|
+| `6b828bd31bf1cdd9875c367ea7d931a76463bac6` | 965 |
+| `41c8541962e84ce7e3202d01875c0c56ff8d407f` | 1,966 |
+
+The partial Maven classpath, in classloader order, is listed in
 classpath.txt. Populate the local repository from Maven Central and Clojars
 with the following command in an empty directory. The original real-project
 fixture also supplies the completed library-classpath file.
@@ -23,12 +34,12 @@ clojure -Srepro -P -Sdeps '{:deps
 Run the driver from the Typespec checkout.
 
 ```sh
-awk -v repo="$HOME/.m2/repository/" '{p=p sep repo $0; sep=":"} END {print p}' dev/cold-check/classpath.txt > /tmp/metabase.cp
-python3 dev/cold-check/bench.py "$METABASE" src/metabase /tmp/base.jar /tmp/candidate.jar /tmp/default-run \
-  --config dev/cold-check/metabase.edn --classpath-file /tmp/metabase.cp --java "$JAVA_HOME/bin/java"
+awk -v repo="$HOME/.m2/repository/" '{p=p sep repo $0; sep=":"} END {print p}' dev/cold-check/classpath.txt > target/metabase.cp
+python3 dev/cold-check/bench.py "$METABASE" src/metabase target/base.jar target/typespec.jar target/default-run \
+  --config dev/cold-check/metabase.edn --classpath-file target/metabase.cp --java "$JAVA_HOME/bin/java"
 ```
 
-Repeat with a fresh output directory and --strict-nil. For the smaller fixture,
+Repeat with a fresh output directory and --strict-nil. For data.json,
 extract clojure/data/json.clj from org.clojure/data.json 2.5.2 under src in a
 separate root and pass that root and src, omitting --config. Each observation
 starts a JVM and includes startup and writing stdout. Filesystem caches remain
@@ -61,7 +72,8 @@ series. Each JVM writes its approximate allocated bytes to stderr at exit.
 [Thread allocation counter](https://docs.oracle.com/en/java/javase/26/docs/api/jdk.management/com/sun/management/ThreadMXBean.html#getTotalThreadAllocatedBytes())
 
 ```sh
-alloc_dir=$(mktemp -d)
+alloc_dir=target/allocation-agent
+mkdir -p "$alloc_dir"
 javac --release 21 -d "$alloc_dir" dev/cold-check/ProcessAllocation.java
 printf 'Premain-Class: ProcessAllocation\n' > "$alloc_dir/manifest"
 jar cfm "$alloc_dir/allocations.jar" "$alloc_dir/manifest" -C "$alloc_dir" ProcessAllocation.class
@@ -72,14 +84,14 @@ Pass `--baseline-jvm-arg="-javaagent:$alloc_dir/allocations.jar"` and
 
 For phase timings build the optional Java agent against either uberjar. This
 also measures direct-linked methods. Run the same Java command shown in
-runs.json with -javaagent:/tmp/phases.jar before -cp. Keep these measurements
+runs.json with -javaagent:target/phases.jar before -cp. Keep these measurements
 separate from the uninstrumented timings.
 
 ```sh
-mkdir -p /tmp/phase-classes
-javac --release 11 -cp /tmp/base.jar -d /tmp/phase-classes dev/cold-check/PhaseTimer.java
-printf 'Premain-Class: PhaseTimer\n' > /tmp/phase-manifest
-jar cfm /tmp/phases.jar /tmp/phase-manifest -C /tmp/phase-classes .
+mkdir -p target/phase-classes
+javac --release 11 -cp target/base.jar -d target/phase-classes dev/cold-check/PhaseTimer.java
+printf 'Premain-Class: PhaseTimer\n' > target/phase-manifest
+jar cfm target/phases.jar target/phase-manifest -C target/phase-classes .
 ```
 
 Times go to stderr. guard-candidates measures plan construction. guards-inclusive covers compilation,
@@ -109,7 +121,7 @@ Train the archive with the same absolute JAR and ordered classpath that
 the timed runs will use. Keep training outside the measurement series.
 
 ```sh
-CP=$(cat /tmp/metabase.cp)
+CP=$(cat target/metabase.cp)
 METABASE_CONFIG="$(pwd)/dev/cold-check/metabase.edn"
 "$JAVA_HOME/bin/java" -Xmx3072m -XX:AOTCacheOutput="$AOT" -cp "$JAR:$CP" \
   typespec.main check --root "$METABASE" src/metabase --json --no-incremental \
@@ -123,8 +135,8 @@ Compare the same JAR on both sides and enable the archive only for the
 candidate runs.
 
 ```sh
-python3 dev/cold-check/bench.py "$METABASE" src/metabase "$JAR" "$JAR" /tmp/aot-run \
-  --config dev/cold-check/metabase.edn --classpath-file /tmp/metabase.cp --java "$JAVA_HOME/bin/java" \
+python3 dev/cold-check/bench.py "$METABASE" src/metabase "$JAR" "$JAR" target/aot-run \
+  --config dev/cold-check/metabase.edn --classpath-file target/metabase.cp --java "$JAVA_HOME/bin/java" \
   --candidate-jvm-arg="-XX:AOTCache=$AOT" --candidate-jvm-arg=-XX:AOTMode=on
 ```
 
@@ -143,3 +155,30 @@ For a source comparison with AOT, train an archive for each JAR and give
 both sides the same JVM flags apart from the archive paths. Use a separate
 startup run with `-Xlog:aot=info` to confirm that the JVM opened the
 intended archive.
+
+## Editor diagnostics
+
+On macOS or Linux, run four language servers in ABBA order. Select a
+readable Clojure file under the source directory that refers to core
+`inc`. The driver opens the file, requests diagnostics seven times and
+sends a change and a revert in memory. It checks that the new TSP2345
+appears, that reverting restores the initial result and that the four
+other pulls return the previous result ID with `unchanged`.
+
+```sh
+python3 dev/cold-check/pulls.py "$METABASE" src/metabase \
+  src/metabase/actions/actions.clj target/base.jar target/typespec.jar target/pulls \
+  --classpath-file target/metabase.cp --java "$JAVA_HOME/bin/java" \
+  --jvm-arg=-XX:ActiveProcessorCount=6
+```
+
+Choose a new output directory. The default is a 384 MiB heap, Parallel
+GC and normal tiered compilation. Set `--heap` or repeat `--jvm-arg` to
+change both builds. Each server has a 300 second timeout. Run with the
+same project configuration for both builds. The command above uses the
+project's own LSP settings, without the CLI benchmark macro contracts.
+
+`runs.json` records each JVM command, JAR digest, peak RSS in bytes and
+round-trip times in seconds. The driver requires identical decoded replies
+across repeats of each build. Review the numbered JSON files for differences
+between builds, including newly advertised editor capabilities.

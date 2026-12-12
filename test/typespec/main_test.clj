@@ -976,6 +976,84 @@
         (is (= (signature 2) (signature 10))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
+(deftest language-server-shows-binding-types-in-the-visible-range
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-inlay" (make-array FileAttribute 0))))
+        file (io/file root "src/client.clj")
+        doc {:uri (str (.toUri (.toPath file)))}
+        text "(ns client)
+(defn example {:t/sig '[int? :-> int?]} [x]
+  (let [s \"😀\" n (inc x)
+        {:keys [id]} {:id 1}
+        [a b] [\"abc\" 2]
+        ^String hinted \"v\" _ 1]
+    n))
+(defn untyped [u] (let [v u] v))"
+        request (fn [id [l c] [r d]]
+                  {:method "textDocument/inlayHint" :id id
+                   :params {:textDocument doc :range {:start {:line l :character c}
+                                                      :end {:line r :character d}}}})
+        messages [{:id "init" :method "initialize" :params {:capabilities {}}}
+                  {:method "textDocument/didOpen" :params {:textDocument (assoc doc :version 1 :text text)}}
+                  (request 1 [0 0] [8 0])
+                  (request 2 [2 9] [2 16])
+                  (request 3 [2 16] [2 16])
+                  (request 4 [3 0] [2 0])
+                  {:method "textDocument/didChange"
+                   :params {:textDocument (assoc doc :version 2)
+                            :contentChanges [{:text (str/replace text "(inc x)" "(str x)")}]}}
+                  (request 5 [2 16] [3 0])
+                  {:method "textDocument/didClose" :params {:textDocument doc}}
+                  (request 6 [0 0] [8 0])
+                  {:id "end" :method "shutdown"} {:method "exit"}]
+        wire (apply str (map #(lsp-frame (json/write-str (assoc % :jsonrpc "2.0"))) messages))
+        input (ByteArrayInputStream. (.getBytes wire StandardCharsets/UTF_8))
+        output (ByteArrayOutputStream.)]
+    (try
+      (io/make-parents file)
+      (spit file "(ns client)")
+      (is (zero? (#'main/lsp! (str root) nil {} true input output)))
+      (let [turns (into {} (map #(let [response (json/read-str % :key-fn keyword)] [(:id response) response]))
+                        (rest (str/split (.toString output StandardCharsets/UTF_8) #"Content-Length: \d+\r\n\r\n")))
+            all (:result (turns 1))]
+        (is (= {} (get-in turns ["init" :result :capabilities :inlayHintProvider])))
+        (is (= [[1 42] [2 9] [2 16] [3 18] [4 10] [4 12]]
+               (mapv (comp (juxt :line :character) :position) all)))
+        (is (every? #(= 1 (:kind %)) all))
+        (is (= [": int?" ": string?" ": int?" ": int?" ": string?" ": int?"] (mapv :label all)))
+        (is (= [(second all)] (:result (turns 2))))
+        (is (= [] (:result (turns 3)) (:result (turns 6))))
+        (is (= -32602 (get-in turns [4 :error :code])))
+        (is (= [(assoc (nth all 2) :label ": string?")] (:result (turns 5)))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest inlay-hints-cache-only-display-data-and-revalidate-siblings
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-inlay-cache" (make-array FileAttribute 0))))
+        provider (io/file root "src/provider.clj")
+        file (.getCanonicalPath (io/file root "src/client.clj"))
+        cache (atom nil)
+        source "(ns client (:require [provider :as p]))\n(let [value (p/result)] value)"
+        buffer (edits/source-snapshot (.getBytes ^String source StandardCharsets/UTF_8))
+        opts (#'main/session-opts {::main/inlay-cache cache ::main/editor-query true ::main/source-buffers {file buffer}
+                                  ::main/type-location {:file file ::check/inlay-hints true}})
+        query #(::main/inlay-hints (main/run-check root [] opts))
+        checks (atom 0)
+        check-files check/check-files]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns provider) (defn result [] 1)")
+      (with-redefs-fn {#'check/check-files (fn [files opts] (swap! checks inc) (check-files files opts))
+                       #'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (constantly ["a"])}
+        (fn []
+          (let [expected [{:at [2 12] :type "int?"}]]
+            (is (= expected (query) (query)))
+            (is (= 1 @checks))
+            (is (= {::main/inlay-hints expected} (:report @cache))))
+          (spit provider "(ns provider) (defn result [] \"text\")")
+          (is (= [{:at [2 12] :type "string?"}] (query)))
+          (is (= 2 @checks))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest completion-reuses-only-the-fields-for-a-stable-receiver-and-project
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-key-cache" (make-array FileAttribute 0))))
         provider (io/file root "src/provider.clj")

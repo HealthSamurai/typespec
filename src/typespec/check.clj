@@ -4114,6 +4114,13 @@
                 value-type (if use-hint? (hinted-value-type env ty h) ty)
                 value-type (cond-> value-type h (vary-meta assoc ::explicit-hint true))
                 [c origin path] (if (and projection (not use-hint?)) (track-path ctx projection) [ctx])]
+            (when (and *types* (::inlay-hints *observed-position*) (not (:quiet ctx))
+                       (not h) (not (env/tag-node pattern)) (:pos pattern) (not (:synthetic pattern))
+                       (symbol? (:val pattern)) (not (str/starts-with? (name (:val pattern)) "_"))
+                       (= (:file *observed-position*) (get-in ctx [:file :file])))
+              ;; The normal observation sink already joins overloaded bodies.
+              (swap! *types* conj {::binding true :file (:file *observed-position*)
+                                   :ns (get-in ctx [:file :ns]) :pos (:pos pattern) :type value-type}))
             (cond-> (bind c (:val pattern) value-type
                           :why (when (or (not use-hint?)
                                          (and why (t/nilable? (dissoc env :strict-nil) ty)))
@@ -4944,7 +4951,7 @@
   (when (and *types* (:pos node) (not (:synthetic node))
              (or (nil? *observed-position*)
                  (let [{:keys [file row col]} *observed-position*]
-                   (and (= file (get-in ctx [:file :file])) (position-covers? (:pos node) row col)))))
+                   (and row col (= file (get-in ctx [:file :file])) (position-covers? (:pos node) row col)))))
     (let [parameter (when (= :sym (:op node)) (get-in ctx [:contextual-params (:val node)]))
           evidence (when (get-in ctx [:opts ::capture-refinements])
                      (refinements/evidence ctx (evidence-subject ctx (stable-path ctx node))))]
@@ -26156,6 +26163,7 @@
                     (sort compare-diagnostics))
             observations (cond
                            (::diagnostics-only opts) []
+                           (::inlay-hints type-query) (filterv ::binding @*types*)
                            type-query (let [{:keys [file row col]} type-query]
                                         (filterv #(and (= file (:file %)) (position-covers? (:pos %) row col)) @*types*))
                            :else @*types*)]

@@ -424,7 +424,7 @@ with-tax       [:clinic/invoice number? :-> number?]   ; from the body
 | Dynamic code | `eval` is rare | REPL redefinition, `binding`, `resolve` are common; typed as `t/unknown` | − |
 | Data DSLs | typed builders and JSX are common | honeysql, hiccup, Integrant configs are typed as plain data, not by meaning | − |
 | Keys built at run time | template literal types | `t/unknown` or `s/map-of` | − |
-| Editor | tsserver | built-in LSP with hover, navigation, references, diagnostics, and quick fixes | − |
+| Editor | tsserver | built-in LSP with inlay hints, hover, signature help, map key completion, navigation, references, diagnostics, and quick fixes | − |
 | Incremental checking | `--incremental`, project references | cached diagnostic checks with dependency-based invalidation | = |
 | Gradual adoption | `allowJs`, strictness flags | `:strict`, baseline file | = |
 | Support for agents | text diagnostics, language server | JSON with stable ids and root causes, verified fixes, `sig`/`type-at`, trust budget | + |

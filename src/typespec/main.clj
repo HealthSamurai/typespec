@@ -349,6 +349,21 @@
           component))
       component)))
 
+(defn- binding-labels [observations]
+  ;; Cache only short display strings. The editor may request a different
+  ;; viewport without changing the document or any project input.
+  (->> observations
+       (group-by :pos)
+       (keep (fn [[{:keys [end-row end-col]} entries]]
+               (when (and end-row end-col (every? #(not (#{:unknown :any :never} (:t (:type %)))) entries))
+                 (let [type (apply t/union (map :type entries))
+                       label (binding [t/*cur-ns* (:ns (first entries))]
+                               (t/show (if (= :lit (:t type)) (t/lit-prim (:val type)) type)))]
+                   (when (and (<= (count label) 64) (not (str/includes? label "t/unknown")))
+                     {:at [end-row end-col] :type label})))))
+       (sort-by :at)
+       vec))
+
 (defn- check-project [root paths cfg snapshot-mode]
   (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
@@ -360,12 +375,13 @@
         diagnostic-cache (::diagnostic-cache cfg)
         signature-cache (::signature-cache cfg)
         completion-cache (::completion-cache cfg)
-        session-cache (or diagnostic-cache signature-cache completion-cache)
+        inlay-cache (::inlay-cache cfg)
+        session-cache (or diagnostic-cache signature-cache completion-cache inlay-cache)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::source-buffers ::type-location ::editor-query ::cli-report
+        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::inlay-cache ::source-buffers ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -509,6 +525,7 @@
                        (::check/key-completion location)
                        (assoc ::completion-fields (key-completion/prepare (:env res) (:ns location)
                                                                          (::check/key-sources res)))
+                       inlay-cache (assoc ::inlay-hints (binding-labels (:types res)))
                        signature-cache (assoc ::signature (signature-help/prepare (::check/callable res)))
                        type-file (assoc ::type-file (rel type-file))
                        (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
@@ -540,6 +557,7 @@
           ;; Cache only display data. The result also carries source text and analysis state.
           (reset! session-cache {:key session-key
                                  :report (select-keys result (cond signature-cache [::signature]
+                                                                   inlay-cache [::inlay-hints]
                                                                    completion-cache [::completion-fields]
                                                                    :else [:diagnostics]))}))
         (when cache-result
@@ -1498,6 +1516,7 @@
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
         diagnostic-cache (atom nil)
+        inlay-session (assoc session ::inlay-cache (atom nil))
         signature-session (assoc session ::signature-cache (atom nil))
         completion-session (assoc session ::completion-cache (atom nil))]
     (lsp/serve! input output
@@ -1509,6 +1528,11 @@
                  :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
+                 :inlay-hints (fn [root buffers file]
+                                (::inlay-hints
+                                 (run-check root paths
+                                            (assoc inlay-session ::source-buffers buffers ::editor-query true
+                                                   ::type-location {:file file ::check/inlay-hints true}))))
                  :completion (fn [root buffers file row col]
                                (editor-key-completion completion-session root paths buffers file row col))
                  :signature-help (fn [root buffers file row col offsets?]

@@ -792,6 +792,16 @@ server over standard input and output. Configure the editor to launch
 `java -jar /path/to/typespec.jar lsp`. It uses one workspace root, tracks
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, find references, a symbol outline, and document diagnostics.
+
+Enable **inlay hints** in your editor to see inferred types after local names
+and destructured bindings in an open file. In `(let [n (inc 1)] n)`, the
+editor can show `: int?` next to the first `n`. The hint leaves the source
+unchanged. Scalar literals show their wider type. Use hover for detail.
+Typespec skips bindings with explicit Java hints, names starting with `_`,
+unknown types and labels longer than 64 characters. It keeps the last
+file's display labels in memory and revalidates project inputs before
+serving another visible range.
+
 Request completion after the colon in `(: user)`, `(get user :)` or
 `(get-in state [:user :])` in an open document. Typespec offers known
 keyword fields of the receiver, showing their types and whether they are

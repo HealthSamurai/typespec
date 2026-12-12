@@ -108,6 +108,7 @@
    :hoverProvider true
    :signatureHelpProvider {}
    :completionProvider {}
+   :inlayHintProvider {}
    :definitionProvider true
    :referencesProvider true
    :documentSymbolProvider true
@@ -330,11 +331,23 @@
         range (assoc :range range)))))
 
 (defn- document-result [{:keys [root documents hierarchical-symbols? hover-refinements? label-offsets?]}
-                        {:keys [inspect symbols references signature-help completion]} method params]
+                        {:keys [inspect symbols references signature-help completion inlay-hints]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
       "textDocument/codeAction" (quickfixes uri (get documents path) (get params "context"))
+
+      "textDocument/inlayHint"
+      (let [start (source-position (get-in params ["range" "start"]))
+            end (source-position (get-in params ["range" "end"]))]
+        (when (pos? (compare start end))
+          (throw (ex-info "range ends before it starts" {::error-code -32602})))
+        (if (and inlay-hints (contains? documents path) (not= start end))
+          (into [] (keep (fn [{:keys [at type]}]
+                           (when (and (not (neg? (compare at start))) (neg? (compare at end)))
+                             {:position (position at) :kind 1 :label (str ": " type)})))
+                (inlay-hints root (document-snapshots documents) path))
+          []))
 
       "textDocument/completion"
       (let [[line col] (source-position (get params "position"))]
@@ -370,7 +383,7 @@
 
 (def ^:private document-methods
   #{"textDocument/hover" "textDocument/definition" "textDocument/references"
-    "textDocument/documentSymbol" "textDocument/signatureHelp" "textDocument/completion"})
+    "textDocument/documentSymbol" "textDocument/signatureHelp" "textDocument/completion" "textDocument/inlayHint"})
 
 (defn- message-result [state opts message]
   (let [{:strs [id jsonrpc method params]} message

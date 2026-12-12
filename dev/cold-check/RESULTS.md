@@ -4309,3 +4309,111 @@ Host load varied, so startup costs remain uncertain. Limiting the JVM
 to the first compilation tier in a separate six-processor trial increased
 median repeat latency on that file from 91 to 264 ms. The launcher keeps
 tiered compilation and the 384 MiB heap for `lsp`.
+
+### First reports and editor latency on 965 Metabase files
+
+Compared `4eb097e` with `295013f` on Corretto 26, using Metabase
+`6b828bd31bf1cdd9875c367ea7d931a76463bac6` with the partial classpath
+and macro configuration in the [benchmark instructions](README.md),
+and data.json 2.5.2. The later `4d89a3c` adds an opt-in ignore audit.
+Its four default JSON outputs and exit codes matched `295013f` exactly
+with the audit off. The tables give medians from four cold JVMs per
+case in ABBA order. Each JAR had its own expected report hash and exit
+status. The benchmark uses local checkouts without incremental caching.
+
+Both launchers use Parallel GC, a 256 MiB maximum heap and
+`-XX:TieredStopAtLevel=1` for `check`. The baseline used
+`-XX:NewRatio=4`. The candidate used `-XX:NewRatio=6 -XX:CICompilerCount=1`.
+The JVM selected the processor count.
+
+| Input | Mode | Wall time, s | Peak RSS, MiB |
+| --- | --- | ---: | ---: |
+| Metabase | Default | 9.252 → 9.287 | 345.9 → 298.4 |
+| Metabase | Strict nil | 7.722 → 7.366 | 341.4 → 300.4 |
+| data.json | Default | 1.317 → 1.346 | 183.1 → 163.6 |
+| data.json | Strict nil | 1.306 → 1.322 | 182.8 → 163.9 |
+
+An independent control used identical JVM settings on both sides, with
+384 MiB, six processors, Parallel GC, first-tier compilation and the
+default compiler count and generation ratio. Metabase time was
+6.439 → 6.412 s and 6.398 → 6.386 s. Peak RSS was 403.5 → 395.7 MiB
+and 404.2 → 394.4 MiB. The larger memory reduction in the launcher
+comparison includes changes to JVM settings. Host load varied between
+runs. These measurements give no consistent cold start speedup.
+
+The LSP control used `pulls.py` with six processors, 384 MiB and full
+tiered compilation on both sides, using the project's editor settings.
+All nine decoded replies matched per document. The edit appends a
+standalone invalid `inc` call in memory. Changing a public contract or
+an arbitrary body can require more work.
+
+| Document | First pull, s | Edit, s | Undo, ms | Repeat, ms | Peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Metabase `actions/actions.clj` | 5.351 → 2.523 | 2.935 → 0.662 | 2615 → 74 | 123 → 81 | 531 → 381 |
+| Metabase `xrays/transforms/specs.clj` | 6.092 → 5.480 | 3.194 → 0.663 | 3009 → 77 | 135 → 82 | 540 → 446 |
+| data.json `clojure/data/json.clj` | 0.467 → 0.443 | 0.194 → 0.193 | 183 → 23 | 18 → 18 | 256 → 237 |
+
+#### Report changes through `4d89a3c`
+
+| Input | Mode | Errors | Warnings | Unknown diagnostics without a location | Exit |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Metabase | Default | 262 → 265 | 8865 → 8837 | 788 → 516 | 1 |
+| Metabase | Strict nil | 1111 → 1114 | 8877 → 8849 | 798 → 517 | 1 |
+| data.json | Default | 0 | 48 | 0 | 0 |
+| data.json | Strict nil | 41 | 48 | 0 | 1 |
+
+The data.json reports matched byte for byte. On Metabase, each mode
+lost 42 and gained 13 `TSP210-01` entries. Analysis of a forwarding macro
+replaced one skipped call with two skipped log calls inside the body.
+Three new `TSP2322` diagnostics concern the declared returns at
+`lib/expression.cljc:493`, `lib/metric.cljc:109` and `lib/stage.cljc:127`.
+They describe contract mismatches. They do not establish runtime failures.
+Among matching diagnostic IDs, only `unknown-origin` and `related` changed.
+Source coverage, trust counts and exits matched in all four runs.
+
+On this Metabase revision, `--related src/metabase/util/performance.cljc:204:4`
+selects 36 callers in 23 files. The same function's arity at `209:4`
+accounts for one other diagnostic. Adding `--focus src/metabase/driver`
+and `--code TSP210-01` to the first query selects two diagnostics. Each
+selection matched the individual locations in the full JSON for both
+nil modes. Filters leave exit status and totals unchanged.
+
+An incremental test changed either a function or its caller in a
+three-file project. Across 14 cases per nil mode, the check after
+each edit and the following repeat agreed with a fresh check on all
+report fields except the incremental counters. Each repeat reused
+all three files.
+
+#### Final launcher comparison under load
+
+A second ABBA series used `4eb097e` and `4d89a3c` with their respective
+launcher options. The host was busy and load changed during the runs.
+The median Metabase wall time rose in default mode and fell in strict
+mode. The direction of the peak RSS change held across both series.
+
+| Input | Mode | Wall time, s | Peak RSS, MiB |
+| --- | --- | ---: | ---: |
+| Metabase | Default | 16.479 → 18.789 | 342.9 → 288.8 |
+| Metabase | Strict nil | 9.150 → 7.548 | 343.3 → 299.8 |
+| data.json | Default | 1.429 → 1.401 | 183.3 → 163.8 |
+| data.json | Strict nil | 1.461 → 1.542 | 182.0 → 163.7 |
+
+The final LSP series used six active processors on both sides and
+`--candidate-jvm-arg=-XX:CICompilerCount=2 --require-identical`.
+All nine replies per document matched. The initial pull for the last
+Metabase file regressed by 1.204 s in this series. Repeated requests,
+edits and undo were faster on each document.
+
+| Document | First pull, s | Edit, s | Undo, ms | Repeat, ms | Peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Metabase `actions/actions.clj` | 8.157 → 3.938 | 4.566 → 1.119 | 3908 → 119 | 153 → 107 | 534 → 366 |
+| Metabase `xrays/transforms/specs.clj` | 9.467 → 10.671 | 5.082 → 1.273 | 4072 → 250 | 176 → 117 | 537 → 422 |
+| data.json `clojure/data/json.clj` | 0.503 → 0.443 | 0.232 → 0.172 | 216 → 19 | 20 → 16 | 247 → 223 |
+
+With the 128-file fixture of 32,768 invalid calls, both JARs completed
+all runs at 64 and 256 MiB using the same settings (six processors,
+Parallel GC, NewRatio 6, C1 level 1, one compiler thread). All JSON
+and SARIF bytes, source positions, codes and ordering matched. Both
+returned 1. At 256 MiB, peak RSS was 192.7 → 185.0 MiB for JSON and
+202.8 → 185.4 MiB for SARIF. The old 64 MiB SARIF failure measured
+with NewRatio 4 did not recur with NewRatio 6.

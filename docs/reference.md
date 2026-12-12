@@ -530,8 +530,11 @@ Set `:assert-mode :enabled` when the application compiles standard `assert` call
 
 With `:baseline` configured, `check --json` reports the CI result in
 `baseline`. Exit status 1 means the comparison found a regression.
-Exit status 2 means the snapshot could not be used. The snapshot is read
-from a path relative to the project root. The `baseline` command writes
+Exit status 2 means the snapshot could not be used. For example, if
+a source file recorded in the snapshot disappears from the scan,
+`TSP840-04` lists the missing paths. This also applies when an empty
+directory would otherwise pass without `--require-sources`.
+The snapshot path is relative to the project root. The `baseline` command writes
 its EDN to stdout for explicit review and capture. The snapshot records
 the checker and runtime versions and the check policy. Pin the checker
 build in CI. When upgrading, generate a new snapshot from the accepted

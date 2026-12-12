@@ -187,11 +187,11 @@ java -jar typespec.jar check --root path/to/project src --summary
 `check` с настройками охвата по умолчанию.
 [Формат отчёта и коды выхода](docs/reference.md#8-cli-and-json-for-agents)
 
-На Corretto 26 параметры скрипта снизили пиковый RSS при проверке 965 файлов
-Metabase с 1 077–1 215 до 337–340 МиБ на одном и том же JAR. Время проверки
-в двух режимах обработки `nil` сократилось с 9,6–9,9 до 7,3–7,4 секунды.
-RSS включает память за пределами кучи Java.
-[Замеры и параметры JVM](dev/cold-check/RESULTS.md#launch-settings-on-the-final-build)
+При запуске через скрипт на Corretto 26 проверка 965 файлов Metabase
+потребовала около 300 МиБ памяти на пике в обоих режимах обработки `nil`.
+Это включает память за пределами кучи Java. Расход зависит от размера
+проекта, подключённых библиотек и параметров JVM.
+[Замеры и параметры JVM](dev/cold-check/RESULTS.md#first-reports-and-editor-latency-on-965-metabase-files)
 · [Более крупная версия Metabase](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
 
 По примечаниям к `TSP210-01` можно найти параметр без типа, вызов зависимости

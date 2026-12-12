@@ -182,10 +182,10 @@ origins, and a summary of macro calls reported as skipped by `TSP7031`.
 For an intentionally empty check, use `:paths []` in `typespec.edn` and run
 `check` with the default source options. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
-On Corretto 26, the launcher settings reduced peak RSS from 1,077–1,215
-to 337–340 MiB for a 965-file Metabase check with the same JAR. Wall time
-fell from 9.6–9.9 to 7.3–7.4 seconds across the two nil modes. RSS includes
-memory outside the Java heap. [Measurements and JVM settings](dev/cold-check/RESULTS.md#launch-settings-on-the-final-build)
+On Corretto 26, the launcher used about 300 MiB of peak process memory
+to check 965 Metabase files in either nil mode. This includes memory outside
+the Java heap. Project size, classpath and JVM settings affect the result.
+[Measurements and JVM settings](dev/cold-check/RESULTS.md#first-reports-and-editor-latency-on-965-metabase-files)
 · [Larger Metabase checkout](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
 
 Use the origin notes on `TSP210-01` to find where a parameter needs a type,

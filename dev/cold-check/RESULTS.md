@@ -4264,3 +4264,21 @@ Serial GC with one compiler thread used 307 and 308 MiB and took
 8.451 and 8.402 s versus 8.084 and 8.221 s in the paired controls.
 The launcher now uses 6 for `check` only. Editor and long-lived JVMs
 retain their previous settings.
+
+### Creating the function plan table on first use of each nil mode
+
+With 12,000 declared functions and one nil mode in use, a Corretto 26
+thread allocation counter measured 5.95 → 2.98 MiB for table construction
+and 24 requested plans. Requesting all 12,000 plans took 11.98 → 9.01 MiB.
+These figures cover just the plan table and its lookups.
+
+In separate ABBA runs against `d50ef99`, using launcher flags for cold
+checks, Metabase peak RSS was 299 → 298 MiB by default and 302 → 300 MiB
+with strict nil. Elapsed times were 9.62 → 8.81 s and 11.41 → 9.03 s.
+data.json took 1.315 → 1.329 s and 1.348 → 1.352 s at 164 MiB. Host load
+varied, so the elapsed differences are inconclusive. All report bytes
+and exit codes matched. With six processors, 384 MiB and normal tiered
+compilation, all nine LSP replies matched for each of three documents.
+For the first and last Metabase files, edit latency was 599 → 591 ms
+and 670 → 726 ms, with RSS 383 → 392 and 447 → 445 MiB. The measured
+allocation savings did not translate to a consistent RSS or speed gain.

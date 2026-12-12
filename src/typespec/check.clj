@@ -7188,12 +7188,20 @@
         (plan {:env declarations :opts opts}))
       plan)))
 
+(defn- function-plans [declarations opts]
+  ;; Most checks use a single nil mode. Share the table across workers
+  ;; and build it only when that mode first resolves a declared Var.
+  (delay
+    (into {} (map (fn [[sym v]]
+                    [sym (delay (shared-function-plan declarations opts sym v))]))
+          (:vars declarations))))
+
 (defn var-type
   "Resolve a declared signature or infer its return in the caller's checking context."
   [ctx sym]
   (if-let [v (get (:vars (:env ctx)) sym)]
     (let [plan (if-let [plans (::function-type-plans (:env ctx))]
-                 (force (get (get plans (:strict-nil (:env ctx))) sym))
+                 (force (get (force (get plans (:strict-nil (:env ctx)))) sym))
                  (function-type-plan (:env ctx) sym v))]
       (if (fn? plan) (plan ctx) plan))
     (if-let [{:keys [file node]} (get (:atom-initializers (:env ctx)) sym)]
@@ -27384,9 +27392,7 @@
         ;; receives the live environment, including the current guard proofs.
         plans (into {} (for [strict-nil [false true]
                              :let [declarations (assoc guard-env :strict-nil strict-nil)]]
-                         [strict-nil (into {} (map (fn [[sym v]]
-                                                    [sym (delay (shared-function-plan declarations opts sym v))]))
-                                           (:vars declarations))]))
+                         [strict-nil (function-plans declarations opts)]))
         guard-env (assoc guard-env ::function-type-plans plans)
         prefix (when prefix (assoc prefix :source (editor-guard-input guard-env (:source prefix))))
         guard-result (or (when prefix (previous-guards prefix)) (compile-guards guard-env opts cache))

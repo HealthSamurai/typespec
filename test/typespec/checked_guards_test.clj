@@ -1016,3 +1016,35 @@
     (is (empty? (check "1")))
     (is (= [["a.clj" 2 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) (check "\"one\""))))))
+
+(deftest each-nil-mode-allocates-its-plan-table-on-first-use
+  (let [env {:vars {'lib/used {} 'lib/unused {}}}
+        plans {false (#'check/function-plans env {})
+               true (#'check/function-plans (assoc env :strict-nil true) {})}
+        lookup #(check/var-type {:env (assoc env ::check/function-type-plans plans :strict-nil %)} 'lib/used)]
+    (with-redefs-fn
+      {#'check/shared-function-plan (fn [env _ _ _] (t/prim (if (:strict-nil env) :string :int)))}
+      (fn []
+        (is (not-any? realized? (vals plans)))
+        (is (= (t/prim :int) (lookup false)))
+        (is (realized? (plans false)))
+        (is (not (realized? (plans true))))
+        (is (not (realized? (get @(plans false) 'lib/unused))))
+        (is (= (t/prim :string) (lookup true)))
+        (is (= (t/prim :int) (lookup false)))))))
+
+(deftest shared-plans-keep-concurrent-call-sites-separate
+  (let [lib (parse/parse-string "lib.clj" "(ns lib) (defn pick [r] (or (:v r) 1))")
+        clients (mapv (fn [i]
+                        (parse/parse-string (str "app" i ".clj")
+                                            (str "(ns app" i " (:require [lib :as l]))\n"
+                                                 "(inc (l/pick {:v false}))\n"
+                                                 "(inc (l/pick {:v :bad}))"))) (range 48))
+        files (conj clients lib)]
+    (doseq [strict? [true false]]
+      (let [opts {::check/diagnostics-only true :strict-nil strict?}
+            report (fn [config] (:diagnostics (check/check-files files config)))
+            expected (report opts)]
+        (is (= 48 (count expected)))
+        (is (every? #(and (= "TSP2345" (:code %)) (= 3 (get-in % [:pos :row]))) expected))
+        (is (= expected (report (assoc opts ::check/parallel-bodies true))))))))

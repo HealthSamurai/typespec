@@ -67,6 +67,23 @@
     (is (not-any? #{"TSP2345"} (codes r)) (pr-str (:diagnostics r)))
     (is (= "#{:wrong 1}" (main/type-at r "composition.clj" 7 19)))))
 
+(deftest inline-partials-report-the-captured-argument-when-visible
+  (let [r (checked "((partial doall :unused) [])
+((partial doall :bad) [1])
+((partial assoc [1] 2) 2)
+((partial conj 42) 1)
+((partial dorun :bad) [2])
+((partial ffirst [42]))
+((partial distinct #{1}))
+((partial (partial assoc [1]) 2) 0)
+(let [f (partial doall :bad)] (f [1]))
+(let [partial (fn [f n] (clojure.core/partial f :bad))] ((partial doall 2) [1]))")]
+    (is (= [[3 17 "TSP2345"] [4 21 "TSP330-02"] [5 16 "TSP2345"]
+            [6 17 "TSP2345"] [7 18 "TSP2345"] [8 20 "TSP2345"]
+            [9 31 "TSP330-02"] [10 31 "TSP2345"] [11 57 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
 (deftest identity-retains-the-passed-type-through-function-values
   (let [file (parse/parse-string "identity_calls.clj" "(ns identity-calls)
 (defn kept []

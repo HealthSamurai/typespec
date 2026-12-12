@@ -5858,6 +5858,20 @@
           ^Class box (primitive-boxes (symbol (name operator)))]
       (t/with-assumption (assoc result :java-boxed-class (.getName box)) (t/assumption input)))))
 
+(defn- inline-partial-arguments [ctx node captured args]
+  ;; Recover positions only when the entire capture is visible at this call.
+  ;; No syntax nodes need to escape into a function type or a return cache.
+  (loop [target (first (:children node)), remaining (count captured), sites args]
+    (cond
+      (zero? remaining) sites
+      (and (= :list (:op target)) (= 'partial (builtin-head ctx target))
+           (stable-collection-callable? ctx 'clojure.core/partial))
+      (let [[f & prefix] (args-of target)]
+        (if (<= 1 (count prefix) remaining)
+          (recur f (- remaining (count prefix)) (into (vec prefix) sites))
+          args))
+      :else args)))
+
 (defn- specialize-call-return [ctx node arity arg-types arg-nodes]
   (let [inputs (if-let [captured (:captured-args arity)]
                  (into captured arg-types)
@@ -5867,8 +5881,12 @@
       (and (::reify-result arity) (not (:guards-disabled? ctx)) (not (::opaque-root-redefs? ctx)))
       (::reify-result arity)
       (and (::string-result arity) (not (:guards-disabled? ctx))) (::string-result arity)
-      (:deferred-call arity) (let [result (run-deferred-call ctx node (:deferred-call arity) inputs arg-nodes)]
-                               (if steps (run-composition ctx node steps result) result))
+      (:deferred-call arity)
+      (let [sites (if (and (:captured-args arity) (some? arg-nodes))
+                    (inline-partial-arguments ctx node (:captured-args arity) arg-nodes)
+                    arg-nodes)
+            result (run-deferred-call ctx node (:deferred-call arity) inputs sites)]
+        (if steps (run-composition ctx node steps result) result))
       (:record-fields arity)
       (let [inferred (specialize-record-return ctx node arity inputs)
             result (if (= t/unknown (:ret arity)) inferred (:ret arity))]

@@ -429,7 +429,7 @@
   (let [source (str "(ns example)\n"
                     "(defn aliased [] (let [f partition-by] (partial f identity)))\n"
                     "(defn composed [] (comp count clojure.core/shuffle))\n"
-                    "(defn spread [] (partial take-while odd?))\n"
+                    "(defn spread [] (partial tree-seq odd?))\n"
                     "(defn opaque [f] (partial f 1))\n"
                     "(defn unresolved [] (partial missing 1))")
         typed (str "(ns example)\n"
@@ -448,7 +448,7 @@
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
     (is (= (concat (repeat 3 :missing-core-function-signature) [:untyped-parameter :unresolved-value]) (map :reason sites)))
-    (is (= ["clojure.core/partition-by" "clojure.core/shuffle" "clojure.core/take-while" "f" "missing"] (mapv :symbol sites)))
+    (is (= ["clojure.core/partition-by" "clojure.core/shuffle" "clojure.core/tree-seq" "f" "missing"] (mapv :symbol sites)))
     (is (= [2 3 4 5 6] (mapv #(get-in % [:pos :row]) sites)))
     (is (str/includes? (main/format-diagnostic (first diagnostics))
                        "the checker lacks a signature for clojure.core/partition-by as a function value"))

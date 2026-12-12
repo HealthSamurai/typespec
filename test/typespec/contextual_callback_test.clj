@@ -3877,3 +3877,36 @@
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) bad)))
         (pr-str bad))
     (is (= [4 5 6] (mapv (comp :row :pos) (filter #(= "TSP210-01" (:code %)) bad))))))
+
+(deftest while-function-values-preserve-the-stop-item-in-the-tail
+  (let [check (fn [source] (:diagnostics (check/check-files [(parse/parse-string "prefix.clj" source)]
+                                                           {:strict-nil true})))
+        ok (check "(ns ok)
+(inc (second ((partial take-while identity) [1 2 false \"x\"])))
+(subs (second ((partial drop-while identity) [1 nil \"a\"])) 0)
+(let [[prefix tail] ((partial split-with identity) [1 false \"x\"])]
+  (inc (first prefix)) (subs (second tail) 0))
+(inc (first (apply take-while [identity [1 nil \"s\"]])))
+(let [cut split-with] (subs (second (second (cut identity [false \"s\"]))) 0))
+(let [f (partial take-while #(pos? (count %)))] (f [\"x\"]))
+(let [f drop-while] (f + []))
+(let [f take-while] (f subs []))
+(inc (first ((partial take-while number?) [1 2 \"a\"])))")
+        bad (check "(ns bad)
+(inc (second ((partial take-while identity) [1 \"x\" false 2])))
+(inc (second ((partial drop-while identity) [1 nil \"a\"])))
+(let [[prefix tail] ((partial split-with identity) [\"s\" false \"x\"])]
+  (inc (first prefix)) (inc (second tail)))
+(subs (first (apply take-while [identity [1 nil \"s\"]])) 0)
+(let [cut split-with] (inc (second (second (cut identity [false \"s\"])))))
+(let [f (partial take-while #(pos? (count %)))] (f [1]))
+(let [f drop-while] (f inc 1))
+(let [f take-while] (f subs [\"a\"]))
+(nth ((partial take-while identity) [1 2 nil 4]) 2)
+(nth ((partial drop-while identity) [1 false \"s\"]) 2)
+(let [f split-with] (f identity))")]
+    (is (empty? ok) (pr-str ok))
+    (is (= (mapv (fn [row] [row (case row (10 13) "TSP2554" (11 12) "TSP330-02" "TSP2345")])
+                 [2 3 5 5 6 7 8 9 10 11 12 13])
+           (mapv (juxt (comp :row :pos) :code) bad))
+        (pr-str bad))))

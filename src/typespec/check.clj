@@ -5112,9 +5112,20 @@
              [operator {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call call}
                                          {:params [t/any t/any] :ret (t/prim :seq) :deferred-call call}]}])))
 
+(def ^:private while-callables
+  (into {} (for [operator '[clojure.core/take-while clojure.core/drop-while clojure.core/split-with]
+                 :let [split? (= operator 'clojure.core/split-with)
+                       call {:op :while-sequence :operator operator}]]
+             [operator {:t :fn :arities
+                        (cond-> []
+                          (not split?) (conj {:params [t/any] :ret (t/prim :fn) :deferred-call call})
+                          true (conj {:params [t/any t/any]
+                                      :ret (if split? (t/tuple [(t/prim :seq) (t/prim :seq)]) (t/prim :seq))
+                                      :deferred-call call}))}])))
+
 (def ^:private collection-callable-types
   (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables scan-callables
-               indexed-and-keep-callables)
+               indexed-and-keep-callables while-callables)
    {'clojure.core/with-meta
     {:t :fn :arities [{:params [t/any t/any] :ret t/unknown
                        :deferred-call {:op :metadata :operator 'clojure.core/with-meta}}]}
@@ -6884,7 +6895,8 @@
                clojure.core/mapcat (stable-mapcat? ctx)
                clojure.core/mapv (stable-mapv? ctx)
                (clojure.core/filter clojure.core/remove clojure.core/filterv
-                clojure.core/keep clojure.core/keep-indexed clojure.core/map-indexed)
+                clojure.core/keep clojure.core/keep-indexed clojure.core/map-indexed
+                clojure.core/take-while clojure.core/drop-while clojure.core/split-with)
                (stable-collection-callable? ctx operator)
                false))
            (empty? (:directives target)) (not (env/tag-node target))
@@ -15097,7 +15109,7 @@
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
 (declare ^:private partition-call ^:private deref-result ^:private vec-result
-         ^:private indexed-or-keep-result ^:private scan-collection ^:private apply-map-sequences
+         ^:private while-sequence-result ^:private indexed-or-keep-result ^:private scan-collection ^:private apply-map-sequences
          ^:private filter-collection-result ^:private mapv-result
          ^:private not-empty-result ^:private zipmap-result)
 
@@ -15236,6 +15248,14 @@
     :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
               (zipmap-result ctx (repeat node) args)
               t/unknown)
+    :while-sequence (if (and (stable-collection-callable? ctx operator) (not (::representative-spread? ctx)))
+                      (if (= 1 (count args))
+                        (t/prim :fn)
+                        (while-sequence-result ctx node (symbol (name operator))
+                                               (deferred-argument-nodes {:op :spread :synthetic true :pos (:pos node)}
+                                                                        args arg-nodes)
+                                               args))
+                      t/unknown)
     :indexed-or-keep (if (and (stable-collection-callable? ctx operator) (not (::representative-spread? ctx)))
                        (if (= 1 (count args))
                          (t/prim :fn)
@@ -18867,7 +18887,7 @@
           :map (stable-map? ctx)
           :mapcat (stable-mapcat? ctx)
           :mapv (stable-mapv? ctx)
-          (:scan :filter-collection :indexed-or-keep) (stable-collection-callable? ctx operator)
+          (:scan :filter-collection :indexed-or-keep :while-sequence) (stable-collection-callable? ctx operator)
           false)
     (let [sources (mapv #(eff ctx %) inputs)]
       (when-not (some #(or (= t/never %) (unsupported-sequence-member ctx %)) sources)
@@ -19707,25 +19727,27 @@
          :stops? (and (not (t/assumption element)) (not-any? :platform members) (every? some? cutoffs))})
       {:reachable element})))
 
-(defn- check-while-sequence [ctx node head transducer? transform]
-  (let [[f source :as args] (args-of node)]
+(defn- check-while-sequence [ctx node head args inputs transform]
+  (let [[f source] args
+        transducer? (not= head 'split-with)
+        callback (fn [] (if inputs (first inputs) (infer ctx f)))]
     (cond
-      (and transducer? (= 1 (count args))) (do (infer ctx f) t/unknown)
+      (and transducer? (= 1 (count args))) (do (callback) t/unknown)
       (= 2 (count args))
-      (let [ty (eff ctx (infer ctx source))]
+      (let [ty (eff ctx (if inputs (second inputs) (infer ctx source)))]
         (cond
-          (= t/never ty) (do (infer ctx f) t/never)
-          (report-invalid-sequence-args! ctx head [source] [ty]) (do (infer ctx f) t/unknown)
+          (= t/never ty) (do (callback) t/never)
+          (report-invalid-sequence-args! ctx head [source] [ty]) (do (callback) t/unknown)
           :else
           (let [members (map #(or (map-entry-sequence %) %) (t/members (:env ctx) ty))
                 normalized (apply t/union members)
                 {:keys [element upper]} (sequence-summary ctx normalized)]
             (if (= 0 upper)
-              (if (= t/never (infer ctx f)) t/never
+              (if (= t/never (callback)) t/never
                   (t/with-assumption (transform normalized {:can-pass? false :can-fail? false} nil)
                                      (t/assumption ty)))
-              (let [{:keys [reachable split]} (short-circuit-predicate-input ctx f members element false nil)
-                    [ret yes no split] (apply-predicate ctx f reachable true split)
+              (let [{:keys [reachable split]} (short-circuit-predicate-input ctx f members element false (first inputs))
+                    [ret yes no split] (apply-predicate ctx f reachable true split (first inputs))
                     ret (eff ctx ret)
                     can-pass? (and (not= t/never yes) (not= t/never (truth-part (:env ctx) ret true)))
                     can-fail? (and (not= t/never no) (not= t/never (truth-part (:env ctx) ret false)))
@@ -19777,19 +19799,20 @@
           (length/with-bounds (coll-of :seq (if (= 0 upper) t/never (member-element member)))
                               lower upper))))))
 
-(defmethod special 'take-while [ctx node _]
-  (lazy-seq-shape (check-while-sequence ctx node 'take-while true take-while-type)))
+(defn- while-sequence-result [ctx node head args inputs]
+  (case head
+    take-while (lazy-seq-shape (check-while-sequence ctx node head args inputs take-while-type))
+    drop-while (lazy-seq-shape (check-while-sequence ctx node head args inputs (partial drop-while-type ctx)))
+    split-with (check-while-sequence
+                ctx node head args inputs
+                (fn [member predicate cuts]
+                  ;; Each lazy half calls the predicate independently.
+                  (t/tuple [(lazy-seq-shape (take-while-type member predicate cuts))
+                            (lazy-seq-shape (drop-while-type ctx member predicate cuts))])))))
 
-(defmethod special 'drop-while [ctx node _]
-  (lazy-seq-shape (check-while-sequence ctx node 'drop-while true (partial drop-while-type ctx))))
-
-(defmethod special 'split-with [ctx node _]
-  (check-while-sequence
-   ctx node 'split-with false
-   (fn [member predicate cuts]
-     ;; Each lazy half calls the predicate independently.
-     (t/tuple [(lazy-seq-shape (take-while-type member predicate cuts))
-               (lazy-seq-shape (drop-while-type ctx member predicate cuts))]))))
+(doseq [head '[take-while drop-while split-with]]
+  (defmethod special head [ctx node _]
+    (while-sequence-result ctx node head (args-of node) nil)))
 
 (defn- some-result [env {:keys [lower ret yes no stops?]}]
   (let [value (if (= t/never yes) t/never (truth-part env ret true))]

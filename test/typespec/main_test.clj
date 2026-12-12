@@ -30,18 +30,33 @@
          (#'main/parse-args ["--root" "project" "check" "src" "--json" "--" "--literal" "--json"])))
   (is (= [{:help true} ["watch"]] (#'main/parse-args ["watch" "-h"]))))
 
-(deftest check-json-preserves-large-single-line-reports
+(deftest check-json-and-sarif-preserve-large-single-line-reports
   (let [diagnostic {:id "fixture" :file "src/example.clj" :code "TSP2345" :severity :error
                     :pos {:row 1 :col 1 :end-row 1 :end-col 4}
                     :message "Unexpected \"λ\" at path\\name/part\nsecond line"}
-        base {:trust {:cast 0 :any 0 :ignore 0}}]
-    (doseq [[status diagnostics] [[0 []] [1 (vec (repeat 128 diagnostic))]]]
+        base {:trust {:cast 0 :any 0 :ignore 0}
+              :source-coverage {:status :complete :found 1 :read 1 :files ["src/example.clj"] :gaps []}}
+        root (io/file ".")]
+    (doseq [[status diagnostics] [[0 []] [1 [diagnostic]] [1 (vec (repeat 128 diagnostic))]]
+            format [:json :sarif]]
       (let [result (assoc base :diagnostics diagnostics)
-            expected (str (json/write-str (#'main/check-report result)) (System/lineSeparator))]
+            report (if (= :json format)
+                     (#'main/check-report result)
+                     (#'main/check-sarif root status result mapv))
+            expected (str (json/write-str report) (System/lineSeparator))]
         (with-redefs-fn {#'main/run-check (constantly result)}
           (fn []
-            (let [actual (with-out-str (is (= status (#'main/check-and-print nil [] {:json true} {}))))]
+            (let [actual (with-out-str (is (= status (#'main/check-and-print root [] {format true} {}))))]
               (is (= expected actual)))))))))
+
+(deftest json-diagnostics-are-rendered-as-the-array-is-written
+  (let [out (java.io.StringWriter.)
+        prefixes (atom [])
+        entries (#'main/json-array (fn [x] (swap! prefixes conj (str out)) x) [1 nil 3])]
+    (is (empty? @prefixes))
+    (json/write entries out)
+    (is (= ["[" "[1," "[1,null,"] @prefixes))
+    (is (= "[1,null,3]" (str out)))))
 
 (deftest check-summary-keeps-counts-exit-and-source-gates
   (let [root (.toFile (Files/createTempDirectory "typespec-summary" (make-array FileAttribute 0)))

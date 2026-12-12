@@ -47,14 +47,16 @@
       primary (assoc :locations [primary])
       (seq notes) (assoc :relatedLocations notes))))
 
-(defn report [root status diagnostics]
-  (let [base (.toUri (.toPath (.getAbsoluteFile (io/file root))))
-        artifact-for (memoize (partial artifact root base))
-        rules (into (sorted-set) (map :code) diagnostics)]
-    {:version "2.1.0" :$schema schema-uri
-     :runs [{:tool {:driver {:name "Typespec" :informationUri "https://github.com/HealthSamurai/typespec"
-                            :rules (mapv #(hash-map :id %) rules)}}
-             :columnKind "utf16CodeUnits"
-             :originalUriBaseIds {"%SRCROOT%" {:uri (.toASCIIString base)}}
-             :invocations [{:executionSuccessful (not= 2 status) :exitCode status}]
-             :results (mapv (partial result artifact-for) diagnostics)}]}))
+(defn report
+  ([root status diagnostics] (report root status diagnostics mapv))
+  ([root status diagnostics collect]
+   (let [base (.toUri (.toPath (.getAbsoluteFile (io/file root))))
+         artifact-for (memoize (partial artifact root base))
+         rules (into (sorted-set) (map :code) diagnostics)]
+     {:version "2.1.0" :$schema schema-uri
+      :runs [{:tool {:driver {:name "Typespec" :informationUri "https://github.com/HealthSamurai/typespec"
+                             :rules (mapv #(hash-map :id %) rules)}}
+              :columnKind "utf16CodeUnits"
+              :originalUriBaseIds {"%SRCROOT%" {:uri (.toASCIIString base)}}
+              :invocations [{:executionSuccessful (not= 2 status) :exitCode status}]
+              :results (collect (partial result artifact-for) diagnostics)}]})))

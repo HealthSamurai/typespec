@@ -1254,17 +1254,40 @@
         {:skipped (transduce (map :calls) + entries)
          :by-symbol (vec (sort-by (juxt (comp - :calls) :symbol) entries))}))))
 
-(defn- check-report [res]
+(defn- json-array [render entries]
+  ;; A lazy seq held by the report would retain its realized head. Convert
+  ;; one entry at a time and let data.json handle all values and escaping.
+  (reify json/JSONWriter
+    (-write [_ out options]
+      (.append ^Appendable out "[")
+      (loop [xs (seq entries)]
+        (when xs
+          (json/-write (render (first xs)) out options)
+          (when-let [more (next xs)]
+            (.append ^Appendable out ",")
+            (recur more))))
+      (.append ^Appendable out "]"))))
+
+(defn- write-json-line! [report]
+  (let [out (BufferedWriter. *out*)]
+    (json/write report out)
+    (.newLine out)
+    (.flush out)))
+
+(defn- build-check-report [res collect]
   (let [diagnostics (:diagnostics res)
         summary (unknown-summary diagnostics)
         macros (macro-coverage diagnostics)]
-    (cond-> (merge {:version 1 :diagnostics (mapv diag->json diagnostics) :trust (:trust res)}
+    (cond-> (merge {:version 1 :diagnostics (collect diag->json diagnostics) :trust (:trust res)}
                    (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
       (:source-coverage res) (assoc :source-coverage (source-coverage->json (:source-coverage res)))
       summary (assoc :unknown-summary (unknown-summary->json summary))
       macros (assoc :macro-coverage macros)
       (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
       (:baseline res) (assoc :baseline (baseline->json (:baseline res))))))
+
+(defn- check-report [res]
+  (build-check-report res mapv))
 
 (defn- print-source-coverage [{:keys [status found read files gaps require-sources require-complete-sources]}]
   (println (format "Sources %s. Found %d, read %d." (name status) found read))
@@ -1339,14 +1362,16 @@
                  (or (nil? origins) (contains? origins (:reason (diagnostic-unknown-origin %)))))
            ds))
 
-(defn- check-sarif [root status res]
+(defn- check-sarif [root status res collect]
   (let [ds (:diagnostics res)
         summary (unknown-summary ds)
         macros (macro-coverage ds)
         properties (cond-> {:source-coverage (source-coverage->json (:source-coverage res))}
                      summary (assoc :unknown-summary (unknown-summary->json summary))
                      macros (assoc :macro-coverage macros))]
-    (assoc-in (sarif/report root status (mapv #(assoc % :related (diagnostic-notes %)) ds))
+    (assoc-in (sarif/report root status ds
+                            (fn [render entries]
+                              (collect #(render (assoc % :related (diagnostic-notes %))) entries)))
               [:runs 0 :properties] properties)))
 
 (defn- check-and-print [root paths opts copts]
@@ -1370,11 +1395,8 @@
                  (pos? errors) 1
                  :else 0)]
     (cond
-      (:json opts) (let [out (BufferedWriter. *out*)]
-                     (json/write (check-report res) out)
-                     (.newLine out)
-                     (.flush out))
-      (:sarif opts) (println (json/write-str (check-sarif root status res)))
+      (:json opts) (write-json-line! (build-check-report res json-array))
+      (:sarif opts) (write-json-line! (check-sarif root status res json-array))
       :else
       (let [filtered? (or (:errors-only opts) (:codes opts) (:origins opts))
             selected (if filtered? (select-text-diagnostics ds opts) ds)]

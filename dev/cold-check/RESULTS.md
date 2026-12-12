@@ -4023,3 +4023,31 @@ failure, with workspace checks before and after the edits.
 
 Only the first row has enough earlier files to qualify. The initial
 hover in that case took 7.086 s versus 6.963 s before the change.
+
+### Streaming diagnostic arrays
+
+ABBA against `26b03fe` with Corretto 26, six processors, Parallel GC,
+NewRatio 4, C1 level 1 and one compiler thread. Each of 128 namespaces
+contains 256 invalid `(inc "oops")` calls. All completed runs matched
+the baseline digest, position, code and order for each of the 32,768
+diagnostics. JSON was 6,200,727 bytes and SARIF was 8,724,320 bytes at
+this workspace path. Exit 1 alone would miss the old SARIF failure,
+which produced zero bytes and a Java heap error on both 64 MiB runs.
+
+| Format | Heap, MiB | Mean elapsed, s | Mean peak RSS, MiB |
+| --- | --- | --- | --- |
+| SARIF | 256 | 3.836 → 3.628 | 216 → 195 |
+| SARIF | 80 | 4.134 → 3.867 | 190 → 172 |
+| SARIF | 64 | failed → 4.001 | failed → 171 |
+| JSON | 256 | 3.547 → 3.445 | 207 → 195 |
+| JSON | 80 | 3.874 → 3.753 | 178 → 170 |
+| JSON | 64 | 4.016 → 3.854 | 175 → 168 |
+
+The checker still retains diagnostics and computes global summaries.
+The CLI now renders and writes one entry at a time for both formats.
+Metabase and data.json retained byte-identical JSON and SARIF with
+both nil modes. In the standard six-processor 256 MiB JSON ABBA,
+Metabase changed from 7.970 to 7.859 s and 336 to 336 MiB, strict nil
+from 8.290 to 8.109 s and 338 to 335 MiB. data.json took 1.404 to
+1.405 s and 1.401 to 1.437 s. These smaller reports showed no
+consistent peak memory improvement across heap settings.

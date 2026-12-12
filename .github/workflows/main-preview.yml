@@ -49,13 +49,19 @@ jobs:
           (ns client (:require [library :as library]))
           (library/upper "text")
           EOF
+          ln -s ../bin/typespec target/typespec
           java -jar target/typespec.jar check --root "$project"
+          target/typespec check --root "$project" --require-sources
           echo '(library/upper 42)' >> "$project/src/client.clj"
           status=0
           diagnostics=$(java -jar target/typespec.jar check --root "$project") || status=$?
           echo "$diagnostics"
           test "$status" -eq 1
           grep -F 'src/client.clj:3:16  TSP2345' <<< "$diagnostics"
+          status=0
+          launched=$(TYPESPEC_HEAP=320m target/typespec check --root "$project") || status=$?
+          test "$status" -eq 1
+          test "$launched" = "$diagnostics"
       - name: Publish main preview
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,13 +75,15 @@ jobs:
 
           tag=main-preview
           jar=target/typespec.jar
+          launcher=bin/typespec
+          launcher_checksum=$(sha256sum "$launcher" | cut -d ' ' -f 1)
           checksum=$(sha256sum "$jar" | cut -d ' ' -f 1)
-          notes=$(printf 'Build of `%s` from `main`.\n\nSHA-256 (`typespec.jar`) `%s`\n' "$GITHUB_SHA" "$checksum")
+          notes=$(printf 'Build of `%s` from `main`.\n\nSHA-256 (`typespec.jar`) `%s`\n\nSHA-256 (`typespec`) `%s`\n' "$GITHUB_SHA" "$checksum" "$launcher_checksum")
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$jar" --clobber
+            gh release upload "$tag" "$jar" "$launcher" --clobber
             gh release edit "$tag" --prerelease --latest=false --notes "$notes"
           else
-            gh release create "$tag" "$jar" --target "$GITHUB_SHA" \
+            gh release create "$tag" "$jar" "$launcher" --target "$GITHUB_SHA" \
               --title 'Main preview' --prerelease --latest=false --notes "$notes"
           fi
           gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$tag" \

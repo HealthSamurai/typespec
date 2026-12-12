@@ -3316,3 +3316,33 @@ from 338–342 to 317–320 MiB on Metabase while wall time rose 1.7–3.6%.
 The 160m variant peaked at 316–319 MiB. These smaller heaps leave less
 room for larger inputs. All three compact-header variants (256m, 192m
 and 160m) preserved both corpora's JSON and exit codes in both modes.
+
+### POSIX launcher settings
+
+The same JAR built from the source in `c78df23` ran on both sides. The
+baseline allowed Corretto 26 to size its heap and choose its collector.
+The candidate used the launcher's `check` settings. Both let the JVM
+detect available processors. Add these arguments to the corpus commands
+in the [benchmark guide](README.md) and use the same JAR twice.
+
+```sh
+--baseline-heap default --candidate-heap 256m \
+  --candidate-jvm-arg=-XX:+UseParallelGC --candidate-jvm-arg=-XX:NewRatio=4 \
+  --candidate-jvm-arg=-XX:TieredStopAtLevel=1
+```
+
+Each row is the median of two runs per side in one ABBA. Metabase used
+the 965-file checkout and partial classpath. All 16 JSON reports and
+exit codes matched the reviewed references.
+
+| Input | Mode | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|
+| Metabase | Default | 9.701 → 7.616 | 1227.4 → 344.8 |
+| Metabase | Strict nil | 9.897 → 7.693 | 1223.0 → 350.9 |
+| data.json | Default | 1.773 → 1.247 | 263.2 → 181.8 |
+| data.json | Strict nil | 1.794 → 1.262 | 270.2 → 182.1 |
+
+In a separate ABBA the same 256m settings with six active processors
+peaked at 340–343 MiB on Metabase and took 7.72–7.81 s. The launcher
+leaves CPU detection enabled to respect smaller CPU allocations. The
+heap needed for a different corpus, classpath or command can vary.

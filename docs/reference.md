@@ -477,6 +477,20 @@ revision and review the changes before using it.
 
 ## 8. CLI and JSON for agents
 
+The optional [POSIX launcher](../bin/typespec) uses HotSpot Java 25 or
+newer from `JAVA_HOME/bin` or the current `PATH`. Keep it alongside
+`typespec.jar` or set `TYPESPEC_JAR` to the JAR path. For a local build,
+run `TYPESPEC_JAR=target/typespec.jar bin/typespec check src`. To include
+dependency classes, set `TYPESPEC_CLASSPATH` to a colon-separated classpath.
+
+The launcher uses Parallel GC and leaves the available processor count to
+the JVM. With `check` first, it sets a 256 MiB heap, `-XX:NewRatio=4`
+and `-XX:TieredStopAtLevel=1`. Other invocations, including those that put
+options before the command, use a 384 MiB heap and standard compilation.
+Set `TYPESPEC_HEAP` to a Java heap size such as `512m` to change the limit.
+The process needs memory beyond the heap. For custom JVM flags or a
+different JVM implementation, use `java -jar typespec.jar` directly.
+
 ```bash
 typespec check src --summary         # counts and first examples by code
 typespec check src --json            # diagnostics and source coverage

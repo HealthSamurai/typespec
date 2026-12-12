@@ -83,8 +83,22 @@ Typespec берёт сигнатуры из `s/fdef` и выводит тип р
 
 ## Попробовать
 
-Скачайте `typespec.jar` из [пререлиза main](https://github.com/HealthSamurai/typespec/releases/tag/main-preview)
-и запустите на Java 25 или новее.
+Понадобится Java 25 или новее. На macOS и Linux с HotSpot скачайте
+`typespec` и `typespec.jar` из [пререлиза main](https://github.com/HealthSamurai/typespec/releases/tag/main-preview)
+в один каталог. Сверьте обе контрольные суммы SHA-256 с описанием релиза.
+
+```sh
+chmod +x typespec
+./typespec check --root path/to/project src
+```
+
+Если первым аргументом идёт `check`, скрипт ограничивает кучу 256 МиБ.
+Для крупного проекта можно задать `TYPESPEC_HEAP=512m ./typespec check src`.
+Для остальных команд по умолчанию доступны 384 МиБ кучи и многоуровневая
+компиляция для долгих сессий редактора.
+[Настройки запуска](docs/reference.md#8-cli-and-json-for-agents)
+
+На любой поддерживаемой платформе можно запустить JAR с настройками JVM по умолчанию.
 
 ```sh
 java -jar typespec.jar check --root path/to/project src
@@ -118,21 +132,12 @@ java -jar typespec.jar check --root path/to/project src \
 `check` с настройками охвата по умолчанию.
 [Формат отчёта и коды выхода](docs/reference.md#8-cli-and-json-for-agents)
 
-Для разовой проверки на машине с ограниченной памятью попробуйте эти
-параметры JVM. На Corretto 26 проверка 965 файлов Metabase заняла
-8,4–8,5 с с пиком RSS 340–346 МиБ в двух режимах проверки `nil`.
-[Замеры времени и памяти](dev/cold-check/RESULTS.md#compact-tokens-and-branches)
-
-```sh
-java -Xmx256m -XX:NewRatio=4 -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -XX:TieredStopAtLevel=1 \
-  -jar typespec.jar check --root path/to/project src \
-  --require-sources --require-complete-sources --json
-```
-
-`-Xmx` ограничивает размер кучи. Остальным компонентам JVM тоже нужна
-память. Для крупных проектов увеличьте кучу. Перед ограничением уровня
-компиляции в долгоживущем процессе редактора замерьте его отдельно.
-См. также [замеры на более крупной версии Metabase](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap).
+На Corretto 26 параметры скрипта снизили пиковый RSS при проверке 965 файлов
+Metabase с 1 223–1 227 до 345–351 МиБ. Время проверки в двух режимах
+обработки `nil` сократилось с 9,7–9,9 до 7,6–7,7 секунды. RSS включает
+память за пределами кучи Java.
+[Замеры и параметры JVM](dev/cold-check/RESULTS.md#posix-launcher-settings)
+· [Более крупная версия Metabase](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
 
 По примечаниям к `TSP210-01` можно найти параметр без типа, вызов зависимости
 без декларации или макрос, для которого нужно правило проверки. Сводка

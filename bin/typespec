@@ -1,0 +1,27 @@
+#!/bin/sh
+# Keep the caller's working directory and pass through stdin, signals and exit status.
+set -eu
+
+case "$0" in
+  */*) dir=${0%/*} ;;
+  *) dir=. ;;
+esac
+jar=${TYPESPEC_JAR:-"$dir/typespec.jar"}
+if [ ! -f "$jar" ] || [ ! -r "$jar" ]; then
+  printf 'Typespec cannot read %s. Put typespec.jar beside the launcher or set TYPESPEC_JAR.\n' "$jar" >&2
+  exit 2
+fi
+java=${JAVA_HOME:+"$JAVA_HOME/bin/"}java
+classpath=$jar${TYPESPEC_CLASSPATH:+":$TYPESPEC_CLASSPATH"}
+
+case ${1-} in
+  check)
+    exec "$java" "-Xmx${TYPESPEC_HEAP:-256m}" -XX:+UseParallelGC -XX:NewRatio=4 \
+      -XX:TieredStopAtLevel=1 -cp "$classpath" typespec.main "$@"
+    ;;
+  *)
+    # Keep tiered compilation for repeated requests and editor sessions.
+    exec "$java" "-Xmx${TYPESPEC_HEAP:-384m}" -XX:+UseParallelGC \
+      -cp "$classpath" typespec.main "$@"
+    ;;
+esac

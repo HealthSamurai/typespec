@@ -83,8 +83,21 @@ Typespec reads the signatures from `s/fdef` and infers the return type of `greet
 
 ## Try it
 
-Download `typespec.jar` from the [main preview](https://github.com/HealthSamurai/typespec/releases/tag/main-preview)
-and run it with Java 25 or newer.
+Use Java 25 or newer. On macOS or Linux with HotSpot, download both
+`typespec` and `typespec.jar` from the [main preview](https://github.com/HealthSamurai/typespec/releases/tag/main-preview)
+into the same directory. Verify both SHA-256 checksums against the release notes.
+
+```sh
+chmod +x typespec
+./typespec check --root path/to/project src
+```
+
+The launcher limits the heap to 256 MiB when the first argument is `check`.
+For a larger project, try `TYPESPEC_HEAP=512m ./typespec check src`. Other
+commands default to 384 MiB and keep tiered compilation for editor sessions.
+[Launcher settings](docs/reference.md#8-cli-and-json-for-agents)
+
+On any supported platform you can also run the JAR directly using the JVM defaults.
 
 ```sh
 java -jar typespec.jar check --root path/to/project src
@@ -115,21 +128,11 @@ java -jar typespec.jar check --root path/to/project src \
 For an intentionally empty check, use `:paths []` in `typespec.edn` and run
 `check` with the default source options. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
-For a one-shot check on a memory-constrained machine, try these JVM settings.
-On Corretto 26, checking 965 Metabase files took 8.4–8.5 seconds at
-340–346 MiB peak RSS across the two nil modes.
-[Measured time and memory](dev/cold-check/RESULTS.md#compact-tokens-and-branches)
-
-```sh
-java -Xmx256m -XX:NewRatio=4 -XX:+UseParallelGC -XX:ActiveProcessorCount=6 -XX:TieredStopAtLevel=1 \
-  -jar typespec.jar check --root path/to/project src \
-  --require-sources --require-complete-sources --json
-```
-
-`-Xmx` limits the Java heap. Allow extra memory for the rest of the JVM.
-Increase the heap for larger projects. Measure long-running editor sessions
-separately before limiting compilation to tier 1.
-See also the [larger Metabase checkout](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap).
+On Corretto 26, the launcher settings reduced peak RSS from 1,223–1,227
+to 345–351 MiB for a 965-file Metabase check and cut wall time from
+9.7–9.9 to 7.6–7.7 seconds across the two nil modes. RSS includes memory
+outside the Java heap. [Measurements and JVM settings](dev/cold-check/RESULTS.md#posix-launcher-settings)
+· [Larger Metabase checkout](dev/cold-check/RESULTS.md#parallel-gc-with-a-2-gib-heap)
 
 Use the origin notes on `TSP210-01` to find where a parameter needs a type,
 a dependency needs a declaration, or a skipped macro needs a checker rule.

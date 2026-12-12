@@ -19,9 +19,9 @@ p.add_argument("output", type=Path)
 p.add_argument("--classpath-file", type=Path)
 p.add_argument("--config", type=Path)
 p.add_argument("--java", default="java")
-p.add_argument("--heap", default="3072m", help="maximum heap for both JVMs unless overridden")
-p.add_argument("--baseline-heap", help="maximum heap for the baseline JVM")
-p.add_argument("--candidate-heap", help="maximum heap for the candidate JVM")
+p.add_argument("--heap", default="3072m", help="heap for both JVMs unless overridden, or default to omit -Xmx")
+p.add_argument("--baseline-heap", help="baseline heap or default to omit -Xmx")
+p.add_argument("--candidate-heap", help="candidate heap or default to omit -Xmx")
 p.add_argument("--baseline-jvm-arg", action="append", default=[])
 p.add_argument("--candidate-jvm-arg", action="append", default=[])
 p.add_argument("--strict-nil", action="store_true")
@@ -84,7 +84,8 @@ for label in ["baseline", "candidate", "candidate", "baseline"]:
     jar = getattr(a, label).resolve()
     vm_args = getattr(a, label + "_jvm_arg")
     heap = getattr(a, label + "_heap") or a.heap
-    cmd = [java, *vm_args, "-Xmx" + heap, "-cp", str(jar) + (os.pathsep + cp if cp else ""),
+    heap_args = [] if heap == "default" else ["-Xmx" + heap]
+    cmd = [java, *vm_args, *heap_args, "-cp", str(jar) + (os.pathsep + cp if cp else ""),
            "typespec.main", "check", "--root", str(a.root.resolve()), a.source,
            "--json", "--no-incremental"]
     if a.config:

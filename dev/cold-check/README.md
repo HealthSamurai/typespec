@@ -50,7 +50,9 @@ both expectations.
 
 Use the same JAR on both sides to compare heap limits. `--heap` sets a
 shared maximum. `--baseline-heap` and `--candidate-heap` override the
-maximum for one side. For example, compare `--baseline-heap 3072m` with
+maximum for one side. Use `--baseline-heap default` to omit `-Xmx` for
+the baseline and let the JVM choose its own heap limit. The same value
+works for the shared and candidate options. For example, compare `--baseline-heap 3072m` with
 `--candidate-heap 2304m` and review time, peak RSS, reports and exit codes.
 
 For cumulative JVM heap allocation, build the optional counter with JDK

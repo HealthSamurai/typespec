@@ -4241,3 +4241,26 @@ were less stable. Across two series Metabase took 7.536 → 7.424 s and
 There was no consistent elapsed-time or RSS benefit. All CLI JSON and
 exit codes matched, as did coverage JSON on data.json and the call fixture
 in both modes.
+
+### Reducing the young generation for one-shot checks
+
+With `25d92c7` on both sides, compared `-XX:NewRatio=4` to
+`-XX:NewRatio=6`. Both used the 256 MiB heap, Parallel GC, tier 1
+and one compiler thread. Each row is one cold ABBA per mode using
+`bench.py`. JSON and exit status matched in every run.
+
+| JVM and workload | Default s | Strict nil s | Default / strict peak RSS MiB |
+|---|---|---|---|
+| Corretto 26, Metabase | 8.456 → 8.575 | 8.736 → 8.894 | 313 → 300 / 314 → 302 |
+| Corretto 26, Metabase, six processors | 8.391 → 8.617 | 8.392 → 8.193 | 312 → 299 / 314 → 300 |
+| Corretto 26, data.json | 1.406 → 1.430 | 1.451 → 1.416 | 173 → 164 / 172 → 164 |
+| GraalVM Community JDK 21, Metabase | 9.646 → 9.602 | 9.645 → 9.916 | 326 → 309 / 329 → 311 |
+| GraalVM Community JDK 21, data.json | 2.422 → 2.444 | 2.425 → 2.469 | 186 → 172 / 186 → 173 |
+
+The JDK 21 run was an extra comparison. The documented launcher target
+remains HotSpot 25 or later. A ratio of 8 lowered peak RSS on Corretto 26
+to 293 and 296 MiB on Metabase but increased elapsed time by 6% and 4%.
+Serial GC with one compiler thread used 307 and 308 MiB and took
+8.451 and 8.402 s versus 8.084 and 8.221 s in the paired controls.
+The launcher now uses 6 for `check` only. Editor and long-lived JVMs
+retain their previous settings.

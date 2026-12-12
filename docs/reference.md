@@ -535,10 +535,11 @@ run `TYPESPEC_JAR=target/typespec.jar bin/typespec check src`. To include
 dependency classes, set `TYPESPEC_CLASSPATH` to a colon-separated classpath.
 
 The launcher uses Parallel GC and leaves the available processor count to
-the JVM. With `check` first, it sets a 256 MiB heap, `-XX:NewRatio=4`,
+the JVM. With `check` first, it sets a 256 MiB heap, `-XX:NewRatio=6`,
 `-XX:TieredStopAtLevel=1` and `-XX:CICompilerCount=1`. The last setting
 limits the JVM to one compiler thread to reduce native memory use. Typespec
-can still check files in parallel. Other invocations, including those that put
+can still check files in parallel. The smaller young generation reduces
+peak memory and can increase collection frequency. Other invocations, including those that put
 options before the command, use a 384 MiB heap and standard compilation.
 Set `TYPESPEC_HEAP` to a Java heap size such as `512m` to change the limit.
 The process needs memory beyond the heap. For custom JVM flags or a

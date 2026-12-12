@@ -4830,17 +4830,28 @@
       ;; A candidate that only fits after stripping nil may have a different cause.
       (shared-unknown-problem-origin (mapcat #(nth all %) possible)))))
 
+(defn- failed-single-result [ctx {:keys [ret] operator ::arithmetic-operator} arg-types issues]
+  ;; Removing nil can only change which overload wins or reveal a nil
+  ;; boundary on another candidate. Here all issues are already selected.
+  (doseq [[pn [code msg extra]] issues]
+    (apply report! ctx pn code msg (mapcat identity extra)))
+  (or (when (and operator (some #(= "TSP210-01" (first (second %))) issues))
+        (floating-arithmetic-result ctx operator arg-types ret))
+      ret))
+
 (defn- failed-call-result [ctx node fits arg-nodes arg-types all]
   ;; Incomplete evidence is not a mismatch. Prefer a candidate whose known
   ;; arguments fit, but still emit its uncertainty.
   (let [incomplete? (fn [problems] (every? #(= "TSP210-01" (first (second %))) problems))
         incomplete (keep-indexed (fn [i ps] (when (and (seq ps) (incomplete? ps)) i)) all)
         non-nil (mapv #(t/remove-nil (:env ctx) (eff ctx %)) arg-types)
-        non-nil-problems (if (every? true? (map identical? arg-types non-nil))
-                           all
+        ;; All candidates already failed. With unchanged arguments none
+        ;; can become viable beyond those already in incomplete.
+        non-nil-problems (when-not (every? true? (map identical? arg-types non-nil))
                            (map #(arg-problems (assoc ctx :quiet true) % arg-nodes non-nil node) fits))
         nil-only (first (keep-indexed (fn [i ps] (when (empty? ps) i)) non-nil-problems))
-        nil-compatible (keep-indexed (fn [i ps] (when (incomplete? ps) i)) non-nil-problems)
+        nil-compatible (when non-nil-problems
+                         (keep-indexed (fn [i ps] (when (incomplete? ps) i)) non-nil-problems))
         unchecked? (some #(= "TSP210-01" (first (second %))) (mapcat identity all))
         i (or (first incomplete) nil-only (if (next fits) (closest-arity-index arg-nodes all) 0))
         issues (if (and (::argument-origin ctx) (fixed-unary-overloads? fits)
@@ -4862,7 +4873,7 @@
                                            (not (some #{problem} (nth all i))))]
                             problem))]
           (apply report! ctx pn code msg (mapcat identity extra)))
-        (let [possible (distinct (concat incomplete nil-compatible))
+        (let [possible (if nil-compatible (distinct (concat incomplete nil-compatible)) incomplete)
               candidates (if (seq possible) (map #(nth fits %) possible) fits)
               returns (distinct (map (fn [{:keys [ret] operator ::arithmetic-operator}]
                                        (or (when operator (floating-arithmetic-result ctx operator arg-types ret)) ret))
@@ -5027,7 +5038,10 @@
                     result))
                 (if-let [ret (split-unary-overload ctx node target fits arg-nodes arg-types)]
                   (do (when coverage/*state* (coverage/checked! ctx node :call)) ret)
-                  (uncertain-call-return ctx (failed-call-result argument-ctx node fits arg-nodes arg-types problems)))))))))
+                  (uncertain-call-return
+                   ctx (if single?
+                         (failed-single-result argument-ctx (first fits) arg-types (first problems))
+                         (failed-call-result argument-ctx node fits arg-nodes arg-types problems))))))))))
 
 ;; ---- inference ----
 

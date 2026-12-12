@@ -187,3 +187,21 @@ The driver requires identical decoded replies
 across repeats of each build. Review the numbered JSON files for differences
 between builds, including newly advertised editor capabilities. Use
 `--require-identical` to fail on any such difference.
+
+### Argument checking allocations
+
+Run the same script against each JAR on the same HotSpot JDK (tested on 26).
+The example uses the current JAR. Change the JAR and output file for the
+baseline, then compare the two output files with `cmp`.
+
+```sh
+java -XX:TieredStopAtLevel=1 -Xmx256m -cp target/typespec.jar clojure.main \
+  dev/cold-check/call_allocations.clj >target/candidate-calls.edn
+```
+
+Standard output contains the return type and diagnostics for 12,800 calls
+covering both nil modes and one, two, four or eight signatures. Standard
+error reports three rounds of calling-thread allocation totals in bytes
+for the 3,200 single-signature calls and the full matrix. These totals
+exclude printing. Use the packaged CLI benchmark above for peak RSS and
+cold wall time.

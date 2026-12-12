@@ -65,3 +65,28 @@
      [(t/prim :string)] {:op :sym :val 'x :pos {:row 1 :col 1}} "+")
     (is (= "TSP2345" (:code (first @c/*diags*))))
     (is (= :error (:severity (first @c/*diags*))))))
+
+(deftest failed-single-signature-keeps-all-issues-and-the-result
+  (let [source (parse/parse-string "single.clj" "(ns single)
+(defn label {:t/sig '[string? int? :-> string?]} [s n] (subs s n))
+(label \"abc\" 1)
+(defn bad [x] (inc (label x nil)))
+(label 1 :bad)")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (c/check-files [source] {:strict-nil strict?}))]
+        (is (= [[4 20 "TSP2345"] [4 27 "TSP210-01"] [4 29 "TSP2345"]
+                [5 8 "TSP2345"] [5 10 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) (comp :col :pos) :code) issues))
+            (pr-str issues))))))
+
+(deftest incomplete-overloads-exclude-contradicted-candidates
+  (let [ctx {:env {} :file {:file "overloads.clj"} :opts {}}
+        args (mapv (fn [col] {:op :sym :val 'x :pos {:row 1 :col col}}) [4 6])
+        contract {:t :fn :arities [{:params [(t/prim :int) (t/prim :string)] :ret (t/prim :string)}
+                                   {:params [(t/prim :int) (t/prim :int)] :ret (t/prim :int)}]}]
+    (doseq [[value expected] [[(t/lit "ok") (t/prim :string)] [(t/lit 1) (t/prim :int)]
+                              [t/unknown t/unknown]]]
+      (binding [c/*diags* (atom [])]
+        (is (= expected (#'c/call-fn ctx (first args) 'f contract args [t/unknown value])))
+        (is (= (if (= value t/unknown) ["TSP210-01" "TSP210-01"] ["TSP210-01"])
+               (mapv :code @c/*diags*)))))))

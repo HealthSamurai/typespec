@@ -4417,3 +4417,26 @@ and SARIF bytes, source positions, codes and ordering matched. Both
 returned 1. At 256 MiB, peak RSS was 192.7 → 185.0 MiB for JSON and
 202.8 → 185.4 MiB for SARIF. The old 64 MiB SARIF failure measured
 with NewRatio 4 did not recur with NewRatio 6.
+
+### Failed calls with one applicable signature
+
+Compared with `189bed7`, the checker skips overload selection for a failed
+call with one candidate. The [call allocation matrix](README.md#argument-checking-allocations)
+produced identical output for 12,800 calls. Across three measured rounds,
+allocations fell from 59,038,168 to 37,298,792 bytes for the single-signature
+subset and from 789,351,192 to 765,030,984 bytes for the full matrix.
+
+Cold runs used Corretto 26, 256 MiB heap, Parallel GC, NewRatio 6, three
+active processors, tier 1 and one compiler thread. Time and peak RSS are
+medians from ABBA and BAAB. A separate ABBA run used ProcessAllocation to
+measure cumulative JVM heap allocations in decimal MB. JSON bytes and
+exit codes matched in every run on the 965-file Metabase and data.json
+fixtures. The reduction in allocation did not yield a consistent reduction
+in cold latency or peak RSS.
+
+| Input | Mode | Wall time, s | Peak RSS, MiB | Allocated, MB |
+|---|---|---:|---:|---:|
+| Metabase | Default | 7.938 → 8.079 | 290.7 → 293.5 | 4188.8 → 4126.4 |
+| Metabase | Strict nil | 7.998 → 8.140 | 298.4 → 291.5 | 4274.5 → 4202.7 |
+| data.json | Default | 1.297 → 1.324 | 163.8 → 164.1 | 249.0 → 248.6 |
+| data.json | Strict nil | 1.362 → 1.309 | 164.2 → 164.3 | 252.0 → 250.8 |

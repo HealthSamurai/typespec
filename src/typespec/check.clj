@@ -6740,6 +6740,17 @@
     (literal-type (:val node))
     (returned-parameter ctx params arity node)))
 
+(defn- parameter-test [ctx params arity test]
+  (if-let [index (returned-parameter ctx params arity test)]
+    {:index index}
+    (when (and (= :list (:op test)) (= 2 (count (:children test))))
+      (let [head (stable-proof-head ctx test)]
+        (when-let [plan (or (guards/unary-type-test head)
+                            (when (= head 'clojure.core/integer?) [:integer]))]
+          (when (stable-collection-callable? ctx head)
+            (when-let [index (returned-parameter ctx params arity (second (:children test)))]
+              {:index index :plan plan})))))))
+
 (defn- parameter-choice [ctx sym params body arity]
   ;; Store only literal types and argument indices. An omitted else
   ;; returns nil, including when if-not reverses the two branches.
@@ -6761,13 +6772,13 @@
                (or (= 'clojure.core/if head)
                    (and inverted? (stable-proof-var? (:env ctx) 'clojure.core/not))))
           (let [[_ test then else] (:children form)]
-            (when-let [index (returned-parameter ctx params arity test)]
+            (when-let [condition (parameter-test ctx params arity test)]
               (let [yes (operand then)
                     no (if else (operand else) t/nil-t)]
                 (when (and yes no)
-                  {:op :parameter-result :guard :choice :operator sym :index index
-                   :positive (if inverted? no yes) :negative (if inverted? yes no)
-                   :arity (count (:params arity)) :fallback (:ret arity)})))))))))
+                  (assoc condition :op :parameter-result :guard :choice :operator sym
+                         :positive (if inverted? no yes) :negative (if inverted? yes no)
+                         :arity (count (:params arity)) :fallback (:ret arity)))))))))))
 
 (defn- parameter-lookup [ctx sym params body arity]
   ;; Retain only a bounded list of lookups, never syntax or a lexical
@@ -7499,6 +7510,11 @@
              (when (instance? NullableInitializer id) (.-pos ^NullableInitializer id)))
       nil)))
 
+(defn- stored-value [ty]
+  (cond-> (dissoc ty :fresh)
+    (and (= :map (:t ty)) (:fresh ty) (not (:record ty)))
+    (assoc :plain-map? true)))
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -7527,9 +7543,7 @@
                        transducer (record! ctx init (:type transducer))
                        :else (let [analysis (cond-> ctx when-result (assoc ::saved-when [init when-result]))
                                    inferred (infer (non-tail analysis) init)]
-                               (cond-> (dissoc inferred :fresh)
-                                 (and (= :map (:t inferred)) (:fresh inferred) (not (:record inferred)))
-                                 (assoc :plain-map? true))))
+                               (stored-value inferred)))
                   _ (when on-init (on-init ctx p init ty))
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
@@ -15850,19 +15864,39 @@
 
 (declare ^:private partition-by-result ^:private shuffle-result ^:private flattened-sequence)
 
-(defn- parameter-choice-return [ctx {:keys [arity index positive negative fallback]} args]
+(defn- choice-parts [ctx env [op pred :as plan] test]
+  ;; A collection interface alone does not rule out a custom Number
+  ;; or a value implementing several collection interfaces.
+  (let [kind (when (and (#{:map :coll} (:t test)) (not (:platform test)))
+               (editable-kind test))]
+    (cond
+      (and kind (#{:predicate :integer} op))
+      (if (= kind (some-> pred name symbol primitive-predicates first))
+        [test t/never] [t/never test])
+
+      (= :integer op)
+      (let [parts (map #(integer-predicate-parts ctx %)
+                       (t/members env (guards/input-type test)))]
+        [(apply t/union (keep first parts)) (apply t/union (keep second parts))])
+
+      :else (guards/split env plan test))))
+
+(defn- parameter-choice-return [ctx {:keys [arity index plan positive negative fallback]} args]
   (if (= arity (count args))
     (let [env (assoc (:env ctx) :strict-nil true)
           test (eff ctx (nth args index))
-          split? (or (::t/truthy? test) (boolean-cast-preserves-truth? env test))
-          branch (fn [operand truthy?]
-                   (let [part (if split? (truth-part env test truthy?) test)]
-                     (cond
-                       (= t/never part) t/never
-                       (= index operand) part
-                       (integer? operand) (nth args operand)
-                       :else operand)))]
-      (t/with-assumption (t/union (branch positive true) (branch negative false))
+          [yes no] (cond
+                     plan (choice-parts ctx env plan test)
+                     (or (::t/truthy? test) (boolean-cast-preserves-truth? env test))
+                     [(truth-part env test true) (truth-part env test false)]
+                     :else [test test])
+          branch (fn [operand part]
+                   (cond
+                     (= t/never part) t/never
+                     (= index operand) part
+                     (integer? operand) (nth args operand)
+                     :else operand))]
+      (t/with-assumption (t/union (branch positive yes) (branch negative no))
                          (t/assumption test)))
     fallback))
 
@@ -26351,7 +26385,7 @@
                                 (= 1 (get (:root-definitions (:env ctx)) sym))
                                 (not (dynamic-definition? entry)))
                            (vary-meta assoc ::t/native-closure true)))))
-    :vector (let [items (mapv #(dissoc (infer ctx %) :fresh) (:children node))]
+    :vector (let [items (mapv #(stored-value (infer ctx %)) (:children node))]
               (if (some #{t/never} items)
                 t/never
                 (cond-> (t/tuple items (literal-element-type ctx items))

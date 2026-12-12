@@ -1755,3 +1755,55 @@
 (inc (through (constantly 1) :wrong))
 (inc (gated [1]))"]
     (is (= (repeat 4 "TSP210-01") (codes (checked source))))))
+
+(deftest conditional-return-predicates-distinguish-nil-from-false
+  (let [lib (parse/parse-string "lib.clj" "(ns lib)
+(defn fallback [x d] (if (nil? x) d x))
+(defn branch [p x y] (if (some? p) x y))
+(defn num [x] (if-not (number? x) 0 x))
+(defn text [x] (if (string? x) x 1))
+(defn invert [p] (if-not (nil? p) :present 1))
+(defn fixed [x] (if-not (some? x) 1 x))")
+        app (parse/parse-string "app.clj" "(ns app (:require [lib :as l]))
+(inc (l/fallback nil 1))
+(inc (l/fallback false 1))
+(inc (apply l/fallback [0 :no]))
+(inc (apply l/fallback [nil :no]))
+(inc ((partial l/branch nil) :no 1))
+(inc ((partial l/branch false) :no 1))
+((comp inc l/fixed) nil)
+((comp inc l/fixed) false)
+(inc (l/text :no))
+(inc (l/text \"no\"))
+(inc (l/invert nil))
+(inc (l/invert false))
+(defn from-number [v] (inc (l/num v)))
+(defn maybe [v] (inc (l/fallback (when v 1) 2)))")]
+    (doseq [files [[lib app] [app lib]] strict? [false true]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil strict?}))]
+        (is (= (mapv #(vector % "TSP2345") [3 5 7 9 11 13])
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))
+
+(deftest conditional-return-predicates-skip-shadowed-and-rebound-operators
+  (let [source "(defn shadowed [nil? x y] (if (nil? x) x y))
+(defn rebound [x y] (if (some? x) x y))
+(inc (shadowed (constantly false) nil 1))
+(with-redefs [some? (constantly false)] (inc (rebound :bad 1)))"
+        issues (:diagnostics (checked source))]
+    (is (= ["TSP210-01" "TSP210-01"] (mapv :code issues)) (pr-str issues))))
+
+(deftest predicate-choices-use-concrete-collection-and-integer-values
+  (let [source "(defn by-map [x] (if (map? x) x 1))
+(defn by-vector [x] (if (vector? x) x 1))
+(defn by-integer [x] (if (integer? x) 1 :bad))
+(inc (by-map []))
+(inc (by-map {}))
+(inc (apply by-vector [{}]))
+(inc (apply by-vector [[]]))
+((comp inc by-integer) 22N)
+((comp inc by-integer) 1/2)
+(inc (by-map #{:k}))
+(inc (by-integer #{}))"
+        issues (:diagnostics (checked source))]
+    (is (= (mapv #(vector % "TSP2345") [6 8 10 12])
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))

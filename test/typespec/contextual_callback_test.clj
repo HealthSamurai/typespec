@@ -2820,6 +2820,35 @@
         (pr-str ds))
     (is (= "int?" (main/type-at r "client.clj" 4 8)))))
 
+(deftest mapcat-flattens-bounded-results-through-partial-and-apply
+  (let [good "(defn ids {:t/sig '[:-> int?]} [] (first (mapcat :items [{:items [1 2]}])))
+(defn joined {:t/sig '[:-> int?]} [] (nth ((partial mapcat vector) [1 2] [3 4]) 3))
+(defn aliases {:t/sig '[:-> string?]} [] (let [f mapcat] (first (f identity [[\"a\"]]))))
+(defn count-values {:t/sig '[:-> int?]} [] ((comp count (partial mapcat val)) {:a [1]}))
+((partial mapcat inc) [])
+((partial mapcat +) [1] [])
+(defn inline {:t/sig '[:-> number?]} [] (first ((partial mapcat (fn [n] [(inc n)])) [1])))
+(defn spread {:t/sig '[:-> number?]} [] (first (apply mapcat (fn [n] [(inc n)]) [[1]])))"
+        bad "(defn ids {:t/sig '[:-> string?]} [] (first (mapcat :items [{:items [1 2]}])))
+(defn joined {:t/sig '[:-> int?]} [] (nth ((partial mapcat vector) [1 2] [3 4]) 4))
+(defn aliases {:t/sig '[:-> int?]} [] (let [f mapcat] (first (f identity [[\"a\"]]))))
+(defn count-values {:t/sig '[:-> string?]} [] ((comp count (partial mapcat val)) {:a [1]}))
+((partial mapcat inc) [1])
+((partial mapcat +) [1] [2])
+((partial mapcat inc) [1] [2])
+(let [f mapcat] (f vector 42))
+(let [f mapcat] (f))
+(defn inline {:t/sig '[:-> number?]} [] (first ((partial mapcat (fn [n] [(inc n)])) [\"bad\"])))
+(defn spread {:t/sig '[:-> number?]} [] (first (apply mapcat (fn [n] [(inc n)]) [[\"bad\"]])))"
+        opts {:strict-nil true}]
+    (is (empty? (codes (check-source good opts))))
+    (is (= ["TSP2322" "TSP330-02" "TSP2322" "TSP2322" "TSP2345" "TSP2345"
+            "TSP2554" "TSP2345" "TSP2554" "TSP2345" "TSP2345"]
+           (codes (check-source bad opts)))))
+  (is (= ["TSP330-02" "TSP330-02"]
+         (codes (check-source "(nth (mapcat vector [1 2 3] [4]) 2)
+(nth (mapcat (constantly []) [1]) 0)")))))
+
 (deftest mapcat-checks-the-input-and-callback-sequences
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/fdef normalize :args (s/cat :input (s/coll-of int? :kind vector?)) :ret seq?)

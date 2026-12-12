@@ -1120,6 +1120,11 @@
             clojure.core/chunk clojure.core/< clojure.core/long clojure.core/unchecked-inc
             clojure.core/apply clojure.core/conj clojure.core/every? clojure.core/identity]))
 
+(defn- stable-mapcat? [ctx]
+  (and (stable-collection-callable? ctx 'clojure.core/mapcat)
+       (stable-collection-callable? ctx 'clojure.core/concat)
+       (stable-map? ctx)))
+
 (defn- stable-mapv? [ctx]
   (every? #(stable-collection-callable? ctx %)
           '[clojure.core/mapv clojure.core/reduce clojure.core/transient clojure.core/conj!
@@ -5160,6 +5165,10 @@
    'clojure.core/zipmap
    {:t :fn :arities [{:params [t/any t/any] :ret (t/prim :map)
                      :deferred-call {:op :zipmap}}]}
+   'clojure.core/mapcat
+   {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call {:op :mapcat}}
+                     {:params [t/any t/any] :rest t/any :ret (t/prim :seq)
+                      :deferred-call {:op :mapcat}}]}
    'clojure.core/map
    {:t :fn :arities [{:params [t/any] :ret t/unknown}
                      {:params [t/any t/any] :rest t/any :ret (t/prim :seq)
@@ -6800,6 +6809,7 @@
            (let [operator (guard-symbol ctx target)]
              (case operator
                clojure.core/map (stable-map? ctx)
+               clojure.core/mapcat (stable-mapcat? ctx)
                clojure.core/mapv (stable-mapv? ctx)
                (clojure.core/filter clojure.core/remove clojure.core/filterv) (stable-collection-callable? ctx operator)
                false))
@@ -15066,8 +15076,13 @@
     :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
               (zipmap-result ctx (repeat node) args)
               t/unknown)
+    :mapcat (if (and (stable-mapcat? ctx) (not (::representative-spread? ctx)))
+              (if (= 1 (count args))
+                (t/prim :fn)
+                (apply-map-sequences ctx node 'mapcat "mapcat" (deferred-argument-nodes node args arg-nodes) args false))
+              t/unknown)
     :map (if (stable-map? ctx)
-           (apply-map-sequences ctx node "map" (repeat node) args false)
+           (apply-map-sequences ctx node 'map "map" (repeat node) args false)
            t/unknown)
     :filter-collection (if (stable-collection-callable? ctx operator)
                          (filter-collection-result ctx node operator args)
@@ -15447,7 +15462,7 @@
       (checked-key-selection ctx node head head args (cons nil (mapv #(infer ctx %) values))))))
 
 (defn- apply-contextual-callback [ctx constructor prefix tail]
-  (when-let [index (case constructor (map merge-with) 0 (update update-in) 2 nil)]
+  (when-let [index (case constructor (map mapcat merge-with) 0 (update update-in) 2 nil)]
     (let [in-tail? (>= index (count prefix))
           callback (if in-tail?
                      (when (and (#{'merge-with 'update 'update-in} constructor)
@@ -15461,7 +15476,7 @@
 
 (def ^:private apply-constructors
   (into '#{vector list str hash-map array-map hash-set merge merge-with dissoc assoc assoc-in get-in conj update
-           update-in concat map juxt sorted-map sorted-map-by}
+           update-in concat map mapcat juxt sorted-map sorted-map-by}
         partition-heads))
 
 (defn- set-overlap-head [ctx node]
@@ -15502,9 +15517,11 @@
       (let [prefix (vec (butlast args))
             tail (last args)
             constructor (core-callback-head ctx f apply-constructors)
-            constructor (when (or (not (or (= 'concat constructor) (partition-heads constructor)))
-                                  (stable-collection-callable? ctx (symbol "clojure.core" (name constructor))))
-                          constructor)
+            constructor (cond
+                          (= 'mapcat constructor) (when (stable-mapcat? ctx) constructor)
+                          (or (= 'concat constructor) (partition-heads constructor))
+                          (when (stable-collection-callable? ctx (symbol "clojure.core" (name constructor))) constructor)
+                          :else constructor)
             {:keys [callback-node index in-tail?]} (when-not inputs (apply-contextual-callback ctx constructor prefix tail))
             infer-arg #(if (identical? callback-node %) (t/prim :fn) (infer ctx %))
             prefix-types (if inputs (subvec (vec inputs) 1 (dec (count inputs))) (mapv infer-arg prefix))
@@ -15575,7 +15592,8 @@
                           (= 'merge constructor) (merge-input-types ctx types nodes)
                           (= 'concat constructor) (checked-concat ctx nodes types)
                           (partition-heads constructor) (partition-call ctx node constructor nodes types)
-                          (= 'map constructor) (apply-map-sequences ctx node label nodes types contextual-callback?)
+                          (#{'map 'mapcat} constructor)
+                          (apply-map-sequences ctx node constructor label nodes types contextual-callback?)
                           (= 'juxt constructor)
                           (if (seq types)
                             (juxt-type (mapv #(checked-call-target ctx 'juxt %1 %2) nodes types))
@@ -18612,25 +18630,9 @@
   (sequence-summary ctx (sequence-source ctx source)))
 
 (defmethod special 'mapcat [ctx node _]
-  (let [[f & colls] (args-of node)
-        sources (mapv #(eff ctx (infer ctx %)) colls)]
-    (cond
-      (nil? f) (apply-arity! ctx node "mapcat" ["1+"] 0)
-      (empty? colls) (do (infer ctx f) t/unknown)
-      (some #{t/never} sources) (do (infer ctx f) t/never)
-      (report-invalid-sequence-args! ctx 'mapcat colls sources) (do (infer ctx f) t/unknown)
-      :else
-      (let [parts (mapv #(mapping-source-summary ctx %) sources)]
-        (if (some #(= 0 (:upper %)) parts)
-          (do (infer ctx f) (lazy-seq-shape (length/with-bounds (coll-of :seq t/never) 0 0)))
-          (let [arguments (mapv :element parts)
-                ret (eff ctx (if (core-callback-head ctx f #{'vector})
-                               (do (infer ctx f) (constructed-vector ctx arguments))
-                               (apply-fn-node ctx f arguments)))
-                invalid (unsupported-sequence-member ctx ret)]
-            (when invalid
-              (report! ctx f "TSP2345" (str "mapcat cannot sequence callback result " (t/show invalid))))
-            (lazy-seq-shape (coll-of :seq (if invalid t/unknown (:element (mapping-source-summary ctx ret)))))))))))
+  (let [[f & colls :as args] (args-of node)
+        types (into [(when f (t/prim :fn))] (map #(infer ctx %)) colls)]
+    (apply-map-sequences ctx node 'mapcat "mapcat" args types true)))
 
 (defn- map-lookup-positions [ctx callback sources maximum]
   (when (and maximum (<= 1 maximum 64) (not (callback-node? ctx callback)))
@@ -18650,27 +18652,43 @@
   [(apply min (map :lower parts))
    (when-let [maxima (seq (keep :upper parts))] (apply min maxima))])
 
-(defn- apply-map-sequences [ctx node label [f & colls] [callback & inputs] contextual?]
+(defn- mapcat-shape [ctx f result minimum maximum]
+  (let [ret (eff ctx result)]
+    (if-let [invalid (unsupported-sequence-member ctx ret)]
+      (do (report! ctx f "TSP2345" (str "mapcat cannot sequence callback result " (t/show invalid)))
+          (coll-of :seq t/unknown))
+      (let [{:keys [element lower upper]} (mapping-source-summary ctx ret)]
+        ;; Each row up to the shortest input contributes one callback sequence.
+        (length/with-bounds (coll-of :seq element) (*' minimum lower)
+                            (cond
+                              (or (= 0 maximum) (= 0 upper)) 0
+                              (and maximum upper) (*' maximum upper)))))))
+
+(defn- apply-map-sequences [ctx node head label [f & colls] [callback & inputs] contextual?]
   (let [sources (mapv #(eff ctx %) inputs)
         uninvoked (fn [type]
                     (when contextual? (infer ctx f))
                     type)]
     (cond
       (nil? callback) (apply-arity! ctx node label ["1+"] 0)
-      (empty? sources) (uninvoked t/unknown)
+      (and (= 'mapcat head) (not (stable-mapcat? ctx))) (uninvoked t/unknown)
+      (empty? sources) (uninvoked (if (= 'mapcat head) (t/prim :fn) t/unknown))
       (some #{t/never} sources) (uninvoked t/never)
-      (report-invalid-sequence-args! ctx 'map colls sources) (uninvoked t/unknown)
+      (report-invalid-sequence-args! ctx head colls sources) (uninvoked t/unknown)
       :else
       (let [parts (mapv #(mapping-source-summary ctx %) sources)
             [minimum maximum] (shortest-sequence-bounds parts)
             arguments (mapv :element parts)
             element (cond
                       (= 0 maximum) (uninvoked t/never)
-                      (core-callback-head ctx f #{'vector}) (constructed-vector ctx arguments)
+                      (core-callback-head ctx f #{'vector}) (uninvoked (constructed-vector ctx arguments))
                       contextual? (apply-fn-node ctx f arguments)
                       :else (invoke-spread-callback ctx f callback arguments))]
         (t/with-assumption
-         (assoc (length/with-bounds (coll-of :seq element) minimum maximum) :jvm-class "clojure.lang.LazySeq")
+         (lazy-seq-shape
+          (if (= 'mapcat head)
+            (mapcat-shape ctx f element minimum maximum)
+            (length/with-bounds (coll-of :seq element) minimum maximum)))
          (or (some t/assumption sources) (t/assumption element)))))))
 
 (declare ^:private filter-source-shape)
@@ -18678,6 +18696,7 @@
 (defn- partial-collection-callback-context [ctx {:keys [op operator]} inputs]
   (when (case op
           :map (stable-map? ctx)
+          :mapcat (stable-mapcat? ctx)
           :mapv (stable-mapv? ctx)
           :filter-collection (stable-collection-callable? ctx operator)
           false)

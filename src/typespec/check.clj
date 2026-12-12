@@ -68,7 +68,7 @@
          apply-body-preconditions check-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems boxed-java-value-type report-store-problem! bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          assoc-call dissoc-call constructed-map apply-arity! assoc-vector-value record-write-value
-         sort-result distinct-result checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
+         apply-result sort-result distinct-result checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
@@ -5067,7 +5067,9 @@
 
 (def ^:private collection-callable-types
   (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables)
-   {'clojure.core/conj
+   {'clojure.core/apply
+    {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret t/unknown :deferred-call {:op :apply}}]}
+   'clojure.core/conj
    {:t :fn :arities [{:params [] :ret (length/with-bounds (t/tuple []) 0 0)}
                      {:params [t/any] :ret t/unknown :deferred-call {:op :conj}}
                      {:params [t/any t/any] :rest t/any :ret t/unknown :deferred-call {:op :conj}}]}
@@ -15106,6 +15108,14 @@
                       (t/with-assumption (get (:results descriptor) (:val input) (:fallback descriptor))
                                          (t/assumption input))
                       (:fallback descriptor)))
+    :apply (if (and (not (::representative-spread? ctx))
+                    (stable-collection-callable? ctx 'clojure.core/apply)
+                    (< (::apply-depth ctx 0) 16))
+             ;; Missing sites are captured values, not the enclosing call's syntax.
+             (let [site {:op :spread :synthetic true :pos (:pos node) :display "captured argument"}]
+               (apply-result (update ctx ::apply-depth (fnil inc 0)) node
+                             (deferred-argument-nodes site args arg-nodes) args))
+             t/unknown)
     :sort (if (stable-collection-callable? ctx operator)
             (sort-result ctx (symbol (name operator)) (vec (deferred-argument-nodes node args arg-nodes)) args)
             t/unknown)
@@ -15483,10 +15493,10 @@
              (apply t/union (map #(append-to-vectors ctx base bases %) members))
              (t/assumption tail))))))))
 
-(defmethod special 'apply [ctx node _]
-  (let [[f & args] (args-of node)]
+(defn- apply-result [ctx node nodes inputs]
+  (let [[f & args] nodes]
     (if (empty? args)
-      (do (when f (infer ctx f))
+      (do (when (and f (not inputs)) (infer ctx f))
           (report! ctx node "TSP2554" "apply expects a function and a final sequence argument")
           t/unknown)
       (let [prefix (vec (butlast args))
@@ -15495,12 +15505,14 @@
             constructor (when (or (not (or (= 'concat constructor) (partition-heads constructor)))
                                   (stable-collection-callable? ctx (symbol "clojure.core" (name constructor))))
                           constructor)
-            {:keys [callback-node index in-tail?]} (apply-contextual-callback ctx constructor prefix tail)
+            {:keys [callback-node index in-tail?]} (when-not inputs (apply-contextual-callback ctx constructor prefix tail))
             infer-arg #(if (identical? callback-node %) (t/prim :fn) (infer ctx %))
-            prefix-types (mapv infer-arg prefix)
-            tail-type (if in-tail?
+            prefix-types (if inputs (subvec (vec inputs) 1 (dec (count inputs))) (mapv infer-arg prefix))
+            tail-type (cond
+                        inputs (last inputs)
+                        in-tail?
                         (record! ctx tail (constructed-vector ctx (mapv infer-arg (:children tail))))
-                        (infer ctx tail))
+                        :else (infer ctx tail))
             tail-members (mapv #(or (map-entry-sequence %) %) (t/members (:env ctx) (eff ctx tail-type)))
             spreads (spread-tail-types ctx tail tail-members)
             known-spreads (finite-spreads ctx spreads tail-members)
@@ -15510,13 +15522,13 @@
             positional-index (when exact? (positional-callback-index ctx f))
             entry-index (when exact? (entry-callback-index ctx f))
             unary-refiner (when exact? (core-callback-refiner ctx f))
-            callback? (and exact? (callback-node? ctx f))
+            callback? (and (not inputs) exact? (callback-node? ctx f))
             individual-context (fn [items] (direct-callback-context (into prefix-types items) false))
             shared-context (when (and callback? (next known-spreads) (apply distinct? (map count known-spreads)))
                              {:t :fn :arities (into [] (mapcat (comp :arities individual-context)) known-spreads)})
             spread-context (fn [items] (or shared-context (individual-context items)))
             ftype (when-not callback?
-                    (let [type (t/resolve-t (:env ctx) (infer ctx f))]
+                    (let [type (t/resolve-t (:env ctx) (if inputs (first inputs) (infer ctx f)))]
                       (or (referenced-var-value ctx f type) type)))
             shape (call-shape ftype)
             candidates (when-not exact? (spread-call-candidates ctx shape (count prefix) tail-members spreads))
@@ -15645,6 +15657,9 @@
               (or (some-> (return-type-without-arity ftype)
                           (t/with-assumption (t/assumption tail-type)))
                   t/unknown)))))))
+
+(defmethod special 'apply [ctx node _]
+  (apply-result ctx node (args-of node) nil))
 
 (defn- prefixed-sequence [ctx prefix source]
   (let [size (count prefix)]

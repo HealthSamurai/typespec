@@ -885,3 +885,23 @@
     (is (= [[12 "TSP2345"] [13 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
+
+(deftest apply-as-a-function-value-checks-spread-calls
+  (let [forms "(defn same {:t/sig '[:-> boolean?]} [] ((partial apply =) [1 1]))
+(defn sum-all {:t/sig '[:-> int?]} [] (let [f apply] (f + 1 [2 3])))
+(defn last-item {:t/sig '[:-> string?]} [] (second ((partial apply conj []) [1 \"a\"])))
+(defn lookup {:t/sig '[:-> int?]} [] (let [f apply] (f :id [{:id 1}])))
+(defn nested {:t/sig '[:-> int?]} [] ((partial apply apply) [inc [2]]))
+(defn sums {:t/sig '[:-> int?]} [] (first (map (partial apply +) [[1 2] [3 4]])))"
+        opts {:strict-nil true}]
+    (is (empty? (codes (checked forms opts))))
+    (is (= (repeat 6 "TSP2322")
+           (codes (checked (str/replace forms #":-> (int|boolean|string)\?" ":-> keyword?") opts)))))
+  (let [bad (checked "((partial apply inc) [1 2])
+((partial apply inc) [\"wrong\"])
+(let [f apply] (f + 4))
+(let [f apply] (f 1 []))
+(let [f apply] (f inc))
+(map (partial apply inc) [[1 2]])")]
+    (is (= ["TSP2554" "TSP2345" "TSP2345" "TSP2345" "TSP2554" "TSP2554"] (codes bad)))
+    (is (= [3 23] ((juxt :row :col) (:pos (second (:diagnostics bad))))))))

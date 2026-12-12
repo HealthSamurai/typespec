@@ -429,7 +429,7 @@
   (let [source (str "(ns example)\n"
                     "(defn aliased [] (let [f keep] (partial f identity)))\n"
                     "(defn composed [] (comp count clojure.core/shuffle))\n"
-                    "(defn spread [] (partial apply =))\n"
+                    "(defn spread [] (partial take-while odd?))\n"
                     "(defn opaque [f] (partial f 1))\n"
                     "(defn unresolved [] (partial missing 1))")
         typed (str "(ns example)\n"
@@ -438,7 +438,7 @@
                    "(defn aliased [] (let [f combine] (partial f 1)))\n"
                    "(defn composed [] (comp count render))\n"
                    "(defn ordered [] (comp count clojure.core/sort))\n"
-                   "(defn spread [] (partial combine 1))\n"
+                   "(defn spread [] (partial apply =))\n"
                    "(defn opaque {:t/sig '[[int? :-> int?] :-> any?]} [f] (partial f 1))\n"
                    "(defn direct [^long x] (mapv inc [x]))")
         check (fn [text]
@@ -448,7 +448,7 @@
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
     (is (= (concat (repeat 3 :missing-core-function-signature) [:untyped-parameter nil]) (map :reason sites)))
-    (is (= ["clojure.core/keep" "clojure.core/shuffle" "clojure.core/apply" "f" nil] (mapv :symbol sites)))
+    (is (= ["clojure.core/keep" "clojure.core/shuffle" "clojure.core/take-while" "f" nil] (mapv :symbol sites)))
     (is (= [2 3 4 5 nil] (mapv #(get-in % [:pos :row]) sites)))
     (is (str/includes? (main/format-diagnostic (first diagnostics))
                        "the checker lacks a signature for clojure.core/keep as a function value"))

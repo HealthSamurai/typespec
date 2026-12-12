@@ -1026,6 +1026,47 @@
         (is (= [(assoc (nth all 2) :label ": string?")] (:result (turns 5)))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 
+(deftest hover-reuses-a-bounded-document-and-invalidates-on-edits
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-hover" (make-array FileAttribute 0))))
+        provider (io/file root "src/provider.clj")
+        file (.getCanonicalPath (io/file root "src/client.clj"))
+        cache (atom nil)
+        session (#'main/session-opts {::main/capture-sources true ::main/hover-cache cache})
+        source "(ns client (:require [provider :as p]))\n(inc (p/result))"
+        query (fn [text col]
+                (let [buffer (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8))]
+                  (#'main/editor-hover session root [] {file buffer} file 2 col)))
+        checks (atom 0)
+        cp (atom ["a"])
+        check-files check/check-files]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns provider) (defn result [] 1)")
+      (with-redefs-fn {#'check/check-files (fn [files opts] (swap! checks inc) (check-files files opts))
+                       #'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (fn [] @cp)}
+        (fn []
+          (is (= "int?" (:type (query source 1))))
+          (is (= "provider/result" (get-in (query source 7) [:callable :name])))
+          (is (= "int?" (:type (query source 6))))
+          (is (= 1 @checks))
+          (is (= #{::main/hover-labels} (set (keys (:report @cache)))))
+          (let [{:keys [expressions callables]} (get-in @cache [:report ::main/hover-labels])]
+            (is (seq callables))
+            (is (every? #(and (string? (:label %)) (= #{:label :pos} (set (keys %)))) expressions))
+            (is (every? #(= #{:label :name :pos} (set (keys %))) callables)))
+          (spit provider "(ns provider) (defn result [] \"new\")")
+          (is (= "string?" (:type (query source 6))))
+          (is (= 2 @checks))
+          (is (= "string?" (:type (query (str/replace source "inc" "str") 1))))
+          (is (= 3 @checks))
+          (reset! cp ["b"])
+          (query source 7)
+          (is (= 4 @checks))
+          (is (nil? (#'main/hover-labels {:types (vec (repeat 8193 {}))})))
+          (is (nil? (#'main/hover-labels {:types [{:type {:t :lit :val (str/join (repeat 524289 "x"))}}]})))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest inlay-hints-cache-only-display-data-and-revalidate-siblings
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-inlay-cache" (make-array FileAttribute 0))))
         provider (io/file root "src/provider.clj")

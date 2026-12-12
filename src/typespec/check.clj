@@ -4913,8 +4913,9 @@
 
 (defn- selected-editor-node? [ctx node]
   (when (and (:pos node) (not (:quiet ctx)) (not (:synthetic node)))
-    (let [{:keys [file row col]} (get-in ctx [:opts ::type-query])]
-      (and (= file (get-in ctx [:file :file])) (position-covers? (:pos node) row col)))))
+    (let [{:keys [file row col] :as query} (get-in ctx [:opts ::type-query])]
+      (and (= file (get-in ctx [:file :file]))
+           (or (::hover-file query) (position-covers? (:pos node) row col))))))
 
 (defn- record-callable! [ctx node sym type]
   (when (and (selected-editor-node? ctx node)
@@ -4951,7 +4952,9 @@
   (when (and *types* (:pos node) (not (:synthetic node))
              (or (nil? *observed-position*)
                  (let [{:keys [file row col]} *observed-position*]
-                   (and row col (= file (get-in ctx [:file :file])) (position-covers? (:pos node) row col)))))
+                   (and (= file (get-in ctx [:file :file]))
+                        (or (::hover-file *observed-position*)
+                            (and row col (position-covers? (:pos node) row col)))))))
     (let [parameter (when (= :sym (:op node)) (get-in ctx [:contextual-params (:val node)]))
           evidence (when (get-in ctx [:opts ::capture-refinements])
                      (refinements/evidence ctx (evidence-subject ctx (stable-path ctx node))))]
@@ -26163,6 +26166,7 @@
                     (sort compare-diagnostics))
             observations (cond
                            (::diagnostics-only opts) []
+                           (::hover-file type-query) (filterv #(= (:file type-query) (:file %)) @*types*)
                            (::inlay-hints type-query) (filterv ::binding @*types*)
                            type-query (let [{:keys [file row col]} type-query]
                                         (filterv #(and (= file (:file %)) (position-covers? (:pos %) row col)) @*types*))
@@ -26182,6 +26186,7 @@
           *reference-sites* (assoc ::references (editor-reference-result env type-query @*reference-sites*
                                                                          (::include-reference-declaration opts)))
           *key-sources* (assoc ::key-sources @*key-sources*)
+          (and *callables* (::hover-file type-query)) (assoc ::hover-callables @*callables*)
           (and *callables* (= 1 (count @*callables*))) (assoc ::callable (first @*callables*))
           (pos? suppressed) (assoc :suppressed-warnings suppressed)
           effect-result (assoc :effects (if (seq dependency-paths)

@@ -331,7 +331,7 @@
         range (assoc :range range)))))
 
 (defn- document-result [{:keys [root documents hierarchical-symbols? hover-refinements? label-offsets?]}
-                        {:keys [inspect symbols references signature-help completion inlay-hints]} method params]
+                        {:keys [inspect hover symbols references signature-help completion inlay-hints]} method params]
   (let [uri (document-uri params)
         path (file-path uri)]
     (case method
@@ -376,7 +376,10 @@
       (let [[line col] (source-position (get params "position"))
             hover? (= method "textDocument/hover")]
         (when path
-          (let [report (inspect root (document-snapshots documents) path line col (and hover? hover-refinements?))]
+          (let [buffers (document-snapshots documents)
+                report (if (and hover? hover (not hover-refinements?) (contains? documents path))
+                         (hover root buffers path line col)
+                         (inspect root buffers path line col (and hover? hover-refinements?)))]
             (if hover?
               (hover-result report)
               (not-empty (into [] (keep (partial location root)) (:definitions report))))))))))

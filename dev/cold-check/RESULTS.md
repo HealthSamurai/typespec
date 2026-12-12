@@ -3461,3 +3461,16 @@ Reports and exit codes were identical.
 | Metabase | 384m | 7.07 → 6.93 | 7.05 → 7.00 | 408 → 408 | 408 → 411 |
 | data.json | 256m | 1.25 → 1.23 | 1.25 → 1.25 | 176 → 177 | 178 → 178 |
 | data.json | 384m | 1.23 → 1.23 | 1.25 → 1.25 | 195 → 195 | 202 → 198 |
+
+## Repeated hover in one open document
+
+Against 8ba12aa, ABBA with Corretto 26, Parallel GC, six processors,
+256m heap, NewRatio=4 and normal tiered compilation. Each document
+received four different hover requests on a threaded expression. All
+80 responses matched. Holding the most recent document's display labels
+helped repeated queries. The first query on a new document was slower.
+
+| Corpus | First hover (s) | Subsequent hover (s) | Startup and all hovers (s) | Peak RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Metabase, three documents | 3.87 → 4.00 | 1.899 → 0.087 | 27.54 → 12.58 | 551 → 448 |
+| data.json, one document | 0.49 → 0.60 | 0.183 → 0.016 | 2.40 → 2.00 | 238 → 211 |

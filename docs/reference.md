@@ -793,6 +793,13 @@ server over standard input and output. Configure the editor to launch
 range changes in open `.clj` and `.cljc` documents, and provides hover,
 go to definition, find references, a symbol outline, and document diagnostics.
 
+Moving the pointer between expressions in the same open file can reuse
+the last hover labels after rechecking project inputs. The server caches
+positions and rendered text for one document, up to 8,192 entries and
+524,288 UTF-16 code units of labels. Documents larger than 65,536 UTF-16
+code units and hovers with branch refinements use a single-position
+query.
+
 Enable **inlay hints** in your editor to see inferred types after local names
 and destructured bindings in an open file. In `(let [n (inc 1)] n)`, the
 editor can show `: int?` next to the first `n`. The hint leaves the source

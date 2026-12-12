@@ -364,6 +364,25 @@
        (sort-by :at)
        vec))
 
+(defn- hover-labels [result]
+  ;; A type can retain a large inference graph. Keep only positions and
+  ;; rendered text for one document, with separate entry and text budgets.
+  (let [types (:types result)
+        calls (::check/hover-callables result)]
+    (when (<= (+ (count types) (count calls)) 8192)
+      (let [remaining (volatile! 524288)
+            labels (fn [entries]
+                     (reduce (fn [acc {:keys [pos ns type name]}]
+                               (cancellation/checkpoint!)
+                               (let [label (binding [t/*cur-ns* ns] (t/show type))]
+                                 (if (neg? (vswap! remaining - (+ (count label) (count (str name)))))
+                                   (reduced nil)
+                                   (conj acc (cond-> {:pos pos :label label} name (assoc :name (str name)))))))
+                             [] entries))]
+        (when-let [expressions (labels types)]
+          (when-let [callables (labels calls)]
+            {:expressions expressions :callables callables}))))))
+
 (defn- check-project [root paths cfg snapshot-mode]
   (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
@@ -376,12 +395,13 @@
         signature-cache (::signature-cache cfg)
         completion-cache (::completion-cache cfg)
         inlay-cache (::inlay-cache cfg)
-        session-cache (or diagnostic-cache signature-cache completion-cache inlay-cache)
+        hover-cache (::hover-cache cfg)
+        session-cache (or diagnostic-cache signature-cache completion-cache inlay-cache hover-cache)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::inlay-cache ::source-buffers ::type-location ::editor-query ::cli-report
+        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::inlay-cache ::hover-cache ::source-buffers ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -555,11 +575,13 @@
         (cancellation/checkpoint!)
         (when session-key
           ;; Cache only display data. The result also carries source text and analysis state.
-          (reset! session-cache {:key session-key
-                                 :report (select-keys result (cond signature-cache [::signature]
-                                                                   inlay-cache [::inlay-hints]
-                                                                   completion-cache [::completion-fields]
-                                                                   :else [:diagnostics]))}))
+          (when-let [report (if hover-cache
+                              (when-let [labels (hover-labels result)] {::hover-labels labels})
+                              (select-keys result (cond signature-cache [::signature]
+                                                        inlay-cache [::inlay-hints]
+                                                        completion-cache [::completion-fields]
+                                                        :else [:diagnostics])))]
+            (reset! session-cache {:key session-key :report report})))
         (when cache-result
           (incremental/publish-cache!
            cache
@@ -926,12 +948,15 @@
                          :hints (cond (some :inferred (:arities ty)) "the body"
                                       :else "hints")))))))))
 
+(defn- smallest-observation [entries]
+  (let [size (fn [{{:keys [row col end-row end-col]} :pos}] [(- end-row row) (- end-col col)])]
+    (first (sort-by size entries))))
+
 (defn type-info-at [res file row col]
   (let [hits (filter (fn [{f :file p :pos}]
                        (and (= f file) (check/position-covers? p row col)))
-                     (:types res))
-        size (fn [{p :pos}] [(- (:end-row p) (:row p)) (- (:end-col p) (:col p))])]
-    (when-let [{:keys [type pos ns refinements]} (first (sort-by size hits))]
+                     (:types res))]
+    (when-let [{:keys [type pos ns refinements]} (smallest-observation hits)]
       (binding [t/*cur-ns* ns]
         (cond-> {:file file :type (t/show type) :range (assoc (position->range pos) :base 1)}
           (seq refinements)
@@ -1467,6 +1492,24 @@
   (diagnostic-json (cond-> d
                      (:unknown-origin d) (assoc :related (diagnostic-notes d)))))
 
+(defn- editor-hover [session root paths buffers file row col]
+  (let [opts (assoc session ::source-buffers buffers ::check/capture-callables true)]
+    (if (> (count (get-in buffers [file :text])) 65536)
+      (type-at-report root paths (dissoc opts ::hover-cache) file row col)
+      (let [result (run-check root paths (assoc opts ::editor-query true
+                                                 ::type-location {:file file ::check/hover-file true}))
+            labels (::hover-labels result)
+            hits #(filter (fn [entry] (check/position-covers? (:pos entry) row col)) %)
+            calls (hits (or (:callables labels) (::check/hover-callables result)))
+            expressions (hits (or (:expressions labels) (:types result)))
+            expression (smallest-observation expressions)
+            display (fn [{:keys [label ns type pos]}]
+                      {:type (or label (binding [t/*cur-ns* ns] (t/show type)))
+                       :range (position->range pos)})]
+        (cond-> (when expression (display expression))
+          (::partial-source result) (assoc :partial true)
+          (= 1 (count calls)) (assoc :callable (assoc (display (first calls)) :name (str (:name (first calls))))))))))
+
 (defn- editor-key-completion [session root paths buffers file line column]
   (when-let [{:keys [text row col] :as query}
              (key-completion/query (get-in buffers [file :text]) line column)]
@@ -1516,6 +1559,7 @@
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
         diagnostic-cache (atom nil)
+        hover-session (assoc session ::hover-cache (atom nil))
         inlay-session (assoc session ::inlay-cache (atom nil))
         signature-session (assoc session ::signature-cache (atom nil))
         completion-session (assoc session ::completion-cache (atom nil))]
@@ -1528,6 +1572,7 @@
                  :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
+                 :hover (fn [root buffers file row col] (editor-hover hover-session root paths buffers file row col))
                  :inlay-hints (fn [root buffers file]
                                 (::inlay-hints
                                  (run-check root paths

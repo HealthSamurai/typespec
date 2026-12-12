@@ -21037,6 +21037,19 @@
 (defn- ordered-inline-reducer? [ctx f arity]
   (some? (ordered-inline-branches ctx f arity)))
 
+(defn- failed-reduction-result [ctx f failure step callable base stopped]
+  (if (= failure :analysis-budget)
+    (unknown-at ctx f t/unknown :reduction-analysis-budget nil)
+    ;; The probe can omit source metadata. Prefer the checked step and
+    ;; reject competing origins from empty inputs and early termination.
+    (let [probe-source (unknown-leaf-origin failure)
+          source (or (unknown-leaf-origin step) probe-source (unknown-leaf-origin callable))]
+      (if (and source (or (nil? probe-source) (= source probe-source))
+               (every? #(or (not= :unknown (:t %)) (= source (unknown-leaf-origin %)))
+                       [base stopped]))
+        (t/with-unknown-source t/unknown source)
+        t/unknown))))
+
 (defn- unchecked-reduce-accumulator! [ctx f operator failure step callable]
   (when-not (:quiet ctx)
     (let [message (if (= 'clojure.core/reduce-kv operator)
@@ -21062,7 +21075,8 @@
         opaque-stop? (some #(not= t/never (first (reduced-value-parts ctx %)))
                            (t/members (:env ctx) step))]
     [step (if opaque-stop?
-            (t/union stopped (t/with-assumption t/unknown (t/assumption step)))
+            (t/union stopped (t/with-assumption (if (= :unknown (:t step)) (located-unknown-result step) t/unknown)
+                                               (t/assumption step)))
             stopped)]))
 
 (defn- ordered-reduction-step [ctx f acc inputs]
@@ -21267,7 +21281,7 @@
          (cond
            (= t/never ty) t/never
            (not step?) base
-           (nil? invariant) t/unknown
+           (nil? invariant) (failed-reduction-result ctx f failure step ty base stopped)
            :else (t/union base step stopped))
          (t/assumption source))))))
 
@@ -21648,7 +21662,8 @@
                          (or (empty? (:arities ty)) (seq (matching-arities ty 3))))
                 (unchecked-reduce-accumulator! ctx f 'clojure.core/reduce-kv failure step ty))
               (cond
-                (nil? invariant) t/unknown
+                (nil? invariant) (failed-reduction-result ctx f failure step ty
+                                                          (when may-be-empty? initial) stopped)
                 may-be-empty? (t/union initial result)
                 :else result))))))))
 

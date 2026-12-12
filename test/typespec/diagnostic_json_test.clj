@@ -1076,6 +1076,41 @@
            (mapv #(get-in % [:range :start]) (notes ordinary))))
     (is (= (repeat 5 "accumulator_proof.clj") (map :file (notes ordinary))))))
 
+(deftest reduction-results-preserve-a-unique-failure-site
+  (let [source "(ns reduction-sites (:require [clojure.spec.alpha :as s] [external.source :as ext]))
+(defn total {:t/sig '[(s/coll-of int? :kind vector?) :-> number?]} [xs]
+  (inc (reduce (fn [a x] (ext/add a x)) 0 xs)))
+(defn kv {:t/sig '[(s/map-of keyword? int?) :-> number?]} [xs]
+  (inc (reduce-kv (fn [a _ x] (ext/add a x)) 0 xs)))
+(defn mixed [p]
+  (inc (reduce (fn [a x] (if p (ext/add a x) (ext/sub a x))) 0 [1 2])))
+(defn grow [xs]
+  (inc (reduce (fn [acc x] {:prev acc :x x}) {} xs)))
+(defn ordered []
+  (inc (reduce (fn [a x] (ext/step a x)) 0 [1 :step])))
+(defn two [p]
+  (inc (reduce (fn [a x] (ext/step a x)) (ext/seed) p)))
+(defn foreign [f xs]
+  (inc (reduce f 0 xs)))
+(defn checked-total {:t/sig '[(s/coll-of int? :kind vector?) :-> number?]} [xs]
+  (inc (reduce + 0 xs)))
+(defn checked-kv {:t/sig '[(s/map-of keyword? int?) :-> number?]} [xs]
+  (inc (reduce-kv (fn [a _ x] (+ a x)) 0 xs)))"
+        file (parse/parse-string "reduction_sites.clj" source)]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))
+            origins (keep :unknown-origin issues)
+            add [:missing-extern "external.source/add"]]
+        (is (= (repeat 16 "TSP210-01") (map :code issues)) (pr-str issues))
+        (is (= [3 5 7 9 11 13 15]
+               (map #(get-in % [:range :start 0]) (filter #(= ["accumulator"] (:reasons %)) issues))))
+        (is (= [(conj add [3 27]) (conj add [3 27]) (conj add [5 32]) (conj add [5 32])
+                [:unknown nil nil] [:reduction-analysis-budget nil [9 16]]
+                [:missing-extern "external.source/step" [11 27]] [:unknown nil nil]
+                [:untyped-parameter "f" [14 16]]]
+               (map (juxt :reason :symbol #(get-in % [:range :start])) origins)))))))
+
 (deftest mutable-cell-operations-retain-unique-input-origins
   (let [source "(ns cell-origins (:require [external.state :as ext]))
 (defn untyped [p]

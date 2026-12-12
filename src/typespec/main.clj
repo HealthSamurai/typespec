@@ -905,6 +905,7 @@
     :unknown-map-key (str "no value type is known for map key " symbol)
     :missing-map-key-type "no key type is available for this map"
     :missing-map-value-type "no value type is available for this map"
+    :reduction-analysis-budget "the checker reached its iteration limit while inferring this accumulator"
     :loop-analysis-budget "the checker reached its iteration limit while inferring this loop"
     :unchecked-transducer-invocation "the checker has no result type for this indirect transducer call"
     :unknown-keyword-receiver (str "the type of the value passed to keyword " symbol " is unknown")

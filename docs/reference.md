@@ -681,6 +681,10 @@ point to the receiver's missing key or value type (`missing-map-key-type` or
 An accumulator warning from `reduce` or `reduce-kv` can include a note about
 an unknown reducer return type or a stability proof that reached the analysis
 budget. When the return type's origin is known, the note points to that source.
+If a later check needs the result, its warning can point to the same missing
+contract or untyped reducer. Competing unknown sources stay unlocated. When
+inference runs out of iterations, the result points to the reducer expression
+(`reduction-analysis-budget`). The accumulator warning remains separate.
 If loop inference reaches its iteration limit, downstream warnings can point
 to the `loop` token (`loop-analysis-budget`). Warnings that trace to that
 same loop share one origin in the summary.

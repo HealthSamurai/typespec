@@ -5134,6 +5134,7 @@
         (for [[op operators] {:naming '[clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol]
                               :string-search '[clojure.string/index-of clojure.string/last-index-of]
                               :rand-int '[clojure.core/rand-int]
+                              :list-constructor '[clojure.core/list]
                               :transient-collection '[clojure.core/transient clojure.core/assoc!
                                                       clojure.core/conj! clojure.core/persistent!]
                               :reduced '[clojure.core/reduced clojure.core/reduced?
@@ -15344,6 +15345,12 @@
       (t/with-assumption (apply-vector-lookup ctx node label members arg-nodes arg-types)
                          (t/assumption type)))))
 
+(defn- constructed-list [ctx types]
+  (if (some #{t/never} types)
+    t/never
+    (t/with-assumption (list-value-type ctx (mapv #(dissoc % :fresh) types))
+                       (some t/assumption types))))
+
 (defn- constructed-vector [ctx types]
   (if (some #{t/never} types)
     t/never
@@ -15744,6 +15751,10 @@
                      '[clojure.core/vec clojure.core/vector? clojure.core/with-meta])
            (vec-result ctx node (eff ctx (first args)))
            t/unknown)
+    :list-constructor (cond
+                        (not (stable-collection-callable? ctx operator)) t/unknown
+                        (::representative-spread? ctx) (:fallback descriptor)
+                        :else (constructed-list ctx args))
     :vector-constructor (if (stable-collection-callable? ctx 'clojure.core/vector)
                           (if (or (<= (count args) 6) (stable-collection-callable? ctx 'clojure.core/cons))
                             (constructed-vector ctx args)
@@ -16047,12 +16058,6 @@
 
 (defmethod special 'vector [ctx node _]
   (constructed-vector ctx (mapv #(infer ctx %) (args-of node))))
-
-(defn- constructed-list [ctx types]
-  (if (some #{t/never} types)
-    t/never
-    (t/with-assumption (list-value-type ctx (mapv #(dissoc % :fresh) types))
-                       (some t/assumption types))))
 
 (defn- constructed-map [ctx node head types & [arg-nodes]]
   (cond
@@ -19411,6 +19416,23 @@
         types (into [(when f (t/prim :fn))] (map #(infer ctx %)) colls)]
     (apply-map-sequences ctx node 'mapcat "mapcat" args types true)))
 
+(defn- positional-constructor [ctx callback]
+  (when-not (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
+    (case (core-callback-head ctx callback #{'list 'vector})
+      list constructed-list
+      vector constructed-vector
+      nil)))
+
+(defn- mapped-constructor-positions [ctx head callback sources maximum]
+  (when (and maximum (<= 1 maximum 8) (<= (count sources) 6))
+    (when-let [construct (positional-constructor ctx callback)]
+      (when (and (not-any? t/assumption sources)
+                 (case head map (stable-map? ctx) mapv (stable-mapv? ctx) false))
+        (let [columns (mapv #(ordered-reduction-items (single-member ctx %)) sources)]
+          (when (every? some? columns)
+            (infer ctx callback)
+            (apply mapv (fn [& row] (construct ctx row)) columns)))))))
+
 (defn- map-lookup-positions [ctx callback sources maximum]
   (when (and maximum (<= 1 maximum 64) (not (callback-node? ctx callback)))
     (let [positions (mapv #(:items (single-member ctx %)) sources)]
@@ -19550,7 +19572,8 @@
         (let [parts (mapv #(mapping-source-summary ctx %) sources)
               [minimum maximum] (shortest-sequence-bounds parts)
               ctx (mapped-lookup-context ctx head f colls (first sources))
-              positions (map-lookup-positions ctx f sources maximum)
+              positions (or (mapped-constructor-positions ctx head f sources maximum)
+                            (map-lookup-positions ctx f sources maximum))
               element (cond
                         (= 0 maximum) (do (infer ctx f) t/never)
                         positions (apply t/union positions)
@@ -22506,18 +22529,17 @@
            (stable-collection-callable? ctx 'clojure.core/identity))
     (do (infer ctx f) {:result element :layouts layouts})
     (let [keyword? (= :kw (:op f))
-          vector-constructor? (and (not indexed?) (not (:guards-disabled? ctx))
-                                   (core-callback-head ctx f #{'vector}))
+          construct (when-not indexed? (positional-constructor ctx f))
           stable-key-var? (and (= 'partition-by head) (empty? (:directives f)) (not (env/tag-node f))
                                (stable-transducer-root? ctx (guard-symbol ctx f)))
-          branches (when-not (or keyword? vector-constructor?) (ordered-inline-branches ctx f (if indexed? 2 1)))]
-      (when (or branches keyword? vector-constructor? stable-key-var?)
+          branches (when-not (or keyword? construct) (ordered-inline-branches ctx f (if indexed? 2 1)))]
+      (when (or branches keyword? construct stable-key-var?)
         (when-let [{:keys [arguments rows]} (layout-mapping-plan layouts (and indexed? (not keyword?)))]
           (let [{:keys [result positions] :as checked}
                 (cond
                   keyword? (keyword-mapping ctx f indexed? (mapv second arguments))
-                  vector-constructor? (do (infer ctx f)
-                                          (mapping-summary ctx (mapv #(constructed-vector ctx [(second %)]) arguments) true))
+                  construct (do (infer ctx f)
+                                (mapping-summary ctx (mapv #(construct ctx [(second %)]) arguments) true))
                   :else
                   (let [ctx (cond-> ctx branches (assoc ::callback-bodies [f branches]))]
                     (observe-callback-positions
@@ -22864,7 +22886,10 @@
                 kept (when-let [positions (and keeping? (:positions checked-mapping))]
                        (keep-position-summary ctx positions))
                 mapped (case head
-                         map (when-let [positions (or items (when (::map-source-entry-positions ctx) source-items))]
+                         map (when-let [positions (or items
+                                                      (when (or (::map-source-entry-positions ctx)
+                                                                (and source-items (positional-constructor ctx f)))
+                                                        source-items))]
                                (mapped-transducer-items ctx head f positions))
                          (map-indexed keep keep-indexed)
                          (if checked-mapping

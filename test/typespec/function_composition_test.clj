@@ -1618,3 +1618,38 @@
 (with-redefs [changed (constantly 1)] (inc (changed {:id \"s\"})))
 (inc (*read-id* {:id \"s\"}))
 (inc (rest-value [\"s\"]))")))))
+
+(deftest list-as-a-value-preserves-positions
+  (let [source "(defn read-id [{:keys [id]}] id)
+(inc ((comp read-id list) {:id 1}))
+(inc ((comp read-id list) {:id \"s\"}))
+(inc ((comp read-id list) :id 1))
+(inc ((comp read-id list) :id \"s\"))
+(inc ((comp first list) 1 \"tag\"))
+(inc ((comp first list) \"s\" 1))
+(inc (second ((partial list \"tag\") 1)))
+(inc (second ((partial list \"tag\") nil)))
+(let [make list] (inc (first (make 1))))
+(let [make list] (inc (first (make \"s\"))))
+(inc (apply (comp second list) [\"tag\" 1]))
+(inc (apply (comp second list) [\"tag\" \"s\"]))
+(inc (first ((comp list identity) 1)))
+(inc (first ((comp list identity) \"s\")))"
+        issues (:diagnostics (checked source))]
+    (is (= (mapv #(vector % (if (= % 10) "TSP2531" "TSP2345")) (range 4 17 2))
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (empty? (codes (checked "(let [list (constantly [1])] (inc (first (list \"s\"))))")))))
+
+(deftest mapping-constructors-retains-row-and-column-order
+  (doseq [constructor ["list" "vector"]
+          expression ["(map %s [1 \"s\"])" "(mapv %s [1 \"s\"])"
+                      "(sequence (map %s) [1 \"s\"])" "(into [] (map %s) [1 \"s\"])"]]
+    (let [rows (format expression constructor)
+          issues (:diagnostics (checked (str "(inc (ffirst " rows "))\n(inc (first (second " rows ")))")))]
+      (is (= [[3 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str [rows issues]))))
+  (let [issues (:diagnostics (checked "(inc (second (first (mapv list [\"tag\" 1 2] [1 \"s\"]))))
+(inc (second (second (mapv list [\"tag\" 1 2] [1 \"s\"]))))
+(nth (mapv vector [1 2 3] [1 2]) 2)"))]
+    (is (= [[3 "TSP2345"] [4 "TSP330-02"]] (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))

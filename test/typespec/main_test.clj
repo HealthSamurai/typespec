@@ -2551,3 +2551,46 @@
           (is (= [["src/a.clj" "TSP2345"]] (pull "boolean?" "(nil? x)")))
           (is (= 64 (count @checked)))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest document-views-reuse-only-the-same-earlier-bodies
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-view" (make-array FileAttribute 0))))
+        early (io/file root "src/a.clj")
+        file (.getPath (io/file root "src/z.clj"))
+        cache (atom nil)
+        session (#'main/session-opts {::main/capture-sources true ::main/document-cache cache})
+        header (str "(ns z (:require [a :as a] " (str/join " " (map #(str "[m" % "]") (range 62))) "))\n"
+                    "(a/value)\n")
+        checked (atom [])
+        check-bodies @#'check/check-files-parallel!
+        query (fn [tail row col]
+                (reset! checked [])
+                (let [text (str header tail)
+                      buffer (edits/source-snapshot (.getBytes text StandardCharsets/UTF_8))]
+                  (:type (#'main/editor-hover session root [] {file buffer} file row col))))
+        cp (atom ["one"])]
+    (try
+      (io/make-parents early)
+      (spit early "(ns a) (defn value [] 1)")
+      (doseq [i (range 62)]
+        (spit (io/file root (str "src/m" i ".clj")) (str "(ns m" i ")")))
+      (with-redefs-fn {#'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (fn [] @cp)
+                       #'check/check-files-parallel! (fn [files env opts-for]
+                                                      (swap! checked into (map :file files))
+                                                      (check-bodies files env opts-for))}
+        (fn []
+          (is (= "int?" (query "(inc 7)" 2 1)))
+          (is (= 63 (count @checked)))
+          (is (= "\"oops\"" (query "(inc \"oops\")" 3 6)))
+          (is (empty? @checked))
+          (is (= "int?" (query "(inc 7)" 2 1)))
+          (is (empty? @checked))
+          (spit early "(ns a) (defn value [] \"changed\")")
+          (is (= "string?" (query "(inc 8)" 2 1)))
+          (is (= 63 (count @checked)))
+          (reset! cp ["two"])
+          (is (= "string?" (query "(inc 9)" 2 1)))
+          (is (= 63 (count @checked)))
+          (is (= "string?" (query "(defn changed [] :new)" 2 1)))
+          (is (= 63 (count @checked)))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

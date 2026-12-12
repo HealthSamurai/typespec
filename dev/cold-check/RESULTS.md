@@ -4009,3 +4009,17 @@ runs per JAR, excluding initialization and shutdown.
 This saves a separate check when a signature follows a document view.
 The first diagnostic in the last Metabase file took 3.182 s after the
 change versus 2.653 s before it, with one fewer warm-up check.
+
+The same ABBA sequence against `13665b5` with reuse of earlier body
+checks for document views gave the following means. Decoded results
+also matched across 22 edits including definition changes and a reader
+failure, with workspace checks before and after the edits.
+
+| Document | Hover after edit, s | Hover after undo, s | Ten requests, s | Peak RSS, MiB |
+| --- | --- | --- | --- | --- |
+| Metabase xrays/transforms/specs.clj | 2.781 → 1.068 | 2.613 → 1.072 | 16.737 → 13.777 | 554 → 497 |
+| Metabase actions/actions.clj | 1.210 → 1.271 | 1.107 → 1.119 | 8.358 → 8.314 | 445 → 437 |
+| data.json | 0.200 → 0.202 | 0.198 → 0.191 | 1.582 → 1.486 | 260 → 264 |
+
+Only the first row has enough earlier files to qualify. The initial
+hover in that case took 7.086 s versus 6.963 s before the change.

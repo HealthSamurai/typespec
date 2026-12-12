@@ -930,7 +930,10 @@ pulls and requests for related documents use a complete check. A later
 request outside the checked range triggers a new check.
 
 For a document at position 64 or later, the server can also reuse earlier
-body checks while editing a trailing standalone expression. For example,
+body checks while editing a trailing standalone expression. Diagnostics
+and document views keep separate results. Hover, signatures, inlay hints
+and highlights require the same set of at least 64 selected files to
+reuse earlier checks. For example,
 changing `(inc 1)` to `(inc "bad")` after the last definition still checks
 the entire edited file. Typespec compares the original declarations and
 their locations, checks the other files and project inputs, and rebuilds

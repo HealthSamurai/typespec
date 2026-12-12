@@ -595,15 +595,20 @@
                                        (not (effects/active? files cfg)))
                               (editor-body-files inputs (assoc cfg :extern-contracts contracts)
                                                  type-file dependency-scan-cache))
-              checked-count (or diagnostic-limit (count files))
-              prefix (when (and document-pull? classpath-prefetch (not saved) (<= 64 checked-count))
-                       (let [index (dec checked-count)
-                             source (nth files index)]
-                         (when (and (= diagnostic-path (:file source)) (vector? (:forms source)))
+              prefix (when (and session-key classpath-prefetch (not saved)
+                                (or document-pull? (and document-cache (<= 64 (count focused-files)))))
+                       ;; Focused views can omit unrelated earlier files. Their
+                       ;; selected set is part of the key, separate from pulls.
+                       (let [path (if document-pull? diagnostic-path type-file)
+                             index (if document-pull?
+                                     (dec (or diagnostic-limit (count files)))
+                                     (first (keep-indexed #(when (= path (:file %2)) %1) files)))
+                             source (when (and index (<= 63 index)) (nth files index))]
+                         (when (and source (= path (:file source)) (vector? (:forms source)))
                            (let [others (assoc-in inputs [index :sha256] "")]
                              (when-let [key (incremental/diagnostic-session-key
                                              root others cache-opts contracts classpath-prefetch)]
-                               {:key key :source source :previous (:prefix previous-report)
+                               {:key [key focused-files] :source source :previous (:prefix previous-report)
                                 :result (volatile! nil)})))))
               checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                                  (and (or cli-report? diagnostic-cache)

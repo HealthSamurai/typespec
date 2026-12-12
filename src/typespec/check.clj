@@ -26819,12 +26819,11 @@
                   (recur (pop forms))
                   (mapv #(or (fixed-editor-signature ctx %) %) forms)))))))
 
-(defn- check-document-last! [files env opts-for {:keys [key source previous result]}]
+(defn- check-prefix! [files env opts-for {:keys [key source previous result]}]
   ;; Only the selected source is omitted from key. Compare its original
   ;; reader tree, including declaration positions, before replaying earlier
   ;; bodies. Guard checks, private inputs and multimethods run on every edit.
-  (let [target (peek files)
-        declarations (editor-declarations env source)
+  (let [declarations (editor-declarations env source)
         private-inputs (::private-argument-inputs env)
         start (count @*diags*)
         initial [@*rets* @*trust*]]
@@ -26838,15 +26837,14 @@
         (reset! *trust* (:trust previous))
         (vreset! result previous))
       (do
-        (check-files-parallel! (pop files) env opts-for)
+        (check-files-parallel! files env opts-for)
         (when (and (<= (count @*rets*) 8192) (<= (count @*diags*) 12000))
           (vreset! result {:key key :declarations declarations :initial initial
                            :private-inputs private-inputs :returns @*rets*
                            :diagnostics (subvec @*diags* start)
-                           :trust @*trust*}))))
-    (check-files-parallel! [target] env opts-for)))
+                           :trust @*trust*}))))))
 
-(defn- check-editor-prefix! [files env scoped-opts target]
+(defn- check-editor-prefix! [files env scoped-opts target state]
   ;; Earlier bodies can publish inferred returns used by the selected form.
   ;; Replay those in source order before enabling observations on the caller.
   (let [prefix (take-while #(not= target (:file %)) files)]
@@ -26854,10 +26852,12 @@
       (do
         (binding [*types* nil *definitions* nil *callables* nil *key-sources* nil
                   *parallel-special-dispatch* true]
-          (check-files-parallel! prefix env
-                                 #(-> (scoped-opts %)
-                                      (dissoc ::capture-refinements)
-                                      (assoc ::parallel-bodies true))))
+          (let [opts-for #(-> (scoped-opts %)
+                              (dissoc ::capture-refinements)
+                              (assoc ::parallel-bodies true))]
+            (if (and state (= target (get-in state [:source :file])))
+              (check-prefix! prefix env opts-for state)
+              (check-files-parallel! prefix env opts-for))))
         (drop (count prefix) files))
       files)))
 
@@ -27013,12 +27013,14 @@
                (not (or cache effects? type-query *types* *var-uses* coverage/*state*)))
         (binding [*parallel-special-dispatch* true]
           (if (and prefix (not scope) (= (get-in prefix [:source :file]) (:file (last body-inputs))))
-            (check-document-last! (vec body-inputs) env scoped-opts prefix)
+            (let [bodies (vec body-inputs)]
+              (check-prefix! (pop bodies) env scoped-opts prefix)
+              (check-files-parallel! [(peek bodies)] env scoped-opts))
             (check-files-parallel! body-inputs env scoped-opts)))
         (let [selected (if body-files (filter #(contains? body-files (:file %)) body-inputs) body-inputs)
               remaining (if (and (<= 33 (count body-files)) (:file type-query)
                                  (not (or cache (::capture-references opts) *var-uses* coverage/*state*)))
-                          (check-editor-prefix! selected env scoped-opts (:file type-query))
+                          (check-editor-prefix! selected env scoped-opts (:file type-query) (when-not scope prefix))
                           selected)]
           (doseq [f remaining]
             (cancellation/checkpoint!)

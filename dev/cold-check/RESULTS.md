@@ -3494,3 +3494,22 @@ consistent timing change. The one-file data.json input skips the table.
 | Metabase | 384m | 7.17 → 7.05 | 7.14 → 7.26 | 406 → 402 | 411 → 406 |
 | data.json | 256m | 1.24 → 1.24 | 1.25 → 1.26 | 174 → 176 | 179 → 182 |
 | data.json | 384m | 1.27 → 1.30 | 1.24 → 1.25 | 193 → 201 | 198 → 199 |
+
+## Single-line source positions
+
+Baseline e4b8fff. Using the same live histogram test, 482,137 of
+542,805 positions shared the row field with the end row, reducing live
+objects after parsing from 50.64 to 46.95 MiB. All 29,494 tree and
+reader-error digests matched. Reports and statuses were identical.
+
+Corretto 26 cold CLI, Parallel GC, C1, six processors. One ABBA at
+256m with NewRatio=4 and two at 384m. Metabase default at 384m was
+slower in the first ABBA (7.34 → 7.72 s), essentially unchanged in
+the second (7.263 → 7.266 s). The table pools the two 384m series.
+
+| Corpus | Heap | Default (s) | Strict nil (s) | Default RSS (MiB) | Strict nil RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Metabase | 256m | 7.82 → 7.82 | 7.84 → 7.83 | 336 → 333 | 338 → 332 |
+| Metabase | 384m | 7.26 → 7.43 | 7.44 → 7.37 | 404 → 399 | 403 → 405 |
+| data.json | 256m | 1.32 → 1.26 | 1.27 → 1.25 | 179 → 180 | 178 → 180 |
+| data.json | 384m | 1.24 → 1.25 | 1.24 → 1.24 | 196 → 196 | 200 → 198 |

@@ -544,3 +544,14 @@
     (is (nil? (:meta b)))
     (is (= 'other/x (:val c)))
     (is (not (identical? (:val a) (:val (read-one "new.clj" "shared/x")))))))
+
+(deftest single-line-and-multiline-positions-have-the-same-map-interface
+  (let [[a b] (:forms (parse/parse-string "lines.clj" "(f x)\n(f\n x)"))]
+    (doseq [[pos plain] [[(:pos a) {:row 1 :col 1 :end-row 1 :end-col 6}]
+                         [(:pos b) {:row 2 :col 1 :end-row 3 :end-col 4}]]]
+      (is (= 4 (count pos) (.size ^java.util.Map pos)))
+      (is (= pos plain pos))
+      (is (= (pr-str plain) (pr-str pos)))
+      (is (= (hash plain) (hash pos)))
+      (is (= (assoc plain :end-row 9) (assoc pos :end-row 9)))
+      (is (= (dissoc plain :row) (dissoc pos :row))))))

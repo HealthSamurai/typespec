@@ -7,10 +7,10 @@
 (definterface Materialize
   (^clojure.lang.IPersistentMap asMap []))
 
-(defmacro ^:private def-fixed-map [type-name fields]
+(defmacro ^:private def-fixed-map [type-name fields & [layout]]
   ;; Keep the small, frequent AST shapes field-backed. Preserve the literal's
   ;; key order for EDN and return a plain map on any change of shape.
-  (let [entries (into (array-map) (map (juxt keyword identity)) fields)
+  (let [entries (or layout (into (array-map) (map (juxt keyword identity)) fields))
         key-sym (gensym "key")]
     `(deftype ~type-name ~fields
        Materialize
@@ -21,7 +21,7 @@
          (cond ~@(mapcat (fn [[k field]] [`(identical? ~k ~key-sym) field]) entries)
                :else default#))
        IPersistentMap
-       (count [_#] ~(count fields))
+       (count [_#] ~(count entries))
        (assoc [p# k# v#] (assoc (.asMap p#) k# v#))
        (assocEx [p# k# v#] (.assocEx (.asMap p#) k# v#))
        (without [p# k#] (dissoc (.asMap p#) k#))
@@ -37,7 +37,7 @@
        (kvreduce [p# f# init#] (reduce-kv f# init# (.asMap p#)))
        MapEquivalence
        Map
-       (size [_#] ~(count fields))
+       (size [_#] ~(count entries))
        (isEmpty [_#] false)
        (containsKey [p# k#] (not (identical? p# (.valAt p# k# p#))))
        (containsValue [p# v#] (.containsValue ^Map (.asMap p#) v#))
@@ -71,5 +71,14 @@
        (toString [p#] (.toString (.asMap p#))))))
 
 (def-fixed-map Position [row col end-row end-col])
+;; Single-line ranges expose all four keys using only three fields.
+(def-fixed-map LinePosition [row col end-col]
+  {:row row :col col :end-row row :end-col end-col})
+
+(defn position [row col end-row end-col]
+  (if (identical? row end-row)
+    (->LinePosition row col end-col)
+    (->Position row col end-row end-col)))
+
 (def-fixed-map Token [op val pos])
 (def-fixed-map Branch [op children pos])

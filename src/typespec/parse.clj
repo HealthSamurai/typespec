@@ -36,10 +36,10 @@
 
 (defn- npos [x]
   (let [m (meta x)]
-    (if (instance? typespec.syntax.Position m)
+    (if (or (instance? typespec.syntax.LinePosition m) (instance? typespec.syntax.Position m))
       m
-      (syntax/->Position (shared-row (:row m)) (:col m)
-                         (shared-row (:end-row m)) (:end-col m)))))
+      (syntax/position (shared-row (:row m)) (:col m)
+                       (shared-row (:end-row m)) (:end-col m)))))
 
 (def directive-heads '#{t/ignore t/cast t/any t/const t/satisfies})
 
@@ -594,8 +594,8 @@
     (reader/next input)
     (let [children (read-source-nodes input close checkpoints)]
       (with-meta (make-node children)
-        (syntax/->Position (shared-row row) col
-                           (shared-row (rt/get-line-number input)) (rt/get-column-number input))))))
+        (syntax/position (shared-row row) col
+                         (shared-row (rt/get-line-number input)) (rt/get-column-number input))))))
 
 (defn- word-start? [c]
   ;; Leave signed numbers, escapes and dispatch forms to the full reader.
@@ -659,8 +659,8 @@
                       (identical? character \") (read-source-string input)
                       (word-start? character) (read-word input))]
         (with-meta node
-          (syntax/->Position (shared-row row) col
-                             (shared-row (rt/get-line-number input)) (rt/get-column-number input)))
+          (syntax/position (shared-row row) col
+                           (shared-row (rt/get-line-number input)) (rt/get-column-number input)))
         (p/parse input))
       (catch clojure.lang.ExceptionInfo e
         (throw (located-reader-exception e row col))))))

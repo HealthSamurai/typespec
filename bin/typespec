@@ -17,7 +17,7 @@ classpath=$jar${TYPESPEC_CLASSPATH:+":$TYPESPEC_CLASSPATH"}
 case ${1-} in
   check)
     exec "$java" "-Xmx${TYPESPEC_HEAP:-256m}" -XX:+UseParallelGC -XX:NewRatio=4 \
-      -XX:TieredStopAtLevel=1 -cp "$classpath" typespec.main "$@"
+      -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp "$classpath" typespec.main "$@"
     ;;
   *)
     # Keep tiered compilation for repeated requests and editor sessions.

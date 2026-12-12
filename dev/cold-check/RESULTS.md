@@ -3964,3 +3964,28 @@ check. With a 256 MiB heap the cold check took 8.232 → 7.877 s and
 8.054 → 7.988 s under strict nil. Peak RSS was 334 → 334 MiB and
 334 → 335 MiB. With a 384 MiB heap the times were 7.444 → 7.317 s and
 7.563 → 7.445 s. Both data.json modes stayed between 1.38 and 1.44 s.
+
+### Compiler threads on a one-shot check
+
+Same `63c70b2` JAR, ABBA with the POSIX check settings on Corretto 26.
+The only extra candidate flag was `-XX:CICompilerCount=1`. It limits
+JIT compilation work without changing the processor count used for file
+analysis. Both reports and exit codes matched in each comparison.
+
+| JVM processors | Input | Wall (s) | Peak RSS (MiB) |
+| --- | --- | --- | --- |
+| Host | Metabase | 8.817 → 8.547 | 343 → 323 |
+| Host | Metabase strict nil | 8.466 → 8.731 | 343 → 325 |
+| Host | data.json | 1.400 → 1.397 | 187 → 172 |
+| Host | data.json strict nil | 1.423 → 1.439 | 182 → 172 |
+| 6 | Metabase | 7.838 → 7.989 | 335 → 322 |
+| 6 | Metabase strict nil | 7.873 → 8.122 | 336 → 325 |
+| 8 | Metabase | 8.337 → 7.998 | 341 → 324 |
+| 8 | Metabase strict nil | 7.922 → 8.139 | 345 → 325 |
+
+The launcher accepts about 3% longer strict nil checks on this Metabase
+fixture for lower peak memory. At one or two active processors Corretto
+26 already used a single compiler thread. Forcing three GC threads and
+two compiler threads increased RSS by about 10 MiB at those processor
+counts. The GC thread count stays automatic. Editor and watch sessions
+keep their normal tiered compilation settings.

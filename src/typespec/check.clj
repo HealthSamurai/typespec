@@ -12834,7 +12834,7 @@
                 (first (remove #(or (contains? locals %) (contains? step-names %))
                                (map #(symbol (str "__threaded_" %)) (range)))))
               '__threaded)
-        acc {:op :sym :val sym :pos (:pos previous) :synthetic true :display display}
+        acc {:op :sym :val sym :pos (:pos previous) :synthetic true ::parse/display-form display}
         call (if (= :list (:op step))
                (let [[h & args] (:children step)]
                  (assoc step :children (vec (if first? (concat [h acc] args) (concat [h] args [acc])))))
@@ -12844,9 +12844,16 @@
              (assoc ::thread-slot (if first? :first :last)))
            call)))
 
+(defn- threaded-input-form [node initial prefix-size]
+  ;; Keep the prefix as syntax. Most steps never need a diagnostic, and
+  ;; eagerly rendering every prefix copies a quadratic amount of text.
+  (if (= prefix-size 2)
+    initial
+    {:op :list :children (take prefix-size (:children node))}))
+
 (defn- thread-steps [ctx node first? some?]
   (let [[x & steps] (args-of node) env (:env ctx)]
-    (loop [ty (infer ctx x) prev x steps steps maybe-nil? false shown (parse/unparse x) n 0]
+    (loop [ty (infer ctx x) prev x steps steps maybe-nil? false n 0]
       (if (empty? steps)
         (if maybe-nil? (t/union ty t/nil-t) ty)
         (let [in (if some? (t/remove-nil env ty) ty)
@@ -12854,14 +12861,12 @@
           (if (and some? (never-type? env in))
             (if maybe-nil? t/nil-t t/never)
             (let [step (first steps)
-                  arrow (parse/unparse (first (:children node)))
-                  display (if (zero? n) shown (str "(" arrow " " shown ")"))
+                  display (threaded-input-form node x (+ 2 n))
                   hinted? (if (and (pos? n) (= :sym (:op prev)))
                             (compiler-hinted-var-return? ctx prev)
                             (compiler-knows? ctx prev))]
               (recur (threaded-step ctx step first? prev display in hinted?)
-                     step (rest steps) maybe-nil?
-                     (str shown " " (parse/unparse step)) (inc n)))))))))
+                     step (rest steps) maybe-nil? (inc n)))))))))
 
 (defn- thread [ctx node first? some?]
   (if (> (count (:children node)) 1)
@@ -12988,11 +12993,10 @@
 (defmethod special 'doto [ctx node _]
   (if-let [[receiver & forms] (seq (args-of node))]
     (let [type (java-receiver-type ctx receiver)
-          display (parse/unparse receiver)
           hinted? (compiler-knows? ctx receiver)
           body-ctx (dissoc ctx :recur-target)]
       (if (or (= t/never type)
-              (some #(= t/never (threaded-step body-ctx % true receiver display type hinted?)) forms))
+              (some #(= t/never (threaded-step body-ctx % true receiver receiver type hinted?)) forms))
         t/never
         type))
     (do (report! ctx node "TSP2554" "doto expects a receiver")
@@ -13018,19 +13022,21 @@
     (if (or (nil? x) (odd? (count clauses)))
       (do (report! ctx node "TSP2554" "conditional threading requires a value followed by test/step pairs")
           t/unknown)
-      (loop [ty initial, previous x, hinted? (compiler-knows? ctx x), pairs (seq (partition 2 clauses))]
+      (loop [ty initial, previous x, hinted? (compiler-knows? ctx x), pairs (seq (partition 2 clauses)), size 2]
         (if (and pairs (not= t/never ty))
           (let [[[test step] & more] pairs
                 [on off] (condition-contexts ctx test)
                 ;; Before any step can run, the accumulator still aliases the original local.
                 input (fn [branch] (or (when (identical? previous x) (get-in branch [:locals source-local])) ty))
-                executed (if on (threaded-step on step first? previous (parse/unparse previous) (input on) hinted?) t/never)
+                executed (if on
+                           (threaded-step on step first? previous (threaded-input-form node x size) (input on) hinted?)
+                           t/never)
                 joined (t/union executed (if off (input off) t/never))]
             ;; Bound the number of shapes produced by independent optional steps.
             (recur (if (> (count (:types joined)) 32) t/unknown joined)
                    (if on step previous)
                    (if on (and (not off) (compiler-knows? on step)) hinted?)
-                   (seq more)))
+                   (seq more) (+ size 2)))
           ty)))))
 
 (defmethod special 'cond-> [ctx node _] (conditional-thread ctx node true))

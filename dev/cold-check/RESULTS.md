@@ -3544,3 +3544,14 @@ second CLI process reused 965 files. Default peak RSS went from 224 to
 The separate 256m non-incremental ABBA showed wall time differences up
 to 1.2% on both corpora. All reports, exits, and incremental body and
 result bytes matched.
+
+## Threaded receiver labels
+
+Against bbd1cae, materialize source labels only when needed. Checking a
+generated 2,048-step identity thread after warmup allocated 128.1 → 14.1
+MB on the checking thread (Corretto 26, C1, Parallel GC, 384m). At 128
+steps it was 1.46 → 0.96 MB. In a separate 256m cold CLI ABBA, Metabase
+took 7.29 → 7.24 s and 7.63 → 7.69 s with strict nil. Peak RSS rose by
+about 3 MiB in each mode. Only messages and derived IDs changed for 9
+and 32 diagnostics respectively. Both data.json reports and all exits
+matched.

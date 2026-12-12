@@ -812,9 +812,12 @@
   {:list ["(" ")"] :vector ["[" "]"] :map ["{" "}"] :set ["#{" "}"]
    :quote ["'" ""] :var ["#'" ""] :fn-lit ["#(" ")"]})
 
+(declare unparse)
+
 (defn- token-text [node]
   (case (:op node)
-    (:sym :kw :num :bool) (str (:val node))
+    :sym (if-let [source (::display-form node)] (unparse source) (str (:val node)))
+    (:kw :num :bool) (str (:val node))
     (:str :char) (pr-str (:val node))
     :nil "nil"
     "…"))

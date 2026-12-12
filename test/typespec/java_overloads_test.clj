@@ -1068,3 +1068,25 @@
     (is (= [[3 "TSP2322"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest interop-messages-show-the-threaded-receiver
+  (let [source "(ns receivers)
+(defn class-name [x] (-> x class .getName))
+(defn unknown [x] (-> x .readValue))
+(defn nested [x] (-> x (-> class .getName)))
+(defn shadowed [x] (let [__threaded x] (-> __threaded class .getName)))
+(defn quiet [x] (doto x .close))
+(defn last-step [x] (->> x clojure.core/class .getName))
+(defn cond-step [x] (cond-> x true class true .getName))
+(defn safe [x] (some-> x class .getName))
+(defn known [^java.io.Closeable x] (when x (doto x .close)))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "receivers.clj" source)] {:strict-nil true}))]
+    (is (= [[2 "TSP2531" "(-> x class) may be nil"]
+            [3 "TSP7020" "reflective call: the type of x is unknown"]
+            [4 "TSP2531" "(-> x class) may be nil"]
+            [5 "TSP2531" "(-> __threaded class) may be nil"]
+            [6 "TSP7020" "reflective call: the type of x is unknown"]
+            [7 "TSP2531" "(->> x clojure.core/class) may be nil"]
+            [8 "TSP2531" "(cond-> x true class) may be nil"]
+            [8 "TSP7023" "reflective call, but (cond-> x true class) is known to be Class"]]
+           (mapv (juxt (comp :row :pos) :code :message) issues)) (pr-str issues))))

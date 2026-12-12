@@ -5165,6 +5165,9 @@
    'clojure.core/zipmap
    {:t :fn :arities [{:params [t/any t/any] :ret (t/prim :map)
                      :deferred-call {:op :zipmap}}]}
+   'clojure.core/some-fn
+   {:t :fn :arities [{:params [t/any] :rest t/any :ret (t/prim :fn)
+                      :deferred-call {:op :some-fn-constructor}}]}
    'clojure.core/mapcat
    {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call {:op :mapcat}}
                      {:params [t/any t/any] :rest t/any :ret (t/prim :seq)
@@ -14866,6 +14869,14 @@
                 t/unknown)))))
     (apply-arity! ctx node label ["3+"] (count inputs))))
 
+(defn- some-fn-type [stages]
+  (if (some #(= t/never (:type %)) stages)
+    t/never
+    (t/with-assumption
+     {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
+                       :deferred-call {:op :some-fn :stages stages}}]}
+     (some (comp t/assumption :type) stages))))
+
 (defn- some-fn-result [ctx node stages args]
   (if (> (* (count stages) (count args)) map-path-budget)
     t/unknown
@@ -15245,6 +15256,15 @@
                           collection-reducer
                           (reduction-result ctx node (with-meta type {::collection-reducer collection-reducer}) args)
                           :else (call-inferred-target ctx node target args)))
+    :some-fn-constructor
+    (cond
+      (not (stable-collection-callable? ctx 'clojure.core/some-fn)) t/unknown
+      ;; The number of predicates changes both evaluation order and the
+      ;; all-false return value, so a representative spread cannot stand in.
+      (::representative-spread? ctx) (t/prim :fn)
+      :else (some-fn-type
+             (mapv #(checked-call-target ctx 'some-fn %1 %2)
+                   (deferred-argument-nodes node args arg-nodes) args)))
     :some-fn (some-fn-result ctx node stages args)
     :juxt (let [prefix (constructed-vector ctx (mapv #(call-inferred-target ctx node % args) stages))]
             (if (or (nil? spread) (= t/never prefix))
@@ -18581,13 +18601,7 @@
 
 (defmethod special 'some-fn [ctx node head]
   (if-let [functions (seq (args-of node))]
-    (let [stages (mapv #(inferred-call-target ctx head %) functions)]
-      (if (some #(= t/never (:type %)) stages)
-        t/never
-        (t/with-assumption
-         {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
-                           :deferred-call {:op :some-fn :stages stages}}]}
-         (some (comp t/assumption :type) stages))))
+    (some-fn-type (mapv #(inferred-call-target ctx head %) functions))
     (do (report! ctx node "TSP2554" "some-fn expects at least one function")
         t/unknown)))
 

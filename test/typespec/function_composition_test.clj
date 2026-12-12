@@ -343,6 +343,27 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest indirect-some-fn-preserves-order-and-short-circuits
+  (let [good (checked "(defn pick {:t/sig '[:-> int?]} [] ((apply some-fn [:a :b]) {:b 2}))
+(defn pick2 {:t/sig '[:-> string?]} [] (((partial some-fn :x) :y) {:x \"hi\"}))
+(defn pick3 {:t/sig '[:-> string?]} [] (let [f some-fn] ((f :x inc) {:x \"hello\"})))
+((apply some-fn [:a :b]) {:b false})
+((apply some-fn [:a :b :c :d]) {:d false})
+((apply some-fn [:a :b]) {:b :first-arg} {:a :first-pred})
+((apply some-fn [:a :b]) {} {} {} {:b :first-arg} {:a :first-pred})
+((apply some-fn [:a :b :c :d]) {} {} {} {:b :first-arg} {:a :first-pred})")
+        bad (checked "(defn pick {:t/sig '[:-> keyword?]} [] ((apply some-fn [:a :b]) {:b 2}))
+(defn pick2 {:t/sig '[:-> keyword?]} [] (((partial some-fn :x) :y) {:x \"hi\"}))
+(defn pick3 {:t/sig '[:-> keyword?]} [] (let [f some-fn] ((f :x inc) {:x \"hello\"})))
+(let [f some-fn] (f))
+(let [f some-fn] (f 42))
+((apply some-fn [:x inc]) {})")]
+    (is (empty? (codes good)))
+    (is (= ["false" "nil?" ":first-pred" ":first-arg" ":first-pred"]
+           (mapv #(main/type-at good "composition.clj" % 1) (range 5 10))))
+    (is (= ["TSP2322" "TSP2322" "TSP2322" "TSP2554" "TSP2345" "TSP2345"]
+           (codes bad)))))
+
 (deftest some-fn-checks-reachable-callbacks-in-clojure-order
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::first-label (s/nilable string?))

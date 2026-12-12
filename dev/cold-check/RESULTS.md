@@ -4141,3 +4141,25 @@ cold CLI ABBA runs, Metabase with a 256 MiB heap took 7.835 → 7.942 s
 (default) and 7.822 → 7.775 s (strict nil). Peak RSS was 319 → 319 MiB
 and 326 → 320 MiB. At 384 MiB both modes were within 2 MiB of the
 control. There was no consistent improvement in cold wall time or RSS.
+
+### Repeated words and resolved token values
+
+Compared with `fdffb83` using the preceding ABBA setup. Each source read
+has 256 slots for tokens before positions are attached. Plain symbols and
+keywords can reuse the value the reader parsed. Checksums matched for
+50,760 parser inputs, including name collisions, reader suffixes, aliases,
+namespace-qualified maps, metadata and reader errors. All CLI JSON and
+exit codes matched.
+
+The Metabase parsing thread allocated 572.4 → 541.4 MiB per pass. The
+retained heap above an empty reader after GC was 36.43 → 36.35 MiB.
+In a separate 256 MiB allocation run the whole process allocated about
+4.377 → 4.335 GB cumulatively. None of those values is peak RSS.
+
+| Metabase heap | Default (s) | Strict nil (s) | Peak RSS default / strict (MiB) |
+| --- | --- | --- | --- |
+| 256 MiB | 7.820 → 7.691 | 7.935 → 8.118 | 324 → 320 / 326 → 319 |
+| 384 MiB | 7.376 → 7.355 | 7.483 → 7.535 | 394 → 394 / 394 → 395 |
+
+The 256 MiB data.json runs took 1.403 → 1.406 s and 1.416 → 1.398 s.
+The smaller allocation volume did not consistently improve elapsed time.

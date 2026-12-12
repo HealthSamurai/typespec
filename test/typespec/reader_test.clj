@@ -623,3 +623,20 @@
     (let [text (str "(inc (nth [#?@(:cljs [:omit]) #_99 #?@(:clj [1 " item "]) 3] 1))")
           source (parse/parse-string "example.cljc" text)]
       (is (= codes (mapv :code (:diagnostics (check/check-files [source] {}))))))))
+
+(deftest repeated-reader-words-keep-context-suffixes-and-occurrences
+  ;; FB and Ea collide under String.hashCode.
+  (let [[_ words names] (:forms (parse/parse-string
+                                 "words.clj"
+                                 "(ns sample (:require [shared.ns :as s]))
+[FB FB Ea FB Ea Ea FB' FB:x FB true:tag nil:tag false:tag]
+[:id ::id ::s/id :s/id #:data{:id :v :_/id :w} :id]"))]
+    (is (= '[FB FB Ea FB Ea Ea FB' FB:x FB true :tag nil :tag false :tag]
+           (parse/node->data words)))
+    (is (= [2 5 8 11 14 17 20 24 29]
+           (mapv #(get-in % [:pos :col]) (take 9 (:children words)))))
+    (is (= [:id :sample/id :shared.ns/id :s/id {:data/id :v :id :w} :id]
+           (parse/node->data names))))
+  (let [source "(ns sample)\n(inc (#:data{:id 1 :_/id :bad} :data/id))\n(inc (#:data{:id 1 :_/id :bad} :id))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "words.clj" source)] {}))]
+    (is (= [[3 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)))))

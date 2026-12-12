@@ -12,7 +12,9 @@
   (:import [java.util ArrayDeque ArrayList HashMap]
            [java.util.concurrent.atomic AtomicReferenceArray]
            [java.util.regex Pattern PatternSyntaxException]
-           [rewrite_clj.node.stringz StringNode]))
+           [rewrite_clj.node.keyword KeywordNode]
+           [rewrite_clj.node.stringz StringNode]
+           [rewrite_clj.node.token SymbolNode]))
 
 (def ^:private skip-tags #{:whitespace :newline :comma :comment})
 
@@ -292,13 +294,21 @@
             shared))
       sym)))
 
+(defn- token-value [node opts]
+  ;; Ordinary names are already parsed. Only auto-resolved keywords
+  ;; and map-qualified names need rewrite-clj to resolve them again.
+  (cond
+    (and (instance? SymbolNode node) (nil? (:map-qualifier node))) (:value node)
+    (and (instance? KeywordNode node) (not (:auto-resolved? node)) (nil? (:map-qualifier node))) (:k node)
+    :else (n/sexpr node opts)))
+
 (defn- convert-node [x tag opts]
   (let [pos (npos x)]
     (case tag
       (:token :multi-line)
       (if (instance? StringNode x)
         (syntax/token :str (string-node-value x opts) pos)
-        (let [v (n/sexpr x opts)]
+        (let [v (token-value x opts)]
           (cond (symbol? v)  (syntax/token :sym (source-symbol opts v) pos)
                 (keyword? v) (syntax/token :kw v pos)
                 (string? v)  (syntax/token :str v pos)
@@ -588,11 +598,11 @@
 
 (declare ^:private read-source-nodes)
 
-(defn- read-collection [input close make-node checkpoints]
+(defn- read-collection [input close make-node checkpoints words]
   (let [row (rt/get-line-number input)
         col (rt/get-column-number input)]
     (reader/next input)
-    (let [children (read-source-nodes input close checkpoints)]
+    (let [children (read-source-nodes input close checkpoints words)]
       (with-meta (make-node children)
         (syntax/position row col
                          (rt/get-line-number input) (rt/get-column-number input))))))
@@ -620,14 +630,23 @@
             (do (.append buffer (char c)) (recur))))
         (.toString buffer)))))
 
-(defn- read-word [input]
+(defn- word-node [^objects words ^String token]
+  ;; Each read owns a bounded table of unpositioned tokens. A collision
+  ;; only replaces a slot, and each occurrence still gets its own range.
+  (let [index (bit-and (.hashCode token) (dec (alength words)))
+        node (aget words index)]
+    (if (and node (.equals token (n/string node)))
+      node
+      (aset words index (n/token-node (reader/read-symbol token) token)))))
+
+(defn- read-word [input words]
   (let [token (read-word-part input nil)
-        value (reader/read-symbol token)
-        ;; A quote or colon continues a symbol, but starts a new form
-        ;; after a literal such as true, false or nil.
-        suffix? (and (symbol? value) (#{\' \:} (reader/peek input)))
-        full (if suffix? (str token (read-word-part input :suffix)) token)]
-    (n/token-node (if suffix? (reader/read-symbol full) value) full)))
+        node (word-node words token)]
+    ;; A quote or colon continues a symbol, but starts a new form
+    ;; after a literal such as true, false or nil.
+    (if (and (instance? SymbolNode node) (#{\' \:} (reader/peek input)))
+      (word-node words (str token (read-word-part input :suffix)))
+      node)))
 
 (defn- read-source-keyword [input]
   (reader/next input)
@@ -664,14 +683,14 @@
           (do (.append buffer (char c))
               (recur lines (and (not escaped?) (identical? c \\)))))))))
 
-(defn- read-source-form [input character]
+(defn- read-source-form [input character words]
   (let [row (rt/get-line-number input)
         col (rt/get-column-number input)]
     (try
       (if-let [node (cond
                       (identical? character \:) (read-source-keyword input)
                       (identical? character \") (read-source-string input)
-                      (word-start? character) (read-word input))]
+                      (word-start? character) (read-word input words))]
         (with-meta node
           (syntax/position row col
                            (rt/get-line-number input) (rt/get-column-number input)))
@@ -679,7 +698,7 @@
       (catch clojure.lang.ExceptionInfo e
         (throw (located-reader-exception e row col))))))
 
-(defn- read-source-nodes [input close ^longs checkpoints]
+(defn- read-source-nodes [input close ^longs checkpoints words]
   ;; Ordinary collections need no printable separators. Let rewrite-clj
   ;; consume whole reader macros, character literals and prefix forms.
   ;; Most nodes have only a few children. A transient vector eagerly
@@ -699,10 +718,10 @@
         (reader/whitespace? character) (do (reader/next input) (recur forms))
         :else
         (let [node (case character
-                     \( (read-collection input \) n/list-node checkpoints)
-                     \[ (read-collection input \] n/vector-node checkpoints)
-                     \{ (read-collection input \} n/map-node checkpoints)
-                     (read-source-form input character))]
+                     \( (read-collection input \) n/list-node checkpoints words)
+                     \[ (read-collection input \] n/vector-node checkpoints words)
+                     \{ (read-collection input \} n/map-node checkpoints words)
+                     (read-source-form input character words))]
           (when-not (skip-tags (n/tag node)) (.add forms node))
           (recur forms))))))
 
@@ -740,7 +759,7 @@
   [file src]
   (let [nodes (try
                 (read-source-nodes (reader/string-reader src) nil
-                                   (when cancellation/*requested?* (long-array 1)))
+                                   (when cancellation/*requested?* (long-array 1)) (object-array 256))
                 (catch clojure.lang.ExceptionInfo e
                   (cancellation/rethrow-if-canceled! e)
                   ;; Preserve rewrite-clj's delimiter context on malformed input.

@@ -507,3 +507,42 @@
     (is (= [[3 "TSP2531"] [4 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
         (pr-str issues))))
+
+(deftest metadata-edits-preserve-values-and-check-the-metadata-map
+  (let [ok (checked "(inc (:id (with-meta {:id 1} {:note \"id\"})))
+(subs (second (with-meta [1 \"x\"] nil)) 0)
+(inc (first (vary-meta [1] assoc :id 2)))
+(subs (-> {:name \"a\"} (vary-meta #(assoc % :note true)) :name) 0)
+(inc (:id ((partial with-meta {:id 1}) {})))
+(inc (first (apply vary-meta [[1] assoc :k true])))
+(inc ((with-meta inc {}) 1))")
+        bad (checked "(inc (:id (with-meta {:id \"s\"} {})))
+(subs (second (with-meta [1 2] nil)) 0)
+(inc (first (vary-meta [\"s\"] assoc :id 2)))
+(with-meta :bad {})
+(with-meta nil {})
+(with-meta [] \"bad\")
+(with-meta [1])
+(vary-meta [] 42)
+(vary-meta [] (fn [x] 1))
+(vary-meta [] (fn [x y] x))
+(inc (:id ((partial with-meta {:id \"s\"}) {})))
+(inc (first (apply vary-meta [[\"s\"] assoc :k true])))")]
+    (is (empty? (:diagnostics ok)) (pr-str (:diagnostics ok)))
+    (is (= (mapv (fn [row] [row (if (#{8 11} row) "TSP2554" "TSP2345")]) (range 2 14))
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics bad)))
+        (pr-str (:diagnostics bad)))))
+
+(deftest replacing-metadata-forgets-previous-methods
+  (let [file (parse/parse-string "display.clj" "(ns display (:require [clojure.spec.alpha :as s]))
+(defprotocol Display :extend-via-metadata true (render [this]))
+(s/fdef render :args (s/cat :this any?) :ret string?)
+(let [x (with-meta {:id 1} {`render (fn [_] \"ok\")})]
+  (render x)
+  (render (with-meta x {}))
+  (render (vary-meta x (constantly nil)))
+  (inc (:id (with-meta x nil))))")
+        r (check/check-files [file] {:levels {'TSP430-03 :warning}})]
+    (is (= [[6 "TSP430-03"] [7 "TSP430-03"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))

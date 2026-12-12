@@ -1075,6 +1075,9 @@
            (clojure.core/sort clojure.core/sort-by)
            (every? #(stable-proof-var? env %)
                    '[clojure.core/sort clojure.core/seq clojure.core/to-array clojure.core/with-meta])
+           clojure.core/vary-meta
+           (every? #(stable-proof-var? env %)
+                   '[clojure.core/meta clojure.core/with-meta clojure.core/apply])
            (clojure.core/doall clojure.core/dorun)
            (every? #(stable-proof-var? env %)
                    '[clojure.core/dorun clojure.core/seq clojure.core/next clojure.core/pos? clojure.core/dec])
@@ -5105,7 +5108,13 @@
 
 (def ^:private collection-callable-types
   (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables scan-callables)
-   {'clojure.core/apply
+   {'clojure.core/with-meta
+    {:t :fn :arities [{:params [t/any t/any] :ret t/unknown
+                       :deferred-call {:op :metadata :operator 'clojure.core/with-meta}}]}
+    'clojure.core/vary-meta
+    {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret t/unknown
+                       :deferred-call {:op :metadata :operator 'clojure.core/vary-meta}}]}
+    'clojure.core/apply
     {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret t/unknown :deferred-call {:op :apply}}]}
    'clojure.core/conj
    {:t :fn :arities [{:params [] :ret (length/with-bounds (t/tuple []) 0 0)}
@@ -15101,6 +15110,62 @@
   (let [offset (- (count args) (count arg-nodes))]
     (if (zero? offset) arg-nodes (concat (repeat offset node) arg-nodes))))
 
+(def ^:private metadata-type (t/union (t/prim :map) t/nil-t))
+
+(defn- metadata-receiver [ctx operator site source]
+  (let [members (t/members (:env ctx) (eff ctx source))
+        invalid (some (fn [member]
+                        (when (or (= :nil (:t member))
+                                  (#{:keyword :string :int :number :double :uuid :inst :boolean :char}
+                                   (:name (if (= :lit (:t member)) (t/lit-prim (:val member)) member))))
+                          member))
+                      members)]
+    (cond
+      invalid
+      (do (report! ctx site (if (and (= :nil (:t invalid)) (next members)) "TSP2531" "TSP2345")
+                   (str (name operator) " expects a value supporting metadata, got " (t/show invalid)))
+          t/unknown)
+
+      ;; Replacing metadata may remove protocol implementations. A custom
+      ;; IObj can return a different concrete type from withMeta.
+      (every? #(and (not (:map-entry? %))
+                    (case (:t %)
+                      (:map :map-of :fn) true
+                      :coll (#{:seq :vector :set} (:kind %))
+                      :prim (#{:map :seq :vector :set :symbol} (:name %))
+                      :lit (symbol? (:val %))
+                      false)) members)
+      (if (some :metadata-protocol-methods members)
+        (t/with-assumption (apply t/union (map #(dissoc % :metadata-protocol-methods) members))
+                           (t/assumption source))
+        source)
+
+      :else (if (= :unknown (:t source)) source t/unknown))))
+
+(defn- metadata-result [ctx operator [site f] [source callback & more :as types] contextual?]
+  (let [vary? (= operator 'clojure.core/vary-meta)
+        before (when (and vary? *diags*) (count @*diags*))
+        inputs (when vary? (into [metadata-type] more))
+        metadata (cond
+                   (not vary?) callback
+                   contextual? (apply-fn-node ctx f inputs)
+                   :else (invoke-spread-callback ctx f callback inputs))]
+    (cond
+      (or (= t/never metadata) (some #{t/never} types)) t/never
+      (not (stable-collection-callable? ctx operator)) t/unknown
+      :else
+      (do
+        (when-not (and before (= :unknown (:t metadata)) (< before (count @*diags*)))
+          (assignable! ctx f metadata metadata-type))
+        (metadata-receiver ctx operator site source)))))
+
+(defmethod special 'vary-meta [ctx node _]
+  (let [[value _ & more :as args] (args-of node)]
+    (if (and (<= 2 (count args)) (stable-collection-callable? ctx 'clojure.core/vary-meta))
+      (metadata-result ctx 'clojure.core/vary-meta args
+                       (into [(infer ctx value) nil] (map #(infer ctx %)) more) true)
+      ::none)))
+
 (defn- select-case-return [ctx {:keys [results default fallback]} arg]
   (if (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
     fallback
@@ -15207,6 +15272,7 @@
                                '[clojure.core/last clojure.core/next clojure.core/first])
                      (last-sequence-result ctx node (first args))
                      t/unknown)
+    :metadata (metadata-result ctx operator (deferred-argument-nodes node args arg-nodes) args false)
     :literal-case (select-case-return ctx descriptor (nth args (:index descriptor) nil))
     :apply (if (and (not (::representative-spread? ctx))
                     (stable-collection-callable? ctx 'clojure.core/apply)

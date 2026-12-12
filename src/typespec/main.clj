@@ -357,11 +357,13 @@
         cli-report? (::cli-report cfg)
         parsed-sources (::parsed-sources cfg)
         diagnostic-cache (::diagnostic-cache cfg)
+        signature-cache (::signature-cache cfg)
+        session-cache (or diagnostic-cache signature-cache)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::source-buffers ::type-location ::editor-query ::cli-report
+        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::source-buffers ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -435,13 +437,14 @@
                                                        decoded-cache dependency-scan-cache)))]
                  {:inputs inputs :files files :contracts contracts :cache cache
                   :reader-diagnostics reader-diagnostics :dependency-inputs dependency-inputs})))))
-        diagnostic-key (when (and diagnostic-cache (not incremental?) (empty? @scan-gaps)
-                                  (empty? reader-diagnostics) (empty? (:diagnostics dependency-inputs))
-                                  (not (effects/active? files cfg)))
-                         (incremental/diagnostic-session-key root inputs cache-opts contracts))
-        report (or report (when diagnostic-key
-                            (let [saved @diagnostic-cache]
-                              (when (= diagnostic-key (:key saved)) (:report saved)))))]
+        session-key (when (and session-cache (not incremental?) (empty? @scan-gaps)
+                               (empty? reader-diagnostics) (empty? (:diagnostics dependency-inputs))
+                               (not (effects/active? files cfg)))
+                      (when-let [key (incremental/diagnostic-session-key root inputs cache-opts contracts)]
+                        [key location]))
+        report (or report (when session-key
+                            (let [saved @session-cache]
+                              (when (= session-key (:key saved)) (:report saved)))))]
     (cancellation/checkpoint!)
     (if report
       (assoc report :source-coverage (source-coverage rel sources sources @scan-gaps nil nil))
@@ -467,7 +470,7 @@
                                                  (assoc ::check/parallel-bodies true)
                                                  (seq (:files dependency-inputs)) (assoc ::check/dependency-files (:files dependency-inputs))
                                                  location (assoc ::check/type-query (assoc location :file type-file))
-                                                 (and (or editor-query? diagnostic-key) load-time-index-cache)
+                                                 (and (or editor-query? session-key) load-time-index-cache)
                                                  (assoc ::env/load-time-index-cache load-time-index-cache)
                                                  focused-files (assoc ::check/body-files focused-files)
                                                  cache (assoc ::check/body-cache
@@ -501,6 +504,7 @@
                        inputs (assoc :source-coverage (source-coverage rel sources (mapv :file files) @scan-gaps
                                                                         reader-diagnostics (:diagnostics dependency-inputs)))
                        source-inputs (assoc ::source-inputs source-inputs)
+                       signature-cache (assoc ::signature (signature-help/prepare (::check/callable res)))
                        type-file (assoc ::type-file (rel type-file))
                        (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
                        (and location (seq reader-diagnostics)) (assoc ::partial-source true)
@@ -527,10 +531,10 @@
                                            (assoc ::snapshot (baseline/snapshot files rel policy checked))
                                            (dissoc ::check/trust-sites)))))]
         (cancellation/checkpoint!)
-        (when diagnostic-key
-          ;; Retain only the data used by the language server, never the
-          ;; checker environment, input text or the editor's buffer snapshots.
-          (reset! diagnostic-cache {:key diagnostic-key :report (select-keys result [:diagnostics])}))
+        (when session-key
+          ;; Cache only display data. The result also carries source text and analysis state.
+          (reset! session-cache {:key session-key
+                                 :report (select-keys result (if signature-cache [::signature] [:diagnostics]))}))
         (when cache-result
           (incremental/publish-cache!
            cache
@@ -1432,7 +1436,8 @@
       (if-let [{:keys [head] :as site} (signature-help/call-site (:forms source) row col)]
         (let [opts (assoc session ::source-buffers buffers ::editor-query true ::check/capture-callables true
                           ::type-location {:file file :row (:row head) :col (:col head)})
-              callable (::check/callable (run-check root paths opts))]
+              result (run-check root paths opts)
+              callable (or (::signature result) (signature-help/prepare (::check/callable result)))]
           (when (= head (:pos callable))
             (signature-help/report site callable offsets?)))
         (when (and recover? (= "TSP9005" (:code diagnostic)))
@@ -1444,7 +1449,8 @@
 
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
-        diagnostic-cache (atom nil)]
+        diagnostic-cache (atom nil)
+        signature-session (assoc session ::signature-cache (atom nil))]
     (lsp/serve! input output
                 {:default-root root :root (when explicit-root? root)
                  :diagnostics (fn [root buffers]
@@ -1455,7 +1461,7 @@
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
                  :signature-help (fn [root buffers file row col offsets?]
-                                   (editor-signature session root paths buffers file row col offsets?))
+                                   (editor-signature signature-session root paths buffers file row col offsets?))
                  :references (fn [root buffers file row column include-declaration?]
                                (editor-references root paths (assoc session ::source-buffers buffers)
                                                   file row column include-declaration?))

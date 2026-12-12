@@ -798,6 +798,50 @@
         (is (= (signature 2) (signature 10))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
+(deftest signature-pulls-share-labels-only-for-the-same-head-and-project
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-sig-cache" (make-array FileAttribute 0))))
+        provider (io/file root "src/provider.clj")
+        file (.getCanonicalPath (io/file root "src/client.clj"))
+        cache (atom nil)
+        session (#'main/session-opts {::main/capture-sources true ::main/signature-cache cache})
+        source "(ns client (:require [provider :as p]))\n(p/f 1 2)\n(subs \"x\" 0)"
+        query (fn [text row col offsets?]
+                (#'main/editor-signature session root [] {file (edits/source-snapshot
+                                                                (.getBytes ^String text StandardCharsets/UTF_8))}
+                                         file row col offsets?))
+        checks (atom 0)
+        cp (atom ["a"])
+        check-files check/check-files]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns provider) (defn f {:t/sig '[int? int? :-> int?]} [x y] (+ x y))")
+      (with-redefs-fn {#'check/check-files (fn [files opts] (swap! checks inc) (check-files files opts))
+                       #'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (fn [] @cp)}
+        (fn []
+          (let [first-param (query source 2 6 false)
+                second-param (query source 2 8 true)]
+            (is (= [0 1] (mapv :activeParameter [first-param second-param])))
+            (is (= "int?" (get-in first-param [:signatures 0 :parameters 0 :label])))
+            (is (vector? (get-in second-param [:signatures 0 :parameters 0 :label])))
+            (is (= 1 @checks))
+            (is (= #{::main/signature} (set (keys (:report @cache)))))
+            (is (= ["int?" "int?"] (get-in @cache [:report ::main/signature :arities 0 :params]))))
+          (is (str/starts-with? (get-in (query source 3 7 false) [:signatures 0 :label]) "clojure.core/subs "))
+          (is (= 2 @checks))
+          (query source 2 6 false)
+          (spit provider "(ns provider) (defn f {:t/sig '[string? int? :-> string?]} [x y] x)")
+          (is (= "string?" (get-in (query source 2 6 false) [:signatures 0 :parameters 0 :label])))
+          (is (= 4 @checks))
+          (reset! cp ["b"])
+          (query source 2 6 false)
+          (query (str source "\n; edit") 2 6 false)
+          (is (= 6 @checks))
+          (spit provider "(ns provider) (")
+          (dotimes [_ 2] (query source 2 6 false))
+          (is (= 8 @checks))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest signature-recovery-never-repairs-the-buffer-used-for-diagnostics
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-lsp-unfinished" (make-array FileAttribute 0))))
         file (.getCanonicalPath (io/file root "src/example.clj"))

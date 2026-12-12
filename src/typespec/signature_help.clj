@@ -56,14 +56,27 @@
           site)
         site))))
 
+(defn prepare
+  "Keep only display strings and arity information for a single call head.
+  A callable type can otherwise retain a deferred analysis or its environment."
+  [{:keys [name type ns pos thread-slot]}]
+  (let [arities (:arities (if (= :all (:t type)) (:body type) type))]
+    (when (seq arities)
+      (binding [t/*cur-ns* ns]
+        {:name (str name) :pos pos :thread-slot thread-slot
+         :arities (mapv (fn [{:keys [params rest rest-min kwargs ret]}]
+                          {:params (mapv t/show params) :rest (some-> (or rest kwargs) t/show)
+                           :rest-min (or rest-min 0) :ret (t/show ret)})
+                        arities)}))))
+
 (defn- signature [name arity argument offsets?]
-  (let [{:keys [params rest rest-min kwargs ret]} arity
-        fixed (into (mapv t/show params) (repeat (or rest-min 0) (some-> rest t/show)))
-        labels (cond-> fixed (or rest kwargs) (conj (str "& " (t/show (or rest kwargs)))))
+  (let [{:keys [params rest rest-min ret]} arity
+        fixed (into params (repeat rest-min rest))
+        labels (cond-> fixed rest (conj (str "& " rest)))
         prefix (str name " [")
         starts (reductions + (count prefix) (map #(inc (count %)) labels))
         active (when (seq labels) (min argument (dec (count labels))))]
-    (cond-> {:label (str prefix (str/join " " labels) (when (seq labels) " ") ":-> " (t/show ret) "]")
+    (cond-> {:label (str prefix (str/join " " labels) (when (seq labels) " ") ":-> " ret "]")
              :parameters (mapv (fn [label start]
                                  {:label (if offsets? [start (+ start (count label))] label)})
                                labels starts)}
@@ -78,14 +91,12 @@
       (> minimum argc) [2 minimum]
       :else [3 (- minimum)])))
 
-(defn report [{:keys [argument argc]} {:keys [name type ns thread-slot]} offsets?]
-  (let [arities (:arities (if (= :all (:t type)) (:body type) type))
-        size (+ (max argc (inc argument)) (if thread-slot 1 0))
-        argument (if (= thread-slot :first) (inc argument) argument)]
-    (when (seq arities)
-      (binding [t/*cur-ns* ns]
-        (let [active (first (sort-by #(arity-rank (nth arities %) size) (range (count arities))))
-              signatures (mapv #(signature name % argument offsets?) arities)
-              parameter (:activeParameter (nth signatures active))]
-          (cond-> {:signatures signatures :activeSignature active}
-            parameter (assoc :activeParameter parameter)))))))
+(defn report [{:keys [argument argc]} {:keys [name arities thread-slot]} offsets?]
+  (when (seq arities)
+    (let [size (+ (max argc (inc argument)) (if thread-slot 1 0))
+          argument (if (= thread-slot :first) (inc argument) argument)
+          active (first (sort-by #(arity-rank (nth arities %) size) (range (count arities))))
+          signatures (mapv #(signature name % argument offsets?) arities)
+          parameter (:activeParameter (nth signatures active))]
+      (cond-> {:signatures signatures :activeSignature active}
+        parameter (assoc :activeParameter parameter)))))

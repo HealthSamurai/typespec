@@ -749,6 +749,9 @@ threading macro. Overloads are selected by argument count. For several
 signatures of the same arity, the first match is initially selected.
 The server leaves automatic trigger characters unset so typing spaces
 does not request a project check.
+Moving between parameters of the same call can reuse its last signature
+labels. The server revalidates the project inputs as for diagnostic pulls
+and selects the overload and parameter again at the new cursor position.
 For an unfinished call such as `(subs "abc" `, signature help can supply
 missing closing delimiters at the end of the buffer for that query only.
 The ordinary reader must accept the completed form. Diagnostics still

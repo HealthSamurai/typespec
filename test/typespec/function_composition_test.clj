@@ -1939,3 +1939,44 @@
         issues (:diagnostics (checked source))]
     (is (= [[4 "TSP2345"] [6 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest projected-positions-keep-order-through-field-reads-and-calls
+  (let [source "(defn head [xs] (first xs))
+(defn tail-val [xs] (last xs))
+(defn another [xs] (second xs))
+(defn nested [r] (first (:items r)))
+(defn amount [xs] (:count (first xs)))
+(defn endpoint [xs] (peek xs))
+(inc (head [1 :bad]))
+(inc (head []))
+(inc (apply tail-val [[:bad 1]]))
+(inc (apply tail-val [[1 :bad]]))
+((comp inc another) [:bad 1])
+((comp inc another) [1 :bad])
+(inc (nested {:items [1 :bad]}))
+(inc (nested {:items [:bad 1]}))
+(inc (amount [{:count 1} {:count :bad}]))
+(inc (amount [{:count :bad} {:count 1}]))
+(inc (endpoint [:bad 1]))
+(inc (endpoint [1 :bad]))
+(inc (endpoint (list 1 :bad)))
+(inc (endpoint (list :bad 1)))
+(inc (peek '(1 :bad)))
+(inc (peek '(:bad 1)))
+(inc ((partial another) '(0 1)))
+(inc ((partial another) '(0)))"
+        issues (:diagnostics (checked source))]
+    (is (= (concat [[9 "TSP2531"]] (map #(vector % "TSP2345") [11 13 15 17 19 21 23]) [[25 "TSP2531"]])
+           (map (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest projected-positions-need-stable-operators-and-known-order
+  (let [source "(defn shadow [first xs] (first xs))
+(defn head [xs] (first xs))
+(defn tail-val [xs] (last xs))
+(defn endpoint [xs] (peek xs))
+(inc (shadow (constantly 0) [:bad]))
+(inc (head #{1 :bad}))
+(inc (endpoint (map identity [:bad 1])))
+(with-redefs [next (constantly nil)] (inc (tail-val [1 :bad])))"
+        issues (:diagnostics (checked source))]
+    (is (= (repeat 4 "TSP210-01") (map :code issues)) (pr-str issues))))

@@ -1152,7 +1152,7 @@
                    '[clojure.core/dorun clojure.core/seq clojure.core/next clojure.core/pos? clojure.core/dec])
            clojure.core/ffirst (stable-proof-var? env 'clojure.core/first)
            clojure.core/nnext (stable-proof-var? env 'clojure.core/next)
-           (clojure.core/second clojure.core/nfirst clojure.core/fnext)
+           (clojure.core/second clojure.core/nfirst clojure.core/fnext clojure.core/last)
            (and (stable-proof-var? env 'clojure.core/first)
                 (stable-proof-var? env 'clojure.core/next))
            clojure.core/assoc-in (and (stable-proof-var? env 'clojure.core/get)
@@ -6824,7 +6824,7 @@
     (literal-type (:val node))
     (returned-parameter ctx params arity node)))
 
-(defn- parameter-read [ctx params arity form]
+(defn- parameter-path [ctx params arity form positions?]
   ;; Only capture steps rooted in a plain parameter. Keys and defaults
   ;; remain simple operands, so paths cannot contain further lookups.
   (when (= :list (:op form))
@@ -6843,6 +6843,11 @@
                   n (count (:children node))
                   op (stable-proof-head ctx node)
                   step (cond
+                         (and positions? (= 2 n)
+                              (#{'clojure.core/first 'clojure.core/second 'clojure.core/last 'clojure.core/peek} op)
+                              (stable-collection-callable? ctx op))
+                         [:position op]
+
                          (and (= :kw (:op head)) (literal-node? head) (<= 2 n 3))
                          [:keyword (:val head) (if key (operand key) t/nil-t)]
 
@@ -6857,6 +6862,9 @@
                              [:get-in path (if default (operand default) t/nil-t)])))]
               (when (and step (every? some? step))
                 (recur source (conj steps step))))))))))
+
+(defn- parameter-read [ctx params arity form]
+  (parameter-path ctx params arity form false))
 
 (defn- parameter-source [ctx params arity node]
   (or (returned-parameter ctx params arity node)
@@ -6935,7 +6943,7 @@
                (#{:unknown :union} (:t (:ret arity)))
                (some #(= :unknown (:t %)) (t/members (:env ctx) (:ret arity)))
                (stable-proof-var? (:env ctx) sym))
-      (when-let [read (parameter-read ctx params arity form)]
+      (when-let [read (parameter-path ctx params arity form true)]
         (assoc read :op :parameter-result :guard :lookup :operator sym
                :arity (count (:params arity)) :fallback (:ret arity))))))
 
@@ -15961,11 +15969,35 @@
                        (into [(infer ctx value) nil] (map #(infer ctx %)) more) true)
       ::none)))
 
+(defn- literal-list? [member]
+  (#{"clojure.lang.PersistentList" "clojure.lang.PersistentList$EmptyList"} (:jvm-class member)))
+
+(defn- parameter-position-result [ctx operator input]
+  ;; Require a known order and extent. A generic seq is not necessarily
+  ;; a stack, and a list exposes the opposite end from a vector.
+  (when (stable-collection-callable? ctx operator)
+    (let [members (t/read-members (:env ctx) (eff ctx input))
+          read-one (fn [{:keys [t kind items] :as member}]
+                     (cond
+                       (#{:nil :never} t) member
+                       (and items (#{:vector :seq} kind))
+                       (case operator
+                         clojure.core/first (get items 0 t/nil-t)
+                         clojure.core/second (get items 1 t/nil-t)
+                         clojure.core/last (or (peek items) t/nil-t)
+                         clojure.core/peek (cond
+                                             (= :vector kind) (or (peek items) t/nil-t)
+                                             (literal-list? member) (get items 0 t/nil-t)))))
+          values (mapv read-one members)]
+      (when (and (seq values) (every? some? values))
+        (t/with-assumption (apply t/union values) (t/assumption input))))))
+
 (defn- lookup-return [ctx {:keys [steps fallback]} source args]
   (let [value #(if (integer? %) (nth args % nil) %)]
     (reduce (fn [current [operation key default]]
               (let [missing (value default)]
                 (case operation
+                  :position (or (parameter-position-result ctx key current) (reduced fallback))
                   :keyword (apply-key-lookup ctx nil key key [current missing])
                   :get (checked-get ctx nil nil current (eff ctx (value key)) missing)
                   :get-in (if (stable-get-in-indexing? ctx)
@@ -16184,8 +16216,7 @@
     :pop-vector (if (stable-collection-callable? ctx 'clojure.core/pop)
                   (pop-vector-result ctx node (first args))
                   t/unknown)
-    :sequence-last (if (every? #(stable-collection-callable? ctx %)
-                               '[clojure.core/last clojure.core/next clojure.core/first])
+    :sequence-last (if (stable-collection-callable? ctx 'clojure.core/last)
                      (last-sequence-result ctx node (first args))
                      t/unknown)
     :metadata (metadata-result ctx operator (deferred-argument-nodes node args arg-nodes) args false)
@@ -19015,6 +19046,7 @@
                 (cond
                   (#{:nil :never} (:t member)) member
                   (vector-member? member) (last-position-type ctx member #(t/union % t/nil-t))
+                  (and (:items member) (literal-list? member)) (get (:items member) 0 t/nil-t)
                   :else (indexed (elem-type ctx member)))))
        (t/assumption source)))))
 
@@ -22298,7 +22330,7 @@
       (t/with-assumption (apply t/union (map #(conj-present ctx % [%] nodes types) members))
                          (t/assumption target))
       (and (= :seq (:kind member)) (:items member)
-           (#{"clojure.lang.PersistentList" "clojure.lang.PersistentList$EmptyList"} (:jvm-class member)))
+           (literal-list? member))
       (t/with-assumption (constructed-list ctx (concat (reverse types) (:items member)))
                          (t/assumption target))
       (= :coll (:t member)) (assoc (dissoc (forget-list-kind member) :items :prefix-items :seqable-element

@@ -744,12 +744,16 @@
 (comp doall s/self)
 (comp doall s/cap)
 (comp doall s/other)
+((comp doall s/other) [[1]])
+(defn caller [xs] ((comp doall s/other) xs))
 (comp doall s/known)")]
     (doseq [strict-nil [false true]]
       (let [issues (mapv main/diag->json
                          (:diagnostics (check/check-files [stage client] {::check/diagnostics-only true
                                                                            :strict-nil strict-nil})))]
         (is (= (repeat 4 "TSP210-01") (map :code issues)) (pr-str issues))
+        ;; The direct first projection checks the composed input on invocation.
+        (is (= [2 3 4 7] (mapv #(get-in % [:range :start 0]) issues)))
         (is (= [[:recursive-return "stage/items" [4 4]]
                 [:recursive-return "stage/self" [5 12]]
                 [:unknown-return-contract "stage/cap" [6 19]]

@@ -7669,11 +7669,8 @@
             [actual expected i]
             (recur (next remaining) (next fixed) (inc i))))))))
 
-(defn- callback-mismatch-result [ctx at label arity args sites nil-match]
-  (let [[actual expected i] (callback-argument-mismatch ctx arity args false)
-        site (or (nth sites i nil) at)
-        env (:env ctx)
-        checked (when-not nil-match (t/sub-result env (eff ctx actual) expected))]
+(defn- report-callback-input! [ctx at label site actual expected nil-match]
+  (let [checked (when-not nil-match (t/sub-result (:env ctx) (eff ctx actual) expected))]
     (cond
       nil-match
       (do (report-nullable-local! ctx site (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
@@ -7682,15 +7679,34 @@
       (= :inconclusive (:status checked))
       (let [[code msg extra] (incomplete-problem ctx actual expected checked)]
         (report! ctx site code msg extra)
-        ;; Carry a single cause only if all other inputs fit this arity.
-        (if (and (:unknown-origin extra)
-                 (not (callback-argument-mismatch ctx arity (assoc (vec args) i expected) false)))
-          (t/with-unknown-source t/unknown (:unknown-origin extra))
-          t/unknown))
+        (if-let [origin (:unknown-origin extra)] (t/with-unknown-source t/unknown origin) t/unknown))
       :else
       (do (report! ctx site "TSP2345" (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
                                            ", but gets " (show-ref ctx actual)))
           (unknown-at ctx site t/unknown :callback-argument-mismatch nil)))))
+
+(defn- callback-mismatch-result [ctx at label fits arity args sites nil-match]
+  (let [[actual expected i] (callback-argument-mismatch ctx arity args false)
+        problem (report-callback-input! ctx at label (or (nth sites i nil) at) actual expected nil-match)
+        env (:env ctx)
+        param (fn [ar j] (nth (:params ar) j (:rest ar)))]
+    ;; A failed argument must not conceal a later independent mismatch.
+    ;; For overloads only report a later slot if every domain there is
+    ;; contained in the selected one. Keep the origin only on agreement.
+    (loop [j (inc i), remaining (seq (drop (inc i) args)), result problem]
+      (if-not remaining
+        result
+        (let [actual (first remaining)
+              expected (param arity j)
+              effective (eff ctx actual)
+              result (cond
+                       (or (nil? expected) (t/sub? env effective expected)) result
+                       (and sites (every? #(when-let [other (param % j)] (t/sub? env other expected)) fits))
+                       (let [nullable? (and (t/nilable? env effective) (t/sub? env (t/remove-nil env effective) expected))
+                             issue (report-callback-input! ctx at label (or (nth sites j nil) at) actual expected nullable?)]
+                         (if (= (t/unknown-source result) (t/unknown-source issue)) result t/unknown))
+                       :else t/unknown)]
+          (recur (inc j) (next remaining) result))))))
 
 (defn- apply-type
   "Result of calling a function type with these argument types; mismatches use argument sites when available."
@@ -7719,7 +7735,7 @@
           (or (split-unary-overload ctx at ftype fits (repeat at) arg-types)
               (let [nil-match (first (remove #(callback-argument-mismatch ctx % arg-types true) fits))
                     arity (or nil-match (last fits))
-                    problem (callback-mismatch-result ctx at label arity arg-types sites nil-match)]
+                    problem (callback-mismatch-result ctx at label fits arity arg-types sites nil-match)]
                 (if require-match? problem (uncertain-call-return ctx (:ret arity)))))))
       (if (seq (:arities ftype))
         (do (report! ctx at "TSP2554" (str (or label (parse/unparse at)) " is called with " (count arg-types) " argument(s)"))

@@ -1261,7 +1261,24 @@
             [6 6 "TSP2345" nil nil]
             [7 6 "TSP210-01" nil nil]
             [7 20 "TSP210-01" :unresolved-value 20]
+            [7 22 "TSP210-01" :unresolved-value 22]
             [8 6 "TSP210-01" :unresolved-value 22]
             [8 22 "TSP210-01" :unresolved-value 22]
             [9 27 "TSP2345" nil nil]]
            summary))))
+
+(deftest fnil-checks-later-arguments-after-an-unproved-input
+  (let [result (checked "(def choose (fnil min 0 0))
+(defn f [a b] (inc (choose a b)))
+(defn g [a] (choose a \"oops\"))
+(defn h [a] (inc (choose a a)))
+(choose \"a\" \"b\")
+(choose nil 2)
+((fnil + 0 0) 1 \"bad\" :bad)")
+        rows (group-by (comp :row :pos) (:diagnostics result))]
+    (is (= [nil "a" "b"] (mapv #(get-in % [:unknown-origin :symbol]) (rows 3))))
+    (is (= ["TSP210-01" "TSP2345"] (mapv :code (rows 4))))
+    (is (= ["a" "a" "a"] (mapv #(get-in % [:unknown-origin :symbol]) (rows 5))))
+    (is (= [9 13] (mapv (comp :col :pos) (rows 6))))
+    (is (nil? (rows 7)))
+    (is (= [17 23] (mapv (comp :col :pos) (rows 8))))))

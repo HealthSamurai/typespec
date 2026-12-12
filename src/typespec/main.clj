@@ -474,12 +474,13 @@
         signature-cache (::signature-cache cfg)
         completion-cache (::completion-cache cfg)
         document-cache (::document-cache cfg)
+        view-prefix (::view-prefix cfg)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
         cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-path ::check/diagnostic-limit ::diagnostic-cache
-                           ::signature-cache ::completion-cache ::document-cache ::source-buffers
+                           ::signature-cache ::completion-cache ::document-cache ::view-prefix ::source-buffers
                            ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
@@ -596,7 +597,7 @@
                               (editor-body-files inputs (assoc cfg :extern-contracts contracts)
                                                  type-file dependency-scan-cache))
               prefix (when (and session-key classpath-prefetch (not saved)
-                                (or document-pull? (and document-cache (<= 64 (count focused-files)))))
+                                (or document-pull? (and view-prefix (<= 64 (count focused-files)))))
                        ;; Focused views can omit unrelated earlier files. Their
                        ;; selected set is part of the key, separate from pulls.
                        (let [path (if document-pull? diagnostic-path type-file)
@@ -607,8 +608,13 @@
                          (when (and source (= path (:file source)) (vector? (:forms source)))
                            (let [others (assoc-in inputs [index :sha256] "")]
                              (when-let [key (incremental/diagnostic-session-key
-                                             root others cache-opts contracts classpath-prefetch)]
-                               {:key [key focused-files] :source source :previous (:prefix previous-report)
+                                             root others
+                                             ;; Earlier bodies never capture callables. Keep the flag
+                                             ;; in the display key, where it affects the actual answer.
+                                             (cond-> cache-opts view-prefix (dissoc ::check/capture-callables))
+                                             contracts classpath-prefetch)]
+                               {:key [key focused-files] :source source
+                                :previous (if view-prefix @view-prefix (:prefix previous-report))
                                 :result (volatile! nil)})))))
               checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                                  (and (or cli-report? diagnostic-cache)
@@ -694,6 +700,9 @@
                                            (dissoc ::check/trust-sites)))))]
         (cancellation/checkpoint!)
         (when session-key
+          ;; Hover and completion use different synthetic inputs and display keys.
+          ;; Retain just one bounded set of earlier bodies across all views.
+          (when (and view-prefix prefix) (reset! view-prefix @(:result prefix)))
           ;; Cache only display data. The result also carries source text and analysis state.
           (when-let [report (if document-cache
                               (document-labels result location)
@@ -702,7 +711,7 @@
                                                         :else [:diagnostics])))]
             (let [entry (cond-> {:key session-key :report report}
                           diagnostic-limit (assoc :limit diagnostic-limit)
-                          (and prefix @(:result prefix)) (assoc :prefix @(:result prefix)))
+                          (and document-pull? prefix @(:result prefix)) (assoc :prefix @(:result prefix)))
                   history (when document-pull?
                             (remember-document (:history previous-report) diagnostic-path (rel diagnostic-path) entry))]
               (reset! session-cache (cond-> entry history (assoc :history history))))))
@@ -1817,9 +1826,10 @@
                           (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true
                                             ::diagnostic-cache diagnostic-cache ::diagnostic-path path)]
                             (:diagnostics (run-check root paths opts))))
-        document-session (assoc session ::document-cache (atom nil))
+        views (assoc session ::view-prefix (atom nil))
+        document-session (assoc views ::document-cache (atom nil))
         signature-session (assoc document-session ::signature-cache (atom nil))
-        completion-session (assoc session ::completion-cache (atom nil))]
+        completion-session (assoc views ::completion-cache (atom nil))]
     (lsp/serve! input output
                 {:default-root root :root (when explicit-root? root)
                  :diagnostics (partial diagnostics-for nil)

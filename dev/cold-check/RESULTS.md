@@ -4105,3 +4105,22 @@ hover, signature and diagnostic requests including an edit and undo,
 Metabase first / last file peak RSS was 451 → 434 / 509 → 497 MiB.
 Time was 8.30 → 8.37 / 13.47 → 13.46 s. For data.json it was
 263 → 268 MiB and 1.60 → 1.56 s. All decoded responses matched.
+
+### Switching key completion positions after hover
+
+Compared with `571e0f7` using real stdio LSP sessions, ABBA on Corretto 26,
+Parallel GC, 256 MiB heap, NewRatio 4 and six active processors.
+Appended three literal map lookups and an `inc` call to the open buffer.
+Each session hovered the number, requested completion in the three lookups,
+edited the number and hovered it again, then changed a map and completed
+two keys. All decoded replies matched across builds. Totals exclude
+initialization and shutdown. RSS covers the process lifetime.
+
+| Project | First hover (s) | First completion (s) | Seven requests (s) | Peak RSS (MiB) |
+| --- | --- | --- | --- | --- |
+| Metabase, last file | 7.218 → 7.239 | 3.782 → 1.599 | 23.555 → 14.663 | 542 → 452 |
+| data.json | 0.584 → 0.551 | 0.257 → 0.292 | 1.882 → 1.869 | 254 → 244 |
+
+The last Metabase completion took 2.669 → 1.008 s. The smaller data.json
+project is below the reuse threshold. Its timing differences include
+run-to-run variation. CLI JSON and exit statuses matched in both modes.

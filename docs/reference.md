@@ -972,9 +972,10 @@ request outside the checked range triggers a new check.
 
 For a document at position 64 or later, the server can also reuse earlier
 body checks while editing a trailing standalone expression. Diagnostics
-and document views keep separate results. Hover, signatures, inlay hints
-and highlights require the same set of at least 64 selected files to
-reuse earlier checks. For example,
+and document views keep separate results. Hover, signatures, inlay hints,
+highlights and key completion can share earlier checks when the same
+set of at least 64 files is selected. The server still computes completion
+items for each new key position using the current buffer. For example,
 changing `(inc 1)` to `(inc "bad")` after the last definition still checks
 the entire edited file. Typespec compares the original declarations and
 their locations, checks the other files and project inputs, and rebuilds
@@ -984,7 +985,7 @@ function with simple parameters and an explicit primitive result in
 `:t/sig` or `s/fdef` can also use this path. The definition is still checked
 against its contract. Changes to a signature, an inferred return, a guard,
 a map update or a call to a project function normally require rechecking
-earlier bodies. Only one bounded set of earlier results is retained.
+earlier bodies. Each of the two caches retains one bounded set of earlier results.
 
 Adjacent diagnostic pulls already in the request queue share one project
 check before the next buffer change. The server can also reuse the last

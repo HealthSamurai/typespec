@@ -2603,8 +2603,9 @@
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-view" (make-array FileAttribute 0))))
         early (io/file root "src/a.clj")
         file (.getPath (io/file root "src/z.clj"))
-        cache (atom nil)
-        session (#'main/session-opts {::main/capture-sources true ::main/document-cache cache})
+        views (#'main/session-opts {::main/capture-sources true ::main/view-prefix (atom nil)})
+        session (assoc views ::main/document-cache (atom nil))
+        completions (assoc views ::main/completion-cache (atom nil))
         header (str "(ns z (:require [a :as a] " (str/join " " (map #(str "[m" % "]") (range 62))) "))\n"
                     "(a/value)\n")
         checked (atom [])
@@ -2614,6 +2615,13 @@
                 (let [text (str header tail)
                       buffer (edits/source-snapshot (.getBytes text StandardCharsets/UTF_8))]
                   (:type (#'main/editor-hover session root [] {file buffer} file row col))))
+        complete (fn [key]
+                   (reset! checked [])
+                   (let [line (str "(get {:id 1 :name 2} " key)
+                         text (str header line ")")
+                         buffer (edits/source-snapshot (.getBytes text StandardCharsets/UTF_8))]
+                     (mapv :label (#'main/editor-key-completion completions root [] {file buffer} file 3
+                                                               (inc (count line))))))
         cp (atom ["one"])]
     (try
       (io/make-parents early)
@@ -2628,12 +2636,21 @@
         (fn []
           (is (= "int?" (query "(inc 7)" 2 1)))
           (is (= 63 (count @checked)))
+          (is (= [":id"] (complete ":i")))
+          (is (empty? @checked))
           (is (= "\"oops\"" (query "(inc \"oops\")" 3 6)))
           (is (empty? @checked))
           (is (= "int?" (query "(inc 7)" 2 1)))
           (is (empty? @checked))
           (spit early "(ns a) (defn value [] \"changed\")")
+          (is (= [":name"] (complete ":n")))
+          (is (= 63 (count @checked)))
           (is (= "string?" (query "(inc 8)" 2 1)))
+          (is (empty? @checked))
+          (is (= [":id"] (complete ":i")))
+          (is (empty? @checked))
+          (reset! cp ["modified"])
+          (is (= [":name"] (complete ":n")))
           (is (= 63 (count @checked)))
           (reset! cp ["two"])
           (is (= "string?" (query "(inc 9)" 2 1)))

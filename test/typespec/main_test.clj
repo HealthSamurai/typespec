@@ -950,6 +950,20 @@
                  "(let [{:syms [|] :as id} {'id 1 'name 2}] nil)"
                  "(let [{:keys [|]} {\"id\" 1 'name 2 :key 3}] nil)"
                  "(let [{:strs [id & |]} {\"id\" 1 \"name\" 2}] nil)"
+                 "(get {\"id\" 1 :kw 2 'sym 3} \"|\")"
+                 "(str \"😀\" (get {\"display name\" 1} \"display |na\"))"
+                 "(get-in {\"obj\" {\"name\" 1}} [\"obj\" \"n|\"])"
+                 "(assoc {\"id\" 1} \"i|\" 2)"
+                 "(update {\"id\" 1} \"i|\" inc)"
+                 "(select-keys {\"id\" 1} [\"|\"])"
+                 "(get {\"a\\\"b\" 1 \"a\\\\b\" 2} \"a|\")"
+                 "(get {\"id\" 1} \"x|\")"
+                 "(get {\"id\" 1} :unknown \"|\")"
+                 "(let [get str] (get {\"id\" 1} \"|\"))"
+                 "'(get {\"id\" 1} \"|\")"
+                 "(get {\"id\" 1} #\"|\")"
+                 "; (get {\"id\" 1} \"|\")"
+                 "(get {\"str\" 1 :id 2} :|)"
                  "(let [{:keys [|]} {:id 1}]"]
         messages (concat
                   [{:id "init" :method "initialize" :params {:capabilities {}}}
@@ -1000,7 +1014,16 @@
         (doseq [i [23 24 25 28 38 39 40 41]] (is (empty? (replies i)) (samples i)))
         (is (= ["id" "name"] (labels 29)))
         (is (= ["required · int?" "optional · string?"] (mapv :detail (replies 29))))
-        (is (= ["id"] (labels 30) (labels 42) (labels 54)))
+        (is (= ["id"] (labels 30) (labels 42) (labels 54) (labels 57) (labels 58) (labels 59) (labels 68)))
+        (is (= ["display name"] (labels 55)))
+        (let [start (str/index-of (samples 55) "display |")]
+          (is (= {:newText "display name"
+                  :range {:start {:line 1 :character start} :end {:line 1 :character (+ start 10)}}}
+                 (get-in replies [55 0 :textEdit]))))
+        (is (= ["name"] (labels 56)))
+        (is (= ["a\\\"b" "a\\\\b"] (labels 60)))
+        (doseq [i (range 61 67)] (is (empty? (labels i)) (samples i)))
+        (is (= [":id"] (labels 67)))
         (is (empty? (labels 53)))
         (is (= ["sym"] (labels 43)))
         (is (= ["api/name"] (labels 44)))

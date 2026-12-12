@@ -22,23 +22,42 @@
                                     (subs text (+ k (.length directive)) open)))))
                ["keys" "strs" "syms"]))))
 
+(defn- string-span [^String text line-start at]
+  ;; Only replace the contents of a closed, single-line string. The
+  ;; parsed placeholder must still be a string at the opening quote.
+  (loop [i (long line-start) open nil]
+    (when (and (< i (.length text)) (or open (< i at)))
+      (let [ch (.charAt text i)]
+        (cond
+          (#{\newline \return} ch) nil
+          (and (not open) (= \; ch)) nil
+          (= \\ ch) (when (and (< (inc i) (.length text))
+                                (not (#{\newline \return} (.charAt text (inc i)))))
+                       (recur (+ i 2) open))
+          (not= \" ch) (recur (inc i) open)
+          (not open) (recur (inc i) i)
+          (< i at) (recur (inc i) nil)
+          :else [(inc open) i])))))
+
 (defn query
-  "Temporarily replace a partial keyword or selector with a readable token. The range
-  remains in the original document, including a suffix after the cursor."
+  "Replace a partial keyword, string or selector with a readable token.
+  The edit range includes a suffix after the cursor in the original text."
   [^String text row col]
   (when-let [at (edits/source-offset text row col)]
-    (let [start (loop [i at]
-                  (if (and (pos? i) (token-char? (.charAt text (dec i)))) (recur (dec i)) i))
-          keyword? (and (< start at) (= \: (.charAt text start)))]
-      (when (or keyword? (possible-selector? text start))
-        (let [end (loop [i at]
-                    (if (and (< i (.length text)) (token-char? (.charAt text i))) (recur (inc i)) i))
+    (let [[left right] (string-span text (- at (dec col)) at)
+          start (or left (loop [i at]
+                           (if (and (pos? i) (token-char? (.charAt text (dec i)))) (recur (dec i)) i)))
+          keyword? (and (not left) (< start at) (= \: (.charAt text start)))]
+      (when (or left keyword? (possible-selector? text start))
+        (let [end (or right (loop [i at]
+                              (if (and (< i (.length text)) (token-char? (.charAt text i))) (recur (inc i)) i)))
               column (- col (- at start))
               position (fn [c] {:line (dec row) :character (dec c)})]
-          {:text (str (subs text 0 start) (if keyword? ":typespec-completion" "typespec-completion") (subs text end))
-           :prefix (subs text start at)
-           :range {:start (position column) :end (position (+ col (- end at)))}
-           :row row :col column})))))
+          (cond-> {:text (str (subs text 0 start) (if keyword? ":typespec-completion" "typespec-completion") (subs text end))
+                   :prefix (subs text start at)
+                   :range {:start (position column) :end (position (+ col (- end at)))}
+                   :row row :col column}
+            left (assoc :key-kind :string :col (dec column))))))))
 
 (defn- selector-context [pattern selectors marker]
   (when (and (= :map (:op pattern)) (= :vector (:op selectors)))
@@ -62,6 +81,8 @@
   (loop [nodes forms, parent nil, outer nil]
     (when-let [node (some #(when (check/position-covers? (:pos %) row col) %) nodes)]
       (case (:op node)
+        :str (when (and (= :string (:key-kind query)) (= "typespec-completion" (:val node))
+                        (= col (:col (:pos node)))) query)
         :kw (when (= :typespec-completion (:val node)) query)
         :sym (when (= 'typespec-completion (:val node))
                (when-let [selector (selector-context outer parent node)]
@@ -114,11 +135,20 @@
                                     (t/show (t/resolve-t env (apply t/union values))))])))))
             (distinct (mapcat keys fields))))))
 
-(defn items [source fields {:keys [prefix range pattern] :as query}]
+(defn- string-spelling [key]
+  (when (and (string? key) (seq key))
+    (let [literal (pr-str key)]
+      (subs literal 1 (dec (count literal))))))
+
+(defn items [source fields {:keys [prefix range pattern key-kind] :as query}]
   (->> fields
        (keep (fn [[key detail]]
-               (when-let [label (if pattern (selector-spelling query key) (spelling source prefix key))]
-                 (when (and (str/starts-with? label prefix) (every? token-char? label))
+               (when-let [label (cond
+                                  pattern (selector-spelling query key)
+                                  (= :string key-kind) (string-spelling key)
+                                  :else (spelling source prefix key))]
+                 (when (and (str/starts-with? label prefix)
+                            (or (= :string key-kind) (every? token-char? label)))
                    {:label label :kind 5 :detail detail
                     :textEdit {:range range :newText label}}))))
        (sort-by :label)

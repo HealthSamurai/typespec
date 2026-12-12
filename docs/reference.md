@@ -936,6 +936,12 @@ edit one keyword the server can reuse its last list of fields and display
 types. It rechecks the other inputs and recomputes the edit range and
 prefix filter on every request.
 
+For string keys, put the cursor inside a pair of quotes on one line.
+Given `(def row {"display name" "Ada"})`, completing `(get row "dis|")`
+inserts `display name` between the quotes. The edit replaces the whole
+string content, including any suffix after the cursor, and escapes
+quotes, backslashes and line breaks in the key.
+
 Inside a map binding, request completion at the cursor `|` in
 `(let [{:keys [id |]} {:id 1 :name "Ada"}] ...)`. The server offers
 `name` as a local symbol, with the field type. It skips names already

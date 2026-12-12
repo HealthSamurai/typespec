@@ -462,7 +462,7 @@
 
 (defn- capture-key-source! [ctx ty node]
   (when (and *key-sources*
-             (or (= :kw (:op node))
+             (or (#{:kw :str} (:op node))
                  (and (= :map (:op node))
                       (= (:pos node) (get-in ctx [:opts ::type-query ::key-completion]))))
              (selected-editor-node? ctx node))
@@ -14202,6 +14202,8 @@
                                 (not (:guards-disabled? ctx)))
                        (local-index-pair ctx source-node key-node))
         dictionary-presence (dictionary-key-presence ctx binding-pair members)]
+    (when (and *key-sources* (= :str (:op key-node)))
+      (capture-key-source! ctx source key-node))
     (t/with-assumption
      (cond
        (some #{t/never} [source key-type not-found]) t/never

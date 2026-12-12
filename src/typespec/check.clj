@@ -4514,25 +4514,37 @@
         (and callback? signature) (infer ctx node signature)
         :else (infer ctx node)))))
 
+(defn- indexed-arguments [f args]
+  ;; Avoid the range, lazy map and transient vector for small calls.
+  (case (count args)
+    0 []
+    1 [(f 0 (nth args 0))]
+    2 [(f 0 (nth args 0)) (f 1 (nth args 1))]
+    3 [(f 0 (nth args 0)) (f 1 (nth args 1)) (f 2 (nth args 2))]
+    (into [] (map-indexed f) args)))
+
 (defn- infer-call-arguments [ctx call-node arg-nodes fits]
   (let [pending? (fn [i arg]
                    (and (callback-node? ctx arg)
                         (some #(callback-signature ctx (argument-type ctx % arg-nodes i)) fits)))
-        types (mapv (fn [i arg]
-                      (when-not (pending? i arg)
-                        (let [params (when (cell-constructors (builtin-head ctx arg))
-                                       (map #(argument-type ctx % arg-nodes i) fits))]
-                          (infer-with-expected ctx arg (when (and (seq params) (apply = params)) (first params))))))
-                    (range) arg-nodes)]
+        types (indexed-arguments
+               (fn [i arg]
+                 (when-not (pending? i arg)
+                   (let [params (when (cell-constructors (builtin-head ctx arg))
+                                  (map #(argument-type ctx % arg-nodes i) fits))]
+                     (infer-with-expected ctx arg (when (and (seq params) (apply = params)) (first params))))))
+               arg-nodes)]
     (if (some nil? types)
       (let [possible (filter #(every? (fn [[_ [code]]] (= "TSP210-01" code))
                                       (arg-problems ctx % arg-nodes types call-node)) fits)
             candidates (or (seq possible) (when (= 1 (count fits)) fits))]
-        (mapv (fn [i arg ty]
-                (or ty (if-let [expected (common-callback-signature ctx candidates arg-nodes i)]
-                         (infer ctx arg expected)
-                         (infer ctx arg))))
-              (range) arg-nodes types))
+        (indexed-arguments
+         (fn [i arg]
+           (or (nth types i)
+               (if-let [expected (common-callback-signature ctx candidates arg-nodes i)]
+                 (infer ctx arg expected)
+                 (infer ctx arg))))
+         arg-nodes))
       types)))
 
 (defn- generic-arity-state [state arity]
@@ -6037,9 +6049,25 @@
 
 (declare ^:private sequence-with-kind ^:private stable-proof-head)
 
+(defn- source-contains? [pred node]
+  ;; Search in source order without building a lazy tree per function.
+  (cond
+    (pred node) true
+    (empty? (:children node)) false
+    :else
+    (let [pending (ArrayDeque.)]
+      (parse/push-source-nodes! pending (:children node))
+      (loop []
+        (if-let [child (.poll pending)]
+          (if (pred child)
+            true
+            (do (when-let [children (:children child)]
+                  (parse/push-source-nodes! pending children))
+                (recur)))
+          false)))))
+
 (defn- plain-conditional-return? [expr]
-  (not-any? #(or (:directives %) (= 'recur (:val %)))
-            (tree-seq (comp seq :children) :children expr)))
+  (not (source-contains? #(or (:directives %) (= 'recur (:val %))) expr)))
 
 (defn- guard-truthy-return [ctx param expr]
   (let [[subject & body] (args-of expr)]
@@ -6536,7 +6564,7 @@
                                         param (first fixed)
                                         expr (first body)
                                         edits (when (and shape-candidate? (not rest) (= :sym (:op param)) (= 1 (count body))
-                                                         (not-any? :directives (tree-seq (comp seq :children) :children expr)))
+                                                         (not (source-contains? :directives expr)))
                                                 (seq (infer-map-edits c (:val param) expr)))
                                         guarded-result
                                         (when (and shape-candidate? (= :hints (:source v))
@@ -6834,7 +6862,7 @@
            (inline-callback? ctx callback) (not (env/tag-node callback))
            (stable-collection-callable? ctx 'clojure.core/partial)
            (= 1 (count (fn-bodies callback)))
-           (not-any? :directives (tree-seq (comp seq :children) :children callback))))))
+           (not (source-contains? :directives callback))))))
 
 (defn- local-callback [ctx node & [partial-collection?]]
   {:ctx ctx :node node :bodies (when-not partial-collection? (fn-bodies node))
@@ -7447,8 +7475,7 @@
                                     (not (env/tag-node parameter))
                                     ;; The indexed callback was checked for recur at its call site.
                                     (or (= ::index-below-count evidence)
-                                        (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
-                                                  (tree-seq (comp seq :children) :children node))))
+                                        (not (source-contains? #(and (= :sym (:op %)) (= 'recur (:val %))) node))))
                            [collection-binding index (or evidence ::present-map-keys)])
             branch (cond-> branch
                      lookup-fact (assoc ::callback-lookup-fact lookup-fact)
@@ -18850,8 +18877,7 @@
                            clojure.core/chunked-seq? clojure.core/chunk-first clojure.core/chunk-rest
                            clojure.core/chunk-buffer clojure.core/chunk-append clojure.core/chunk-cons
                            clojure.core/chunk clojure.core/cons])
-                 (not-any? #(and (= :sym (:op %)) (= 'recur (:val %)))
-                           (tree-seq (comp seq :children) :children callback)))
+                 (not (source-contains? #(and (= :sym (:op %)) (= 'recur (:val %))) callback)))
         (assoc (counted-vector-body ctx coll) ::callback-lookup-input [callback receiver 0 ::index-below-count])))))
 
 (declare ^:private positional-mapping)
@@ -20385,8 +20411,7 @@
                       (not= :sym (:op (second (:children f)))))))
     (let [[{:keys [fixed rest]} :as branches] (fn-bodies f)]
       (when (and (= 1 (count branches)) (= arity (count fixed)) (nil? rest)
-                 (not-any? #(#{'recur 'clojure.core/recur} (:val %))
-                           (tree-seq :children :children f)))
+                 (not (source-contains? #(#{'recur 'clojure.core/recur} (:val %)) f)))
         branches))))
 
 (defn- ordered-inline-reducer? [ctx f arity]
@@ -22037,8 +22062,7 @@
             keep-positions? (and keeping?
                                  (or (#{'into 'sequence 'eduction} consumer)
                                      (and (= 'transduce consumer) (:transducer-unwrapped-initial? ctx)
-                                          (not-any? (comp seq :directives)
-                                                    (tree-seq (comp seq :children) :children f)))))]
+                                          (not (source-contains? (comp seq :directives) f)))))]
         (record! ctx xf (t/prim :fn))
         (if (= t/never element)
           (let [params (if indexed? [(t/prim :int) element] [element])]

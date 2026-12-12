@@ -3813,3 +3813,28 @@
         (is (= [1] (:binding-path (last issues))))
         (is (re-find #"keyword\?" (:message (first issues))))
         (is (not (re-find #"vector\?" (:message (first issues)))))))))
+
+(deftest indexed-arguments-visit-each-input-once-in-order
+  (doseq [n [0 1 2 3 4 33]
+          :let [xs (vec (range n))]
+          args [xs (seq xs) (subvec (into [:head] xs) 1)]]
+    (let [visits (atom [])
+          result (#'check/indexed-arguments
+                  (fn [i arg]
+                    (swap! visits conj [i arg])
+                    (when (even? i) arg))
+                  args)]
+      (is (= (mapv vector xs xs) @visits))
+      (is (= (mapv #(when (even? %) %) xs) result))
+      (is (vector? result)))))
+
+(deftest source-search-stops-at-first-directive-or-recur
+  (let [tree {:val :root :children [{:val :branch :children (list {:val :a} {:val 'recur})}
+                                    {:val :other :directives [:ignore]}]}
+        seen (atom [])]
+    (is (#'check/source-contains? #(do (swap! seen conj (:val %)) (= 'recur (:val %))) tree))
+    (is (= [:root :branch :a 'recur] @seen))
+    (is (#'check/source-contains? :directives tree))
+    (is (false? (#'check/source-contains? :directives (first (:children tree)))))
+    (is (#'check/source-contains? :directives
+                                  (nth (iterate #(hash-map :children [%]) {:directives [:ignore]}) 5000)))))

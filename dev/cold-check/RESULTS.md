@@ -3426,3 +3426,21 @@ change in peak RSS. Small reports showed no consistent speedup.
 | Metabase | 384m | 7.20 → 6.90 | 7.57 → 7.04 | 408 → 408 | 411 → 407 |
 | data.json | 256m | 1.24 → 1.25 | 1.26 → 1.25 | 179 → 183 | 183 → 181 |
 | data.json | 384m | 1.26 → 1.26 | 1.25 → 1.24 | 201 → 196 | 203 → 199 |
+
+### Function body searches and small argument lists
+
+Baseline `c6b3dbd`. Separate full-corpus passes over the parsed Metabase
+forms used 506.9 → 8.8 MiB to search 15,590 trees for directives and
+108.7 → 17.1 MiB to map indexed arguments over 103,186 lists. A real
+check visits only a subset of these. Instrumented ABBA on the default
+Metabase check at 256m estimated a reduction of 79 MiB of cumulative JVM
+allocations per process. The uninstrumented timings and peak RSS show
+no consistent improvement. All JSON bytes and exit codes matched.
+Corretto 26, six processors, Parallel GC and C1, `NewRatio=4` at 256m.
+
+| Corpus | Heap | Default (s) | Strict nil (s) | Default RSS (MiB) | Strict nil RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Metabase | 256m | 7.37 → 7.34 | 7.42 → 7.64 | 342 → 342 | 344 → 344 |
+| Metabase | 384m | 6.85 → 6.92 | 7.35 → 7.41 | 410 → 412 | 410 → 411 |
+| data.json | 256m | 1.28 → 1.24 | 1.24 → 1.26 | 183 → 178 | 175 → 183 |
+| data.json | 384m | 1.23 → 1.23 | 1.24 → 1.25 | 201 → 197 | 203 → 201 |

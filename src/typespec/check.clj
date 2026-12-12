@@ -6751,6 +6751,18 @@
             (when-let [index (returned-parameter ctx params arity (second (:children test)))]
               {:index index :plan plan})))))))
 
+(defn- parameter-binding-test [ctx params arity head bindings]
+  (let [[binding init] (:children bindings)
+        some? (#{'clojure.core/if-some 'clojure.core/when-some} head)]
+    (when (and (= :vector (:op bindings)) (= 2 (count (:children bindings)))
+               (empty? (:directives bindings)) (not (env/tag-node bindings))
+               (= :sym (:op binding)) (simple-symbol? (:val binding))
+               (empty? (:directives binding)) (not (env/tag-node binding))
+               (or (not some?) (stable-proof-var? (:env ctx) 'clojure.core/nil?)))
+      (when-let [index (returned-parameter ctx params arity init)]
+        (cond-> {:index index :local (:val binding)}
+          some? (assoc :plan [:nil false]))))))
+
 (defn- parameter-choice [ctx sym params body arity]
   ;; Store only literal types and argument indices. An omitted else
   ;; returns nil, including when if-not reverses the two branches.
@@ -6768,15 +6780,26 @@
                :and? (= 'clojure.core/and head) :operands operands
                :arity (count (:params arity)) :fallback (:ret arity)}))
 
-          (and (<= (count (:children form)) 4)
-               (or (= 'clojure.core/if head)
-                   (and inverted? (stable-proof-var? (:env ctx) 'clojure.core/not))))
-          (let [[_ test then else] (:children form)]
-            (when-let [condition (parameter-test ctx params arity test)]
-              (let [yes (operand then)
+          (<= (count (:children form)) 4)
+          (let [[_ test then else] (:children form)
+                condition (cond
+                            (or (= 'clojure.core/if head)
+                                (and inverted? (stable-proof-var? (:env ctx) 'clojure.core/not)))
+                            (parameter-test ctx params arity test)
+
+                            (or (#{'clojure.core/if-let 'clojure.core/if-some} head)
+                                (and (not else) (#{'clojure.core/when-let 'clojure.core/when-some} head)))
+                            (parameter-binding-test ctx params arity head test))]
+            (when condition
+              ;; In the else branch a shadowed parameter is visible again.
+              (let [yes (if (and (:local condition) (= :sym (:op then))
+                                 (= (:local condition) (:val then)))
+                          (when (and (empty? (:directives then)) (not (env/tag-node then)))
+                            (:index condition))
+                          (operand then))
                     no (if else (operand else) t/nil-t)]
                 (when (and yes no)
-                  (assoc condition :op :parameter-result :guard :choice :operator sym
+                  (assoc (dissoc condition :local) :op :parameter-result :guard :choice :operator sym
                          :positive (if inverted? no yes) :negative (if inverted? yes no)
                          :arity (count (:params arity)) :fallback (:ret arity)))))))))))
 

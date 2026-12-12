@@ -1807,3 +1807,33 @@
         issues (:diagnostics (checked source))]
     (is (= (mapv #(vector % "TSP2345") [6 8 10 12])
            (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest conditional-bindings-only-shadow-the-then-branch
+  (let [source "(defn fallback [x d] (if-some [v x] v d))
+(defn choose [x d] (if-let [v x] v d))
+(defn shadow [x d] (if-let [d x] d d))
+(defn present [x y] (when-some [k x] y))
+(defn nonfalse [x] (when-let [k x] k))
+(inc (fallback nil 1))
+(inc (fallback false 1))
+(inc (apply choose [false 2]))
+(inc (apply choose [false :bad]))
+(inc (shadow 1 :bad))
+(inc (shadow :bad 1))
+(inc (shadow nil 1))
+(inc (shadow nil :bad))
+(inc (present false 2))
+(inc (present false :bad))
+((comp inc nonfalse) 1)
+(inc (nonfalse false))"
+        issues (:diagnostics (checked source))]
+    (is (= (conj (mapv #(vector % "TSP2345") [8 10 12 14 16]) [18 "TSP2531"])
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest binding-choices-reject-destructuring-and-shadowed-operators
+  (let [source "(defn pick [x d] (if-let [[v] x] v d))
+(defn with-shadow [if-some x] (if-some [x x] x 1))
+(inc (pick [:bad] 1))
+(inc (with-shadow (constantly 1) :bad))"
+        issues (:diagnostics (checked source))]
+    (is (= ["TSP210-01" "TSP210-01"] (mapv :code issues)) (pr-str issues))))

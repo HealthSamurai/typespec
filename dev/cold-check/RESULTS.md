@@ -3925,3 +3925,25 @@ appended to the unsaved buffer. Replacing `(inc x)` with a call to
 The standard standalone expression edit in the same document took
 945 → 1034 ms. All decoded messages, four CLI reports and exit codes
 matched. A changed guard or signature still invalidates earlier checks.
+
+### Reading keyword characters
+
+ABBA against `c30d5c8`, Corretto 26, six processors, Parallel GC, C1.
+The reader now appends primitive characters for keywords beginning with
+an ASCII letter or underscore and shares an ASCII boundary table with
+the symbol reader. With a 256 MiB heap, parsing the 15,590 Metabase forms
+on one thread allocated 619–620 → 592–594 MiB per pass after a 60-file
+warmup. Digests of 44,314 parsed inputs including metadata and reader
+errors matched. All four CLI reports and exit statuses matched.
+
+| Input | 256 MiB elapsed (s) | 256 MiB RSS (MiB) | 384 MiB elapsed (s) | 384 MiB RSS (MiB) |
+| --- | --- | --- | --- | --- |
+| Metabase | 8.331 → 8.244 | 332 → 329 | 7.548 → 7.321 | 400 → 406 |
+| Metabase strict nil | 8.577 → 8.501 | 338 → 334 | 8.044 → 8.028 | 401 → 404 |
+| data.json | 1.407 → 1.436 | 176 → 183 | 1.437 → 1.387 | 203 → 198 |
+| data.json strict nil | 1.417 → 1.422 | 181 → 180 | 1.418 → 1.387 | 200 → 200 |
+
+The reader allocation saving is repeatable. Whole-process RSS moved in
+both directions. The separate 256 MiB allocation probe on Metabase
+estimated 4.431 → 4.416 GB across the whole check. The closest pair
+differed by less than 1 MB.

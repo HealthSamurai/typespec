@@ -1,6 +1,8 @@
 (ns typespec.parse
   "Reads Clojure source into a small AST with positions. Nothing is loaded or evaluated."
   (:require [clojure.string :as str]
+            [clojure.tools.reader.impl.commons :as reader-commons]
+            [clojure.tools.reader.impl.errors :as reader-errors]
             [clojure.tools.reader.reader-types :as rt]
             [rewrite-clj.parser :as p]
             [rewrite-clj.node :as n]
@@ -602,25 +604,31 @@
   (let [i (int c)]
     (or (<= 65 i 90) (<= 97 i 122) (= i 95))))
 
-(defn- read-word-part [input suffix?]
+(def ^:private ascii-boundaries
+  (boolean-array (map #(boolean (reader/whitespace-or-boundary? (char %))) (range 128))))
+
+(defn- read-word-part [input mode]
   ;; Append the primitive char. Appending a boxed Character allocates a
   ;; temporary String for every code unit, even for short ASCII names.
   (let [buffer (StringBuilder.)]
     (loop []
       (if-let [c (rt/read-char input)]
-        (if (and (reader/whitespace-or-boundary? c)
-                 (not (and suffix? (#{\' \:} c))))
-          (do (rt/unread input c) (.toString buffer))
-          (do (.append buffer (char c)) (recur)))
+        (let [i (int c)
+              boundary? (if (< i 128) (aget ^booleans ascii-boundaries i) (reader/whitespace-or-boundary? c))]
+          (if (and boundary? (not (and mode (or (identical? \' c) (identical? \: c)))))
+            (if (and (= :keyword mode) (#{\@ \` \~} c))
+              (reader-errors/throw-bad-char input :keyword c)
+              (do (rt/unread input c) (.toString buffer)))
+            (do (.append buffer (char c)) (recur))))
         (.toString buffer)))))
 
 (defn- read-word [input]
-  (let [token (read-word-part input false)
+  (let [token (read-word-part input nil)
         value (reader/read-symbol token)
         ;; A quote or colon continues a symbol, but starts a new form
         ;; after a literal such as true, false or nil.
         suffix? (and (symbol? value) (#{\' \:} (reader/peek input)))
-        full (if suffix? (str token (read-word-part input true)) token)]
+        full (if suffix? (str token (read-word-part input :suffix)) token)]
     (n/token-node (if suffix? (reader/read-symbol full) value) full)))
 
 (defn- read-source-keyword [input]
@@ -629,8 +637,16 @@
         auto? (identical? c \:)]
     (when-not c (reader/throw-reader input "unexpected EOF while reading keyword."))
     (when auto? (reader/next input))
-    ;; Leave validation, embedded colons and alias resolution to rewrite-clj.
-    (n/keyword-node (reader/read-keyword input) auto?)))
+    ;; The EDN token reader appends boxed characters. Share the symbol
+    ;; scanner for ordinary names and keep tools.reader validation.
+    (let [first-char (if auto? (reader/peek input) c)
+          value (if (and first-char (word-start? first-char))
+                  (let [token (read-word-part input :keyword)]
+                    (if-let [[ns name] (reader-commons/parse-symbol token)]
+                      (keyword ns name)
+                      (reader-errors/throw-invalid input :keyword token)))
+                  (reader/read-keyword input))]
+      (n/keyword-node value auto?))))
 
 (defn- read-source-string [input]
   ;; Retain escaped source lines for StringNode. Decoding happens in

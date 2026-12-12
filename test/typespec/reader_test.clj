@@ -565,3 +565,20 @@
       (is (= (range width) (map :val items)))
       (is (thrown? clojure.lang.ExceptionInfo
                    (parse/parse-string "siblings.clj" (str prefix ")")))))))
+
+(deftest keyword-scanner-matches-the-edn-token-boundaries
+  (let [parse-one (fn [read-form s]
+                    (let [input (input/string-reader s)]
+                      (try
+                        (let [node (read-form input)]
+                          [(node/string node) (meta node) (input/peek input)])
+                        (catch Exception e [(ex-message e) (ex-data e)]))))]
+    (doseq [s [":alpha" "::alpha" "::alias/name" ":k'ey" ":a::before" ":x#tag"
+               ":_bar/1" ":aλ💡," ":a;comment" ":a\\b" ":a^b" ":a\r\n:b"
+               ":bad@" ":bad~" ":bad`" "::a/b/" ":key:" "::" ":::bad" ":x/y/z"]]
+      (is (= (parse-one (fn [r]
+                          (input/next r)
+                          (let [auto? (= \: (input/peek r))]
+                            (when auto? (input/next r))
+                            (node/keyword-node (input/read-keyword r) auto?))) s)
+             (parse-one #'parse/read-source-keyword s)) s))))

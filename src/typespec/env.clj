@@ -218,7 +218,7 @@
      clojure.core/transduce clojure.core.protocols/coll-reduce clojure.core/completing clojure.core/identity
      clojure.core/volatile! clojure.core/vreset!
      clojure.core/reduced clojure.core/reduced? clojure.core/ensure-reduced clojure.core/unreduced
-     clojure.core/transient clojure.core/assoc! clojure.core/persistent!
+     clojure.core/transient clojure.core/assoc! clojure.core/conj! clojure.core/persistent!
      clojure.core/set clojure.core/concat clojure.core/deref clojure.core/get
      clojure.core/find clojure.core/contains? clojure.core/first clojure.core/second clojure.core/next clojure.core/peek
      clojure.core/not-empty

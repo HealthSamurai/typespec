@@ -3910,3 +3910,40 @@
                  [2 3 5 5 6 7 8 9 10 11 12 13])
            (mapv (juxt (comp :row :pos) :code) bad))
         (pr-str bad))))
+
+(deftest transient-builders-retain-kind-without-freezing-elements
+  (let [source "(ns builders)
+(defn vector-only {:t/sig '[vector? :-> int?]} [_] 1)
+(defn set-only {:t/sig '[set? :-> int?]} [_] 1)
+(defn map-only {:t/sig '[map? :-> int?]} [_] 1)
+(vector-only (persistent! (reduce conj! (transient []) [1 2])))
+(vector-only (persistent! (reduce (fn [acc x] (conj! acc x)) (transient []) [1 2])))
+(vector-only (persistent! (assoc! (transient []) 0 :x)))
+(vector-only (persistent! (conj!)))
+(vector-only (conj! []))
+(let [s #{}] (set-only (persistent! (reduce conj! (transient s) [1 2]))))
+(map-only (persistent! (apply conj! [(transient {}) [:x 1]])))
+(map-only (persistent! (reduce conj! (transient []) [1 2])))
+(vector-only (persistent! (conj! (transient #{}) 1)))
+(vector-only (persistent! (conj! (transient {}) [:x 1])))
+(conj! [] 1)
+(conj! (transient []) 1 2)
+(persistent! (conj! []))
+(assoc! (transient #{}) :x 1)
+(let [conj! str] (conj! [] 1))
+(defn finish {:t/sig '[clojure.lang.ITransientVector :-> t/unknown]} [v]
+  (persistent! v))
+(let [xs (transient [1])] (conj! xs :b) (persistent! xs))"
+        file (parse/parse-string "builders.clj" source)]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [result (check/check-files [file] opts)
+            issues (:diagnostics result)]
+        (is (= [[12 "TSP2345"] [13 "TSP2345"] [14 "TSP2345"] [15 "TSP2345"]
+                [16 "TSP2554"] [17 "TSP2345"] [18 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+        (is (= ["string?" "t/unknown" "vector?"]
+               (mapv (fn [[row col]] (main/type-at result "builders.clj" row col)) [[19 1] [21 3] [22 1]]))))))
+  (is (= [1 2] (persistent! (reduce conj! (transient []) [1 2]))))
+  (is (= #{1 2} (persistent! (reduce conj! (transient #{}) [1 2]))))
+  (is (= [] (conj! [])))
+  (is (thrown? ClassCastException (conj! [] 1))))

@@ -5089,7 +5089,8 @@
         (for [[op operators] {:naming '[clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol]
                               :string-search '[clojure.string/index-of clojure.string/last-index-of]
                               :rand-int '[clojure.core/rand-int]
-                              :transient-map '[clojure.core/transient clojure.core/assoc! clojure.core/persistent!]
+                              :transient-collection '[clojure.core/transient clojure.core/assoc!
+                                                      clojure.core/conj! clojure.core/persistent!]
                               :reduced '[clojure.core/reduced clojure.core/reduced?
                                          clojure.core/ensure-reduced clojure.core/unreduced]}
               operator operators]
@@ -15225,23 +15226,48 @@
                      inferred)))]
     (t/with-assumption result (some t/assumption args))))
 
-(defn- transient-map-call-result [ctx operator source fallback]
+(def ^:private transient-builders
+  (into {} (for [[kind interface] {:vector "clojure.lang.ITransientVector"
+                                   :set "clojure.lang.ITransientSet"
+                                   :map "clojure.lang.ITransientMap"}]
+             [kind (assoc (t/class-type interface) ::transient-kind kind)])))
+
+(defn- editable-kind [member]
+  (case (or (:jvm-class member) (:name member))
+    "clojure.lang.PersistentVector" :vector
+    "clojure.lang.PersistentHashSet" :set
+    ("clojure.lang.PersistentArrayMap" "clojure.lang.PersistentHashMap") :map
+    nil (when (and (= :map (:t member)) (or (:fresh member) (:plain-map? member))) :map)
+    nil))
+
+(defn- transient-call-result [ctx operator args fallback]
   (let [env (:env ctx)
+        source (first args)
+        ;; ITransientCollection alone promises only IPersistentCollection.
+        ;; Keep the concrete builder kind separate from an interface hint.
+        kind-of (if (= operator 'clojure.core/transient) editable-kind ::transient-kind)
+        members (when source (t/members env source))
+        kind (when-let [k (some-> (first members) kind-of)]
+               (when (every? #(= k (kind-of %)) (next members)) k))
+        builder (get transient-builders kind)
         transient-map (t/class-type "clojure.lang.ITransientMap")
         result (case operator
-                 clojure.core/transient
-                 (if (every? (fn [member]
-                               (let [class-name (or (:jvm-class member) (:name member))]
-                                 (or (#{"clojure.lang.PersistentArrayMap" "clojure.lang.PersistentHashMap"} class-name)
-                                     (and (nil? class-name) (= :map (:t member))
-                                          (or (:fresh member) (:plain-map? member))))))
-                             (t/members env source))
-                   transient-map fallback)
+                 clojure.core/transient builder
+                 clojure.core/conj!
+                 (case (count args)
+                   0 (when (stable-collection-callable? ctx 'clojure.core/transient)
+                       (:vector transient-builders))
+                   1 source
+                   2 builder)
                  clojure.core/assoc!
-                 (if (guards/proves? env source transient-map) transient-map fallback)
+                 (cond
+                   (#{:vector :map} kind) builder
+                   (guards/proves? env source transient-map) transient-map)
                  clojure.core/persistent!
-                 (if (guards/proves? env source transient-map) (t/prim :map) fallback))]
-    (t/with-assumption result (t/assumption source))))
+                 (cond
+                   kind (t/prim kind)
+                   (guards/proves? env source transient-map) (t/prim :map)))]
+    (t/with-assumption (or result fallback) (t/assumption source))))
 
 (defn- reduced-payload [ty]
   (get ty :reduced-value t/unknown))
@@ -15382,9 +15408,10 @@
     :deref (if (stable-collection-callable? ctx 'clojure.core/deref)
              (deref-result ctx node nil (first args) nil (vec (rest args)))
              t/unknown)
-    :transient-map (if (stable-collection-callable? ctx operator)
-                     (transient-map-call-result ctx operator (first args) (:fallback descriptor))
-                     t/unknown)
+    :transient-collection (if (and (stable-collection-callable? ctx operator)
+                                   (not (::representative-spread? ctx)))
+                            (transient-call-result ctx operator args (:fallback descriptor))
+                            t/unknown)
     :reduced (if (and (stable-collection-callable? ctx operator)
                       (case operator
                         clojure.core/ensure-reduced (stable-collection-callable? ctx 'clojure.core/reduced)
@@ -25703,7 +25730,7 @@
                          (if (zero? size) 0 1))]
            (if (some #{t/never} types)
              t/never
-             (length/with-bounds {:t :coll :kind :set :of elements} minimum size)))
+             (length/with-bounds {:t :coll :kind :set :of elements :jvm-class "clojure.lang.PersistentHashSet"} minimum size)))
     :map (let [children (:children node)
                pairs (partition 2 children)
                static-keys (map map-literal-key (map first pairs))]

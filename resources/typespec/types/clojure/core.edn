@@ -13,7 +13,9 @@
  clojure.core/ensure-reduced [t/unknown :-> clojure.lang.Reduced]
  clojure.core/unreduced  [t/unknown :-> t/unknown]
  clojure.core/reduced?   [t/unknown :-> boolean?]
- ;; Transient map results are refined when the input's collection kind is proved.
+ ;; Track the kind of a known transient builder, never its mutable contents.
+ clojure.core/conj!      ([:-> t/unknown] [t/unknown :-> t/unknown]
+                          [clojure.lang.ITransientCollection t/unknown :-> t/unknown])
  clojure.core/transient  [t/unknown :-> t/unknown]
  clojure.core/assoc!     [clojure.lang.ITransientAssociative t/unknown t/unknown & t/unknown
                          :-> t/unknown]

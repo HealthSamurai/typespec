@@ -4163,3 +4163,20 @@ In a separate 256 MiB allocation run the whole process allocated about
 
 The 256 MiB data.json runs took 1.403 → 1.406 s and 1.416 → 1.398 s.
 The smaller allocation volume did not consistently improve elapsed time.
+
+### Reusing guard proofs during expression edits
+
+Real LSP ABBA against `fd6d055` on Corretto 26, Parallel GC, six
+processors and a 384 MiB heap. In the last Metabase file a diagnostic
+pull after appending an invalid `inc` took 1.082 → 0.785 s. Session
+peak RSS was 449 → 442 MiB. A mixed series of ten requests took
+13.857 → 12.497 s with peak RSS 498 → 499 MiB. Hover after the edit
+took 1.140 → 0.584 s and after undo 1.071 → 0.566 s. The first file
+still took 0.992 → 1.007 s for the edited pull.
+
+Changing the body of a function with a primitive signature still
+invalidated guard proofs. Its edited pull took 1.021 → 1.122 s and
+0.980 → 1.015 s in a second ABBA. Peak RSS was 441 → 452 and
+448 → 451 MiB. The gain was specific to standalone expression edits.
+All decoded replies matched, including mixed edits with workspace
+pulls. Cold CLI JSON and exit statuses matched on both projects in both modes.

@@ -2698,3 +2698,51 @@
     (is (re-find #"(?s)Errors in 6 files.*2  6.clj.*1  1.clj.*1  2.clj.*1  3.clj.*1  4.clj" text))
     (is (not (str/includes? text "5.clj")))
     (is (not (str/includes? (with-out-str (#'main/print-diagnostic-summary [(first ds)] true)) "--focus")))))
+
+(deftest trailing-edits-reuse-guard-proofs-only-while-the-definitions-match
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-editor-guards" (make-array FileAttribute 0))))
+        early (io/file root "src/a.clj")
+        path (.getPath (io/file root "src/z.clj"))
+        opts (#'main/session-opts {::main/diagnostic-cache (atom nil) ::main/diagnostic-path path
+                                  ::main/capture-sources true ::check/diagnostics-only true})
+        cp (atom ["one"])
+        calls (atom 0)
+        compile-guards @#'check/compile-guards
+        valid (str "(ns z)\n(defn text? {:t/guard '{:type string? :mode :checked}} [x] (string? x))\n")
+        invalid (str/replace valid "(string? x)" "(number? x)")
+        pull (fn [body tail]
+               (let [buffer (edits/source-snapshot (.getBytes (str body tail) StandardCharsets/UTF_8))
+                     query {::check/diagnostics-only true ::main/source-buffers {path buffer}}
+                     expected (main/run-check root [] query)
+                     _ (reset! calls 0)
+                     actual (main/run-check root [] (merge opts query))]
+                 (is (= (select-keys expected [:diagnostics :trust]) (select-keys actual [:diagnostics :trust])))
+                 (mapv :code (:diagnostics actual))))]
+    (try
+      (io/make-parents early)
+      (spit early "(ns a (:require [z :as z])) (defn read-text [x] (when (z/text? x) (subs x 1)))")
+      (doseq [i (range 62)]
+        (spit (io/file root (str "src/m" i ".clj")) (str "(ns m" i ")")))
+      (with-redefs-fn {#'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (fn [] @cp)
+                       #'check/compile-guards (fn [env opts cache]
+                                                (swap! calls inc)
+                                                (compile-guards env opts cache))}
+        (fn []
+          (is (empty? (pull valid "(inc 1)")))
+          (is (= 1 @calls))
+          (is (= ["TSP2345"] (pull valid "(inc :bad)")))
+          (is (zero? @calls))
+          (is (some #{"TSP250-01"} (pull invalid "(inc 1)")))
+          (is (= 1 @calls))
+          (is (some #{"TSP250-01"} (pull invalid "(inc 2)")))
+          (is (zero? @calls))
+          (is (empty? (pull valid "(inc 3)")))
+          (is (= 1 @calls))
+          (spit early "(ns a) (defn other? [x] (string? x))")
+          (is (empty? (pull valid "(inc 4)")))
+          (is (= 1 @calls))
+          (reset! cp ["two"])
+          (is (empty? (pull valid "(inc 5)")))
+          (is (= 1 @calls))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

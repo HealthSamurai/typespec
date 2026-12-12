@@ -27000,20 +27000,26 @@
             {:contract (:type entry) :header (pop (:children form))
              :start (select-keys (:pos form) [:row :col])}))))))
 
-(defn- editor-declarations [env file]
+(defn- editor-guard-input [env file]
+  ;; Only trailing expressions without declarations, macro calls or Var
+  ;; changes are irrelevant to guard proofs. Keep every definition intact.
   (let [ctx {:env env :file file :locals {}}]
-    (update file :forms
-            (fn [forms]
-              (loop [forms forms]
-                (if (and (seq forms) (standalone-expression? ctx (peek forms) 24))
-                  (recur (pop forms))
-                  (mapv #(or (fixed-editor-signature ctx %) %) forms)))))))
+    (loop [forms (:forms file)]
+      (if (and (seq forms) (standalone-expression? ctx (peek forms) 24))
+        (recur (pop forms))
+        (assoc file :forms forms)))))
 
-(defn- check-prefix! [files env opts-for {:keys [key source previous result]}]
-  ;; Only the selected source is omitted from key. Compare its original
-  ;; reader tree, including declaration positions, before replaying earlier
-  ;; bodies. Guard checks, private inputs and multimethods run on every edit.
-  (let [declarations (editor-declarations env source)
+(defn- previous-guards [{:keys [key source previous]}]
+  (when (and (:guard-result previous) (= key (:key previous))
+             (same-return? source (:guard-input previous)))
+    (:guard-result previous)))
+
+(defn- check-prefix! [files env opts-for {:keys [key source previous result guard-result]}]
+  ;; Body replay can additionally ignore a change behind a fixed signature.
+  ;; Compare declaration positions, private inputs and multimethod results.
+  (let [ctx {:env env :file source :locals {}}
+        declarations (update source :forms #(mapv (fn [form] (or (fixed-editor-signature ctx form) form)) %))
+        proof {:guard-result guard-result :guard-input (when guard-result source)}
         private-inputs (::private-argument-inputs env)
         start (count @*diags*)
         initial [@*rets* @*trust*]]
@@ -27025,14 +27031,14 @@
         (reset! *rets* (:returns previous))
         (swap! *diags* into (:diagnostics previous))
         (reset! *trust* (:trust previous))
-        (vreset! result previous))
+        (vreset! result (merge previous proof)))
       (do
         (check-files-parallel! files env opts-for)
         (when (and (<= (count @*rets*) 8192) (<= (count @*diags*) 12000))
-          (vreset! result {:key key :declarations declarations :initial initial
-                           :private-inputs private-inputs :returns @*rets*
-                           :diagnostics (subvec @*diags* start)
-                           :trust @*trust*}))))))
+          (vreset! result (assoc proof :key key :declarations declarations :initial initial
+                                 :private-inputs private-inputs :returns @*rets*
+                                 :diagnostics (subvec @*diags* start)
+                                 :trust @*trust*)))))))
 
 (defn- check-editor-prefix! [files env scoped-opts target state]
   ;; Earlier bodies can publish inferred returns used by the selected form.
@@ -27145,7 +27151,12 @@
                                                     [sym (delay (shared-function-plan declarations opts sym v))]))
                                            (:vars declarations))]))
         guard-env (assoc guard-env ::function-type-plans plans)
-        guard-result (compile-guards guard-env opts cache)
+        prefix (when prefix (assoc prefix :source (editor-guard-input guard-env (:source prefix))))
+        guard-result (or (when prefix (previous-guards prefix)) (compile-guards guard-env opts cache))
+        prefix (cond-> prefix
+                 (and prefix (<= (count (:guards guard-result)) 4096)
+                      (<= (count (:diagnostics guard-result)) 1024))
+                 (assoc :guard-result guard-result))
         private-inputs (private-argument-inputs all-files guard-env)
         env (cond-> (assoc guard-env :guards (:guards guard-result))
               (seq dependency-paths) (assoc ::dependency-paths dependency-paths)

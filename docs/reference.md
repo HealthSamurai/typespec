@@ -986,8 +986,10 @@ items for each new key position using the current buffer. For example,
 changing `(inc 1)` to `(inc "bad")` after the last definition still checks
 the entire edited file. Typespec compares the original declarations and
 their locations, checks the other files and project inputs, and rebuilds
-the environment and guard proofs. This optimization covers literals,
-literal collections and selected core operations. A single-expression
+the environment. With unchanged definitions it can also reuse guard proofs
+and their diagnostics. A change inside a definition always rechecks those
+proofs. This optimization covers literals, literal collections and selected
+core operations. A single-expression
 function with simple parameters and an explicit primitive result in
 `:t/sig` or `s/fdef` can also use this path. The definition is still checked
 against its contract. Changes to a signature, an inferred return, a guard,

@@ -827,6 +827,7 @@
 ;; Identity (including under shadowing) is the same as for an ordinary
 ;; Object binding ID. Keep lexical evidence independent of flow joins.
 (deftype LocatedBinding [pos path])
+(deftype NullableInitializer [pos])
 
 (defn- nullable-binding-details [ctx local]
   (let [id (get (:binding-ids ctx) local)
@@ -845,6 +846,9 @@
                     "a Java type hint does not exclude nil"))]
     (cond-> {}
       valid? (assoc :binding-path public)
+      (and (not valid?) (instance? NullableInitializer id))
+      (assoc :related [{:file (:file (:file ctx)) :pos (.-pos ^NullableInitializer id)
+                        :message "this expression can produce nil"}])
       message (assoc :related [{:file (:file (:file ctx)) :pos (.-pos binding) :message message}]))))
 
 (defn- report-nullable-local! [ctx node message]
@@ -952,7 +956,7 @@
 
 ;; ---- locals and narrowing ----
 
-(defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration binding-path]}]
+(defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration binding-path initializer-pos]}]
   (when (and *reference-sites* declaration (not (::highlights *observed-position*)) (selected-editor-node? ctx declaration))
     (vswap! *reference-sites* update :targets conj [:local sym (get-in ctx [:file :file]) (:pos declaration)]))
   (let [ty (if (and (= :ref (:t ty)) (:pos declaration) (not (t/unknown-source ty))
@@ -965,10 +969,12 @@
         hints (or (:hinted ctx) #{})
         classes (:compiler-local-classes ctx)
         parameters (or (:params ctx) #{})
-        id (if (and (:pos declaration)
-                    (or (seq binding-path) (and hinted (:platform ty) (env/tag-node declaration))))
+        id (cond
+             (and (:pos declaration)
+                  (or (seq binding-path) (and hinted (:platform ty) (env/tag-node declaration))))
              (LocatedBinding. (:pos declaration) binding-path)
-             (Object.))
+             initializer-pos (NullableInitializer. initializer-pos)
+             :else (Object.))
         bound (cond-> (-> (transient (or ctx {}))
                           (assoc! :locals locals)
                           (assoc! :hinted (if hinted (conj hints sym) (disj hints sym)))
@@ -4165,7 +4171,8 @@
 (defn bind-pattern
   ([ctx pattern ty] (bind-pattern ctx pattern ty nil))
   ([ctx pattern ty why] (bind-pattern ctx pattern ty why nil))
-  ([ctx pattern ty why projection]
+  ([ctx pattern ty why projection] (bind-pattern ctx pattern ty why projection nil))
+  ([ctx pattern ty why projection initializer-pos]
    (binding-syntax! ctx pattern false)
    (case (:op pattern)
      :sym (let [h (check-hint! ctx pattern ty "type" :binding)
@@ -4189,7 +4196,8 @@
                                          (and why (t/nilable? (dissoc env :strict-nil) ty)))
                                  why)
                           :hinted (boolean h) :compiler-class compiler-class :declaration pattern
-                          :binding-path (when (seq path) path))
+                          :binding-path (when (seq path) path)
+                          :initializer-pos (when-not use-hint? initializer-pos))
               origin (remember-projection (:val pattern) origin path)))
      :map (if (= :alpha11 (destructuring/dialect (get-in ctx [:opts :clojure])))
             (alpha-destructure-map ctx pattern ty why projection)
@@ -7427,6 +7435,16 @@
 
 (declare ^:private padded-vector-axes)
 
+(defn- nullable-initializer-pos [ctx init]
+  ;; Propagate only the range through a direct alias. Each binding still
+  ;; gets a fresh identity for shadowing, refinements and closure capture.
+  (when-not (or (:synthetic init) (seq (:directives init)))
+    (case (:op init)
+      :list (:pos init)
+      :sym (let [id (get-in ctx [:binding-ids (:val init)])]
+             (when (instance? NullableInitializer id) (.-pos ^NullableInitializer id)))
+      nil)))
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -7477,7 +7495,8 @@
                   axes (when (and plain-binding? (= :list (:op init)))
                          (padded-vector-axes ctx init count-id))
                   next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (call-success-context init))
-                  ctx' (bind-pattern next-ctx p ty why (stable-path ctx init))
+                  ctx' (bind-pattern next-ctx p ty why (stable-path ctx init)
+                                     (when (and sym why) (nullable-initializer-pos ctx init)))
                   binding-id (get-in ctx' [:binding-ids sym])]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
               (cond-> ctx'

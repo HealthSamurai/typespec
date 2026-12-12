@@ -105,7 +105,7 @@
            (mapv #(get-in (main/diag->json %) [:related 0 :range :start]) [field hinted param])))
     (doseq [issue [hinted param]]
       (is (= "a Java type hint does not exclude nil" (get-in issue [:related 0 :message]))))
-    (is (nil? (:related shadow)))))
+    (is (= [9 40] (get-in (main/diag->json shadow) [:related 0 :range :start])))))
 
 (deftest nullable-sequence-bindings-keep-zero-based-index-and-location
   (let [file (parse/parse-string "sample.clj" "(ns sample (:require [clojure.string :as str]))
@@ -125,7 +125,7 @@
         (is (= [{:file "sample.clj" :range {:start [3 12] :end [3 24]}
                  :message "destructured from sequence index 1"}] (:related field)))
         (is (nil? (:binding-path shadow)))
-        (is (nil? (:related shadow)))))))
+        (is (= [9 41] (get-in shadow [:related 0 :range :start])))))))
 
 (deftest sequence-binding-location-survives-a-join-of-failed-guards
   (let [file (parse/parse-string "branch.clj" "(ns branch (:require [clojure.string :as str]))
@@ -1921,3 +1921,23 @@
                (mapv (juxt :file (comp :row :pos) :code) issues))
             (pr-str issues))
         (is (some #(re-find #"map destructuring cannot append 2" (:message %)) issues))))))
+
+(deftest nullable-initializer-locations-follow-aliases-and-shadowing
+  (let [file (parse/parse-string "count.clj" "(ns count-test)
+(defn parse-count {:t/sig '[string? :-> any?]} [s]
+  (let [parsed (parse-long s)
+        size parsed]
+    (inc parsed)
+    (inc size)
+    (dec size)
+    (when size (inc size))
+    (let [size (parse-long s)] (inc size))
+    (.toString size)
+    (let [size 3] (inc size))))")]
+    (doseq [strict? [false true]]
+      (let [issues (mapv main/diag->json (:diagnostics (check/check-files [file] {:strict-nil strict?})))]
+        (is (= (repeat 5 "TSP2531") (map :code issues)) (pr-str issues))
+        (is (= [5 6 7 9 10] (mapv #(get-in % [:range :start 0]) issues)))
+        (is (= [[3 16] [3 16] [3 16] [9 16] [3 16]]
+               (mapv #(get-in % [:related 0 :range :start]) issues)))
+        (is (every? #(= "this expression can produce nil" (get-in % [:related 0 :message])) issues))))))

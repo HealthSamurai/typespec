@@ -184,7 +184,13 @@ Set `:clojure "1.12.4"` to validate binding syntax for Clojure 1.12. Set `:cloju
 | `:all a` | for a flat pattern, merges defaults into the argument, with present values taking precedence |
 | `[& {:keys! [a]}]` | required keyword arguments |
 
-Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was compared with its runtime. Computed and nested summary forms can produce incomplete coverage. JSON diagnostics can include a `binding-path` to the field or zero-based sequence index that supplied a nullable local. For example, when `[_ minutes]` reads a sequence that may have only one item, `TSP2531` can link back to `minutes` in the binding vector and report `[1]` as the path. This also works for Java receivers and arguments that must be non-null. In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
+Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was compared with its runtime. Computed and nested summary forms can produce incomplete coverage. JSON diagnostics can include a `binding-path` to the field or zero-based sequence index that supplied a nullable local. For example, when `[_ minutes]` reads a sequence that may have only one item, `TSP2531` can link back to `minutes` in the binding vector and report `[1]` as the path. This also works for Java receivers and arguments that must be non-null.
+
+When a local receives a nullable call result, a related location can point
+to the call. For example, in `(let [n (parse-long s) size n] (inc size))`,
+the note points to `(parse-long s)`. A direct alias keeps that location.
+A new binding of the same name has its own location.
+In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
 
 
 ---

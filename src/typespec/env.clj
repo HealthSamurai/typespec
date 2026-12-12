@@ -1834,6 +1834,7 @@
                                origins (when (seq facts) (precondition-origins env file facts fixed types))]]
                      (cond-> {:params types :ret (or (:declared-return-type (:name parts))
                                                      (:type (return-hint file (:name parts) params))
+                                                     (:fallback-return-type (:name parts))
                                                      t/unknown)}
                        (seq origins) (vary-meta assoc ::precondition-origins origins)
                        (seq conditional-nil) (assoc ::map-callback-requirements conditional-nil)

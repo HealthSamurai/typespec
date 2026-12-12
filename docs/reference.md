@@ -689,6 +689,12 @@ the location can be in a separate registry file. If the endpoint contract omits
 When a large schema exhausts the expansion budget, the reader can still
 recognize built-in keyword types and core predicates in sibling fields.
 Further nested forms and named references can remain unknown.
+For a `:setting-accessors` macro, `unresolved-setting-getter` and
+`unresolved-setting-setter` point to the custom accessor, base or type
+when the return type is unknown. If type reading is disabled,
+`setting-type-reading-disabled` points to the setting name. Enable
+`:read-types? true` for supported built-in types or declare an explicit
+return contract for a custom accessor.
 An existing input origin can also follow a keyword called through a local
 binding or a function returned by `juxt`.
 When `get` or `get-in` cannot resolve a computed key on a known map, the

@@ -3522,3 +3522,43 @@ api/delayed")
     (is (empty? (report "\"value\"")))
     (is (= [["client.clj" 3 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) :code) (report "1"))))))
+
+(deftest setting-result-gaps-point-to-the-declaration
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [framework :refer [defsetting]] [clojure.spec.alpha :as s]))
+(defsetting port \"Port\" :type :integer :default 80)
+(defsetting custom \"Custom\" :type :boolean :getter (fn [] \"x\"))
+(defsetting raw \"Raw\" :type :json)
+(defsetting inherited \"Inherited\" :base {:type :integer})
+(defsetting write \"Write\" :setter (fn [x] x))
+(defsetting explicit \"Explicit\" :getter (fn [] 1))
+(s/fdef explicit :args (s/cat) :ret int?)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(inc (a/custom))
+(subs (a/custom) 0)
+(inc (a/raw))
+(inc (a/inherited))
+(inc (a/write! 1))
+(subs (a/explicit) 0)
+(subs (a/port) 0)
+(inc (a/explicit))
+(inc (a/port))")
+        run (fn [files enabled?]
+              (:diagnostics
+               (check/check-files files {:macro-contracts {'framework/defsetting
+                                                           {:shape :setting-accessors :read-types? enabled?}}})))]
+    (doseq [files [[api client] [client api]]]
+      (let [ds (run files true)
+            origins (keep :unknown-origin ds)]
+        (is (= (concat (repeat 5 "TSP210-01") ["TSP2345" "TSP2345"]) (map :code ds)))
+        (is (every? #(= "api.clj" (:file %)) origins))
+        (is (= (first origins) (second origins)))
+        (is (= [[:unresolved-setting-getter "api/custom" 3 52]
+                [:unresolved-setting-getter "api/raw" 4 29]
+                [:unresolved-setting-getter "api/inherited" 5 41]
+                [:unresolved-setting-setter "api/write!" 6 35]]
+               (mapv (juxt :reason :symbol (comp :row :pos) (comp :col :pos)) (distinct origins)))))
+      (let [ds (run files false)
+            origins (keep :unknown-origin ds)]
+        (is (= 7 (count origins)))
+        (is (every? #(and (= :setting-type-reading-disabled (:reason %)) (= 13 (:col (:pos %)))) origins))
+        (is (= [7] (map (comp :row :pos) (filter #(= "TSP2345" (:code %)) ds))))))))

@@ -779,6 +779,9 @@
 
 (defn- known-origin-description [{:keys [reason symbol]}]
   (case reason
+    :setting-type-reading-disabled (str "the macro contract for " symbol " does not enable :read-types?")
+    :unresolved-setting-getter (str "the setting declaration does not establish a return type for getter " symbol)
+    :unresolved-setting-setter (str "the setting declaration does not establish a return type for setter " symbol)
     :unresolved-malli-schema (str "the checker could not resolve this Malli schema" (when symbol (str " (" symbol ")")))
     :malli-schema-reading-disabled "the macro contract does not enable :read-schemas?"
     :untyped-parameter (str "parameter " symbol " has no type")

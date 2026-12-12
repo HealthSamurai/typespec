@@ -890,10 +890,21 @@
                  (and (= :list (:op setter)) (= 'fn (t/core-name file (:val (first (:children setter)))))))
       :else (or (nil? base) (= :nil (:op base)) (some? base-options)))))
 
-(defn- generated-accessor [target position setter? {:keys [parameter result]}]
+(defn- generated-accessor [file target position setter? {:keys [parameter result]} settings read-types?]
   (let [sym (if setter? (symbol (str (:val target) "!")) (:val target))
+        site (or (when read-types?
+                   (or (get settings (if setter? :setter :getter)) (:base settings) (:type settings)))
+                 target)
+        fallback (when (and (not result) (:file file) (:pos site) (not (:synthetic site)))
+                   (t/with-unknown-source
+                    t/unknown
+                    {:reason (cond (not read-types?) :setting-type-reading-disabled
+                                   setter? :unresolved-setting-setter
+                                   :else :unresolved-setting-getter)
+                     :symbol (str (:ns file) "/" sym) :file (:file file) :pos (:pos site)}))
         name (cond-> (assoc target :val sym :synthetic true)
-               result (assoc :declared-return-type result))
+               result (assoc :declared-return-type result)
+               fallback (assoc :fallback-return-type fallback))
         parameters (if setter?
                      [(cond-> {:op :sym :val 'new-value :pos position :synthetic true}
                         parameter (assoc :declared-parameter-type parameter))]
@@ -982,12 +993,13 @@
                               :children [{:op :sym :val 'clojure.core/fn :synthetic true}
                                          {:op :vector :children [] :synthetic true} description]}
               getter-type (when read-types? (setting-getter-type file settings))
-              getter (generated-accessor target (:pos target) false {:result getter-type})]
+              getter (generated-accessor file target (:pos target) false {:result getter-type} settings read-types?)]
           (assoc form :children
                  (cond-> (conj (into [(assoc head :val 'clojure.core/do) description-fn] options) getter)
                    (known-setter? file settings)
-                   (conj (generated-accessor target (:pos description) true
-                                             (when read-types? (setting-setter-types settings)))))))))))
+                   (conj (generated-accessor file target (:pos description) true
+                                             (when read-types? (setting-setter-types settings))
+                                             settings read-types?)))))))))
 
 (defn- endpoint-route? [route]
   (or (= :str (:op route))

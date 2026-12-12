@@ -6112,6 +6112,18 @@
            type (dissoc (quietly context node) :fresh)]
        (cond-> type literal? (vary-meta assoc ::known-map-fields true))))))
 
+(defn- fnil-root-type [ctx sym {:keys [file node] :as initializer}]
+  (let [context {:env (:env ctx) :file file :locals {} :opts (:opts ctx)}
+        [head callback & defaults] (:children node)
+        target (guard-symbol context callback)]
+    (when (and (= 'clojure.core/fnil (guard-symbol context head))
+               (= "clojure.core" (some-> target namespace))
+               (every? #(stable-collection-callable? ctx %) ['clojure.core/fnil 'clojure.core/apply target])
+               (every? #(or (not= :sym (:op %))
+                            (#{"java.lang.Long" "java.lang.Integer" "java.lang.Byte" "java.lang.Short"}
+                             (java-static? context (:val %)))) defaults))
+      (initializer-type ctx sym initializer))))
+
 (defn- function-context [ctx {:keys [pfile bindings]}]
   (let [fctx {:env (:env ctx) :file pfile :opts (:opts ctx) :locals {} :quiet true}]
     (if (seq bindings)
@@ -6710,7 +6722,7 @@
                            #(quietly {:env (:env ctx) :file file :opts (:opts ctx)
                                       :locals {} :load-time? true} node))
       (let [{:keys [constant hint hinted-function literal-root collection-initializer
-                    conversion-initializer regex-initializer]}
+                    conversion-initializer regex-initializer fnil-initializer]}
             (env/unique-var-initializer (:env ctx) sym)
             rewritten? (get-in ctx [:env :var-declarations sym :root-may-change?])]
         (or (:type constant)
@@ -6733,6 +6745,8 @@
               (or literal-root
                   (when (and collection-initializer (env/stable-var-initializer (:env ctx) sym))
                     (initializer-type ctx sym collection-initializer))
+                  (when (and fnil-initializer (env/stable-var-initializer (:env ctx) sym))
+                    (fnil-root-type ctx sym fnil-initializer))
                   (when conversion-initializer (initializer-type ctx sym conversion-initializer)))))))))
 
 (defn- why-of [ctx init ty]
@@ -7646,18 +7660,41 @@
 
 (defn- callback-argument-mismatch [ctx {:keys [params rest]} args without-nil?]
   (let [env (:env ctx)]
-    (loop [remaining (seq args), fixed (seq params)]
+    (loop [remaining (seq args), fixed (seq params), i 0]
       (when remaining
         (let [actual (first remaining)
               expected (if fixed (first fixed) rest)]
           (if (and expected (let [effective (eff ctx actual)]
                               (not (t/sub? env (if without-nil? (t/remove-nil env effective) effective) expected))))
-            [actual expected]
-            (recur (next remaining) (next fixed))))))))
+            [actual expected i]
+            (recur (next remaining) (next fixed) (inc i))))))))
+
+(defn- callback-mismatch-result [ctx at label arity args sites nil-match]
+  (let [[actual expected i] (callback-argument-mismatch ctx arity args false)
+        site (or (nth sites i nil) at)
+        env (:env ctx)
+        checked (when-not nil-match (t/sub-result env (eff ctx actual) expected))]
+    (cond
+      nil-match
+      (do (report-nullable-local! ctx site (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
+                                                ", but may get nil: " (show-ref ctx actual)))
+          (unknown-at ctx site t/unknown :callback-argument-mismatch nil))
+      (= :inconclusive (:status checked))
+      (let [[code msg extra] (incomplete-problem ctx actual expected checked)]
+        (report! ctx site code msg extra)
+        ;; Carry a single cause only if all other inputs fit this arity.
+        (if (and (:unknown-origin extra)
+                 (not (callback-argument-mismatch ctx arity (assoc (vec args) i expected) false)))
+          (t/with-unknown-source t/unknown (:unknown-origin extra))
+          t/unknown))
+      :else
+      (do (report! ctx site "TSP2345" (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
+                                           ", but gets " (show-ref ctx actual)))
+          (unknown-at ctx site t/unknown :callback-argument-mismatch nil)))))
 
 (defn- apply-type
-  "Result of calling a function type with these argument types; mismatches are reported at `at`."
-  [ctx ftype arg-types at label & [require-match?]]
+  "Result of calling a function type with these argument types; mismatches use argument sites when available."
+  [ctx ftype arg-types at label & [require-match? sites]]
   (if (= :all (:t ftype))
     (call-generic ctx at (or label (parse/unparse at)) ftype nil arg-types)
     (if-let [fits (seq (matching-arities ftype (count arg-types)))]
@@ -7681,18 +7718,9 @@
               result))
           (or (split-unary-overload ctx at ftype fits (repeat at) arg-types)
               (let [nil-match (first (remove #(callback-argument-mismatch ctx % arg-types true) fits))
-                    arity (or nil-match (last fits))]
-                (when-let [[actual expected] (callback-argument-mismatch ctx arity arg-types false)]
-                  (if nil-match
-                    (report! ctx at "TSP2531" (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
-                                                  ", but may get nil: " (show-ref ctx actual)))
-                    (let [checked (t/sub-result env (eff ctx actual) expected)]
-                      (if (= :inconclusive (:status checked))
-                        (let [[code msg extra] (incomplete-problem ctx actual expected checked)]
-                          (apply report! ctx at code msg (mapcat identity extra)))
-                        (report! ctx at "TSP2345" (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
-                                                      ", but gets " (show-ref ctx actual)))))))
-                (if require-match? t/unknown (uncertain-call-return ctx (:ret arity)))))))
+                    arity (or nil-match (last fits))
+                    problem (callback-mismatch-result ctx at label arity arg-types sites nil-match)]
+                (if require-match? problem (uncertain-call-return ctx (:ret arity)))))))
       (if (seq (:arities ftype))
         (do (report! ctx at "TSP2554" (str (or label (parse/unparse at)) " is called with " (count arg-types) " argument(s)"))
             t/unknown)
@@ -14964,16 +14992,16 @@
        (t/tuple items (literal-element-type ctx items))
        (some t/assumption types)))))
 
-(defn- call-inferred-target [ctx node {:keys [type label projection]} args]
+(defn- call-inferred-target [ctx node {:keys [type label projection]} args & [sites]]
   (if-let [[kind index] projection]
     (if (= 1 (count args))
       (case kind
         :sequence (checked-sequence-position ctx node label (first args) index)
         :entry (checked-entry-position ctx node label (first args) index))
       (do (report! ctx node "TSP2554" (str label " expects one argument")) t/unknown))
-    (let [arg-nodes (vec (repeat (count args) node))]
+    (let [arg-nodes (or sites (vec (repeat (count args) node)))]
       (or (callable-data-result ctx node nil label type arg-nodes args)
-          (apply-type ctx type args node label true)))))
+          (apply-type ctx type args node label true sites)))))
 
 (defn- invoke-spread-callback [ctx f callback inputs]
   (let [type (t/resolve-t (:env ctx) (eff ctx callback))
@@ -15526,8 +15554,13 @@
                                                       (or (t/assumption argument) (t/assumption default)))
                                    argument)
                                  argument))
-                             (range) args)]
-            (call-inferred-target ctx node target inputs))))
+                             (range) args)
+                ;; A default can come from another file. Do not blame the
+                ;; caller's nil expression for an incompatible substitution.
+                sites (when (seq arg-nodes)
+                        (mapv (fn [before after site] (if (identical? before after) site node))
+                              args inputs (deferred-argument-nodes node args arg-nodes)))]
+            (call-inferred-target ctx node target inputs sites))))
 
 (defmethod special 'vector [ctx node _]
   (constructed-vector ctx (mapv #(infer ctx %) (args-of node))))

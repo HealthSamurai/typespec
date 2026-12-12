@@ -1207,3 +1207,61 @@
     (is (= [[4 "TSP2345"] [5 "TSP2345"] [11 "TSP2345"] [13 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
+
+(deftest stable-fnil-roots-preserve-defaults-across-files
+  (let [provider (parse/parse-string "provider.clj" "(ns provider)
+(def bump (clojure.core/fnil clojure.core/inc 0))
+(def smaller (fnil min Long/MAX_VALUE Long/MAX_VALUE))
+(def append (fnil conj []))
+(def suffix (fnil subs \"\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [provider :as p]))
+(inc (p/bump nil))
+(inc (p/smaller 2 nil))
+(inc (first (p/append nil 3)))
+(subs (p/suffix nil 0) 0)
+(inc (:n (update {} :n p/bump)))
+(p/bump \"bad\")
+(subs (p/smaller 2 nil) 0)
+(inc (first (p/append nil \"bad\")))
+(p/suffix nil)
+(subs (:n (update {} :n p/bump)) 0)")]
+    (doseq [files [[client provider] [provider client]] strict? [false true]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil strict?}))]
+        (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"] [10 "TSP2554"] [11 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+        (is (every? #(= "client.clj" (:file %)) issues))))))
+
+(deftest unstable-fnil-roots-do-not-prove-a-result
+  (doseq [source ["(def ^:dynamic *f* (fnil inc 0)) (subs (*f* nil) 0)"
+                  "(def f (fnil inc 0)) (def f str) (subs (f nil) 0)"
+                  "(def f (fnil inc 0)) (alter-var-root #'f (constantly str)) (subs (f nil) 0)"
+                  "(def f (fnil inc 0)) (with-redefs [f str] (subs (f nil) 0))"
+                  "(def f (fnil inc 0)) (with-redefs [fnil str] (subs (f nil) 0))"
+                  "(def f (fnil inc 0)) (with-redefs [inc str] (subs (f nil) 0))"
+                  "(def f (fnil inc (rand-int 1))) (subs (f nil) 0)"]]
+    (is (= ["TSP210-01"] (codes (checked source))) source)))
+
+(deftest callback-results-keep-a-single-proved-cause
+  (let [issues (:diagnostics (checked "(def bump (fnil inc 0))
+(defn f [x] (inc (bump x)))
+(inc (bump \"bad\"))
+(inc (bump nil))
+(inc ((fnil inc \"bad\") nil))
+(inc ((fnil + 0 0) a b))
+(inc ((fnil + 0 0) 1 b))
+((partial (fnil + 0 0) 1) \"bad\")"))
+        summary (mapv (fn [{:keys [pos code unknown-origin]}]
+                        [(:row pos) (:col pos) code (:reason unknown-origin) (get-in unknown-origin [:pos :col])])
+                      issues)]
+    (is (= [[3 18 "TSP210-01" :untyped-parameter 10]
+            [3 24 "TSP210-01" :untyped-parameter 10]
+            [4 6 "TSP210-01" :callback-argument-mismatch 12]
+            [4 12 "TSP2345" nil nil]
+            [6 6 "TSP210-01" :callback-argument-mismatch 6]
+            [6 6 "TSP2345" nil nil]
+            [7 6 "TSP210-01" nil nil]
+            [7 20 "TSP210-01" :unresolved-value 20]
+            [8 6 "TSP210-01" :unresolved-value 22]
+            [8 22 "TSP210-01" :unresolved-value 22]
+            [9 27 "TSP2345" nil nil]]
+           summary))))

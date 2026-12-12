@@ -203,6 +203,7 @@ Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was co
   ```
   Immutable collections are covariant. `t/atom` and `t/volatile` are invariant in their content type.
 - **Function composition.** `comp` checks each unary link from right to left and preserves the rightmost input arities. `partial` checks the captured arguments and retains the remaining positional arities. [Supported signatures and examples](../features/F233-function-composition.md)
+- **Named defaults.** With `(def bump (fnil inc 0))`, callers in other namespaces can pass `nil`, use `bump` in `update`, and get a numeric result. Passing a string is an error. Typespec follows a single stable initializer with a core callback and literal defaults or integer limits such as `Long/MAX_VALUE`. Dynamic or visibly replaced Vars remain unproven.
 - **Predicate composition.** `some-fn` respects Clojure’s short-circuit order, including through a local alias, `partial` or `apply` with a fixed list of predicates. For example, `((apply some-fn [:name :id]) {:name "Ada" :id 1})` returns `"Ada"`.
 - **Transducers in `into`.** An inline `comp` passes element types through its `map` and `filter` stages from left to right. [Supported forms](../features/F235-transducer-composition.md)
 - **Literals.** `let` preserves existing literal types. `#_(t/const)` preserves the literal element types of nested map, vector and set literals. `#_(t/satisfies T)` checks the inferred type against `T` and keeps the inferred type. [Supported contracts and examples](../features/F280-literal-preservation.md)
@@ -716,6 +717,12 @@ When a conditional returns different shapes, the checker can attribute the
 diagnostic to a shared source if every alternative satisfies the rest of the
 contract. It considers up to four sources and requires exactly one to explain
 the incomplete comparison.
+When a callback rejects an argument, a later use of the unchecked result
+can point back to that argument (`callback-argument-mismatch`). For
+`(inc ((fnil inc 0) "oops"))`, fix the string passed to the inner call
+first. When only one input lacks type information, the result can carry
+that input's origin instead.
+
 An unresolved unqualified symbol used as a value points back to the
 read (`unresolved-value`). For example, in `(let [n missing] (inc n) (dec n))`
 both warnings point at `missing`. This alone cannot prove the program

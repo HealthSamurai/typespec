@@ -822,6 +822,7 @@
     :ambiguous-java-return (str "candidate overloads of " symbol " give different return types")
     :unresolved-java (str "the JVM contract for " symbol " is unavailable")
     :missing-contract (str "no callable type is available for " symbol)
+    :callback-argument-mismatch "the callback result is unknown because an argument failed its contract here"
     :unresolved-value (str "the checker could not resolve the value of " symbol " here")
     :unresolved-call (str "call to " symbol " could not be resolved")
     :unsupported-macro (str "the body of macro " symbol " was skipped")

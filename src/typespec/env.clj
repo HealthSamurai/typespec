@@ -817,7 +817,7 @@
   '#{clojure.core/vector clojure.core/list clojure.core/array-map clojure.core/hash-map clojure.core/hash-set})
 
 (def ^:private core-roots-used-by-inference
-  '#{clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
+  '#{clojure.core/fnil clojure.core/apply clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
      clojure.core/boolean clojure.core/class clojure.core/type clojure.core/when
      clojure.core/get-in clojure.core/assoc!
      clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
@@ -885,6 +885,18 @@
     with-redefs-fn (when (= :map (:op target))
                      (mapcat #(literal-var-names file (first %)) (partition 2 (:children target))))
     nil))
+
+(defn- fnil-initializer [file node]
+  (when (and (= :list (:op node)) (<= 3 (count (:children node)) 5)
+             (empty? (:directives node)) (not (tag-node node)))
+    (let [[head callback & defaults] (:children node)]
+      (when (and (= :sym (:op head)) (= :sym (:op callback))
+                 (= 'fnil (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (:val head)))
+                 (every? #(and (empty? (:directives %)) (not (tag-node %))) (:children node))
+                 (every? #(or (literal-constant? %)
+                              (and (= :sym (:op %)) (qualified-symbol? (:val %))
+                                   (#{"MIN_VALUE" "MAX_VALUE"} (name (:val %))))) defaults))
+        {:file file :node node}))))
 
 (defn- scalar-conversion-initializer [file initializer]
   (when (and (= :list (:op initializer)) (= 2 (count (:children initializer)))
@@ -962,6 +974,7 @@
                   hinted-function (when data-initializer (hinted-var-function file target))
                   hint (when (and data-initializer (not hinted-function)) (hint-type file target))
                   nondynamic-root? (and data-initializer (not (dynamic-var? target)))
+                  fnil-root (when nondynamic-root? (fnil-initializer file value))
                   conversion (when nondynamic-root? (scalar-conversion-initializer file value))
                   constant (when data-initializer (constant-initializer file target value conversion))
                   literal-root (when (and nondynamic-root? (not constant))
@@ -990,6 +1003,7 @@
                                        (empty? (:directives value)) (not (raw-tag-node value)))
                                   (assoc-in [:hint :java-initializer] {:node value :file file})
                                   constant (assoc :constant constant)
+                                  fnil-root (assoc :fnil-initializer fnil-root)
                                   literal-root (assoc :literal-root literal-root)
                                   collection-initializer (assoc :collection-initializer collection-initializer)
                                   set-root (assoc :set-root set-root)

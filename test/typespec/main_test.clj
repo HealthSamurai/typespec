@@ -569,6 +569,35 @@
         (is (= [(assoc hover :partial true) all-visited] (query {} 2 2))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
 
+(deftest large-editor-queries-publish-earlier-returns-before-recording-the-selected-file
+  (let [provider (parse/parse-string "p.clj" "(ns p) (defn fields [] {:id 1})")
+        siblings (mapv #(parse/parse-string (str % ".clj")
+                                            (str "(ns sibling" % " (:require [p])) (get (p/fields) :id)"))
+                       (range 32))
+        target (parse/parse-string "target.clj" "(ns target (:require [p]))\n(get (p/fields) :id)\n(inc :bad)")
+        files (into [provider] (conj siblings target))
+        calls (atom [])
+        run @#'check/check-files-parallel!
+        query (fn [opts]
+                (with-redefs-fn {#'check/check-files-parallel!
+                                 (fn [prefix & more]
+                                   (swap! calls conj (mapv :file prefix))
+                                   (apply run prefix more))}
+                  #(dissoc (check/check-files files opts) :env)))
+        opts {::check/capture-definitions true ::check/capture-callables true
+              ::check/type-query {:file "target.clj" :row 2 :col 17 ::check/key-completion true}}
+        focused (assoc opts ::check/body-files (set (map :file files)))
+        result (query focused)]
+    (is (= [(mapv :file (butlast files))] @calls))
+    (is (= ["TSP2345"] (mapv :code (:diagnostics result))))
+    (is (= "1" (main/type-at result "target.clj" 2 1)))
+    (is (seq (::check/key-sources result)))
+    (is (= result (query opts)))
+    (let [reference-opts (assoc-in focused [::check/type-query :col] 8)
+          reference-opts (assoc reference-opts ::check/capture-references true)]
+      (is (= (query reference-opts) (query (dissoc reference-opts ::check/body-files))))
+      (is (= 1 (count @calls))))))
+
 (deftest editor-observations-keep-later-declarations-and-skip-later-body-checks
   (let [root (.toFile (Files/createTempDirectory "typespec-query-prefix" (make-array FileAttribute 0)))
         client (io/file root "src/client.clj")

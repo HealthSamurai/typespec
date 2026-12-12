@@ -3367,3 +3367,25 @@ byte for byte, including the edit ranges.
 Medians include all repeated prefix requests. The first request at each
 new location still checks the project. The slowest location's first
 request rose from 4.45 to 5.71 seconds in this sequence.
+
+### Processing earlier source files for editor queries
+
+Baseline `503d67e` and the candidate used the same settings and files as
+the repeated completion test. The signature client appended
+`(subs "abcd" 0 2)`, requested help on each of the three parameters and
+then hovered over the string. The keyword client followed the sequence
+above. All 160 responses across both workloads and corpora matched byte
+for byte. The table shows medians from ABBA, including initialization
+in the totals.
+
+| Workload | Corpus | First query (s) | First query in last Metabase file (s) | Total (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| Signatures and hover | Metabase | 4.01 → 3.99 | 4.68 → 3.06 | 23.01 → 17.38 | 540 → 542 |
+| Signatures and hover | data.json | 0.47 → 0.54 | — | 1.95 → 2.07 | 225 → 226 |
+| Keyword completion | Metabase | 3.80 → 3.84 | 5.24 → 3.63 | 15.51 → 12.64 | 497 → 468 |
+| Keyword completion | data.json | 0.52 → 0.54 | — | 1.93 → 1.96 | 219 → 223 |
+
+The parallel pass starts with at least 32 selected files before the
+cursor's file. It publishes their inferred returns in order before checking
+the active file. Reference searches still visit the full component. The
+one-file data.json run never entered the parallel pass.

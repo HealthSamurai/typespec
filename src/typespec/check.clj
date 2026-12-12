@@ -25702,6 +25702,21 @@
         (binding [*out* *err*] (println "Sequential fallback forms:" @fallback-count)))
       (finally (.shutdownNow pool)))))
 
+(defn- check-editor-prefix! [files env scoped-opts target]
+  ;; Earlier bodies can publish inferred returns used by the selected form.
+  ;; Replay those in source order before enabling observations on the caller.
+  (let [prefix (take-while #(not= target (:file %)) files)]
+    (if (<= 32 (count prefix))
+      (do
+        (binding [*types* nil *definitions* nil *callables* nil *key-sources* nil
+                  *parallel-special-dispatch* true]
+          (check-files-parallel! prefix env
+                                 #(-> (scoped-opts %)
+                                      (dissoc ::capture-refinements)
+                                      (assoc ::parallel-bodies true))))
+        (drop (count prefix) files))
+      files)))
+
 (defn- check-with-cache! [file env opts key previous cache]
   (if (and (= key (:key previous)) (vector? (:diagnostics previous)) (map? (:escapes previous)))
     (do (swap! *diags* into (:diagnostics previous))
@@ -25840,20 +25855,24 @@
                (not (or cache effects? type-query *types* *var-uses* coverage/*state*)))
         (binding [*parallel-special-dispatch* true]
           (check-files-parallel! files env scoped-opts))
-        (doseq [f files
-                :when (or (nil? body-files) (contains? body-files (:file f)))]
-          (cancellation/checkpoint!)
-          (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
-                file-opts (cond-> (scoped-opts f)
-                            (not observe?) (dissoc ::capture-refinements))]
-            (if-let [dependency-key (get-in cache [:keys (:file f)])]
-              (let [key (cond-> {:dependency-key dependency-key :catalog catalog
-                                 :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}
-                          (contains? private-inputs (:file f)) (assoc :private-arguments (get private-inputs (:file f))))]
-                (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
-              (if observe?
-                (check-source-file! f env file-opts)
-                (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts)))))))
+        (let [selected (if body-files (filter #(contains? body-files (:file %)) files) files)
+              remaining (if (and (<= 33 (count body-files)) (:file type-query)
+                                 (not (or cache (::capture-references opts) *var-uses* coverage/*state*)))
+                          (check-editor-prefix! selected env scoped-opts (:file type-query))
+                          selected)]
+          (doseq [f remaining]
+            (cancellation/checkpoint!)
+            (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
+                  file-opts (cond-> (scoped-opts f)
+                              (not observe?) (dissoc ::capture-refinements))]
+              (if-let [dependency-key (get-in cache [:keys (:file f)])]
+                (let [key (cond-> {:dependency-key dependency-key :catalog catalog
+                                   :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}
+                            (contains? private-inputs (:file f)) (assoc :private-arguments (get private-inputs (:file f))))]
+                  (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
+                (if observe?
+                  (check-source-file! f env file-opts)
+                  (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts))))))))
       (cancellation/checkpoint!)
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
             _ (when effect-result (swap! *diags* into (remove dependency-site?) (:diagnostics effect-result)))

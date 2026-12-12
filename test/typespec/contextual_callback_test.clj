@@ -119,6 +119,41 @@
                      (repeat 4 "TSP2345") ["TSP2554"])
              (codes bad))))))
 
+(deftest indirect-collection-errors-point-to-the-supplied-arguments
+  (let [bad (check-source "
+(s/def ::id int?)
+(let [f assoc] (f {} ::id \"bad\"))
+(let [f assoc-in] (f {} [:sub ::id] \"bad\"))
+(let [f hash-map] (f ::id \"bad\"))
+(let [f array-map] (f ::id \"bad\"))
+((partial assoc {} ::id) \"bad\")
+((partial assoc-in {} [:sub ::id]) \"bad\")
+((partial hash-map ::id) \"bad\")
+(let [f assoc] (f 3 :a 1))
+(let [f assoc-in] (f {} 3 2))
+(let [f assoc] (apply f {} [::id \"bad\"]))
+(let [f conj] (f 3 :a))
+(let [f conj] (f {} [:a 1 2]))
+(let [f dissoc] (f 3 :a))")
+        ok (check-source "
+(s/def ::id int?)
+(let [f assoc] (f {} ::id 2))
+(let [f assoc-in] (f {} [:sub ::id] 2))
+(let [f hash-map] (f ::id 2))
+(let [f array-map] (f ::id 2))
+((partial assoc {} ::id) 2)
+((partial assoc-in {} [:sub ::id]) 2)
+((partial hash-map ::id) 2)
+(let [f assoc] (f {} :a 1))
+(let [f assoc-in] (f {} [:k] 2))
+(let [f assoc] (apply f {} [::id 2]))
+(let [f conj] (f [] :a))
+(let [f conj] (f {} [:a 1]))
+(let [f dissoc] (f {} :a))")]
+    (is (empty? (:diagnostics ok)))
+    (is (= (map vector (range 7 20) [27 37 27 28 26 36 26 19 25 34 18 21 20])
+           (map (juxt (comp :row :pos) (comp :col :pos)) (:diagnostics bad))))))
+
 (deftest indirect-map-writes-check-key-contracts-and-ignore-representative-spread-parity
   (let [r (check-source "
 (s/def ::k int?)

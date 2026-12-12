@@ -4692,7 +4692,7 @@
 
 (defn- written-overload-result [ctx node arities arg-types vague?]
   (let [env (assoc (:env ctx) :strict-nil true)
-        returns (distinct (map #(or (specialize-call-return ctx node % arg-types) t/unknown) arities))]
+        returns (distinct (map #(or (specialize-call-return ctx node % arg-types nil) t/unknown) arities))]
     (if (next returns)
       (or (when (and (not vague?) (<= (count returns) 8))
             (first (filter (fn [candidate]
@@ -4779,7 +4779,7 @@
                       result (cond
                                multiple? (written-overload-result ctx node matches arg-types vague?)
                                (ambiguous-overload-return? vague? matches selected) t/unknown
-                               :else (or (specialize-call-return ctx node selected arg-types) t/unknown))]
+                               :else (or (specialize-call-return ctx node selected arg-types arg-nodes) t/unknown))]
                   (when (and coverage/*state* dispatch-proved?) (coverage/checked! ctx node :call))
                   (if (and (never-type? (:env ctx) result)
                            (or (not dispatch-proved?)
@@ -5802,7 +5802,7 @@
           ^Class box (primitive-boxes (symbol (name operator)))]
       (t/with-assumption (assoc result :java-boxed-class (.getName box)) (t/assumption input)))))
 
-(defn- specialize-call-return [ctx node arity arg-types]
+(defn- specialize-call-return [ctx node arity arg-types arg-nodes]
   (let [inputs (if-let [captured (:captured-args arity)]
                  (into captured arg-types)
                  arg-types)
@@ -5811,7 +5811,7 @@
       (and (::reify-result arity) (not (:guards-disabled? ctx)) (not (::opaque-root-redefs? ctx)))
       (::reify-result arity)
       (and (::string-result arity) (not (:guards-disabled? ctx))) (::string-result arity)
-      (:deferred-call arity) (let [result (run-deferred-call ctx node (:deferred-call arity) inputs)]
+      (:deferred-call arity) (let [result (run-deferred-call ctx node (:deferred-call arity) inputs arg-nodes)]
                                (if steps (run-composition ctx node steps result) result))
       (:record-fields arity)
       (let [inferred (specialize-record-return ctx node arity inputs)
@@ -7379,7 +7379,7 @@
                 result (cond
                          multiple? (written-overload-result ctx at matches arg-types vague?)
                          (ambiguous-overload-return? vague? matches arity) t/unknown
-                         :else (or (specialize-call-return ctx at arity arg-types) t/unknown))]
+                         :else (or (specialize-call-return ctx at arity arg-types nil) t/unknown))]
             (if (and (never-type? env result)
                      (if multiple?
                        (not-every? #(call-arguments-proved? ctx % at (repeat at) arg-types) matches)
@@ -7645,7 +7645,7 @@
           (if (= :proved (:status result))
             (if (= :any (:t input))
               {:type (apply t/union (map :ret fits))}
-              (if-let [ret (specialize-call-return ctx stage a [input])]
+              (if-let [ret (specialize-call-return ctx stage a [input] nil)]
                 {:type (apply t/union (conj returns ret))}
                 {:reported? true}))
             (recur more
@@ -7941,7 +7941,7 @@
                              (assoc :captured-args (into (or (:captured-args arity) []) inputs))
                              (and deferred? (:composition arity)) (assoc :composition (:composition arity))
                              (and (not deferred?) (or (:map-edits arity) (:composition arity)))
-                             (assoc :ret (or (specialize-call-return ctx node arity inputs) t/unknown))))))
+                             (assoc :ret (or (specialize-call-return ctx node arity inputs nil) t/unknown))))))
                      possible))))))
 
 (defn- partial-function [ctx node f args]
@@ -14794,11 +14794,18 @@
       (t/with-assumption (assoc result :java-boxed-class "java.lang.Integer") (t/assumption input)))
     t/unknown))
 
-(defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args]
+(defn- deferred-argument-nodes [node args arg-nodes]
+  ;; Partial application captures types only. Align the current call's
+  ;; arguments from the right and use the call site for captured values.
+  (let [offset (- (count args) (count arg-nodes))]
+    (if (zero? offset) arg-nodes (concat (repeat offset node) arg-nodes))))
+
+(defn- run-deferred-call [ctx node {:keys [op stages spread target defaults operator] :as descriptor} args arg-nodes]
   (case op
     :conj (if (and (not (::representative-spread? ctx))
                    (stable-collection-callable? ctx 'clojure.core/conj))
-            (conj-input-types ctx node (first args) (repeat (count (next args)) node) (next args))
+            (let [[target & items] (deferred-argument-nodes node args arg-nodes)]
+              (conj-input-types ctx target (first args) items (next args)))
             t/unknown)
     :rand-int (random-integer-result ctx (first args))
     :naming (if (stable-collection-callable? ctx operator)
@@ -14893,19 +14900,19 @@
                   t/unknown)
     :assoc (if (and (not (::representative-spread? ctx))
                     (stable-collection-callable? ctx 'clojure.core/assoc))
-             (assoc-call ctx node "assoc" (repeat (count args) node) args)
+             (assoc-call ctx node "assoc" (deferred-argument-nodes node args arg-nodes) args)
              t/unknown)
     :assoc-in (if (and (not (::representative-spread? ctx))
                        (stable-collection-callable? ctx 'clojure.core/assoc-in))
-                (apply-assoc-in ctx node "assoc-in" [node node node] args)
+                (apply-assoc-in ctx node "assoc-in" (deferred-argument-nodes node args arg-nodes) args)
                 t/unknown)
     :construct-map (if (and (not (::representative-spread? ctx))
                             (stable-collection-callable? ctx operator))
-                     (constructed-map ctx node (name operator) args)
+                     (constructed-map ctx node (name operator) args (deferred-argument-nodes node args arg-nodes))
                      t/unknown)
     :dissoc (if (and (not (::representative-spread? ctx))
                      (stable-collection-callable? ctx 'clojure.core/dissoc))
-              (dissoc-call ctx node "dissoc" (repeat (count args) node) args)
+              (dissoc-call ctx node "dissoc" (deferred-argument-nodes node args arg-nodes) args)
               t/unknown)
     :update (if (and (not (::representative-spread? ctx))
                      (stable-collection-callable? ctx operator)

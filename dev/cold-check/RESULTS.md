@@ -3200,3 +3200,29 @@ both default 384m Metabase comparisons and varied at smaller heap sizes.
 Small projects may see little benefit. The 256m results apply to this
 snapshot and configuration, which may have a smaller live set than
 other projects.
+
+### Compact source positions
+
+Compared with `aa7b6c6`, storing the four coordinates in immutable map
+fields removes the backing array from each retained position. A live
+class histogram after parsing the same 965 Metabase files showed
+103.5 → 79.2 MiB above the warmed reader in each half of an ABBA.
+This is the retained tree size, measured separately from process RSS.
+
+One cold ABBA per mode used Corretto 26, Parallel GC, six active
+processors and tier 1 compilation. The 256m runs also used
+`-XX:NewRatio=4`. All 32 JSON reports and exit codes matched.
+
+| Input | Mode | Heap | Wall time (s) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|
+| Metabase | Default | 384m | 8.682 → 8.343 | 461.5 → 433.6 |
+| Metabase | Strict nil | 384m | 8.562 → 8.426 | 462.4 → 435.8 |
+| data.json | Default | 384m | 1.238 → 1.249 | 202.8 → 202.9 |
+| data.json | Strict nil | 384m | 1.264 → 1.265 | 208.4 → 211.1 |
+| Metabase | Default | 256m | 8.759 → 8.755 | 388.8 → 365.1 |
+| Metabase | Strict nil | 256m | 8.445 → 8.342 | 396.0 → 372.1 |
+| data.json | Default | 256m | 1.249 → 1.276 | 183.4 → 175.5 |
+| data.json | Strict nil | 256m | 1.249 → 1.263 | 179.1 → 180.5 |
+
+Metabase peak RSS dropped about 6% in all four comparisons. Small
+projects showed no consistent RSS benefit and slightly longer launches.

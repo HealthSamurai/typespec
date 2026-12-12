@@ -4,7 +4,8 @@
             [rewrite-clj.parser :as p]
             [rewrite-clj.node :as n]
             [rewrite-clj.reader :as reader]
-            [typespec.cancellation :as cancellation])
+            [typespec.cancellation :as cancellation]
+            [typespec.position :as position])
   (:import [java.util ArrayDeque HashMap]
            [rewrite_clj.node.stringz StringNode]))
 
@@ -31,16 +32,9 @@
     row))
 
 (defn- npos [x]
-  (let [m (meta x)
-        row (shared-row (:row m))
-        col (:col m)
-        end-row (shared-row (:end-row m))
-        end-col (:end-col m)]
-    (if (and (= 4 (count m)) (nil? (meta m))
-             (identical? row (:row m)) (identical? end-row (:end-row m))
-             (some? row) (some? col) (some? end-row) (some? end-col))
-      m
-      {:row row :col col :end-row end-row :end-col end-col})))
+  (let [m (meta x)]
+    (position/->Position (shared-row (:row m)) (:col m)
+                         (shared-row (:end-row m)) (:end-col m))))
 
 (def directive-heads '#{t/ignore t/cast t/any t/const t/satisfies})
 

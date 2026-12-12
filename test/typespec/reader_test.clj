@@ -1,5 +1,6 @@
 (ns typespec.reader-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is]]
             [rewrite-clj.node :as node]
             [rewrite-clj.parser :as reader]
             [typespec.cancellation :as cancellation]
@@ -32,6 +33,36 @@
         (is (nil? (meta converted)))))
     (is (= (assoc position :end-col nil)
            (:pos (parse/convert (with-meta token (dissoc position :end-col)) {}))))))
+
+(deftest positions-obey-persistent-map-semantics
+  (let [pos (:pos (first (:forms (parse/parse-string "source.clj" "  name"))))
+        plain {:row (int 1) :col (int 3) :end-row (int 1) :end-col (int 7)}]
+    (is (map? pos))
+    (is (= pos plain pos))
+    (is (.equals pos plain))
+    (is (.equals plain pos))
+    (is (= (hash pos) (hash plain)))
+    (is (= (.hashCode pos) (.hashCode plain)))
+    (is (= :found (get {pos :found} plain)))
+    (is (= :found (get {plain :found} pos)))
+    (is (= [1 3 1 7 :missing] (mapv #(pos % :missing) [:row :col :end-row :end-col :extra])))
+    (is (= 3 (apply pos [:col])))
+    (is (thrown? clojure.lang.ArityException (pos)))
+    (is (thrown? clojure.lang.ArityException (pos :row nil :extra)))
+    (is (= (seq plain) (seq pos)))
+    (is (= plain (reduce-kv assoc {} pos)))
+    (is (= (pr-str plain) (pr-str pos)))
+    (is (= plain (edn/read-string (pr-str pos))))
+    (is (= {:m true} (meta (with-meta pos {:m true}))))
+    (is (= (assoc plain :row 10 :extra true) (assoc pos :row 10 :extra true)))
+    (is (= (dissoc plain :end-col) (dissoc pos :end-col)))
+    (is (= {} (empty pos)))
+    (is (thrown? UnsupportedOperationException (.put ^java.util.Map pos :row 3)))
+    (is (= 1 (pos :row))))
+  (let [pos (:pos (parse/convert (with-meta (reader/parse-string "x") {}) {}))]
+    (is (contains? pos :end-col))
+    (is (nil? (get pos :end-col :missing)))
+    (is (not (contains? pos :other)))))
 
 (deftest shared-row-numbers-preserve-wide-and-multiline-positions
   (doseq [line [127 128 4095 4096 5000]]

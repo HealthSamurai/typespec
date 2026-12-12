@@ -335,6 +335,19 @@
      sources)
     (catch java.io.IOException _ nil)))
 
+(defn- editor-body-files [inputs opts target scan-cache]
+  (let [component (incremental/focused-component inputs opts target scan-cache)]
+    ;; All declarations are indexed before bodies run. Earlier bodies can
+    ;; contribute inferred returns. Later ones cannot change an observation
+    ;; already recorded for the target, but they can contain references.
+    (if (and target (not (::check/capture-references opts)))
+      (loop [remaining (seq inputs) prefix #{}]
+        (if-let [{:keys [file]} (first remaining)]
+          (let [prefix (cond-> prefix (or (nil? component) (contains? component file)) (conj file))]
+            (if (= target file) prefix (recur (next remaining) prefix)))
+          component))
+      component)))
+
 (defn- check-project [root paths cfg snapshot-mode]
   (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
@@ -444,8 +457,8 @@
               focused-files (when (and editor-query? (not snapshot?) (not coverage-files) (not (:track-uses cfg))
                                        (not cache) (not (::edit-context cfg)) (empty? reader-diagnostics)
                                        (not (effects/active? files cfg)))
-                              (incremental/focused-component inputs (assoc cfg :extern-contracts contracts)
-                                                             type-file dependency-scan-cache))
+                              (editor-body-files inputs (assoc cfg :extern-contracts contracts)
+                                                 type-file dependency-scan-cache))
               checked (check/check-files files (cond-> (assoc cfg :extern-contracts contracts)
                                                  (and (or cli-report? diagnostic-cache)
                                                       (not incremental?) (::check/diagnostics-only cfg)

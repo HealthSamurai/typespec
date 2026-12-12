@@ -541,6 +541,37 @@
         (is (= [(assoc hover :partial true) all-visited] (query {} 2 2))))
       (finally (doseq [entry (reverse (file-seq root))] (io/delete-file entry true))))))
 
+(deftest editor-observations-keep-later-declarations-and-skip-later-body-checks
+  (let [root (.toFile (Files/createTempDirectory "typespec-query-prefix" (make-array FileAttribute 0)))
+        client (io/file root "src/client.clj")
+        provider (io/file root "src/provider.clj")
+        session (#'main/session-opts {::check/capture-definitions true ::check/capture-callables true})
+        visit @#'check/check-source-file!
+        visited (atom [])
+        query (fn []
+                (reset! visited [])
+                (with-redefs-fn {#'check/check-source-file!
+                                 (fn [file & args]
+                                   (swap! visited conj (.getName (io/file (:file file))))
+                                   (apply visit file args))}
+                  #(#'main/type-at-report root [] session "src/client.clj" 2 2)))]
+    (try
+      (io/make-parents client)
+      (spit client "(ns client (:require [provider :as p]))\n(p/text)")
+      (spit provider "(ns provider)\n(defn text {:t/sig '[:-> string?]} [] \"ok\")\n(inc :wrong)")
+      (let [hover (query)]
+        (is (= ["client.clj"] @visited))
+        (is (= ["provider/text"] (mapv :name (:definitions hover))))
+        (is (= "provider/text" (get-in hover [:callable :name])))
+        (is (= hover (with-redefs-fn {#'main/editor-body-files (constantly nil)} query)))
+        (is (= ["client.clj" "provider.clj"] @visited))
+        (is (= ["TSP2345"] (mapv :code (:diagnostics (main/run-check root [] {})))))
+        (spit provider "(ns provider)\n(defn text {:t/sig '[:-> int?]} [] 1)")
+        (let [updated (query)]
+          (is (not= (:callable hover) (:callable updated)))
+          (is (= updated (with-redefs-fn {#'main/editor-body-files (constantly nil)} query)))))
+      (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
 (deftest editor-hover-links-var-and-spec-declarations
   (let [root (.toFile (Files/createTempDirectory "typespec-hover-definitions" (make-array FileAttribute 0)))
         provider (io/file root "src/provider.clj")

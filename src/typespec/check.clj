@@ -6716,6 +6716,24 @@
              (and (= :checked mode) (= t/unknown domain) (= [:count-equal 0] plan)))) :counted
       :else nil)))
 
+(defn- projection-body [ctx body]
+  ;; In (let [v expr] v), expr runs in the original parameter scope
+  ;; even if v shadows a parameter. Only simplify for return projections.
+  (let [form (first body)]
+    (if (and (= 1 (count body)) (= :list (:op form)) (= 3 (count (:children form)))
+             (= :vector (:op (second (:children form))))
+             (= 'clojure.core/let (stable-proof-head ctx form)))
+      (let [[_ bindings result] (:children form)
+            [local init] (:children bindings)]
+        (if (and (= 2 (count (:children bindings)))
+                 (= :sym (:op local) (:op result)) (simple-symbol? (:val local))
+                 (= (:val local) (:val result))
+                 (every? #(and (empty? (:directives %)) (not (env/tag-node %)))
+                         [bindings local init result]))
+          [init]
+          body))
+      body)))
+
 (defn- parameter-result [ctx sym params body arity]
   ;; A direct read of a unique, unhinted fixed parameter returns the
   ;; caller's value. Destructuring or a primitive hint can change it.
@@ -7137,11 +7155,12 @@
                                                          (not (source-contains? :directives expr)))
                                                 (seq (infer-map-edits c (:val param) expr)))
                                         projection (when (and inferred? stable? (= :hints (:source v)) (not rest))
-                                                     (or (parameter-result c sym params body a)
-                                                         (parameter-choice c sym params body a)
-                                                         (returned-binding c sym params body a)
-                                                         (parameter-lookup c sym params body a)
-                                                         (parameter-literal c sym params body a)))
+                                                     (let [body (projection-body c body)]
+                                                       (or (parameter-result c sym params body a)
+                                                           (parameter-choice c sym params body a)
+                                                           (returned-binding c sym params body a)
+                                                           (parameter-lookup c sym params body a)
+                                                           (parameter-literal c sym params body a))))
                                         guarded-result
                                         (when (and shape-candidate? (= :hints (:source v))
                                                    (= :sym (:op param)) (= 1 (count body))

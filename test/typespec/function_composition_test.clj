@@ -2013,3 +2013,34 @@
 (with-redefs [nth (constantly 0)] (inc (selected [:bad] 0)))"
         issues (:diagnostics (checked source))]
     (is (= (repeat 5 "TSP210-01") (map :code issues)) (pr-str issues))))
+
+(deftest returning-one-let-binding-preserves-the-initializer-at-calls
+  (let [source "(defn field [row] (let [v (:v row)] v))
+(defn plain [x] (let [x x] x))
+(defn selected [xs] (let [y (nth xs 1 0)] y))
+(defn fallback [row] (let [n (or (:v row) 0)] n))
+(defn nested [row] (let [row (get-in row [:user :id])] row))
+(inc (field {:v 1}))
+(inc (field {:v nil}))
+(inc (plain 1))
+(inc (plain :bad))
+(inc (apply selected [[0]]))
+(inc (apply selected [[0 :bad]]))
+(inc ((partial fallback) {:v false}))
+(inc ((partial fallback) {:v :bad}))
+((comp inc nested) {:user {:id 1}})
+((comp inc nested) {:user {:id :bad}})"
+        issues (:diagnostics (checked source))]
+    (is (= [[8 "TSP2531"] [10 "TSP2345"] [12 "TSP2345"] [14 "TSP2345"] [16 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest a-let-projection-needs-an-unmodified-single-binding
+  (let [source "(defn other [x y] (let [v x] y))
+(defn later [x y] (let [v x v y] v))
+(defn changed [x] (let [v x] (str v)))
+(inc (other :bad 1))
+(inc (later :bad 1))
+(inc (changed 1))"
+        issues (:diagnostics (checked source))]
+    (is (= [[5 "TSP210-01"] [6 "TSP210-01"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))

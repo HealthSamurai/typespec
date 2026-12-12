@@ -109,8 +109,9 @@ many `.clj` and `.cljc` files were found and read. It lists up to five files
 read and identifies input gaps. Add `--json` for the complete file list.
 
 The summary groups diagnostics by code and shows errors first, with a count
-and a source example for each group. On a large project, start with the
-error groups alone. If you run the JAR directly, replace `./typespec` with
+and a source example for each group. When errors span several files,
+it lists up to five files with the most errors. On a large project, start
+with the error groups alone. If you run the JAR directly, replace `./typespec` with
 `java -jar typespec.jar` in the following commands.
 
 ```sh
@@ -124,6 +125,14 @@ exit status always describe the full check.
 ```sh
 ./typespec check --root path/to/project src --errors-only
 ./typespec check --root path/to/project src --code TSP2345
+```
+
+To work on one file or directory, keep the project roots and add
+`--focus`. This keeps contracts from other files available and still
+fails CI if another file has an error. Use a path from the summary.
+
+```sh
+./typespec check --root path/to/project src --focus src/app/patients.clj --errors-only
 ```
 
 For `TSP210-01`, use `--origin` to focus on one cause. Try `--origin unknown`

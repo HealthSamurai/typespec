@@ -570,7 +570,9 @@ Its report also marks skipped source paths, unreadable files, invalid UTF-8,
 and parse failures as gaps. `source-hashes` contains files decoded as valid UTF-8.
 
 `check --summary` begins with totals, trust counters and source coverage.
-It groups visible errors and warnings separately by code. Groups with more
+When errors span several files, it lists up to five files by descending
+count of visible errors, breaking ties by path. It groups visible errors
+and warnings separately by code. Groups with more
 diagnostics come first, with ties sorted by code. Each shows the first
 example from the full report and its notes. Unknown origins and skipped
 macros still count every visible diagnostic. Warning filters, baseline
@@ -580,6 +582,14 @@ all three for the full text report.
 
 For text output, `--errors-only` selects errors and `--code CODE` selects an
 exact diagnostic code. Repeat `--code` to select any of several codes.
+Use `--focus PATH` to show diagnostics for one file or directory while
+checking all configured sources. For example, `typespec check src --focus src/app`
+uses types from all of `src` and displays diagnostics in `src/app`, excluding
+`src/apps`. The filter compares the primary diagnostic path, so a related
+location can point outside the selection. Relative paths use the project
+root. The comparison normalizes `.` and `..` without following symbolic
+links. Repeat `--focus` to include multiple paths.
+
 For `TSP210-01`, `--origin REASON` selects an exact `unknown-origin.reason`.
 For example, `--origin missing-extern --origin missing-extern-var` selects
 external calls and Var reads without declarations. Use `--origin unknown`

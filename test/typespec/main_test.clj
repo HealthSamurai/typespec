@@ -101,6 +101,10 @@
         invalid (str valid "\n(inc :bad)\n(inc)")]
     (try
       (.mkdir (io/file root "src"))
+      (let [[status text] (run invalid "--focus" "./sample.clj" "--code" "TSP2554")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 1 of 3"))
+        (is (str/includes? text "TSP2554")))
       (let [[status text] (run valid "--errors-only")]
         (is (= 0 status))
         (is (str/includes? text "Matched 0 of 1"))
@@ -145,9 +149,11 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--code" (#'main/parse-args args))))
   (doseq [args [["--origin"] ["--origin" "--summary"] ["--origin" "untyped-param"] ["--origin" ":unknown"]]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--origin" (#'main/parse-args args))))
-  (doseq [flags [["--errors-only"] ["--code" "TSP2345"] ["--origin" "missing-extern"]]
+  (doseq [args [["--focus"] ["--focus" "--summary"] ["--focus" " "]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--focus" (#'main/parse-args args))))
+  (doseq [flags [["--errors-only"] ["--code" "TSP2345"] ["--origin" "missing-extern"] ["--focus" "src"]]
           [cmd format] [["coverage" {}] ["check" {:json true}] ["check" {:sarif true}]]]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code|--origin"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code|--origin|--focus"
                           (#'main/dispatch-command (merge (first (#'main/parse-args flags)) format) cmd [])))))
 
 (deftest check-summary-rejects-conflicting-output-modes
@@ -2609,3 +2615,43 @@
           (is (= "string?" (query "(defn changed [] :new)" 2 1)))
           (is (= 63 (count @checked)))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest focusing-text-keeps-project-contracts-and-gates
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-focus" (make-array FileAttribute 0))))
+        client (io/file root "src/app/view.clj")
+        sibling (io/file root "src/apps/list.clj")
+        run (fn [& flags]
+              (let [[opts args] (#'main/parse-args (into ["src"] flags))
+                    status (volatile! nil)
+                    text (with-out-str (vreset! status (#'main/check-cli root args opts {} nil)))]
+                [@status text]))]
+    (try
+      (io/make-parents client)
+      (io/make-parents sibling)
+      (spit (io/file root "src/schema.clj") "(ns schema) (defn label {:t/sig '[string? :-> string?]} [s] s)")
+      (spit client "(ns app.view (:require [schema :as s])) (s/label \"ok\")")
+      (spit sibling "(ns apps.list) (inc :oops)")
+      (let [[status text] (run "--focus" "src/app/")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 0 of 1"))
+        (is (str/includes? text "Found 3, read 3."))
+        (is (not (str/includes? text "TSP2345"))))
+      (spit client "(ns app.view (:require [schema :as s])) (s/label 1) (s/label 2) (defn f [x] (s/label x))")
+      (let [[status text] (run "--focus" "src/./app" "--errors-only")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 2 of 4"))
+        (is (str/includes? text "1 is not assignable to string?"))
+        (is (not (str/includes? text ":oops"))))
+      (is (str/includes? (second (run "--focus" (str client) "--origin" "untyped-parameter")) "Matched 1 of 4"))
+      (let [text (second (run "--summary" "--focus" "src/app" "--focus" (str sibling) "--focus" (str client)))]
+        (is (str/includes? text "Matched 4 of 4"))
+        (is (re-find #"(?s)Errors in 2 files.*2  src/app/view.clj.*1  src/apps/list.clj.*Errors by code" text)))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest summary-ranks-up-to-five-files-after-filtering
+  (let [ds (mapv #(hash-map :file (str % ".clj") :code "TSP2345" :severity :error
+                             :message "wrong" :pos {:row 1 :col 2}) [6 5 4 3 2 1 6])
+        text (with-out-str (#'main/print-diagnostic-summary ds false))]
+    (is (re-find #"(?s)Errors in 6 files.*2  6.clj.*1  1.clj.*1  2.clj.*1  3.clj.*1  4.clj" text))
+    (is (not (str/includes? text "5.clj")))
+    (is (not (str/includes? (with-out-str (#'main/print-diagnostic-summary [(first ds)] true)) "--focus")))))

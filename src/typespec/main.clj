@@ -1165,6 +1165,10 @@
           "--json" (recur (rest args) (assoc opts :json true) rest-args)
           "--sarif" (recur (rest args) (assoc opts :sarif true) rest-args)
           "--errors-only" (recur (rest args) (assoc opts :errors-only true) rest-args)
+          "--focus" (let [path (option-value args)]
+                      (when (str/blank? path)
+                        (throw (ex-info "--focus expects a file or directory" {::usage-error true})))
+                      (recur (drop 2 args) (update opts :focus (fnil conj #{}) path) rest-args))
           "--origin" (let [value (option-value args)
                           reason (when (re-matches #"[a-z]+(?:-[a-z]+)*" value) (keyword value))]
                       (when-not (or (= :unknown reason) (known-origin-description {:reason reason}))
@@ -1345,6 +1349,11 @@
     (println (format "  %d more macro(s). See --json for all groups." (- (count by-symbol) 5)))))
 
 (defn- print-diagnostic-summary [diagnostics filtered?]
+  (let [files (frequencies (keep #(when (= :error (:severity %)) (:file %)) diagnostics))]
+    (when (next files)
+      (println (format "Errors in %d files. Use --focus PATH to inspect a file or directory." (count files)))
+      (doseq [[file n] (take 5 (sort-by (fn [[file n]] [(- n) file]) files))]
+        (println (format "  %5d  %s" n file)))))
   (doseq [[severity heading] [[:error "Errors"] [:warning "Warnings"]]
           :let [groups (group-by :code (filter #(= severity (:severity %)) diagnostics))]
           :when (seq groups)]
@@ -1356,11 +1365,27 @@
                "Run without --summary to see every matching diagnostic."
                "Run without --summary to see every diagnostic."))))
 
-(defn- select-text-diagnostics [ds {:keys [errors-only codes origins]}]
-  (filterv #(and (or (not errors-only) (= :error (:severity %)))
-                 (or (nil? codes) (contains? codes (:code %)))
-                 (or (nil? origins) (contains? origins (:reason (diagnostic-unknown-origin %)))))
-           ds))
+(defn- focus-filter [root paths]
+  ;; Compare components of the reported paths. No extra source discovery
+  ;; or filesystem access, including for unsaved buffers and deleted files.
+  (let [normalize (fn [file] (.normalize (.toAbsolutePath (.toPath (local-file root file)))))
+        roots (mapv normalize (remove #(str/starts-with? % "classpath:") paths))
+        resources (filterv #(str/starts-with? % "classpath:") paths)]
+    (memoize
+     (fn [file]
+       (when (string? file)
+         (if (str/starts-with? file "classpath:")
+           (some #(or (= file %) (str/starts-with? file (str % "/"))) resources)
+           (let [^Path path (normalize file)]
+             (some #(.startsWith path ^Path %) roots))))))))
+
+(defn- select-text-diagnostics [ds {:keys [errors-only codes origins focus root]}]
+  (let [selected? (when focus (focus-filter root focus))]
+    (filterv #(and (or (not errors-only) (= :error (:severity %)))
+                   (or (nil? codes) (contains? codes (:code %)))
+                   (or (nil? origins) (contains? origins (:reason (diagnostic-unknown-origin %))))
+                   (or (nil? selected?) (selected? (:file %))))
+             ds)))
 
 (defn- check-sarif [root status res collect]
   (let [ds (:diagnostics res)
@@ -1398,8 +1423,8 @@
       (:json opts) (write-json-line! (build-check-report res json-array))
       (:sarif opts) (write-json-line! (check-sarif root status res json-array))
       :else
-      (let [filtered? (or (:errors-only opts) (:codes opts) (:origins opts))
-            selected (if filtered? (select-text-diagnostics ds opts) ds)]
+      (let [filtered? (or (:errors-only opts) (:codes opts) (:origins opts) (:focus opts))
+            selected (if filtered? (select-text-diagnostics ds (assoc opts :root root)) ds)]
         (when filtered?
           (println (format "Matched %d of %d diagnostic(s). Totals and exit status cover the full check."
                            (count selected) (count ds))))
@@ -1824,7 +1849,8 @@
                                             file line column))})))
 
 (defn- dispatch-command [opts cmd more]
-  (doseq [[key flag] [[:summary "--summary"] [:errors-only "--errors-only"] [:codes "--code"] [:origins "--origin"]]
+  (doseq [[key flag] [[:summary "--summary"] [:errors-only "--errors-only"] [:codes "--code"] [:origins "--origin"]
+                      [:focus "--focus"]]
           :when (get opts key)]
     (when-not (= "check" cmd)
       (throw (ex-info (str flag " is supported by check") {::usage-error true})))
@@ -1932,8 +1958,8 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
-  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--root dir]")
+  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

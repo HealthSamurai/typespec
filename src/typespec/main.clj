@@ -359,12 +359,13 @@
         parsed-sources (::parsed-sources cfg)
         diagnostic-cache (::diagnostic-cache cfg)
         signature-cache (::signature-cache cfg)
-        session-cache (or diagnostic-cache signature-cache)
+        completion-cache (::completion-cache cfg)
+        session-cache (or diagnostic-cache signature-cache completion-cache)
         load-time-index-cache (::load-time-index-cache cfg)
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::source-buffers ::type-location ::editor-query ::cli-report
+        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::source-buffers ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -505,6 +506,9 @@
                        inputs (assoc :source-coverage (source-coverage rel sources (mapv :file files) @scan-gaps
                                                                         reader-diagnostics (:diagnostics dependency-inputs)))
                        source-inputs (assoc ::source-inputs source-inputs)
+                       (::check/key-completion location)
+                       (assoc ::completion-fields (key-completion/prepare (:env res) (:ns location)
+                                                                         (::check/key-sources res)))
                        signature-cache (assoc ::signature (signature-help/prepare (::check/callable res)))
                        type-file (assoc ::type-file (rel type-file))
                        (contains? buffer-snapshots type-file) (assoc ::buffer-sha (:sha256 (get buffer-snapshots type-file)))
@@ -535,7 +539,9 @@
         (when session-key
           ;; Cache only display data. The result also carries source text and analysis state.
           (reset! session-cache {:key session-key
-                                 :report (select-keys result (if signature-cache [::signature] [:diagnostics]))}))
+                                 :report (select-keys result (cond signature-cache [::signature]
+                                                                   completion-cache [::completion-fields]
+                                                                   :else [:diagnostics]))}))
         (when cache-result
           (incremental/publish-cache!
            cache
@@ -1433,12 +1439,18 @@
                                                               {:hash? true :recover? true :partial-files #{file}})]
       (when (and source (key-completion/at-keyword? (:forms source) row col))
         ;; A placeholder key must never leak into ordinary buffer diagnostics.
-        (let [parsed (cond-> @(::parsed-sources session)
-                       (not diagnostic) (assoc file {:source source :hash hash}))
-              opts (assoc session ::parsed-sources (atom parsed) ::source-buffers (assoc buffers file buffer)
-                          ::editor-query true ::type-location {:file file :row row :col col ::check/key-completion true})
+        (let [shared (::parsed-sources session)
+              previous @shared
+              parsed (atom (cond-> previous (not diagnostic) (assoc file {:source source :hash hash})))
+              opts (assoc session ::parsed-sources parsed ::source-buffers (assoc buffers file buffer)
+                          ::editor-query true ::type-location {:file file :row row :col col
+                                                               :ns (:ns source) ::check/key-completion true})
               result (run-check root paths opts)]
-          (key-completion/items (:env result) source (::check/key-sources result) query))))))
+          ;; Keep parsed siblings for the next query. Never replace the
+          ;; original open document with the synthetic keyword.
+          (compare-and-set! shared previous (cond-> (dissoc @parsed file)
+                                              (get previous file) (assoc file (get previous file))))
+          (key-completion/items source (::completion-fields result) query))))))
 
 (defn- editor-signature [session root paths buffers file row col offsets?]
   (loop [session session buffers buffers recover? true]
@@ -1467,7 +1479,8 @@
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
         diagnostic-cache (atom nil)
-        signature-session (assoc session ::signature-cache (atom nil))]
+        signature-session (assoc session ::signature-cache (atom nil))
+        completion-session (assoc session ::completion-cache (atom nil))]
     (lsp/serve! input output
                 {:default-root root :root (when explicit-root? root)
                  :diagnostics (fn [root buffers]
@@ -1478,7 +1491,7 @@
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :symbols (fn [file snapshot] (:entries (source-outline session file snapshot)))
                  :completion (fn [root buffers file row col]
-                               (editor-key-completion session root paths buffers file row col))
+                               (editor-key-completion completion-session root paths buffers file row col))
                  :signature-help (fn [root buffers file row col offsets?]
                                    (editor-signature signature-session root paths buffers file row col offsets?))
                  :references (fn [root buffers file row column include-declaration?]

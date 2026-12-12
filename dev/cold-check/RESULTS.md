@@ -3346,3 +3346,24 @@ In a separate ABBA the same 256m settings with six active processors
 peaked at 340–343 MiB on Metabase and took 7.72–7.81 s. The launcher
 leaves CPU detection enabled to respect smaller CPU allocations. The
 heap needed for a different corpus, classpath or command can vary.
+
+### Repeated keyword completions in LSP
+
+The baseline was `11734b4`. Each fresh LSP process used Corretto 26,
+a 256m heap, Parallel GC, six active processors and `-XX:NewRatio=4`
+with regular tiered compilation. The clients opened unsaved buffers
+based on three Metabase sources in order (actions, lib/util, then
+xrays/automagic_dashboards/comparison) and one data.json source.
+Each appended a lookup on a map with three keyword fields, then requested
+completion at `:`, `:n`, `:na` and `:nam`. Metabase used the partial classpath
+without extra macro contracts. All 80 responses across both ABBAs matched
+byte for byte, including the edit ranges.
+
+| Corpus | First request (s) | Subsequent prefix (s) | Initialize and all completions (s) | Peak RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Metabase | 3.807 → 3.967 | 3.148 → 0.098 | 40.75 → 16.51 | 608 → 477 |
+| data.json | 0.510 → 0.526 | 0.180 → 0.047 | 2.35 → 1.96 | 241 → 223 |
+
+Medians include all repeated prefix requests. The first request at each
+new location still checks the project. The slowest location's first
+request rose from 4.45 to 5.71 seconds in this sequence.

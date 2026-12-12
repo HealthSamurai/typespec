@@ -47,21 +47,30 @@
                 (sort-by (comp str first) aliases))))
       (str key))))
 
-(defn items [env source members {:keys [prefix range]}]
+(defn prepare
+  "Keep only field names and display strings. The spelling, prefix filter and
+  replacement range depend on the current token and are applied per request."
+  [env current-ns members]
   (let [fields (keep (fn [member]
                        (when (= :map (:t member)) (merge (:opt member) (:req member))))
                      members)]
-    (binding [t/*cur-ns* (:ns source)]
-      (->> (distinct (mapcat keys fields))
-           (keep (fn [key]
-                   (when-let [label (spelling source prefix key)]
-                     (when (and (str/starts-with? label prefix) (every? token-char? label))
-                       (let [values (remove #(= :never (:t %)) (keep #(get % key) fields))
-                             required? (every? #(contains? (:req %) key) members)]
-                         (when (seq values)
-                           {:label label :kind 5
-                            :detail (str (if required? "required" "optional") " · "
-                                         (t/show (t/resolve-t env (apply t/union values))))
-                            :textEdit {:range range :newText label}}))))))
-           (sort-by :label)
-           vec))))
+    (binding [t/*cur-ns* current-ns]
+      (into []
+            (keep (fn [key]
+                    (when (keyword? key)
+                      (let [values (remove #(= :never (:t %)) (keep #(get % key) fields))
+                            required? (every? #(contains? (:req %) key) members)]
+                        (when (seq values)
+                          [key (str (if required? "required" "optional") " · "
+                                    (t/show (t/resolve-t env (apply t/union values))))])))))
+            (distinct (mapcat keys fields))))))
+
+(defn items [source fields {:keys [prefix range]}]
+  (->> fields
+       (keep (fn [[key detail]]
+               (when-let [label (spelling source prefix key)]
+                 (when (and (str/starts-with? label prefix) (every? token-char? label))
+                   {:label label :kind 5 :detail detail
+                    :textEdit {:range range :newText label}}))))
+       (sort-by :label)
+       vec))

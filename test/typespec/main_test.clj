@@ -885,6 +885,44 @@
         (is (= (signature 2) (signature 10))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
 
+(deftest completion-reuses-only-the-fields-for-a-stable-receiver-and-project
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-key-cache" (make-array FileAttribute 0))))
+        provider (io/file root "src/provider.clj")
+        file (.getCanonicalPath (io/file root "src/client.clj"))
+        cache (atom nil)
+        session (#'main/session-opts {::main/capture-sources true ::main/completion-cache cache})
+        query (fn [key]
+                (let [text (str "(ns client (:require [provider :as p]))\n(get (p/result) " key ")")
+                      buffer (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8))]
+                  (#'main/editor-key-completion session root [] {file buffer} file 2
+                                                (inc (+ (count "(get (p/result) ") (count key))))))
+        checks (atom 0)
+        cp (atom ["a"])
+        check-files check/check-files]
+    (try
+      (io/make-parents provider)
+      (spit provider "(ns provider) (defn result [] {:id 1 :name 2})")
+      (with-redefs-fn {#'check/check-files (fn [files opts] (swap! checks inc) (check-files files opts))
+                       #'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (fn [] @cp)}
+        (fn []
+          (let [all (query ":")
+                selected (query ":n")]
+            (is (= [":id" ":name"] (mapv :label all)))
+            (is (= [":name"] (mapv :label selected)))
+            (is (= [17 18] (mapv #(get-in % [0 :textEdit :range :end :character]) [all selected])))
+            (is (= 1 @checks))
+            (is (= #{::main/completion-fields} (set (keys (:report @cache)))))
+            (is (every? (fn [[k v]] (and (keyword? k) (string? v))) (get-in @cache [:report ::main/completion-fields])))
+            (is (nil? (get @(::main/parsed-sources session) file))))
+          (spit provider "(ns provider) (defn result [] {:note true})")
+          (is (= [":note"] (mapv :label (query ":n"))))
+          (is (= 2 @checks))
+          (reset! cp ["b"])
+          (is (empty? (query ":na")))
+          (is (= 3 @checks))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest signature-pulls-share-labels-only-for-the-same-head-and-project
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-sig-cache" (make-array FileAttribute 0))))
         provider (io/file root "src/provider.clj")

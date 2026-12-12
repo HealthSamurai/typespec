@@ -766,7 +766,10 @@ keyword fields of the receiver, showing their types and whether they are
 required. Keys present in just some branches of a union are optional.
 Use `::alias/` to filter qualified keys by a namespace alias. Selecting a
 field replaces the keyword at the cursor. Completion can temporarily close
-open delimiters without changing the document or its diagnostics.
+open delimiters without changing the document or its diagnostics. While you
+edit one keyword the server can reuse its last list of fields and display
+types. It rechecks the other inputs and recomputes the edit range and
+prefix filter on every request.
 
 Use the editor's **Show Signature Help** command inside a call in an open
 buffer. Typespec lists the available signatures and highlights the current

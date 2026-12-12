@@ -126,34 +126,31 @@
 (def ^:private stdlib-metadata (:namespaces stdlib-catalogue))
 (def ^:private stdlib-public-names (update-vals stdlib-metadata (comp set keys)))
 
+(def ^:private stdlib-flags
+  ;; Callers already hold a qualified symbol. Index only entries carrying
+  ;; information to avoid rebuilding names and a path vector per lookup.
+  (into {} (for [[ns-sym vars] stdlib-metadata
+                 [var-sym {:keys [macro tagged] :as flags}] vars
+                 :when (or macro tagged)]
+             [(symbol (str ns-sym) (name var-sym)) flags])))
+
 (defn stdlib-tagged?
   "Does a supported standard public var have a return type hint in the pinned
   catalogue? Never resolves vars or loads analyzed dependencies. Unknown => false."
   [sym]
-  (boolean
-   (when (and (qualified-symbol? sym)
-              (contains? '#{clojure.core clojure.string clojure.set clojure.java.io}
-                         (symbol (namespace sym))))
-     (get-in stdlib-metadata [(symbol (namespace sym)) (symbol (name sym)) :tagged]))))
-
-(def ^:private stdlib-return-classes
-  (into {} (for [[ns-sym vars] stdlib-metadata
-                 [var-sym {:keys [return-class]}] vars
-                 :when return-class]
-             [(symbol (str ns-sym) (name var-sym)) return-class])))
+  (boolean (and (:tagged (get stdlib-flags sym))
+                (#{"clojure.core" "clojure.string" "clojure.set" "clojure.java.io"} (namespace sym)))))
 
 (defn stdlib-return-class
   "The pinned JVM return class when a Var has a known class tag."
   [sym]
-  (get stdlib-return-classes sym))
+  (:return-class (get stdlib-flags sym)))
 
 (defn stdlib-macro?
   "Checks pinned standard public-var macro metadata, never the running JVM.
   core.async and other non-catalogued dependencies are unknown (false)."
   [sym]
-  (boolean
-   (when (qualified-symbol? sym)
-     (get-in stdlib-metadata [(symbol (namespace sym)) (symbol (name sym)) :macro]))))
+  (boolean (:macro (get stdlib-flags sym))))
 
 (defn stdlib-publics
   "Public names in the pinned standard namespace catalogue, or nil if unsupported.

@@ -1048,16 +1048,16 @@
            (or (:root-may-change? entry) (:root-rebound? entry)))))
 
 (defn unique-var-initializer [env sym]
-  (let [[initializer & others] (get-in env [:var-declarations sym :initializers])]
-    (when-not (seq others) initializer)))
+  (let [initializers (:initializers (get (:var-declarations env) sym))]
+    (when (= 1 (count initializers)) (first initializers))))
 
 (defn stable-var-initializer
   "The sole source initializer if neither the root nor its constructor has visible overrides."
   [env sym]
-  (let [{:keys [dynamic? root-may-change? root-rebound?]} (get-in env [:var-declarations sym])
+  (let [{:keys [dynamic? root-may-change? root-rebound?]} (get (:var-declarations env) sym)
         initializer (unique-var-initializer env sym)
         constructor (get-in initializer [:collection-initializer :constructor])
-        constructor-root (get-in env [:var-declarations constructor])]
+        constructor-root (get (:var-declarations env) constructor)]
     (when-not (or dynamic? root-may-change? root-rebound?
                   (:root-may-change? constructor-root) (:root-rebound? constructor-root)
                   (= :extern (get-in env [:vars constructor :source])))

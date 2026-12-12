@@ -996,9 +996,9 @@
     (:val node)))
 
 (defn- local-type [ctx sym]
-  (let [type (get-in ctx [:locals sym])
+  (let [type (get (:locals ctx) sym)
         dependencies (when (and (::conditional-non-nil ctx) (not (:guards-disabled? ctx)))
-                       (get (::conditional-non-nil ctx) (get-in ctx [:binding-ids sym])))]
+                       (get (::conditional-non-nil ctx) (get (:binding-ids ctx) sym)))]
     ;; A saved conditional can only yield one of its original branch values.
     (if (and dependencies
              (let [env (assoc (:env ctx) :strict-nil true)
@@ -1021,15 +1021,15 @@
       (when (and source-id index-id) [source-id index-id]))))
 
 (defn- binding-snapshot [ctx sym]
-  (when-let [id (get-in ctx [:binding-ids sym])]
+  (when-let [id (get (:binding-ids ctx) sym)]
     (let [{:keys [origin path type binding-id]} (get-in ctx [:projections sym])]
-      (if (and origin (= id binding-id) (= type (get-in ctx [:locals sym])))
+      (if (and origin (= id binding-id) (= type (get (:locals ctx) sym)))
         [origin path]
         [id []]))))
 
 (defn- active-condition [ctx local]
   (when-let [{:keys [bindings targets] :as condition} (get-in ctx [:conditions local])]
-    (let [stale (remove (fn [[sym id]] (= id (get-in ctx [:binding-ids sym]))) bindings)]
+    (let [stale (remove (fn [[sym id]] (= id (get (:binding-ids ctx) sym))) bindings)]
       (if (empty? stale)
         condition
         (when (every? #(contains? targets (key %)) stale)
@@ -1235,8 +1235,8 @@
 
 (defn- remember-projection [ctx sym origin path]
   (assoc-in ctx [:projections sym]
-            {:origin origin :path path :type (get-in ctx [:locals sym])
-             :binding-id (get-in ctx [:binding-ids sym])}))
+            {:origin origin :path path :type (get (:locals ctx) sym)
+             :binding-id (get (:binding-ids ctx) sym)}))
 
 (declare projected-type)
 
@@ -1373,7 +1373,7 @@
     (if-let [sym (plain-local ctx node)]
       (let [ty (local-type ctx sym)
             {:keys [origin path type binding-id]} (get-in ctx [:projections sym])]
-        (if (and origin (= type ty) (= binding-id (get-in ctx [:binding-ids sym])))
+        (if (and origin (= type ty) (= binding-id (get (:binding-ids ctx) sym)))
           {:origin origin :path path :type (get-in ctx [:origins origin])}
           {:local sym :path [] :type ty}))
       (when (= :list (:op node))
@@ -1466,8 +1466,8 @@
     (if origin
       (reduce-kv (fn [c sym {:keys [path type binding-id] :as p}]
                    (if (and (= origin (:origin p))
-                            (= binding-id (get-in ctx [:binding-ids sym]))
-                            (= type (get-in ctx [:locals sym])))
+                            (= binding-id (get (:binding-ids ctx) sym))
+                            (= type (get (:locals ctx) sym)))
                      (if-let [narrowed (projected-type c ty path)]
                        (cond-> (-> c (assoc-in [:locals sym] narrowed) (remember-projection sym origin path))
                          (and (get-in c [:why sym]) (t/nilable? (:env c) narrowed)
@@ -2606,7 +2606,7 @@
 (defn- clear-absent-bindings [ctx local]
   (when ctx
     (reduce-kv (fn [ctx sym binding-id]
-                 (if (= binding-id (get-in ctx [:binding-ids sym]))
+                 (if (= binding-id (get (:binding-ids ctx) sym))
                    (update-in ctx [:locals sym] #(t/remove-nil (:env ctx) %))
                    ctx))
                ctx (get-in ctx [:missing-of local]))))
@@ -4504,7 +4504,7 @@
 
 (defn- deferred-callback [ctx node]
   (when-let [sym (plain-local ctx node)]
-    (::deferred-callback (meta (get-in ctx [:locals sym])))))
+    (::deferred-callback (meta (get (:locals ctx) sym)))))
 
 (defn- callback-node? [ctx node]
   (or (inline-callback? ctx node) (deferred-callback ctx node)))
@@ -5446,7 +5446,7 @@
           (add-definition! :var target site)))))
   (when (and *var-uses* (not (:quiet ctx)) (not (:synthetic node)) (:pos node)
              (or (= :var kind) (not (contains? (:possible-bindings ctx) (:val node)))))
-    (when-let [entry (get-in ctx [:env :vars sym])]
+    (when-let [entry (get (:vars (:env ctx)) sym)]
       (when-not (:private? entry)
         (swap! *var-uses* conj {:var sym :kind kind :file (get-in ctx [:file :file]) :pos (:pos node)})))))
 
@@ -6259,7 +6259,7 @@
             summary (:deferred-call arity)]
         (when (and (empty? others) (#{:instance-return :truthy-return} (:op summary))
                    (not (or (:captured-args arity) (:composition arity)
-                            (get-in ctx [:env :var-declarations sym :root-may-change?]))))
+                            (:root-may-change? (get (:var-declarations (:env ctx)) sym)))))
           summary)))))
 
 (defn- inferred-conditional-return [ctx param expr]
@@ -6760,19 +6760,19 @@
 (defn var-type
   "Resolve a declared signature or infer its return in the caller's checking context."
   [ctx sym]
-  (if-let [v (get-in ctx [:env :vars sym])]
+  (if-let [v (get (:vars (:env ctx)) sym)]
     (let [plan (if-let [plans (::function-type-plans (:env ctx))]
                  (force (get (get plans (:strict-nil (:env ctx))) sym))
                  (function-type-plan (:env ctx) sym v))]
       (if (fn? plan) (plan ctx) plan))
-    (if-let [{:keys [file node]} (get-in ctx [:env :atom-initializers sym])]
+    (if-let [{:keys [file node]} (get (:atom-initializers (:env ctx)) sym)]
       (inferred-var-result sym t/unknown
                            #(quietly {:env (:env ctx) :file file :opts (:opts ctx)
                                       :locals {} :load-time? true} node))
       (let [{:keys [constant hint hinted-function literal-root collection-initializer
                     conversion-initializer regex-initializer combinator-initializer]}
             (env/unique-var-initializer (:env ctx) sym)
-            rewritten? (get-in ctx [:env :var-declarations sym :root-may-change?])]
+            rewritten? (:root-may-change? (get (:var-declarations (:env ctx)) sym))]
         (or (:type constant)
             (when (and (:node constant) (or (:literal? constant) (not rewritten?)))
               (initializer-type ctx sym constant))
@@ -11522,7 +11522,7 @@
 
 (defn- known-interned-var? [ctx sym node]
   (let [ns-sym (symbol (namespace sym))
-        initializers (get-in ctx [:env :var-declarations sym :initializers])]
+        initializers (:initializers (get (:var-declarations (:env ctx)) sym))]
     (or (root-initialized? ctx sym initializers node)
         (contains? (core/stdlib-publics ns-sym) (symbol (name sym))))))
 
@@ -11848,7 +11848,7 @@
 (defn- fresh-let-java-argument [ctx bindings body]
   (let [[binding init] (take-last 2 (:children bindings))
         sym (:val binding)
-        type (get-in ctx [:locals sym])]
+        type (get (:locals ctx) sym)]
     (when (and (= 1 (count body)) (= :sym (:op binding))
                (empty-java-collection? ctx init type))
       (when-let [{:keys [args]} (direct-java-construction ctx (first body))]
@@ -25676,7 +25676,7 @@
                                reason (unknown-at ctx node (t/unknown-from :unresolved-java) :unresolved-java cname)
                                :else t/unknown))
                  :else (let [{:keys [sym type private?]} (read-var ctx s node :value)
-                             entry (get-in ctx [:env :vars sym])]
+                             entry (get (:vars (:env ctx)) sym)]
                          (cond-> (or type
                                      (untyped-core-function-value ctx node sym)
                                      (when-not private?
@@ -25684,7 +25684,7 @@
                                            (untyped-source-var ctx sym t/unknown)))
                                      (untyped-value-read ctx node sym))
                            (and (= :fn (:t type)) (:parts entry)
-                                (= 1 (get-in ctx [:env :root-definitions sym]))
+                                (= 1 (get (:root-definitions (:env ctx)) sym))
                                 (not (dynamic-definition? entry)))
                            (vary-meta assoc ::t/native-closure true)))))
     :vector (let [items (mapv #(dissoc (infer ctx %) :fresh) (:children node))]

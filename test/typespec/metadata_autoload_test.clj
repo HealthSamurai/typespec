@@ -8,6 +8,23 @@
            (java.nio.file.attribute FileAttribute)
            (java.util.concurrent TimeUnit)))
 
+(deftest qualified-lookups-match-the-pinned-catalogue
+  (let [entries (:namespaces @#'core/stdlib-catalogue)
+        tagged-ns? '#{clojure.core clojure.string clojure.set clojure.java.io}
+        mismatches (for [[n vars] entries
+                         [v {:keys [macro tagged return-class]}] vars
+                         :let [sym (symbol (str n) (name v))
+                               expected [macro (boolean (and (tagged-ns? n) tagged)) return-class]
+                               actual [(core/stdlib-macro? sym) (core/stdlib-tagged? sym)
+                                       (core/stdlib-return-class sym)]]
+                         :when (not= expected actual)]
+                     [sym expected actual])]
+    (is (empty? mismatches) (pr-str (take 5 mismatches))))
+  (doseq [sym '[when str nil :clojure.core/when unknown/str]]
+    (is (false? (core/stdlib-macro? sym)))
+    (is (false? (core/stdlib-tagged? sym)))
+    (is (nil? (core/stdlib-return-class sym)))))
+
 (deftest metadata-lookups-never-autoload
   ;; Also guards less common branches, irrespective of what the test runner loaded.
   (with-redefs [clojure.core/require (fn [& _] (throw (AssertionError. "require")))

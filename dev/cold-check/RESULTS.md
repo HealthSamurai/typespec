@@ -3594,3 +3594,17 @@ unknown plus int, and 1,104 → 1,088 for a nested union plus string.
 In a 256m cold CLI ABBA, Metabase took 7.80 → 7.57 s and 8.19 → 8.07 s
 with strict nil. Peak RSS was 333 → 335 and 334 → 334 MiB. Both data.json
 modes took 1.32 s. All JSON reports and exit codes matched.
+
+## Symbol and Var lookups
+
+Against 8838af2, resolve standard library flags by qualified symbol and
+avoid allocating lookup paths for lexical bindings and Vars. On Corretto
+26 C1, checking-thread allocation for one local lookup fell from 128 to
+0 bytes and a missing Var from 544 to 0 bytes (500,000 calls after
+warmup). All 1,901 catalogue and negative probes agreed.
+
+Metabase ABBA with the allocation agent estimated 124 MiB less cumulative
+heap allocation. In a separate 256m ABBA without the agent, default
+elapsed time was 7.50 → 7.44 s and strict nil was 7.68 → 7.60 s. Peak RSS
+was slightly higher, 330 → 335 and 333 → 339 MiB. Both data.json runs
+stayed within 1% of baseline time. All JSON reports and exits matched.

@@ -2831,3 +2831,20 @@
         (is (= 0 (:activeSignature (query view (str/replace source "\"abc\"" "2") 1))))
         (is (= 1 (:activeSignature (query view source 1)))))
       (finally (doseq [entry (reverse (file-seq root))] (.delete entry))))))
+
+(deftest summary-groups-shared-error-notes-by-distinct-use-sites
+  (let [note {:file "contract.clj" :pos {:row 3 :col 11} :message "this expression can produce nil"}
+        problem (fn [i] {:file "sample.clj" :pos {:row i :col 10} :severity :error
+                         :code "TSP2531" :message "n may be nil" :related [note note]})
+        render #(with-out-str (#'main/print-diagnostic-summary % true))
+        one [(problem 4) (problem 4) (assoc (problem 5) :severity :warning)
+             (assoc (problem 6) :code "TSP2345")
+             (assoc (problem 7) :related [(assoc note :schema-pointer "/other")])]]
+    (is (not (str/includes? (render one) "Shared error notes")))
+    (is (str/includes? (render (conj one (problem 5) (problem 6)))
+                       "3  TSP2531  contract.clj:3:11  this expression can produce nil"))
+    (let [sites (for [k (range 6 0 -1) n [1 2]]
+                  (assoc (problem n) :related [(assoc note :schema-pointer (str "/" k))]))
+          section (last (str/split (render sites) #"Shared error notes"))]
+      (is (= (mapv #(str "JSON pointer #/" %) (range 1 6))
+             (re-seq #"JSON pointer #/\d+" section))))))

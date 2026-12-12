@@ -592,7 +592,12 @@ When errors span several files, it lists up to five files by descending
 count of visible errors, breaking ties by path. It groups visible errors
 and warnings separately by code. Groups with more
 diagnostics come first, with ties sorted by code. Each shows the first
-example from the full report and its notes. Unknown origins and skipped
+example from the full report and its notes. When the same note appears
+at several error sites with one code, the summary lists up to five such
+notes, most frequent first. The count is the number of distinct visible
+source ranges for that code and note. The grouping keeps different JSON
+Schema pointers separate. For example, three uses of an unchecked
+`parse-long` result can lead back to the same initializer. Unknown origins and skipped
 macros still count every visible diagnostic. Warning filters, baseline
 details, source requirements and exit status are unchanged. Choose one
 output mode per check from `--summary`, `--json` and `--sarif`, or omit

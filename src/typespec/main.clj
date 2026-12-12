@@ -976,14 +976,17 @@
     (:unknown-origin diagnostic)
     (conj (assoc (:unknown-origin diagnostic) :message (unknown-description (:unknown-origin diagnostic))))))
 
+(defn- note-text [{:keys [file pos message schema-pointer]}]
+  (str file
+       (when (and (:row pos) (:col pos)) (str ":" (:row pos) ":" (:col pos)))
+       (when (some? schema-pointer) (str " (JSON pointer #" schema-pointer ")"))
+       (when (seq message) (str "  " message))))
+
 (defn format-diagnostic [diagnostic]
   (str/join "\n"
             (cons (format-diag diagnostic)
-                  (for [{:keys [file pos message schema-pointer]} (diagnostic-notes diagnostic)]
-                    (str "  note  " (or file (:file diagnostic))
-                         (when (and (:row pos) (:col pos)) (str ":" (:row pos) ":" (:col pos)))
-                         (when (some? schema-pointer) (str " (JSON pointer #" schema-pointer ")"))
-                         (when (seq message) (str "  " message)))))))
+                  (for [note (diagnostic-notes diagnostic)]
+                    (str "  note  " (note-text (assoc note :file (or (:file note) (:file diagnostic)))))))))
 
 (defn- position->range [pos]
   {:start [(:row pos) (:col pos)] :end [(:end-row pos) (:end-col pos)]})
@@ -1362,6 +1365,24 @@
   (when (> (count by-symbol) 5)
     (println (format "  %d more macro(s). See --json for all groups." (- (count by-symbol) 5)))))
 
+(defn- print-shared-error-notes [diagnostics]
+  ;; Several checks on the same expression can report the same note.
+  ;; Count distinct use sites, preserving JSON pointers and full ranges.
+  (let [sites (for [{:keys [file pos code related severity]} diagnostics
+                    :when (and (= :error severity) pos)
+                    note related
+                    :when (get-in note [:pos :row])]
+                [[code (assoc note :file (or (:file note) file))] file pos])
+        repeated (->> sites distinct (map first) frequencies
+                      (filter (fn [[_ n]] (> n 1)))
+                      (sort-by (fn [[[code {:keys [file pos message schema-pointer]}] n]]
+                                 [(- n) code file (:row pos) (:col pos) (:end-row pos) (:end-col pos)
+                                  schema-pointer message])))]
+    (when (seq repeated)
+      (println "Shared error notes. Use sites, code and related location.")
+      (doseq [[[code note] n] (take 5 repeated)]
+        (println (format "  %5d  %s  %s" n code (note-text note)))))))
+
 (defn- print-diagnostic-summary [diagnostics filtered?]
   (let [files (frequencies (keep #(when (= :error (:severity %)) (:file %)) diagnostics))]
     (when (next files)
@@ -1375,6 +1396,7 @@
     (doseq [[_ entries] (sort-by (fn [[code entries]] [(- (count entries)) code]) groups)]
       (println (format "  %5d  %s" (count entries) (format-diagnostic (first entries))))))
   (when (seq diagnostics)
+    (print-shared-error-notes diagnostics)
     (println (if filtered?
                "Run without --summary to see every matching diagnostic."
                "Run without --summary to see every diagnostic."))))

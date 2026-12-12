@@ -115,7 +115,10 @@ read and identifies input gaps. Add `--json` for the complete file list.
 
 The summary groups diagnostics by code and shows errors first, with a count
 and a source example for each group. When errors span several files,
-it lists up to five files with the most errors. On a large project, start
+it lists up to five files with the most errors. It also ranks up to five
+notes shared by errors of the same code. For example, if three calls use
+a value that may be `nil`, the shared note can take you to its initializer.
+On a large project, start
 with the error groups alone. If you run the JAR directly, replace `./typespec` with
 `java -jar typespec.jar` in the following commands.
 

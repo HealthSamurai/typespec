@@ -131,6 +131,19 @@
 
 (declare ^:private stable-proof-head ^:private inside?)
 
+(deftype UnknownInitializer [pos])
+
+(defn- unknown-local-note [ctx node code details]
+  ;; An unresolved choice can still have one definite binding site.
+  ;; Keep that location separate from evidence about a single cause.
+  (when (and (= :sym (:op node)) (= "TSP210-01" code)
+             (contains? (:reasons details) :unknown)
+             (not (:unknown-origin details)) (not (:synthetic node)))
+    (let [id (get-in ctx [:binding-ids (:val node)])]
+      (when (instance? UnknownInitializer id)
+        {:file (get-in ctx [:file :file]) :pos (.-pos ^UnknownInitializer id)
+         :message "this expression supplies the local value"}))))
+
 (defn- body-result-note [ctx node code details]
   ;; A navigation target is not evidence for an unknown origin. Retain
   ;; the diagnostic on the whole form, including its existing fingerprint.
@@ -155,7 +168,8 @@
 (defn- report! [ctx node code msg & {:as extra}]
   (when-not (:quiet ctx)
     (let [at (at-type-path node (:type-path extra))
-          extra (if-let [note (body-result-note ctx at code extra)]
+          extra (if-let [note (or (body-result-note ctx at code extra)
+                                  (unknown-local-note ctx at code extra))]
                   (update extra :related #(conj (vec %) note))
                   extra)
           diagnostic (merge {:code code :severity :error :file (:file (:file ctx)) :pos (:pos at) :message msg} extra)]
@@ -1003,7 +1017,7 @@
              (and (:pos declaration)
                   (or (seq binding-path) (and hinted (:platform ty) (env/tag-node declaration))))
              (LocatedBinding. (:pos declaration) binding-path)
-             initializer-pos (NullableInitializer. initializer-pos)
+             initializer-pos (if why (NullableInitializer. initializer-pos) (UnknownInitializer. initializer-pos))
              :else (Object.))
         bound (cond-> (-> (transient (or ctx {}))
                           (assoc! :locals locals)
@@ -7659,14 +7673,16 @@
 
 (declare ^:private padded-vector-axes)
 
-(defn- nullable-initializer-pos [ctx init]
+(defn- binding-initializer-pos [ctx init why]
   ;; Propagate only the range through a direct alias. Each binding still
   ;; gets a fresh identity for shadowing, refinements and closure capture.
   (when-not (or (:synthetic init) (seq (:directives init)))
     (case (:op init)
       :list (:pos init)
       :sym (let [id (get-in ctx [:binding-ids (:val init)])]
-             (when (instance? NullableInitializer id) (.-pos ^NullableInitializer id)))
+             (if why
+               (when (instance? NullableInitializer id) (.-pos ^NullableInitializer id))
+               (when (instance? UnknownInitializer id) (.-pos ^UnknownInitializer id))))
       nil)))
 
 (defn- stored-value [ty]
@@ -7723,7 +7739,9 @@
                          (padded-vector-axes ctx init count-id))
                   next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (call-success-context init))
                   ctx' (bind-pattern next-ctx p ty why (stable-path ctx init)
-                                     (when (and sym why) (nullable-initializer-pos ctx init)))
+                                     (when (or (and sym why)
+                                               (and plain-binding? (= :unknown (:t ty)) (not (:quiet ctx))))
+                                       (binding-initializer-pos ctx init why)))
                   binding-id (get-in ctx' [:binding-ids sym])]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
               (cond-> ctx'

@@ -676,6 +676,13 @@ a later line, the note points to that read. A `TSP210-01` warning can use
 this hint when the origin is unknown. The hint does not identify a cause
 or change the primary range, diagnostic ID or unknown-origin counts.
 
+For a local with several possible sources, the warning can point back
+to the expression that assigned the value. In
+`(let [n (if p x y) alias n] (inc alias))`, if both `x` and `y` are
+untyped, the note points to `(if p x y)`. The origin stays `unknown`.
+Use `--related FILE:LINE:COLUMN` with the start of that expression to
+find other diagnostics linked to it. A known origin takes precedence.
+
 When `TSP210-01` includes the compatibility reason `unknown`, the JSON
 diagnostic includes `unknown-origin`. A known origin gives a `reason` and
 `file`, with a `range` when the position is available. It includes `symbol`

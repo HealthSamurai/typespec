@@ -2159,3 +2159,49 @@
     (is (= 17 (get-in body [:related 0 :pos :row])))
     (is (str/includes? (main/format-diagnostic body) "sample.clj:17:8  this expression supplies the result of do"))
     (is (nil? (:related inline)))))
+
+(deftest unknown-local-values-link-to-initializers-without-guessing-a-branch
+  (let [source "(ns sample)
+(defn choose [p x y]
+  (let [n (if p x y)
+        alias n]
+    (inc n)
+    (dec alias)))
+(defn shadow [p x y]
+  (let [n (if p x y)]
+    (let [n (if p y x)]
+      (inc n))
+    (inc n)))
+(defn known [x]
+  (let [n (identity x)]
+    (inc n)))
+(defn valid [p]
+  (let [n (if p 1 2)]
+    (inc n)))"
+        file (parse/parse-string "sample.clj" source)]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [issues (:diagnostics (check/check-files [file] opts))
+            ambiguous (take 4 issues)]
+        (is (= (repeat 5 "TSP210-01") (map :code issues)) (pr-str issues))
+        (is (= [5 6 10 11 14] (map #(get-in % [:pos :row]) issues)))
+        (is (= [3 3 9 8] (map #(get-in % [:related 0 :pos :row]) ambiguous)))
+        (is (= {:row 3 :col 11 :end-row 3 :end-col 21}
+               (get-in (second issues) [:related 0 :pos])))
+        (is (every? #(nil? (:unknown-origin %)) ambiguous))
+        (is (str/includes? (main/format-diagnostic (first issues))
+                           "sample.clj:3:11  this expression supplies the local value"))
+        (is (= :untyped-parameter (get-in (last issues) [:unknown-origin :reason])))
+        (is (nil? (:related (last issues))))))))
+
+(deftest a-use-site-java-hint-cannot-turn-an-unknown-initializer-into-nil-evidence
+  (let [file (parse/parse-string "sample.clj"
+                                 "(ns sample)
+(defn suspect [p x y]
+  (let [s (if p x y)]
+    (.length ^String s)))
+(defn safe [p x y]
+  (let [s (if p x y)]
+    (when s (.length ^String s))))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[4 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) issues)))
+    (is (nil? (:related (first issues))))))

@@ -1,5 +1,6 @@
 (ns typespec.reader-test
   (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [rewrite-clj.node :as node]
             [rewrite-clj.parser :as reader]
@@ -505,3 +506,19 @@
     (let [failure (try (parse/parse-string "sample.clj" (source ":bad/"))
                        (catch clojure.lang.ExceptionInfo e (ex-data e)))]
       (is (= [true 3 11] ((juxt ::parse/reader-error :row :col) failure))))))
+
+(deftest regex-literals-are-checked-before-conditional-selection
+  (doseq [context ["%" "(def p %)" "'[%]" "#_% :ok" "#?(:clj :ok :cljs %)" "#?(:clj % :default nil)"]]
+    (let [source #(str "(ns sample)\n" (str/replace context "%" %))
+          invalid (source "#\"[\"")
+          valid (source "#\"\\[\"")
+          failure (try (parse/parse-string "sample.cljc" invalid)
+                       (catch clojure.lang.ExceptionInfo e e))]
+      (is (thrown? java.util.regex.PatternSyntaxException
+                   (read-string {:read-cond :allow} (str "[" invalid "]"))) context)
+      (is (= [true 2 (inc (.indexOf ^String context "%"))]
+             ((juxt ::parse/reader-error :row :col) (ex-data failure))) context)
+      (is (str/includes? (ex-message failure) "Invalid regex literal") context)
+      (is (= 1 (count (:forms (parse/recover-prefix "sample.cljc" invalid (ex-data failure))))) context)
+      (is (= 2 (count (:forms (parse/parse-string "sample.cljc" valid)))) context)))
+  (is (= 3 (count (:forms (parse/parse-string "plain.clj" "; #\"[\"\n\"[\" (re-pattern \"[\") #\"(a)\""))))))

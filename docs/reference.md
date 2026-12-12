@@ -695,8 +695,10 @@ with malformed UTF-8 are listed as `invalid-source-encoding`. A literal
 Unicode replacement character in valid UTF-8 is accepted. A syntax
 error can point to a duplicate map key, set member or invalid literal. When
 the reader omits coordinates, the diagnostic uses the start of the failing
-form when available. A baseline comparison
-requires a complete source scan. Configuration read failures produce an
+form when available. The JVM regex compiler checks literal patterns even
+in discarded forms and unselected reader-conditional branches. A malformed
+regex literal produces `TSP9005`. A string passed to `re-pattern` is not a
+reader literal of this kind. A baseline comparison requires a complete source scan. Configuration read failures produce an
 `error` string in `watch`.
 With OpenJDK's polling WatchService, `watch` adapts the polling interval to
 the time needed to scan project inputs and slows down during idle periods.

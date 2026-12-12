@@ -8,6 +8,7 @@
             [typespec.cancellation :as cancellation]
             [typespec.syntax :as syntax])
   (:import [java.util ArrayDeque HashMap]
+           [java.util.regex Pattern PatternSyntaxException]
            [rewrite_clj.node.stringz StringNode]))
 
 (def ^:private skip-tags #{:whitespace :newline :comma :comment})
@@ -634,6 +635,27 @@
       (recur (if (skip-tags (n/tag node)) forms (conj! forms node)) (inc parsed))
       (persistent! forms))))
 
+(defn- checked-source-nodes [file ^String src nodes]
+  ;; Clojure reads regex literals even in a discarded branch. Inspect the
+  ;; reader nodes before conditional selection, without matching any input.
+  (when (.contains src "#\"")
+    (let [pending (ArrayDeque.)]
+      (push-source-nodes! pending nodes)
+      (loop [visited 0]
+        (when-let [node (.poll pending)]
+          (when (and cancellation/*requested?* (zero? (bit-and visited 255)))
+            (cancellation/checkpoint!))
+          (cond
+            (= :regex (n/tag node))
+            (try
+              (Pattern/compile ^String (second (n/sexpr node)))
+              (catch PatternSyntaxException e
+                (reader-error! (npos node) (str "Invalid regex literal: " (.getDescription e))))
+              (catch StackOverflowError _ nil))
+            (n/inner? node) (push-source-nodes! pending (n/children node)))
+          (recur (inc visited))))))
+  (source-nodes file nodes))
+
 (defn parse-string
   "Returns {:file :ns :aliases :refers :imports :forms}."
   [file src]
@@ -654,7 +676,7 @@
                         (throw (ex-info (ex-message original)
                                         (assoc (merge site (ex-data original)) ::reader-error true)
                                         original)))))))]
-    (source-nodes file nodes)))
+    (checked-source-nodes file src nodes)))
 
 (defn- ends-before? [node position]
   (let [{:keys [end-row end-col]} (meta node)]
@@ -675,7 +697,7 @@
                       nodes)))]
       (loop [nodes nodes]
         (when (seq nodes)
-          (let [parsed (try (source-nodes file nodes)
+          (let [parsed (try (checked-source-nodes file src nodes)
                             (catch clojure.lang.ExceptionInfo e
                               (let [{:keys [row col] :as error} (ex-data e)]
                                 (when (and (::reader-error error) (pos-int? row) (pos-int? col))

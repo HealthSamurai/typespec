@@ -2071,3 +2071,30 @@
         (spit provider changed)
         (is (= "int?" (:type (#'main/serve-request root [] session request)))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest incremental-cache-chunks-use-encoded-byte-limits
+  (let [data {:message (str (apply str (repeat 8180 "x")) "😀" (apply str (repeat 8000 "λ")))
+              :range [1 2 3 4] :tags #{:a :b}}
+        expected (str (pr-str data) "\n")
+        size (alength (.getBytes expected StandardCharsets/UTF_8))
+        {:keys [chunks] :as section} (binding [*print-length* 1 *print-level* 1 *print-readably* false]
+                                       (#'incremental/cache-section data (inc size)))
+        out (ByteArrayOutputStream.)]
+    (is (= size (:size section)))
+    (is (< 1 (count chunks)))
+    (doseq [^bytes chunk chunks] (.write out chunk))
+    (is (= expected (.toString out "UTF-8")))
+    (is (nil? (#'incremental/cache-section data size)))
+    (is (nil? (#'incremental/cache-section data 512)))))
+
+(deftest incremental-cache-can-keep-the-body-when-the-report-is-too-large
+  (let [manifest {:version @#'incremental/cache-version :source-key "sources" :fingerprint "policy"}
+        report {:files [] :result {:message (apply str (repeat 9000 "λ"))}}
+        body {:entries {:file 1} :guard-results {}}]
+    (with-redefs-fn {#'incremental/cache-size-limit 512}
+      (fn []
+        (let [payload (#'incremental/cache-payload manifest (:entries body) {} report)
+              out (ByteArrayOutputStream.)]
+          (doseq [^bytes chunk payload] (.write out chunk))
+          (is (= [(assoc manifest :body-size (inc (count (pr-str body)))) body]
+                 (mapv clojure.edn/read-string (str/split-lines (.toString out "UTF-8"))))))))))

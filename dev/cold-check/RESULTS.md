@@ -3513,3 +3513,23 @@ the second (7.263 → 7.266 s). The table pools the two 384m series.
 | Metabase | 384m | 7.26 → 7.43 | 7.44 → 7.37 | 404 → 399 | 403 → 405 |
 | data.json | 256m | 1.32 → 1.26 | 1.27 → 1.25 | 179 → 180 | 178 → 180 |
 | data.json | 384m | 1.24 → 1.25 | 1.24 → 1.24 | 196 → 196 | 200 → 198 |
+
+## Bounded incremental cache writer
+
+Against 3dca23c, ABBA on 965 Metabase files with Corretto 26, Parallel
+GC, six processors, C1, 256m and NewRatio=4. Each arm ran two separate
+CLI processes with `check --json --incremental`, starting with an empty
+cache in a dedicated root and passing absolute source paths. The first
+process checked 965 files, the second reused 965. Both produced identical
+JSON apart from the expected incremental counters. SHA-256 checks passed
+and body and result bytes after the manifest were identical across arms.
+
+| Mode | Fill (s) | Fill RSS (MiB) | Hit (s) | Hit RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Default | 14.53 → 13.93 | 387 → 331 | 2.59 → 2.65 | 224 → 216 |
+| Strict nil | 14.41 → 14.12 | 375 → 335 | 2.62 → 2.63 | 226 → 218 |
+
+In the separate cold CLI ABBA without incremental caching, Metabase took
+7.34 → 7.42 s and 7.32 → 7.43 s with strict nil. RSS was 333 → 333 MiB
+and 336 → 334 MiB. Both data.json modes stayed within 1% of baseline
+time. All reports and exits matched.

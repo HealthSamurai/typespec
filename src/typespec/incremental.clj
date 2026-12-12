@@ -7,7 +7,8 @@
             [typespec.cancellation :as cancellation]
             [typespec.parse :as parse]
             [typespec.types :as t])
-  (:import [java.io UncheckedIOException]
+  (:import [java.io BufferedWriter OutputStreamWriter UncheckedIOException]
+           [java.nio.channels Channels WritableByteChannel]
            [java.nio.charset StandardCharsets]
            [java.nio.file FileVisitOption Files LinkOption OpenOption Path StandardCopyOption]
            [java.nio.file.attribute FileAttribute]
@@ -380,22 +381,45 @@
   ([root path snapshots opts contracts module-prefetch decoded-cache scan-cache]
    (open-candidate (read-candidate root path decoded-cache) snapshots opts contracts module-prefetch scan-cache)))
 
-(defn- cache-bytes ^bytes [data]
-  (.getBytes (str (baseline/edn-string data) "\n") StandardCharsets/UTF_8))
+(defn- cache-section [data limit]
+  ;; Avoid retaining a full printed String and its growing buffer alongside
+  ;; the encoded bytes. Enforce the byte limit while printing each section.
+  (let [chunks (volatile! [])
+        size (volatile! 0)
+        sink (reify WritableByteChannel
+               (isOpen [_] true)
+               (close [_])
+               (write [_ buffer]
+                 (let [n (.remaining ^java.nio.ByteBuffer buffer)]
+                   (when (>= (vswap! size + n) limit)
+                     (throw (ex-info "cache section too large" {::oversize true})))
+                   (cancellation/checkpoint!)
+                   (let [chunk (byte-array n)]
+                     (.get ^java.nio.ByteBuffer buffer chunk)
+                     (vswap! chunks conj chunk))
+                   n)))]
+    (try
+      (with-open [writer (BufferedWriter. (OutputStreamWriter. (Channels/newOutputStream sink)
+                                                             StandardCharsets/UTF_8))]
+        (binding [*out* writer *print-length* nil *print-level* nil *print-meta* false
+                  *print-readably* true *print-dup* false *print-namespace-maps* true]
+          (pr data)
+          (.write writer "\n")))
+      {:chunks @chunks :size @size}
+      (catch clojure.lang.ExceptionInfo e
+        (when-not (::oversize (ex-data e)) (throw e))))))
 
 (defn- cache-payload [manifest entries guard-results report]
-  (let [^bytes body (cache-bytes {:entries entries :guard-results guard-results})
-        body-size (alength body)
-        manifest (assoc manifest :body-size body-size)
-        ^bytes body-manifest (cache-bytes manifest)]
-    (when (< (+ header-size (alength body-manifest) body-size) cache-size-limit)
-      (if report
-        (let [^bytes report-manifest (cache-bytes (assoc manifest :report (dissoc report :result)))
-              ^bytes result (cache-bytes (:result report))]
-          (if (< (+ header-size (alength report-manifest) body-size (alength result)) cache-size-limit)
-            [report-manifest body result]
-            [body-manifest body]))
-        [body-manifest body]))))
+  (let [budget (- cache-size-limit header-size)]
+    (when-let [body (cache-section {:entries entries :guard-results guard-results} budget)]
+      (let [manifest (assoc manifest :body-size (:size body))
+            left (- budget (:size body))]
+        (or (when report
+              (when-let [header (cache-section (assoc manifest :report (dissoc report :result)) left)]
+                (when-let [result (cache-section (:result report) (- left (:size header)))]
+                  (concat (:chunks header) (:chunks body) (:chunks result)))))
+            (when-let [header (cache-section manifest left)]
+              (concat (:chunks header) (:chunks body))))))))
 
 (defn- payload-checksum [sections]
   (let [digest (MessageDigest/getInstance "SHA-256")]

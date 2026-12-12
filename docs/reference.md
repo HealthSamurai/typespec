@@ -902,6 +902,11 @@ document diagnostics also receive updates for other open files when their
 diagnostics change. A workspace diagnostic pull also reports issues in saved
 files that are closed in the editor. It returns short replies for unchanged
 reports and clears issues that the current project check has resolved.
+For a single document in a project with at least 32 files, the server
+can stop checking bodies after the requested file. It still reads all files
+and indexes declarations and private call sites across the project. Workspace
+pulls and requests for related documents use a complete check. A later
+request outside the checked range triggers a new check.
 Adjacent diagnostic pulls already in the request queue share one project
 check before the next buffer change. The server can also reuse the last
 diagnostics in memory across separate pulls. It rechecks the contents of

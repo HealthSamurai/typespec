@@ -2210,3 +2210,64 @@
         (is (= [(path 0 [0 8] [5 7])] (:result (turns 4))))
         (is (= [(path 0 [0 12])] (:result (turns 5)))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest single-document-diagnostics-retain-later-declarations-and-isolate-workspace-results
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-prefix" (make-array FileAttribute 0))))
+        client (io/file root "src/a.clj")
+        provider (io/file root "src/z.clj")
+        path (.getPath client)
+        uri (str (.toUri (.toPath client)))
+        server (with-redefs [lsp/serve! (fn [_ _ opts] opts)]
+                 (#'main/lsp! root nil {} true nil nil))
+        state {:root root :phase :ready :documents {}}
+        pull (fn [] (-> (#'lsp/document-diagnostics state server {"textDocument" {"uri" uri}})
+                        second :items))
+        all #((:diagnostics server) root {})
+        calls (atom [])
+        run check/check-files]
+    (try
+      (io/make-parents client)
+      (spit client "(ns a (:require [z :as z])) (inc (z/value))")
+      (spit provider "(ns z) (defn value [] 1) (inc :bad)")
+      (doseq [i (range 31)]
+        (spit (io/file root (str "src/m" i ".clj")) (str "(ns m" i ")")))
+      (with-redefs-fn {#'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (constantly [])
+                       #'check/check-files (fn [files opts]
+                                             (swap! calls conj (::check/diagnostic-limit opts))
+                                             (run files opts))}
+        (fn []
+          (is (empty? (pull)))
+          (is (empty? (pull)))
+          (is (= [1] @calls))
+          (is (= ["src/z.clj"] (mapv :file (all))))
+          (is (empty? (pull)))
+          (is (= [1 nil] @calls))
+          (spit provider "(ns z) (defn value [] \"bad\") (inc :bad)")
+          (is (= ["TSP2345"] (mapv :code (pull))))
+          (is (= ["src/a.clj" "src/z.clj"] (mapv :file (all))))
+          (is (= [1 nil 1 nil] @calls))
+          (is (= (all) ((:diagnostics-for server) path root {})))
+          (spit provider "(ns z) (defn value [] 1) (inc :another)")
+          (is (empty? (pull)))
+          ;; A new document outside the prefix should fill the workspace once.
+          (let [other (.getCanonicalPath (io/file root "src/m2.clj"))]
+            (is (= (last ((:diagnostics-for server) other root {})) (last (all))))
+            (is (= [1 nil 1 nil 1 nil] @calls)))))
+      (finally (doseq [f (reverse (file-seq root))] (.delete f))))))
+
+(deftest diagnostic-prefix-covers-later-path-aliases
+  (let [attrs (make-array FileAttribute 0)
+        root (.toRealPath (Files/createTempDirectory "typespec-prefix-link" attrs)
+                          (make-array java.nio.file.LinkOption 0))
+        path (.resolve root "a.clj")
+        alias (.resolve root "z.clj")
+        files [{:file (str path)} {:file (str alias)} {:file (str (.resolve root "zz.clj"))}]]
+    (try
+      (when (.supportsFileAttributeView (Files/getFileStore root) "posix")
+        (spit (.toFile path) "(ns a)")
+        (is (= 1 (#'main/diagnostic-prefix files (str path))))
+        (Files/createSymbolicLink alias path attrs)
+        (is (= 2 (#'main/diagnostic-prefix files (str path))))
+        (is (nil? (#'main/diagnostic-prefix (pop files) (str path)))))
+      (finally (doseq [p [alias path root]] (Files/deleteIfExists p))))))

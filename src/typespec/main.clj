@@ -395,6 +395,19 @@
         (when-let [labels (hover-labels result)] (assoc report ::hover-labels labels))
         report))))
 
+(defn- diagnostic-prefix [files path]
+  ;; LSP groups reports by canonical path. A link later in source order
+  ;; can contribute to the same document as an earlier regular file.
+  (try
+    (loop [i (count files)]
+      (when (pos? i)
+        (cancellation/checkpoint!)
+        (let [file (:file (nth files (dec i)))]
+          (if (or (= path file) (= path (.getCanonicalPath (io/file file))))
+            (when (< i (count files)) i)
+            (recur (dec i))))))
+    (catch IOException _ nil)))
+
 (defn- check-project [root paths cfg snapshot-mode]
   (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
@@ -404,6 +417,7 @@
         cli-report? (::cli-report cfg)
         parsed-sources (::parsed-sources cfg)
         diagnostic-cache (::diagnostic-cache cfg)
+        diagnostic-path (::diagnostic-path cfg)
         signature-cache (::signature-cache cfg)
         completion-cache (::completion-cache cfg)
         document-cache (::document-cache cfg)
@@ -412,7 +426,9 @@
         decoded-cache (::decoded-cache cfg)
         dependency-scan-cache (::dependency-scan-cache cfg)
         previous (some-> parsed-sources deref)
-        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-cache ::signature-cache ::completion-cache ::document-cache ::source-buffers ::type-location ::editor-query ::cli-report
+        cfg (cond-> (dissoc cfg ::parsed-sources ::diagnostic-path ::check/diagnostic-limit ::diagnostic-cache
+                           ::signature-cache ::completion-cache ::document-cache ::source-buffers
+                           ::type-location ::editor-query ::cli-report
                            ::decoded-cache ::dependency-scan-cache ::load-time-index-cache)
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
@@ -491,9 +507,20 @@
                                (not (effects/active? files cfg)))
                       (when-let [key (incremental/diagnostic-session-key root inputs cache-opts contracts)]
                         [key location]))
-        report (or report (when session-key
-                            (let [saved @session-cache]
-                              (when (= session-key (:key saved)) (:report saved)))))]
+        saved (when session-key
+                (let [entry @session-cache]
+                  (when (= session-key (:key entry)) entry)))
+        ;; A second pull beyond the cached prefix fills the entire project,
+        ;; so walking through documents cannot cause a check per document.
+        limit (when (and diagnostic-cache diagnostic-path (not incremental?)
+                         (not snapshot?) (not location) (not coverage-files)
+                         (empty? reader-diagnostics) (empty? @scan-gaps)
+                         (or (nil? saved) (:limit saved)) (<= 32 (count files)))
+                (diagnostic-prefix files diagnostic-path))
+        diagnostic-limit (when-not saved limit)
+        report (or report (when (or (nil? (:limit saved))
+                                    (and limit (<= limit (:limit saved))))
+                            (:report saved)))]
     (cancellation/checkpoint!)
     (if report
       (assoc report :source-coverage (source-coverage rel sources sources @scan-gaps nil nil))
@@ -521,6 +548,7 @@
                                                  location (assoc ::check/type-query (assoc location :file type-file))
                                                  (and (or editor-query? session-key) load-time-index-cache)
                                                  (assoc ::env/load-time-index-cache load-time-index-cache)
+                                                 diagnostic-limit (assoc ::check/diagnostic-limit diagnostic-limit)
                                                  focused-files (assoc ::check/body-files focused-files)
                                                  cache (assoc ::check/body-cache
                                                               (select-keys cache [:keys :previous :previous-guard-results]))
@@ -591,7 +619,8 @@
                               (select-keys result (cond signature-cache [::signature]
                                                         completion-cache [::completion-fields]
                                                         :else [:diagnostics])))]
-            (reset! session-cache {:key session-key :report report})))
+            (reset! session-cache (cond-> {:key session-key :report report}
+                                    diagnostic-limit (assoc :limit diagnostic-limit)))))
         (when cache-result
           (incremental/publish-cache!
            cache
@@ -1631,15 +1660,17 @@
 (defn- lsp! [root paths copts explicit-root? input output]
   (let [session (session-opts (assoc copts :baseline nil ::capture-sources true))
         diagnostic-cache (atom nil)
+        diagnostics-for (fn [path root buffers]
+                          (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true
+                                            ::diagnostic-cache diagnostic-cache ::diagnostic-path path)]
+                            (:diagnostics (run-check root paths opts))))
         document-session (assoc session ::document-cache (atom nil))
         signature-session (assoc session ::signature-cache (atom nil))
         completion-session (assoc session ::completion-cache (atom nil))]
     (lsp/serve! input output
                 {:default-root root :root (when explicit-root? root)
-                 :diagnostics (fn [root buffers]
-                                (let [opts (assoc session ::source-buffers buffers ::check/diagnostics-only true
-                                                  ::diagnostic-cache diagnostic-cache)]
-                                  (:diagnostics (run-check root paths opts))))
+                 :diagnostics (partial diagnostics-for nil)
+                 :diagnostics-for diagnostics-for
                  :diagnostic-data lsp-diagnostic-data
                  :verify-fix (fn [root buffers file id sha] (editor-fix root paths copts buffers file id sha))
                  :selections (partial editor-selections session)

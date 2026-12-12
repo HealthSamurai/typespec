@@ -26543,6 +26543,14 @@
         highlight-sites (when (and (::highlights type-query) (:file type-query))
                           (volatile! {:targets #{} :uses {}}))
         scope (strict-namespaces/scopes files env)
+        ;; Declarations, guards, private call sites and multimethod checks stay
+        ;; project-wide. Only prior bodies can contribute inferred returns to
+        ;; this file. Strict namespace outcomes also depend on later bodies.
+        body-inputs (if (and (::diagnostic-limit opts) (::diagnostics-only opts)
+                             (::parallel-bodies opts) (not (or scope cache effects? type-query
+                                                              (:track-uses opts) (::coverage opts))))
+                      (take (::diagnostic-limit opts) files)
+                      files)
         cache-result (when cache (volatile! {:reused 0 :entries (sorted-map)
                                              :guard-results (:validation-results guard-result)}))
         catalog (when cache
@@ -26575,11 +26583,11 @@
       (when (and *definitions* spec-entry)
         (add-definition! :spec selected-key spec-entry))
       (check-multimethod-snapshots! env (cond-> opts (seq dependency-paths) (assoc ::dependency-paths dependency-paths)))
-      (if (and (::parallel-bodies opts) (>= (count files) 32)
+      (if (and (::parallel-bodies opts) (>= (count body-inputs) 32)
                (not (or cache effects? type-query *types* *var-uses* coverage/*state*)))
         (binding [*parallel-special-dispatch* true]
-          (check-files-parallel! files env scoped-opts))
-        (let [selected (if body-files (filter #(contains? body-files (:file %)) files) files)
+          (check-files-parallel! body-inputs env scoped-opts))
+        (let [selected (if body-files (filter #(contains? body-files (:file %)) body-inputs) body-inputs)
               remaining (if (and (<= 33 (count body-files)) (:file type-query)
                                  (not (or cache (::capture-references opts) *var-uses* coverage/*state*)))
                           (check-editor-prefix! selected env scoped-opts (:file type-query))
@@ -26603,7 +26611,7 @@
       (let [effect-result (when effects? (effects/check-project env opts @*types*))
             _ (when effect-result (swap! *diags* into (remove dependency-site?) (:diagnostics effect-result)))
             forbidden (into #{} (map str) (:forbid-ignore opts))
-            {:keys [valid invalid] ignore-count :count} (collect-ignores files forbidden)
+            {:keys [valid invalid] ignore-count :count} (collect-ignores body-inputs forbidden)
             {::keys [escape-sites] :as trust} @*trust*
             sites (when (or scope (::capture-trust-sites opts))
                     (vec (trust-sites env escape-sites valid invalid)))

@@ -243,7 +243,12 @@
                              {:keys [prepared-diagnostics] :as opts} params]
   (let [path (file-path (document-uri params))
         related-docs (when (and path related-diagnostics?) (dissoc documents path))
-        {:keys [report-for]} (or prepared-diagnostics (diagnostic-reports state opts))
+        {:keys [report-for]}
+        (or prepared-diagnostics
+            (diagnostic-reports state
+                                (cond-> opts
+                                  (and path (empty? related-docs) (:diagnostics-for opts))
+                                  (assoc :diagnostics (partial (:diagnostics-for opts) path)))))
         primary (report-for path)
         related-reports (into {} (map (fn [file] [file (report-for file)])) (keys related-docs))
         changed (into (sorted-map)

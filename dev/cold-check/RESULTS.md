@@ -3799,3 +3799,22 @@ incremental run checked all three and the next reused all three. Changing
 the projected input from `123` to `"orders"` rechecked two files, reused one
 and reported TSP2345. Reverting the edit restored a clean report. Full and
 incremental JSON agreed after removing the incremental counters.
+
+### Single document diagnostic pulls
+
+Compared with `4eb097e` using [pulls.py](README.md#editor-diagnostics)
+and the same 965-file Metabase source, 21 JARs and data.json 2.5.2.
+Corretto 26, Parallel GC, 384 MiB heap, six active processors and normal
+tiered compilation. ABBA medians for `src/metabase/actions/actions.clj`
+were 6.688 → 3.094 s for the first pull, 3.449 → 1.046 s after inserting
+an error and 2.778 → 0.871 s after undo. Unchanged pulls took 140 → 120 ms.
+Peak RSS fell from 534 to 418 MiB.
+
+This document comes first in source order. Later files require more body
+checks. Workspace pulls still check the whole project. Separate probes
+compared ten documents across the source tree, the workspace report and
+three unsaved edits. All replies agreed. In data.json the edit took
+315 → 259 ms with peak RSS of 260 → 257 MiB. A single file bypasses this
+optimization, so that difference is run variation. Both ABBA series
+produced identical decoded replies. The four cold CLI JSON reports and
+exit statuses were unchanged.

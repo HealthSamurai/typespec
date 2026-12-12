@@ -3531,6 +3531,40 @@
         (pr-str (:diagnostics r)))
     (is (= ["\"name\"" "nil?" "nil?" "java.lang.Character"] (mapv #(at r %) (range 2 6))))))
 
+(deftest composed-sequence-readers-keep-nested-positions-and-empty-tails
+  (let [r (checked "(fnext [:zero :one])
+(first (nfirst [[:zero :one]]))
+(first (nnext [:zero :one :two]))
+(nnext [1 2])
+(nfirst [[1]])
+(nfirst [nil])
+(fnext nil)
+((comp ffirst vector) [:x :y])
+((partial fnext) [:x :y])
+(first ((partial nfirst) [[:x :y]]))
+(first (apply nnext [[1 2 3]]))
+(let [fnext first] (fnext [:x :y]))
+(nfirst [1])
+(nnext :not-a-sequence)
+(fnext [] 1)
+((partial ffirst) [1])
+(let [f nnext] (f 1))")]
+    (is (= [":one" ":one" ":two" "nil?" "nil?" "nil?" "nil?" ":x" ":y" ":y" "3" ":x"]
+           (mapv #(at r %) (range 2 14))))
+    (is (= [[14 "TSP2345"] [15 "TSP2345"] [16 "TSP2554"] [17 "TSP2345"] [18 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= [:one :one :two nil nil nil nil]
+           [(fnext [:zero :one]) (first (nfirst [[:zero :one]])) (first (nnext [:zero :one :two]))
+            (nnext [1 2]) (nfirst [[1]]) (nfirst [nil]) (fnext nil)]))))
+
+(deftest composed-readers-require-stable-core-operations
+  (doseq [[op dep] [["ffirst" "first"] ["fnext" "next"] ["fnext" "first"]]]
+    (let [r (checked (str "(let [pick " op "]
+  (with-redefs [clojure.core/" dep " (constantly nil)]
+    (inc (pick [[:bad] :bad]))))"))]
+      (is (= ["TSP210-01"] (codes r)) (pr-str (:diagnostics r))))))
+
 (deftest rand-nth-returns-an-element-and-rejects-known-invalid-input
   (let [r (checked "(rand-nth [\"only\"])
 (rand-nth [:a :b])

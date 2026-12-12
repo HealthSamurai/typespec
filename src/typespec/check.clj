@@ -1072,8 +1072,11 @@
     ;; with-redefs names its Vars in source. A binding map can be opaque.
     (and (not (::opaque-root-redefs? ctx)) (stable-proof-var? env sym)
          (case sym
-           clojure.core/second (and (stable-proof-var? env 'clojure.core/first)
-                                    (stable-proof-var? env 'clojure.core/next))
+           clojure.core/ffirst (stable-proof-var? env 'clojure.core/first)
+           clojure.core/nnext (stable-proof-var? env 'clojure.core/next)
+           (clojure.core/second clojure.core/nfirst clojure.core/fnext)
+           (and (stable-proof-var? env 'clojure.core/first)
+                (stable-proof-var? env 'clojure.core/next))
            clojure.core/assoc-in (and (stable-proof-var? env 'clojure.core/get)
                                       (stable-proof-var? env 'clojure.core/assoc))
            clojure.core/distinct (every? #(stable-proof-var? env %)
@@ -5036,8 +5039,13 @@
                                                   :deferred-call {:op :partition :operator operator}})
                                                [[n source] [n n source] groups])}]))))
 
+(def ^:private composed-sequence-readers
+  (into {} (for [operator '[clojure.core/ffirst clojure.core/nfirst clojure.core/fnext clojure.core/nnext]]
+             [operator {:t :fn :arities [{:params [t/seqable-type] :ret t/unknown
+                                          :deferred-call {:op :composed-sequence :operator operator}}]}])))
+
 (def ^:private collection-callable-types
-  (into partition-callable-types
+  (into (merge partition-callable-types composed-sequence-readers)
    {'clojure.core/conj
    {:t :fn :arities [{:params [] :ret (length/with-bounds (t/tuple []) 0 0)}
                      {:params [t/any] :ret t/unknown :deferred-call {:op :conj}}
@@ -7453,6 +7461,21 @@
       :else (if-let [bad (unsupported-sequence-member ctx input)]
               (report! ctx node "TSP2345" (str label " cannot read a position from " (t/show bad)))
               (sequence-position-type ctx input index)))))
+
+(defn- composed-sequence-result [ctx arg operator source]
+  (cond
+    (= t/never source) t/never
+    (not (stable-collection-callable? ctx operator)) t/unknown
+    :else
+    (case operator
+      clojure.core/fnext (sequence-position-type ctx source 1)
+      clojure.core/nnext (sequence-tail ctx source 2 true)
+      (let [inner (sequence-position-type ctx source 0)]
+        (if (= operator 'clojure.core/ffirst)
+          (or (checked-sequence-position ctx arg "ffirst" inner 0) t/unknown)
+          (if-let [bad (unsupported-sequence-member ctx (eff ctx inner))]
+            (do (report! ctx arg "TSP2345" (str "nfirst cannot sequence " (t/show bad))) t/unknown)
+            (sequence-tail ctx inner 1 true)))))))
 
 (defn- checked-entry-position [ctx node label input index]
   (let [env (:env ctx)
@@ -14931,6 +14954,7 @@
                                '[clojure.core/last clojure.core/next clojure.core/first])
                      (last-sequence-result ctx node (first args))
                      t/unknown)
+    :composed-sequence (composed-sequence-result ctx (or (first arg-nodes) node) operator (first args))
     :sequence-position (let [index (:index descriptor)]
                          (or (checked-sequence-position ctx node (name (sequence-position-var index)) (first args) index)
                              t/unknown))
@@ -15542,14 +15566,12 @@
 (defmethod special 'val [ctx node _]
   (entry-access ctx node 'val 1))
 
-(defmethod special 'ffirst [ctx node _]
-  (if-let [source (unary-sequence-source ctx node 'ffirst)]
-    (if (= t/never source)
-      t/never
-      (or (checked-sequence-position ctx (first (args-of node)) "ffirst"
-                                     (sequence-position-type ctx source 0) 0)
-          t/unknown))
-    t/unknown))
+(doseq [operator (keys composed-sequence-readers)
+        :let [head (symbol (name operator))]]
+  (defmethod special head [ctx node _]
+    (if-let [source (unary-sequence-source ctx node head)]
+      (composed-sequence-result ctx (first (args-of node)) operator source)
+      t/unknown)))
 
 (defmethod special 'rand-nth [ctx node _]
   (if-let [source (unary-sequence-source ctx node 'rand-nth)]

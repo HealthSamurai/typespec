@@ -119,6 +119,34 @@
                source-coverage)))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 
+(deftest bad-string-escapes-leave-a-partial-report-and-recover-after-an-edit
+  (let [root (.toFile (Files/createTempDirectory "typespec-string-escape" (make-array FileAttribute 0)))
+        broken (io/file root "src/broken.clj")
+        other (io/file root "src/other.clj")
+        run (fn [incremental?]
+              (let [status (volatile! nil)
+                    output (with-out-str
+                             (vreset! status (#'main/check-cli root ["src"] {:json true}
+                                                              {:incremental incremental?} nil)))]
+                [@status (json/read-str output :key-fn keyword)]))]
+    (try
+      (io/make-parents broken)
+      (spit other "(ns other)\n(inc \"oops\")")
+      (spit broken "(ns broken)\n(def s \"bad\\q\")")
+      (doseq [incremental? [false true]]
+        (let [[exit {:keys [diagnostics source-coverage]}] (run incremental?)]
+          (is (= 1 exit))
+          (is (= [["TSP9005" [2 8]] ["TSP2345" [2 6]]]
+                 (mapv (juxt :code #(get-in % [:range :start])) diagnostics)))
+          (is (= ["partial" 2 1 ["src/other.clj"]]
+                 ((juxt :status :found :read :files) source-coverage)))
+          (is (= [2 8] (get-in source-coverage [:gaps 0 :range :start])))))
+      (spit broken "(ns broken)\n(def s \"good\\n\")")
+      (spit other "(ns other)\n(inc 1)")
+      (let [[exit {:keys [diagnostics source-coverage]}] (run true)]
+        (is (= [0 [] "complete" 2] [exit diagnostics (:status source-coverage) (:read source-coverage)])))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest check-reports-malformed-utf8-and-keeps-valid-source-inputs
   (let [root (.toFile (Files/createTempDirectory "typespec-source-encoding" (make-array FileAttribute 0)))
         valid (io/file root "src/valid.clj")

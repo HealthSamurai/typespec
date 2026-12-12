@@ -236,6 +236,15 @@
               (neg? (.indexOf line (int \")))
               (neg? (.indexOf line (int \return)))))))
 
+(defn- located-reader-exception [e row col]
+  (let [{:keys [type line] :as data} (ex-data e)]
+    (if (= :reader-exception type)
+      (ex-info (ex-message e)
+               (assoc data ::reader-error true
+                      :row (or (:row data) line row) :col (or (:col data) col))
+               e)
+      e)))
+
 (defn- string-node-value [^StringNode node opts]
   (let [lines (.-lines node)]
     ;; The parser already splits literal line breaks. Plain lines require
@@ -246,7 +255,12 @@
               (when (unescaped-line? line) line))
             (when (every? unescaped-line? lines)
               (str/join "\n" lines))))
-        (n/sexpr node opts))))
+        ;; String escapes are decoded during conversion, after the reader
+        ;; has already returned a complete tree.
+        (try (n/sexpr node opts)
+             (catch clojure.lang.ExceptionInfo e
+               (let [{:keys [row col]} (meta node)]
+                 (throw (located-reader-exception e row col))))))))
 
 (defn- source-symbol [opts sym]
   ;; Share the immutable name only. Each occurrence keeps its own position,
@@ -566,10 +580,8 @@
   (let [i (int c)]
     (or (<= 65 i 90) (<= 97 i 122) (= i 95))))
 
-(defn- read-word [input]
-  (let [row (rt/get-line-number input)
-        col (rt/get-column-number input)
-        token (reader/read-until input reader/whitespace-or-boundary?)
+(defn- read-word [input row col]
+  (let [token (reader/read-until input reader/whitespace-or-boundary?)
         value (reader/read-symbol token)
         ;; A quote or colon continues a symbol, but starts a new form
         ;; after a literal such as true, false or nil.
@@ -581,6 +593,14 @@
     (with-meta (n/token-node (if suffix? (reader/read-symbol full) value) full)
       (syntax/->Position (shared-row row) col
                          (shared-row (rt/get-line-number input)) (rt/get-column-number input)))))
+
+(defn- read-source-form [input character]
+  (let [row (rt/get-line-number input)
+        col (rt/get-column-number input)]
+    (try
+      (if (word-start? character) (read-word input row col) (p/parse input))
+      (catch clojure.lang.ExceptionInfo e
+        (throw (located-reader-exception e row col))))))
 
 (defn- read-source-nodes [input close ^longs checkpoints]
   ;; Ordinary collections need no printable separators. Let rewrite-clj
@@ -603,7 +623,7 @@
                      \( (read-collection input \) n/list-node checkpoints)
                      \[ (read-collection input \] n/vector-node checkpoints)
                      \{ (read-collection input \} n/map-node checkpoints)
-                     (if (word-start? character) (read-word input) (p/parse input)))]
+                     (read-source-form input character))]
           (recur (if (skip-tags (n/tag node)) forms (conj! forms node))))))))
 
 (defn- read-whole-forms [input]
@@ -627,8 +647,13 @@
                     (read-whole-forms (reader/string-reader src))
                     (catch clojure.lang.ExceptionInfo original
                       (cancellation/rethrow-if-canceled! original)
-                      (throw (ex-info (ex-message original)
-                                      (assoc (ex-data original) ::reader-error true) original))))))]
+                      ;; Keep the full reader's error, borrowing the failing
+                      ;; form's start only for the same unlocated failure.
+                      (let [site (when (= (ex-message original) (ex-message e))
+                                   (select-keys (ex-data e) [:row :col]))]
+                        (throw (ex-info (ex-message original)
+                                        (assoc (merge site (ex-data original)) ::reader-error true)
+                                        original)))))))]
     (source-nodes file nodes)))
 
 (defn- ends-before? [node position]

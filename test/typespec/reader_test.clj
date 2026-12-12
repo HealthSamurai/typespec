@@ -487,3 +487,21 @@
     (is (= 3 (count (:forms file))))
     (is (= 1 (count diagnostics)) (pr-str diagnostics))
     (is (= [6 6 "TSP2345"] ((juxt (comp :row :pos) (comp :col :pos) :code) diagnostic)))))
+
+(deftest invalid-literals-keep-a-source-position-and-a-usable-prefix
+  (let [prefix "(ns sample)\r\n(def ok 1)\r\n"
+        source #(str prefix "  [x " % "]")]
+    (doseq [[bad good] [["invalid/" "valid/name"] ["0xXX" "0xFF"] ["1/0" "1/2"]
+                        ["\\bogus" "\\space"] ["##bad" "##Inf"] ["\"bad\\q\"" "\"ok\\n\""]
+                        ["\"\\u12\"" "\"\\u1234\""] ["\"\\400\"" "\"\\377\""]
+                        ["#(bad/ %)" "#(inc %)"] ["'bad/" "'ok/name"]]]
+      (let [text (source bad)
+            failure (try (parse/parse-string "sample.clj" text)
+                         nil
+                         (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+        (is (= [true 3 6] ((juxt ::parse/reader-error :row :col) failure)) bad)
+        (is (= 2 (count (:forms (parse/recover-prefix "sample.clj" text failure)))) bad)
+        (is (= 3 (count (:forms (parse/parse-string "sample.clj" (source good))))) good)))
+    (let [failure (try (parse/parse-string "sample.clj" (source ":bad/"))
+                       (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (is (= [true 3 11] ((juxt ::parse/reader-error :row :col) failure))))))

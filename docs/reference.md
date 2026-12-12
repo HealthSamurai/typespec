@@ -693,7 +693,9 @@ Both `check` and `watch` report source syntax errors as `TSP9005`
 and unreadable sources as `TSP9006`, then check the remaining files. Files
 with malformed UTF-8 are listed as `invalid-source-encoding`. A literal
 Unicode replacement character in valid UTF-8 is accepted. A syntax
-error can point to a duplicate map key or set member. A baseline comparison
+error can point to a duplicate map key, set member or invalid literal. When
+the reader omits coordinates, the diagnostic uses the start of the failing
+form when available. A baseline comparison
 requires a complete source scan. Configuration read failures produce an
 `error` string in `watch`.
 With OpenJDK's polling WatchService, `watch` adapts the polling interval to

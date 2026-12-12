@@ -3913,3 +3913,15 @@ edits across two documents, including changed definitions, a shadowing
 binding and a reader failure. All replies matched and the workspace report
 was restored on close. Changes to function bodies still require the full
 prefix. All four CLI JSON reports and exit codes were unchanged.
+
+### Editing a function with a fixed primitive contract
+
+ABBA against `8632140`. The last Metabase document was opened with
+`(defn typespec-probe-value {:t/sig '[int? :-> int?]} [x] (inc x))`
+appended to the unsaved buffer. Replacing `(inc x)` with a call to
+`inc` on a string produced the same diagnostic in both JARs and took
+3.210 → 1.091 s. First pull was 6.422 → 6.206 s, unchanged pull
+97 → 107 ms, undo 109 → 112 ms and peak RSS 499 → 455 MiB.
+The standard standalone expression edit in the same document took
+945 → 1034 ms. All decoded messages, four CLI reports and exit codes
+matched. A changed guard or signature still invalidates earlier checks.

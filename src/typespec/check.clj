@@ -26600,6 +26600,7 @@
   (and (pos? depth) (empty? (:directives form)) (empty? (:meta form))
        (case (:op form)
          (:str :kw :num :bool :nil) true
+         :sym (contains? (:locals ctx) (:val form))
          (:map :vector :set) (every? #(standalone-expression? ctx % (dec depth)) (:children form))
          :list (let [[head & args] (:children form)
                      op (stable-proof-head ctx form)]
@@ -26611,6 +26612,32 @@
                       (every? #(standalone-expression? ctx % (dec depth)) args)))
          false)))
 
+(defn- fixed-editor-signature [{:keys [env file] :as ctx} form]
+  ;; A checked body still produces local errors. Its callers observe
+  ;; the declared primitive return unless it exports an additional proof.
+  (when (and (= :list (:op form))
+             (#{'clojure.core/defn 'clojure.core/defn-} (stable-proof-head ctx form)))
+    (let [[_ name-node] (:children form)
+          name (:val name-node)
+          sym (when (simple-symbol? name) (symbol (str (:ns file)) (str name)))
+          entry (get (:vars env) sym)
+          [{:keys [params body]} & more] (get-in entry [:parts :arities])
+          expression (first body)
+          args (:children params)]
+      (when (and (identical? form (:definition entry)) (:complete? entry)
+                 (#{:sig :fdef} (:source entry)) (not (dynamic-definition? entry))
+                 (stable-proof-var? env sym) (= 1 (get (:root-definitions env) sym))
+                 (= 1 (count (get-in entry [:type :arities])))
+                 (= :prim (get-in entry [:type :arities 0 :ret :t]))
+                 (empty? more) (= 1 (count body)) (identical? expression (peek (:children form)))
+                 (every? #(and (= :sym (:op %)) (not= '& (:val %))) args)
+                 (not (get (:normal-guards env) sym)) (not (guard-candidate env [sym entry])))
+        (let [local (assoc ctx :locals (zipmap (map :val args) (repeat t/unknown)))]
+          (when (and (standalone-expression? local expression 24)
+                     (not (#{'assoc 'dissoc '->} (builtin-head local expression))))
+            {:contract (:type entry) :header (pop (:children form))
+             :start (select-keys (:pos form) [:row :col])}))))))
+
 (defn- editor-declarations [env file]
   (let [ctx {:env env :file file :locals {}}]
     (update file :forms
@@ -26618,7 +26645,7 @@
               (loop [forms forms]
                 (if (and (seq forms) (standalone-expression? ctx (peek forms) 24))
                   (recur (pop forms))
-                  forms))))))
+                  (mapv #(or (fixed-editor-signature ctx %) %) forms)))))))
 
 (defn- check-document-last! [files env opts-for {:keys [key source previous result]}]
   ;; Only the selected source is omitted from key. Compare its original

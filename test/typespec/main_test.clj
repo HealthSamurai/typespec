@@ -2505,3 +2505,42 @@
           (is (= [["src/z.clj" "TSP2345"]] (pull (str base "(inc 2)"))))
           (is (= 64 (count @checked)))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest fixed-function-body-edits-recheck-the-definition-and-protect-caller-proofs
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-signature" (make-array FileAttribute 0))))
+        caller (io/file root "src/a.clj")
+        target (io/file root "src/z.clj")
+        path (.getPath target)
+        opts (#'main/session-opts {::main/diagnostic-cache (atom nil) ::main/diagnostic-path path
+                                  ::main/capture-sources true ::check/diagnostics-only true})
+        checked (atom [])
+        run @#'check/check-files-parallel!
+        pull (fn [ret body]
+               (reset! checked [])
+               (spit target (str "(ns z)\n(defn value {:t/sig '[int? :-> " ret "]} [x] " body ")"))
+               (let [actual (:diagnostics (main/run-check root nil opts))
+                     expected (:diagnostics (main/run-check root nil {::check/diagnostics-only true}))]
+                 (is (= expected actual))
+                 (mapv (juxt :file :code) actual)))]
+    (try
+      (io/make-parents caller)
+      (spit caller "(ns a (:require [z :as z])) (inc (z/value 1))")
+      (doseq [i (range 62)]
+        (spit (io/file root (str "src/m" i ".clj")) (str "(ns m" i ")")))
+      (with-redefs-fn {#'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (constantly [])
+                       #'check/check-files-parallel! (fn [files env opts-for]
+                                                      (swap! checked into (map :file files))
+                                                      (run files env opts-for))}
+        (fn []
+          (is (empty? (pull "int?" "(inc x)")))
+          (is (= 64 (count @checked)))
+          (is (= [["src/z.clj" "TSP2322"]] (pull "int?" "(str x)")))
+          (when (> (.availableProcessors (Runtime/getRuntime)) 1)
+            (is (= [path] @checked)))
+          (is (= [["src/a.clj" "TSP2345"]] (pull "string?" "(str x)")))
+          (is (= 64 (count @checked)))
+          (is (= [["src/a.clj" "TSP2345"]] (pull "boolean?" "(some? x)")))
+          (is (= [["src/a.clj" "TSP2345"]] (pull "boolean?" "(nil? x)")))
+          (is (= 64 (count @checked)))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))

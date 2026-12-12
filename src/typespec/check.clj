@@ -814,18 +814,32 @@
          (t/sub? env expected actual)
          (not (t/sub? env actual expected)))))
 
+;; Identity (including under shadowing) is the same as for an ordinary
+;; Object binding ID. Keep lexical evidence independent of flow joins.
+(deftype LocatedBinding [pos path])
+
 (defn- nullable-binding-details [ctx local]
-  (let [{:keys [pos path]} (get (::sequence-bindings ctx) (get (:binding-ids ctx) local))
-        path (or path (get-in ctx [:projections local :path]))]
-    (when (seq path)
-      (let [step (peek path)
-            ;; Keep internal selectors out of public diagnostic paths.
-            public (mapv #(if (and (map? %) (contains? % :seq-index)) (:seq-index %) %) path)]
-        (cond-> {}
-          (every? #(or (ident? %) (string? %) (number? %) (boolean? %) (nil? %)) public)
-          (assoc :binding-path public)
-          pos (assoc :related [{:file (:file (:file ctx)) :pos pos
-                                :message (str "destructured from sequence index " (:seq-index step))}]))))))
+  (let [id (get (:binding-ids ctx) local)
+        ^LocatedBinding binding (when (instance? LocatedBinding id) id)
+        path (or (when binding (.-path binding)) (get-in ctx [:projections local :path]))
+        step (peek path)
+        ;; Keep internal selectors out of public diagnostic paths.
+        public (when (seq path)
+                 (mapv #(if (and (map? %) (contains? % :seq-index)) (:seq-index %) %) path))
+        valid? (and public (every? #(or (ident? %) (string? %) (number? %) (boolean? %) (nil? %)) public))
+        message (when binding
+                  (cond
+                    (and (map? step) (:seq-index step)) (str "destructured from sequence index " (:seq-index step))
+                    valid? (str "bound from " (pr-str public))
+                    (and (nil? (.-path binding)) (:strict-nil (:opts ctx)))
+                    "a Java type hint does not exclude nil"))]
+    (cond-> {}
+      valid? (assoc :binding-path public)
+      message (assoc :related [{:file (:file (:file ctx)) :pos (.-pos binding) :message message}]))))
+
+(defn- report-nullable-local! [ctx node message]
+  (report! ctx node "TSP2531" message
+           (if (= :sym (:op node)) (nullable-binding-details ctx (:val node)) {})))
 
 (defn- raw-problems
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
@@ -928,7 +942,7 @@
 
 ;; ---- locals and narrowing ----
 
-(defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration]}]
+(defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration binding-path]}]
   (when (and *reference-sites* declaration (selected-editor-node? ctx declaration))
     (vswap! *reference-sites* update :targets conj [:local sym (get-in ctx [:file :file]) (:pos declaration)]))
   (let [ty (if (and (= :ref (:t ty)) (:pos declaration) (not (t/unknown-source ty))
@@ -941,11 +955,15 @@
         hints (or (:hinted ctx) #{})
         classes (:compiler-local-classes ctx)
         parameters (or (:params ctx) #{})
+        id (if (and (:pos declaration)
+                    (or (seq binding-path) (and hinted (:platform ty) (env/tag-node declaration))))
+             (LocatedBinding. (:pos declaration) binding-path)
+             (Object.))
         bound (cond-> (-> (transient (or ctx {}))
                           (assoc! :locals locals)
                           (assoc! :hinted (if hinted (conj hints sym) (disj hints sym)))
                           (assoc! :params (if param (conj parameters sym) (disj parameters sym)))
-                          (assoc! :binding-ids (assoc (:binding-ids ctx) sym (Object.))))
+                          (assoc! :binding-ids (assoc (:binding-ids ctx) sym id)))
                 (or why (contains? reasons sym))
                 (assoc! :why (if why (assoc reasons sym why) (dissoc reasons sym)))
                 (or compiler-class (contains? classes sym))
@@ -4128,7 +4146,8 @@
                           :why (when (or (not use-hint?)
                                          (and why (t/nilable? (dissoc env :strict-nil) ty)))
                                  why)
-                          :hinted (boolean h) :compiler-class compiler-class :declaration pattern)
+                          :hinted (boolean h) :compiler-class compiler-class :declaration pattern
+                          :binding-path (when (seq path) path))
               origin (remember-projection (:val pattern) origin path)))
      :map (if (= :alpha11 (destructuring/dialect (get-in ctx [:opts :clojure])))
             (alpha-destructure-map ctx pattern ty why projection)
@@ -4158,13 +4177,7 @@
                        (let [step (cond (every? #(contains? (:items %) i) members) i
                                         sequence-positions? {:seq-index i})
                              slot (when step (project (conj path step)))
-                             bound (bind-pattern ctx p (positional-type ctx ty i position-members) nil slot)
-                             ;; Flow joins may drop a projection. The lexical binding
-                             ;; still identifies the slot until the name is rebound.
-                             bound (if (and slot (:seq-index step) (= :sym (:op p)) (:pos p))
-                                     (assoc-in bound [::sequence-bindings (get-in bound [:binding-ids (:val p)])]
-                                               {:pos (:pos p) :path (:path slot)})
-                                     bound)]
+                             bound (bind-pattern ctx p (positional-type ctx ty i position-members) nil slot)]
                          (recur bound (inc i) more)))))
      ctx)))
 
@@ -9191,8 +9204,8 @@
                                                   (get-in % [:generic-inputs i :nullness]))))
                              candidates)
                      (t/nilable? (:env ctx) (eff ctx type)))]
-    (report! ctx arg "TSP2531"
-             (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))
+    (report-nullable-local! ctx arg
+                            (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))
 
 (defn- boxed-numeric-argument? [class-name]
   (#{:int :double} (t/class->prim class-name)))
@@ -10614,11 +10627,12 @@
 
 (defn- check-nil-receiver! [ctx target ty]
   (when (t/nilable? (:env ctx) ty)
-    (report! ctx target "TSP2531"
-             (str (if (= :nil (:op target)) "Receiver" (parse/unparse target))
-                  (if (= :nil (:t ty)) " is nil" " may be nil")
-                  (when-let [w (or (:null-return (meta ty)) (when (= :sym (:op target)) (get-in ctx [:why (:val target)])))]
-                    (str ": " w))))))
+    (report-nullable-local!
+      ctx target
+      (str (if (= :nil (:op target)) "Receiver" (parse/unparse target))
+           (if (= :nil (:t ty)) " is nil" " may be nil")
+           (when-let [w (or (:null-return (meta ty)) (when (= :sym (:op target)) (get-in ctx [:why (:val target)])))]
+             (str ": " w))))))
 
 (defn- qualified-instance-call [ctx node member cname args]
   (let [[target & arg-nodes] args

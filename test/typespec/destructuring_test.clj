@@ -81,7 +81,31 @@
 (defn full-name {:t/sig '[::row :-> string?]} [{{:keys [name]} :profile}] (subs name 0))")
         issue (first (:diagnostics (check/check-files [file] {})))]
     (is (= "TSP2531" (:code issue)))
+    (is (= "bound from [:profile :name]" (get-in issue [:related 0 :message])))
     (is (= [":profile" ":name"] (:binding-path (main/diag->json issue))))))
+
+(deftest nullable-java-operands-link-to-bindings
+  (let [file (parse/parse-string "sample.clj" "(ns sample (:require [clojure.string :as str]))
+(defn field {:t/sig '[string? :-> any?]} [text]
+  (let [[_ x] (str/split text #\",\" 2)] (.length x)))
+(defn hinted [^String text] (.length text))
+(defn param [^Long n] (Long/toString n))
+(defn safe [^String text ^Long n]
+  (when text (let [[_ x] (str/split text #\",\" 2)] (when x (.length x))))
+  (when n (Long/toString n)))
+(defn shadow [^String text] (let [text (parse-long \"a\")] (.toString text)))")
+        issues (fn [strict?]
+                 (filterv #(= "TSP2531" (:code %))
+                          (:diagnostics (check/check-files [file] {:strict-nil strict?}))))
+        [field hinted param shadow :as strict] (issues true)]
+    (is (= [3 9] (mapv (comp :row :pos) (issues false))))
+    (is (= [3 4 5 9] (mapv (comp :row :pos) strict)))
+    (is (= [1] (:binding-path field)))
+    (is (= [[3 12] [4 23] [5 20]]
+           (mapv #(get-in (main/diag->json %) [:related 0 :range :start]) [field hinted param])))
+    (doseq [issue [hinted param]]
+      (is (= "a Java type hint does not exclude nil" (get-in issue [:related 0 :message]))))
+    (is (nil? (:related shadow)))))
 
 (deftest nullable-sequence-bindings-keep-zero-based-index-and-location
   (let [file (parse/parse-string "sample.clj" "(ns sample (:require [clojure.string :as str]))

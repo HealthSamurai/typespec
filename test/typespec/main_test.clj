@@ -1668,6 +1668,37 @@
     (is (= "string?" (get-in (run (register hover) (constantly {:type "string?"})) [:result :contents :value])))
     (is (.isEmpty outstanding))))
 
+(deftest language-server-cancels-completion-and-serves-the-next-prefix
+  (let [file (.getCanonicalFile (io/file "src/canceled.clj"))
+        uri (str (.toUri (.toPath file)))
+        state {:phase :ready :root "." :documents {(.getPath file) {:snapshot (delay {:text "(: user)"})}}}
+        outstanding (ConcurrentHashMap.)
+        register #(#'lsp/track-request outstanding {:message %})
+        cancel #(register {"jsonrpc" "2.0" "method" "$/cancelRequest" "params" {"id" "keys"}})
+        calls (atom [])
+        query (fn [when-cancel]
+                (let [request (register {"jsonrpc" "2.0" "id" "keys" "method" "textDocument/completion"
+                                         "params" {"textDocument" {"uri" uri}
+                                                   "position" {"line" 0 "character" 2}}})
+                      output (ByteArrayOutputStream.)
+                      complete (fn [& _]
+                                 (swap! calls conj :start)
+                                 (when (= :running when-cancel) (cancel))
+                                 (cancellation/checkpoint!)
+                                 (swap! calls conj :finish)
+                                 [{:label ":name"}])]
+                  (when (= :queued when-cancel) (cancel))
+                  (#'lsp/respond-batch! state {:completion complete} [request] output outstanding)
+                  (is (.isEmpty outstanding))
+                  (json/read-str (last (str/split (.toString output StandardCharsets/UTF_8) #"\r\n\r\n"))
+                                 :key-fn keyword)))]
+    (is (= -32800 (get-in (query :queued) [:error :code])))
+    (is (empty? @calls))
+    (is (= -32800 (get-in (query :running) [:error :code])))
+    (is (= [:start] @calls))
+    (is (= [{:label ":name"}] (:result (query nil))))
+    (is (= [:start :start :finish] @calls))))
+
 (deftest language-server-shares-a-check-until-all-pulls-cancel
   (doseq [cancel-all? [false true]]
     (let [outstanding (ConcurrentHashMap.)

@@ -368,6 +368,10 @@
               (hover-result report)
               (not-empty (into [] (keep (partial location root)) (:definitions report))))))))))
 
+(def ^:private document-methods
+  #{"textDocument/hover" "textDocument/definition" "textDocument/references"
+    "textDocument/documentSymbol" "textDocument/signatureHelp" "textDocument/completion"})
+
 (defn- message-result [state opts message]
   (let [{:strs [id jsonrpc method params]} message
         request? (and (map? message) (contains? message "id"))
@@ -420,8 +424,7 @@
         (= "workspace/symbol" method)
         [state (response id (workspace-result state (:workspace-symbols opts) params))]
 
-        (or (#{"textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"
-               "textDocument/signatureHelp" "textDocument/completion"} method)
+        (or (document-methods method)
             (and (:quickfix? state) (= "textDocument/codeAction" method)))
         [state (response id (document-result state opts method params))]
 
@@ -436,8 +439,8 @@
                    (error-response id code (or (ex-message e) "internal error"))))]))))
 
 (def ^:private cancellable-methods
-  #{"textDocument/diagnostic" "textDocument/hover" "textDocument/definition" "textDocument/references" "textDocument/documentSymbol"
-    "textDocument/signatureHelp" "workspace/diagnostic" "workspace/symbol" "textDocument/codeAction" "codeAction/resolve"})
+  (into document-methods ["textDocument/diagnostic" "workspace/diagnostic" "workspace/symbol"
+                          "textDocument/codeAction" "codeAction/resolve"]))
 
 (defn- track-request [^ConcurrentHashMap outstanding {:keys [message] :as item}]
   (let [{:strs [jsonrpc id method params]} message]

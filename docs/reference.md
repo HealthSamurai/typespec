@@ -831,7 +831,7 @@ expressions have observations and no source gaps remain.
 - Ranges are 1-based with exclusive ends and UTF-16 columns. A diagnostic ID depends on its path, range, code, and message. The `file_sha` on a diagnostic with edits hashes the exact checked file bytes.
 - `type-at --json` can include `refinements` with the test location, branch, field path, narrowed type, and checked or trusted proof. A refinement follows a stable value and its aliases through reachable branches. [Refinement evidence](../features/F251-refinement-evidence.md)
 - `type-path` lists map keys and vector indexes leading to a mismatch in a recursive type or a nested platform-nil mismatch. With an inline literal, the range points to the mismatched value.
-- `related` links to other source ranges. `reasons` lists incomplete checks such as unknown inputs.
+- `related` links to other source ranges. For a map built by a function such as `assoc-in`, a type mismatch can point to the field’s Spec and show the failing path, for example `[:user :id]`. `reasons` lists incomplete checks such as unknown inputs.
 - Apply a fix using the hash from the preview. The command verifies the edit in memory and publishes one file atomically after matching the input source snapshots. It accepts a unique `safe` fix. `review`, `stale`, `not-found`, and `rejected` exit with status 1.
 
 **Sources for agents, in order of trust:**

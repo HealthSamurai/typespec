@@ -24,6 +24,35 @@
             (main/format-diagnostic (assoc diagnostic :related [{:file "schema.json" :schema-pointer "/$defs/Age"
                                                                  :message "declaration"}])))))))
 
+(deftest indirect-field-mismatches-link-to-the-leaf-spec
+  (let [api (parse/parse-string "api.clj"
+                                "(ns api (:require [clojure.spec.alpha :as s]))
+(s/def ::id int?)
+(s/def ::user (s/keys :req-un [::id]))
+(s/def ::state (s/keys :req-un [::user]))
+(s/fdef save :args (s/cat :state ::state))
+(defn save [state] state)")
+        client "(ns client (:require [api :as a]))
+(defn bad {:t/sig '[string? :-> ::a/state]} [id]
+  (assoc-in {} [:user :id] id))
+(defn bad-save {:t/sig '[string? :-> any?]} [id]
+  (a/save (assoc-in {} [:user :id] id)))
+(defn bad-swap {:t/sig '[(t/atom ::a/state) :-> any?]} [state]
+  (swap! state assoc-in [:user :id] \"oops\"))"
+        good (-> client (str/replace "string?" "int?") (str/replace "\"oops\"" "2"))
+        check-client (fn [source opts]
+                       (:diagnostics (check/check-files [api (parse/parse-string "client.clj" source)] opts)))]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [errors (check-client client opts)
+            notes (mapv (comp first :related) errors)]
+        (is (empty? (check-client good opts)))
+        (is (= ["TSP2322" "TSP2345" "TSP2345"] (mapv :code errors)))
+        (is (= (repeat 3 ["api.clj" 2 8])
+               (map (juxt :file (comp :row :pos) (comp :col :pos)) notes)))
+        (is (= (mapv #(str "at [:user :id]: " % " is not assignable to :api/id (int?)")
+                     ["string?" "string?" "\"oops\""])
+               (mapv :message notes)))))))
+
 (deftest editor-queries-pin-safe-edits-to-the-checked-source
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-editor-" (make-array java.nio.file.attribute.FileAttribute 0)))

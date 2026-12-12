@@ -658,6 +658,28 @@
                                 (:length? mismatch)))))
           mismatch)))))
 
+(defn- spec-field-note [ctx actual expected result]
+  ;; Keep the primary message and anchor stable for existing baselines.
+  ;; Only follow unambiguous named fields, never a guessed union branch.
+  (let [env (:env ctx)]
+    (when (and (= :mismatch (:status result))
+               (= :map (:t (t/resolve-t env actual)))
+               (= :map (:t (t/resolve-t env expected))))
+      (when-let [path (:path (t/structural-mismatch-path env actual expected result))]
+        (let [field (fn [type]
+                      (reduce (fn [current key]
+                                (let [m (t/resolve-t env current)]
+                                  (or (get (:req m) key) (get (:opt m) key) (reduced nil))))
+                              type path))
+              contract (field expected)
+              {:keys [file pos]} (when (= :ref (:t contract)) (get-in env [:specs (:name contract)]))]
+          (when (and file pos)
+            (when-let [value (field actual)]
+              (when (= :mismatch (:status (t/sub-result env value contract)))
+                {:file file :pos pos
+                 :message (str "at " (pr-str path) ": " (show-ref ctx value)
+                               " is not assignable to " (show-ref ctx contract))}))))))))
+
 (defn- fresh-field-problems [ctx actual fields]
   (for [[k v] (:req actual)
         :let [expected (get fields k)
@@ -837,7 +859,9 @@
       (if-let [[k opt?] (missing-req ctx actual expected)]
         [["TSP2741" (str "required key " (show-map-key k) " is missing in " (t/show actual)
                          (when opt? " (it is optional there)"))]]
-        [["TSP2345" (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected))]]))))
+        (let [note (spec-field-note ctx actual expected result)]
+          [(cond-> ["TSP2345" (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected))]
+             note (conj {:related [note]}))])))))
 
 (defn- origins-at [origins path]
   (seq (keep (fn [[prefix origin]] (when (= prefix path) origin)) origins)))
@@ -22755,8 +22779,10 @@
         :else (if-let [[k opt?] (missing-req ctx actual expected)]
                 (emit ["TSP2741" (str "the returned map has no required key " k " of " (t/show expected)
                                      (when opt? " (it is optional in the returned map)"))])
-                (emit ["TSP2322" (str "returns " (show-ref ctx actual) ", but the signature says "
-                                     (show-ref ctx expected))]))))))
+                (let [note (spec-field-note ctx actual expected result)]
+                  (emit (cond-> ["TSP2322" (str "returns " (show-ref ctx actual) ", but the signature says "
+                                              (show-ref ctx expected))]
+                          note (conj {:related (into [note] (::return-origins ctx))})))))))))
 
 (defn- implementation-plans [ctx bodies contracts coverage]
   (let [runtime (mapv (fn [{:keys [params]}]

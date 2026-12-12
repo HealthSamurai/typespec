@@ -321,10 +321,10 @@
         diagnostics (check source [])
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 6 "TSP210-01") (map :code diagnostics)))
-    (is (= [:missing-extern-var :missing-extern-var :missing-extern-var :missing-extern-var :missing-extern-var nil]
+    (is (= [:missing-extern-var :missing-extern-var :missing-extern-var :missing-extern-var :missing-extern-var :unresolved-value]
            (mapv :reason sites)))
     (is (= ["library.core/amount" "library.core/amount" "library.core/amount"
-            "library.core/adjust" "library.core/adjust" nil] (mapv :symbol sites)))
+            "library.core/adjust" "library.core/adjust" "missing"] (mapv :symbol sites)))
     (is (= (first sites) (second sites)))
     (is (= 2 (get-in sites [0 :pos :row])))
     (is (= [(last diagnostics)] (check source [library])))
@@ -447,9 +447,9 @@
         diagnostics (check source)
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
-    (is (= (concat (repeat 3 :missing-core-function-signature) [:untyped-parameter nil]) (map :reason sites)))
-    (is (= ["clojure.core/keep" "clojure.core/shuffle" "clojure.core/take-while" "f" nil] (mapv :symbol sites)))
-    (is (= [2 3 4 5 nil] (mapv #(get-in % [:pos :row]) sites)))
+    (is (= (concat (repeat 3 :missing-core-function-signature) [:untyped-parameter :unresolved-value]) (map :reason sites)))
+    (is (= ["clojure.core/keep" "clojure.core/shuffle" "clojure.core/take-while" "f" "missing"] (mapv :symbol sites)))
+    (is (= [2 3 4 5 6] (mapv #(get-in % [:pos :row]) sites)))
     (is (str/includes? (main/format-diagnostic (first diagnostics))
                        "the checker lacks a signature for clojure.core/keep as a function value"))
     (is (empty? (check typed)))))
@@ -1965,3 +1965,23 @@
                                  (:symbol unknown-origin) (get-in unknown-origin [:pos :row])])
                               diagnostics))
             (pr-str diagnostics))))))
+
+(deftest unresolved-values-locate-the-read-but-not-a-join-of-different-reads
+  (let [check (fn [source]
+                (:diagnostics (check/check-files [(parse/parse-string "consumer.clj" source)]
+                                                 {::check/diagnostics-only true})))
+        ds (check "(ns consumer (:refer-clojure :exclude [not-found]) (:require [vendor.dsl :as v]))
+(let [n missing] (inc n) (dec n))
+(v/handle :on-event [topic] (name topic))
+(defn choose [flag] (inc (if flag x y)))
+(inc not-found)")]
+    (is (= (repeat 5 "TSP210-01") (map :code ds)))
+    (is (= [[:unresolved-value "missing" 2 9] [:unresolved-value "missing" 2 9]
+            [:unresolved-value "topic" 3 35] [nil nil nil nil] [:unresolved-value "not-found" 5 6]]
+           (mapv (fn [{:keys [unknown-origin]}]
+                   (let [{:keys [reason symbol pos]} unknown-origin] [reason symbol (:row pos) (:col pos)])) ds))
+        (pr-str ds))
+    (is (empty? (check "(ns consumer)
+(def missing 1)
+(let [n missing] (inc n) (dec n))
+(let [topic :ok] (name topic))")))))

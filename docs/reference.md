@@ -710,7 +710,11 @@ When a conditional returns different shapes, the checker can attribute the
 diagnostic to a shared source if every alternative satisfies the rest of the
 contract. It considers up to four sources and requires exactly one to explain
 the incomplete comparison.
-It reports
+An unresolved unqualified symbol used as a value points back to the
+read (`unresolved-value`). For example, in `(let [n missing] (inc n) (dec n))`
+both warnings point at `missing`. This alone cannot prove the program
+has an unbound symbol. A macro can introduce bindings the checker cannot see.
+The checker reports
 `{"reason":"unknown"}` when it cannot trace one source reliably, for example
 after joining values from different sources.
 

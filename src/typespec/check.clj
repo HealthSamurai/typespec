@@ -25376,15 +25376,27 @@
                  (not= (get-method special head) (get-method special ::none)))
         (unknown-at ctx node t/unknown :missing-core-function-signature resolved)))))
 
-(defn- untyped-external-var [ctx node resolved]
+(defn- untyped-value-read [ctx node resolved]
   (let [written (:val node)
         file (:file ctx)]
-    (if (and (qualified-symbol? resolved)
-             (or (qualified-symbol? written) (contains? (:refers file) written))
-             (let [ns-sym (symbol (namespace resolved))]
-               (and (not= ns-sym (:ns file)) (not (known-ns? ctx ns-sym)))))
+    (cond
+      (and (qualified-symbol? resolved)
+           (or (qualified-symbol? written) (contains? (:refers file) written))
+           (let [ns-sym (symbol (namespace resolved))]
+             (and (not= ns-sym (:ns file)) (not (known-ns? ctx ns-sym)))))
       (unknown-at ctx node t/unknown :missing-extern-var resolved)
-      t/unknown)))
+
+      ;; An unqualified name defaults to clojure.core even when no such
+      ;; Var exists. A macro may introduce a binding we cannot see.
+      (and (simple-symbol? written) (not (contains? (:refers file) written))
+           (not (special-symbol? written))
+           (not (contains? (get-in ctx [:env :ns-defs (:ns file)]) written))
+           (case (namespace resolved)
+             "clojure.core" (not (contains? (core/stdlib-publics 'clojure.core) (symbol (name resolved))))
+             (= (namespace resolved) (str (:ns file)))))
+      (unknown-at ctx node t/unknown :unresolved-value written)
+
+      :else t/unknown)))
 
 (defn- infer* [ctx node]
   (case (:op node)
@@ -25414,7 +25426,7 @@
                                      (when-not private?
                                        (or (untyped-dynamic-var ctx sym t/unknown)
                                            (untyped-source-var ctx sym t/unknown)))
-                                     (untyped-external-var ctx node sym))
+                                     (untyped-value-read ctx node sym))
                            (and (= :fn (:t type)) (:parts entry)
                                 (= 1 (get-in ctx [:env :root-definitions sym]))
                                 (not (dynamic-definition? entry)))

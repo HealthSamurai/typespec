@@ -4282,3 +4282,30 @@ compilation, all nine LSP replies matched for each of three documents.
 For the first and last Metabase files, edit latency was 599 → 591 ms
 and 670 → 726 ms, with RSS 383 → 392 and 447 → 445 MiB. The measured
 allocation savings did not translate to a consistent RSS or speed gain.
+
+### Compiler threads in editor sessions
+
+On Corretto 26, using the same JAR built at `3a3f88b` on both sides,
+`pulls.py` compared three compiler threads with two at 384 MiB using
+Parallel GC. The project used the Metabase benchmark checkout and classpath
+and its own LSP configuration. All nine decoded responses matched in every
+run, including an edit with an invalid call to `inc` and its reversal.
+
+| Document | Peak RSS, MiB | Process CPU, s | First pull, s | After edit, s |
+| --- | ---: | ---: | ---: | ---: |
+| Metabase `xrays/transforms/specs.clj` | 444.6 → 422.4 | 39.44 → 36.02 | 8.331 → 8.418 | 1.381 → 1.209 |
+| data.json `clojure/data/json.clj` | 232.0 → 224.8 | 9.08 → 7.21 | 1.085 → 0.829 | 0.545 → 0.303 |
+
+Use the editor command in the [benchmark instructions](README.md#editor-diagnostics)
+with the same JAR twice, no processor override and
+`--baseline-jvm-arg=-XX:CICompilerCount=3 --candidate-jvm-arg=-XX:CICompilerCount=2 --require-identical`.
+
+A longer trial used the JVM's default compiler count as the control.
+It included nine edits, repeated pulls, hover, signature help and two
+workspace reports. Limiting compilation to two threads reduced peak RSS
+from 543 to 474 MiB on the first Metabase file and from 516 to 483 MiB
+on the last. The last file's first pull took 7.77 → 9.71 s in this trial.
+Host load varied, so startup costs remain uncertain. Limiting the JVM
+to the first compilation tier in a separate six-processor trial increased
+median repeat latency on that file from 91 to 264 ms. The launcher keeps
+tiered compilation and the 384 MiB heap for `lsp`.

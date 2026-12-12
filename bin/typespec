@@ -19,8 +19,12 @@ case ${1-} in
     exec "$java" "-Xmx${TYPESPEC_HEAP:-256m}" -XX:+UseParallelGC -XX:NewRatio=6 \
       -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp "$classpath" typespec.main "$@"
     ;;
+  lsp)
+    # Keep both compilation tiers while limiting native compiler memory.
+    exec "$java" "-Xmx${TYPESPEC_HEAP:-384m}" -XX:+UseParallelGC -XX:CICompilerCount=2 \
+      -cp "$classpath" typespec.main "$@"
+    ;;
   *)
-    # Keep tiered compilation for repeated requests and editor sessions.
     exec "$java" "-Xmx${TYPESPEC_HEAP:-384m}" -XX:+UseParallelGC \
       -cp "$classpath" typespec.main "$@"
     ;;

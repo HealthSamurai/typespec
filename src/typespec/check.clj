@@ -6618,26 +6618,30 @@
                   (when-let [guard (parameter-guard ctx head test (:val value))]
                     (assoc descriptor :index i :guard guard)))))))))))
 
-(defn- parameter-map [ctx sym params body arity]
+(defn- parameter-literal [ctx sym params body arity]
   (let [form (first body)
-        result (:ret arity)]
-    (when (and (= 1 (count body)) (= :map (:op form)) (= :map (:t result))
-               (= (* 2 (count (:req result))) (count (:children form)))
-               (<= 1 (count (:req result)) 8)
+        result (:ret arity)
+        children (:children form)
+        field (case (:op form)
+                :map (when (and (= :map (:t result)) (= (* 2 (count (:req result))) (count children))) :req)
+                :vector (when (and (= :vector (:kind result)) (= (count (:items result)) (count children))) :items)
+                nil)]
+    (when (and field (= 1 (count body)) (<= 1 (count (field result)) 8)
                (empty? (:directives form)) (not (env/tag-node form))
                (stable-proof-var? (:env ctx) sym))
-      (loop [remaining (partition 2 (:children form)), slots []]
+      (loop [remaining (if (= field :items) (map-indexed vector children) (partition 2 children))
+             slots []]
         (if-let [[k value] (first remaining)]
-          (let [key (map-literal-key k)]
-            ;; Qualified keys can impose a spec and recover with its type.
-            (when (and (some? key) (literal-node? k) (not (qualified-keyword? key))
-                       (contains? (:req result) key))
+          ;; Qualified keys can impose a spec and recover with its type.
+          (let [key (if (= field :items) k
+                        (when (literal-node? k) (map-literal-key k)))]
+            (when (and (some? key) (not (qualified-keyword? key)) (contains? (field result) key))
               (if (literal-node? value)
                 (recur (next remaining) slots)
                 (when-let [i (returned-parameter ctx params arity value)]
                   (recur (next remaining) (conj slots [key i]))))))
           (when (seq slots)
-            {:op :parameter-result :guard :map :operator sym
+            {:op :parameter-result :guard :literal :operator sym :field field
              :slots slots :arity (count (:params arity)) :fallback result}))))))
 
 (defn- lookup-operand [ctx params arity node]
@@ -6859,7 +6863,7 @@
                                         projection (when (and inferred? stable? (= :hints (:source v)) (not rest))
                                                      (or (parameter-result c sym params body a)
                                                          (parameter-lookup c sym params body a)
-                                                         (parameter-map c sym params body a)))
+                                                         (parameter-literal c sym params body a)))
                                         guarded-result
                                         (when (and shape-candidate? (= :hints (:source v))
                                                    (= :sym (:op param)) (= 1 (count body))
@@ -15619,13 +15623,14 @@
 
 (declare ^:private partition-by-result ^:private shuffle-result ^:private flattened-sequence)
 
-(defn- parameter-map-return [{:keys [arity slots fallback]} args]
+(defn- parameter-literal-return [ctx {:keys [arity field slots fallback]} args]
   (if (= arity (count args))
     (let [fields (reduce (fn [fields [k i]] (assoc fields k (dissoc (nth args i) :fresh)))
-                         (:req fallback) slots)]
+                         (field fallback) slots)]
       ;; Repeated fields can double the expanded type at every nested call.
       (if (<= (bounded-count (inc map-path-budget) (tree-seq coll? seq fields)) map-path-budget)
-        (assoc fallback :req fields)
+        (cond-> (assoc fallback field fields)
+          (= field :items) (assoc :of (literal-element-type ctx fields)))
         fallback))
     fallback))
 
@@ -15754,7 +15759,7 @@
                             (::representative-spread? ctx)
                             (not (stable-proof-var? (:env ctx) operator)))
                         (:fallback descriptor)
-                        (= :map (:guard descriptor)) (parameter-map-return descriptor args)
+                        (= :literal (:guard descriptor)) (parameter-literal-return ctx descriptor args)
                         :else
                         (if-let [arg (nth args (:index descriptor) nil)]
                           (let [input (eff ctx arg)

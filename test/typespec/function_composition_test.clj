@@ -1532,3 +1532,43 @@
 (with-redefs [changed (constantly {:value 1})] (inc (:value (changed \"s\"))))
 (inc (:value (*dynamic-box* \"s\")))
 (inc (::value (qualified \"s\")))")))))
+
+(deftest vector-wrappers-preserve-individual-slots-and-element-type
+  (let [lib (parse/parse-string "lib.clj" "(ns lib)
+(defn box [x] [x])
+(defn named [n x] [:ok n x])
+(defn twice [x] [x x])
+(defn flipped [x y] [y x])")
+        app (parse/parse-string "app.clj" "(ns app (:require [lib :as l]))
+(inc (first (l/box 1)))
+(inc (first (l/box \"s\")))
+(inc (first (l/flipped \"s\" 1)))
+(inc (second (l/flipped \"s\" 1)))
+(inc (last (l/twice 1)))
+(inc (last (l/twice nil)))
+(inc ((comp first l/box) 1))
+(inc ((comp first l/box) \"s\"))
+(inc (first (apply l/box [1])))
+(inc (first (apply l/box [nil])))
+(inc (nth ((partial l/named \"s\") 1) 2))
+(inc (nth ((partial l/named 1) \"s\") 2))
+(let [[a b] (l/flipped \"s\" 1)] (inc a))
+(let [[a b] (l/flipped \"s\" 1)] (inc b))
+(mapv inc (l/twice 1))
+(mapv inc (l/twice \"s\"))")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [app lib] {:strict-nil strict?}))]
+        (is (= (mapv #(vector "app.clj" % (if (#{7 11} %) "TSP2531" "TSP2345")) (range 3 18 2))
+               (mapv (juxt :file (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
+(deftest vector-wrappers-skip-unstable-and-transformed-values
+  (is (= (repeat 4 "TSP210-01")
+         (codes (checked "(defn indirect [[x]] [x])
+(defn changed [x] [x])
+(defn ^:dynamic *dynamic-box* [x] [x])
+(defn wide [x] [x x x x x x x x x])
+(inc (first (indirect [\"s\"])))
+(with-redefs [changed (constantly [1])] (inc (first (changed \"s\"))))
+(inc (first (*dynamic-box* \"s\")))
+(inc (first (wide \"s\")))")))))

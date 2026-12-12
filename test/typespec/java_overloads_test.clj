@@ -1090,3 +1090,24 @@
             [8 "TSP2531" "(cond-> x true class) may be nil"]
             [8 "TSP7023" "reflective call, but (cond-> x true class) is known to be Class"]]
            (mapv (juxt (comp :row :pos) :code :message) issues)) (pr-str issues))))
+
+(deftest reflection-follows-the-compiler-class-of-the-threaded-result
+  (let [source "(ns return-hints)
+(defn f [x] (str x \"!\"))
+(defn ^String g [x] (str x \"!\"))
+(defn initial [x] (cond-> (f x) true .length))
+(defn plain [x] (-> x f .length))
+(defn hinted [x] (-> x ^String f .length))
+(defn last-step [x] (->> x ^String f .length))
+(defn nullable [x] (some-> x ^String f .length))
+(defn joined [x] (cond-> x true ^String f true .length))
+(defn unknown-arm [x] (cond-> x true g true .length))
+(defn same-class [^String x c] (cond-> x c g true .length))
+(defn different [^String x] (cond-> x false f true .length))
+(defn builtin [^String x] (cond-> x true (str) true .length))
+(defn last-joined [x] (cond->> x true (str) true .length))
+(defn shadow [^String x str] (cond-> x true ^String str true .length))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "return_hints.clj" source)] {}))]
+    (is (= [[4 true] [5 true] [9 false] [10 false] [12 false] [14 false]]
+           (mapv (juxt (comp :row :pos) (comp boolean :fixes)) issues)) (pr-str issues))
+    (is (every? #(= "TSP7023" (:code %)) issues))))

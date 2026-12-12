@@ -345,7 +345,7 @@ Clojure on the JVM already has a type system — Java's. Typespec uses it fully 
 | unresolved hint or an unproved downcast | `^MissingClass`, `^String` on an unknown binding | `TSP111-01`, `TSP111-02` (opt-in) |
 | useless hint: the type is already known to the compiler | `^String (str x)` | `TSP7026` (hint) |
 
-**Hint fixes.** `TSP7023` can suggest a receiver hint. The edit is marked `safe` for a proven non-nil receiver and a single accessible zero-argument method. Other hint edits are marked `review`.
+**Hint fixes.** `TSP7023` can suggest a receiver hint. The edit is marked `safe` for a proven non-nil receiver and a single accessible zero-argument method. Other hint edits are marked `review`. After a conditional step in `cond->` or `cond->>`, the compiler needs the receiver class on both branches. Typespec omits the edit there because tagging the previous step alone may leave the call reflective.
 
 ### 4.3 Java types from bytecode
 

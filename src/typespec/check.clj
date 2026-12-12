@@ -10870,10 +10870,15 @@
                 (report! ctx node "TSP7023"
                          (str "reflective call, but " (parse/unparse target) " is known to be " hint)
                          :severity :warning
-                         :fixes [{:title (str "Add hint ^" hint) :risk (receiver-hint-risk ctx tty (or source-class cname) methods arg-nodes)
-                                  :edits [{:range {:start [(:row (:pos target)) (:col (:pos target))]
-                                                   :end [(:row (:pos target)) (:col (:pos target))]}
-                                           :text (str "^" hint " ")}]}])))))
+                         ;; An edit on one branch of a cond-> expansion cannot
+                         ;; establish the compiler class of the joined receiver.
+                         (if (::conditional-result (::parse/display-form target))
+                           {}
+                           {:fixes [{:title (str "Add hint ^" hint)
+                                     :risk (receiver-hint-risk ctx tty (or source-class cname) methods arg-nodes)
+                                     :edits [{:range {:start [(:row (:pos target)) (:col (:pos target))]
+                                                      :end [(:row (:pos target)) (:col (:pos target))]}
+                                              :text (str "^" hint " ")}]}]}))))))
         (java-call (assoc ctx :java-direct? direct?)
                    node member-node cname mname false arg-nodes field-fallback
                    {:receiver tty :overloads overloads :source-class source-class})))))
@@ -12877,7 +12882,7 @@
             (let [step (first steps)
                   display (threaded-input-form node x (+ 2 n))
                   hinted? (if (and (pos? n) (= :sym (:op prev)))
-                            (compiler-hinted-var-return? ctx prev)
+                            (or (env/tag-node prev) (compiler-hinted-var-return? ctx prev))
                             (compiler-knows? ctx prev))]
               (recur (threaded-step ctx step first? prev display in hinted?)
                      step (rest steps) maybe-nil? (inc n)))))))))
@@ -13029,6 +13034,17 @@
       (do (report! ctx node "TSP2554" "as-> requires a value and a binding form")
           t/unknown))))
 
+(defn- conditional-step-class [ctx step]
+  ;; The accumulator supplies one additional argument to the step.
+  (if-let [tag (env/tag-node step)]
+    (env/hint-class (:file ctx) tag)
+    (let [head (if (= :list (:op step)) (first (:children step)) step)
+          argc (if (= :list (:op step)) (count (:children step)) 1)]
+      (case (guard-symbol ctx head)
+        (clojure.core/str clojure.core/subs clojure.core/name clojure.core/format) "java.lang.String"
+        clojure.core/class "java.lang.Class"
+        (compiler-call-return-class ctx head argc)))))
+
 (defn- conditional-thread [ctx node first?]
   (let [[x & clauses] (args-of node)
         source-local (plain-local ctx x)
@@ -13036,20 +13052,28 @@
     (if (or (nil? x) (odd? (count clauses)))
       (do (report! ctx node "TSP2554" "conditional threading requires a value followed by test/step pairs")
           t/unknown)
-      (loop [ty initial, previous x, hinted? (compiler-knows? ctx x), pairs (seq (partition 2 clauses)), size 2]
+      (loop [ty initial, previous x, compiler-class (if (= :str (:op x)) "java.lang.String" (compiler-value-class ctx x))
+             pairs (seq (partition 2 clauses)), size 2]
         (if (and pairs (not= t/never ty))
           (let [[[test step] & more] pairs
                 [on off] (condition-contexts ctx test)
                 ;; Before any step can run, the accumulator still aliases the original local.
                 input (fn [branch] (or (when (identical? previous x) (get-in branch [:locals source-local])) ty))
                 executed (if on
-                           (threaded-step on step first? previous (threaded-input-form node x size) (input on) hinted?)
+                           (threaded-step on step first? previous
+                                          (cond-> (threaded-input-form node x size)
+                                            (> size 2) (assoc ::conditional-result true))
+                                          (input on)
+                                          (if (= size 2) (compiler-knows? ctx x) compiler-class))
                            t/never)
                 joined (t/union executed (if off (input off) t/never))]
             ;; Bound the number of shapes produced by independent optional steps.
             (recur (if (> (count (:types joined)) 32) t/unknown joined)
                    (if on step previous)
-                   (if on (and (not off) (compiler-knows? on step)) hinted?)
+                   ;; The compiler sees both arms of the generated if, even
+                   ;; when flow analysis proves the test always succeeds.
+                   (when (and compiler-class (= compiler-class (conditional-step-class ctx step)))
+                     compiler-class)
                    (seq more) (+ size 2)))
           ty)))))
 

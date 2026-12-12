@@ -3865,3 +3865,21 @@ document, 120 to 108 ms for the last and 19 to 17 ms for data.json.
 Median peak RSS stayed within 9 MiB. All decoded replies and the four
 CLI reports matched. This digest is local to the running editor process.
 Persistent incremental keys and baseline hashes are unchanged.
+
+### Undo and redo with a validated document history
+
+Compared with `e4ac37c`, using the same Corretto 26 setup and ABBA order.
+All replies from both JARs matched.
+
+| Document | New edit (ms) | Undo (ms) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: |
+| Metabase actions/actions.clj | 896 → 1009 | 819 → 84 | 408 → 397 |
+| Metabase xrays/transforms/specs.clj | 3279 → 3175 | 2758 → 92 | 519 → 495 |
+| data.json | 267 → 228 | 193 → 29 | 244 → 246 |
+
+A separate sequence compared ten documents against workspace diagnostics
+and exercised edit, undo, redo and undo on four of them. The final
+workspace report matched the original. A previous workspace pull alone
+does not populate the document history, so the first undo after switching
+files can still need a full check. Both nil modes of each CLI corpus
+matched byte for byte, including exit status.

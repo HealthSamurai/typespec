@@ -2393,3 +2393,66 @@
         (is (not= k (key-for [a {:file "src/β.cljx" :sha256 "yz"}])))
         (is (nil? (key-for [a (dissoc b :sha256)])))
         (is (nil? (key-for [(assoc a :file (str/join (repeat 65536 "a")))])))))))
+
+(deftest undo-restores-only-a-matching-document-and-checks-workspace-again
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-undo" (make-array FileAttribute 0))))
+        file (io/file root "src/a.clj")
+        provider (io/file root "src/z.clj")
+        path (.getPath file)
+        server (with-redefs [lsp/serve! (fn [_ _ opts] opts)]
+                 (#'main/lsp! root nil {} true nil nil))
+        calls (atom 0)
+        check-files check/check-files
+        cp (atom ["one"])
+        pull #(mapv :code ((:diagnostics-for server) path root {}))]
+    (try
+      (io/make-parents file)
+      (spit file "(ns a (:require [z :as z])) (inc (z/value))")
+      (spit provider "(ns z) (defn value [] 1) (inc :bad)")
+      (doseq [i (range 31)]
+        (spit (io/file root (str "src/m" i ".clj")) (str "(ns m" i ")")))
+      (with-redefs-fn {#'incremental/cache-classloader? (constantly true)
+                       #'incremental/classpath-inputs (fn [] @cp)
+                       #'check/check-files (fn [files opts]
+                                             (swap! calls inc)
+                                             (check-files files opts))}
+        (fn []
+          (is (empty? (pull)))
+          (spit provider "(ns z) (defn value [] :x) (inc :bad)")
+          (is (= ["TSP2345"] (pull)))
+          (spit provider "(ns z) (defn value [] 1) (inc :bad)")
+          (is (empty? (pull)))
+          (is (= 2 @calls))
+          (spit provider "(ns z) (defn value [] :x) (inc :bad)")
+          (is (= ["TSP2345"] (pull)))
+          (is (= 2 @calls))
+          (spit provider "(ns z) (defn value [] 1) (inc :bad)")
+          (reset! cp ["two"])
+          (is (empty? (pull)))
+          (is (= 3 @calls))
+          (is (= ["src/z.clj"] (mapv :file ((:diagnostics server) root {}))))
+          (is (= 4 @calls))))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest undo-history-is-bounded-and-revalidates-document-links
+  (let [attrs (make-array FileAttribute 0)
+        root (.toRealPath (Files/createTempDirectory "typespec-undo-links" attrs)
+                          (make-array java.nio.file.LinkOption 0))
+        path (.resolve root "a.clj")
+        alias (.resolve root "z.clj")
+        issue {:file "a.clj" :message "bad"}
+        report {:diagnostics [issue (assoc issue :file "z.clj")]}
+        entries (reduce #(#'main/remember-document %1 (str path) "a.clj" {:key %2 :report report})
+                        nil (range 8))
+        restore #(#'main/restored-document (.toFile root) (str path) % nil entries)]
+    (try
+      (is (= 4 (count entries)))
+      (is (nil? (restore 3)))
+      (is (= {:diagnostics [issue]} (restore 4)))
+      (is (nil? (#'main/remember-document nil (str path) "a.clj"
+                                           {:report {:diagnostics (repeat 257 issue)}})))
+      (when (.supportsFileAttributeView (Files/getFileStore root) "posix")
+        (spit (.toFile path) "(inc :bad)")
+        (Files/createSymbolicLink alias path attrs)
+        (is (nil? (restore 4))))
+      (finally (doseq [p [alias path root]] (Files/deleteIfExists p))))))

@@ -426,6 +426,32 @@
                 (when (< limit (count files)) limit)))))))
     (catch IOException _ nil)))
 
+(defn- remember-document [history path relative {:keys [key report limit]}]
+  ;; Keep only this document's diagnostics for undo. Other file names
+  ;; are needed to detect links that now refer to the requested document.
+  (let [diagnostics (:diagnostics report)
+        selected (into [] (comp (filter #(= relative (:file %))) (take 257)) diagnostics)]
+    (when (and (<= (count selected) 256)
+               (<= (reduce + 0 (map #(count (:message %)) selected)) 131072))
+      (let [others (disj (into #{} (map :file) diagnostics) relative)]
+        (when (<= (count others) 2048)
+          (into [{:key key :path path :limit limit :others others :diagnostics selected}]
+                (comp (remove #(= key (:key %))) (take 3)) history))))))
+
+(defn- restored-document [root path key limit history]
+  (when-let [entry (some #(when (and (= path (:path %)) (= key (:key %))) %) history)]
+    (when (or (nil? (:limit entry)) (and limit (<= limit (:limit entry))))
+      ;; A previously unselected diagnostic can belong to the document
+      ;; after a symlink is retargeted to identical bytes. Recheck in full.
+      (try
+        (when-not (some (fn [file]
+                          (cancellation/checkpoint!)
+                          (and (string? file) (not (str/starts-with? file "classpath:"))
+                               (= path (.getCanonicalPath (local-file root file)))))
+                        (:others entry))
+          {:diagnostics (:diagnostics entry)})
+        (catch IOException _ nil)))))
+
 (defn- check-project* [root paths cfg snapshot-mode session-cache classpath-prefetch]
   (cancellation/checkpoint!)
   (let [snapshot? (some? snapshot-mode)
@@ -527,9 +553,9 @@
                                (not (effects/active? files cfg)))
                       (when-let [key (incremental/diagnostic-session-key root inputs cache-opts contracts classpath-prefetch)]
                         [key location]))
-        saved (when session-key
-                (let [entry @session-cache]
-                  (when (= session-key (:key entry)) entry)))
+        previous-report (when session-key @session-cache)
+        saved (when (and session-key (= session-key (:key previous-report))) previous-report)
+        document-pull? (and session-key diagnostic-cache diagnostic-path (not snapshot?))
         ;; A second pull beyond the cached prefix fills the entire project,
         ;; so walking through documents cannot cause a check per document.
         limit (when (and diagnostic-cache diagnostic-path (not incremental?)
@@ -540,7 +566,9 @@
         diagnostic-limit (when-not saved limit)
         report (or report (when (or (nil? (:limit saved))
                                     (and limit (<= limit (:limit saved))))
-                            (:report saved)))]
+                            (:report saved))
+                   (when (and document-pull? (not saved))
+                     (restored-document root diagnostic-path session-key limit (:history previous-report))))]
     (cancellation/checkpoint!)
     (if report
       (assoc report :source-coverage (source-coverage rel sources sources @scan-gaps nil nil))
@@ -647,8 +675,11 @@
                               (select-keys result (cond signature-cache [::signature]
                                                         completion-cache [::completion-fields]
                                                         :else [:diagnostics])))]
-            (reset! session-cache (cond-> {:key session-key :report report}
-                                    diagnostic-limit (assoc :limit diagnostic-limit)))))
+            (let [entry (cond-> {:key session-key :report report}
+                          diagnostic-limit (assoc :limit diagnostic-limit))
+                  history (when document-pull?
+                            (remember-document (:history previous-report) diagnostic-path (rel diagnostic-path) entry))]
+              (reset! session-cache (cond-> entry history (assoc :history history))))))
         (when cache-result
           (incremental/publish-cache!
            cache

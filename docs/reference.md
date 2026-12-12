@@ -921,7 +921,11 @@ Adjacent diagnostic pulls already in the request queue share one project
 check before the next buffer change. The server can also reuse the last
 diagnostics in memory across separate pulls. It rechecks the contents of
 open buffers and saved files, project settings, dependency sources, external
-contracts and classpath inputs before reuse. It skips this cache for source
+contracts and classpath inputs before reuse. For undo and redo, the server
+keeps up to four recent single-document reports, with at most 256 diagnostics
+each. It matches the whole project and checks for path aliases before
+restoring one. Workspace and related-document requests never use this
+document history. The server skips this cache for source
 scan or read failures, effect analysis, unsupported class loaders and checks
 using the incremental disk cache. Canceled queued
 requests skip analysis. Running requests stop at the next checkpoint when

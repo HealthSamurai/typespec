@@ -65,8 +65,10 @@ Save the example as `src/app/patients.clj` and run the command from its project 
 ```
 $ java -jar /path/to/typespec.jar check src
 src/app/patients.clj:15:3  TSP210-01  compatibility not checked: t/unknown to (s/nilable ::patient) (unknown)  [warning]
+  note  src/app/patients.clj:5:8  spec :app.patients/db checks map? but leaves the value type unknown
 src/app/patients.clj:21:8  TSP8001  case is not exhaustive: "inactive" is not handled
 src/app/patients.clj:22:24  TSP2531  name may be nil: :patient/name is optional in ::patient
+  note  src/app/patients.clj:20:33  bound from [:patient/name]
 src/app/patients.clj:25:13  TSP2531  (find-patient db 42) may be nil: find-patient returns (s/nilable ::patient)
 src/app/patients.clj:25:27  TSP210-01  compatibility not checked: t/unknown to ::db (map?) (unknown)  [warning]
   note  src/app/patients.clj:24:20  parameter db has no type
@@ -76,10 +78,13 @@ src/app/patients.clj:25:30  TSP2345  42 is not assignable to :patient/id (string
 Sources complete. Found 1, read 1.
 Files read.
   src/app/patients.clj
-Unknown types. 2 diagnostic(s), 1 known origin(s), 1 diagnostic(s) with unknown origin.
+Unknown types. 2 diagnostic(s), 2 known origin(s), 0 diagnostic(s) with unknown origin.
+Known causes of unknown types.
+  missing-map-value-type  1 diagnostic(s) from 1 origin(s).
+  untyped-parameter  1 diagnostic(s) from 1 origin(s).
 ```
 
-Typespec reads the signatures from `s/fdef` and infers the return type of `greet-first` from its body. The note points to the untyped `db` parameter.
+Typespec reads the signatures from `s/fdef` and infers the return type of `greet-first` from its body. The first note points to `::db`. If the map stores patients by ID, define `(s/def ::db (s/map-of :patient/id ::patient))` after the patient spec. The other source of `t/unknown` is the `db` parameter of `greet-first`, which needs its own signature.
 
 ## Try it
 

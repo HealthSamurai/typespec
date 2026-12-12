@@ -707,6 +707,10 @@ numeric step in `get-in` reads a key from an open map.
 receiver into the callback. For a plain `map?` receiver, the diagnostic can
 point to the receiver's missing key or value type (`missing-map-key-type` or
 `missing-map-value-type`). An `s/map-of` contract can supply both types.
+When a computed lookup with `get` or `get-in` reaches a named Spec
+that declares only `map?`, `missing-map-value-type` can point to the
+declaration, including through aliases and a nilable wrapper. A competing
+unknown default keeps the result unlocated.
 If only one untyped input prevents checking a `merge` or `merge-with`,
 the warning can point to that input. With `(merge {:id 1} x)`, the
 value of `:id` can also point to `x` because it may overwrite the field.

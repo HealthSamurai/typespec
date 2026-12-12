@@ -13917,6 +13917,28 @@
                (set-call-result ctx values key-type not-found)
                (typed-set-call-result ctx member key-type not-found))))))
 
+(defn- untyped-map-spec-result [env source not-found]
+  ;; Follow aliases to the declaration that actually chose map?. A nil
+  ;; branch cannot supply a value. Two different map branches can.
+  (when (#{:ref :union} (:t source))
+    (loop [type source, seen #{}, declaration nil]
+      (case (:t type)
+        :ref (let [k (:name type)]
+               (when-not (contains? seen k)
+                 (recur (get-in env [:specs k :type]) (conj seen k) k)))
+        :union (let [[a b & more] (:types type)]
+                 (when (and b (nil? more))
+                   (cond
+                     (= :nil (:t a)) (recur b seen declaration)
+                     (= :nil (:t b)) (recur a seen declaration))))
+        :prim (when (and declaration (= :map (:name type))
+                         (not (#{:unknown :any} (:t (t/resolve-t env not-found)))))
+                (let [{:keys [file pos]} (get-in env [:specs declaration])]
+                  (when (and file pos)
+                    (t/with-unknown-source t/unknown
+                      {:reason :missing-map-value-type :file file :pos pos :symbol (str declaration)}))))
+        nil))))
+
 (defn- read-map-get [ctx type key-node key-type not-found]
   (if (= :kw (:op key-node))
     (read-key ctx type (:val key-node) key-node not-found t/unknown)
@@ -13935,8 +13957,9 @@
         (and open-map-key (not (#{:unknown :any} (:t (t/resolve-t env not-found)))))
         (unknown-map-key-value ctx key-node (first open-map-key))
 
-        :else (read-map-of ctx source key-type not-found
-                           (when-not (or open-map-key (literal-node? key-node)) key-node))))))
+        :else (or (untyped-map-spec-result env source not-found)
+                  (read-map-of ctx source key-type not-found
+                               (when-not (or open-map-key (literal-node? key-node)) key-node)))))))
 
 (defn- java-map-get-step [ctx member key-type]
   (or (java-map-content-lookup ctx member key-type)
@@ -14201,7 +14224,7 @@
                      (not (#{:any :unknown} (:t (t/resolve-t (:env ctx) not-found)))))
               (unknown-at ctx key fallback reason
                           (when (= :sym (:op key)) (:val key)))
-              fallback))))
+              (or (untyped-map-spec-result (:env ctx) current not-found) fallback)))))
       (if missing? (t/union ty not-found) ty))))
 
 (defn- path-key-nodes [path]

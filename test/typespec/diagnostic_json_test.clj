@@ -2067,3 +2067,27 @@
         (is (= [(param 2 13) (param 3 14) (param 3 14) unknown unknown
                 [:missing-extern "other.lib/input" [6 39]] (param 7 15) unknown (param 9 17)]
                (map (juxt :reason :symbol #(get-in % [:range :start])) (keep :unknown-origin issues))))))))
+
+(deftest computed-lookup-points-to-the-spec-declaring-an-untyped-map
+  (let [schema "(ns store (:require [clojure.spec.alpha :as s]))
+(s/def ::db map?)
+(s/def ::alias ::db)"
+        client "(ns client (:require [store :as a] [clojure.spec.alpha :as s]))
+(defn read-db {:t/sig '[::a/alias string? :-> int?]} [db key] (get db key 0))
+(defn nested {:t/sig '[::a/db string? :-> int?]} [db k] (get-in {:db db} [:db k] 0))
+(defn maybe {:t/sig '[(s/nilable ::a/db) string? :-> int?]} [db k] (get db k 0))"
+        ambiguous "(ns client (:require [store :as a]))
+(defn fallback {:t/sig '[::a/db string? t/unknown :-> int?]} [m k x] (get m k x))"
+        diagnose (fn [source client strict-nil]
+                   (mapv main/diag->json
+                         (:diagnostics (check/check-files [(parse/parse-string "client.clj" client)
+                                                           (parse/parse-string "store.clj" source)]
+                                                          {::check/diagnostics-only true :strict-nil strict-nil}))))]
+    (doseq [strict-nil [false true]]
+      (let [issues (diagnose schema client strict-nil)]
+        (is (= (repeat 3 "TSP210-01") (map :code issues)) (pr-str issues))
+        (is (= (repeat 3 {:reason :missing-map-value-type :file "store.clj" :symbol ":store/db"
+                          :range {:start [2 8] :end [2 12]}})
+               (map :unknown-origin issues)))
+        (is (= [{:reason :unknown}] (map :unknown-origin (diagnose schema ambiguous strict-nil))))
+        (is (empty? (diagnose (str/replace schema "map?" "(s/map-of string? int?)") client strict-nil)))))))

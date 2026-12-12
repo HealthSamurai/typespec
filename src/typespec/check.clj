@@ -24224,15 +24224,14 @@
           t/unknown))))
 
 (defn- check-endpoint-body [ctx head args contract]
-  (let [file (:file ctx)
-        context (macros/malli-type-context (assoc file :defined-symbols (get-in ctx [:env :ns-defs (:ns file)])
-                                                      :locals (set (keys (:locals ctx)))))
+  (let [context (source-malli-context ctx)
         registry (get-in ctx [:env :malli-registries (:registry-def contract)])]
     (if-let [{:keys [params body return-type]} (macros/endpoint-body context contract registry args)]
       (let [body-ctx (reduce (fn [c {:keys [binding type]}]
-                              (record! c binding type)
-                              (bind-pattern c binding type))
-                            (dissoc ctx :load-time? :recur-target) params)
+                               (let [input (untyped-parameter c binding type)]
+                                 (record! c binding input)
+                                 (bind-pattern c binding input)))
+                             (dissoc ctx :load-time? :recur-target) params)
             actual (infer-body body-ctx body return-type)]
         (when return-type
           (check-return! body-ctx (or (last body) head) actual return-type "Malli endpoint response")))

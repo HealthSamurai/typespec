@@ -618,6 +618,11 @@ to the `loop` token (`loop-analysis-budget`). Warnings that trace to that
 same loop share one origin in the summary.
 A keyword used as a callback can point to the keyword itself when its input
 type is unknown and the checker has no earlier origin (`unknown-keyword-receiver`).
+For a configured Malli endpoint, a missing annotation points to the parameter
+or destructuring pattern. An unreadable schema points to the annotation
+(`unresolved-malli-schema`). For a map field, tuple slot or collection element,
+the location can be in a separate registry file. If the endpoint contract omits
+`:read-schemas? true`, the annotation is marked `malli-schema-reading-disabled`.
 An existing input origin can also follow a keyword called through a local
 binding or a function returned by `juxt`.
 When `get` or `get-in` cannot resolve a computed key on a known map, the

@@ -705,6 +705,8 @@
 
 (defn- unknown-description [{:keys [reason symbol]}]
   (case reason
+    :unresolved-malli-schema (str "the checker could not resolve this Malli schema" (when symbol (str " (" symbol ")")))
+    :malli-schema-reading-disabled "the macro contract does not enable :read-schemas?"
     :untyped-parameter (str "parameter " symbol " has no type")
     :untyped-parameter-pattern "destructured parameter has no input type"
     :untyped-rest-element (str "no element type is known for rest parameter " symbol)

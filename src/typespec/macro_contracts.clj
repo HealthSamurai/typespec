@@ -152,20 +152,32 @@
                  (contains? #{nil :nil :bool} (:op optional)))
         (true? (:val optional))))))
 
-(defn- malli-map-entry [read-schema entry]
+(defn- malli-input-type [context read-schema schema]
+  ;; Only annotate existing unknown leaves. A failed read elsewhere can
+  ;; invalidate a whole schema or cause a different interpretation to win.
+  (or (when read-schema (read-schema schema))
+      (when (and (::source-file context) (:pos schema) (not (:synthetic schema)))
+        (t/with-unknown-source
+         t/unknown
+         (cond-> {:reason (if read-schema :unresolved-malli-schema :malli-schema-reading-disabled)
+                  :file (::source-file context) :pos (:pos schema)}
+           (= :sym (:op schema)) (assoc :symbol (str (:val schema))))))
+      t/unknown))
+
+(defn- malli-map-entry [context read-schema entry]
   (let [[key & args] (:children entry)
         [properties schema] (case (count args) 1 [nil (first args)] 2 args nil)
         optional? (when properties (malli-optional-field properties))]
     (when (and (= :vector (:op entry)) (empty? (:directives entry)) (= :kw (:op key))
                (not= :malli.core/default (:val key)) schema
                (or (nil? properties) (some? optional?)))
-      [(if optional? :opt :req) (:val key) (or (read-schema schema) t/unknown)])))
+      [(if optional? :opt :req) (:val key) (malli-input-type context read-schema schema)])))
 
 (defn- malli-map-closure [shape closed]
   (cond-> (vary-meta shape assoc ::closed closed)
     (true? closed) (assoc :complete-keys? true :exact-keys? true)))
 
-(defn- malli-map-type [read-schema args]
+(defn- malli-map-type [context read-schema args]
   (let [[options entries] (if (= :map (:op (first args)))
                             [(schema-options (first args)) (rest args)]
                             [{} args])
@@ -174,7 +186,7 @@
                (contains? #{nil :nil :bool} (:op closed)))
       (when-let [shape (reduce (fn [shape entry]
                                  ;; Visit siblings even in an invalid map to preserve the schema reader budget.
-                                 (let [[section key type] (malli-map-entry read-schema entry)]
+                                 (let [[section key type] (malli-map-entry context read-schema entry)]
                                    (when (and shape section
                                               (not (contains? (:req shape) key))
                                               (not (contains? (:opt shape) key)))
@@ -336,10 +348,10 @@
         map-of? (= kind :map-of)]
     (when (and (some? lower) (= (if map-of? 2 1) (count schemas)))
       (let [type (if map-of?
-                   (let [[key value] (map #(or (read-schema %) t/unknown) schemas)]
+                   (let [[key value] (map #(malli-input-type context read-schema %) schemas)]
                      {:t :map-of :k key :v value})
                    (let [schema (first schemas)
-                         element (or (read-schema schema) t/unknown)]
+                         element (malli-input-type context read-schema schema)]
                      ;; A shallow proof can inform reads without replacing the opaque contract.
                      (cond-> {:t :coll :kind kind :of element}
                        (and (= :unknown (:t element)) (not (:non-nil? element)) (map-schema? schema))
@@ -535,9 +547,9 @@
         :orn (malli-alternatives read-schema (malli-named-children children))
         := (when (= 1 (count children)) (malli-literal-type (first children)))
         :enum (malli-enum-type children)
-        :map (malli-map-type read-schema args)
+        :map (malli-map-type context read-schema args)
         :tuple (when children
-                 (t/tuple-contract (mapv #(or (read-schema %) t/unknown) children)))
+                 (t/tuple-contract (mapv #(malli-input-type context read-schema %) children)))
         (:map-of :sequential :vector :set)
         (malli-collection-type context kind read-schema map-schema? args)
         (when (and children (empty? children)) (malli-builtin-types kind))))))
@@ -554,6 +566,7 @@
   "Namespace context for reading a Malli schema without evaluating source."
   [file]
   (assoc (env/type-ctx file nil)
+         ::source-file (:file file)
          :locals (:locals file)
          ::unstable-enum-into? (::unstable-enum-into? file)
          ::unstable-map-utilities (::unstable-map-utilities file)
@@ -1037,7 +1050,7 @@
                   params (concat callbacks (keep parsed [:route :query :body :request]))]
               {:params (mapv (fn [{:keys [binding annotation]}]
                                (let [schema (:schema annotation)
-                                     type (or (when (and read-schema schema) (read-schema schema)) t/unknown)
+                                     type (if schema (malli-input-type context read-schema schema) t/unknown)
                                      type (if (and coerce-nil-maps? (= :union (:t type))
                                                    (some #(= :nil (:t %)) (:types type))
                                                    (preserves-map-input? registry context schema))

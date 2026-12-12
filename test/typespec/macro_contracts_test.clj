@@ -586,6 +586,70 @@
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest endpoint-unknowns-distinguish-missing-unreadable-and-disabled-schemas
+  (let [file (parse/parse-string "core.clj" "(ns api (:require [framework :as f]))
+(f/defendpoint :get \"/untyped\"
+  [_ _ _ request]
+  [(inc request) (dec request)])
+(f/defendpoint :post \"/destructured\"
+  [_ _ {:keys [id]}]
+  (inc id))
+(f/defendpoint :get \"/unknown\"
+  [_ _ _ request :- dynamic-schema]
+  (inc request))
+(f/defendpoint :post \"/known\"
+  [_ _ {:keys [id]} :- [:map [:id :int]]]
+  (inc id))
+(f/defendpoint :post \"/wrong\"
+  [_ _ {:keys [id]} :- [:map [:id :string]]]
+  (inc id))
+(f/defendpoint :post \"/opaque-field\"
+  [_ _ {:keys [id]} :- [:map [:id dynamic-schema]]]
+  (inc id))")
+        issues (fn [read?]
+                 (:diagnostics
+                  (check/check-files [file] {:macro-contracts
+                                             {'framework/defendpoint (cond-> {:shape :malli-defendpoint}
+                                                                       read? (assoc :read-schemas? true))}})))
+        enabled (issues true)
+        disabled (issues false)]
+    (is (= ["TSP210-01" "TSP210-01" "TSP210-01" "TSP210-01" "TSP2345" "TSP210-01"]
+           (mapv :code enabled)))
+    (is (= [[:untyped-parameter "request" 3] [:untyped-parameter "request" 3]
+            [:untyped-parameter-pattern nil 6] [:unresolved-malli-schema "dynamic-schema" 9]
+            [:unresolved-malli-schema "dynamic-schema" 18]]
+           (mapv (juxt :reason :symbol (comp :row :pos)) (keep :unknown-origin enabled))))
+    (is (= (repeat 7 "TSP210-01") (map :code disabled)))
+    (is (= (repeat 4 :malli-schema-reading-disabled)
+           (map (comp :reason :unknown-origin) (drop 3 disabled))))))
+
+(deftest opaque-malli-fields-point-to-the-declaring-file
+  (let [registry (parse/parse-string "registry.clj" "(ns entries (:require [registry :as r]))
+(r/def ::params [:map [:id missing-id] [:count :int] [:label :string]])")
+        reader (parse/parse-string "reader.clj" "(ns reader (:require [framework :as f] [entries :as e]))
+(f/defendpoint :post \"/entries\"
+  [_ _ {:keys [id count label]} :- ::e/params]
+  [(inc id) (dec id) (inc count) (inc label)])
+(f/defendpoint :post \"/list\"
+  [_ _ xs :- [:vector missing-list]]
+  (mapv inc xs))
+(f/defendpoint :post \"/index\"
+  [_ _ idx :- [:map-of :keyword missing-item]]
+  (inc (:v idx)))
+(f/defendpoint :post \"/tuple\"
+  [_ _ xs :- [:tuple missing-first :int]]
+  [(inc (first xs)) (inc (second xs))])")
+        opts {:macro-contracts '{framework/defendpoint {:shape :malli-defendpoint
+                                                       :read-schemas? true :registry-def registry/def}}}
+        issues (:diagnostics (check/check-files [reader registry] opts))
+        origins (keep :unknown-origin issues)]
+    (is (= ["TSP210-01" "TSP210-01" "TSP2345" "TSP210-01" "TSP210-01" "TSP210-01"]
+           (mapv :code issues)))
+    (is (= (repeat 5 :unresolved-malli-schema) (map :reason origins)))
+    (is (= [["registry.clj" 2 28] ["registry.clj" 2 28] ["reader.clj" 6 23]
+            ["reader.clj" 9 33] ["reader.clj" 12 22]]
+           (mapv (juxt :file (comp :row :pos) (comp :col :pos)) origins)))))
+
 (deftest malli-endpoint-parameters-use-decoded-schema-types
   (let [logic (parse/parse-string "logic.clj" "(ns logic (:require [clojure.spec.alpha :as s]))
 (s/fdef label :args (s/cat :value string?) :ret string?)

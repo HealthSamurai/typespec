@@ -79,15 +79,19 @@
     (with-open [stream (io/input-stream resource)]
       (stream-fingerprint stream))))
 
+(def ^:private checker-resources
+  ["associated.clj" "baseline.clj" "cancellation.clj" "check.clj" "classpath_resources.clj"
+   "contract_diff.clj" "contract_exports.clj" "contract_sources.clj" "core_types.clj" "coverage.clj"
+   "dependency_sources.clj" "destructuring.clj" "edits.clj" "effects.clj" "env.clj" "externs.clj"
+   "guards.clj" "incremental.clj" "java.clj" "java_bytecode.clj" "java_generics.clj" "length.clj"
+   "literals.clj" "macro_contracts.clj" "main.clj" "parallel.clj" "parse.clj" "project_contracts.clj"
+   "recursive_types.clj" "refinements.clj" "regex.clj" "schema_provider.clj" "solver.clj"
+   "source_tree.clj" "spec_conform.clj" "stdlib-metadata.edn" "strict_namespaces.clj" "syntax.clj"
+   "type_operators.clj" "types.clj"])
+
 (defn- compute-checker-version []
   (fingerprint
-   [(mapv checker-resource-fingerprint
-          ["baseline.clj" "check.clj" "classpath_resources.clj" "contract_diff.clj" "contract_exports.clj" "contract_sources.clj"
-           "core_types.clj" "coverage.clj" "dependency_sources.clj" "destructuring.clj" "env.clj" "associated.clj" "edits.clj"
-           "effects.clj" "externs.clj" "guards.clj" "incremental.clj" "java.clj" "length.clj"
-           "literals.clj" "macro_contracts.clj" "main.clj" "parse.clj" "project_contracts.clj"
-           "recursive_types.clj" "refinements.clj" "schema_provider.clj" "solver.clj" "source_tree.clj" "spec_conform.clj"
-           "stdlib-metadata.edn" "strict_namespaces.clj" "type_operators.clj" "types.clj"])
+   [(mapv checker-resource-fingerprint checker-resources)
     (into (sorted-map) core/externs)]))
 
 (def ^:private checker-fingerprint

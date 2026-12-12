@@ -39,6 +39,23 @@
     (is (= (baseline/edn-string data true) (limited true)))
     (is (= (meta data) (meta (edn/read-string (limited true)))))))
 
+(deftest checker-version-covers-analysis-sources
+  ;; Classify new namespaces explicitly so that a source-only change cannot
+  ;; silently reuse obsolete diagnostics in an incremental check.
+  (let [presentation #{"key_completion.clj" "lsp.clj" "sarif.clj" "signature_help.clj" "watch.clj"}
+        sources (->> (.listFiles (io/file "src/typespec"))
+                     (map #(.getName %))
+                     (filter #(str/ends-with? % ".clj"))
+                     (remove presentation))]
+    (is (= (sort (conj sources "stdlib-metadata.edn")) @#'baseline/checker-resources)))
+  (let [version (fn [changed]
+                  (with-redefs [baseline/checker-resource-fingerprint #(if (= % changed) "changed" "original")]
+                    (#'baseline/compute-checker-version)))
+        original (version nil)]
+    (is (= original (version "lsp.clj")))
+    (doseq [resource ["regex.clj" "syntax.clj" "java_bytecode.clj" "java_generics.clj"]]
+      (is (not= original (version resource)) resource))))
+
 (deftest checker-version-distinguishes-resource-bytes
   (let [path (java.nio.file.Files/createTempFile "typespec-checker-resource" ".clj"
                                                   (make-array java.nio.file.attribute.FileAttribute 0))

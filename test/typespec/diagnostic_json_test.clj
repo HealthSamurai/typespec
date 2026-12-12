@@ -2044,3 +2044,26 @@
                (mapv (fn [{:keys [pos unknown-origin]}]
                        [(:row pos) (:reason unknown-origin) (get-in unknown-origin [:pos :row])]) ds))
             (pr-str ds))))))
+
+(deftest merged-values-report-only-an-unambiguous-source
+  (let [source "(ns merged (:require [other.lib :as ext]))
+(defn base [x] (inc (merge x {:a 1})))
+(defn reuse [x] [(inc (merge x x)) (inc (:id (merge {:id 1} x)))])
+(defn multiple [x y] (inc (merge x y)))
+(defn invalid [x] (inc (merge x 1)))
+(defn external [] (inc (merge-with + (ext/input) {:a 1})))
+(defn spread [x] (inc (apply merge [nil x])))
+(defn ambiguous [x y] (inc (:id (merge {:id 1} x y))))
+(defn repeated [x] (inc (:id (merge {:id 1} x x))))
+(defn overwritten [x] (inc (:id (merge {:id 1} x {:id 2}))))
+(defn wrong [x] (inc (:id (merge {:id 1} x {:id \"bad\"}))))"
+        file (parse/parse-string "merged.clj" source)]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [file] {::check/diagnostics-only true :strict-nil strict-nil})))
+            param (fn [row col] [:untyped-parameter "x" [row col]])
+            unknown [:unknown nil nil]]
+        (is (= (concat (repeat 9 "TSP210-01") ["TSP2345"]) (map :code issues)) (pr-str issues))
+        (is (= [(param 2 13) (param 3 14) (param 3 14) unknown unknown
+                [:missing-extern "other.lib/input" [6 39]] (param 7 15) unknown (param 9 17)]
+               (map (juxt :reason :symbol #(get-in % [:range :start])) (keep :unknown-origin issues))))))))

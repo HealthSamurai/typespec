@@ -14708,9 +14708,26 @@
     (when-let [indexes (seq (keep :map-index [left right]))]
       {:t :map-of :k (apply t/union (map :k indexes)) :v (apply t/union (map :v indexes))})))
 
+(defn- unresolved-merge [unsupported]
+  ;; An unknown base, a non-map input, or the combination limit can all
+  ;; block a merge. Attribute it only if every blocker has the same site.
+  (if-let [site (unknown-leaf-origin (first unsupported))]
+    (if (every? #(= site (unknown-leaf-origin %)) (rest unsupported))
+      (t/with-unknown-source t/unknown site)
+      t/unknown)
+    t/unknown))
+
+(defn- merge-overlay [input]
+  ;; This transient shape can overwrite an existing field but cannot
+  ;; remove it. Carry the source on affected values only.
+  (if-let [site (unknown-leaf-origin input)]
+    (with-meta unchecked-map-shape {::overlay-value (t/with-unknown-source t/unknown site)})
+    unchecked-map-shape))
+
 (defn- merge-map-shapes [env left right]
   (let [field (fn [shape key]
-                (or (get (:req shape) key) (optional-map-value env shape key) t/unknown))
+                (or (get (:req shape) key) (optional-map-value env shape key)
+                    (::overlay-value (meta shape)) t/unknown))
         keys (distinct (mapcat keys [(:req left) (:req right) (:opt left) (:opt right)]))
         index (merged-map-index left right)
         complete? (and (:complete-keys? left) (:complete-keys? right))
@@ -14726,7 +14743,10 @@
                     required? (or right-required (contains? (:req left) key))
                     value (or right-required
                               (let [a (field left key) b (field right key)]
-                                (if (or (= t/unknown a) (= t/unknown b)) t/unknown (t/union a b))))]
+                                (cond
+                                  (= t/unknown a) (unknown-lookup-result a b)
+                                  (= t/unknown b) (unknown-lookup-result b a)
+                                  :else (t/union a b))))]
                 (cond-> (assoc-in result [(if required? :req :opt) key] value)
                   (and (not required?) (or (recursive/presence-unchecked? left key)
                                            (recursive/presence-unchecked? right key)))
@@ -14786,7 +14806,7 @@
             domains (if (and (some untyped? (mapcat identity overlays))
                              (every? #(and (map-assoc-source? %) (not= :nil (:t %))) base))
                       (into [base]
-                            (map (fn [choices] (mapv #(if (untyped? %) unchecked-map-shape %) choices)))
+                            (map (fn [choices] (mapv #(if (untyped? %) (merge-overlay %) %) choices)))
                             overlays)
                       domains)
             branches (when (every? map-assoc-source? (mapcat identity domains)) (bounded-combinations [domains]))]
@@ -14798,7 +14818,7 @@
                           (check-record-field-writes! ctx base node (concat (:req overlay) (:opt overlay))))
                         (merge-map-branch env members))))
            (some t/assumption inputs))
-          t/unknown)))))
+          (unresolved-merge (remove map-assoc-source? (mapcat identity domains))))))))
 
 (defmethod special 'merge [ctx node _]
   (let [args (args-of node)]
@@ -14879,7 +14899,7 @@
             shape (if (and (:map-index shape) (empty? (:req shape)) (empty? (:opt shape)) (not (:record shape)))
                     (:map-index shape)
                     shape)]
-        (or shape t/unknown)))))
+        (or shape (unresolved-merge (remove #(= :map (:t %)) maps)))))))
 
 (defn- merge-with-input-types [ctx types combine at]
   (let [env (:env ctx)

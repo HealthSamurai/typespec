@@ -706,6 +706,11 @@ numeric step in `get-in` reads a key from an open map.
 receiver into the callback. For a plain `map?` receiver, the diagnostic can
 point to the receiver's missing key or value type (`missing-map-key-type` or
 `missing-map-value-type`). An `s/map-of` contract can supply both types.
+If only one untyped input prevents checking a `merge` or `merge-with`,
+the warning can point to that input. With `(merge {:id 1} x)`, the
+value of `:id` can also point to `x` because it may overwrite the field.
+A later required `:id` replaces that value. Multiple competing sources
+stay unlocated.
 An accumulator warning from `reduce` or `reduce-kv` can include a note about
 an unknown reducer return type or a stability proof that reached the analysis
 budget. When the return type's origin is known, the note points to that source.

@@ -589,10 +589,12 @@
             (pr-str issues))
         (is (= [[:untyped-parameter "input" [2 16]] [:untyped-parameter "items" [3 15]]
                 [:untyped-parameter "callback" [4 17]] [:untyped-parameter "x" [5 14]]
-                [:untyped-rest-element "xs" [6 20]] [:unknown nil nil] [nil nil nil]
+                [:untyped-rest-element "xs" [6 20]] [:unresolved-inferred-return "library/competing" [7 17]]
+                [nil nil nil]
                 [:untyped-destructured-field "amount" [9 27]]]
                (mapv (juxt :reason :symbol #(get-in % [:range :start])) origins)))
-        (is (= ["client.clj" "library.clj" "library.clj" "client.clj" "library.clj" "library.clj"] (keep :file origins)))))))
+        (is (= ["client.clj" "library.clj" "library.clj" "client.clj" "library.clj" "library.clj" "library.clj"]
+               (keep :file origins)))))))
 
 (deftest untyped-dynamic-var-reads-point-to-the-declaration-through-functions
   (let [provider (str "(ns api)\n"
@@ -697,6 +699,36 @@
     (is (= (mapv :pos (take 2 sites))
            (into [] (comp (filter #(= "TSP721-01" (:code %))) (map :pos)) diagnostics)))
     (is (empty? (check typed)))))
+
+(deftest callers-locate-an-unresolved-arity-without-selecting-a-branch
+  (let [provider (parse/parse-string "provider.clj" "(ns provider)
+(defn choose
+  ([p x y] (if p (first x) (first y)))
+  ([p x] (if p 1 x))
+  ([] 1))
+(defn other [p x y] (if p (first x) (first y)))")
+        client (parse/parse-string "client.clj" "(ns client (:require [provider :as p]))
+(inc (p/choose true [1] [2]))
+(dec (p/choose false [1] [2]))
+(inc (p/choose false 1))
+(inc (p/choose))
+(subs (p/choose) 1)
+(defn local [p x y] (inc (if p x y)))
+(defn both [b] (inc (if b (p/choose true [1] [2]) (p/other true [1] [2]))))")]
+    (doseq [strict-nil [false true]]
+      (let [issues (mapv main/diag->json
+                         (:diagnostics (check/check-files [provider client]
+                                                          {::check/diagnostics-only true :strict-nil strict-nil})))
+            origins (mapv :unknown-origin issues)]
+        (is (= [[2 "TSP210-01"] [3 "TSP210-01"] [4 "TSP210-01"] [6 "TSP2345"]
+                [7 "TSP210-01"] [8 "TSP210-01"]]
+               (mapv (juxt #(get-in % [:range :start 0]) :code) issues)) (pr-str issues))
+        (is (= {:reason :unresolved-inferred-return :symbol "provider/choose" :file "provider.clj"
+                :range {:start [3 4] :end [3 11]}}
+               (first origins) (second origins)))
+        (is (= [:untyped-parameter "x" [4 7]]
+               ((juxt :reason :symbol #(get-in % [:range :start])) (origins 2))))
+        (is (= [nil {:reason :unknown} {:reason :unknown}] (subvec origins 3)))))))
 
 (deftest recursive-return-gaps-identify-the-called-arity
   (let [stage (parse/parse-string "stage.clj" "(ns stage)

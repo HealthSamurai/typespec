@@ -942,6 +942,8 @@
     :missing-extern (str "external call " symbol " has no type declaration")
     :missing-extern-var (str "external Var " symbol " has no type declaration")
     :unknown-extern-return (str "the declaration of " symbol " leaves its return type unknown")
+    :unresolved-inferred-return (str "the checker could not infer the return type of " symbol
+                                     " at this arity or isolate a single cause in its body")
     :recursive-return (str "the return type of " symbol " is unknown during recursive inference at this arity")
     :unknown-return-contract (str "the signature of " symbol " leaves its return type unknown")
     :missing-spec-definition (str "the checker has no definition for spec " symbol)

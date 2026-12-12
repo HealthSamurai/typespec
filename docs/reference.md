@@ -666,7 +666,13 @@ resource and, for a namespace sidecar, the position of the declared Var. An
 explicit `t/unknown` return in `:t/sig` points to that signature
 (`unknown-return-contract`). If a recursive call needs a return type before
 inference finishes, `recursive-return` points to the parameter vector of
-the called arity. For a stable unannotated `defn`, a plain tail call
+the called arity. When inference finishes with an unknown result and
+cannot isolate a single cause inside a stable unannotated function,
+`unresolved-inferred-return` points callers to that arity's parameter
+vector. Check the body or add a return contract there. A more specific
+origin takes precedence. If the caller might get its result from two
+different unresolved functions, the origin stays `unknown`.
+For a stable unannotated `defn`, a plain tail call
 such as `(defn code ([] (code 1)) ([x] 42))` can use the inferred return
 of the other fixed arity. Chains that cycle without a known return, shadow
 the function name or require checking a parameter hint remain conservative.

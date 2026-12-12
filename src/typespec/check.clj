@@ -6839,6 +6839,17 @@
                        arity)))
                  % bodies)))
 
+(defn- locate-inferred-return [ret ctx sym params]
+  ;; The caller knows which arity returned the value even if several
+  ;; branches could have produced it. Never guess a branch or replace
+  ;; a more specific origin discovered in the body.
+  (if (and ctx (= :unknown (:t ret)) (not (t/unknown-source ret))
+           (not (t/assumption ret)) (:pos params) (get-in ctx [:file :file])
+           (stable-proof-var? (:env ctx) sym))
+    (t/with-unknown-source ret {:reason :unresolved-inferred-return
+                                :file (get-in ctx [:file :file]) :pos (:pos params) :symbol (str sym)})
+    ret))
+
 (defn- function-type-plan [env sym v]
     (let [arities (get-in v [:type :arities])
           bodies (get-in v [:parts :arities])
@@ -6943,7 +6954,9 @@
                                                                       (= :proved (:status (t/contract-sub-result env ret (t/prim :string)))))
                                                                (assoc a ::string-result (with-meta (t/prim :string) (meta (:ret a))))
                                                                fallback-arity)
-                                                inferred? (assoc a :ret (inferred-return-type c (last forms) ret) :inferred true)
+                                                inferred? (let [result (inferred-return-type c (last forms) ret)]
+                                                            (assoc a :ret (locate-inferred-return result (when stable? origin-ctx) sym params)
+                                                                   :inferred true))
                                                 :else (assoc a :ret (with-java-return-facts env ret (:ret a)))))
                                             fallback-arity)
                                         param (first fixed)

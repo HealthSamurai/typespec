@@ -3947,3 +3947,31 @@
   (is (= #{1 2} (persistent! (reduce conj! (transient #{}) [1 2]))))
   (is (= [] (conj! [])))
   (is (thrown? ClassCastException (conj! [] 1))))
+
+(deftest local-volatile-builders-keep-only-proven-kinds
+  (let [source "(ns builders)
+(defn vec-only {:t/sig '[vector? :-> int?]} [_] 1)
+(defn set-only {:t/sig '[set? :-> int?]} [_] 1)
+(defn map-only {:t/sig '[map? :-> int?]} [_] 1)
+(let [v (volatile! (transient []))] (vswap! v conj! 1) (vec-only (persistent! @v)))
+(let [s (volatile! (transient #{}))]
+  (run! (fn [x] (vswap! s conj! x)) [1 2])
+  (set-only (persistent! @s)))
+(let [m (volatile! (transient {}))] (vswap! m assoc! :k 1) (map-only (persistent! (deref m))))
+(let [v (volatile! (transient []))] (map-only (persistent! @v)))
+(let [s (volatile! (transient #{}))] (vswap! s conj! :x) (vec-only (persistent! @s)))
+(let [m (volatile! (transient {}))] (vswap! m assoc! :k 1) (vec-only (persistent! @m)))"
+        file (parse/parse-string "builders.clj" source)]
+    (doseq [opts [{} {:strict-nil true}]]
+      (let [ds (:diagnostics (check/check-files [file] opts))]
+        (is (= [[10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds)))))
+  (doseq [mutation ["(vreset! v (transient {}))"
+                    "(let [alias v] (vreset! alias (transient {})))"
+                    "(vswap! v (fn [_] (transient {})))"
+                    "(let [conj! (fn [_ _] (transient {}))] (vswap! v conj! 1))"
+                    "(with-redefs [conj! (fn [_ _] (transient {}))] (vswap! v conj! 1))"]]
+    (let [ds (:diagnostics (check-source
+                            (str "(defn accept {:t/sig '[map? :-> int?]} [_] 1)\n"
+                                 "(let [v (volatile! (transient []))] " mutation " (accept (persistent! @v)))")))]
+      (is (= ["TSP210-01" "TSP210-01"] (mapv :code ds)) (str mutation (pr-str ds))))))

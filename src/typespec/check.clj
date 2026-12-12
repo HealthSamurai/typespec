@@ -11890,23 +11890,24 @@
      clojure.core/when clojure.core/when-not clojure.core/if-not clojure.core/if-let clojure.core/when-let
      clojure.core/and clojure.core/or})
 
-(defn- array-reader-can-change? [ctx node]
+(defn- accessor-can-change? [ctx names safe-macros node]
   (case (:op node)
     (:vector :map)
-    (or (some array-read-names (env/parameter-bindings node))
+    (or (some names (env/parameter-bindings node))
         (some (fn [item] (and (= :list (:op item))
-                              (array-read-names (:val (first (:children item))))))
+                              (names (:val (first (:children item))))))
               (:children node)))
     :list
     (let [[head _ binding] (:children node)
           op (:val head)]
       (when (symbol? op)
         (or (case (name op)
-              "catch" (array-read-names (:val binding))
+              "catch" (names (:val binding))
+              ("fn" "fn*") (names (:val (second (:children node))))
               ("with-redefs" "with-redefs-fn") true
               false)
             (when-let [target (guard-symbol ctx head)]
-              (and (not (array-reader-safe-macros target))
+              (and (not (safe-macros target))
                    (or (core/stdlib-macro? target)
                        (contains? (:macros (:env ctx)) target)
                        (contains? (:macro-contracts (:env ctx)) target)))))))
@@ -11918,7 +11919,7 @@
         local? #(and (= :sym (:op %)) (= sym (:val %)))]
     (when (and (< (count nodes) 257)
                (not-any? #(some array-read-names (env/parameter-bindings (first %))) remaining)
-               (not-any? #(array-reader-can-change? ctx %) nodes))
+               (not-any? #(accessor-can-change? ctx array-read-names array-reader-safe-macros %) nodes))
       (let [uses (map :pos (filter local? nodes))
             reads (into []
                         (keep (fn [node]
@@ -11947,6 +11948,56 @@
                             [(:pos pattern) info]))))))
             (take-while seq (iterate next (seq pairs)))))))
 
+(def ^:private builder-accessors '#{vswap! conj! assoc! deref})
+(def ^:private builder-safe-macros (conj array-reader-safe-macros 'clojure.core/vswap!))
+
+(defn- builder-operator [ctx node]
+  (when (and (empty? (:directives node)) (not (env/tag-node node)))
+    (when-let [op (guard-symbol ctx node)]
+      ;; A renamed local spelling would need a separate shadowing check.
+      (when (and (or (= op (:val node)) (builder-accessors (:val node)))
+                 (stable-collection-callable? ctx op))
+        op))))
+
+(defn- local-builder-use [ctx local? node]
+  (when (and (= :list (:op node)) (empty? (:directives node)))
+    (let [[head cell updater & args] (:children node)]
+      (when (and (local? cell) (empty? (:directives cell)) (not (env/tag-node cell))
+                 (case (builder-operator ctx head)
+                   clojure.core/deref (nil? updater)
+                   clojure.core/vswap!
+                   (and (stable-collection-callable? ctx 'clojure.core/vreset!)
+                        (case (builder-operator ctx updater)
+                          clojure.core/conj! (= 1 (count args))
+                          clojure.core/assoc! (= 2 (count args))
+                          false))
+                   false))
+        (:pos cell)))))
+
+(defn- local-builder-init [ctx bindings body]
+  ;; Only the last binding can be analyzed against the body alone. Require
+  ;; every occurrence to be a direct read or a kind-preserving update.
+  (let [parts (:children bindings)
+        init (when (vector? parts) (peek parts))]
+    (when (and (<= 2 (count parts)) (= :list (:op init))
+               (#{'volatile! 'clojure.core/volatile!} (:val (first (:children init))))
+               (not (:guards-disabled? ctx))
+               (= 'clojure.core/volatile! (guard-symbol ctx (first (:children init))))
+               (stable-collection-callable? ctx 'clojure.core/volatile!))
+      (let [pattern (nth parts (- (count parts) 2))
+            sym (:val pattern)
+            local? #(and (= :sym (:op %)) (= sym (:val %)))
+            nodes (take 257 (mapcat #(tree-seq (comp seq :children) :children %) body))]
+        (when (and (= :sym (:op pattern)) (not (:synthetic pattern)) (empty? (:directives pattern))
+                   (not (env/tag-node pattern)) (empty? (:directives init)) (not (env/tag-node init))
+                   (not-any? #(some builder-accessors (env/parameter-bindings %)) (take-nth 2 parts))
+                   (< (count nodes) 257)
+                   (not-any? #(accessor-can-change? ctx builder-accessors builder-safe-macros %) nodes))
+          (let [uses (map :pos (filter local? nodes))]
+            (when (and (seq uses) (every? some? uses)
+                       (= (frequencies uses) (frequencies (keep #(local-builder-use ctx local? %) nodes))))
+              init)))))))
+
 (defmethod special 'let [ctx node _]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -11963,10 +12014,12 @@
                                          (= array-name (:name (t/remove-nil env actual)))
                                          (= "java.lang.Class" (:name (t/remove-nil env (quietly context receiver)))))
                                 (vswap! read-only-arrays conj (:val pattern)))))))
-        c (bind-pairs (assoc (dissoc ctx ::binding-stop) :pending-callbacks pending
-                            :pending-transducers transducers) bindings observe-array)
+        builder (local-builder-init ctx bindings body)
+        c (bind-pairs (cond-> (assoc (dissoc ctx ::binding-stop) :pending-callbacks pending
+                                    :pending-transducers transducers)
+                        builder (assoc ::local-builder-init builder)) bindings observe-array)
         fresh-argument (fresh-let-java-argument c bindings body)
-        analysis (cond-> (dissoc c :pending-callbacks :pending-transducers)
+        analysis (cond-> (dissoc c :pending-callbacks :pending-transducers ::local-builder-init)
                    fresh-argument (assoc ::fresh-java-argument fresh-argument)
                    (and read-only-arrays (seq @read-only-arrays))
                    (update ::read-only-reflection-arrays (fnil into #{})
@@ -23242,6 +23295,8 @@
           (= t/never type) t/never
           content (do (cell-write! ctx init type content :volatile)
                       (typed-cell ctx node :volatile type content))
+          (and (identical? node (::local-builder-init ctx)) (::transient-kind type))
+          (typed-cell ctx node :volatile type type)
           :else (unknown-at ctx node (t/class-type (t/cell-classes :volatile)) :untyped-volatile-content nil)))
       (second (core-call-result ctx node)))))
 

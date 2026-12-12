@@ -216,7 +216,7 @@
      clojure.core/reduce-kv clojure.core.protocols/kv-reduce clojure.core/assoc
      clojure.core/reductions clojure.core/cons clojure.core/rest
      clojure.core/transduce clojure.core.protocols/coll-reduce clojure.core/completing clojure.core/identity
-     clojure.core/volatile! clojure.core/vreset!
+     clojure.core/volatile! clojure.core/vreset! clojure.core/vswap!
      clojure.core/reduced clojure.core/reduced? clojure.core/ensure-reduced clojure.core/unreduced
      clojure.core/transient clojure.core/assoc! clojure.core/conj! clojure.core/persistent!
      clojure.core/set clojure.core/concat clojure.core/deref clojure.core/get

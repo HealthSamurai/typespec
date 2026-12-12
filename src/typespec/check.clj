@@ -424,12 +424,15 @@
 
 (declare ^:private selected-editor-node?)
 
+(defn- capture-key-source! [ctx ty node]
+  (when (and *key-sources* (= :kw (:op node)) (selected-editor-node? ctx node))
+    (let [env (:env ctx)]
+      (vswap! *key-sources* into (map #(source-record-shape env %) (t/read-members env ty))))))
+
 (defn- key-info
   "{:type :optional? :declared?} for reading key k from a value of type ty; reports unknown keys at node."
   [ctx ty k node & [path? unknown-default?]]
-  (when (and *key-sources* (= :kw (:op node)) (selected-editor-node? ctx node))
-    (let [env (:env ctx)]
-      (vswap! *key-sources* into (map #(source-record-shape env %) (t/read-members env ty)))))
+  (capture-key-source! ctx ty node)
   (let [env (:env ctx)
         {:keys [status type unchecked-presence?]} (lookup-key ctx ty k path? (when-not unknown-default? node))
         spec-keys (keys (:specs env))]
@@ -13042,6 +13045,7 @@
   (let [args (args-of node)
         [source key-type :as types] (mapv #(eff ctx (infer ctx %)) args)
         key-type (quoted-map-key-type (second args) key-type)]
+    (capture-key-source! ctx source (second args))
     (cond
       (not= 2 (count args))
       (do (report! ctx node "TSP2554" "find expects two arguments") t/unknown)
@@ -13111,6 +13115,7 @@
 (defmethod special 'contains? [ctx node _]
   (let [[target key-node :as args] (args-of node)
         [source key-type :as types] (mapv #(eff ctx (infer ctx %)) args)]
+    (capture-key-source! ctx source key-node)
     (cond
       (not= 2 (count args))
       (do (report! ctx node "TSP2554" "contains? expects two arguments") t/unknown)
@@ -13593,6 +13598,7 @@
   (let [env (:env ctx)
         unchecked [t/unknown (constantly t/unknown)]]
     (letfn [(walk [ty [[key key-type] & more]]
+              (capture-key-source! ctx ty key)
               (let [k (:val key-type)
                     unresolved-key? (#{:unknown :any} (:t key-type))
                     members (mapv (partial source-record-shape env)
@@ -13677,9 +13683,12 @@
         mty (infer ctx m)
         label (if update? "update-in" "assoc-in")]
     (if (or (nil? value) (and (not update?) (seq args)))
-      (do (run! #(infer ctx %) (rest arguments))
-          (report! ctx node "TSP2554" (str label " is called with " (count arguments) " argument(s)"))
-          t/unknown)
+      (let [types (mapv #(infer ctx %) (rest arguments))]
+        ;; The editor can ask for a key before the value or callback exists.
+        (when (and *key-sources* path (nil? value))
+          (prepare-map-path-writes ctx mty (fixed-write-paths ctx path (eff ctx (first types)))))
+        (report! ctx node "TSP2554" (str label " is called with " (count arguments) " argument(s)"))
+        t/unknown)
       (let [path-type (eff ctx (infer ctx path))
             paths (write-path-alternatives ctx path path-type label)
             arg-types (mapv #(infer ctx %) args)]
@@ -13833,6 +13842,7 @@
       (t/prim :map))))
 
 (defn- dissoc-input-types [ctx mty ks typed-keys]
+  (when *key-sources* (doseq [key ks] (capture-key-source! ctx mty key)))
   (let [env (:env ctx)
         members (mapv (partial source-record-shape env) (t/members env mty))
         map-shapes? (every? map-assoc-source? members)
@@ -13911,7 +13921,8 @@
         arg-types (mapv #(infer ctx %) args)]
     (cond
       (nil? f)
-      (do (when k (infer ctx k)) (apply-arity! ctx node "update" ["3+"] (count arguments)))
+      (do (when k (infer ctx k) (capture-key-source! ctx mty k))
+          (apply-arity! ctx node "update" ["3+"] (count arguments)))
 
       (vector-update? ctx mty)
       (update-vector-value ctx mty k (infer ctx k) f #(apply-fn-node ctx f (into [%] arg-types)))
@@ -14464,6 +14475,9 @@
 
 (defn- assoc-call [ctx node label nodes inputs]
   (let [arity (count inputs)]
+    (when *key-sources*
+      (doseq [key (take-nth 2 (rest nodes))]
+        (capture-key-source! ctx (first inputs) key)))
     (cond
       (< arity 3) (apply-arity! ctx node label ["3+"] arity)
       (even? arity) (do (report! ctx node "TSP2554" (str label " expects complete key/value pairs")) t/unknown)

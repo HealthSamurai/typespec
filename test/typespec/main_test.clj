@@ -793,7 +793,22 @@
                  "(get (if test {:x 1} {:y 2}) :|)"
                  "(defn f [x] (:| x))" "(get 1 :|)" "(get {:id 2} :zz|)"
                  "(let [get str] (get {:a 1} :|))" "'(:| {:id 1})" "(get {:a 1} \":|\")"
-                 "; (get {:a 1} :|)" "(get {:new 1} :|)"]
+                 "; (get {:a 1} :|)" "(get {:new 1} :|)"
+                 "(assoc {:id 1} :|"
+                 "(assoc {:id 1} :new 2 :| 4)"
+                 "(update {:id 1} :|"
+                 "(assoc-in {:nested {:id 1}} [:nested :|"
+                 "(update-in {:nested {:id 1}} [:nested :|] inc)"
+                 "(dissoc {:id 1} :|)"
+                 "(select-keys {:id 1} [:|])"
+                 "(contains? {:id 1} :|)"
+                 "(find {:id 1} :|)"
+                 "(let [assoc str] (assoc {:id 1} :| 2))"
+                 "(assoc {:id 1} :x :|)"
+                 "(assoc-in {:id 1} [:missing :|] 1)"
+                 "(-> {:id 1} (assoc :| 2))"
+                 "(defn f {:t/sig '[::a/state :-> any?]} [m] (update-in m [:user :|"
+                 "(select-keys {:id 1} [[:|]])"]
         messages (concat
                   [{:id "init" :method "initialize" :params {:capabilities {}}}
                    {:method "textDocument/didOpen" :params {:textDocument {:uri uri :version 0 :text ""}}}]
@@ -837,6 +852,10 @@
         (is (every? #(str/starts-with? (:detail %) "optional") (replies 5)))
         (doseq [i (range 6 13)] (is (empty? (replies i)) (samples i)))
         (is (= [":new"] (labels 13)))
+        (doseq [i (conj (vec (range 14 23)) 26)]
+          (is (= [":id"] (labels i)) (samples i)))
+        (is (= [":id" ":name"] (labels 27)))
+        (doseq [i [23 24 25 28]] (is (empty? (replies i)) (samples i)))
         (is (= ["TSP9005"] (mapv :code (get-in replies ["diag" :items])))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 

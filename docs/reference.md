@@ -764,6 +764,9 @@ Request completion after the colon in `(: user)`, `(get user :)` or
 `(get-in state [:user :])` in an open document. Typespec offers known
 keyword fields of the receiver, showing their types and whether they are
 required. Keys present in just some branches of a union are optional.
+Field suggestions also work with `find`, `contains?`, `select-keys`, `dissoc`,
+`assoc`, `update`, `assoc-in` and `update-in`. In `(update-in state [:user :`
+you can pick a field of `:user` before typing the update function.
 Use `::alias/` to filter qualified keys by a namespace alias. Selecting a
 field replaces the keyword at the cursor. Completion can temporarily close
 open delimiters without changing the document or its diagnostics. While you

@@ -146,6 +146,14 @@ java -jar typespec.jar check --root path/to/project src --summary
 ./typespec check --root path/to/project src --focus src/app/patients.clj --errors-only
 ```
 
+Скопируйте координаты общего примечания или повторяющегося источника
+из сводки в `--related`. Вы увидите все диагностики, которые указывают
+на это место, в том числе из других файлов.
+
+```sh
+./typespec check --root path/to/project src --related src/app/patients.clj:12:9
+```
+
 Для `TSP210-01` флаг `--origin` выбирает одну причину. Используйте
 `--origin unknown`, чтобы увидеть случаи без установленного источника.
 

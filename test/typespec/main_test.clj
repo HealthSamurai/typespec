@@ -151,9 +151,14 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--origin" (#'main/parse-args args))))
   (doseq [args [["--focus"] ["--focus" "--summary"] ["--focus" " "]]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--focus" (#'main/parse-args args))))
-  (doseq [flags [["--errors-only"] ["--code" "TSP2345"] ["--origin" "missing-extern"] ["--focus" "src"]]
+  (doseq [args [["--related"] ["--related" "--summary"] ["--related" ":1:2"] ["--related" "a.clj:1"]
+                ["--related" "a.clj:0:1"] ["--related" "a.clj:1:0"] ["--related" "a.clj:1:-2"]
+                ["--related" "a.clj:1:999999999999999999999"]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--related" (#'main/parse-args args))))
+  (doseq [flags [["--errors-only"] ["--code" "TSP2345"] ["--origin" "missing-extern"] ["--focus" "src"]
+                 ["--related" "a.clj:1:2"]]
           [cmd format] [["coverage" {}] ["check" {:json true}] ["check" {:sarif true}]]]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code|--origin|--focus"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code|--origin|--focus|--related"
                           (#'main/dispatch-command (merge (first (#'main/parse-args flags)) format) cmd [])))))
 
 (deftest check-summary-rejects-conflicting-output-modes
@@ -2848,3 +2853,49 @@
           section (last (str/split (render sites) #"Shared error notes"))]
       (is (= (mapv #(str "JSON pointer #/" %) (range 1 6))
              (re-seq #"JSON pointer #/\d+" section))))))
+
+(deftest related-sites-select-consequences-across-files
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "typespec-related" (make-array FileAttribute 0))))
+        library (io/file root "lib.clj")
+        run (fn [& flags]
+              (let [[opts args] (#'main/parse-args (into ["."] flags))
+                    status (volatile! nil)
+                    text (with-out-str (vreset! status (#'main/check-cli root args opts {} nil)))]
+                [@status text]))]
+    (try
+      (spit library "(ns lib)
+(defn pick [row] (if (:active row) (first (:items row)) (first (:other row))))
+(defn score [text]
+  (let [n (parse-long text)]
+    [(inc n) (dec n)]))")
+      (spit (io/file root "a.clj") "(ns a (:require [lib :as l])) (inc (l/pick {}))")
+      (spit (io/file root "b.clj") "(ns b (:require [lib :as l])) (dec (l/pick {})) (inc :other)")
+      (let [[status text] (run "--related" "./lib.clj:2:13")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 2 of 6"))
+        (is (str/includes? text "3 error(s), 3 warning(s)."))
+        (is (str/includes? text "a.clj:1:"))
+        (is (str/includes? text "b.clj:1:"))
+        (is (not (str/includes? text "TSP2345"))))
+      (let [[status text] (run "--related" "lib.clj:2:14")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 0 of 6")))
+      (is (str/includes? (second (run "--related" "lib.clj:2:13" "--focus" "b.clj"
+                                      "--origin" "untyped-parameter")) "Matched 1 of 6"))
+      (is (str/includes? (second (run "--related" (str library ":4:11") "--errors-only"
+                                      "--code" "TSP2531" "--summary")) "Matched 2 of 6"))
+      (is (str/includes? (second (run "--related" "lib.clj:2:13" "--related" "lib.clj:4:11"
+                                      "--related" "lib.clj:2:13")) "Matched 4 of 6"))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
+(deftest related-sites-use-the-note-location-and-fallback-file
+  (let [note {:pos {:row 2 :col 3}}
+        ds [{:file "a.clj" :pos (:pos note)}
+            {:file "a.clj" :related [note note]}
+            {:file "a.clj" :related [(assoc note :file "classpath:spec/api.json")]}]
+        select (fn [value]
+                 (#'main/select-text-diagnostics ds {:root (io/file ".")
+                                                     :related-sites #{(#'main/related-location value)}}))]
+    (is (= [(second ds)] (select "a.clj:2:3")))
+    (is (= [(last ds)] (select "classpath:spec/api.json:2:3")))
+    (is (empty? (select "spec/api.json:2:3")))))

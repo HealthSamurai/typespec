@@ -143,6 +143,13 @@ fails CI if another file has an error. Use a path from the summary.
 ./typespec check --root path/to/project src --focus src/app/patients.clj --errors-only
 ```
 
+To see every diagnostic that points to a shared note or repeated origin,
+copy its location from the summary. This includes callers in other files.
+
+```sh
+./typespec check --root path/to/project src --related src/app/patients.clj:12:9
+```
+
 For `TSP210-01`, use `--origin` to focus on one cause. Try `--origin unknown`
 for cases with no reliable source.
 

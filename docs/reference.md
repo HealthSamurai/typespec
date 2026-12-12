@@ -614,6 +614,14 @@ location can point outside the selection. Relative paths use the project
 root. The comparison normalizes `.` and `..` without following symbolic
 links. Repeat `--focus` to include multiple paths.
 
+Use `--related FILE:LINE:COLUMN` to find diagnostics that cite a location
+in a note or an unknown origin. Copy the exact one-based start from the
+text report, for example `--related src/lib.clj:4:11`. A primary location
+alone does not match. Repeat the flag to include several sites. A diagnostic
+appears once even if several notes match. Combine with `--focus src/client`
+to see only callers in that directory. Local paths resolve from the project
+root. A `classpath:` resource matches its exact reported name.
+
 For `TSP210-01`, `--origin REASON` selects an exact `unknown-origin.reason`.
 For example, `--origin missing-extern --origin missing-extern-var` selects
 external calls and Var reads without declarations. Use `--origin unknown`

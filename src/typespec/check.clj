@@ -6744,21 +6744,30 @@
   ;; Store only literal types and argument indices. An omitted else
   ;; returns nil, including when if-not reverses the two branches.
   (let [form (first body)]
-    (when (and (= 1 (count body)) (= :list (:op form)) (<= 3 (count (:children form)) 4)
-               (= :sym (:op (second (:children form)))))
+    (when (and (= 1 (count body)) (= :list (:op form)) (<= 3 (count (:children form)) 9)
+               (stable-proof-var? (:env ctx) sym))
       (let [head (stable-proof-head ctx form)
-            [_ test then else] (:children form)
-            inverted? (= 'clojure.core/if-not head)]
-        (when (and (or (= 'clojure.core/if head)
-                       (and inverted? (stable-proof-var? (:env ctx) 'clojure.core/not)))
-                   (stable-proof-var? (:env ctx) sym))
-          (when-let [index (returned-parameter ctx params arity test)]
-            (let [yes (parameter-operand ctx params arity then)
-                  no (if else (parameter-operand ctx params arity else) t/nil-t)]
-              (when (and yes no)
-                {:op :parameter-result :guard :choice :operator sym :index index
-                 :positive (if inverted? no yes) :negative (if inverted? yes no)
-                 :arity (count (:params arity)) :fallback (:ret arity)}))))))))
+            inverted? (= 'clojure.core/if-not head)
+            operand #(parameter-operand ctx params arity %)]
+        (cond
+          (#{'clojure.core/and 'clojure.core/or} head)
+          (let [operands (mapv operand (args-of form))]
+            (when (every? some? operands)
+              {:op :parameter-result :guard :logical :operator sym
+               :and? (= 'clojure.core/and head) :operands operands
+               :arity (count (:params arity)) :fallback (:ret arity)}))
+
+          (and (<= (count (:children form)) 4)
+               (or (= 'clojure.core/if head)
+                   (and inverted? (stable-proof-var? (:env ctx) 'clojure.core/not))))
+          (let [[_ test then else] (:children form)]
+            (when-let [index (returned-parameter ctx params arity test)]
+              (let [yes (operand then)
+                    no (if else (operand else) t/nil-t)]
+                (when (and yes no)
+                  {:op :parameter-result :guard :choice :operator sym :index index
+                   :positive (if inverted? no yes) :negative (if inverted? yes no)
+                   :arity (count (:params arity)) :fallback (:ret arity)})))))))))
 
 (defn- parameter-lookup [ctx sym params body arity]
   ;; Retain only a bounded list of lookups, never syntax or a lexical
@@ -15857,6 +15866,24 @@
                          (t/assumption test)))
     fallback))
 
+(defn- parameter-logical-return [ctx {:keys [arity operands and? fallback]} args]
+  ;; Arguments to the function have already been evaluated. Inside its
+  ;; body and/or return the first stopping value or the final operand.
+  (if (= arity (count args))
+    (let [env (assoc (:env ctx) :strict-nil true)]
+      (loop [[operand & more] operands, out t/never]
+        (let [value (if (integer? operand) (nth args operand) operand)]
+          (if more
+            (let [test (eff ctx value)
+                  split? (or (::t/truthy? test) (boolean-cast-preserves-truth? env test))
+                  stop (if split? (truth-part env test (not and?)) test)
+                  out (t/with-assumption (t/union out stop) (t/assumption test))]
+              (if (and split? (= t/never (truth-part env test and?)))
+                out
+                (recur more out)))
+            (t/union out value)))))
+    fallback))
+
 (defn- parameter-literal-return [ctx {:keys [arity field slots fallback]} args]
   (if (= arity (count args))
     (let [fields (reduce (fn [fields [k i]] (assoc fields k (dissoc (nth args i) :fresh)))
@@ -15998,6 +16025,7 @@
                             (not (stable-proof-var? (:env ctx) operator)))
                         (:fallback descriptor)
                         (= :choice (:guard descriptor)) (parameter-choice-return ctx descriptor args)
+                        (= :logical (:guard descriptor)) (parameter-logical-return ctx descriptor args)
                         (= :literal (:guard descriptor)) (parameter-literal-return ctx descriptor args)
                         :else
                         (if-let [arg (nth args (:index descriptor) nil)]

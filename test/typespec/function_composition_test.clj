@@ -1714,3 +1714,44 @@
 (inc (nested false [:bad] [1]))"
         issues (:diagnostics (checked source))]
     (is (= (repeat 4 "TSP210-01") (map :code issues)) (pr-str issues))))
+
+(deftest and-or-helpers-return-the-first-stopping-value-or-the-last-operand
+  (let [lib (parse/parse-string "lib.clj" "(ns lib)
+(defn fallback [x] (or x 2))
+(defn pick [x y z] (or x y z))
+(defn gate [x y z] (and x y z))
+(defn last-value [x] (or nil false x))")
+        client (parse/parse-string "client.clj" "(ns client (:require [lib :as l]))
+(inc (l/fallback false))
+(inc (l/fallback \"\"))
+(inc (l/pick 0 false nil))
+(inc (l/pick [] 1 nil))
+(inc (apply l/pick [false nil 2]))
+(inc (apply l/pick [false nil nil]))
+(inc ((partial l/gate {}) \"\" 1))
+(inc ((partial l/gate {}) false 1))
+((comp inc l/fallback) nil)
+((comp inc l/fallback) :wrong)
+(inc (l/gate [] 0 1))
+(inc (l/gate nil 0 1))
+(inc (l/last-value 1))
+(inc (l/last-value :bad))
+(defn caller [x] (inc (l/pick false x nil)))")]
+    (doseq [files [[lib client] [client lib]] strict? [false true]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil strict?}))]
+        (is (= [[3 "TSP2345"] [5 "TSP2345"] [7 "TSP2531"] [9 "TSP2345"] [11 "TSP2345"]
+                [13 "TSP2531"] [15 "TSP2345"] [16 "TSP210-01"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+        (is (= {:reason :untyped-parameter :file "client.clj" :symbol "x"}
+               (select-keys (:unknown-origin (last issues)) [:reason :file :symbol])))))))
+
+(deftest short-circuit-helper-results-require-plain-values-and-stable-roots
+  (let [source "(defn ^:dynamic fallback [x] (or x 1))
+(defn replaced [x] (or x 1))
+(defn through [f x] (or (f x) 1))
+(defn gated [x] (and x (first x)))
+(inc (fallback :wrong))
+(with-redefs [replaced (constantly 1)] (inc (replaced :wrong)))
+(inc (through (constantly 1) :wrong))
+(inc (gated [1]))"]
+    (is (= (repeat 4 "TSP210-01") (codes (checked source))))))

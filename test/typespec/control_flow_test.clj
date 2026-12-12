@@ -2489,3 +2489,25 @@
 (defn step [a]
   (when-not a (throw (Exception.)))
   (do (if a 1 2) (recur a)))")))))
+
+(deftest stream-wrappers-cannot-return-after-a-certain-resource-failure
+  (let [result (checked "(ns flow)
+(inc (with-open [r nil] \"bad\"))
+(inc (with-open [r (java.io.StringReader. \"\")] \"bad\"))
+(with-open [r nil s nil] (inc \"bad\"))
+(inc (with-in-str nil \"bad\"))
+(inc (with-in-str 42 \"bad\"))
+(inc (with-in-str \"\" \"bad\"))
+(inc (with-open [r (if (pos? (rand)) nil (java.io.StringReader. \"\"))] \"bad\"))
+(inc (with-in-str (if (pos? (rand)) nil \"\") \"bad\"))")]
+    (is (= [[2 20 "TSP2531" :error] [3 6 "TSP2345" :error]
+            [4 15 "TSP2531" :error] [4 21 "TSP2531" :error] [4 31 "TSP2345" :error]
+            [5 19 "TSP2345" :error] [6 19 "TSP2345" :error] [7 6 "TSP2345" :error]
+            [8 6 "TSP2345" :error] [8 20 "TSP2531" :error]
+            [9 6 "TSP2345" :error] [9 19 "TSP2531" :error]]
+           (issues result)))
+    (is (= ["t/never" "t/never" "t/never"] (mapv #(main/type-at result "flow.clj" % 6) [2 5 6]))))
+  (let [reached (atom [])]
+    (is (thrown? NullPointerException (with-open [r nil] (swap! reached conj :close))))
+    (is (thrown? NullPointerException (with-in-str nil (swap! reached conj :open))))
+    (is (= [:close] @reached))))

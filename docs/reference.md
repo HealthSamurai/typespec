@@ -321,7 +321,12 @@ Typespec checks macros through these sources of information:
 
 `with-open` checks that each known resource exposes a public instance
 `close()` and reports problems at the initializer. Explicitly nilable
-resources report `TSP2531`. With `--strict`, opaque resource types report
+resources report `TSP2531`. A definitely nil resource still allows the
+body to run, but closing it prevents the result from reaching the caller.
+For example, `(inc (with-open [r nil] "x"))` reports the invalid resource
+without an additional error on `inc`. A definitely nil input to
+`with-in-str` fails before its body starts.
+With `--strict`, opaque resource types report
 `TSP210-01`. [F420](../features/F420-control-flow.md)
 
 Set `:clj-kondo-lint-as true` to import `:lint-as` from `.clj-kondo/config.edn`. Typespec resolves alias chains, validates call shape, and reports errors on the original source. A source macro without a known rule gives `TSP7031` and returns `t/unknown`. [F610](../features/F610-macro-contracts.md)

@@ -12049,9 +12049,11 @@
 
 (defmethod special 'with-in-str [ctx node _]
   (if-let [[input & body] (seq (args-of node))]
-    (let [type (infer ctx input)]
-      (assignable! ctx input type (t/prim :string))
-      (if (= t/never type)
+    (let [type (infer (non-tail ctx) input)
+          string-type (t/prim :string)]
+      (assignable! ctx input type string-type)
+      ;; StringReader is constructed before the body runs.
+      (if (or (= t/never type) (disjoint-scalars? (:env ctx) string-type type))
         t/never
         (infer-body (try-boundary ctx) body)))
     (do (report! ctx node "TSP2554" "with-in-str expects an input string")
@@ -13441,14 +13443,20 @@
     (if (and (= :vector (:op bindings)) (even? (count forms))
              (every? #(= :sym (:op %)) (take-nth 2 forms)))
       (let [reachable? (volatile! true)
+            closes? (volatile! true)
             c (bind-pairs ctx bindings
                           (fn [c binding init actual]
                             (when @reachable?
                               (if (= t/never actual)
                                 (vreset! reachable? false)
-                                (check-close! c binding init actual)))))
+                                (do
+                                  (check-close! c binding init actual)
+                                  ;; A nil resource fails in finally, after later
+                                  ;; initializers and the body have run.
+                                  (when (= t/never (t/remove-nil (:env c) actual))
+                                    (vreset! closes? false)))))))
             result (infer-body (cond-> c (seq forms) try-boundary) body)]
-        (if @reachable? result t/never))
+        (if (and @reachable? @closes?) result t/never))
       (do (report! ctx (or bindings node) "TSP2345" "with-open expects a binding vector of symbol and initializer pairs")
           (when (= :vector (:op bindings))
             (run! #(infer ctx %) (take-nth 2 (rest forms))))

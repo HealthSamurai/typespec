@@ -519,6 +519,36 @@
         (is (= [["src/client.clj" "TSP2345"]] (mapv (juxt :file :code) (:diagnostics changed)))))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
 
+(deftest incremental-callers-use-the-current-inferred-position
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                       "typespec-index" (make-array java.nio.file.attribute.FileAttribute 0)))
+        run #(main/run-check root nil {::check/diagnostics-only true :incremental %})
+        provider #(write-file root "src/api.clj" (str "(ns api)\n(defn pick [xs] (nth xs " % " 0))"))
+        client #(write-file root "src/client.clj"
+                            (str "(ns client (:require [api :as a]))\n(inc (a/pick " % "))"))]
+    (try
+      (write-file root "src/other.clj" "(ns other)\n(inc 1)")
+      (provider 0)
+      (client "[1 :bad]")
+      (is (empty? (:diagnostics (run true))))
+      ;; The arity stays the same. Editing either end invalidates the
+      ;; connected pair while the independent namespace remains reusable.
+      (doseq [[edit codes] [[#(provider 1) ["TSP2345"]]
+                            [#(client "[1]") []]
+                            [#(client "[1 nil]") ["TSP2531"]]
+                            [#(provider 0) []]]]
+        (edit)
+        (let [changed (run true)
+              warm (run true)
+              full (run false)]
+          (is (= {:checked 2 :reused 1} (:incremental changed)))
+          (is (= {:checked 0 :reused 3} (:incremental warm)))
+          (is (= codes (mapv :code (:diagnostics changed))))
+          (is (= (:diagnostics changed) (:diagnostics warm) (:diagnostics full)))))
+      (finally
+        (doseq [file (reverse (file-seq root))]
+          (io/delete-file file true))))))
+
 (deftest incremental-guard-validation-depends-on-the-project-snapshot
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental-guards" (make-array java.nio.file.attribute.FileAttribute 0)))

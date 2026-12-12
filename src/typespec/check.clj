@@ -1093,6 +1093,11 @@
            (clojure.core/sort clojure.core/sort-by)
            (every? #(stable-proof-var? env %)
                    '[clojure.core/sort clojure.core/seq clojure.core/to-array clojure.core/with-meta])
+           clojure.core/take-last (every? #(stable-proof-var? env %) '[clojure.core/drop clojure.core/seq clojure.core/next])
+           clojure.core/drop-last (and (stable-proof-var? env 'clojure.core/drop) (stable-proof-var? env 'clojure.core/map))
+           (clojure.core/split-at clojure.core/splitv-at)
+           (and (stable-proof-var? env 'clojure.core/take) (stable-proof-var? env 'clojure.core/drop)
+                (or (= sym 'clojure.core/split-at) (stable-proof-var? env 'clojure.core/into)))
            clojure.core/vary-meta
            (every? #(stable-proof-var? env %)
                    '[clojure.core/meta clojure.core/with-meta clojure.core/apply])
@@ -5168,9 +5173,27 @@
                                       :ret (if split? (t/tuple [(t/prim :seq) (t/prim :seq)]) (t/prim :seq))
                                       :deferred-call call}))}])))
 
+(def ^:private slice-callables
+  (into {} (for [operator '[clojure.core/take clojure.core/drop clojure.core/take-last clojure.core/drop-last
+                            clojure.core/split-at clojure.core/splitv-at]
+                 :let [call {:op :sequence-slice :operator operator}
+                       seq-t (t/prim :seq)
+                       ret (case operator
+                             clojure.core/take-last (t/union seq-t t/nil-t)
+                             clojure.core/split-at (t/tuple [seq-t seq-t])
+                             clojure.core/splitv-at (t/tuple [(t/prim :vector) seq-t])
+                             seq-t)]]
+             [operator {:t :fn :arities
+                        (cond-> []
+                          (#{'clojure.core/take 'clojure.core/drop} operator)
+                          (conj {:params [t/any] :ret (t/prim :fn)})
+                          (= 'clojure.core/drop-last operator)
+                          (conj {:params [t/any] :ret ret :deferred-call call})
+                          true (conj {:params [t/any t/any] :ret ret :deferred-call call}))}])))
+
 (def ^:private collection-callable-types
   (into (merge partition-callable-types composed-sequence-readers realization-callables sort-callables scan-callables
-               indexed-and-keep-callables while-callables)
+               indexed-and-keep-callables while-callables slice-callables)
    {'clojure.core/partition-by
     (let [call {:op :partition-by :operator 'clojure.core/partition-by}]
       {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call call}
@@ -15246,6 +15269,7 @@
            (t/union plain (if (= t/never wrapped) t/never (reduced-payload wrapped)))))))))
 
 (declare ^:private partition-call ^:private deref-result ^:private vec-result
+         ^:private sequence-slice-result ^:private drop-last-result
          ^:private while-sequence-result ^:private indexed-or-keep-result ^:private scan-collection ^:private apply-map-sequences
          ^:private filter-collection-result ^:private mapv-result
          ^:private not-empty-result ^:private zipmap-result)
@@ -15393,6 +15417,13 @@
                       (partition-by-result ctx (deferred-argument-nodes {:op :spread :synthetic true :pos (:pos node)}
                                                                        args arg-nodes) args))
                     t/unknown)
+    :sequence-slice (if (and (stable-collection-callable? ctx operator) (not (::representative-spread? ctx)))
+                      (let [nodes (vec (deferred-argument-nodes node args arg-nodes))
+                            inputs (mapv #(eff ctx %) args)]
+                        (if (= operator 'clojure.core/drop-last)
+                          (drop-last-result ctx node nodes inputs)
+                          (sequence-slice-result ctx node (symbol (name operator)) nodes inputs)))
+                      t/unknown)
     :while-sequence (if (and (stable-collection-callable? ctx operator) (not (::representative-spread? ctx)))
                       (if (= 1 (count args))
                         (t/prim :fn)
@@ -17530,9 +17561,8 @@
                       (first (length/bounds shortest))
                       (second (length/bounds longest))))
 
-(defn- check-sequence-slice [ctx node head transducer? transform]
-  (let [[amount source :as args] (args-of node)
-        [n ty :as types] (mapv #(eff ctx (infer ctx %)) args)]
+(defn- check-sequence-slice [ctx node head [amount source] [n ty :as types] transform]
+  (let [transducer? (#{'take 'drop} head)]
     (cond
       (and transducer? (= 1 (count types))) t/unknown
       (not= 2 (count types))
@@ -17589,13 +17619,6 @@
                             (cond-> (split-part-bounds (at-offset member lo) (at-offset member hi))
                               from-end? seq-or-nil)))))
 
-(defmethod special 'take [ctx node _]
-  (lazy-seq-shape (check-sequence-slice ctx node 'take true
-                                       (fn [source limit bounds]
-                                         (if bounds
-                                           (bounded-limited-sequence ctx false source bounds)
-                                           (limited-sequence ctx false source limit))))))
-
 (defn- skipped-sequence [ctx source limit nullable?]
   (if (some? limit)
     (sequence-tail ctx source limit nullable?)
@@ -17615,13 +17638,6 @@
                           (cond-> (split-part-bounds (skipped-sequence ctx member hi false)
                                                      (skipped-sequence ctx member lo false))
                             nullable? seq-or-nil))))
-
-(defmethod special 'drop [ctx node _]
-  (check-sequence-slice ctx node 'drop true
-                        (fn [source limit bounds]
-                          (if bounds
-                            (bounded-sequence-tail ctx source bounds false)
-                            (skipped-sequence ctx source limit false)))))
 
 (defmethod special 'nthrest [ctx node _]
   (let [[source amount :as args] (args-of node)
@@ -17683,37 +17699,40 @@
                        (skipped-sequence ctx ty limit true))]
             (t/with-assumption tail (or (t/assumption n) (t/assumption ty)))))))))
 
-(defmethod special 'take-last [ctx node _]
-  (check-sequence-slice ctx node 'take-last false
-                        (fn [source limit bounds]
-                          (if bounds
-                            (bounded-limited-sequence ctx true source bounds)
-                            (limited-sequence ctx true source limit)))))
-
 (defn- split-sequence-at [ctx prefix-kind member limit]
   (t/tuple [(cond-> (assoc (limited-sequence ctx false member limit) :kind prefix-kind)
               (= :vector prefix-kind) (dissoc :prefix-items))
             (skipped-sequence ctx member limit false)]))
 
-(defn- check-split-sequence [ctx node head prefix-kind]
-  (check-sequence-slice
-   ctx node head false
-   (fn [source limit bounds]
-     (let [at-offset (partial split-sequence-at ctx prefix-kind)]
-       (if bounds
-         (bounded-sequence-cut ctx source bounds at-offset
-                               (fn [member lo hi]
-                                 (let [[short-prefix long-tail] (:items (at-offset member lo))
-                                       [long-prefix short-tail] (:items (at-offset member hi))]
-                                   (t/tuple [(split-part-bounds short-prefix long-prefix)
-                                             (split-part-bounds short-tail long-tail)]))))
-         (apply t/union (map #(at-offset % limit) (t/members (:env ctx) source))))))))
+(defn- split-sequence [ctx prefix-kind source limit bounds]
+  (let [at-offset (partial split-sequence-at ctx prefix-kind)]
+    (if bounds
+      (bounded-sequence-cut ctx source bounds at-offset
+                            (fn [member lo hi]
+                              (let [[short-prefix long-tail] (:items (at-offset member lo))
+                                    [long-prefix short-tail] (:items (at-offset member hi))]
+                                (t/tuple [(split-part-bounds short-prefix long-prefix)
+                                          (split-part-bounds short-tail long-tail)]))))
+      (apply t/union (map #(at-offset % limit) (t/members (:env ctx) source))))))
 
-(defmethod special 'split-at [ctx node _]
-  (check-split-sequence ctx node 'split-at :seq))
+(defn- sequence-slice-result [ctx node head args inputs]
+  (let [result (check-sequence-slice
+                ctx node head args inputs
+                (fn [source limit bounds]
+                  (case head
+                    (take take-last) (if bounds
+                                       (bounded-limited-sequence ctx (= head 'take-last) source bounds)
+                                       (limited-sequence ctx (= head 'take-last) source limit))
+                    drop (if bounds
+                           (bounded-sequence-tail ctx source bounds false)
+                           (skipped-sequence ctx source limit false))
+                    (split-at splitv-at) (split-sequence ctx (if (= head 'split-at) :seq :vector) source limit bounds))))]
+    (cond-> result (= 'take head) lazy-seq-shape)))
 
-(defmethod special 'splitv-at [ctx node _]
-  (check-split-sequence ctx node 'splitv-at :vector))
+(doseq [head '[take drop take-last split-at splitv-at]]
+  (defmethod special head [ctx node _]
+    (let [args (args-of node)]
+      (sequence-slice-result ctx node head args (mapv #(eff ctx (infer ctx %)) args)))))
 
 (defn- ascending-range-length [start end step]
   (if (< start end)
@@ -18332,9 +18351,8 @@
       (pop-vector-result ctx source (first types))
       (do (report! ctx node "TSP2554" "pop expects 1 argument") t/unknown))))
 
-(defmethod special 'drop-last [ctx node _]
-  (let [[n-node coll :as args] (args-of node)
-        types (mapv #(eff ctx (infer ctx %)) args)]
+(defn- drop-last-result [ctx node [n-node coll :as args] types]
+  (let [source (peek types)]
     (cond
       (not (#{1 2} (count args)))
       (do (report! ctx node "TSP2554" "drop-last expects 1 or 2 arguments") t/unknown)
@@ -18342,8 +18360,7 @@
       (some #{t/never} types) t/never
 
       :else
-      (let [source (peek types)
-            amount (if coll (:val (t/resolve-t (:env ctx) (first types))) 1)
+      (let [amount (if coll (:val (t/resolve-t (:env ctx) (first types))) 1)
             n (when (integer? amount) (max 0 amount))
             bounds (when (and coll (nil? n))
                      (sequence-offset-bounds ctx 'drop-last (first types)))]
@@ -18364,6 +18381,10 @@
              (apply t/union
                     (map #(trim-tail-type ctx :seq % n) (t/members (:env ctx) source))))
            (or (t/assumption source) (when (and coll (or n bounds)) (t/assumption (first types))))))))))
+
+(defmethod special 'drop-last [ctx node _]
+  (let [args (args-of node)]
+    (drop-last-result ctx node args (mapv #(eff ctx (infer ctx %)) args))))
 
 (defn- check-map-relation [ctx node head result]
   (let [[coll selector :as args] (args-of node)

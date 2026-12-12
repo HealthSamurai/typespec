@@ -6539,3 +6539,43 @@
                 [7 "TSP2345"] [8 "TSP2554"] [9 "TSP330-02"] [10 "TSP330-02"] [11 "TSP2345"]
                 [12 "TSP330-02"] [13 "TSP2345"] [14 "TSP330-02"] [15 "TSP330-02"] [16 "TSP330-02"]]
                (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))
+
+(deftest sequence-slices-preserve-bounds-and-items-as-values
+  (let [good "(def first-two (partial take 2))
+(inc (first (first-two [1 2 3])))
+(inc (nth (first-two [1 2 3]) 1))
+(subs (first (apply drop [1 [1 \"a\"]])) 0)
+(inc (first ((partial take-last 1) [\"x\" 2])))
+(inc (first (apply drop-last [[1 \"a\"]])))
+(subs (first (second ((partial split-at 1) [1 \"a\"]))) 0)
+(inc (first (first (apply splitv-at [1 [2 \"x\"]]))))
+(let [cut take] (inc (nth (cut 1 [1 2]) 0)))
+(inc ((comp first (partial drop 1)) [\"a\" 1]))
+(inc (nth ((partial drop-last 1) [1 2]) 0))
+(let [cut take] (cut 0 :not-seqable))
+(let [take +] (inc (take 1 2)))"
+        bad "(def first-two (partial take 2))
+(inc (first (first-two [\"a\" 2 3])))
+(nth (first-two [1 2 3]) 2)
+(inc (first (apply drop [1 [1 \"a\"]])))
+(inc (first ((partial take-last 1) [1 \"x\"])))
+(inc (first (apply drop-last [[\"x\" 1]])))
+(inc (first (second ((partial split-at 1) [1 \"a\"]))))
+(inc (first (first (apply splitv-at [1 [\"x\" 2]]))))
+(let [cut take] (nth (cut 1 [1 2]) 1))
+(inc ((comp first (partial drop 1)) [1 \"a\"]))
+(nth ((partial drop-last 1) [1 2]) 1)
+(let [cut take] (cut 1 :not-seqable))
+(let [cut drop] (cut :kw [1 2]))
+(let [cut split-at] (cut 1))
+(let [cut take-last] (cut 1 2 3))"]
+    (doseq [opts [{} {:strict-nil true}]]
+      (is (empty? (:diagnostics (checked good opts))))
+      (let [issues (:diagnostics (checked bad opts))]
+        (is (= [[3 "TSP2345"] [4 "TSP330-02"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]
+                [8 "TSP2345"] [9 "TSP2345"] [10 "TSP330-02"] [11 "TSP2345"] [12 "TSP330-02"]
+                [13 "TSP2345"] [14 "TSP2345"] [15 "TSP2554"] [16 "TSP2554"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))))
+  (let [r (checked "(with-redefs [drop identity] (inc (first ((partial take-last 1) [1]))))")]
+    (is (= [[35 "TSP210-01"] [52 "TSP210-01"]]
+           (mapv (juxt (comp :col :pos) :code) (:diagnostics r))))))

@@ -77,6 +77,68 @@
     (is (= (range 6 13) (mapv (comp :row :pos) (:diagnostics bad))))
     (is (= (repeat 7 "TSP2345") (codes bad)))))
 
+(deftest map-writers-preserve-keys-and-positions-as-function-values
+  (doseq [strict-nil [false true]]
+    (let [opts {:strict-nil strict-nil}
+          ok (check-source "
+(let [a assoc] (inc (:k (a {} :k 1))))
+(let [a assoc] (inc (:a (a nil :k \"x\" :a 2))))
+(let [a assoc] (inc (second (a [\"s\" \"x\"] 1 3))))
+(inc (:k ((partial assoc {} :k) 1)))
+(let [a assoc-in] (inc (get-in (a {} [:a :k] 2) [:a :k])))
+(inc (get-in ((partial assoc-in {} [:a :k]) 2) [:a :k]))
+(inc (:k (:m (update {:m {}} :m assoc :k 2))))
+(let [a assoc-in] (inc (get-in (a {:v [\"s\"]} [:v 0] 2) [:v 0])))
+(let [assoc str] (subs (assoc \"x\" 2) 0))
+(let [h hash-map] (inc (:k (h :k \"old\" :k 1))))
+(inc (:k ((partial hash-map :k) 1)))
+(let [a assoc] (inc (:k (apply a {} [:k 2]))))
+(let [h array-map] (inc (:k (h :k 1))))" opts)
+          bad (check-source "
+(let [a assoc] (inc (:k (a {} :k \"x\"))))
+(let [a assoc] (inc (:a (a nil :k 1 :a \"x\"))))
+(let [a assoc] (inc (second (a [1 1] 1 \"x\"))))
+(inc (:k ((partial assoc {} :k) \"s\")))
+(let [a assoc-in] (inc (get-in (a {} [:a :k] \"x\") [:a :k])))
+(inc (get-in ((partial assoc-in {} [:a :k]) \"x\") [:a :k]))
+(inc (:k (:m (update {:m {}} :m assoc :k \"x\"))))
+(let [a assoc-in] (inc (get-in (a {:v [1]} [:v 0] \"x\") [:v 0])))
+(let [a assoc] (a {} :bad))
+(let [a assoc] (a {} :bad 3 :extra))
+(let [a assoc] (a 4 :a 1))
+(let [a assoc-in] (a {} 4 2))
+(let [a assoc-in] (a {} [:a]))
+(let [h hash-map] (inc (:k (h :k 1 :k \"new\"))))
+(inc (:k ((partial hash-map :k) \"bad\")))
+(let [a assoc] (inc (:k (apply a {} [:k \"bad\"]))))
+(let [h array-map] (inc (:k (h :k \"bad\"))))
+(let [h hash-map] (h :k))" opts)]
+      (is (empty? (:diagnostics ok)))
+      (is (= (range 6 24) (map (comp :row :pos) (:diagnostics bad))))
+      (is (= (concat (repeat 8 "TSP2345") ["TSP2554" "TSP2554" "TSP2345" "TSP2345" "TSP2554"]
+                     (repeat 4 "TSP2345") ["TSP2554"])
+             (codes bad))))))
+
+(deftest indirect-map-writes-check-key-contracts-and-ignore-representative-spread-parity
+  (let [r (check-source "
+(s/def ::k int?)
+(let [h hash-map] (h ::k 1))
+(let [h hash-map] (h ::k \"bad\"))
+(let [h assoc] (h {} ::k \"bad\"))
+(let [h assoc-in] (h {} [:a ::k] \"bad\"))
+(let [h assoc] (inc (:k (reduce-kv h {} {:k \"bad\"}))))
+(let [h assoc] (inc (:k (reduce-kv h {} {:k 1}))))
+(inc (:k ((comp identity assoc) {} :k \"bad\")))
+(inc (:k ((comp identity hash-map) :k \"bad\")))
+(inc (:k ((partial (partial assoc {}) :k) \"bad\")))
+(inc (:k ((partial (partial assoc {}) :k) 2)))
+(defn open {:t/sig '[(s/coll-of int? :kind vector?) :-> any?]} [xs]
+  (let [a assoc h hash-map]
+    (apply a {} :k 1 xs)
+    (apply h :k 1 xs)))")]
+    (is (= (concat (repeat 3 "TSP2322") (repeat 4 "TSP2345")) (codes r)))
+    (is (= [8 9 10 11 13 14 15] (map (comp :row :pos) (:diagnostics r))))))
+
 (deftest conj-preserves-collection-shapes-as-a-function-value
   (doseq [strict-nil [false true]]
     (let [opts {:strict-nil strict-nil}

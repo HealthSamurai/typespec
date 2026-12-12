@@ -245,6 +245,7 @@ Clojure 1.12.4 remains pinned in `deps.edn`. The explicit alpha11 dialect was co
 | `keys`, `vals` | preserve key and value types from `s/map-of` and maps whose entries are known. An empty input returns `nil`. [F310](../features/F310-maps-and-destructuring.md) |
 | `get` with a computed key | uses the `s/map-of` value type when the key type can match. A missing key returns the supplied default or `nil`. [F310](../features/F310-maps-and-destructuring.md) |
 | `get` with a known string key | reads the field type and uses the default for absence. A present `nil` remains `nil`. [F310](../features/F310-maps-and-destructuring.md) |
+| `assoc`, `assoc-in`, `hash-map`, `array-map` as function values | Local aliases and `partial` preserve known keys, nested paths and vector positions. Complete argument lists are checked for missing values. Open `apply` tails may leave the result unknown. |
 | `assoc`, `dissoc` with literal string keys | preserve the types of sibling fields and track which fields were added or removed. [F310](../features/F310-maps-and-destructuring.md) |
 | `get` on a vector | uses fixed positions and bounds for known integer indices. A computed index uses the element type and includes the default or `nil` if the position may be absent. [F331](../features/F331-fixed-vector-positions.md) |
 | `sort`, `sort-by` | preserve the input element type and known length bounds in the sorted sequence, including calls with an explicit comparator. `sort-by` checks the key function. [F330](../features/F330-tuples-and-nonempty.md) |

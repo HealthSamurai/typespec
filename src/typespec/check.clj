@@ -66,7 +66,7 @@
          unsupported-sequence-member specialize-call-return run-composition run-deferred-call map-entry-sequence
          apply-body-preconditions check-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems boxed-java-value-type report-store-problem! bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
-         assoc-call dissoc-call apply-arity! assoc-vector-value record-write-value
+         assoc-call dissoc-call constructed-map apply-arity! assoc-vector-value record-write-value
          checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
@@ -1043,6 +1043,8 @@
          (case sym
            clojure.core/second (and (stable-proof-var? env 'clojure.core/first)
                                     (stable-proof-var? env 'clojure.core/next))
+           clojure.core/assoc-in (and (stable-proof-var? env 'clojure.core/get)
+                                      (stable-proof-var? env 'clojure.core/assoc))
            clojure.core/not-empty (stable-proof-var? env 'clojure.core/seq)
            clojure.core/filter (every? #(stable-proof-var? env %)
                                         '[clojure.core/seq clojure.core/first clojure.core/rest clojure.core/cons
@@ -5043,6 +5045,18 @@
    'clojure.core/merge-with
    {:t :fn :arities [{:params [t/unknown] :rest t/unknown :ret t/unknown
                       :deferred-call {:op :merge-with}}]}
+   'clojure.core/assoc
+   {:t :fn :arities [{:params [t/any t/any t/any] :rest t/any :ret t/unknown
+                      :deferred-call {:op :assoc}}]}
+   'clojure.core/assoc-in
+   {:t :fn :arities [{:params [t/any t/any t/any] :ret t/unknown
+                      :deferred-call {:op :assoc-in}}]}
+   'clojure.core/hash-map
+   {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
+                      :deferred-call {:op :construct-map :operator 'clojure.core/hash-map}}]}
+   'clojure.core/array-map
+   {:t :fn :arities [{:params [] :rest t/any :ret t/unknown
+                      :deferred-call {:op :construct-map :operator 'clojure.core/array-map}}]}
    'clojure.core/dissoc
    {:t :fn :arities [{:params [t/any] :rest t/any :ret t/unknown
                       :deferred-call {:op :dissoc}}]}
@@ -14877,6 +14891,18 @@
                          (stable-collection-callable? ctx 'clojure.core/merge-with))
                   (apply-merge-with ctx node "merge-with" [node] args false)
                   t/unknown)
+    :assoc (if (and (not (::representative-spread? ctx))
+                    (stable-collection-callable? ctx 'clojure.core/assoc))
+             (assoc-call ctx node "assoc" (repeat (count args) node) args)
+             t/unknown)
+    :assoc-in (if (and (not (::representative-spread? ctx))
+                       (stable-collection-callable? ctx 'clojure.core/assoc-in))
+                (apply-assoc-in ctx node "assoc-in" [node node node] args)
+                t/unknown)
+    :construct-map (if (and (not (::representative-spread? ctx))
+                            (stable-collection-callable? ctx operator))
+                     (constructed-map ctx node (name operator) args)
+                     t/unknown)
     :dissoc (if (and (not (::representative-spread? ctx))
                      (stable-collection-callable? ctx 'clojure.core/dissoc))
               (dissoc-call ctx node "dissoc" (repeat (count args) node) args)
@@ -19533,7 +19559,7 @@
       (= :ref (:t ty)) (t/resolve-t (:env ctx) ty)
       (and reducer (case reducer
                      merge (and (= ty (get core/table sym)) (not (:guards-disabled? ctx)))
-                     (conj dissoc into) (or (= :unknown (:t ty)) (= ty (get collection-callable-types sym)))
+                     (conj assoc assoc-in dissoc into) (or (= :unknown (:t ty)) (= ty (get collection-callable-types sym)))
                      (= :unknown (:t ty))))
       (with-meta collection-reducer-type {::collection-reducer reducer})
       :else ty)))

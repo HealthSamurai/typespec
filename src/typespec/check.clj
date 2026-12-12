@@ -19423,6 +19423,21 @@
       vector constructed-vector
       nil)))
 
+(def ^:private transducer-position-limit 8)
+
+(defn- mapped-map-positions [ctx f items]
+  ;; Keep the ordinary callback check for diagnostics, uses and escapes.
+  ;; A bounded probe only refines the output slots of an ordered input.
+  (when (and (not *ordered-reduction*) (seq items) (<= (count items) transducer-position-limit)
+             (not (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx) (::mapped-lookup ctx)))
+             (every? #(and (#{:map :nil} (:t %)) (not (:platform %)) (not (t/assumption %))) items)
+             (empty? (:directives f)) (not (env/tag-node f))
+             (or (= :kw (:op f)) (callback-node? ctx f)
+                 (and (= 'comp (builtin-head ctx f)) (stable-collection-callable? ctx 'clojure.core/comp))
+                 (when-let [sym (guard-symbol ctx f)] (stable-proof-var? (:env ctx) sym))))
+    (let [positions (mapped-transducer-items ctx 'map f items)]
+      (when (not-any? t/assumption positions) positions))))
+
 (defn- mapped-constructor-positions [ctx head callback sources maximum]
   (when (and maximum (<= 1 maximum 8) (<= (count sources) 6))
     (when-let [construct (positional-constructor ctx callback)]
@@ -19578,6 +19593,12 @@
                         (= 0 maximum) (do (infer ctx f) t/never)
                         positions (apply t/union positions)
                         :else (apply-fn-node ctx f (mapv :element parts)))
+              positions (or positions
+                            (when (and maximum (<= 1 maximum transducer-position-limit)
+                                       (= 1 (count sources)) (not (t/assumption (first sources)))
+                                       (not (t/assumption element)) (not= t/never element)
+                                       (case head map (stable-map? ctx) mapv (stable-mapv? ctx) false))
+                              (mapped-map-positions ctx f (ordered-reduction-items (single-member ctx (first sources))))))
               element (if (identical? f (::mapped-lookup ctx))
                         (guarded-lookup-result ctx (::lookup-proof ctx) element)
                         element)]
@@ -19703,8 +19724,6 @@
     (into [] (remove #{t/nil-t}) items)))
 
 (declare ^:private filtered-layout)
-
-(def ^:private transducer-position-limit 8)
 
 (defn- selection-layouts [possible]
   (reduce (fn [layouts [kept rejected]]
@@ -22886,11 +22905,13 @@
                 kept (when-let [positions (and keeping? (:positions checked-mapping))]
                        (keep-position-summary ctx positions))
                 mapped (case head
-                         map (when-let [positions (or items
-                                                      (when (or (::map-source-entry-positions ctx)
-                                                                (and source-items (positional-constructor ctx f)))
-                                                        source-items))]
-                               (mapped-transducer-items ctx head f positions))
+                         map (if-let [positions (or items
+                                                    (when (or (::map-source-entry-positions ctx)
+                                                              (and source-items (positional-constructor ctx f)))
+                                                      source-items))]
+                               (mapped-transducer-items ctx head f positions)
+                               (when (and source-items (not (t/assumption element)))
+                                 (mapped-map-positions ctx f source-items)))
                          (map-indexed keep keep-indexed)
                          (if checked-mapping
                            (if keeping?

@@ -1653,3 +1653,19 @@
 (nth (mapv vector [1 2 3] [1 2]) 2)"))]
     (is (= [[3 "TSP2345"] [4 "TSP330-02"]] (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest mapping-small-ordered-maps-preserves-each-field
+  (doseq [f [":id" "read-id" "pick-id" "#(:id %)" "(comp :id identity)"]
+          expression ["(map %s [{:id 1} {:id \"x\"}])" "(mapv %s [{:id 1} {:id \"x\"}])"
+                      "(sequence (map %s) [{:id 1} {:id \"x\"}])" "(into [] (map %s) [{:id 1} {:id \"x\"}])"]]
+    (let [items (format expression f)
+          issues (:diagnostics (checked (str "(defn read-id [row] (:id row))\n"
+                                             "(defn pick-id [{:keys [id]}] id)\n"
+                                             "(inc (first " items "))\n(inc (second " items "))")))]
+      (is (= [[5 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str [items issues]))
+      (is (re-find #"\"x\"" (str (:message (first issues)))))))
+  (let [issues (:diagnostics (checked "(inc (first (mapv :id [{:id 1} {}])))
+(inc (second (mapv :id [{:id 1} {}])))
+(inc (first (map :id [{:id nil} {:id 1}])))
+(inc (second (map :id [{:id nil} {:id 1}])))"))]
+    (is (= [3 4] (mapv (comp :row :pos) issues)) (pr-str issues))))

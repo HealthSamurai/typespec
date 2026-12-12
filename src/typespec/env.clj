@@ -1823,6 +1823,17 @@
                                                      (compiler-argument-type file node type)))))
                                            (range) fixed)
                                conditions (when stable? (function-conditions params body))
+                               map-parameters
+                               (when (and stable? (not (:root-rebound? declaration))
+                                          (not (:pre conditions)) (not (:post conditions))
+                                          (some #(= :map (:op %)) fixed))
+                                 (into {} (keep-indexed
+                                           (fn [i pattern]
+                                             (when (and (= :map (:op pattern))
+                                                        (not (:declared-parameter-type pattern))
+                                                        (not (tag-node pattern)))
+                                               [i target]))
+                                           fixed)))
                                conditional-nil (when (and stable? (not rest) (not (:pre conditions)) (not (:post conditions)))
                                                  (into {}
                                                        (keep (fn [[i pattern type]]
@@ -1837,6 +1848,7 @@
                                                      (:fallback-return-type (:name parts))
                                                      t/unknown)}
                        (seq origins) (vary-meta assoc ::precondition-origins origins)
+                       (seq map-parameters) (assoc ::map-parameters map-parameters)
                        (seq conditional-nil) (assoc ::map-callback-requirements conditional-nil)
                        (= :map (:op rest))
                        (assoc :kwargs

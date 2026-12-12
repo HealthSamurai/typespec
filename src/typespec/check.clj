@@ -4869,6 +4869,21 @@
     (when (and (contains? (:params ctx) param) (identical? ftype (get (:locals ctx) param)))
       (::macros/callback-origin (meta ftype)))))
 
+(defn- normalize-binding-args [ctx fits args sites node]
+  ;; Only inferred destructuring gets Clojure's sequence conversion. A
+  ;; caller of a declared map contract still has to supply a map.
+  (let [positions (::env/map-parameters (first fits))]
+    (if (and positions (not (next fits)) (not (:guards-disabled? ctx))
+             (not (::opaque-root-redefs? ctx)) (not (::representative-spread? ctx)))
+      (reduce-kv
+       (fn [inputs i sym]
+         (let [input (nth inputs i nil)]
+           (if (and (= :seq (:kind input)) (:items input) (stable-proof-var? (:env ctx) sym))
+             (assoc (vec inputs) i (destructuring-map-input ctx (or (nth sites i nil) node) input))
+             inputs)))
+       args positions)
+      args)))
+
 (defn- call-fn [ctx node fname ftype arg-nodes & [typed-args]]
   (if (= :all (:t ftype))
     (call-generic ctx node fname ftype arg-nodes typed-args)
@@ -4876,6 +4891,7 @@
           origin (::extern-origin (meta ftype))
           initial-fits (matching-arities ftype n)
           arg-types (or typed-args (infer-call-arguments ctx node arg-nodes initial-fits))
+          arg-types (normalize-binding-args ctx initial-fits arg-types arg-nodes node)
           stopped? (some #(= :never (:t %)) arg-types)
           target (contextual-call-target ctx ftype arg-types)
           ars (:arities (call-shape target))
@@ -7984,6 +8000,7 @@
     (call-generic ctx at (or label (parse/unparse at)) ftype nil arg-types)
     (if-let [fits (seq (matching-arities ftype (count arg-types)))]
       (let [env (:env ctx)
+            arg-types (normalize-binding-args ctx fits arg-types sites at)
             matches (if (next fits)
                       (seq (remove #(callback-argument-mismatch ctx % arg-types false) fits))
                       (when-not (callback-argument-mismatch ctx (first fits) arg-types false) fits))]
@@ -8279,6 +8296,7 @@
 (defn- comp-link [ctx stage ftype input]
   (if-let [fits (seq (matching-arities ftype 1))]
     (let [input (eff ctx input)
+          input (if (= :seq (:kind input)) (first (normalize-binding-args ctx fits [input] nil stage)) input)
           parts (mapv #(comp-member ctx stage fits %) (t/members (:env ctx) input))]
       (if-let [failure (first (remove :type parts))]
         (when-not (:reported? failure)
@@ -8519,6 +8537,7 @@
                        (partial-collection-callback-context ctx (:deferred-call arity) source-types))))
         inputs (if expected [(infer-with-expected ctx (first args) expected)]
                    (infer-call-arguments ctx node args fits))
+        inputs (normalize-binding-args ctx fits inputs args node)
         candidates (mapv (fn [arity] [arity (vec (arg-problems ctx arity args inputs node))]) fits)
         possible? (fn [[_ problems]] (every? #(= "TSP210-01" (first (second %))) problems))
         possible (filterv possible? candidates)
@@ -8551,7 +8570,10 @@
                              residual (cond-> (-> arity
                                                   (update :params #(vec (drop n %)))
                                                   (dissoc :rest-min :map-edits :composition :captured-args))
-                                        (pos? remaining) (assoc :rest-min remaining))
+                                        (pos? remaining) (assoc :rest-min remaining)
+                                        (::env/map-parameters arity)
+                                        (update ::env/map-parameters
+                                                #(into {} (for [[i sym] % :when (>= i n)] [(- i n) sym]))))
                              deferred? (or (:deferred-call arity)
                                            (and (:composition arity) (or (seq (:params residual)) (next possible))))]
                          (if (seq problems)

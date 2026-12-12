@@ -1413,3 +1413,31 @@
       (is (= [[4 "TSP210-01"] [5 "TSP210-01"]]
              (mapv (juxt (comp :row :pos) :code)
                    (:diagnostics (check/check-files [file] {:strict-nil strict?}))))))))
+
+(deftest checked-emptiness-predicates-preserve-caller-collections
+  (let [file (parse/parse-string "items.clj" "(ns items (:import [java.util List]))
+(defn vacant [xs] (if (instance? List xs) (.isEmpty ^List xs) (= (count xs) 0)))
+(defn items [xs] (when-not (vacant xs) xs))
+(defn zero-size [xs] (zero? (count xs)))
+(defn filled [xs] (when-not (zero-size xs) xs))
+(inc (first (items [1])))
+(inc (first (items [\"s\"])))
+(if (nil? (items [])) 1 (inc :bad))
+(if (nil? (items [])) (inc :bad) 1)
+(inc ((comp first filled) [1]))
+(inc ((comp first filled) [\"s\"]))
+(if (nil? (filled nil)) 1 (inc :bad))
+(if (nil? (filled nil)) (inc :bad) 1)
+(defn anything [xs] (some? xs))
+(defn other [xs] (when-not (anything xs) xs))
+(when-some [v (other [\"s\"])] (inc (first v)))
+(defn present [xs] (when (seq xs) xs))
+(present 42)")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [[2 "TSP210-01"] [4 "TSP210-01"]
+                [7 "TSP2345"] [9 "TSP2345"] [11 "TSP2345"] [13 "TSP2345"]
+                [18 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues))
+            (pr-str issues))
+        (is (re-find #"items/present cannot sequence 42" (:message (last issues))))))))

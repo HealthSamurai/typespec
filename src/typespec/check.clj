@@ -2634,6 +2634,18 @@
                branch inputs)
     branch))
 
+(defn- tail-contexts [ctx node]
+  ;; next and nnext return a nonempty seq or nil. Element truthiness
+  ;; plays no part, including when the first item in the tail is nil.
+  (when (and (= :list (:op node)) (= 2 (count (:children node)))
+             (not (:guards-disabled? ctx)) (empty? (:directives node))
+             (not (env/tag-node node)))
+    (let [[head source] (:children node)
+          op (guard-symbol ctx head)
+          cutoff (case op clojure.core/next 2 clojure.core/nnext 3 nil)]
+      (when (and cutoff (stable-collection-callable? ctx op))
+        (some-> (refine-path ctx source #(guards/count-order-parts cutoff %)) rseq vec)))))
+
 (defn- some-contexts [ctx node]
   (when-let [branches
              (or (find-contexts ctx node)
@@ -2644,6 +2656,7 @@
                                          (let [present (t/non-nil-leaf leaf)]
                                            [(when-not (= t/never present) present)
                                             (when (t/may-be-nil-leaf? leaf) t/nil-t)])))
+                 (tail-contexts ctx node)
                  (peek-contexts ctx node))]
     (if-let [local (plain-local ctx node)]
       (cond-> (update branches 1 clear-absent-bindings local)
@@ -2665,6 +2678,7 @@
         seq (some-> (refine-path ctx source #(guards/count-parts 0 %)) rseq vec)
         not-empty (when (stable-collection-callable? ctx 'clojure.core/not-empty)
                     (some-> (refine-path ctx source #(guards/count-parts 0 %)) rseq vec))
+        (next nnext) (tail-contexts ctx node)
         peek (peek-contexts ctx node)
         empty? (when (and (not some?) (stable-empty-test? ctx)
                           (= 'clojure.core/empty? (guard-symbol ctx (first (:children node)))))
@@ -2937,7 +2951,7 @@
       (#{'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?} h)
       (or (substring-test-contexts ctx test h) [ctx ctx])
 
-      (#{'empty? 'seq 'not-empty 'peek} h) (or (emptiness-contexts ctx test false) [ctx ctx])
+      (#{'empty? 'seq 'not-empty 'peek 'next 'nnext} h) (or (emptiness-contexts ctx test false) [ctx ctx])
       (and (#{'zero? 'pos? 'neg?} h) (= 1 (count args))
            (not (:guards-disabled? ctx))
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
@@ -6565,6 +6579,11 @@
       (= op (if positive? 'clojure.core/some? 'clojure.core/nil?)) :identity
       (and (= op (if positive? 'clojure.core/seq 'clojure.core/empty?))
            (stable-proof-var? (:env ctx) 'clojure.core/seq)) :nonempty
+      ;; A checked unary predicate can prove emptiness even if its
+      ;; name is project-specific. Trusted and partial summaries do not.
+      (and op (not positive?) (stable-empty-test? ctx)
+           (let [{:keys [domain mode plan]} (guard-call ctx test)]
+             (and (= :checked mode) (= t/unknown domain) (= [:count-equal 0] plan)))) :counted
       :else nil)))
 
 (defn- parameter-result [ctx sym params body arity]
@@ -15549,7 +15568,7 @@
                       (checked-entry-position ctx node (name operator) (first args) (entry-reader-indices operator))
                       t/unknown)
     :not-empty (if (stable-collection-callable? ctx 'clojure.core/not-empty)
-                 (not-empty-result ctx node (first args))
+                 (not-empty-result ctx node (first args) 'not-empty)
                  t/unknown)
     :zipmap (if (stable-collection-callable? ctx 'clojure.core/zipmap)
               (zipmap-result ctx (repeat node) args)
@@ -15642,7 +15661,13 @@
                                                   (if (= t/never (truth-part env input false)) t/never t/nil-t))
                                          (t/assumption arg))
                                         (:fallback descriptor))
-                              :nonempty (not-empty-result ctx (or (nth arg-nodes (:index descriptor) nil) node) arg)))
+                              :counted (if (every? #(or (#{:nil :coll :map :map-of} (:t %))
+                                                        (string? (:val %)))
+                                                   (t/members env input))
+                                         (not-empty-result ctx node arg operator)
+                                         (:fallback descriptor))
+                              :nonempty (not-empty-result ctx (or (nth arg-nodes (:index descriptor) nil) node)
+                                                          arg operator)))
                           (:fallback descriptor)))
     :literal-case (select-case-return ctx descriptor (nth args (:index descriptor) nil))
     :apply (if (and (not (::representative-spread? ctx))
@@ -17553,9 +17578,9 @@
       (sequence-tail ctx source offset nullable?)
       t/unknown)))
 
-(defn- not-empty-result [ctx arg source]
+(defn- not-empty-result [ctx arg source operator]
   (let [source (eff ctx source)]
-    (if (report-invalid-sequence-args! ctx 'not-empty [arg] [source])
+    (if (report-invalid-sequence-args! ctx operator [arg] [source])
       t/unknown
       (t/with-assumption
        (apply t/union
@@ -17577,7 +17602,7 @@
 (defmethod special 'not-empty [ctx node _]
   (let [[arg :as args] (args-of node)]
     (if (= 1 (count args))
-      (not-empty-result ctx arg (infer ctx arg))
+      (not-empty-result ctx arg (infer ctx arg) 'not-empty)
       (do (run! #(infer ctx %) args)
           (report! ctx node "TSP2554" "not-empty expects one argument")
           t/unknown))))

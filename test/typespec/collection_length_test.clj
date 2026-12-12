@@ -6643,3 +6643,27 @@
               [10 "TSP2554"] [11 "TSP2345"] [12 "TSP2345"]]
              (mapv (juxt (comp :row :pos) :code) issues))
           (pr-str issues)))))
+
+(deftest tails-refine-length-in-both-branches
+  (doseq [strict? [false true]]
+    (let [result (checked "(defn pair {:t/sig '[(s/coll-of int? :min-count 2) :-> any?]} [xs] xs)
+(defn trio {:t/sig '[(s/coll-of int? :min-count 3) :-> any?]} [xs] xs)
+(defn small {:t/sig '[(s/coll-of int? :max-count 1) :-> any?]} [xs] xs)
+(defn test-xs {:t/sig '[(s/coll-of int?) :-> any?]} [xs]
+  (if-not (next xs) (small xs) (pair xs))
+  (when (nnext xs) (trio xs))
+  (when (next xs) (trio xs))
+  (when-not (next xs) (pair xs))
+  (when (next xs) (small xs))
+  (if (nil? (next xs)) (small xs) (pair xs))
+  (when (some? (nnext xs)) (trio xs))
+  (when-let [tail (next xs)] (pair xs))
+  (when-some [tail (nnext xs)] (trio xs)))
+(defn shadow {:t/sig '[ifn? (s/coll-of int?) :-> any?]} [next xs]
+  (when (next xs) (pair xs)))" {:strict-nil strict?})
+          issues (:diagnostics result)]
+      (is (= [[8 "TSP330-01"] [9 "TSP330-01"] [10 "TSP330-01"] [16 "TSP330-01"]]
+             (mapv (juxt (comp :row :pos) :code) issues))
+          (pr-str issues))
+      (is (re-find #"got at least 2" (:message (first issues))))
+      (is (re-find #"got at most 1" (:message (second issues)))))))

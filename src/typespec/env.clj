@@ -227,7 +227,7 @@
      clojure.core/flatten clojure.core/shuffle clojure.core/tree-seq clojure.core/sequential?
      clojure.core/sort clojure.core/sort-by clojure.core/sequence clojure.core/eduction clojure.core/iteration clojure.core/map
      clojure.core/comp clojure.core/apply clojure.core/last clojure.core/butlast clojure.core/with-redefs-fn
-     clojure.core/distinct clojure.core/dedupe clojure.core/map-indexed clojure.core/cat
+     clojure.core/distinct clojure.core/distinct? clojure.core/dedupe clojure.core/map-indexed clojure.core/cat
      clojure.core/keep clojure.core/keep-indexed clojure.core/mapcat clojure.core/random-sample clojure.core/rand
      clojure.core/filter clojure.core/filterv clojure.core/remove clojure.core/every-pred
      clojure.core/list* clojure.core/every? clojure.core/not-every? clojure.core/some clojure.core/not-any?

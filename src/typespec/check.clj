@@ -68,7 +68,7 @@
          apply-body-preconditions check-body-preconditions regex-literal-type class-symbol-name callable-data-result map-into-member
          boxed-class-problems boxed-java-value-type report-store-problem! bind-pairs spread-map-target? apply-map-lookup check-return! conj-input-types
          assoc-call dissoc-call constructed-map apply-arity! assoc-vector-value record-write-value
-         apply-result sort-result distinct-result checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
+         apply-result sort-result distinct-result distinct-predicate-result dedupe-result checked-concat concatenated-spread apply-map-sequences checked-call-target juxt-type spread-juxt-type
          reduction-result known-transducer-form? transducer-construction callback-signature referenced-var-value
          java-element-type quietly filter-splitter membership-values literal-path-step get-source-kind diag-id
          project-map-keys dissoc-map-keys merge-map-shapes fixed-integer-bounds fixed-literal? subvec-result frequencies-result set-result
@@ -1111,6 +1111,11 @@
                 (stable-proof-var? env 'clojure.core/next))
            clojure.core/assoc-in (and (stable-proof-var? env 'clojure.core/get)
                                       (stable-proof-var? env 'clojure.core/assoc))
+           clojure.core/dedupe (every? #(stable-proof-var? env %)
+                                        '[clojure.core/sequence clojure.core/volatile! clojure.core/deref
+                                          clojure.core/vreset! clojure.core/=])
+           clojure.core/distinct? (every? #(stable-proof-var? env %)
+                                           '[clojure.core/= clojure.core/not= clojure.core/contains? clojure.core/conj])
            clojure.core/distinct (every? #(stable-proof-var? env %)
                                           '[clojure.core/nth clojure.core/seq clojure.core/contains?
                                             clojure.core/rest clojure.core/cons clojure.core/conj])
@@ -5241,6 +5246,13 @@
    {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :sequence-last}}]}
    'clojure.core/pop
    {:t :fn :arities [{:params [t/any] :ret t/unknown :deferred-call {:op :pop-vector}}]}
+   'clojure.core/distinct?
+   {:t :fn :arities [{:params [t/any] :rest t/any :ret (t/prim :boolean)
+                      :deferred-call {:op :distinct-predicate}}]}
+   'clojure.core/dedupe
+   {:t :fn :arities [{:params [] :ret (t/prim :fn)}
+                     {:params [t/seqable-type] :ret {:t :coll :kind :seq :of t/unknown}
+                      :deferred-call {:op :dedupe}}]}
    'clojure.core/distinct
    {:t :fn :arities [{:params [] :ret t/unknown}
                      {:params [t/seqable-type] :ret {:t :coll :kind :seq :of t/unknown}
@@ -15588,6 +15600,13 @@
     :flatten (if (stable-collection-callable? ctx 'clojure.core/flatten)
                (lazy-seq-shape (flattened-sequence ctx (eff ctx (first args))))
                t/unknown)
+    :distinct-predicate (cond
+                          (not (stable-collection-callable? ctx 'clojure.core/distinct?)) t/unknown
+                          (::representative-spread? ctx) (t/prim :boolean)
+                          :else (distinct-predicate-result ctx node (mapv #(eff ctx %) args)))
+    :dedupe (if (stable-collection-callable? ctx 'clojure.core/dedupe)
+              (dedupe-result ctx (first args))
+              t/unknown)
     :distinct (if (stable-collection-callable? ctx 'clojure.core/distinct)
                 (distinct-result ctx (or (first arg-nodes) node) (first args))
                 t/unknown)
@@ -17554,9 +17573,8 @@
       (distinct-result ctx (first (args-of node)) source)
       t/unknown)))
 
-(defmethod special 'distinct? [ctx node _]
-  (let [types (mapv #(eff ctx (infer ctx %)) (args-of node))
-        known (filter (fn [ty]
+(defn- distinct-predicate-result [ctx node types]
+  (let [known (filter (fn [ty]
                         (let [value (:val ty)]
                           (and (#{:lit :nil} (:t ty))
                                (not (and (number? value) (Double/isNaN (double value)))))))
@@ -17572,28 +17590,34 @@
        :else (t/prim :boolean))
      (some t/assumption types))))
 
+(defmethod special 'distinct? [ctx node _]
+  (distinct-predicate-result ctx node (mapv #(eff ctx (infer ctx %)) (args-of node))))
+
+(defn- dedupe-result [ctx source]
+  (t/with-assumption
+   (apply t/union
+          (for [member (t/members (:env ctx) (eff ctx source))
+                :let [member (or (map-entry-sequence member) member)
+                      [lo hi] (sequence-member-bounds member)
+                      selected (dedupe-positions (:items member))
+                      element (member-element member)
+                      excludes-sentinel? (excludes-dedupe-sentinel? (:env ctx) element)]]
+            (if (= t/never member)
+              t/never
+              (cond-> (length/with-bounds
+                       (coll-of :seq (cond selected (apply t/union selected)
+                                           (= 0 hi) t/never
+                                           :else element))
+                       (cond selected (count selected) excludes-sentinel? (min lo 1) :else 0)
+                       (if selected (count selected) hi))
+                selected (assoc :items selected)))))
+   (t/assumption source)))
+
 (defmethod special 'dedupe [ctx node _]
   (if (empty? (args-of node))
     t/unknown
     (if-let [source (unary-sequence-source ctx node 'dedupe)]
-      (t/with-assumption
-       (apply t/union
-              (for [member (t/members (:env ctx) (eff ctx source))
-                    :let [member (or (map-entry-sequence member) member)
-                          [lo hi] (sequence-member-bounds member)
-                          selected (dedupe-positions (:items member))
-                          element (member-element member)
-                          excludes-sentinel? (excludes-dedupe-sentinel? (:env ctx) element)]]
-                (if (= t/never member)
-                  t/never
-                  (cond-> (length/with-bounds
-                           (coll-of :seq (cond selected (apply t/union selected)
-                                               (= 0 hi) t/never
-                                               :else element))
-                           (cond selected (count selected) excludes-sentinel? (min lo 1) :else 0)
-                           (if selected (count selected) hi))
-                    selected (assoc :items selected)))))
-       (t/assumption source))
+      (dedupe-result ctx source)
       t/unknown)))
 
 (defn- set-result [ctx source]

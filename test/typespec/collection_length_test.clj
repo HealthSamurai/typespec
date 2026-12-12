@@ -6614,3 +6614,32 @@
                (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))))
   (is (= 1 (reduce (fn [_ _] (throw (Exception.))) 1 [])))
   (is (= [1] (vec (reductions (fn [_ _] (throw (Exception.))) (reduced 1) [:bad])))))
+
+(deftest indirect-dedupe-and-distinct-predicate
+  (doseq [opts [{} {:strict-nil true}]]
+    (is (empty? (:diagnostics (checked "(let [f dedupe] (inc (nth (f [1 1 2]) 1)))
+(subs (nth (apply dedupe [[1 1 \"x\"]]) 1) 0)
+(inc ((comp first dedupe) [1 1 2]))
+(let [f distinct?] (if (f :a :a) (inc \"bad\") 1))
+(if (apply distinct? [:a :b]) 1 (inc \"bad\"))
+(if ((partial distinct? :a) :a) (inc \"bad\") 1)
+(let [f dedupe] (nth (f [1 1 2 2 1]) 2))
+(let [f distinct?] (if (f nil) 1 (inc \"bad\")))
+(let [dedupe (fn [_] [1 2])] (inc (nth (dedupe [1 1]) 1)))
+(let [distinct? (constantly false)] (if (distinct? 1) (inc \"bad\") 1))" opts))))
+    (let [issues (:diagnostics (checked "(let [f dedupe] (inc (nth (f [1 1 \"a\"]) 1)))
+(inc (nth (apply dedupe [[1 1 \"x\"]]) 1))
+(inc ((comp first dedupe) [\"a\" 1 2]))
+(let [f distinct?] (if (f :a :b) (inc \"bad\") 1))
+(if (apply distinct? [:a :a]) 1 (inc \"bad\"))
+(if ((partial distinct? :a) :b) (inc \"bad\") 1)
+(let [f dedupe] (nth (f [1 1 2 2 1]) 3))
+(let [f distinct?] (f))
+(let [f dedupe] (f 1 2))
+(let [f dedupe] (f :bad))
+(inc (apply distinct? [1 2]))" opts))]
+      (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"]
+              [6 "TSP2345"] [7 "TSP2345"] [8 "TSP330-02"] [9 "TSP2554"]
+              [10 "TSP2554"] [11 "TSP2345"] [12 "TSP2345"]]
+             (mapv (juxt (comp :row :pos) :code) issues))
+          (pr-str issues)))))

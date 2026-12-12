@@ -919,7 +919,21 @@
                  "(assoc-in {:id 1} [:missing :|] 1)"
                  "(-> {:id 1} (assoc :| 2))"
                  "(defn f {:t/sig '[::a/state :-> any?]} [m] (update-in m [:user :|"
-                 "(select-keys {:id 1} [[:|]])"]
+                 "(select-keys {:id 1} [[:|]])"
+                 "(defn f {:t/sig '[::a/user :-> any?]} [{:keys [|]}] nil)"
+                 "(defn f {:t/sig '[::a/state :-> any?]} [{::a/keys [|]}] nil)"
+                 "(defn f {:t/sig '[::a/state :-> any?]} [{:keys [api/|]}] nil)"
+                 "(let [{:keys [id |]} {:id 1 :name 2}] nil)"
+                 "(let [{:keys [|] :as id} {:id 1 :name 2}] nil)"
+                 "(let [{{:keys [|]} :user} {:user {:name 2}}] nil)"
+                 "(str \"😀\" (let [{:keys [n|am]} {:name 1 :nest 2}] nil))"
+                 "(let [{:keys [|]} (if test {:x 1} {:y 2})] nil)"
+                 "(let [{:keys [|]} {:nil 1 :false 2 :true 3 :9 4 :ok 5}] nil)"
+                 "(let [{:keys [|]} unknown] nil)"
+                 "'(let [{:keys [|]} {:id 1}] nil)"
+                 "(vector {:keys [|]})"
+                 "(let [{:strs [|]} {:id 1}] nil)"
+                 "(let [{:keys [|]} {:id 1}]"]
         messages (concat
                   [{:id "init" :method "initialize" :params {:capabilities {}}}
                    {:method "textDocument/didOpen" :params {:textDocument {:uri uri :version 0 :text ""}}}]
@@ -966,7 +980,19 @@
         (doseq [i (conj (vec (range 14 23)) 26)]
           (is (= [":id"] (labels i)) (samples i)))
         (is (= [":id" ":name"] (labels 27)))
-        (doseq [i [23 24 25 28]] (is (empty? (replies i)) (samples i)))
+        (doseq [i [23 24 25 28 38 39 40 41]] (is (empty? (replies i)) (samples i)))
+        (is (= ["id" "name"] (labels 29)))
+        (is (= ["required · int?" "optional · string?"] (mapv :detail (replies 29))))
+        (is (= ["id"] (labels 30) (labels 42)))
+        (is (= ["api/id"] (labels 31)))
+        (is (= ["name"] (labels 32) (labels 33) (labels 34)))
+        (is (= ["name" "nest"] (labels 35)))
+        (let [start (str/index-of (samples 35) "n|am")]
+          (is (= {:newText "name" :range {:start {:line 1 :character start} :end {:line 1 :character (+ start 3)}}}
+                 (get-in replies [35 0 :textEdit]))))
+        (is (= ["x" "y"] (labels 36)))
+        (is (every? #(str/starts-with? (:detail %) "optional") (replies 36)))
+        (is (= ["ok"] (labels 37)))
         (is (= ["TSP9005"] (mapv :code (get-in replies ["diag" :items])))))
       (finally (run! #(.delete %) (reverse (file-seq root)))))))
 

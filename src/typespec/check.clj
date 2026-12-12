@@ -435,7 +435,11 @@
 (declare ^:private selected-editor-node?)
 
 (defn- capture-key-source! [ctx ty node]
-  (when (and *key-sources* (= :kw (:op node)) (selected-editor-node? ctx node))
+  (when (and *key-sources*
+             (or (= :kw (:op node))
+                 (and (= :map (:op node))
+                      (= (:pos node) (get-in ctx [:opts ::type-query ::key-completion]))))
+             (selected-editor-node? ctx node))
     (let [env (:env ctx)]
       (vswap! *key-sources* into (map #(source-record-shape env %) (t/read-members env ty))))))
 
@@ -3547,6 +3551,7 @@
 
 (defn- legacy-destructure-map [ctx pattern ty outer-why projection]
   (let [source (destructuring-map-input ctx pattern ty)
+        _ (when *key-sources* (capture-key-source! ctx source pattern))
         ;; A sequence and the map constructed from it have different identities.
         projection (when (= source ty) projection)
         ty source
@@ -3634,6 +3639,7 @@
 
 (defn- alpha-destructure-map [ctx pattern input outer-why projection]
   (let [source (destructuring-map-input ctx pattern input)
+        _ (when *key-sources* (capture-key-source! ctx source pattern))
         fields (destructuring/alpha-bindings pattern)
         missing-node (env/attr-get pattern :missing)
         missing (:val missing-node)

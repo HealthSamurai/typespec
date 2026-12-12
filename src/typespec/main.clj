@@ -1760,17 +1760,17 @@
           buffer (edits/source-snapshot (.getBytes ^String text StandardCharsets/UTF_8))
           {:keys [source hash diagnostic]} (read-check-input file buffer nil
                                                               {:hash? true :recover? true :partial-files #{file}})]
-      (when (and source (key-completion/at-keyword? (:forms source) row col))
+      (when-let [query (key-completion/context (:forms source) query)]
         ;; A placeholder key must never leak into ordinary buffer diagnostics.
         (let [shared (::parsed-sources session)
               previous @shared
               parsed (atom (cond-> previous (not diagnostic) (assoc file {:source source :hash hash})))
               opts (assoc session ::parsed-sources parsed ::source-buffers (assoc buffers file buffer)
                           ::editor-query true ::type-location {:file file :row row :col col
-                                                               :ns (:ns source) ::check/key-completion true})
+                                                               :ns (:ns source) ::check/key-completion (or (:pattern query) true)})
               result (run-check root paths opts)]
           ;; Keep parsed siblings for the next query. Never replace the
-          ;; original open document with the synthetic keyword.
+          ;; original open document with the synthetic token.
           (compare-and-set! shared previous (cond-> (dissoc @parsed file)
                                               (get previous file) (assoc file (get previous file))))
           (key-completion/items source (::completion-fields result) query))))))

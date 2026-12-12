@@ -1,38 +1,76 @@
 (ns typespec.key-completion
-  "Keyword edits for map lookups, using the receiver observed by the checker."
+  "Field edits for map lookups and destructuring, using the observed receiver."
   (:require [clojure.string :as str]
             [rewrite-clj.reader :as reader]
             [typespec.edits :as edits]
+            [typespec.destructuring :as destructuring]
             [typespec.check :as check]
             [typespec.types :as t]))
 
 (defn- token-char? [ch]
   (or (= ch \:) (= ch \') (not (reader/whitespace-or-boundary? ch))))
 
+(defn- possible-selector? [^String text start]
+  ;; Avoid parsing the buffer for ordinary symbol completion requests.
+  ;; The syntax tree and the checker confirm the actual binding context.
+  (let [open (.lastIndexOf text "[" (dec start))]
+    (and (pos? open) (> open (.lastIndexOf text "]" (dec start)))
+         (let [k (.lastIndexOf text "keys" open)]
+           (and (pos? k) (#{\: \/} (.charAt text (dec k)))
+                (re-matches #"!?[\s,]*(?:;[^\n]*\n[\s,]*)*" (subs text (+ k 4) open)))))))
+
 (defn query
-  "Temporarily replace a partial keyword with a readable key. The range
+  "Temporarily replace a partial keyword or selector with a readable token. The range
   remains in the original document, including a suffix after the cursor."
   [^String text row col]
   (when-let [at (edits/source-offset text row col)]
     (let [start (loop [i at]
-                  (if (and (pos? i) (token-char? (.charAt text (dec i)))) (recur (dec i)) i))]
-      (when (and (< start at) (= \: (.charAt text start)))
+                  (if (and (pos? i) (token-char? (.charAt text (dec i)))) (recur (dec i)) i))
+          keyword? (and (< start at) (= \: (.charAt text start)))]
+      (when (or keyword? (possible-selector? text start))
         (let [end (loop [i at]
                     (if (and (< i (.length text)) (token-char? (.charAt text i))) (recur (inc i)) i))
               column (- col (- at start))
               position (fn [c] {:line (dec row) :character (dec c)})]
-          {:text (str (subs text 0 start) ":typespec-completion" (subs text end))
+          {:text (str (subs text 0 start) (if keyword? ":typespec-completion" "typespec-completion") (subs text end))
            :prefix (subs text start at)
            :range {:start (position column) :end (position (+ col (- end at)))}
            :row row :col column})))))
 
-(defn at-keyword? [forms row col]
-  (loop [nodes forms]
+(defn- selector-context [pattern selectors marker]
+  (when (and (= :map (:op pattern)) (= :vector (:op selectors)))
+    (let [pairs (partition 2 (:children pattern))
+          directive (some (fn [[k v]] (when (and (identical? v selectors) (= :kw (:op k))) (:val k))) pairs)]
+      (when (and directive (#{"keys" "keys!"} (name directive)))
+        (let [extras (for [[k v] pairs :when (#{:as :missing :all :select :excess} (:val k))] v)
+              bindings (keep #(when-not (identical? marker (:at %)) (:binding %))
+                             (destructuring/alpha-bindings pattern))]
+          {:pattern (:pos pattern) :scope (namespace directive)
+           :bound (into #{} (keep #(when (= :sym (:op %)) (name (:val %)))) (concat extras bindings))})))))
+
+(defn context [forms {:keys [row col] :as query}]
+  (loop [nodes forms, parent nil, outer nil]
     (when-let [node (some #(when (check/position-covers? (:pos %) row col) %) nodes)]
       (case (:op node)
-        :kw (= :typespec-completion (:val node))
-        (:list :vector :map :set :fn-lit) (recur (:children node))
-        false))))
+        :kw (when (= :typespec-completion (:val node)) query)
+        :sym (when (= 'typespec-completion (:val node))
+               (when-let [selector (selector-context outer parent node)]
+                 (merge query selector)))
+        (:list :vector :map :set :fn-lit) (recur (:children node) node parent)
+        nil))))
+
+(defn- symbol-part? [s]
+  (re-matches #"(?![+-]?\d)[\p{L}_?!*+.$%<>=-][\p{L}\p{N}_?!*+.$%<>='-]*" s))
+
+(defn- selector-spelling [{:keys [scope bound]} key]
+  (let [local (name key)
+        label (if scope local (subs (str key) 1))]
+    (when (and (or (nil? scope) (= scope (namespace key)))
+               (not (contains? bound local))
+               (not (#{"nil" "true" "false" "."} local))
+               (symbol-part? local)
+               (or scope (nil? (namespace key)) (symbol-part? (namespace key))))
+      label)))
 
 (defn- spelling [{:keys [ns aliases]} prefix key]
   (when (keyword? key)
@@ -65,10 +103,10 @@
                                     (t/show (t/resolve-t env (apply t/union values))))])))))
             (distinct (mapcat keys fields))))))
 
-(defn items [source fields {:keys [prefix range]}]
+(defn items [source fields {:keys [prefix range pattern] :as query}]
   (->> fields
        (keep (fn [[key detail]]
-               (when-let [label (spelling source prefix key)]
+               (when-let [label (if pattern (selector-spelling query key) (spelling source prefix key))]
                  (when (and (str/starts-with? label prefix) (every? token-char? label))
                    {:label label :kind 5 :detail detail
                     :textEdit {:range range :newText label}}))))

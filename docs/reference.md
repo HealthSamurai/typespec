@@ -902,6 +902,14 @@ edit one keyword the server can reuse its last list of fields and display
 types. It rechecks the other inputs and recomputes the edit range and
 prefix filter on every request.
 
+Inside a map binding, request completion at the cursor `|` in
+`(let [{:keys [id |]} {:id 1 :name "Ada"}] ...)`. The server offers
+`name` as a local symbol, with the field type. It skips names already
+bound directly in the same pattern, including the `:as` alias. For a
+field `:account/id`, use `:keys [account/id]` or `:account/keys [id]`.
+A qualified directive such as `::a/keys` uses the namespace alias in
+the current file. A field must have a name usable as a local symbol.
+
 Use the editor's **Show Signature Help** command inside a call in an open
 buffer. Typespec lists the available signatures and highlights the current
 parameter. For example, in `(-> "abc" (subs 1))` the cursor on `1` selects

@@ -82,7 +82,8 @@ def run(args, label, name, document, text):
     cp = str(jar)
     if args.classpath_file:
         cp += os.pathsep + args.classpath_file.read_text().strip()
-    cmd = [args.java, "-Xmx" + args.heap, "-XX:+UseParallelGC", *args.jvm_arg, "-cp", cp,
+    extra = getattr(args, label + "_jvm_arg")
+    cmd = [args.java, "-Xmx" + args.heap, "-XX:+UseParallelGC", *args.jvm_arg, *extra, "-cp", cp,
            "typespec.main", "lsp", "--root", str(args.root.resolve()), args.source]
     with (args.output / (name + ".stderr")).open("wb") as err:
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as proc:
@@ -100,7 +101,7 @@ def run(args, label, name, document, text):
                 if proc.returncode is None:
                     proc.kill()
     (args.output / (name + ".json")).write_text(json.dumps(replies, indent=2))
-    return dict(label=label, command=cmd, seconds=times,
+    return dict(label=label, command=cmd, seconds=times, cpu_seconds=usage.ru_utime + usage.ru_stime,
                 jar_sha256=hashlib.sha256(jar.read_bytes()).hexdigest(),
                 rss_bytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)), replies
 
@@ -117,6 +118,10 @@ def main():
     parser.add_argument("--java", default="java")
     parser.add_argument("--heap", default="384m")
     parser.add_argument("--jvm-arg", action="append", default=[])
+    parser.add_argument("--baseline-jvm-arg", action="append", default=[])
+    parser.add_argument("--candidate-jvm-arg", action="append", default=[])
+    parser.add_argument("--require-identical", action="store_true",
+                        help="also require matching decoded replies between builds")
     parser.add_argument("--timeout", type=int, default=300, help="maximum seconds per JVM")
     args = parser.parse_args()
     document = (args.root / args.document).resolve()
@@ -130,6 +135,8 @@ def main():
         row, replies = run(args, label, name, document, text)
         if checked.setdefault(label, replies) != replies:
             raise ValueError(f"Inconsistent LSP replies between runs of {label}")
+        if args.require_identical and replies != checked["baseline"]:
+            raise ValueError(f"LSP replies differ between 1-baseline and {name}")
         rows.append(row)
         (args.output / "runs.json").write_text(json.dumps(rows, indent=2))
         print(name, row["seconds"], flush=True)
@@ -138,6 +145,7 @@ def main():
         for phase in ("first", "repeat", "edit", "revert"):
             values = [t for r in runs for k, t in r["seconds"].items() if k.startswith(phase)]
             print(label, phase, round(median(values), 4))
+        print(label, "CPU seconds", round(median(r["cpu_seconds"] for r in runs), 3))
         print(label, "peak MiB", round(median(r["rss_bytes"] for r in runs) / 2**20, 1))
 
 

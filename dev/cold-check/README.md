@@ -174,11 +174,16 @@ python3 dev/cold-check/pulls.py "$METABASE" src/metabase \
 
 Choose a new output directory. The default is a 384 MiB heap, Parallel
 GC and normal tiered compilation. Set `--heap` or repeat `--jvm-arg` to
-change both builds. Each server has a 300 second timeout. Run with the
+change both builds. To isolate a JVM setting, supply the same JAR twice
+and add `--candidate-jvm-arg=-XX:CICompilerCount=2 --require-identical`.
+Both `--baseline-jvm-arg` and `--candidate-jvm-arg` accept multiple uses.
+These options follow shared flags. Each server has a 300 second timeout. Run with the
 same project configuration for both builds. The command above uses the
 project's own LSP settings, without the CLI benchmark macro contracts.
 
-`runs.json` records each JVM command, JAR digest, peak RSS in bytes and
-round-trip times in seconds. The driver requires identical decoded replies
+`runs.json` records each JVM command, JAR digest, peak RSS in bytes,
+process CPU seconds (user plus system) and round-trip times in seconds.
+The driver requires identical decoded replies
 across repeats of each build. Review the numbered JSON files for differences
-between builds, including newly advertised editor capabilities.
+between builds, including newly advertised editor capabilities. Use
+`--require-identical` to fail on any such difference.

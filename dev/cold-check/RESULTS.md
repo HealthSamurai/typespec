@@ -4076,3 +4076,32 @@ data.json at 256 MiB initially took 1.479 → 1.593 s. Four additional
 ABBAs gave medians of 1.411 → 1.422 s and 181 → 180 MiB, strict nil
 1.406 → 1.408 s and 182 → 181 MiB. The repeatable gain is in retained
 syntax tree size.
+
+### Single-line coordinates stored inside syntax nodes
+
+ABBA against `cd62be5` on Corretto 26. The 965 Metabase files retained
+36.32 MiB above the warmed empty process, down from 43.42 MiB.
+Only 7,982 of 482,137 short position maps remained live after parsing.
+Reading `:pos` now creates a temporary value for these nodes. One walk
+reading row and column for all 538,131 nodes allocated 26.49 → 34.17 MB.
+Over the entire check, estimated cumulative allocation at 256 MiB went
+from 4.331 to 4.373 GB. All 44,314 parser digests and all four JSON
+reports and exit codes matched. The suite passed 2,417 tests with
+9,183 assertions.
+
+Cold CLI with six processors, Parallel GC, C1, NewRatio 4 at 192
+and 256 MiB. The 384 MiB results use medians over two ABBAs after
+a first run of 8.484 s followed by 7.324 s on the candidate.
+
+| Metabase heap | Default (s) | Strict nil (s) | Peak RSS default / strict (MiB) |
+| --- | --- | --- | --- |
+| 192 MiB | 7.963 → 7.922 | 8.780 → 8.162 | 319 → 314 / 321 → 313 |
+| 256 MiB | 7.770 → 7.855 | 7.906 → 7.805 | 326 → 324 / 332 → 323 |
+| 384 MiB | 7.433 → 7.413 | 7.470 → 7.541 | 398 → 392 / 399 → 393 |
+
+For data.json with a 256 MiB heap, default took 1.522 → 1.514 s
+and strict nil 1.398 → 1.421 s. In separate LSP ABBA sessions with ten
+hover, signature and diagnostic requests including an edit and undo,
+Metabase first / last file peak RSS was 451 → 434 / 509 → 497 MiB.
+Time was 8.30 → 8.37 / 13.47 → 13.46 s. For data.json it was
+263 → 268 MiB and 1.60 → 1.56 s. All decoded responses matched.

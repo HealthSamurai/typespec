@@ -109,3 +109,20 @@
 
 (def-fixed-map Token [op val pos])
 (def-fixed-map Branch [op children pos])
+
+;; Inline a short range in the same space as a reference. Only consumers
+;; of :pos need the map, and lookup still returns the reader's Integers.
+(def-fixed-map PackedToken [op val ^int bits]
+  {:op op :val val :pos (PackedLinePosition. bits)})
+(def-fixed-map PackedBranch [op children ^int bits]
+  {:op op :children children :pos (PackedLinePosition. bits)})
+
+(defn token [op val pos]
+  (if (instance? PackedLinePosition pos)
+    (PackedToken. op val (.-bits ^PackedLinePosition pos))
+    (Token. op val pos)))
+
+(defn branch [op children pos]
+  (if (instance? PackedLinePosition pos)
+    (PackedBranch. op children (.-bits ^PackedLinePosition pos))
+    (Branch. op children pos)))

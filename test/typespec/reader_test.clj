@@ -594,3 +594,15 @@
       (is (every? #(instance? Integer %) (vals pos)))
       (is (= (pr-str expected) (pr-str pos)))
       (is (= (assoc expected :row 3) (assoc pos :row 3))))))
+
+(deftest short-and-wide-nodes-keep-the-same-range-semantics
+  (doseq [[row col] [[1 1] [4095 1020] [4095 1021] [4096 1]]]
+    (let [source (str (apply str (repeat (dec row) "\n")) (apply str (repeat (dec col) " ")) "(x)")
+          form (first (:forms (parse/parse-string "range.clj" source)))
+          token (first (:children form))]
+      (doseq [[node start end] [[form col (+ col 3)] [token (inc col) (+ col 2)]]]
+        (let [pos {:row row :col start :end-row row :end-col end}]
+          (is (= pos (:pos node) (:pos (assoc node :extra true))))
+          (is (= :present (get {(:pos node) :present} (:pos node))))
+          (is (= (assoc node :pos pos) node))
+          (is (= (hash (assoc node :pos pos)) (hash node))))))))

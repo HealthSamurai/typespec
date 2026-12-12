@@ -1349,12 +1349,13 @@
 (nth (p/pass [1 2]) 2)
 (inc (p/maybe \"bad\"))
 (with-redefs [p/replaced (constantly 1)] (inc (p/replaced \"bad\")))
-(inc (p/unpack [5]))")]
+(inc (p/unpack [5]))
+(inc (p/unpack [\"bad\"]))")]
     (doseq [files [[provider client] [client provider]] strict? [false true]]
       (let [issues (:diagnostics (check/check-files files {:strict-nil strict?}))]
         (is (= [[9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"]
                 [13 "TSP2345"] [14 "TSP2345"] [15 "TSP330-02"]
-                [16 "TSP210-01"] [17 "TSP210-01"] [18 "TSP210-01"]]
+                [16 "TSP210-01"] [17 "TSP210-01"] [19 "TSP2345"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
 
@@ -1572,3 +1573,48 @@
 (with-redefs [changed (constantly [1])] (inc (first (changed \"s\"))))
 (inc (first (*dynamic-box* \"s\")))
 (inc (first (wide \"s\")))")))))
+
+(deftest directly-returned-destructured-fields-keep-the-callers-type
+  (let [lib (parse/parse-string "lib.clj" "(ns lib)
+(defn read-id [{:keys [id]}] id)
+(defn renamed [{x :id}] x)
+(defn qualified [{:user/keys [id]}] id)
+(defn label [{:strs [label]}] label)
+(defn again [p {:keys [id] :as m}] id)
+(defn second-entry [[_ x]] x)
+(defn defaulted [{:keys [id] :or {id 1}}] id)")
+        app (parse/parse-string "app.clj" "(ns app (:require [lib :as l]))
+(inc (l/read-id {:id 1}))
+(inc (l/read-id {:id \"s\"}))
+(inc (l/renamed {:id 1}))
+(inc (l/renamed {:id \"s\"}))
+(inc (l/qualified {:user/id 1}))
+(inc (l/qualified {:user/id \"s\"}))
+(inc (l/label {\"label\" 1}))
+(inc (l/label {\"label\" \"s\"}))
+(inc ((partial l/again nil) {:id 1}))
+(inc ((partial l/again nil) {:id \"s\"}))
+(inc (l/second-entry [\"s\" 1]))
+(inc (l/second-entry [1 \"s\"]))
+(inc (l/defaulted {}))
+(inc (l/defaulted {:id nil}))
+(inc (l/second-entry (list \"s\" 1)))
+(inc (l/second-entry [1]))
+(inc (apply l/read-id [{:id 1}]))
+(inc (apply l/read-id [{}]))")]
+    (doseq [strict? [false true] version ["1.12" "1.13.0-alpha11"]]
+      (let [issues (:diagnostics (check/check-files [app lib] {:strict-nil strict? :clojure version}))]
+        (is (= (mapv #(vector "app.clj" % (if (>= % 15) "TSP2531" "TSP2345")) (range 3 20 2))
+               (mapv (juxt :file (comp :row :pos) :code) issues))
+            (pr-str issues))))))
+
+(deftest destructured-results-require-unambiguous-inputs
+  (is (= (repeat 4 "TSP210-01")
+         (codes (checked "(defn calculated [{:keys [id] :or {id (identity 1)}}] id)
+(defn changed [{:keys [id]}] id)
+(defn ^:dynamic *read-id* [{:keys [id]}] id)
+(defn rest-value [[x & more]] x)
+(inc (calculated {}))
+(with-redefs [changed (constantly 1)] (inc (changed {:id \"s\"})))
+(inc (*read-id* {:id \"s\"}))
+(inc (rest-value [\"s\"]))")))))

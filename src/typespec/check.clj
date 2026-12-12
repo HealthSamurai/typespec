@@ -6618,6 +6618,61 @@
                   (when-let [guard (parameter-guard ctx head test (:val value))]
                     (assoc descriptor :index i :guard guard)))))))))))
 
+(defn- flat-map-parameter [pattern local]
+  (let [pairs (partition 2 (:children pattern))
+        defaults (env/attr-get pattern :or)
+        default-pairs (partition 2 (:children defaults))
+        default (some (fn [[k v]] (when (= local (:val k)) v)) default-pairs)]
+    ;; Only the common, flat subset of legacy and alpha destructuring.
+    ;; Computed selectors and defaults can refer to other bindings.
+    (when (and (or (nil? defaults)
+                   (and (= :map (:op defaults))
+                        (every? (fn [[k v]] (and (= :sym (:op k)) (literal-node? v))) default-pairs)))
+               (every? (fn [[k v]]
+                         (cond
+                           (= :sym (:op k)) (and (simple-symbol? (:val k)) (literal-node? v))
+                           (= :as (:val k)) (= :sym (:op v))
+                           (= :or (:val k)) true
+                           :else (when-let [directive (keys-directive k)]
+                                   (and (not (:bang? directive)) (= :vector (:op v))
+                                        (every? #(and (= :sym (:op %)) (simple-symbol? (:val %))
+                                                      (not= '& (:val %))) (:children v))))))
+                       pairs))
+      (when-let [selector (some (fn [[k v]]
+                                 (cond
+                                   (= local (:val k)) (literal-type (:val v))
+                                   (some #(= local (:val %)) (:children v))
+                                   (when-let [key-of (:key-of (keys-directive k))]
+                                     (literal-type (key-of local)))))
+                               pairs)]
+        {:guard :map-binding :selector selector :default (literal-type (:val default))}))))
+
+(defn- flat-vector-parameter [pattern local]
+  (let [items (:children pattern)]
+    (when (every? #(and (= :sym (:op %)) (not= '& (:val %))) items)
+      (when-let [i (first (keep-indexed #(when (= local (:val %2)) %1) items))]
+        {:guard :vector-binding :position i}))))
+
+(defn- returned-binding [ctx sym params body arity]
+  (let [form (first body)]
+    (when (and (= 1 (count body)) (= :sym (:op form)) (not (env/tag-node form))
+               (some #(#{:map :vector} (:op %)) (:children params))
+               (stable-proof-var? (:env ctx) sym)
+               (some #(= :unknown (:t %)) (t/members (:env ctx) (:ret arity))))
+      (when-let [local (plain-local ctx form)]
+        (when (= 1 (get (frequencies (env/parameter-bindings params)) local))
+          (first
+           (keep-indexed
+            (fn [index pattern]
+              (when (and (#{:map :vector} (:op pattern))
+                         (not (:declared-parameter-type pattern))
+                         (not (source-contains? #(or (seq (:directives %)) (env/tag-node %)) pattern)))
+                (when-let [binding (case (:op pattern)
+                                     :map (flat-map-parameter pattern local)
+                                     :vector (flat-vector-parameter pattern local))]
+                  (assoc binding :op :parameter-result :operator sym :index index :fallback (:ret arity)))))
+            (:children params))))))))
+
 (defn- parameter-literal [ctx sym params body arity]
   (let [form (first body)
         result (:ret arity)
@@ -6862,6 +6917,7 @@
                                                 (seq (infer-map-edits c (:val param) expr)))
                                         projection (when (and inferred? stable? (= :hints (:source v)) (not rest))
                                                      (or (parameter-result c sym params body a)
+                                                         (returned-binding c sym params body a)
                                                          (parameter-lookup c sym params body a)
                                                          (parameter-literal c sym params body a)))
                                         guarded-result
@@ -15766,6 +15822,19 @@
                                 env (assoc (:env ctx) :strict-nil true)]
                             (case (:guard descriptor)
                               :identity arg
+                              :map-binding
+                              ;; A sequence of key/value arguments is converted to a map
+                              ;; before destructuring. A direct get would be wrong there.
+                              (if (and (stable-collection-callable? ctx 'clojure.core/get)
+                                       (every? #(#{:map :map-of :nil} (:t %)) (t/members env input)))
+                                (checked-get ctx nil nil arg (:selector descriptor) (:default descriptor))
+                                (:fallback descriptor))
+                              :vector-binding
+                              (if (and (stable-collection-callable? ctx 'clojure.core/nth)
+                                       (every? #(or (= :nil (:t %)) (#{:vector :seq} (:kind %)))
+                                               (t/members env input)))
+                                (positional-type ctx input (:position descriptor))
+                                (:fallback descriptor))
                               :lookup (if (= (:arity descriptor) (count args))
                                         (lookup-return ctx descriptor arg args)
                                         (:fallback descriptor))

@@ -568,7 +568,7 @@
 (defn rest-item [& xs] (first xs))
 (defn competing [p left right] (if p left right))
 (defn typed {:t/sig '[int? :-> int?]} [n] n)
-(defn open-field [{:keys [amount]}] amount)")
+(defn open-field [{:keys [amount]}] (identity amount))")
         client (parse/parse-string "client.clj" "(ns client (:require [library :as lib]))
 (defn through [input] (inc (lib/returned input)))
 (inc (first (lib/mapped [5])))

@@ -789,3 +789,14 @@
           (let [{:keys [files diagnostics]} (main/run-check root nil {:dependency-sources selected})]
             (is (zero? files))
             (is (= [code] (mapv :code diagnostics)) (pr-str diagnostics))))))))
+
+(deftest toucan-row-counts-are-opt-in
+  (let [cfg {:extern-resources ["typespec/externs/toucan2.edn"]}
+        loaded (externs/load-contracts "." cfg)
+        [env issues] (externs/merge-contracts {} loaded)]
+    (is (empty? (:diagnostics loaded)) (pr-str (:diagnostics loaded)))
+    (is (empty? issues))
+    (doseq [sym '[toucan2.core/update! toucan2.core/delete!]]
+      (is (= :int (get-in env [:vars sym :type :arities 0 :ret :name]))))
+    (is (not (contains? (:vars (first (externs/merge-contracts {} (externs/load-contracts "." {}))))
+                        'toucan2.core/update!)))))

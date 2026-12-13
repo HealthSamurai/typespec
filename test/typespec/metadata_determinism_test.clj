@@ -46,7 +46,8 @@
         (is (= fresh loaded) (pr-str {:fresh fresh :loaded loaded}))
         (is (= 1 (:exit fresh)) (:out fresh))
         (is (str/includes? (:out fresh) "TSP2305") (:out fresh))
-        (is (not (str/includes? (:out fresh) "TSP2345")) (:out fresh))
+        (is (= 2 (count (re-seq #"TSP2345" (:out fresh)))) (:out fresh))
+        (is (str/includes? (:out fresh) "[test]") (:out fresh))
         (is (not (str/includes? (:out fresh) "TSP210-01")) (:out fresh)))
       (finally (clean root)))))
 

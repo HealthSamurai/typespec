@@ -1,0 +1,4 @@
+;; Toucan2 1.0.568, default update-count reducer for JDBC writes.
+;; Enable explicitly for projects using the standard row-count contracts.
+{toucan2.core/update! [any? any? & any? :-> int?]
+ toucan2.core/delete! [any? & any? :-> int?]}

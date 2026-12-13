@@ -123,7 +123,8 @@
 (defn- compile-body-in-scope
   "The resolver returns the actual var symbol for a head, without loading it.
   Scope entries either identify the original parameter or hold a saved condition recipe."
-  [{:keys [resolve-head class-name macro? callable? membership-values java-list-empty-call? valid-predicate]}
+  [{:keys [resolve-head class-name macro? callable? membership-values java-list-empty-call? valid-predicate
+           keyword-tests?]}
    initial-scope body projected-params]
   (let [resolve-head (if (and projected-params (< 1 (count projected-params)))
                        (cached-head-resolver resolve-head)
@@ -242,7 +243,10 @@
                                           (not (contains? scope (:val a))) (class-name (:val a)))]
                         [:class class] [:opaque])
                       (if (and (= 1 (count args)) (argument? scope a))
-                        (or (unary-type-test head)
+                        (or (when (and keyword-tests? (= :kw (:op operator))
+                                       (every? #(empty? (:directives %)) [node operator a]))
+                              [:key-truth (:val operator)])
+                            (unary-type-test head)
                             (cond
                               (= 'clojure.core/empty? head) [:count-equal 0]
                               (#{'clojure.core/seq 'clojure.core/not-empty} head) [:not [:count-equal 0]]
@@ -285,7 +289,7 @@
 (defn useful? [plan]
   (reduce-plan (fn [_ node]
                  (if (and (vector? node) (#{:truth :nil :predicate :qualification :namespace :namespace-equal :blank :equal :count-equal
-                                            :numeric-sign :floating-kind :exact-number :integer :fixed-range :floating :key-equal :class :seqable :spec :call :boolean-identity}
+                                            :numeric-sign :floating-kind :exact-number :integer :fixed-range :floating :key-equal :key-truth :class :seqable :spec :call :boolean-identity}
                                           (nth node 0 nil)))
                    (reduced true)
                    false))
@@ -1064,7 +1068,7 @@
                                             (= :position op) (position-parts member a b active)
                                             (= :tuple-items op) (tuple-parts member a active)
                                             (= :spec-keys op) (keys-parts env member a #(run %1 %2 active))
-                                            (#{:spec-coll :spec-map} op)
+                                            (#{:spec-coll :spec-map :key-truth} op)
                                             (split-collection-spec plan env member #(run %1 %2 active))
                                             :else (atoms env [op a] member)))
                                         members)]

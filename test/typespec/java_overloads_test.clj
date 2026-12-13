@@ -5,6 +5,35 @@
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
+(deftest missing-subclass-contracts-are-local-to-the-positive-branch
+  (let [source "(ns pool (:import [missing.jdbc Pool] [javax.sql DataSource]))
+(defn guarded [^DataSource ds]
+  (if (instance? Pool ds)
+    (.poolSize ^Pool ds)
+    (.poolSize ds)))
+(defn alias [^DataSource ds]
+  (when-let [^Pool pool (when (instance? Pool ds) ds)]
+    (.poolSize pool)))
+(defn inherited [^DataSource ds]
+  (when (instance? Pool ds) (.getConnection ds 1)))
+(defn known [^java.util.Collection xs]
+  (when (instance? java.util.ArrayList xs) (.ensureCapacitty xs 1)))
+(defn shadow [^DataSource ds ^DataSource other]
+  (when (instance? Pool ds) (let [ds other] (.poolSize ds))))
+(defn explicit-owner [^DataSource ds]
+  (when (instance? Pool ds) (DataSource/.poolSize ds)))
+(defn shadow-class [^DataSource ds ^Class Pool]
+  (when (instance? Pool ds) (.poolSize ds)))"
+        opts {:levels {'TSP510-01 :warning}}
+        issues (:diagnostics (check/check-files [(parse/parse-string "pool.clj" source)] opts))]
+    (is (= [[4 "TSP510-01"] [5 "TSP2339"] [8 "TSP510-01"]
+            [10 "TSP2554"] [12 "TSP2339"] [14 "TSP2339"]
+            [16 "TSP2339"] [18 "TSP2339"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= [#{:class-not-found} #{:class-not-found}]
+           (mapv :reasons (filter #(= "TSP510-01" (:code %)) issues))))))
+
 (deftest clojure-default-imports-support-interop
   (let [source "(ns default-imports)
 (instance? BigDecimal 1M)

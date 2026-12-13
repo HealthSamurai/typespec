@@ -3052,3 +3052,102 @@
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--audit-ignores"
                             (#'main/dispatch-command {:audit-ignores true} "coverage" [])))
       (finally (doseq [file (reverse (file-seq root))] (io/delete-file file true))))))
+
+(deftest test-diagnostics-respect-exception-boundaries
+  (let [file (parse/parse-string "src/shared.clj" "(ns shared (:require [clojure.test :as t]))
+(try (.length nil) (catch NullPointerException _ nil))
+(t/deftest example
+  (t/testing \"expected\"
+    (t/is (thrown? NullPointerException (inc nil)))
+    (t/is (thrown-with-msg? java.lang.NullPointerException #\"x\" (.length nil)))
+    (try (.length nil) (catch NullPointerException _ true)))
+  (t/is (thrown? IllegalArgumentException (.length nil)))
+  (t/is (thrown? NullPointerException (inc \"bad\")))
+  (t/is (thrown? NullPointerException (delay (.length nil))))
+  (t/is (thrown? NullPointerException (fn [] (.length nil))))
+  (t/is (= 1 (inc nil)))
+  (try (.length nil) (catch Exception _ nil))
+  (try (.length nil) (catch NullPointerException e (throw e)))
+  (try (.length nil) (catch NullPointerException _ (.length nil)) (finally (.length nil))))
+(.length nil)
+(t/is (thrown? NullPointerException (locking nil :ignored)))
+(t/is (thrown? NullPointerException @nil))
+(t/is (thrown? NullPointerException (inc (parse-long \"bad\"))))
+(t/is (thrown? NullPointerException (clojure.string/upper-case nil)))")
+        ds (:diagnostics (check/check-files [file] {}))
+        selected (fn [kind]
+                   (let [[opts] (#'main/parse-args ["--source-kind" kind])]
+                     (#'main/select-text-diagnostics ds opts)))
+        rows #(mapv (comp :row :pos) %)]
+    (is (= [2 16] (rows (selected "source"))) (pr-str ds))
+    (is (= [8 9 10 11 12 13 14 15 15] (rows (selected "test"))) (pr-str ds))
+    (is (= #{"test"} (set (map (comp :source-kind main/diag->json) (selected "test")))))
+    (is (= "source" (:source-kind (main/diag->json (first ds)))))
+    (is (thrown? clojure.lang.ExceptionInfo (#'main/parse-args ["--source-kind" "all"])))))
+
+(deftest test-file-classification-and-shadowing
+  (let [files [(parse/parse-string "test/app.clj" "(ns app) (try (inc nil) (catch NullPointerException _ 1)) (inc nil)")
+               (parse/parse-string "src/other_test.cljc" "(ns other) (inc nil)")
+               (parse/parse-string "spec/third.clj" "(ns third-test) (inc nil)")
+               (parse/parse-string "src/fourth.clj" "(ns fourth (:require [clojure.test :refer :all]))
+(deftest bad (is (= 1 (inc \"bad\"))))")
+               (parse/parse-string "src/contest.clj" "(ns contest) (defn is [x] x) (is (inc nil))")]
+        ds (:diagnostics (check/check-files files {}))]
+    (is (= {"test/app.clj" [:test] "src/other_test.cljc" [:test] "spec/third.clj" [:test]
+            "src/fourth.clj" [:test] "src/contest.clj" [:source]}
+           (update-vals (group-by :file ds) #(mapv (fn [d] (:source-kind d :source)) %)))
+        (pr-str ds))))
+
+(deftest are-checks-each-test-row
+  (let [file (parse/parse-string "src/shared.clj" "(ns shared (:require [clojure.test :as t]))
+(t/are [x n] (= (inc x) n)
+  1 2
+  \"bad\" 3
+  nil 4)
+(t/are [exception x] (thrown? exception (inc x))
+  NullPointerException nil
+  IllegalArgumentException nil
+  NullPointerException \"bad\")
+(t/are [x] (thrown-with-msg? NullPointerException #\"x\" (.length x)) nil)
+(t/are [x y] (= x 1) 1 (inc nil))
+(t/are [] true)
+(t/are [x y] (= x y) 1)
+(t/are [x] (inc (first x))
+  [\"bad\"]
+  [\"also bad\"])")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[4 3] [5 3] [8 28] [9 24] [13 1] [15 3] [16 3]]
+           (mapv (comp (juxt :row :col) :pos) ds)) (pr-str ds))
+    (is (= "TSP2554" (:code (nth ds 4 nil))))
+    (is (= 14 (get-in (last ds) [:related 0 :pos :row])))
+    (is (every? #(= :test (:source-kind %)) ds))))
+
+(deftest are-reports-missing-template-var-once
+  (let [files [(parse/parse-string "src/lib.clj" "(ns lib) (def existing 1)")
+               (parse/parse-string "src/app.clj" "(ns app (:require [lib :as l] [clojure.test :refer :all]))
+(are [x] (l/missing x)
+  1 2 3)
+(are [f] (f 1)
+  l/missing
+  l/missing)")]
+        ds (:diagnostics (check/check-files files {}))]
+    (is (= [2 5 6] (mapv (comp :row :pos) (filter #(= "TSP2305" (:code %)) ds))) (pr-str ds))))
+
+(deftest lazy-test-flag-requires-an-explicit-assertion
+  (let [file (parse/parse-string "src/shared.clj" "(ns shared (:require [clojure.test :as t]))
+(defn find-one [xs] (first xs))
+(t/deftest example
+  (let [seen (atom false)]
+    (t/is (= 1 (find-one (lazy-cat [1] (reset! seen true)))))
+    (t/is (false? @seen)))
+  (let [seen (atom false)]
+    (t/is (= 1 (find-one (lazy-cat [1] (reset! seen true)))))
+    (t/is (true? @seen)))
+  (let [seen (atom false)]
+    (t/is (= 1 (count (lazy-cat [1] (reset! seen true)))))
+    (t/is (false? @seen)))
+  (let [seen (atom false)]
+    (t/is (= 1 (find-one (lazy-cat [] (reset! seen true)))))
+    (t/is (false? @seen))))")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [8 11 14] (mapv (comp :row :pos) ds)) (pr-str ds))))

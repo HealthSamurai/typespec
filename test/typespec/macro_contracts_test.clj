@@ -3654,6 +3654,30 @@ api/delayed")
     (is (empty? (errors [api client (parse/parse-string "other.clj"
                                                          "(ns other) (alter-var-root #'clojure.core/keys identity)")])))))
 
+(deftest keyword-dispatch-on-the-matching-row
+  (let [file (parse/parse-string "dispatch.clj" "(ns dispatch (:require [malli.experimental :as m]))
+(def Row [:or [:map {:closed true} [:kind [:= :a]] [:a :int]] [:map {:closed true} [:kind [:= :b]] [:b :int]]])
+(m/defn own [{:keys [kind] :as row} :- Row] (inc (kind row)))
+(m/defn matched [{:keys [kind]} :- Row other :- [:maybe Row]]
+  (when (= kind (:kind other)) (inc (kind other))))
+(m/defn unrelated [{:keys [kind]} :- Row other :- Row] (inc (kind other)))
+(m/defn different [{:keys [kind]} :- Row other :- Row]
+  (when (not= kind (:kind other)) (inc (kind other))))
+(m/defn rebound [{:keys [kind]} :- Row other :- Row third :- Row]
+  (when (= kind (:kind other)) (let [other third] (inc (kind other)))))
+(m/defn missing [{:keys [kind] :as row} :- [:or [:map {:closed true} [:kind [:= :a]] [:a :int]] [:map {:closed true} [:kind [:= :b]]]]]
+  (inc (kind row)))
+(m/defn incompatible [{:keys [kind] :as row} :- [:or [:map {:closed true} [:kind [:= :a]] [:a :int]] [:map {:closed true} [:kind [:= :b]] [:b :string]]]]
+  (inc (kind row)))
+(m/defn reverse-match [{:keys [kind]} :- Row other :- Row]
+  (when (= (:kind other) kind) (inc (kind other))))")
+        opts {:strict-nil true
+              :macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        issues (:diagnostics (check/check-files [file] opts))]
+    (is (= [[6 "TSP2531"] [8 "TSP2531"] [10 "TSP2531"] [12 "TSP2531"] [14 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest private-dispatch-can-use-a-forwarded-keyword-enum
   (let [file (parse/parse-string "example.clj" "(ns example (:require [malli.experimental :as m]))
 (defn- render [mode] (let [f ({:up inc :down dec} mode)] (f 1)))

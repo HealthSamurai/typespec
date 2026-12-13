@@ -1026,6 +1026,25 @@
   (is (nil? (namespace :unqualified)))
   (is (thrown? NullPointerException (str/upper-case (namespace :unqualified)))))
 
+(deftest private-namespace-inputs-require-all-call-sites
+  (let [file (parse/parse-string "names.clj" "(ns names (:require [clojure.string :as str]))
+(defn- invoke [target & args] (str/upper-case (namespace target)))
+(defn load-it [] (invoke 'example/load 1 2))
+(defn save-it [] (invoke (quote example/save)))
+(defn- scope [k] (str/upper-case (namespace k)))
+(defn scope-of [] (scope :example/key))
+(defn- mixed [target & args] (str/upper-case (namespace target)))
+(defn both [] (mixed 'example/load) (mixed 'plain 1))
+(defn- dynamic [target] (str/upper-case (namespace target)))
+(defn indirect [x] (dynamic 'example/load) (dynamic x))
+(defn- escapes [target] (str/upper-case (namespace target)))
+(defn holder [] (escapes 'example/load) escapes)
+(defn- tail [target & args] (str/upper-case (namespace (first args))))
+(defn caller [] (tail 'example/load 'plain))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [7 9 11 13] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) issues)))
+        (pr-str issues))))
+
 (deftest name-preserves-the-local-part-of-known-names
   (let [file (parse/parse-string "names.clj" "(ns names)
 (name \"as-is\")

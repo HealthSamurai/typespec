@@ -1100,3 +1100,20 @@
     (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
     (is (= ["1" ":hit"] (mapv #(type-at r %) [5 6])))))
+
+(deftest lazy-cat-tail-needs-a-consumer
+  (let [r (checked "(first (lazy-cat [1] false))
+(second (lazy-cat [1] [2] false))
+(second (lazy-cat [1] false))
+(first (lazy-cat [] false))
+(count (lazy-cat [1] false))
+(first (lazy-cat [1] (inc :bad)))
+(first (lazy-cat [(lazy-cat [] false)] false))
+(let [first count] (first (lazy-cat [1] false)))
+(nth (lazy-cat [1 2] [3] false) 2)
+(nth (lazy-cat [1 2] [3] false) 3 nil)
+(defn at [i] (nth (lazy-cat [1 2] false) i))
+(defn maybe-empty [x] (first (lazy-cat (if x [] [1]) false)))")]
+    (is (= [4 5 6 7 8 9 11 12 13] (mapv (comp :row :pos) (:diagnostics r))) (pr-str (:diagnostics r))))
+  (is (= 2 (second (lazy-cat [1] [2] false))))
+  (is (thrown? IllegalArgumentException (second (lazy-cat [1] false)))))

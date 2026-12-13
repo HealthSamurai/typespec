@@ -3976,3 +3976,50 @@
                             (str "(defn accept {:t/sig '[map? :-> int?]} [_] 1)\n"
                                  "(let [v (volatile! (transient []))] " mutation " (accept (persistent! @v)))")))]
       (is (= ["TSP210-01" "TSP210-01"] (mapv :code ds)) (str mutation (pr-str ds))))))
+
+(deftest mapped-sum-uses-unary-callback-return
+  (let [result (check/check-files
+                [(parse/parse-string "sums.clj" "(ns sums)
+(defn total [f xs] (transduce (map f) + 0 xs))
+(defn batches [n f ids] (transduce (map (comp f vec)) + 0 (partition-all n (sequence (distinct) ids))))
+(defn fraction [f xs] (transduce (map f) + 0.5 xs))
+(defn inner [f xs] (transduce (map (comp double f)) + 0 xs))")
+                 (parse/parse-string "consumer.clj" "(ns consumer (:require [sums :as s]))
+(s/total count [[1]])
+(s/batches 2 (fn [_] 2) [1 2 3])
+(s/batches 2 (fn [_] 2.5) [1 2 3])
+(s/total (fn ([x] 1) ([x y] 2.5)) [1])
+(s/total (fn [x] (if x 1 2.5)) [1])
+(s/fraction count [[1]])
+(s/inner count [[1]])
+(s/total (fn [_] nil) [1])
+(s/total (fn [a b] 1) [1])
+(s/total (fn [x] (unresolved x)) [1])
+(s/total (fn [_] \"bad\") [1])
+(s/total (fn [_] 1N) [1])
+(s/total (fn [_] 1/2) [1])")] {})
+        at #(main/type-at result "consumer.clj" % 1)]
+    (doseq [row [2 3 5]] (is (= "int?" (at row)) (str row " " (at row))))
+    (doseq [row [4 6 7 8 9 10 11 12 13 14]] (is (not= "int?" (at row)) (str row " " (at row))))))
+
+(deftest mapped-sums-check-seeds-and-reachable-callbacks
+  (let [result (check/check-files
+                [(parse/parse-string "sums.clj" "(ns sums)
+(defn total [f xs] (transduce (map f) + xs))
+(defn seeded [xs f] (reduce + 0 (map f xs)))
+(defn raw [f xs] (reduce + (map f xs)))
+(total count [[1]])
+(seeded [[1]] count)
+(total (fn [_] \"bad\") [1])
+(seeded [1] (fn [_] :bad))
+(total (fn [_] \"unused\") [])
+(raw (fn [_] \"single\") [1])
+(total (fn [x] (if x 1 :bad)) [1])
+(seeded [1] (fn [_] 1N))
+(total (fn [_] 2.5) [1])")] {})
+        errors (filter #(= :error (:severity %)) (:diagnostics result))
+        at #(main/type-at result "sums.clj" % 1)]
+    (is (= ["int?" "int?"] (mapv at [5 6])))
+    (is (= [[7 8 "TSP2345"] [8 13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos) :code) errors)) (pr-str errors))
+    (is (every? #(not= "int?" (at %)) [10 11 12 13]))))

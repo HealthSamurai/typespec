@@ -136,6 +136,49 @@ exit status always describe the full check.
 ./typespec check --root path/to/project src --code TSP2345
 ```
 
+To review application and test diagnostics separately, include both directories
+in the check and select the group to display. The filter keeps the full check's
+totals and exit status.
+
+```sh
+./typespec check --root path/to/project src test --source-kind source
+./typespec check --root path/to/project src test --source-kind test
+```
+
+Test diagnostics carry a `[test]` label. With `--json`, use the `source-kind`
+field (`source` or `test`) instead of the text filter. Typespec recognizes
+`test/` and `tests/` directories, file names ending in `_test` or `-test`
+(also plural), and namespaces ending in `-test`, `.test` or their plurals.
+It also checks `clojure.test/deftest`, `deftest-`, `testing`, `is`, `set-test`
+and the test body of `with-test` in mixed files.
+
+Typespec checks each row of `clojure.test/are` as a separate assertion.
+It points to the failing cell when possible. Errors inside the shared expression
+point to the first cell of the failing row and link back to the expression.
+
+Within `is` or `are`, an explicit `thrown?` or `thrown-with-msg?` assertion for
+`NullPointerException` allows nil failures in the asserted body. In test code,
+a `try` that catches `NullPointerException` also allows them in the protected
+body. Broad catches such as `Exception` keep the diagnostics. A wrong argument
+type such as `(inc "bad")` is still reported.
+
+For `first`, `second` and `nth` with a literal nonnegative integer index,
+Typespec uses the guaranteed length of earlier `lazy-cat` arguments. Once
+those arguments supply the requested element, later arguments need not return
+sequences. Their expressions are still typechecked.
+
+Typespec also recognizes this test for accidental realization of a lazy tail.
+
+```clojure
+(let [seen (atom false)]
+  (is (= 1 (find-one (lazy-cat [1] (reset! seen true)))))
+  (is (false? @seen)))
+```
+
+Here the second assertion signals that the write is intentional. This heuristic
+applies to a direct argument of a user function with a nonempty prefix. It
+does not prove that the function stops early. Run the test to verify that.
+
 To work on one file or directory, keep the project roots and add
 `--focus`. This keeps contracts from other files available and still
 fails CI if another file has an error. Use a path from the summary.
@@ -286,6 +329,13 @@ regressions. [Configuration](docs/reference.md#7-configuration)
 **What works in the prototype** (each item is covered by `clojure -M:test`): structural maps and key lookup with suggestions, literal unions and exhaustive `case`, nil tracking and narrowing (`if`, `when`, `if-let`, `cond`, `and`/`or`, `some?`), `->` and `some->`, `map`/`filter`/`reduce` over typed collections, `assoc`/`update`/`get-in`/`select-keys`/`merge`, Clojure 1.13 `:keys!` and `:missing`, hints as signatures, hint checks, Java method calls with overloads, reflection warnings with a fix, unresolved names, `#_(t/cast)`/`#_(t/ignore)`/`#_(t/any)` with trust counters, JSON output, `sig`, `type-at`, `--strict`, `--strict-nil`.
 
 **Also implemented:** bounded rank-1 generics (`t/all`), contextual callbacks, named refs and structural map constraints; local EDN extern declarations; opt-in binding-body macro contracts without macro expansion. See [solver usage](docs/solver-usage.md) and the verified [context-clj HTTP + PostgreSQL example](examples/context-web-pg/README.md).
+
+For projects using Toucan2's standard JDBC row counts, enable the bundled
+declarations in `typespec.edn` with
+`{:extern-resources ["typespec/externs/toucan2.edn"]}`. This trusts
+`toucan2.core/update!` and `delete!` to return `int?` as in Toucan2 1.0.568.
+It leaves `query` unspecified because its result depends on the SQL statement.
+Omit these declarations if your project overrides the update-count reducer.
 
 **Type declarations** use the same EDN format as the built-in signatures under `resources/typespec/types/`. Use `:externs ["types/vendor.edn"]` for local files and `:extern-resources ["vendor/types.edn"]` for resources on the checker's classpath. [Declaration files and distribution](docs/type-declarations.md)
 

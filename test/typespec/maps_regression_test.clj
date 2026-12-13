@@ -3816,6 +3816,46 @@
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
         (pr-str issues))))
 
+(deftest filter-retains-truthy-keyword-fields
+  (let [file (parse/parse-string "rows.clj" "(ns rows (:require [clojure.spec.alpha :as s])) (s/def ::hidden boolean?)
+(s/def ::id (s/nilable int?))
+(s/def ::rows (s/coll-of (s/keys :opt-un [::id ::hidden])))
+(defn selected {:t/sig '[::rows :-> any?]} [rows]
+  (mapv #(inc (:id %)) (filter (fn [r] (and (:id r) (not (:hidden r)))) rows)))
+(defn inverted {:t/sig '[::rows :-> any?]} [rows]
+  (mapv #(inc (:id %)) (remove #(not (:id %)) rows)))
+(defn fallback {:t/sig '[::rows :-> any?]} [rows]
+  (mapv #(inc (:id %)) (filter #(:id % 1) rows)))
+(defn disjunction {:t/sig '[::rows :-> any?]} [rows]
+  (mapv #(inc (:id %)) (filter #(or (:id %) (:hidden %)) rows)))
+(defn rejected {:t/sig '[::rows :-> any?]} [rows]
+  (mapv #(inc (:id %)) (remove #(:id %) rows)))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [9 11 13] (mapv (comp :row :pos) (filter #(= :error (:severity %)) issues)))
+        (pr-str issues))))
+
+(deftest truthy-dictionary-reads-require-the-same-bindings
+  (let [file (parse/parse-string "lookup.clj" "(ns lookup (:require [clojure.spec.alpha :as s]))
+(s/def ::counts (s/map-of keyword? (s/nilable int?)))
+(defn guarded {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (cond (not (m k)) 0 :else (let [v (m k)] (inc v))))
+(defn via-get {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (get m k) (inc (m k)) 0))
+(defn via-call {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (m k) (inc (get m k)) 0))
+(defn rebound {:t/sig '[::counts keyword? keyword? :-> int?]} [m k other]
+  (if (m k) (let [k other] (inc (m k))) 0))
+(defn fallback {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (m k 1) (inc (m k)) 0))
+(defn alternate {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (m k) 0 (inc (m k))))
+(defn changed {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (m k) (let [m (dissoc m k)] (inc (m k))) 0))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[10 "TSP2531"] [12 "TSP2531"] [14 "TSP2531"] [16 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest computed-contains-tracks-an-immutable-dictionary-key
   (let [file (parse/parse-string "membership.clj" "(ns membership (:require [clojure.spec.alpha :as s]))
 (s/def ::counts (s/map-of keyword? int?))

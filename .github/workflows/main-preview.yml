@@ -36,6 +36,8 @@ jobs:
         run: clojure -M:test
       - name: Build executable JAR
         run: clojure -T:build uber
+      - name: Check AOT subtype dispatch size
+        run: java dev/cold-check/MethodSizes.java target/typespec.jar
       - name: Check packaged CLI
         run: |
           project=$(mktemp -d)

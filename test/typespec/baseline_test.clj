@@ -42,7 +42,7 @@
 (deftest checker-version-covers-analysis-sources
   ;; Classify new namespaces explicitly so that a source-only change cannot
   ;; silently reuse obsolete diagnostics in an incremental check.
-  (let [presentation #{"key_completion.clj" "lsp.clj" "sarif.clj" "signature_help.clj" "watch.clj"}
+  (let [presentation #{"key_completion.clj" "lsp.clj" "sarif.clj" "signature_help.clj" "timings.clj" "watch.clj"}
         sources (->> (.listFiles (io/file "src/typespec"))
                      (map #(.getName %))
                      (filter #(str/ends-with? % ".clj"))

@@ -184,6 +184,16 @@ origins, and a summary of macro calls reported as skipped by `TSP7031`.
 For an intentionally empty check, use `:paths []` in `typespec.edn` and run
 `check` with the default source options. [Check output and exit codes](docs/reference.md#8-cli-and-json-for-agents)
 
+Use `check --extended-diagnostics` to see where the check spends time.
+Statistics go to stderr, as a separate JSON object with `--json`. The normal
+report on stdout and the exit code stay unchanged. Inspect stderr for unrelated
+JVM or library messages before sharing it.
+
+`total-ms` excludes JVM startup. The phases in `wall-ms` partition that total.
+`check-ms` is the subtotal for guards, private arguments, multimethods,
+bodies and effects. `worker-ms` sums overlapping intervals across threads.
+`heap-used-mib` measures JVM heap in use at the end of the check.
+
 On Corretto 26, the launcher used about 300 MiB of peak process memory
 to check 965 Metabase files in either nil mode. This includes memory outside
 the Java heap. Project size, classpath and JVM settings affect the result.

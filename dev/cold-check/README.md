@@ -2,6 +2,29 @@
 
 The Metabase and data.json measurements are in [RESULTS.md](RESULTS.md).
 
+## Profiling a private project
+
+For a single check, use `check src --json --no-incremental --extended-diagnostics`.
+Keep stdout local. The timing summary goes to stderr. Review it before sharing
+because other components can also write to stderr.
+
+For a comparison, run `python3 /path/to/private_check.py old.jar src --candidate new.jar`
+from the project root on macOS or Linux with Python 3.9+ and a HotSpot JDK.
+Set `TYPESPEC_CLASSPATH` to the project classpath if needed. Use `--heap 8g`
+(default), `--config` and `--strict-nil` to match the original run.
+With no candidate, the B runs use the same JAR with `-XX:-DontCompileHugeMethods`.
+Use this mode only to investigate a suspected JIT regression.
+
+The script runs four JVMs in ABBA order. It compares the file inventory,
+diagnostics and exit status locally. Its JSON contains aggregate statistics
+and the JAR digests. A false `matches_first` produces exit 1. A missing JIT
+event can also mean the workload was too short to trigger compilation.
+To inspect the AOT method size, run `java dev/cold-check/MethodSizes.java target/typespec.jar`
+from the Typespec checkout with JDK 25+. The size check fails if the
+`sub1?` dispatch method is missing or exceeds 8,000 bytes.
+
+## Comparing packaged builds
+
 Build each revision with `clojure -T:build uber` and save target/typespec.jar
 under a separate name. The examples use `target/base.jar` for the original
 build and `target/typespec.jar` for the candidate. Use the same clean

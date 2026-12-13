@@ -11,6 +11,7 @@
             [typespec.effects :as effects]
             [typespec.parse :as parse]
             [typespec.parallel :as parallel]
+            [typespec.timings :as timings]
             [typespec.sarif :as sarif]
             [typespec.signature-help :as signature-help]
             [typespec.key-completion :as key-completion]
@@ -266,14 +267,16 @@
   (try
     (let [partial? (contains? partial-files file)]
       (if (or hash? capture-sources? partial? require-utf8?)
-        (let [snapshot (if-let [bytes (:bytes override)]
+        (let [started (timings/start)
+              snapshot (if-let [bytes (:bytes override)]
                          (edits/source-snapshot bytes (:hash override))
                          (or override
                              (cond
                                (and editor-hashes? previous) (editor-snapshot file previous)
                                (or hash? capture-sources? partial?) (edits/read-source file)
                                :else (edits/source-snapshot (edits/read-source-bytes file) nil))))
-              {:keys [text sha256 lossless?]} snapshot]
+              {:keys [text sha256 lossless?]} snapshot
+              _ (timings/elapsed! :read-decode started)]
           (if (and require-utf8? (false? lossless?))
             (let [message invalid-source-encoding-message]
               (if recover?
@@ -282,8 +285,8 @@
             (let [hash (when hash? (or sha256 (edits/text-sha text)))
                   parsed (cond
                            (and previous (= hash (:hash previous))) {:file file :source (:source previous)}
-                           partial? (parse-partial-input file text)
-                           :else {:file file :source (parse/parse-string file text)})]
+                           partial? (timings/timed :parse (parse-partial-input file text))
+                           :else {:file file :source (timings/timed :parse (parse/parse-string file text))})]
               (cond-> parsed
                 hash? (assoc :hash hash)
                 capture-sources? (assoc :sha256 sha256)
@@ -343,7 +346,7 @@
     (parallel/ordered-mapv
      (fn [file]
        (cancellation/checkpoint!)
-       (let [bytes (edits/read-source-bytes file)]
+       (let [bytes (timings/timed :read-decode (edits/read-source-bytes file))]
          {:file file :bytes bytes
           :hash (baseline/fingerprint-bytes bytes 0 (alength bytes))}))
      sources)
@@ -486,12 +489,14 @@
               (true? (:clj-kondo-lint-as cfg)) (merge (read-kondo-lint-as root)))
         roots (source-roots root paths cfg)
         scan-gaps (volatile! [])
+        scan-start (timings/start)
         sources (source-files roots (fn [path error]
                                      (vswap! scan-gaps conj {:file (str path)
                                                             :reason (cond
                                                                       (::source-tree/unresolved-link (ex-data error)) :unresolved-link
                                                                       (instance? NoSuchFileException error) :missing-path
                                                                       :else :source-scan-error)})))
+        _ (timings/elapsed! :discovery scan-start)
         buffer-snapshots (when (seq buffers) (resolve-source-buffers root sources buffers))
         sources (if buffer-snapshots (sort (into (set sources) (keys buffer-snapshots))) sources)
         type-file (when location
@@ -525,17 +530,17 @@
         (incremental/with-module-fingerprint
          (and incremental? (not (effects/active? [] cfg)))
          (fn [module-prefetch]
-           (let [candidate (when report-cache? (incremental/read-candidate root check-cache-path decoded-cache))
+           (let [candidate (when report-cache? (timings/timed :cache (incremental/read-candidate root check-cache-path decoded-cache)))
                  report-files (incremental/report-inputs candidate root sources (boolean capture-sources?))
-                 snapshots (when report-files (read-source-snapshots sources))
+                 snapshots (when report-files (timings/timed :inputs (read-source-snapshots sources)))
                  matching-sources? (and snapshots (incremental/same-snapshot? candidate snapshots))
-                 saved-contracts (when matching-sources? (load-project-contracts root cfg report-files))
+                 saved-contracts (when matching-sources? (timings/timed :contracts (load-project-contracts root cfg report-files)))
                  report (when saved-contracts
-                          (incremental/cached-report candidate cache-opts saved-contracts module-prefetch))]
+                          (timings/timed :cache (incremental/cached-report candidate cache-opts saved-contracts module-prefetch)))]
              (if report
                {:report (assoc report :incremental {:checked 0 :reused (count sources)})}
                (let [overrides (if snapshots (into {} (map (juxt :file identity)) snapshots) overrides)
-                     inputs (when-not coverage-files (read-check-inputs sources overrides previous read-opts))
+                     inputs (when-not coverage-files (timings/timed :inputs (read-check-inputs sources overrides previous read-opts)))
                      _ (when parsed-sources
                          (reset! parsed-sources
                                  (into {} (keep (fn [{:keys [file hash source diagnostic]}]
@@ -547,15 +552,16 @@
                      files (into [] (keep :source) (or coverage-files inputs))
                      _ (cancellation/checkpoint!)
                      dependency-inputs (when (seq dependency-snapshots)
-                                         (dependency-sources/read-sources dependency-snapshots files))
-                     contracts (or saved-contracts (load-project-contracts root cfg files))
+                                         (timings/timed :inputs (dependency-sources/read-sources dependency-snapshots files)))
+                     contracts (or saved-contracts (timings/timed :contracts (load-project-contracts root cfg files)))
                      cache (when (and incremental? (empty? reader-diagnostics) (empty? (:diagnostics dependency-inputs))
                                       (not (effects/active? files cfg)))
-                             (if report-cache?
-                               (incremental/open-candidate candidate inputs cache-opts contracts module-prefetch
-                                                           dependency-scan-cache)
-                               (incremental/open-cache root check-cache-path inputs cache-opts contracts module-prefetch
-                                                       decoded-cache dependency-scan-cache)))]
+                             (timings/timed :cache
+                               (if report-cache?
+                                 (incremental/open-candidate candidate inputs cache-opts contracts module-prefetch
+                                                             dependency-scan-cache)
+                                 (incremental/open-cache root check-cache-path inputs cache-opts contracts module-prefetch
+                                                         decoded-cache dependency-scan-cache))))]
                  {:inputs inputs :files files :contracts contracts :cache cache
                   :reader-diagnostics reader-diagnostics :dependency-inputs dependency-inputs})))))
         session-key (when (and session-cache (not incremental?) (empty? @scan-gaps)
@@ -717,14 +723,15 @@
                             (remember-document (:history previous-report) diagnostic-path (rel diagnostic-path) entry))]
               (reset! session-cache (cond-> entry history (assoc :history history))))))
         (when cache-result
-          (incremental/publish-cache!
-           cache
-           (cond-> cache-result
-             report-cache?
-             (assoc :report {:root (str root) :files (mapv #(select-keys % [:file :ns]) files)
-                             :capture-shas? (boolean capture-sources?)
-                             :result (select-keys result [:diagnostics :trust :files :strict-namespaces
-                                                          :suppressed-warnings :ignore-audit])}))))
+          (timings/timed :cache
+            (incremental/publish-cache!
+              cache
+              (cond-> cache-result
+                report-cache?
+                (assoc :report {:root (str root) :files (mapv #(select-keys % [:file :ns]) files)
+                                :capture-shas? (boolean capture-sources?)
+                                :result (select-keys result [:diagnostics :trust :files :strict-namespaces
+                                                             :suppressed-warnings :ignore-audit])})))))
         result))))
 
 (defn- check-project [root paths cfg snapshot-mode]
@@ -1210,6 +1217,8 @@
                        (throw (ex-info "--code expects a diagnostic code such as TSP2345 or TSP210-01"
                                        {::usage-error true})))
                      (recur (drop 2 args) (update opts :codes (fnil conj #{}) code) rest-args))
+          ("--extended-diagnostics" "--extendedDiagnostics")
+          (recur (rest args) (assoc opts :extended-diagnostics true) rest-args)
           "--summary" (recur (rest args) (assoc opts :summary true) rest-args)
           "--stdin" (recur (rest args) (assoc opts :stdin true) rest-args)
           "--apply" (recur (rest args) (assoc opts :apply? true) rest-args)
@@ -1481,6 +1490,7 @@
 (defn- check-and-print [root paths opts copts]
   (let [res (run-check root paths (cond-> (assoc copts ::check/diagnostics-only true ::require-utf8 true)
                                     (:json opts) (assoc ::capture-sources true)))
+        output-start (timings/start)
         empty-gate? (and (:require-sources opts) (zero? (get-in res [:source-coverage :found])))
         partial-gate? (and (:require-complete-sources opts) (= :partial (get-in res [:source-coverage :status])))
         res (cond-> res
@@ -1534,6 +1544,12 @@
         (when-let [effects (:effects res)]
           (println (format "Effect summaries for %d function(s)." (count (:functions effects)))))
         (when gate (print-baseline gate))))
+    (when timings/*stats*
+      (flush)
+      (timings/elapsed! :output output-start)
+      (timings/counts! {:files (get-in res [:source-coverage :read] 0)
+                        :reused-files (get-in res [:incremental :reused] 0)
+                        :errors errors :warnings (count (filter #(= :warning (:severity %)) ds))}))
     status))
 
 (defn- watched-inputs [root paths cfg]
@@ -1578,10 +1594,11 @@
     (when (and stdin? (or (nil? file) (not (re-find #"\.cljc?$" file))
                          (.isDirectory (local-file root file))))
       (throw (ex-info "check --stdin requires a .clj or .cljc file name" {::usage-error true})))
-    (check-and-print root paths opts
-                     (cond-> (assoc copts ::cli-report true)
-                       (:audit-ignores opts) (assoc :audit-ignores true)
-                       stdin? (assoc ::source-buffers {file (edits/source-snapshot (.readAllBytes input))})))))
+    (let [run #(check-and-print root paths opts
+                                (cond-> (assoc copts ::cli-report true)
+                                  (:audit-ignores opts) (assoc :audit-ignores true)
+                                  stdin? (assoc ::source-buffers {file (edits/source-snapshot (.readAllBytes input))})))]
+      (if (:extended-diagnostics opts) (timings/run (:json opts) run) (run)))))
 
 (defn- type-at-report [root paths opts file row col]
   (let [result (when (and file (pos-int? row) (pos-int? col))
@@ -1935,6 +1952,8 @@
                                             file line column))})))
 
 (defn- dispatch-command [opts cmd more]
+  (when (and (:extended-diagnostics opts) (not= "check" cmd))
+    (throw (ex-info "--extended-diagnostics is supported by check" {::usage-error true})))
   (doseq [[key flag] [[:summary "--summary"] [:errors-only "--errors-only"] [:codes "--code"] [:origins "--origin"]
                       [:focus "--focus"] [:related-sites "--related"]]
           :when (get opts key)]
@@ -2046,8 +2065,8 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings] [--audit-ignores]")
-  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--root dir]")
+  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--extended-diagnostics] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings] [--audit-ignores]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--extended-diagnostics] [--errors-only] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

@@ -9,6 +9,7 @@
             [typespec.cancellation :as cancellation]
             [typespec.parse :as parse]
             [typespec.types :as t]
+            [typespec.timings :as timings]
             [typespec.length :as length]
             [typespec.regex :as regex]
             [typespec.literals :as literals]
@@ -29795,6 +29796,7 @@
                                   (preview-source-chunk chunk @published)))]
           (.addLast pending (.submit pool task))))
       (doseq [worker pending] (publish-chunk! worker fallback-count))
+      (when timings/*stats* (timings/counts! {:sequential-fallback-forms @fallback-count}))
       (when (Boolean/getBoolean "typespec.profile")
         (binding [*out* *err*] (println "Sequential fallback forms:" @fallback-count)))
       (finally (.shutdownNow pool)))))
@@ -29978,6 +29980,7 @@
         dependency-files (::dependency-files opts)
         dependency-paths (into #{} (map :file) dependency-files)
         dependency-site? (comp dependency-paths :file)
+        prepare-start (timings/start)
         source-files (env/expand-wildcard-refers (if (seq dependency-files) (into (vec files) dependency-files) files))
         validations (when (set? (:validated-specs opts)) (:validated-specs opts))
         files (cond->> source-files
@@ -29998,10 +30001,14 @@
                                configured)
         {:keys [files malli-registries]} (macros/prepare-files files definition-contracts
                                                              (when valid-selectors? instance-selectors))
+        _ (timings/elapsed! :macro-preparation prepare-start)
+        env-start (timings/start)
         [env0 env-diags] (env/build files (:extern-contracts opts)
                                    (cond-> opts
                                      (or (::capture-references opts) (::highlights (::type-query opts)))
                                      (assoc ::env/capture-reference-declarations true)))
+        _ (timings/elapsed! :environment env-start)
+        macro-start (timings/start)
         apply-source-expansions (when-let [index (not-empty (::env/expanded-source-forms env0))]
                                   (fn [files]
                                     (mapv (fn [file]
@@ -30034,6 +30041,8 @@
                          :assert-mode (:assert-mode opts)
                          :strict-nil (boolean (:strict-nil opts))
                          :nss (set (map :ns all-files)))
+        _ (timings/elapsed! :macro-contracts macro-start)
+        guards-start (timings/start)
         guard-env (assoc guard-env :normal-guards (compile-normal-guards guard-env))
         effects? (effects/active? files opts)
         type-query (::type-query opts)
@@ -30048,7 +30057,8 @@
         prefix (when prefix (assoc prefix :source (editor-guard-input guard-env (:source prefix))))
         guard-result (or (when prefix (previous-guards prefix)) (compile-guards guard-env opts cache))
         prefix (when prefix (body-prefix prefix guard-result))
-        private-inputs (private-argument-inputs all-files guard-env)
+        _ (timings/elapsed! :guards guards-start)
+        private-inputs (timings/timed :private-inputs (private-argument-inputs all-files guard-env))
         env (cond-> (assoc guard-env :guards (:guards guard-result))
               (seq dependency-paths) (assoc ::dependency-paths dependency-paths)
               (seq private-inputs) (assoc ::private-argument-inputs private-inputs))
@@ -30100,37 +30110,44 @@
               *rets* (atom {})]
       (when (and *definitions* spec-entry)
         (add-definition! :spec selected-key spec-entry))
-      (check-multimethod-snapshots! env (cond-> opts (seq dependency-paths) (assoc ::dependency-paths dependency-paths)))
-      (if (and (::parallel-bodies opts) (>= (count body-inputs) 32)
-               (not (or cache effects? type-query *types* *var-uses* coverage/*state*)))
-        (binding [*parallel-special-dispatch* true]
-          (if (and prefix (not scope) (= (get-in prefix [:source :file]) (:file (last body-inputs))))
-            (let [bodies (vec body-inputs)]
-              (check-prefix! (pop bodies) env scoped-opts prefix)
-              (check-files-parallel! [(peek bodies)] env scoped-opts))
-            (check-files-parallel! body-inputs env scoped-opts)))
-        (let [selected (if body-files (filter #(contains? body-files (:file %)) body-inputs) body-inputs)
-              remaining (if (and (<= 33 (count body-files)) (:file type-query)
-                                 (not (or cache (::capture-references opts) *var-uses* coverage/*state*)))
-                          (check-editor-prefix! selected env scoped-opts (:file type-query) (when-not scope prefix))
-                          selected)]
-          (doseq [f remaining]
-            (cancellation/checkpoint!)
-            (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
-                  file-opts (cond-> (scoped-opts f)
-                              (not observe?) (dissoc ::capture-refinements))]
-              (if-let [dependency-key (get-in cache [:keys (:file f)])]
-                (let [key (cond-> {:dependency-key dependency-key :catalog catalog
-                                   :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}
-                            (contains? private-inputs (:file f)) (assoc :private-arguments (get private-inputs (:file f))))]
-                  (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
-                (cond
-                  (and highlight-sites (= (:file type-query) (:file f)))
-                  (binding [*reference-sites* highlight-sites] (check-source-file! f env file-opts))
-                  observe? (check-source-file! f env file-opts)
-                  :else (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts))))))))
+      (when timings/*stats*
+        (timings/counts! {:forms (reduce + 0 (map #(count (:forms %)) files))
+                          :vars (count (:vars env)) :specs (count (:specs env))
+                          :guards (count (:guards env))}))
+      (timings/timed :multimethods
+        (check-multimethod-snapshots! env (cond-> opts (seq dependency-paths) (assoc ::dependency-paths dependency-paths))))
+      (timings/timed :bodies
+        (if (and (::parallel-bodies opts) (>= (count body-inputs) 32)
+                 (not (or cache effects? type-query *types* *var-uses* coverage/*state*)))
+          (binding [*parallel-special-dispatch* true]
+            (if (and prefix (not scope) (= (get-in prefix [:source :file]) (:file (last body-inputs))))
+              (let [bodies (vec body-inputs)]
+                (check-prefix! (pop bodies) env scoped-opts prefix)
+                (check-files-parallel! [(peek bodies)] env scoped-opts))
+              (check-files-parallel! body-inputs env scoped-opts)))
+          (let [selected (if body-files (filter #(contains? body-files (:file %)) body-inputs) body-inputs)
+                remaining (if (and (<= 33 (count body-files)) (:file type-query)
+                                   (not (or cache (::capture-references opts) *var-uses* coverage/*state*)))
+                            (check-editor-prefix! selected env scoped-opts (:file type-query) (when-not scope prefix))
+                            selected)]
+            (doseq [f remaining]
+              (cancellation/checkpoint!)
+              (let [observe? (or effects? (nil? type-query) (= (:file type-query) (:file f)))
+                    file-opts (cond-> (scoped-opts f)
+                                (not observe?) (dissoc ::capture-refinements))]
+                (if-let [dependency-key (get-in cache [:keys (:file f)])]
+                  (let [key (cond-> {:dependency-key dependency-key :catalog catalog
+                                     :strictness (select-keys file-opts [:strict ::strict-scope ::transitive-strict])}
+                              (contains? private-inputs (:file f)) (assoc :private-arguments (get private-inputs (:file f))))]
+                    (check-with-cache! f env file-opts key (get-in cache [:previous (:file f)]) cache-result))
+                  (cond
+                    (and highlight-sites (= (:file type-query) (:file f)))
+                    (binding [*reference-sites* highlight-sites] (check-source-file! f env file-opts))
+                    observe? (check-source-file! f env file-opts)
+                    :else (binding [*types* nil *definitions* nil *callables* nil] (check-source-file! f env file-opts)))))))))
       (cancellation/checkpoint!)
-      (let [effect-result (when effects? (effects/check-project env opts @*types*))
+      (let [effect-result (when effects? (timings/timed :effects (effects/check-project env opts @*types*)))
+            diagnostics-start (timings/start)
             _ (when effect-result (swap! *diags* into (remove dependency-site?) (:diagnostics effect-result)))
             forbidden (into #{} (map str) (:forbid-ignore opts))
             {:keys [valid invalid] ignore-count :count} (collect-ignores body-inputs forbidden)
@@ -30160,6 +30177,7 @@
             ds (->> visible
                     (map #(assoc % :id (diag-id %)))
                     (sort compare-diagnostics))
+            _ (timings/elapsed! :diagnostics diagnostics-start)
             callables (when *callables* (editor-callables @*callables*))
             observations (cond
                            (::diagnostics-only opts) []
@@ -30214,10 +30232,12 @@
   "Checks parsed files. With ::diagnostics-only, omit expression types and the signature index."
   [files opts]
   (binding [t/*class-resolutions* (atom {})
-            *return-stats* (when (Boolean/getBoolean "typespec.profile")
+            *return-stats* (when (or timings/*stats* (Boolean/getBoolean "typespec.profile"))
                              (into {} (map (fn [k] [k (LongAdder.)]) [:computed :reused :from-guard :waits :wait-nanos])))]
     (let [result (check-files-with-class-resolutions files opts)]
-      (when *return-stats*
+      (when timings/*stats*
+        (timings/return-stats! (update-vals *return-stats* #(.sum ^LongAdder %))))
+      (when (Boolean/getBoolean "typespec.profile")
         (binding [*out* *err*]
           (println "Function inference:" (update-vals *return-stats* #(.sum ^LongAdder %)))))
       result)))

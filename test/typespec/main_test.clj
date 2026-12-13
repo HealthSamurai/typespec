@@ -58,6 +58,49 @@
     (is (= ["[" "[1," "[1,null,"] @prefixes))
     (is (= "[1,null,3]" (str out)))))
 
+(deftest extended-diagnostics-stay-out-of-output-and-cache
+  (let [root (.toFile (Files/createTempDirectory "typespec-timing" (make-array FileAttribute 0)))
+        file (io/file root "src/private_client.clj")
+        run (fn [flags incremental?]
+              (let [[opts args] (#'main/parse-args (conj flags "src"))
+                    status (volatile! nil)
+                    err (java.io.StringWriter.)
+                    out (binding [*err* err]
+                          (with-out-str
+                            (vreset! status (#'main/check-cli root args opts {:incremental incremental?} nil))))]
+                [@status out (str err)]))]
+    (try
+      (io/make-parents file)
+      (spit file "(ns private-client)\n(defn hidden [] (inc \"private-value\"))")
+      (let [[code out err] (run ["--json"] false)
+            [status measured stats] (run ["--json" "--extendedDiagnostics"] false)
+            {:keys [counts total-ms wall-ms worker-ms check-ms]} (json/read-str stats :key-fn keyword)]
+        (is (= 1 code status))
+        (is (= out measured))
+        (is (empty? err))
+        (is (not (re-find #"private[-_](client|value)|hidden|\.clj" stats)))
+        (is (= [1 1 0] (mapv counts [:files :errors :reused-files])))
+        (is (every? pos? [(:inputs wall-ms) (:environment wall-ms) (:bodies wall-ms)
+                          (:parse worker-ms) (:output wall-ms) check-ms total-ms]))
+        (is (< (abs (- total-ms (reduce + (vals wall-ms)))) 0.02)))
+      (let [[code out] (run ["--json"] true)
+            [status measured stats] (run ["--json" "--extended-diagnostics"] true)
+            {:keys [counts wall-ms worker-ms]} (json/read-str stats :key-fn keyword)]
+        (is (= 1 code status))
+        (is (= (:diagnostics (json/read-str out :key-fn keyword))
+               (:diagnostics (json/read-str measured :key-fn keyword))))
+        (is (= 1 (:reused-files counts)))
+        (is (every? zero? [(:bodies wall-ms) (:parse worker-ms)])))
+      (spit file "(ns private-client)\n(def answer 42)")
+      (let [[status out err] (run ["--extended-diagnostics" "--summary"] false)]
+        (is (= 0 status))
+        (is (not (str/includes? out "Elapsed time")))
+        (is (str/includes? err "Type checking (subtotal)"))
+        (is (not (str/includes? err "private-client"))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"supported by check"
+                            (#'main/dispatch-command {:extended-diagnostics true} "coverage" [])))
+      (finally (run! #(.delete %) (reverse (file-seq root)))))))
+
 (deftest check-summary-keeps-counts-exit-and-source-gates
   (let [root (.toFile (Files/createTempDirectory "typespec-summary" (make-array FileAttribute 0)))
         [opts args] (#'main/parse-args ["--summary" "--stdin" "sample.clj"])

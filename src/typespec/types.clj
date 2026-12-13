@@ -1635,6 +1635,46 @@
                    (inconclusive-sequence-kind! (:kind s) (:name t)))))
     false))
 
+(defn- map-source-sub? [env s t]
+  (case (:t t)
+    :map (and (map-length-fits? s t) (map-sub? env s t) (map-keys-fit? s t))
+    :prim (contains? #{:map :coll} (:name t))
+    :coll (map-as-collection? env s t)
+    :map-of (and (map-length-fits? s t)
+                 (map-fields-fit? env (concat (:req s) (:opt s)) t)
+                 (if-let [index (:map-index s)]
+                   (sub? env index (dissoc t :min-count :max-count))
+                   (or (not *strict-shapes*) (:complete-keys? s)
+                       (inconclusive! :unsupported))))
+    :class (cond
+             (:record s) (some #(class-sub? % (:name t)) (get-in s [:record :interfaces]))
+             (:jvm-class s) (class-sub? (:jvm-class s) (:name t))
+             :else (prim-is-class? :map (:name t)))
+    false))
+
+(defn- map-of-source-sub? [env s t]
+  (case (:t t)
+    :map-of (and (map-length-fits? s t)
+                 (or (= 0 (:max-count s))
+                     (and (sub? env (:k s) (:k t)) (sub? env (:v s) (:v t)))))
+    :prim (contains? #{:map :coll} (:name t))
+    :coll (map-as-collection? env s t)
+    :map (and (map-length-fits? s t)
+              (if (or (:map-index t) (not (closed-keys? t)))
+                (map-sub? env {:map-index s} t)
+                (and (empty? (:req t))
+                     (or (= 0 (:max-count s))
+                         (and (not (or *preserve-map-keys* *contract-subtyping*))
+                              (= unknown (:k s) (:v s))
+                              (<= (first (length/bounds s))
+                                  (count (remove #{never} (vals (:opt t)))))
+                              (inconclusive! :map-entries))))))
+    :class (if-let [cname (:jvm-class s)]
+             (class-sub? cname (:name t))
+             (prim-is-class? :map (:name t)))
+    false))
+
+;; Keep the hot AOT dispatch method small enough for HotSpot to JIT.
 (defn- sub1? [env s t]
   (let [t (collection-target s t)
         st (:t s) tt (:t t)]
@@ -1725,41 +1765,8 @@
       (= :lit tt) false
       (= :prim st) (primitive-source-sub? env s t)
       (= :class st) (class-source-sub? env s t)
-      (= :map st) (case tt
-                    :map (and (map-length-fits? s t) (map-sub? env s t) (map-keys-fit? s t))
-                    :prim (contains? #{:map :coll} (:name t))
-                    :coll (map-as-collection? env s t)
-                    :map-of (and (map-length-fits? s t)
-                                 (map-fields-fit? env (concat (:req s) (:opt s)) t)
-                                 (if-let [index (:map-index s)]
-                                   (sub? env index (dissoc t :min-count :max-count))
-                                   (or (not *strict-shapes*) (:complete-keys? s)
-                                       (inconclusive! :unsupported))))
-                    :class (cond
-                             (:record s) (some #(class-sub? % (:name t)) (get-in s [:record :interfaces]))
-                             (:jvm-class s) (class-sub? (:jvm-class s) (:name t))
-                             :else (prim-is-class? :map (:name t)))
-                    false)
-      (= :map-of st) (case tt
-                       :map-of (and (map-length-fits? s t)
-                                    (or (= 0 (:max-count s))
-                                        (and (sub? env (:k s) (:k t)) (sub? env (:v s) (:v t)))))
-                       :prim (contains? #{:map :coll} (:name t))
-                       :coll (map-as-collection? env s t)
-                       :map (and (map-length-fits? s t)
-                                 (if (or (:map-index t) (not (closed-keys? t)))
-                                   (map-sub? env {:map-index s} t)
-                                   (and (empty? (:req t))
-                                        (or (= 0 (:max-count s))
-                                            (and (not (or *preserve-map-keys* *contract-subtyping*))
-                                                 (= unknown (:k s) (:v s))
-                                                 (<= (first (length/bounds s))
-                                                     (count (remove #{never} (vals (:opt t)))))
-                                                 (inconclusive! :map-entries))))))
-                       :class (if-let [cname (:jvm-class s)]
-                                (class-sub? cname (:name t))
-                                (prim-is-class? :map (:name t)))
-                       false)
+      (= :map st) (map-source-sub? env s t)
+      (= :map-of st) (map-of-source-sub? env s t)
       (cell-classes st) (and (= :class tt) (class-sub? (cell-classes st) (:name t)))
       (= :coll st) (collection-source-sub? env s t)
       (= :fn st) (case tt

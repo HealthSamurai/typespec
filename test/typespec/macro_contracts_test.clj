@@ -2725,6 +2725,9 @@
         (pr-str ds))))
 
 (deftest core-wrapper-types-reflect-when-their-bodies-run
+  (let [r (checked "\n(count (lazy-seq (map inc [1 2])))
+(second (lazy-seq (map inc [1 2])))")]
+    (is (= ["2" "3"] (mapv #(main/type-at r "app.clj" % 1) [5 6]))))
   (let [r (checked "\n(time :done)
 (future :done)
 (future (throw (Exception.)))
@@ -2735,7 +2738,7 @@
 (let [time (fn [x y] y)] (time 1 :local))")]
     (is (empty? (codes r)) (pr-str (:diagnostics r)))
     (is (= [":done" "java.util.concurrent.Future" "java.util.concurrent.Future"
-            "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
+            "(s/coll-of #{2 3} :kind seq?)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of t/never :kind seq?)" "t/never" ":local"]
            (mapv #(main/type-at r "app.clj" % 1) (range 5 13))))))
@@ -2831,7 +2834,7 @@ api/delayed")
     (is (= "(s/nilable int?)" (main/type-at r "app.clj" 6 31)))
     (is (= "(t/or (s/keys :req [:added :required]) (s/keys :req [:required]))"
            (main/type-at r "app.clj" 8 34)))
-    (is (= "(t/or [:string {:min 1, :max 1}] 1)" (main/type-at r "app.clj" 10 34)))
+    (is (= "#{\"1\" 1}" (main/type-at r "app.clj" 10 34)))
     (is (= ":identity" (main/type-at r "app.clj" 11 24)))))
 
 (deftest qualified-aliased-and-referred-bodies

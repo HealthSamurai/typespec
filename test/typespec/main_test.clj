@@ -556,7 +556,7 @@
         (is (= [1 2 3 nil 5 "disk"] (mapv :id responses)))
         (is (every? #(= 1 (:version %)) responses))
         (is (empty? (:diagnostics initial)))
-        (is (= "[:string {:min 6, :max 6}]" (:type hover)))
+        (is (= "\":label\"" (:type hover)))
         (is (= (edits/text-sha buffer) (:file_sha hover)))
         (is (= ["TSP2345"] (mapv :code (:diagnostics edited))))
         (is (= "expected one JSON request object" (:error malformed)))
@@ -807,7 +807,7 @@
       (let [output (with-out-str (with-in-str input (#'main/serve! root nil {:incremental true})))
             [disk buffer incomplete check complete]
             (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))]
-        (is (= ["2" "[:string {:min 2, :max 2}]" nil]
+        (is (= ["2" "\":x\"" nil]
                (mapv :type [disk buffer incomplete])))
         (is (every? :partial [disk buffer incomplete]))
         (is (= (edits/text-sha unsaved) (:file_sha buffer) (:file_sha incomplete)))

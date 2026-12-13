@@ -515,7 +515,7 @@
         result (check/check-files [(parse/parse-string "positional.clj" source)] {:strict true})]
     (is (= [[11 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["[:string {:min 1, :max 1}]" "4" ":early" ":seed" "t/never"]
+    (is (= ["\"5\"" "4" ":early" ":seed" "t/never"]
            (mapv #(main/type-at result "positional.clj" % 1) [2 4 7 9 13])))
     (is (re-find #":missing" (main/type-at result "positional.clj" 12 1))))
   (doseq [operator '[clojure.core/transduce clojure.core/completing clojure.core/identity]]
@@ -3090,7 +3090,7 @@
     (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2554"] [8 "TSP2345"] [9 "TSP2554"] [10 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= "t/unknown" (main/type-at result "callbacks.clj" 11 1)))))
+    (is (= "[any? :-> fn?]" (main/type-at result "callbacks.clj" 11 1)))))
 
 (deftest map-indexed-resolves-the-callback-spec-across-namespaces
   (let [api (parse/parse-string "indexed/api.clj"

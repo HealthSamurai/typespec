@@ -192,6 +192,34 @@
         (doseq [file (reverse (file-seq root))]
           (io/delete-file file true))))))
 
+(deftest incremental-check-refreshes-nested-spec-guards
+  (let [root (.toFile (java.nio.file.Files/createTempDirectory
+                      "typespec-spec-guards" (make-array java.nio.file.attribute.FileAttribute 0)))
+        run #(main/run-check (str root) nil {::check/diagnostics-only true :incremental %})
+        define! #(write-file root "src/api.clj"
+                             (str "(ns api (:require [clojure.spec.alpha :as s]))
+                                   (s/def ::n " % ")
+                                   (s/def ::row (s/keys :req-un [::n]))
+                                   (s/def ::rows (s/coll-of ::row :kind vector?))
+                                   (defn rows? [x] (s/valid? ::rows x))"))]
+    (try
+      (define! "int?")
+      (write-file root "src/client.clj"
+                  "(ns client (:require [api :as api]))
+                   (inc (:n (ffirst (filter api/rows? [[{:n 1}] [{:n \"a\"}]]))))")
+      (let [cold (run true)
+            warm (run true)]
+        (is (empty? (:diagnostics cold)) (pr-str (:diagnostics cold)))
+        (is (= (:diagnostics cold) (:diagnostics warm)))
+        (is (= {:checked 0 :reused 2} (:incremental warm))))
+      (define! "string?")
+      (let [changed (run true)]
+        (is (= ["TSP2345"] (mapv :code (:diagnostics changed))))
+        (is (= (:diagnostics (run false)) (:diagnostics changed))))
+      (finally
+        (doseq [file (reverse (file-seq root))]
+          (io/delete-file file true))))))
+
 (deftest check-flags-override-project-incremental-configuration
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
                       "typespec-incremental-flag" (make-array java.nio.file.attribute.FileAttribute 0)))

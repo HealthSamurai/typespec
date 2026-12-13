@@ -11,6 +11,230 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest transducer-values-expect-one-reducer
+  (let [r (checked "(map inc)
+(filter pos?)
+(take 1)
+(partition-all 3)
+(comp (map inc) (filter pos?))
+((map inc))
+((map inc) +)
+((filter int?) + +)
+(let [xf (map inc)] (xf))
+(let [xf (map inc)] (xf +))
+(fn? (map inc))
+(fn? (let [xf (map inc)] xf))
+(fn? (apply map [inc]))
+(fn? ((partial map inc)))
+(fn? (completing +))
+(fn? (bound-fn* :a))
+(ifn? (bound-fn* :a))
+(fn? (map inc (throw (Exception.))))")]
+    (is (= [[7 "TSP2554"] [9 "TSP2554"] [10 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= (concat (repeat 5 "[any? :-> fn?]") (repeat 5 "fn?") (repeat 7 "true") ["t/never"])
+           (mapv #(main/type-at r "composition.clj" % 1) (range 2 20))))))
+
+(deftest fn-marker-is-independent-of-ifn
+  (let [r (checked "(fn? :x)
+(fn? 'x)
+(fn? {})
+(fn? [])
+(fn? #{})
+(fn? inc)
+(fn? (fn [x] x))
+(fn? (partial inc 2))
+(fn? (partial :a))
+(fn? (comp :a))
+(fn? (comp inc dec))
+(fn? #'inc)
+(fn? (promise))
+(fn? print-method)
+(fn? (reify clojure.lang.IFn (invoke [_ x] x)))
+(fn? (reify clojure.lang.Fn))
+(ifn? (reify clojure.lang.Fn))
+(fn? (reify clojure.lang.IFn (invoke [_ x] x) clojure.lang.Fn))
+(let [f (if (pos? (rand)) inc :x)] (when (fn? f) (f 1)))
+(let [f (if (pos? (rand)) inc :x)] (when-not (fn? f) (f {:x 3})))
+((comp not fn?) [])
+(let [p fn?] (p inc))
+(apply fn? [inc])
+((partial fn? inc))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["false" "false" "false" "false" "false" "true" "true" "true"
+            "false" "false" "true" "false" "false" "false" "false" "true" "false" "true"
+            "(s/nilable 2)" "(s/nilable 3)" "true" "true" "true" "true"]
+           (mapv #(main/type-at r "composition.clj" % 1) (range 2 26))))))
+
+(deftest fn-contract-requires-the-marker
+  (let [r (checked "(s/fdef consume :args (s/cat :f fn?) :ret any?)
+(defn consume [f] f)
+(consume :x)
+(consume (promise))
+(consume (reify clojure.lang.IFn (invoke [_ x] x)))
+(consume (reify clojure.lang.Fn))
+(consume inc)
+(consume (fn [x] x))
+(consume (comp))
+(consume (comp :x))
+(consume (partial :x {}))")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest indirect-constructors-preserve-function-identity-and-captures
+  (let [r (checked "(fn? (comp))
+(ifn? (comp))
+(fn? (apply comp [inc dec]))
+(fn? (apply partial [inc 1]))
+(fn? (apply juxt [inc dec]))
+(fn? (apply constantly [1]))
+((apply constantly [42]) 1)
+((let [k constantly] (k :a)) 1)
+((partial constantly 42))
+((constantly nil))
+(constantly)
+(constantly 1 2)")]
+    (is (= [[12 "TSP2554"] [13 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))
+    (is (= ["true" "true" "true" "true" "true" "true" "42" ":a" "[& any? :-> 42]" "nil?"]
+           (mapv #(main/type-at r "composition.clj" % 1) (range 2 12))))))
+
+(deftest ifn-contract-accepts-callable-data-and-user-implementations
+  (let [r (checked "(s/fdef take-f :args (s/cat :f ifn?) :ret any?)
+(defn take-f [f] f)
+(take-f :x)
+(take-f 'a)
+(take-f {})
+(take-f [])
+(take-f #{})
+(take-f (list 1 2))
+(take-f inc)
+(take-f (reify clojure.lang.IFn (invoke [_ x] x)))
+(take-f 1)
+(take-f nil)
+(take-f (java.util.HashMap.))
+(take-f (atom 1))
+(take-f (first {:x 1}))
+(take-f (promise))")]
+    (is (= [9 12 13 14 15] (mapv (comp :row :pos) (:diagnostics r))) (pr-str (:diagnostics r)))
+    (is (= (repeat 5 "TSP2345") (codes r)))))
+
+(deftest ifn-predicate-distinguishes-functions-data-and-jvm-values
+  (let [r (checked "(ifn? (list 1 2))
+(ifn? (range 3))
+(ifn? (Object.))
+(ifn? (int-array 1))
+(ifn? (java.util.HashMap.))
+(ifn? (java.util.Map/of :x 1))
+(ifn? (atom 1))
+(ifn? (delay 1))
+(ifn? (promise))
+(ifn? (future 1))
+(ifn? (lazy-seq [1]))
+(ifn? (first \"a\"))
+(ifn? (rand-int 42))
+(ifn? (inc 4))
+(ifn? (reify clojure.lang.IFn (invoke [_ x] x)))
+(ifn? :x)
+(ifn? 'a)
+(ifn? {})
+(ifn? [])
+(ifn? #{})
+(ifn? inc)
+(ifn? identity)
+(ifn? (fn [x] x))
+(ifn? (if (pos? (rand)) inc nil))
+(let [f ifn?] (f []))
+(apply ifn? [{}])
+((partial ifn? 1))
+((comp not ifn?) #{})
+(let [f (if (pos? (rand)) inc 1)] (when (ifn? f) (f 2)))
+(ifn? (java.util.Map/entry :a 2))
+(ifn? (seq \"a\"))
+(ifn? (seq {:x 1}))
+(ifn? (vec \"x\"))
+(ifn? (set [1 2]))
+(ifn? (assoc {} :k 1))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= (concat (repeat 8 "false") ["true"] (repeat 5 "false") (repeat 9 "true")
+                   ["boolean?" "true" "true" "false" "false" "(s/nilable 3)"]
+                   (repeat 3 "false") (repeat 3 "true"))
+           (mapv #(main/type-at r "composition.clj" % 1) (range 2 37))))))
+
+(deftest invocation-rejects-known-noncallable-values
+  (let [r (checked "(1 2)
+(nil 1)
+(\"bad\" 1)
+(\\a 0)
+(let [x 3] (x 1))
+(let [x true] (x 1))
+(let [x nil] (x 1))
+((if (pos? (rand)) 1 2) 1)
+((if (pos? (rand)) nil 2) 1)
+(let [x (list 1 2)] (x 0))
+(let [x (range 3)] (x 0))
+((Object.) 1)
+((int-array 1) 1)
+((java.util.HashMap.) :x)
+((java.util.ArrayList.) 1)
+((atom 1) :k)
+((delay 1) 1)
+((java.util.Map/of :x 1) :x)
+(let [f (if (pos? (rand)) inc 1)] (when-not (ifn? f) (f 2)))
+((promise) 1)
+(let [f (reify clojure.lang.IFn (invoke [_ x] x))] (f 1))")]
+    (is (= (range 2 21) (mapv (comp :row :pos) (:diagnostics r))) (pr-str (:diagnostics r)))
+    (is (= (repeat 19 "TSP2345") (codes r)))
+    (is (= (repeat 18 "t/never") (mapv #(main/type-at r "composition.clj" % 1) (range 2 20))))))
+
+(deftest conditional-callees-union-all-reachable-results
+  (let [r (checked "((if (pos? (rand)) inc dec) 1)
+((if (pos? (rand)) (constantly :a) (constantly :b)))
+(let [f (if (pos? (rand)) inc dec)] (f 1))
+((if (pos? (rand)) (partial + 1) (partial + 2)) 3)
+((if (pos? (rand)) :a :b) {:a 1 :b 2})
+((if (pos? (rand)) [1] {:x 1}) 0)
+(apply (if (pos? (rand)) inc dec) [1])
+(map (if (pos? (rand)) inc dec) [1])
+(let [f (if (pos? (rand)) inc nil)] (when f (f 1)))
+((if (pos? (rand)) inc dec) (throw (Exception.)))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["#{2 0}" "#{:a :b}" "#{2 0}" "#{4 5}" "#{1 2}" "(s/nilable 1)" "#{2 0}"
+            "(s/coll-of int? :kind seq? :min-count 1 :max-count 1)" "(s/nilable 2)" "t/never"]
+           (mapv #(main/type-at r "composition.clj" % 1) (range 2 12))))))
+
+(deftest conditional-callees-must-each-accept-the-arguments
+  (let [r (checked "((if (pos? (rand)) inc dec) :bad)
+((if (pos? (rand)) inc str) :bad)
+((if (pos? (rand)) inc +) 1 2)
+(let [f (if (pos? (rand)) inc nil)] (f 1))
+((if (pos? (rand)) inc 1) 2)
+(apply (if (pos? (rand)) inc dec) [:bad])
+(map (if (pos? (rand)) inc dec) [:bad])
+((if (pos? (rand)) inc dec) (inc :bad))")]
+    (is (= [[2 29 "TSP2345"] [3 29 "TSP2345"] [4 1 "TSP2554"] [5 38 "TSP2531"]
+            [6 2 "TSP2345"] [7 36 "TSP2345"] [8 6 "TSP2345"] [9 34 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest equal-function-signatures-merge-character-codes-from-both-branches
+  (let [r (checked "(int ((if (pos? (rand)) (constantly \\a) (constantly \\b))))
+((if (pos? (rand)) (partial int \\a) (partial int \\b)))
+((if (pos? (rand)) (fnil int \\a) (fnil int \\b)) nil)
+((if (pos? (rand)) (partial int \\b) (partial int \\a)))
+(int ((if (pos? (rand)) (fn [] \\a) (fn [] \\b))))
+((if (pos? (rand)) (partial (comp int identity) \\a) (partial (comp int identity) \\b)))
+(int (get ((if (pos? (rand)) (constantly {:x \\a}) (constantly {:x \\b}))) :x))
+(int ((if (pos? (rand)) (constantly \\a) (constantly (char (rand-int 1000))))))
+(int ((if (pos? (rand)) (constantly (char (rand-int 1000))) (constantly \\a))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= (repeat 7 "(s/int-in 97 99)")
+           (mapv #(main/type-at r "composition.clj" % 1) (range 2 9))))
+    (is (= (repeat 2 "(s/int-in 0 65536)")
+           (mapv #(main/type-at r "composition.clj" % 1) [9 10])))))
+
 (deftest inferred-results-follow-fixed-arity-delegation-in-either-order
   (let [r (checked "(defn code ([] (code 1)) ([x] (code x 2)) ([x y] 42))
 (defn label ([x] :ok) ([] (sample/label nil)))

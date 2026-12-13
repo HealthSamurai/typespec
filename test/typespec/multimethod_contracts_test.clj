@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [typespec.check :as check]
+            [typespec.main :as main]
             [typespec.parse :as parse]
             [typespec.project-contracts :as contracts]))
 
@@ -578,6 +579,19 @@
     (is (empty? (:diagnostics (check/check-files [file] {}))))
     (is (= [["demo.clj" 6 "TSP2322"]] (locations strict)) (pr-str (:diagnostics strict)))
     (is (= [:parent] (get-in strict [:diagnostics 0 :type-path])))))
+
+(deftest print-dup-accepts-a-writer-and-is-a-callable-multimethod
+  (let [file (parse/parse-string "dup.clj" "(ns dup (:import [java.io StringWriter Writer]))
+(defmethod print-dup ::example [value ^Writer writer] (.write writer (str value)))
+(print-dup 1 (StringWriter.))
+(print-dup 1 2)
+(print-dup 1)
+(fn? print-dup)
+(ifn? print-dup)")
+        result (check/check-files [file] {:strict-nil true})]
+    (is (= [["dup.clj" 4 "TSP2345"] ["dup.clj" 5 "TSP2554"]] (locations result))
+        (pr-str (:diagnostics result)))
+    (is (= ["false" "true"] (mapv #(main/type-at result "dup.clj" % 1) [6 7])))))
 
 (deftest print-method-shares-its-writer-contract-with-implementations
   (let [file (parse/parse-string "print.clj" "(ns print (:import [java.io StringWriter Writer]))

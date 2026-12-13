@@ -1,2 +1,3 @@
-{clojure.spec.alpha/valid? ([any? any? :-> boolean?]
+{clojure.spec.alpha/int-in-range? [number? number? any? :-> boolean?]
+ clojure.spec.alpha/valid? ([any? any? :-> boolean?]
                            [any? any? any? :-> boolean?])}

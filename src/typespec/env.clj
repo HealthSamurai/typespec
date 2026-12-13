@@ -235,7 +235,8 @@
      clojure.core/juxt clojure.core/fnil clojure.core/partial
      clojure.core/comp clojure.core/apply clojure.core/last clojure.core/butlast clojure.core/with-redefs-fn
      clojure.core/distinct clojure.core/distinct? clojure.core/dedupe clojure.core/replace clojure.core/vector? clojure.core/nth clojure.core/map-indexed clojure.core/cat
-     clojure.core/keep clojure.core/keep-indexed clojure.core/mapcat clojure.core/random-sample clojure.core/rand
+     clojure.core/keep clojure.core/keep-indexed clojure.core/mapcat clojure.core/pmap
+     clojure.core/future-call clojure.core/random-sample clojure.core/rand
      clojure.core/filter clojure.core/filterv clojure.core/remove clojure.core/every-pred clojure.core/some-fn
      clojure.core/list* clojure.core/every? clojure.core/not-every? clojure.core/some clojure.core/not-any?
      clojure.core/take-while clojure.core/drop-while clojure.core/split-with clojure.core/complement
@@ -811,7 +812,7 @@
 (defn- literal-constant? [node]
   (and (empty? (:directives node)) (not (tag-node node))
        (case (:op node)
-         (:kw :str :num :bool :char :nil) true
+         (:kw :str :num :bool :char :uuid :nil) true
          (:map :vector :set) (every? literal-constant? (:children node))
          false)))
 
@@ -830,9 +831,24 @@
   '#{clojure.core/vector clojure.core/list clojure.core/array-map clojure.core/hash-map clojure.core/hash-set})
 
 (def ^:private core-roots-used-by-inference
-  '#{clojure.core/memfn clojure.core/trampoline clojure.core/fn?
+  '#{clojure.core/memfn clojure.core/trampoline clojure.core/fn? clojure.core/constantly
+     clojure.core/any? clojure.core/nil? clojure.core/some?
+     clojure.core/true? clojure.core/false? clojure.core/ident?
+     clojure.core/uuid? clojure.core/uri?
+     clojure.core/associative? clojure.core/indexed? clojure.core/sorted? clojure.core/chunked-seq?
+     clojure.core/seqable? clojure.core/counted?
+     clojure.core/simple-ident? clojure.core/simple-keyword? clojure.core/simple-symbol?
+     clojure.core/qualified-ident? clojure.core/qualified-keyword? clojure.core/qualified-symbol?
+     clojure.spec.alpha/with-gen clojure.spec.alpha/with-gen*
+     clojure.spec.alpha/valid? clojure.spec.alpha/invalid? clojure.spec.alpha/conform
+     clojure.spec.alpha/conform* clojure.spec.alpha/specize
+     clojure.spec.alpha/spec clojure.spec.alpha/nonconforming clojure.spec.alpha/nilable clojure.spec.alpha/and
+     clojure.spec.alpha/or clojure.spec.alpha/tuple clojure.spec.alpha/keys clojure.spec.alpha/coll-of
+     clojure.spec.alpha/map-of clojure.spec.alpha/merge
+     clojure.spec.alpha/int-in clojure.spec.alpha/int-in-range?
+     clojure.core/bounded-count clojure.core/distinct? clojure.core/list? clojure.core/sequential?
      clojure.core/atom clojure.core/swap! clojure.core/fnil clojure.core/apply clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
-     clojure.core/map? clojure.core/vector? clojure.core/set? clojure.core/seq? clojure.core/coll? clojure.core/map-entry?
+     clojure.core/map? clojure.core/vector? clojure.core/set? clojure.core/seq? clojure.core/coll? clojure.core/map-entry? clojure.core/ifn?
      clojure.core/string? clojure.core/keyword? clojure.core/symbol? clojure.core/boolean?
      clojure.core/not clojure.core/boolean clojure.core/class clojure.core/type clojure.core/when
      clojure.core/get-in clojure.core/assoc!
@@ -904,6 +920,7 @@
       (case (:op node)
         (:kw :str :num :bool) {:type (t/lit value) :class (.getName ^Class (class value))}
         :char {:type (t/class-type "java.lang.Character") :class "java.lang.Character"}
+        :uuid {:type (t/prim :uuid) :class "java.util.UUID"}
         :nil {:type t/nil-t}
         nil))))
 
@@ -935,7 +952,10 @@
                    complement (and (empty? args) (#{:sym :kw} (:op callback)))
                    (comp every-pred some-fn) (and (or (not= op 'comp) (seq args))
                                                  (every? #(#{:sym :kw} (:op %)) (rest (:children node))))
-                   partial (and (seq args) (#{:sym :kw} (:op callback)) (every? literal-constant? args))
+                   partial (and (seq args) (#{:sym :kw} (:op callback))
+                                (or (every? literal-constant? args)
+                                    (and (= :sym (:op callback)) (= 1 (count args))
+                                         (= 'clojure.spec.alpha/valid? (resolve-sym file (:val callback))))))
                    fnil (and (= :sym (:op callback)) (<= 1 (count args) 3)
                              (every? #(or (literal-constant? %)
                                           (and (= :sym (:op %)) (qualified-symbol? (:val %))

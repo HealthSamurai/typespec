@@ -155,7 +155,7 @@
              ["(t/if-sub any? number? boolean? string?)" "TSP272-02" "unresolved operand"]
              ["(t/if-sub ::loop-a number? boolean? string?)" "TSP272-02" "cyclic reference"]
              ["(t/element-of vector?)" "TSP272-02" "known elements"]
-             ["(t/return-of fn?)" "TSP272-02" "unresolved operand"]
+             ["(t/return-of fn?)" "TSP272-02" "an explicit function signature"]
              [(str "(t/if-sub " (first names) " number? int? string?)") "TSP272-03" "resolution limit"]]]
       (let [prefix (cond
                      (str/includes? form "::loop-a") "(s/def ::loop-a (s/keys :opt [::loop-a]))\n"

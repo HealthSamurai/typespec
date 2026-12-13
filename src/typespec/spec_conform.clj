@@ -8,6 +8,9 @@
 (defn- tuple [items]
   (with-meta (t/tuple items) {::t/tuple-contract true}))
 
+(defn tagged-entry [tag value]
+  (assoc (tuple [(t/lit tag) value]) :map-entry? true :jvm-class "clojure.lang.MapEntry"))
+
 (defn- unchanged-value? [type]
   (let [facts (meta type)]
     (or (::predicate-result facts) (::original-value facts))))
@@ -113,7 +116,7 @@
                               (if (and (seq pairs) (even? (count args)) (every? (comp keyword? first) pairs))
                                 (vary-meta (apply t/union
                                                   (for [[tag spec] pairs]
-                                                    (assoc (tuple [(t/lit tag) (child spec)]) :map-entry? true)))
+                                                    (tagged-entry tag (child spec))))
                                            assoc ::tagged true)
                                 t/unknown))
                       :s/spec (child (first args))
@@ -173,13 +176,13 @@
                             vector-output? (and (vector? into) (empty? into))]
                         (if (and (= :map-of (:t input)) (or (nil? into) (= {} into) vector-output?)
                                  (contains? #{nil false true} conform-keys))
-                          (let [key-result (if conform-keys (child key) (:k input))
+                          (let [key-result (if (or conform-keys vector-output?) (child key) (:k input))
                                 value-result (child value)
                                 result (if vector-output?
                                          (-> input
                                              (dissoc :k :v)
                                              (assoc :t :coll :kind :vector
-                                                    :of (conformed-entry key-result value-result conform-keys)))
+                                                    :of (conformed-entry key-result value-result true)))
                                          (cond-> (assoc input :k key-result :v value-result)
                                            (and conform-keys (not (unchanged-value? key-result)))
                                            (dissoc :min-count)))]

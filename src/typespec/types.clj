@@ -162,6 +162,16 @@
 (defn- join-equal-members [left right]
   (if (identical? left right) left (union left right)))
 
+(defn- join-callable-facts [left right]
+  ;; Equal arities can carry different JVM facts in return types, captures
+  ;; and deferred calls. Stop at each type and let its own union handle it.
+  (cond
+    (identical? left right) left
+    (and (map? left) (:t left)) (join-equal-members left right)
+    (map? left) (merge-with join-callable-facts left right)
+    (vector? left) (mapv join-callable-facts left right)
+    :else left))
+
 (defn- join-array-length [result left right]
   (let [bounds (fn [array]
                  (if-some [size (:array-length array)]
@@ -213,6 +223,8 @@
 
 (defn- merge-member-shape [merged prior x]
   (cond-> merged
+    (and (= :fn (:t x)) (not (identical? (:arities prior) (:arities x))))
+    (update :arities join-callable-facts (:arities x))
     (and (:items x) (not (identical? (:items prior) (:items x))))
     (update :items (fn [items] (mapv join-equal-members items (:items x))))
     (and (#{:coll :atom :volatile} (:t x)) (not (identical? (:of prior) (:of x))))
@@ -229,6 +241,16 @@
     (not (:generic-failure x)) (dissoc :generic-failure)
     (and (::exact-jvm-class (meta prior)) (not (::exact-jvm-class (meta x))))
     (vary-meta dissoc ::exact-jvm-class)
+    (and (::reified (meta prior)) (not (::reified (meta x))))
+    (vary-meta dissoc ::reified)
+    (and (::native-closure (meta prior)) (not (::native-closure (meta x))))
+    (vary-meta dissoc ::native-closure)
+    (and (::core-function (meta prior)) (not (::core-function (meta x))))
+    (vary-meta dissoc ::core-function)
+    (not= (::recovered-key-value (meta prior)) (::recovered-key-value (meta x)))
+    (vary-meta assoc ::recovered-key-value unknown)
+    (not= (::fn-instance (meta prior)) (::fn-instance (meta x)))
+    (vary-meta dissoc ::fn-instance)
     (and (::character-bounds (meta prior)) (not (::character-bounds (meta x))))
     (vary-meta dissoc ::character-bounds)
     (and (::character-bounds (meta prior)) (::character-bounds (meta x)))
@@ -535,7 +557,8 @@
 
 (defn lit-prim [v]
   (prim (cond (string? v) :string (keyword? v) :keyword (integer? v) :int
-              (float? v) :double (number? v) :number (boolean? v) :boolean :else :symbol)))
+              (float? v) :double (number? v) :number (boolean? v) :boolean
+              (uuid? v) :uuid :else :symbol)))
 
 (defn name-qualification [ty]
   (case (:t ty)
@@ -665,7 +688,8 @@
   "Classes that every value of a collection predicate is an instance of (close enough for interop checks)."
   {:map ["clojure.lang.APersistentMap"] :vector ["clojure.lang.APersistentVector"]
    :set ["clojure.lang.APersistentSet"] :seq ["clojure.lang.ISeq" "java.util.List"]
-   :coll ["clojure.lang.IPersistentCollection" "java.lang.Iterable"]})
+   :coll ["clojure.lang.IPersistentCollection" "java.lang.Iterable"]
+   :fn ["clojure.lang.Fn" "clojure.lang.IFn"]})
 
 (def prim-interface
   "The class that guarantees a collection predicate."
@@ -827,11 +851,17 @@
                 (reduced nil)))
           (first parts) (rest parts)))
 
+(def array-map-max-entries 8)
+
 (defn assoc-map-field [shape key type]
   (let [remaining (not-empty (disj (:unchecked-keys shape) key))
         shape (cond-> shape (map-key-presence-source shape key)
                 (vary-meta update ::map-key-presence-sources dissoc key))]
     (cond-> (-> shape (dissoc :fresh :unchecked-keys) (assoc-in [:req key] type) (update :opt dissoc key))
+      ;; Adding a ninth distinct key promotes an array map permanently.
+      (and (= :array (:map-storage shape)) (>= (count (:req shape)) array-map-max-entries)
+           (not (contains? (:req shape) key))) (assoc :map-storage :hash)
+      (and (:fresh shape) (not (:record shape))) (assoc :plain-map? true)
       remaining (assoc :unchecked-keys remaining))))
 
 (defn dissoc-map-field [shape key track-absence?]
@@ -1074,7 +1104,7 @@
 (defn- integer-bound [ctx value]
   (if (integer? value) value (source-var-value ctx value :integer)))
 
-(defn- int-range-spec-type [ctx form]
+(defn int-range-spec-type [ctx form]
   (when (= 3 (count form))
     (fixed-int-range (integer-bound ctx (second form)) (integer-bound ctx (nth form 2)))))
 
@@ -1655,6 +1685,9 @@
                               (:edits s) (:edits t))))
       (= :row-edit st) (let [read-type (apply union (read-members env s))]
                          (if (= s read-type) (inconclusive! :unresolved-row) (sub? env read-type t)))
+      (and (= :all st) (= :fn (:t (:body s))) (= :class tt)
+           (#{"clojure.lang.IFn" "clojure.lang.Fn"} (:name t)))
+      (sub? env (vary-meta (:body s) merge (meta s)) t)
       (or (#{:var :ivar :all} st) (#{:var :ivar :all} tt))
       (inconclusive! :unresolved-variable)
       (= :nil st) (boolean (:platform t))
@@ -1731,10 +1764,15 @@
       (= :coll st) (collection-source-sub? env s t)
       (= :fn st) (case tt
                     :fn (boolean (fn-sub? env s t))
-                    :class (let [^Class c (load-class (:name t))]
-                             (boolean (and c (or (.isAssignableFrom c clojure.lang.IFn)
-                                                 (and (::native-closure (meta s))
-                                                      (.isAssignableFrom c clojure.lang.AFunction))))))
+                    :class (if (= "clojure.lang.Fn" (:name t))
+                             (cond
+                               (::native-closure (meta s)) true
+                               (contains? (meta s) ::fn-instance) (::fn-instance (meta s))
+                               :else (inconclusive! :function-implementation))
+                             (let [^Class c (load-class (:name t))]
+                               (boolean (and c (or (.isAssignableFrom c clojure.lang.IFn)
+                                                   (and (::native-closure (meta s))
+                                                        (.isAssignableFrom c clojure.lang.AFunction)))))))
                     :prim (= :fn (:name t))
                     false)
       :else false)))
@@ -2209,8 +2247,14 @@
     double? :double number? :number
     keyword? :keyword
     symbol? :symbol boolean? :boolean uuid? :uuid inst? :inst
-    map? :map vector? :vector set? :set seq? :seq coll? :coll
-    fn? :fn ifn? :fn})
+    map? :map vector? :vector set? :set seq? :seq coll? :coll})
+
+(def collection-interface-predicates
+  {'associative? "clojure.lang.Associative"
+   'indexed? "clojure.lang.Indexed"
+   'list? persistent-list-class
+   'sorted? "clojure.lang.Sorted"
+   'chunked-seq? "clojure.lang.IChunkedSeq"})
 
 (defn builtin-predicate-type
   "Read a recognized core predicate by its resolved unqualified name."
@@ -2219,9 +2263,8 @@
       (when-let [[primitive] (numeric-predicate-rules predicate)]
         (with-meta (assoc (prim primitive) :numeric-predicates #{predicate})
           {::unchecked-contract true}))
-    (when-let [primitive (pred-prims predicate)]
-      (cond-> (prim primitive)
-        (= 'fn? predicate) (with-meta {::unchecked-contract true})))
+    (when-let [primitive (pred-prims predicate)] (prim primitive))
+    (some-> (collection-interface-predicates predicate) class-type)
     (case predicate
       any? any
       some? some-t
@@ -2240,12 +2283,12 @@
       sequential? (assoc (class-type sequential-class) :as "sequential?")
       counted? (assoc (class-type counted-class) :as "counted?")
       map-entry? (class-type "java.util.Map$Entry")
-      associative? (class-type "clojure.lang.Associative")
+      ifn? (assoc (class-type "clojure.lang.IFn") :as "ifn?")
+      fn? (assoc (class-type "clojure.lang.Fn") :as "fn?")
       reversible? (class-type "clojure.lang.Reversible")
       record? (class-type "clojure.lang.IRecord")
-      indexed? (class-type "clojure.lang.Indexed")
-      list? (class-type persistent-list-class)
       char? (class-type "java.lang.Character")
+      uri? (class-type "java.net.URI")
       bytes? (class-type "[B")
       class? (class-type "java.lang.Class")
       future? (class-type "java.util.concurrent.Future")
@@ -2636,7 +2679,9 @@
 
 (defn- spec-keys-options [args]
   (when-let [{:keys [req opt req-un opt-un] :as options} (spec-option-map args)]
-    (when (every? #(or (nil? %) (sequential? %)) [req opt req-un opt-un])
+    (when (and (every? #(or (nil? %) (sequential? %)) [req opt req-un opt-un])
+               (every? #(or (keyword? %) (seq? %)) (concat req req-un))
+               (every? keyword? (concat opt opt-un)))
       options)))
 
 (defn- parse-keys [ctx form {:keys [req opt req-un opt-un]}]

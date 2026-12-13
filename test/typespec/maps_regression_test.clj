@@ -1101,9 +1101,9 @@
 (deftest keys-and-vals-project-map-entries
   (let [by-name {:t :map-of :k (t/prim :string) :v (t/prim :int)}
         complete (assoc (map-type {:required (t/lit 1)} {:optional t/nil-t}) :complete-keys? true)]
-    (doseq [[source bounds element locals]
-            [["(keys {:known 1})" [1 1] (t/lit :known) {}]
-             ["(vals {:a 1 :b 1})" [2 2] (t/lit 1) {}]
+    (doseq [[source bounds element locals implementation]
+            [["(keys {:known 1})" [1 1] (t/lit :known) {} (class (keys {:known 1}))]
+             ["(vals {:a 1 :b 1})" [2 2] (t/lit 1) {} (class (vals {:a 1 :b 1}))]
              ["(keys m)" [1 2] (t/union (t/lit :required) (t/lit :optional)) {'m complete}]
              ["(vals m)" [1 2] (t/union (t/lit 1) t/nil-t) {'m complete}]
              ["(keys m)" [1 nil] (t/prim :string) {'m by-name}]
@@ -1111,7 +1111,9 @@
              ["(keys m)" [1 nil] t/any {'m (map-type {:open (t/lit 1)} {})}]]]
       (let [members (alternatives (infer-type source locals))
             items {:t :coll :kind :seq :of element :min-count (first bounds)}
-            items (cond-> items (second bounds) (assoc :max-count (second bounds)))]
+            items (cond-> items
+                    (second bounds) (assoc :max-count (second bounds))
+                    implementation (assoc :jvm-class (.getName ^Class implementation)))]
         (is (= (if (= locals {'m by-name}) #{items t/nil-t} #{items}) members) source)))
     (is (= t/nil-t (infer-type "(keys {})")))
     (is (= t/nil-t (infer-type "(vals nil)")))
@@ -2096,8 +2098,8 @@
 
 (deftest string-key-edits-keep-required-fields-and-removals
   (let [open (map-type {"url" (t/prim :string)} {"text" (t/prim :string)})]
-    (is (= (t/prim :int) (infer-type "(get (assoc nil \"size\" 42) \"size\")")))
-    (is (= (t/prim :int) (infer-type "(get (assoc {\"mode\" \"old\"} \"mode\" 42) \"mode\" :missing)")))
+    (is (= (t/lit 42) (infer-type "(get (assoc nil \"size\" 42) \"size\")")))
+    (is (= (t/lit 42) (infer-type "(get (assoc {\"mode\" \"old\"} \"mode\" 42) \"mode\" :missing)")))
     (is (= (t/lit "kept")
            (infer-type "(get (dissoc {\"text\" \"old\" \"url\" \"kept\"} \"text\") \"url\")")))
     (is (= (t/lit :missing)
@@ -2518,7 +2520,7 @@
          (infer-type "(get-in (update-in {} [:a :b] (fn [old n] (if (nil? old) n (inc old))) 7) [:a :b])")))
   (is (= (t/prim :string)
          (infer-type "(let [{:keys [a]} (update-in {:a {:b 1}} [:a :b] str) {:keys [b]} a] b)")))
-  (is (= (t/union (t/prim :int) t/nil-t)
+  (is (= (t/union (t/lit 1) t/nil-t)
          (infer-type "(:k (cond-> {} flag (assoc :k 1)))" {'flag (t/prim :boolean)})))
   (is (= t/unknown (infer-type "(get-in (assoc {} k 1) [:a] :missing)" {'k t/unknown})))
   (is (= (t/lit 1) (infer-type "(get-in (assoc-in {} [:a 0] 1) [:a 0])")))
@@ -2919,11 +2921,11 @@
 (deftest computed-assoc-preserves-key-variants-and-write-order
   (let [result (infer-type "(assoc {:a 1 :b 2 \"keep\" :ok} k 3 :a \"final\")"
                            {'k (t/union (t/lit :a) (t/lit :b))})]
-    (is (= #{{:a (t/prim :string) :b (t/lit 2) "keep" (t/lit :ok)}
-             {:a (t/prim :string) :b (t/prim :int) "keep" (t/lit :ok)}}
+    (is (= #{{:a (t/lit "final") :b (t/lit 2) "keep" (t/lit :ok)}
+             {:a (t/lit "final") :b (t/lit 3) "keep" (t/lit :ok)}}
            (set (map :req (alternatives result))))))
   (let [result (infer-type "(assoc nil k 4)" {'k (t/union (t/lit 'n) (t/lit "n"))})]
-    (is (= #{{'n (t/prim :int)} {"n" (t/prim :int)}} (set (map :req (alternatives result))))))
+    (is (= #{{'n (t/lit 4)} {"n" (t/lit 4)}} (set (map :req (alternatives result))))))
   (let [keys (apply t/union (map #(t/lit (str %)) (range 17)))]
     (is (= (t/prim :map) (infer-type "(assoc {} first-key 1 second-key 2)"
                                     {'first-key keys 'second-key keys})))))

@@ -5,6 +5,7 @@
 
 {clojure.core/str        [& any? :-> string?]
  clojure.core/print-method [any? java.io.Writer :-> t/unknown]
+ clojure.core/print-dup [any? java.io.Writer :-> t/unknown]
  clojure.core/identity   [any? :-> any?]
  clojure.core/constantly [any? :-> [& any? :-> any?]]
  ;; merge can preserve a single truthy value or conjoin map entries.

@@ -18,6 +18,235 @@
 (defn- codes [r] (mapv :code (:diagnostics r)))
 (defn- at [r row] (main/type-at r "length.clj" row 1))
 
+(deftest sequence-readers-reject-known-non-seqable-values
+  (let [r (checked "(first (atom []))
+(seq (fn [] 0))
+(rest (transient []))
+(next (java.util.Date.))
+(second (delay 2))
+(last (Object.))
+(empty? (atom 1))
+(nth (transient [1]) 0)
+(rand-nth (transient [1]))
+(bounded-count 0 (atom 1))
+(seq (int-array 2))
+(seq (java.util.HashMap.))
+(seq (java.util.ArrayList.))
+(first (fn [] 0))")]
+    (is (= [2 3 4 5 6 7 8 11 15] (mapv (comp :row :pos) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (every? #{"TSP2345"} (codes r)))))
+
+(deftest sequence-operations-check-the-interface-they-use
+  (let [r (checked "(empty? (transient []))
+(bounded-count :ignored (transient [1]))
+(not-empty (transient []))
+(nth (transient [1]) 0)
+(take 0 (atom 1))
+(distinct (java.util.HashSet.))
+(nth (java.util.HashMap.) 0)
+(sort (StringBuilder. \"ab\"))
+(sort (StringBuilder.))
+(sort-by str (new StringBuffer \"ba\"))
+(let [source (StringBuilder. \"a\")] (.setLength source 0) (sort source))
+(first (java.util.ArrayList.))
+(map inc (atom []))
+(apply str (transient []))")]
+    (is (= [4 7 8 9 11 14 15] (mapv (comp :row :pos) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (every? #{"TSP2345"} (codes r))))
+  (is (= 1 (bounded-count :ignored (transient [1]))))
+  (is (empty? (transient [])))
+  (is (thrown? IllegalArgumentException (not-empty (transient [])))))
+
+(deftest first-class-pmap-checks-arity-sources-and-results
+  (let [r (checked "(apply pmap [identity (atom [])])
+(let [p pmap] (p inc [\"s\"]))
+((partial pmap inc) [\"s\"])
+(apply pmap [inc])
+(apply pmap [])
+(let [p pmap] (count (p + [1 2] [3])))
+(first ((partial pmap str) [1]))
+(apply pmap [(fn [x] (inc x)) [\"s\"]])
+((comp first (partial pmap str)) [1])")]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"] [5 "TSP2554"] [6 "TSP2554"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["1" "string?" "string?"] (mapv #(at r %) [7 8 10])))))
+
+(deftest indirect-mapping-infers-inline-callback-arguments
+  (let [r (checked "(let [p pmap] (p (fn [x] (inc x)) [\"bad\"]))
+(apply map [(fn [x] (inc x)) [\"bad\"]])
+(apply mapcat [(fn [x] [(inc x)]) [\"bad\"]])
+((partial pmap (fn [x] (inc x))) [\"bad\"])
+(let [p pmap] (p (fn [x y] (+ x y)) [1] [2]))
+(apply pmap [inc [1] [2]])
+(let [pmap (fn [x] x)] (pmap \"ok\"))")]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [7 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest seqable-sequential-and-counted-have-different-domains
+  (let [r (checked "(seqable? nil)
+(seqable? 1)
+(seqable? \"abc\")
+(sequential? [1])
+(sequential? (list 1))
+(counted? (range 3))
+(counted? (map inc [1]))
+(s/valid? seqable? {})
+(s/valid? counted? [1])
+(first (filter sequential? [1 [2]]))
+(bounded-count 1 (map inc [1 2]))
+(bounded-count 1 (range 3))
+(bounded-count 1 (range 3N))")]
+    (is (empty? (codes r)) (pr-str (:diagnostics r)))
+    (is (= ["true" "false" "true" "true" "true" "true" "false" "true" "true"
+            "(s/coll-of int? :kind vector?)" "1" "3" "1"]
+           (mapv #(at r %) (range 2 15))))))
+
+(deftest sequence-predicates-refine-branches-and-spec-counts
+  (let [r (checked "(s/conform seqable? nil)
+(s/valid? sequential? nil)
+(let [p counted?] (p (seq {:a 1})))
+(counted? (seq (hash-map :x 1)))
+(apply counted? [(seq (array-map :a 1))])
+(counted? (seq (int-array 2)))
+(sequential? (rest (object-array 3)))
+(s/valid? (s/coll-of any? :count 1) (range 3N))
+(s/valid? (s/coll-of any? :count 1) (range 3))
+(let [x (rand-nth [1 \"abc\"])] (if (seqable? x) (subs x 0) (inc x)))
+(let [x (rand-nth [1 [2]])] (if (counted? x) (first x) (inc x)))
+(seqable? (transient []))
+(sequential? (transient {}))
+(counted? (transient #{}))")]
+    (is (empty? (codes r)) (pr-str (:diagnostics r)))
+    (is (= ["nil?" "false" "true" "false" "true" "true" "true" "true" "false"
+            "(t/or [:string {:min 3, :max 3}] 2)" "2" "false" "false" "true"]
+           (mapv #(at r %) (range 2 16))))))
+
+(deftest map-entry-sequences-retain-counting-behavior
+  (let [r (checked "(bounded-count 1 (seq (hash-map :a 1 :b 2)))
+(bounded-count 1 (seq {:a 1 :b 2}))
+(counted? (seq (apply hash-map [:a 1])))
+(let [m (assoc {:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8} :i 9)] (counted? (seq (dissoc m :i))))")]
+    (is (empty? (codes r)) (pr-str (:diagnostics r)))
+    (is (= ["1" "2" "false" "false"] (mapv #(at r %) (range 2 6))))))
+
+(deftest explicit-array-maps-can-start-above-the-promotion-threshold
+  (let [r (checked "(counted? (seq (array-map :a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9)))
+(counted? (seq {:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}))
+(counted? (seq (merge {:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8} {:i 9})))
+(counted? (seq (assoc (empty (hash-map :a 1)) :b 2)))
+(counted? (rest (hash-map :a 1)))
+(counted? (drop 1 (hash-map :a 1)))
+(counted? (next (hash-map :a 1 :b 2)))
+(sequential? (rest (hash-map :a 1 :b 2)))")]
+    (is (empty? (codes r)) (pr-str (:diagnostics r)))
+    (is (= ["true" "false" "false" "false" "true" "false" "false" "true"]
+           (mapv #(at r %) (range 2 10))))))
+
+(deftest collection-interface-predicates-recognize-standard-implementations
+  (let [r (checked "(list? (list 1))
+(list? [])
+(associative? {})
+(associative? [1])
+(indexed? [1])
+(indexed? (list 1))
+(sorted? (sorted-map))
+(sorted? (sorted-set 1))
+(s/valid? indexed? [1])
+(first (filter associative? [1 {:a 2}]))
+(first (filter list? [[1] (list 2)]))")]
+    (is (empty? (codes r)) (pr-str (:diagnostics r)))
+    (is (= ["true" "false" "true" "true" "true" "false" "true" "true" "true"
+            "(s/keys :req [:a])" "(s/coll-of int? :kind seq?)"]
+           (mapv #(at r %) (range 2 13))))))
+
+(deftest collection-operations-preserve-interface-evidence
+  (let [r (checked "(let [x (rand-nth [[:a] (list 1)])] (if (indexed? x) (first x) (inc (first x))))
+(let [x (rand-nth [(sorted-set 1) #{\"a\"}])] (if (sorted? x) (inc (first x)) (subs (first x) 0)))
+(s/valid? (s/coll-of indexed?) [[1] [2]])
+(s/valid? (s/coll-of indexed?) [[1] (list 2)])
+(sorted? (merge nil (sorted-map :x 1)))
+(sorted? (merge (sorted-map) {:x 1}))
+(list? (rest [1]))
+(chunked-seq? (seq [1 2]))
+(chunked-seq? (map inc [1]))
+(chunked-seq? (seq (map inc [1])))
+(chunked-seq? (range 1N 3N))
+(list? (range 0N))
+(chunked-seq? (range 0N 1N 0N))
+(apply indexed? [(vec (list 1))])
+(sorted? (empty (sorted-set 1)))
+(sorted? (disj (sorted-set 1) 1))
+(sorted? (into (sorted-set) [1 2]))
+(sorted? (set (sorted-set 2)))
+(sorted? (empty (sorted-map :x 1)))")]
+    (is (empty? (codes r)) (pr-str (:diagnostics r)))
+    (is (= ["#{:a 2}" "(t/or 2 [:string {:min 1, :max 1}])" "true" "false"]
+           (mapv #(at r %) (range 2 6))))
+    (is (= ["false" "true" "true" "true" "false" "true" "true" "true" "false" "true"]
+           (mapv #(at r %) (range 6 16))))
+    (is (= (repeat 5 "true") (map #(at r %) (range 16 21))))))
+
+(deftest promoting-ranges-preserve-the-first-number-and-exact-length
+  (let [r (checked "(range 9223372036854775806 9223372036854775810N)
+(count (range 1N 3N))
+(int? (first (range 0 3 1N)))
+(int? (second (range 0 3 1N)))
+(int? (nth (range 9223372036854775806 9223372036854775810N) 2))
+(count (range 7N 1N -2N))
+(first (range 3N 2N))
+(count (range 1N 1N 0N))
+(first (range 2N 4N 0N))
+(first (range 4N 2N 0N))
+(chunked-seq? (nthrest (range 1N 3N) 1))
+(list? (nthrest (range 1N 3N) 2))
+(indexed? (drop 1 (seq \"xy\")))")]
+    (is (empty? (codes r)) (pr-str (:diagnostics r)))
+    (is (= ["(s/coll-of integer? :kind seq?)" "2" "true" "false" "false" "3"
+            "nil?" "0" "2N" "4N" "true" "true" "false"]
+           (mapv #(at r %) (range 2 15))))
+    (is (= [true false false] (mapv int? (range 0 3 1N))))
+    (is (= [true true false false] (mapv int? (range 9223372036854775806 9223372036854775810N))))))
+
+(deftest sorted-map-bases-and-lazy-tails-match-clojure
+  (let [r (checked "(sorted? (merge-with + (sorted-map 1 2) {1 2}))
+(sorted? (merge nil (sorted-map 1 2)))
+(sorted? (empty (sorted-map-by compare 1 2)))
+(list? (rest (map inc [])))
+(list? (rest (map inc [1])))
+(chunked-seq? (seq (map inc (list 1))))
+(chunked-seq? (seq (map inc (range 1))))
+(chunked-seq? (seq (take 1 (map inc [1 2]))))
+(list? (drop 1 (list 1 2)))
+(list? (nthrest (list 1 2) 1))
+(chunked-seq? (drop 1 (map inc [1 2])))
+(chunked-seq? (nthrest (map inc [1 2]) 1))
+(chunked-seq? (range 1 3 0))")]
+    (is (empty? (codes r)) (pr-str (:diagnostics r)))
+    (is (= ["true" "false" "true"] (mapv #(at r %) (range 2 5))))
+    (is (= ["true" "false" "false" "true" "false"] (mapv #(at r %) (range 5 10))))
+    (is (= ["false" "true" "false" "true" "false"] (mapv #(at r %) (range 10 15))))))
+
+(deftest collection-interface-guards-preserve-live-diagnostics
+  (let [r (checked "(let [x (rand-nth [1 [2]])] (if (indexed? x) (inc (first x)) (inc x)))
+(first (filter sorted? [#{} (sorted-set 1)]))
+(first (filter (partial s/valid? list?) [[1] (list 2)]))
+(if (indexed? (list 1)) (inc :dead) 0)
+(if (associative? {}) (inc :live) 0)
+(let [sorted? (constantly false)] (sorted? (sorted-map)))
+(apply chunked-seq? [(range 2)])
+(s/conform sorted? {:x 1})")]
+    (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["#{3 2}" "(s/coll-of 1 :kind set? :min-count 1 :max-count 1)"
+            "(s/coll-of int? :kind seq?)" "0" "number?" "false" "true" ":clojure.spec.alpha/invalid"]
+           (mapv #(at r %) (range 2 10)))))
+  (let [r (checked "(with-redefs [sorted? (constantly false)] (sorted? (sorted-set 1)))
+(with-redefs [indexed? (constantly true)] (indexed? (list 1)))")]
+    (is (= ["t/unknown" "t/unknown"] (mapv #(at r %) [2 3])))))
+
 (deftest core-lazy-producers-retain-sequential-proof
   (let [result (checked "(defn accept {:t/sig '[(s/coll-of int? :kind sequential?) :-> any?]} [xs] xs)
 (accept (for [x [1]] x))
@@ -1631,7 +1860,7 @@
             "(s/coll-of (s/nilable int?) :kind seq? :min-count 3 :max-count 3)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
-            "fn?"]
+            "[any? :-> fn?]"]
            (mapv #(at r %) [2 3 4 5 6 11])))))
 
 (deftest interpose-keeps-known-positions-and-counts-literal-strings
@@ -1833,7 +2062,7 @@
 (let [f sort] (f (fn [x] x) [1 2]))
 (let [f sort-by] (f :id))
 (let [sort identity] (first (sort [:a :b])))")]
-    (is (= ["int?" "string?" ":only" ":only" "nil?" ":a"]
+    (is (= ["1" "string?" ":only" ":only" "nil?" ":a"]
            (mapv #(at r %) [2 3 4 5 6 16])))
     (is (= [[9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"]
             [13 "TSP2345"] [14 "TSP2554"] [15 "TSP2554"]]
@@ -2046,7 +2275,7 @@
     (is (= "(s/coll-of int? :kind vector? :max-count 2)"
            (main/type-at r "length.clj" 20 16)))))
 
-(deftest map-keeps-length-without-changing-the-transducer-form
+(deftest map-infers-sequence-length-and-transducer-arity
   (let [r (checked "(map inc [1 2])
 (map str [1 2 3] [4])
 (map str nil)
@@ -2061,7 +2290,7 @@
     (is (= ["(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
             "(s/coll-of string? :kind seq? :min-count 1 :max-count 1)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
-            "t/unknown"]
+            "[any? :-> fn?]"]
            (mapv #(at r %) (range 2 6))))
     (is (= "(s/coll-of int? :kind seq? :max-count 2)"
            (main/type-at r "length.clj" 9 20)))))
@@ -2126,7 +2355,7 @@
             "(s/coll-of #{2 3} :kind seq? :min-count 2 :max-count 2)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
-            "t/unknown" "t/unknown"]
+            "[any? :-> fn?]" "[any? :-> fn?]"]
            (mapv #(at r %) (range 2 8))))))
 
 (deftest filtering-keeps-order-and-bounds-for-possible-results
@@ -2762,7 +2991,7 @@
 (defn mixed {:t/sig '[(s/int-in -2 3) :-> (s/coll-of (s/int-in 1 5) :kind seq?)]} [step]
   (range 4 0 step))")]
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
-    (is (= ["5" "6" "3" "0" "0" "(s/int-in 4 5)" "1" "1" "3" "3" "(s/coll-of integer?)"]
+    (is (= ["5" "6" "3" "0" "0" "(s/int-in 4 5)" "1" "1" "3" "3" "(s/coll-of integer? :kind seq?)"]
            (mapv #(at r %) [2 3 4 5 6 7 14 15 16 17 18])))
     (is (= ["(s/int-in 2 5)" "(s/int-in 2 5)" "(s/int-in 3 7)"]
            (mapv #(main/type-at r "length.clj" % 3) [9 11 13]))))
@@ -3738,8 +3967,64 @@
         (pr-str (:diagnostics r)))
     (is (= ["java.lang.Character" "nil?" "java.lang.Character" "nil?" "nil?" "nil?"
             "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"
-            "(s/coll-of t/never :kind seq? :max-count 0)" "(s/int-in 0 65536)"]
+            "(s/coll-of t/never :kind seq? :max-count 0)" "(s/int-in 97 98)"]
            (mapv #(at r %) (range 2 11))))))
+
+(deftest sort-only-preserves-positions-when-the-order-is-known
+  (let [r (checked "(int (first (sort \"ab\")))
+(int (first (sort \"ba\")))
+(int (first (sort (seq \"ba\"))))
+(int (first (sort (vec \"ba\"))))
+(first (sort [3 1 2]))
+(second (sort [\"z\" \"a\" \"m\"]))
+(int (first (sort-by int \"ba\")))
+(int (first (sort compare \"ab\")))
+(int (first (sort \"zzzzzzzzzzzzzzzza\")))
+(first (sort > [1 3 2]))
+(int (first (sort \"a\")))
+(int (first (reverse \"ab\")))
+(int (first (rseq (vec \"ab\"))))
+(fn? (sort [1 2]))
+(ifn? (sort [1 2]))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["(s/int-in 97 98)" "(s/int-in 97 98)" "(s/int-in 97 98)" "(s/int-in 97 98)"
+            "1" "\"m\"" "(s/int-in 0 65536)" "(s/int-in 0 65536)" "(s/int-in 0 65536)"
+            "int?" "(s/int-in 97 98)" "(s/int-in 98 99)" "(s/int-in 98 99)" "false" "false"]
+           (mapv #(at r %) (range 2 17))))))
+
+(deftest literal-string-positions-retain-utf16-codes
+  (let [r (checked "(int (first (seq \"ab\")))
+(int (first \"a\"))
+(int (second \"😀\"))
+(int (nth \"abcd\" 2))
+(int (get \"az\" 1))
+(int (first (rest \"xy\")))
+(int (nth \"abc\" (rand-int 2)))
+(int (first \"😀\"))
+(int (get \"abc\" (rand-int 2)))
+(int (first (if (pos? (rand)) \"xy\" \"ab\")))
+(int (last \"xy\"))
+(int (first (reverse \"abcdefghijklmnopqrstuv\")))
+(int (first (take-last 2 \"abc\")))
+(int (last (take 2 \"abc\")))
+(int (last (butlast \"abc\")))
+(int (first (vec \"abc\")))
+(int (get (vec \"abc\") 2))
+(int (first (if (pos? (rand)) (seq \"xy\") (seq \"ab\"))))
+(int (first (reverse (take 2 \"abc\"))))
+(int (nth \"abcdefghijklmnopqrstuv\" 20))
+(int (nth \"abcdefghijklmnopqrstuv\" (rand-int 20)))
+(int (get \"ab\" (rand-int 4) \\z))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["(s/int-in 97 98)" "(s/int-in 97 98)" "(s/int-in 56832 56833)"
+            "(s/int-in 99 100)" "(s/int-in 122 123)" "(s/int-in 121 122)"
+            "(s/int-in 97 99)" "(s/int-in 55357 55358)" "(s/int-in 97 99)"
+            "(s/int-in 97 121)" "(s/int-in 121 122)" "(s/int-in 118 119)"
+            "(s/int-in 98 99)" "(s/int-in 98 99)" "(s/int-in 98 99)"
+            "(s/int-in 97 98)" "(s/int-in 99 100)" "(s/int-in 97 121)"
+            "(s/int-in 98 99)" "(s/int-in 117 118)" "(s/int-in 0 65536)"
+            "(s/int-in 97 123)"]
+           (mapv #(at r %) (range 2 24))))))
 
 (deftest array-sequences-preserve-length-and-component-across-namespaces
   (let [api (parse/parse-string
@@ -5650,6 +5935,29 @@
     (is (= ["\"kept\"" "nil?" "nil?" "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"]
            (mapv #(at r %) (range 2 6))))))
 
+(deftest str-retains-short-known-scalar-values
+  (let [r (checked "(str)
+(str \"s\")
+(str nil :x true false 'abc 42)
+(apply str [\"x\" \"y\"])
+(s/valid? #{\"get\" \"post\"} (str \"g\" \"et\"))
+(str (throw (Exception.)))")]
+    (is (empty? (codes r)))
+    (is (= ["\"\"" "\"s\"" "\":xtruefalseabc42\"" "\"xy\"" "true" "t/never"]
+           (mapv #(at r %) (range 2 8))))))
+
+(deftest str-distributes-over-small-unions-and-retains-bounds-on-overflow
+  (let [r (checked "(let [s (if (pos? (rand)) \"get\" \"post\")] (s/valid? #{\"get\" \"post\"} (str s)))
+(str (if (pos? (rand)) :a :b))
+(str (if (pos? (rand)) nil \"s\"))
+(str (if (pos? (rand)) \"a\" \"b\") (if (pos? (rand)) 1 2))
+(let [x (if (pos? (rand)) \"a\" \"b\")] (str x x x x x))
+(str (throw (Exception.)))")]
+    (is (empty? (codes r)))
+    (is (= ["true" "#{\":a\" \":b\"}" "#{\"\" \"s\"}" "#{\"a1\" \"a2\" \"b1\" \"b2\"}"
+            "[:string {:min 5, :max 5}]" "t/never"]
+           (mapv #(at r %) (range 2 8))))))
+
 (deftest str-preserves-known-utf16-size-across-namespaces
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::two (s/and string? #(= 2 (count %))))
@@ -7337,6 +7645,36 @@
     (is (= ["true" "true" "true" "true" "true" "true" "true"
             "false" "false" "false" "false" "true" "2" "3"]
            (mapv #(at r %) (range 2 16))))))
+
+(deftest mutable-map-contents-are-known-only-for-immediate-reads
+  (let [r (checked "(get (java.util.HashMap. {:x 1}) :x)
+(contains? (java.util.HashMap.) :x)
+(find (java.util.HashMap.) :x)
+(map? (find (java.util.Map/of :x 1) :x))
+(seq? (find (java.util.HashMap. {:x 1}) :x))
+(contains? (java.util.HashMap. {:x nil}) :x)
+(get (java.util.HashMap. {:x nil}) :x :absent)
+(val (find (new java.util.LinkedHashMap {:x 1}) :x))
+(get-in (java.util.HashMap. {:x {:a 1}}) [:x :a])
+(let [m (java.util.HashMap. {:x 1})] (.remove ^java.util.HashMap m :x) (contains? m :x))
+(let [m (get-in (java.util.HashMap. {:x 1}) [])] (.remove ^java.util.HashMap m :x) (contains? m :x))
+(get (java.util.HashMap. (java.util.Map/of :x 1)) :none :absent)
+(map-entry? (find (java.util.HashMap. {:x 1}) :x))
+(get (java.util.HashMap. 16) :x :absent)
+(get (java.util.HashMap. {:x 2 :y 42}) :y)
+(.get (java.util.HashMap. {:x 1}) :x)
+(.containsKey (java.util.HashMap. {:x nil}) :x)
+(.size (java.util.LinkedHashMap. {:a 1 :b 2}))
+(.isEmpty (java.util.HashMap. 10))
+(.getOrDefault (java.util.HashMap.) :x :absent)
+(java.util.Map/.get (java.util.HashMap. {:x 1}) :x)
+(.get (doto (java.util.HashMap. {:x 1}) (.remove :x)) :x)
+(let [m (java.util.HashMap. {:x 1})] (.put m :x :new) (.get m :x))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["1" "false" "nil?" "false" "false" "true" "nil?" "1" "1"
+            "boolean?" "boolean?" ":absent" "true" ":absent" "42"
+            "1" "true" "2" "true" ":absent" "1" "any?" "any?"]
+           (mapv #(at r %) (range 2 25))))))
 
 (deftest map-entry-contract-distinguishes-entries-from-pairs
   (let [r (checked "(defn k {:t/sig '[map-entry? :-> any?]} [x] (key x))

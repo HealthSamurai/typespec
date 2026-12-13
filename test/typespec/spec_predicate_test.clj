@@ -12,6 +12,680 @@
 (s/def ::http-method #(contains? #{:get :post :put :delete :patch :head} %))
 (s/def ::middleware #(or (list? %) (vector? %)))
 
+(defn- predicate-results [forms]
+  (let [source (str "(ns predicate (:require [clojure.spec.alpha :as s]))\n" forms)
+        r (check/check-files [(parse/parse-string "predicate.clj" source)] {:strict-nil true})]
+    [(mapv (juxt (comp :row :pos) :code) (:diagnostics r))
+     (mapv #(main/type-at r "predicate.clj" % 1) (range 2 (+ 2 (count (str/split-lines forms)))))]))
+
+(deftest generators-preserve-the-underlying-validation-and-output
+  (is (= [[] ["t/unknown" "false" "false" ":clojure.spec.alpha/invalid" "42" "false"]]
+         (predicate-results "(s/def ::gen (s/with-gen (s/or :i int? :s string?) (fn [] nil)))
+(s/valid? ::gen false)
+(s/valid? (s/with-gen string? (fn [] nil)) 1)
+(s/conform (s/with-gen string? (fn [] nil)) 1)
+(val (s/conform ::gen 42))
+(s/valid? (s/spec string? :gen (fn [] nil)) 42)"))))
+
+(deftest predicate-specs-refine-through-functions-and-filters
+  (is (= [[] ["t/unknown" "\"a\"" "(t/or [:string {:min 1, :max 1}] 2)" "\"a\"" ":ok" "t/unknown" "boolean?"]]
+         (predicate-results "(defn word? [x] (s/valid? string? x))
+(first (filter word? [1 \"a\"]))
+(let [x (if (rand-nth [true false]) 1 \"a\")] (if (word? x) (subs x 0) (inc x)))
+(first (filter #(s/valid? string? %) [1 \"a\"]))
+(first (filter #(s/valid? keyword? %) [::s/invalid :ok]))
+(defn custom? [string? x] (s/valid? string? x))
+(custom? int? 1)"))))
+
+(deftest named-predicate-specs-refine-both-branches-through-guards
+  (is (= [[] ["t/unknown" "t/unknown" "\"a\"" "\"a\"" "(t/or [:string {:min 1, :max 1}] 2)"]]
+         (predicate-results "(s/def ::word string?)
+(defn word? [x] (s/valid? ::word x))
+(first (filter word? [1 \"a\"]))
+(first (filter #(s/valid? ::word %) [1 \"a\"]))
+(let [x (if (rand-nth [true false]) 1 \"a\")] (if (word? x) (subs x 0) (inc x)))"))))
+
+(deftest uuid-and-uri-predicates-check-literals-and-constructors
+  (is (= [[[12 "TSP2345"]]
+          ["true" "false" "true" ":clojure.spec.alpha/invalid" "boolean?" "false" "uuid?"
+           "uuid?" "t/unknown" "true" "number?" "boolean?" "true"]]
+         (predicate-results "(uuid? (random-uuid))
+(uuid? \"bad\")
+(s/valid? uuid? (random-uuid))
+(s/conform uuid? 1)
+(uri? (java.net.URI/create \"https://example.org\"))
+(uri? :foo)
+(first (filter uuid? [42 (random-uuid)]))
+#uuid \"00000000-0000-0000-0000-000000000000\"
+(def id #uuid \"00000000-0000-0000-0000-000000000000\")
+(uuid? id)
+(inc id)
+(uuid? #uuid \"bad\")
+(uri? (java.net.URI. \"x\"))"))))
+
+(deftest uri-contracts-and-quoted-uuid-literals
+  (is (= [[[4 "TSP2345"] [7 "TSP2345"]]
+          ["t/unknown" "t/unknown" "java.net.URI" "java.net.URI" "uuid?" "number?"]]
+         (predicate-results "(s/fdef take-uri :args (s/cat :x uri?) :ret uri?)
+(defn take-uri [x] x)
+(take-uri \"x\")
+(take-uri (java.net.URI. \"x\"))
+(first '[#uuid \"00000000-0000-0000-0000-000000000000\"])
+(inc #uuid \"00000000-0000-0000-0000-000000000000\")"))))
+
+(deftest uuid-and-uri-predicates-refine-branches-and-callbacks
+  (is (= [[] ["t/unknown" "true" "java.net.URI" "false" "(t/or string? 2)" "(t/or string? 2)"
+              "true" "false" "java.net.URI" "true"]]
+         (predicate-results "(s/def ::link uri?)
+(s/valid? ::link (java.net.URI. \"x\"))
+(s/conform ::link (java.net.URI. \"x\"))
+(s/valid? ::link {})
+(let [x (rand-nth [(random-uuid) 1])] (if (uuid? x) (str x) (inc x)))
+(let [x (rand-nth [(java.net.URI. \"x\") 1])] (if (uri? x) (str x) (inc x)))
+(apply uuid? [(random-uuid)])
+(apply uri? [(atom 1)])
+(first (filter uri? [{} (java.net.URI. \"x\")]))
+((partial s/valid? uuid?) (parse-uuid \"1-1-1-1-1\"))")))
+  (is (= [[] ["t/unknown" "t/unknown"]]
+         (predicate-results "(with-redefs [uuid? (constantly false)] (uuid? (random-uuid)))
+(with-redefs [uri? (constantly true)] (uri? 1))"))))
+
+(deftest partially-applied-validation-refines-filter-and-remove
+  (is (= [[] ["t/unknown" "\"ok\"" "1" "1" "true" "\"ok\"" "\"ok\""]]
+         (predicate-results "(s/def ::word string?)
+(first (filter (partial s/valid? ::word) [1 \"ok\"]))
+(first (remove (partial s/valid? string?) [1 \"ok\"]))
+(first (filter (complement (partial s/valid? string?)) [1 \"ok\"]))
+((partial s/valid? int?) 1)
+(let [f (partial s/valid? string?)] (first (filter f [1 \"ok\"])))
+(first (filter #(s/valid? ::word %) [1 \"ok\"]))"))))
+
+(deftest saved-validation-preserves-arity-and-narrows-branches
+  (is (= [[[9 "TSP2554"] [10 "TSP2554"]]
+          ["t/unknown" "t/unknown" "false" "\"ok\"" "t/unknown" "false" "true" "boolean?"
+           "boolean?" "false" "false" "2" "(t/or [:string {:min 1, :max 1}] 2)"]]
+         (predicate-results "(s/def ::word string?)
+(def word? (partial s/valid? ::word))
+(word? 1)
+(first (filter word? [1 \"ok\"]))
+(def word2? (partial s/valid? string?))
+(word2? 1)
+((partial s/valid? int?) 2 nil)
+((partial s/valid? int?))
+((partial s/valid? int?) 2 nil 3)
+((partial s/valid? keyword?) ::s/invalid)
+((partial s/int-in-range? 1 4) 4)
+(first (filter (partial s/int-in-range? 1 4) [0 2]))
+(let [f (partial s/valid? string?) x (rand-nth [1 \"a\"])] (if (f x) (subs x 0) (inc x)))"))))
+
+(deftest partial-validation-composes-with-boolean-functions
+  (is (= [[] ["t/unknown" "false" "1" "(t/or [:string {:min 1, :max 1}] 2)" "1" "1" "1" "false"]]
+         (predicate-results "(def positive? (partial s/valid? (s/and int? pos?)))
+(positive? -1)
+(first (filter positive? [-2 1]))
+(let [x (rand-nth [1 \"a\"])] (if ((partial s/valid? string?) x) (subs x 0) (inc x)))
+(first (filter (comp not (partial s/valid? string?)) [\"a\" 1]))
+(let [f (comp not (partial s/valid? string?))] (first (filter f [\"a\" 1])))
+(let [f (complement (partial s/valid? string?))] (first (filter f [\"a\" 1])))
+((partial (partial s/valid? string?) 1))"))))
+
+(deftest partial-validation-respects-shadowing-and-root-changes
+  (is (= [[] ["boolean?" "false" "false" "false"]]
+         (predicate-results "(let [string? int?] ((partial s/valid? string?) 1))
+(let [partial (fn [f x] (constantly false))] ((partial s/valid? int?) 1))
+(let [p (partial s/valid? string?)] (p 1))
+(let [p (partial s/valid? int?)] (p \"x\"))")))
+  (is (= [[] ["boolean?"]]
+         (predicate-results "(with-redefs [s/valid? (constantly true)] ((partial s/valid? int?) false))"))))
+
+(deftest compound-predicate-specs-select-original-values
+  (is (= [[] ["t/unknown" "t/unknown" "t/unknown" "t/unknown" "t/unknown"
+              "\"a\"" "1" ":id" "2" "1" "\"a\""]]
+         (predicate-results "(s/def ::word (s/nilable string?))
+(s/def ::id (s/or :word ::word :id keyword?))
+(s/def ::n (s/and int? pos?))
+(s/def ::age (s/int-in 1 4))
+(defn word? [x] (s/valid? ::word x))
+(first (filter word? [1 \"a\"]))
+(first (remove word? [nil \"a\" 1]))
+(first (filter #(s/valid? ::id %) [1 :id]))
+(first (filter #(s/valid? ::n %) [-1 2]))
+(first (filter #(s/valid? ::age %) [0 1 4]))
+(first (filter #(s/valid? (s/nilable string?) %) [1 \"a\"]))"))))
+
+(deftest inline-predicate-specs-respect-local-shadowing
+  (is (= [[] ["2" ":key" "2" "(s/coll-of #{2 \"a\"} :kind vector?)" ":b"
+              "t/unknown" "(s/nilable #{1 \"a\"})"]]
+         (predicate-results "(first (filter #(s/valid? (s/and int? pos?) %) [-1 2]))
+(first (remove #(s/valid? (s/or :s string? :i int?) %) [1 \"a\" :key]))
+(first (filter #(s/valid? (s/int-in 1 3) %) [0 2]))
+(first (filter #(s/valid? (s/tuple int? string?) %) [[3 1] [2 \"a\"]]))
+(first (filter #(s/valid? #{:k :b} %) [1 :b]))
+(defn tricky? [x] (let [string? int?] (s/valid? (s/nilable string?) x)))
+(first (filter tricky? [1 \"a\"]))"))))
+
+(deftest collection-specs-refine-through-functions-and-filters
+  (is (= [[] ["t/unknown" "t/unknown" "t/unknown" "1" "\"a\"" "\"a\"" "1" "\"a\""]]
+         (predicate-results "(s/def ::xs (s/coll-of int? :kind vector?))
+(s/def ::table (s/map-of keyword? string?))
+(defn xs? [x] (s/valid? ::xs x))
+(first (first (filter xs? [[\"a\"] [1]])))
+(first (first (remove xs? [[1] [\"a\"]])))
+(:x (first (filter #(s/valid? ::table %) [{:x 1} {:x \"a\"}])))
+(first (first (filter #(s/valid? (s/coll-of int?) %) [[\"a\"] [1]])))
+(:x (first (filter #(s/valid? (s/map-of keyword? string?) %) [{:x 1} {:x \"a\"}])))"))))
+
+(deftest keys-specs-refine-through-functions-and-filters
+  (is (= [[[10 "TSP2322"]]
+          ["t/unknown" "t/unknown" "t/unknown" "t/unknown" "1" "\"a\"" "1" "1" "boolean?"]]
+         (predicate-results "(s/def ::n int?)
+(s/def ::row (s/keys :req-un [::n]))
+(s/def ::rows (s/coll-of ::row :kind vector?))
+(defn row? [x] (s/valid? ::row x))
+(:n (first (filter row? [{:n \"a\"} {:n 1}])))
+(:n (first (remove row? [{:n 1} {:n \"a\"}])))
+(:n (first (filter #(s/valid? (s/keys :req-un [::n]) %) [{} {:n 1}])))
+(:n (ffirst (filter #(s/valid? ::rows %) [[{}] [{:n 1}]])))
+(empty? (filter row? [{:n 1 ::n \"bad\"}]))"))))
+
+(deftest specs-distinguish-qualified-identifiers-and-boolean-identity
+  (is (= [[] ["false" "true" "true" "t/unknown" "true" ":clojure.spec.alpha/invalid"
+              ":good/id" "false" "true" "false" "false" "false" "false" "false"]]
+         (predicate-results "(s/valid? qualified-keyword? :x)
+(s/valid? simple-ident? 'a)
+(s/valid? qualified-symbol? 'a/b)
+(s/def ::id qualified-ident?)
+(s/valid? ::id :a/b)
+(s/conform ::id :bad)
+(s/conform ::id :good/id)
+(s/valid? ident? 42)
+(s/valid? (s/and simple-keyword? keyword?) :ok)
+(s/valid? simple-ident? (int-array 3))
+(s/valid? qualified-symbol? \\a)
+(s/valid? true? (Boolean. true))
+(s/valid? false? nil)
+(s/conform false? false)"))))
+
+(deftest valid-refines-both-branches-for-core-predicates
+  (is (= [[[12 "TSP2554"]]
+          ["false" "true" "true" "false" "true" "true" "false" "t/unknown" "t/unknown"
+           "(t/or [:string {:min 3, :max 3}] 2)" "boolean?"]]
+         (predicate-results "(s/valid? string? 1)
+(s/valid? string? \"ok\")
+(s/valid? int? 1)
+(s/valid? fn? :k)
+(s/valid? ifn? :k)
+(s/valid? ifn? [])
+(s/valid? string? :bad nil)
+(defn len {:t/sig '[t/unknown :-> int?]} [x] (if (s/valid? string? x) (count x) 0))
+(defn upper {:t/sig '[t/unknown :-> string?]} [x] (if (s/valid? string? x) (subs x 0) \"\"))
+(let [x (if (pos? (rand)) \"yes\" 1)] (if (s/valid? string? x) (subs x 0) (inc x)))
+(s/valid? int?)")))
+  (is (= [[] ["t/unknown" "false" "true" "2" "t/unknown" "false"]]
+         (predicate-results "(s/def ::word string?)
+(s/valid? ::word 1)
+(s/valid? ::word \"ok\")
+(let [x (if (pos? (rand)) \"ok\" 1)] (if (s/valid? ::word x) (count x) (inc x)))
+(s/def ::kw keyword?)
+(s/valid? ::kw ::s/invalid)")))
+  (is (= [[] ["boolean?" "boolean?" "true"]]
+         (predicate-results "(with-redefs [string? (constantly false)] (s/valid? string? \"yes\"))
+(s/valid? string? \"yes\")
+(s/valid? int? 1)"))))
+
+(deftest valid-preserves-invalid-sentinel-and-evaluation-order
+  (is (= [[] ["false" "false" "false" "false" "true" "true" "false" "true"
+              "boolean?" "false" "t/never" "boolean?" "t/never" "2" "true" "true"]]
+         (predicate-results "(s/valid? keyword? ::s/invalid)
+(s/valid? any? ::s/invalid)
+(s/valid? ifn? ::s/invalid)
+(s/valid? some? ::s/invalid)
+(s/valid? keyword? :ok)
+(s/valid? any? nil)
+(s/valid? some? nil)
+(s/valid? nil? nil)
+(s/valid? keyword? (if (pos? (rand)) :ok ::s/invalid))
+(s/valid? int? 1N)
+(s/valid? string? (throw (Exception.)))
+(let [string? (constantly false)] (s/valid? string? \"ok\"))
+(s/valid? string? \"ok\" (throw (Exception.)))
+(let [x (if (pos? (rand)) \"ok\" 1) valid (s/valid? string? x)] (if valid (count x) (inc x)))
+(s/valid? ifn? inc)
+(s/valid? fn? (fn [x] x))"))))
+
+(deftest conform-preserves-the-input-or-returns-invalid
+  (is (= [[] [":clojure.spec.alpha/invalid" "\"foo\"" ":clojure.spec.alpha/invalid"
+              "t/unknown" ":clojure.spec.alpha/invalid" "\"ok\"" "0" "#{0 2}" "nil?"
+              "false" "t/never" "t/unknown" "t/unknown"]]
+         (predicate-results "(s/conform string? 42)
+(s/conform string? \"foo\")
+(s/conform keyword? ::s/invalid)
+(s/def ::word string?)
+(s/conform ::word 2)
+(s/conform ::word \"ok\")
+(let [x (s/conform string? 42)] (if (s/invalid? x) 0 (count x)))
+(let [x (s/conform ::word (if (pos? (rand)) \"ok\" nil))] (if (s/invalid? x) 0 (count x)))
+(s/conform nil? nil)
+(s/conform boolean? false)
+(s/conform string? (throw (Exception.)))
+(let [string? (constantly false)] (s/conform string? \"ok\"))
+(defn checked {:t/sig '[t/unknown :-> string?]} [x] (let [v (s/conform string? x)] (if (s/invalid? v) \"\" (subs v 0))))")))
+  (is (= [[] ["t/never" "false" "false" "false"]]
+         (predicate-results "(s/invalid? (throw (Exception.)))
+(s/invalid? (s/conform any? (int-array 3)))
+(s/invalid? (s/conform char? \\a))
+(s/invalid? (s/conform float? (float 1.5)))"))))
+
+(deftest predicate-spec-aliases-and-literal-sets
+  (is (= [[] ["t/unknown" "t/unknown" "false" "\"ok\"" "true" ":clojure.spec.alpha/invalid"
+              "false" ":clojure.spec.alpha/invalid" "false" "t/unknown" "true" "false"
+              "false" ":post" "#{\"get\" 2}" "2"]]
+         (predicate-results "(s/def ::word string?)
+(s/def ::text ::word)
+(s/valid? ::text 4)
+(s/conform ::text \"ok\")
+(s/valid? #{:get :post} :get)
+(s/conform #{:get :post} :put)
+(s/valid? #{nil false true} false)
+(s/conform #{nil false true} nil)
+(s/valid? #{} :ok)
+(s/def ::methods #{:get :post nil false ::s/invalid})
+(s/valid? ::methods :get)
+(s/valid? ::methods nil)
+(s/valid? ::methods ::s/invalid)
+(s/conform ::methods :post)
+(let [x (if (pos? (rand)) :get 1)] (if (s/valid? ::methods x) (name x) (inc x)))
+(let [x (if (pos? (rand)) \"ok\" 1)] (if (s/valid? #{\"ok\"} x) (count x) (inc x)))"))))
+
+(deftest preserving-specs-refine-nested-and-inline-conditions
+  (is (= [[] ["true" "false" "nil?" "\"ok\"" ":clojure.spec.alpha/invalid" "t/unknown"
+              "false" "\"ok\"" "nil?" "2" "2" "false" "true"]]
+         (predicate-results "(s/valid? (s/nilable string?) nil)
+(s/valid? (s/nilable string?) false)
+(s/conform (s/nilable string?) nil)
+(s/conform (s/spec string?) \"ok\")
+(s/conform (s/and string? #{\"ok\"}) \"bad\")
+(s/def ::word (s/nilable (s/and string? #{\"ok\"})))
+(s/valid? ::word \"bad\")
+(s/conform ::word \"ok\")
+(s/conform ::word nil)
+(let [x (if (pos? (rand)) \"ok\" 1)] (if (s/valid? ::word x) (count x) (inc x)))
+(let [x (if (pos? (rand)) \"ok\" 1)] (if (s/valid? (s/and string? #{\"ok\"}) x) (count x) (inc x)))
+(s/valid? (s/nilable keyword?) ::s/invalid)
+(s/valid? (s/nilable boolean?) false)")))
+  (is (= [[] ["(t/or (s/tuple :text string?) (s/tuple :n int?) :clojure.spec.alpha/invalid)"
+              "\"ok\"" "true" "boolean?" "boolean?" "t/unknown" "false" "false" "false"]]
+         (predicate-results "(s/conform (s/and (s/or :text string? :n int?) vector?) \"hey\")
+(s/conform (s/nonconforming string?) \"ok\")
+(s/valid? (s/nilable (s/spec #{:a :b})) :a)
+(let [string? (constantly false)] (s/valid? (s/spec string?) \"ok\"))
+(s/valid? (s/and string? #(= % \"ok\")) \"wrong\")
+(s/conform (s/and (s/conformer str) string?) 42)
+(s/valid? (s/nilable (s/and int? pos?)) -1)
+(s/valid? (s/and (s/nilable string?) some?) nil)
+(s/conform (s/nilable boolean?) false)"))))
+
+(deftest numeric-spec-stages-require-a-prior-number-check
+  (is (= [[] ["t/unknown" ":clojure.spec.alpha/invalid" "3" "false" "true" "true"
+              "true" "true" "boolean?" "boolean?" "2"]]
+         (predicate-results "(s/def ::retries (s/and int? pos?))
+(s/conform ::retries 0)
+(s/conform ::retries 3)
+(s/valid? ::retries nil)
+(s/valid? (s/and number? neg?) -0.5)
+(s/valid? (s/and number? zero?) -0.0)
+(s/valid? (s/and double? NaN?) ##NaN)
+(s/valid? (s/and float? infinite?) ##Inf)
+(s/valid? (s/and pos? int?) nil)
+(s/valid? (s/and (s/nilable int?) pos?) nil)
+(let [x (if (pos? (rand)) \"ok\" 1)] (if (s/valid? ::retries x) (inc x) (count x)))"))))
+
+(deftest ordered-spec-alternatives-refine-inputs-and-choose-the-first-tag
+  (is (= [[] ["t/unknown" "true" "false" "(s/tuple :word \"hi\")" ":clojure.spec.alpha/invalid"
+              ":count" "43" "(s/tuple :special :x)" ":clojure.spec.alpha/invalid" "#{2 \"x\"}"
+              "false" "(s/tuple :ok false)"]]
+         (predicate-results "(s/def ::data (s/or :word string? :count int?))
+(s/valid? ::data 42)
+(s/valid? ::data :bad)
+(s/conform ::data \"hi\")
+(s/conform ::data false)
+(first (s/conform ::data 42))
+(inc (second (s/conform ::data 42)))
+(s/conform (s/or :special #{:x} :normal keyword?) :x)
+(s/conform (s/or :n int? :anything any?) ::s/invalid)
+(let [x (if (pos? (rand)) :x 1)] (if (s/valid? ::data x) (inc x) (name x)))
+(s/invalid? (s/conform ::data 42))
+(s/conform (s/or :empty nil? :ok boolean?) false)")))
+  (is (= [[] ["t/unknown" "t/unknown" "(s/tuple :kw (s/tuple :x :x))"
+              "(s/tuple :kw (s/tuple :other :y))" "(s/tuple :s \"ok\")" ":clojure.spec.alpha/invalid"
+              "nil?" "(s/tuple :kw (s/tuple :x :x))" ":x" ":clojure.spec.alpha/invalid"
+              "(s/tuple :any \"hi\")" "(s/tuple :tag nil?)" "t/never"
+              "(t/or (s/tuple :kw (t/or (s/tuple :x :x) (s/tuple :other keyword?))) (s/tuple :s string?) :clojure.spec.alpha/invalid)"
+              "(s/tuple :s \"ok\")" ":clojure.spec.alpha/invalid"]]
+         (predicate-results "(s/def ::inner (s/or :x #{:x} :other keyword?))
+(s/def ::choice (s/or :kw ::inner :s string?))
+(s/conform ::choice :x)
+(s/conform ::choice :y)
+(s/conform ::choice \"ok\")
+(s/conform ::choice 1)
+(s/conform (s/nilable ::choice) nil)
+(s/conform (s/nilable ::choice) :x)
+(s/conform (s/nonconforming ::choice) :x)
+(s/conform (s/nonconforming ::choice) false)
+(s/conform (s/or :any any? :s string?) \"hi\")
+(s/conform (s/or :tag (s/nilable string?) :n int?) nil)
+(s/conform (s/or :tag (s/nilable string?) :n int?) (throw (Exception.)))
+(s/conform (s/and ::choice vector?) \"hi\")
+(s/conform (s/and some? ::choice) \"ok\")
+(s/conform (s/and string? ::choice) :x)"))))
+
+(deftest tagged-spec-results-are-callable-map-entries
+  (let [entry (s/conform (s/or :num int? :txt string?) 42)]
+    (is (= [true true true false :num 42]
+           [(map-entry? entry) (vector? entry) (ifn? entry) (fn? entry) (entry 0) (entry 1)])))
+  (is (= [[] ["t/unknown" "true" "true" "42" ":num" "true" "43" "false" "true"
+              "42" ":num" "false" ":clojure.spec.alpha/invalid"]]
+         (predicate-results "(s/def ::v (s/or :num int? :txt string?))
+(map-entry? (s/conform ::v 1))
+(vector? (s/conform ::v \"x\"))
+(val (s/conform ::v 42))
+(key (s/conform ::v 42))
+(ifn? (s/conform ::v 42))
+(let [[tag n] (s/conform ::v 42)] (inc n))
+(fn? (s/conform ::v 1))
+(s/valid? map-entry? (s/conform ::v 1))
+((s/conform ::v 42) 1)
+((s/conform ::v 42) 0)
+(s/valid? (s/or :tag (s/and int? pos?) :name string?) -2)
+(s/conform (s/or :tag (s/and int? pos?) :name string?) -2)"))))
+
+(deftest tuple-validation-checks-vector-size-and-each-position
+  (is (= [[] ["t/unknown" "true" "false" "(s/tuple \"a\" 1)" ":clojure.spec.alpha/invalid"
+              ":clojure.spec.alpha/invalid" "2" "(s/tuple (s/tuple :num 1) false)" "true"]]
+         (predicate-results "(s/def ::pair (s/tuple string? int?))
+(s/valid? ::pair [\"a\" 1])
+(s/valid? ::pair [1 \"a\"])
+(s/conform ::pair [\"a\" 1])
+(s/conform ::pair [\"a\"])
+(s/conform ::pair (list \"a\" 1))
+(inc (second (s/conform ::pair [\"a\" 1])))
+(s/conform (s/tuple (s/or :num int? :word string?) boolean?) [1 false])
+(s/valid? (s/tuple (s/nilable int?) boolean?) [nil true])")))
+  (is (= [[] ["t/unknown" "t/unknown" "t/unknown" ":clojure.spec.alpha/invalid" "false"
+              "boolean?" "(s/tuple (s/tuple 42) false)" "(s/tuple nil?)" "#{3 2}"]]
+         (predicate-results "(s/def ::pair (s/tuple string? int?))
+(defn check-pair {:t/sig '[t/unknown :-> int?]} [v] (if (s/valid? ::pair v) (inc (second v)) 0))
+(defn check-result {:t/sig '[t/unknown :-> int?]} [v] (let [p (s/conform ::pair v)] (if (s/invalid? p) 0 (inc (second p)))))
+(s/conform (s/tuple any? nil?) [::s/invalid nil])
+(s/valid? (s/tuple string? (s/and int? pos?)) [\"x\" 0])
+(s/valid? (s/tuple string? pos?) [\"x\" nil])
+(s/conform (s/tuple (s/tuple int?) boolean?) [[42] false])
+(s/conform (s/tuple (s/nilable (s/or :n int? :s string?))) [nil])
+(let [v (if (pos? (rand)) [\"x\" 2] [\"x\" \"ok\"])] (if (s/valid? ::pair v) (inc (second v)) (count (second v))))"))))
+
+(deftest tuple-validation-distinguishes-functions-and-callable-data
+  (is (= [[] ["true" "true" "false" "false" "true" "false" "true" "false" "false" "false"]]
+         (predicate-results "(s/valid? (s/tuple any? int?) [inc 2])
+(s/valid? (s/tuple fn? int?) [inc 2])
+(s/valid? (s/tuple coll? int?) [inc 2])
+(s/valid? (s/tuple string? int?) [(fn [x] x) 2])
+(s/valid? (s/tuple ifn? int?) [:key 2])
+(s/valid? (s/tuple fn? int?) [:key 2])
+(s/valid? (s/tuple vector? int?) [[] 2])
+(s/valid? (s/tuple vector? int?) [inc 2])
+(s/valid? (s/tuple map-entry? int?) [inc 2])
+(s/valid? (s/tuple integer? int?) [inc 2])"))))
+
+(deftest keys-validation-preserves-present-fields-and-checks-registered-extras
+  (is (= [[[11 "TSP2322"]]
+          ["t/unknown" "t/unknown" "t/unknown" "t/unknown" "true" "false" "false"
+           "false" "true" "false" ":clojure.spec.alpha/invalid" "4" "3" "42" "true" "false" "false"]]
+         (predicate-results "(s/def ::name string?)
+(s/def ::age (s/and int? pos?))
+(s/def ::item (s/or :text string? :num int?))
+(s/def ::user (s/keys :req-un [::name] :opt-un [::age ::item]))
+(s/valid? ::user {:name \"A\"})
+(s/valid? ::user {})
+(s/valid? ::user {:name nil})
+(s/valid? ::user {:name \"A\" :age 0})
+(s/valid? ::user {:name \"A\" :extra false})
+(s/valid? ::user {:name \"A\" ::age -1})
+(s/conform ::user {})
+(inc (:age (s/conform ::user {:name \"A\" :age 3})))
+(val (:item (s/conform ::user {:name \"A\" :item 3})))
+(:extra (s/conform ::user {:name \"A\" :extra 42}))
+(s/valid? (s/keys :req [::age]) {::age 42})
+(s/valid? ::user nil)
+(s/valid? ::user [])")))
+  (is (= [[] ["t/unknown" "t/unknown" "t/unknown" "t/unknown" "true" "true" "false"
+              "false" "true" "true" ":s" ":s" "false" "false" "2" "true"]]
+         (predicate-results "(s/def ::x int?)
+(s/def ::y string?)
+(s/def ::z (s/or :n int? :s string?))
+(s/def ::xy (s/keys :req-un [(or ::x ::y)] :opt-un [::z]))
+(s/valid? ::xy {:x 2})
+(s/valid? ::xy {:y \"a\"})
+(s/valid? ::xy {:x 2 :y 4})
+(s/valid? ::xy {})
+(s/valid? (s/keys) {})
+(s/valid? (s/keys) {::x 2})
+(key (::z (s/conform (s/keys) {::z \"hi\"})))
+(key (:z (s/conform ::xy {:x 1 :z \"hi\"})))
+(s/valid? (s/keys :opt-un [::z]) {:z ::s/invalid})
+(s/valid? (s/keys :req [::x]) {:x 2})
+(let [row (if (pos? (rand)) {:x 1} {:x \"hi\"})] (if (s/valid? ::xy row) (inc (:x row)) (count (:x row))))
+(s/valid? (s/keys :req-un [::x]) {:x 42 :more inc})"))))
+
+(deftest keys-validation-narrows-unknown-inputs-and-map-alternatives
+  (is (= [[] ["t/unknown" "t/unknown" "t/unknown" "t/unknown" "t/unknown" "nil?"
+              "(s/tuple :label \"pass\")" "\"hey\"" "boolean?" "false" "t/never" "2"]]
+         (predicate-results "(s/def ::word string?)
+(s/def ::code (s/or :num int? :label string?))
+(s/def ::row (s/keys :req-un [::word] :opt-un [::code]))
+(defn parse-word {:t/sig '[t/unknown :-> string?]} [raw] (if (s/valid? ::row raw) (subs (:word raw) 0) \"bad\"))
+(defn from-result {:t/sig '[t/unknown :-> string?]} [raw] (let [out (s/conform ::row raw)] (if (s/invalid? out) \"bad\" (subs (:word out) 0))))
+(:code (s/conform ::row {:word \"hey\"}))
+(:code (s/conform ::row {:word \"hey\" :code \"pass\"}))
+(:word (s/conform ::row {:word \"hey\"}))
+(s/valid? ::row {:word (if (pos? (rand)) \"ok\" 1)})
+(s/valid? ::row {:word \"ok\" :code nil})
+(s/conform (s/keys :req-un [::word]) (throw (Exception.)))
+(let [r (if (pos? (rand)) {:word \"ok\"} {:word 1})] (if (s/valid? ::row r) (count (:word r)) (inc (:word r))))"))))
+
+(deftest malformed-key-specs-cannot-prove-success-or-crash-checking
+  (is (= [[] ["boolean?" "boolean?" "boolean?" "boolean?" "t/unknown"]]
+         (predicate-results "(s/valid? (s/keys :req-un [1]) {})
+(s/valid? (s/keys :req-un [foo]) {})
+(s/valid? (s/keys :req-un [nil]) {})
+(s/valid? (s/keys :opt-un [false]) {})
+(s/conform (s/keys :opt-un [false]) {})"))))
+
+(deftest literal-assoc-keeps-the-integer-representation
+  (is (= [false true]
+         (mapv #(int? (:n %)) [(assoc {:n 1} :n 1N) (assoc {:n 1N} :n 1)])))
+  (is (= [[] ["t/unknown" "t/unknown" "true" "false" "false" "true" "true"
+              "false" "boolean?" "boolean?" "43"]]
+         (predicate-results "(s/def ::n int?)
+(s/def ::row (s/keys :req-un [::n]))
+(s/valid? ::row (assoc {} :n 42))
+(s/valid? ::row (assoc {} :n 1N))
+(s/valid? ::row (assoc {:n 1} :n 1N))
+(s/valid? ::row (assoc {:n 1N} :n 1))
+(int? (:n (assoc {} :n 42)))
+(int? (:n (assoc {} :n 42N)))
+(int? (:n (assoc {} :n (if (pos? (rand)) 42 42N))))
+(s/valid? ::row (assoc {} :n (if (pos? (rand)) 42 42N)))
+(inc (:n (assoc {} :n 42)))"))))
+
+(deftest collection-specs-preserve-order-and-check-each-element
+  (is (= [[] ["t/unknown" "true" "false" "false" "false"
+              "(s/coll-of #{1 2} :kind vector? :min-count 2 :max-count 2)" "2" "false"
+              "(s/coll-of (t/or (s/tuple :n 1) (s/tuple :s \"ok\")) :kind vector? :min-count 2 :max-count 2)"
+              "true" "(s/coll-of #{1 2} :kind set? :min-count 2 :max-count 2)"]]
+         (predicate-results "(s/def ::xs (s/coll-of int? :kind vector? :min-count 1))
+(s/valid? ::xs [1 2])
+(s/valid? ::xs [])
+(s/valid? ::xs [1 \"s\"])
+(s/valid? ::xs (list 1 2))
+(s/conform ::xs [1 2])
+(inc (first (s/conform ::xs [1 2])))
+(s/valid? (s/coll-of string? :distinct true) [\"a\" \"a\"])
+(s/conform (s/coll-of (s/or :n int? :s string?) :into []) [1 \"ok\"])
+(s/valid? (s/coll-of number? :count 2) #{1 2})
+(s/conform (s/coll-of int? :into #{}) [1 1 2])"))))
+
+(deftest collection-specs-use-bounded-count-and-distinguish-sampling
+  (let [spec (s/coll-of int? :count 1)]
+    (is (s/valid? spec (map inc [0 1])))
+    (is (not (s/valid? spec (list 1 2)))))
+  (is (= [[] ["true" "false" "false" "true" "false" "false" "false" "false" "true" "false"
+              "(s/coll-of #{1 2} :kind vector? :min-count 2 :max-count 2)" "(s/tuple :n 1)"
+              "2" "true" "t/never" "boolean?"]]
+         (predicate-results "(s/valid? (s/coll-of int? :count 1) (map inc [0 1]))
+(s/valid? (s/coll-of int? :count 1) (list 1 2))
+(s/valid? (s/coll-of int? :max-count 1) (map inc [0 1]))
+(s/valid? (s/coll-of int? :distinct true) (map inc [0 1]))
+(s/valid? (s/coll-of int? :distinct true) (mapv inc [1 1]))
+(s/valid? (s/coll-of int?) #{1 \"x\"})
+(s/valid? (s/coll-of int? :kind list?) (range 2))
+(s/valid? (s/coll-of int? :kind sequential?) #{1 2})
+(s/valid? (s/coll-of int? :kind list?) (list 1 2))
+(s/valid? (s/coll-of any?) [::s/invalid])
+(s/conform (s/coll-of int? :into []) '(1 2))
+(first (s/conform (s/coll-of (s/or :n int? :s string?) :into []) [1 \"a\"]))
+(count (s/conform (s/coll-of int? :into #{}) [1 1 2]))
+(s/valid? (s/coll-of boolean?) [false true])
+(s/valid? (s/coll-of int?) (throw (Exception.)))
+(s/valid? (s/every int?) [1 \"x\"])"))))
+
+(deftest repeated-validation-observes-the-conformed-collection
+  (is (= [[] ["false" "true" "true" "true" "true" "false" "2"]]
+         (predicate-results "(s/valid? (s/coll-of int? :count 1) (s/conform (s/coll-of int?) (map inc [0 1])))
+(s/valid? (s/coll-of int? :kind list?) (s/conform (s/coll-of int?) (range 2)))
+(s/valid? (s/coll-of int? :kind list?) (s/conform (s/coll-of int? :kind sequential?) (seq [1 2])))
+(vector? (s/conform (s/coll-of int? :kind sequential?) [1 2]))
+(s/valid? (s/coll-of int? :kind vector?) (s/conform (s/coll-of int? :into []) (list 1 2)))
+(s/valid? (s/coll-of int? :count 1) (s/conform (s/coll-of int? :count 1) (map inc [0 1])))
+(inc (first (s/conform (s/coll-of int?) (map inc [0 1]))))")))
+  (is (= [[] ["t/unknown" "t/unknown" "t/unknown" "#{2 1}" "#{2 0}" "false"
+              "(s/coll-of (s/tuple :a 42) :kind vector? :min-count 1 :max-count 1)" "true" "false"]]
+         (predicate-results "(s/def ::xs (s/coll-of int? :kind vector? :min-count 1))
+(defn head-int {:t/sig '[t/unknown :-> int?]} [xs] (if (s/valid? ::xs xs) (inc (first xs)) 0))
+(defn conformed {:t/sig '[t/unknown :-> int?]} [xs] (let [v (s/conform ::xs xs)] (if (s/invalid? v) 0 (inc (first v)))))
+(let [xs (if (pos? (rand)) [1] [\"x\"])] (if (s/valid? ::xs xs) (inc (first xs)) (count (first xs))))
+(let [xs (if (pos? (rand)) [1] [])] (if (s/valid? ::xs xs) (inc (first xs)) (count xs)))
+(s/valid? (s/coll-of int? :kind vector?) (map inc [0 1]))
+(s/conform (s/coll-of (s/tuple keyword? int?) :into []) {:a 42})
+(s/valid? (s/coll-of (s/tuple keyword? int?)) {:a 42})
+(s/valid? (s/coll-of int? :distinct true) [1 1N])"))))
+
+(deftest map-of-checks-every-entry-and-preserves-known-keys
+  (is (= [[] ["t/unknown" "true" "false" "false" "false" "false" "{:a \"ok\"}"
+              "[:string {:min 2, :max 2}]" "{:a (s/tuple :num 1), :b (s/tuple :text \"hey\")}"
+              "2" "false" "false"]]
+         (predicate-results "(s/def ::labels (s/map-of keyword? string? :min-count 1))
+(s/valid? ::labels {:a \"ok\"})
+(s/valid? ::labels {})
+(s/valid? ::labels {:a 1})
+(s/valid? ::labels {\"a\" \"ok\"})
+(s/valid? ::labels [])
+(s/conform ::labels {:a \"ok\"})
+(subs (:a (s/conform ::labels {:a \"ok\"})) 0)
+(s/conform (s/map-of keyword? (s/or :text string? :num int?)) {:a 1 :b \"hey\"})
+(inc (val (:a (s/conform (s/map-of keyword? (s/or :text string? :num int?)) {:a 1 :b \"hey\"}))))
+(s/valid? (s/map-of keyword? any?) {:a ::s/invalid})
+(s/valid? (s/map-of keyword? any?) {::s/invalid 1})"))))
+
+(deftest map-of-vector-output-conforms-both-slots
+  (let [spec (s/map-of (s/or :word keyword?) int? :into [] :conform-keys false)]
+    (is (= [[[:word :a] 1]] (s/conform spec {:a 1}))))
+  (is (= [[] ["t/unknown" "t/unknown" "1" "(s/tuple :word :a)" "(s/tuple :word :a)"
+              ":a" "1" "false" "true" "(s/tuple :word :a)" "false" "true"
+              ":clojure.spec.alpha/invalid" "2"]]
+         (predicate-results "(s/def ::k (s/or :word keyword? :label string?))
+(s/def ::v (s/or :num int? :text string?))
+(:a (s/conform (s/map-of ::k int?) {:a 1}))
+(first (first (s/conform (s/map-of ::k int? :into []) {:a 1})))
+(first (first (s/conform (s/map-of ::k int? :into [] :conform-keys false) {:a 1})))
+(key (first (s/conform (s/map-of keyword? int? :into []) {:a 1})))
+(val (first (s/conform (s/map-of keyword? int? :into []) {:a 1})))
+(map-entry? (first (s/conform (s/map-of ::k int? :into []) {:a 1})))
+(map-entry? (first (s/conform (s/map-of keyword? int? :into []) {:a 1})))
+(first (keys (s/conform (s/map-of ::k int? :conform-keys true) {:a 1})))
+(s/valid? (s/map-of ::k ::v :count 1) {:a 1 :b \"b\"})
+(s/valid? (s/map-of ::k ::v :count 1) {:a 1})
+(s/conform (s/map-of ::k ::v :count 1) {})
+(let [m (if (pos? (rand)) {:n 1} {:n \"ok\"})] (if (s/valid? (s/map-of keyword? int?) m) (inc (:n m)) (count (:n m))))")))
+  (is (= [[] ["t/unknown" "true" "false" "nil?" "boolean?" "t/never"]]
+         (predicate-results "(s/def ::v (s/nilable (s/or :n int?)))
+(map-entry? (first (s/conform (s/map-of keyword? ::v :into []) {:a nil})))
+(map-entry? (first (s/conform (s/map-of keyword? ::v :into []) {:a 1})))
+(val (first (s/conform (s/map-of keyword? ::v :into []) {:a nil})))
+(map-entry? (first (s/conform (s/map-of keyword? ::v :into []) {:a (if (pos? (rand)) nil 1)})))
+(s/valid? (s/map-of keyword? int?) (throw (Exception.)))"))))
+
+(deftest merged-specs-check-the-original-input-and-return-the-last-row
+  (is (= [[] ["t/unknown" "t/unknown" "t/unknown" "t/unknown" "t/unknown"
+              "true" "false" "false" "false" ":clojure.spec.alpha/invalid"
+              "2" ":label" "\"ok\"" "2" "3" "#{2 1}"]]
+         (predicate-results "(s/def ::v (s/or :n int? :label string?))
+(s/def ::id int?)
+(s/def ::payload (s/keys :req-un [::v]))
+(s/def ::identity (s/keys :req-un [::id]))
+(s/def ::row (s/merge ::identity ::payload))
+(s/valid? ::row {:id 1 :v \"ok\"})
+(s/valid? ::row {:id 1})
+(s/valid? ::row {:v 42})
+(s/valid? ::row {:id \"bad\" :v 42})
+(s/conform ::row {:id 1})
+(inc (:id (s/conform ::row {:id 1 :v \"ok\"})))
+(key (:v (s/conform ::row {:id 1 :v \"ok\"})))
+(:v (s/conform (s/merge ::payload ::identity) {:id 1 :v \"ok\"}))
+(:other (s/conform ::row {:id 1 :v \"ok\" :other 2}))
+(inc (val (:v (s/conform (s/merge ::row ::payload) {:id 1 :v 2}))))
+(let [r (if (pos? (rand)) {:id 1 :v 3} {:id \"x\" :v 3})] (if (s/valid? ::row r) (inc (:id r)) (count (:id r))))"))))
+
+(deftest integer-range-validation-refines-both-branches
+  (is (= [[[17 "TSP2554"]]
+          ["t/unknown" "true" "false" "false" "1" ":clojure.spec.alpha/invalid" "true"
+           "false" "#{2 1}" "true" "false" "false" "#{2 1}" "true" "false" "boolean?"]]
+         (predicate-results "(s/def ::small (s/int-in 0 3))
+(s/valid? ::small 1)
+(s/valid? ::small 3)
+(s/valid? ::small 1N)
+(s/conform ::small 1)
+(s/conform (s/int-in 0 3) 3)
+(s/valid? (s/int-in 0 3) 2)
+(s/valid? (s/coll-of ::small) [1 2 3])
+(let [n (if (pos? (rand)) 1 \"x\")] (if (s/valid? ::small n) (inc n) (count n)))
+(s/int-in-range? 0 3 1)
+(s/int-in-range? 0 3 nil)
+(s/int-in-range? 0 3 1N)
+(let [x (if (pos? (rand)) \"x\" 1) b (s/int-in-range? 0 3 x)] (if b (inc x) (count x)))
+(let [lo 0 hi 4] (s/valid? (s/int-in lo hi) 2))
+(s/int-in-range? 1 1 1)
+(s/int-in-range? 0 1)")))
+  (is (= [[] ["t/unknown" "t/unknown" "t/unknown" "true" "false" "true" "false"
+              "false" "false" "boolean?" "t/never" "true" "false" "true"]]
+         (predicate-results "(def lo 1)
+(def hi 5)
+(s/def ::amount (s/int-in lo hi))
+(s/valid? ::amount 1)
+(s/valid? ::amount 5)
+(s/valid? (s/int-in lo hi) 2)
+(s/int-in-range? lo hi 5)
+(let [hi 1] (s/int-in-range? lo hi 1))
+(s/valid? (s/and (s/int-in -2 3) pos?) 0)
+(s/valid? (s/int-in 0 3) (if (pos? (rand)) 1 1N))
+(s/int-in-range? 0 3 (throw (Exception.)))
+(s/int-in-range? 0 3 (int 1))
+(s/int-in-range? 0 3 2M)
+(s/valid? (s/int-in 9223372036854775807 9223372036854775808N) 9223372036854775807)")))
+  (is (= [[] ["t/unknown" "boolean?" "boolean?"]]
+         (predicate-results "(def hi 4)
+(with-redefs [hi 0] (s/valid? (s/int-in 1 hi) 2))
+(s/int-in-range? 0 hi 2)"))))
+
 (deftest opted-in-validation-is-nominal-and-follows-the-value
   (let [source "(ns validation (:require [clojure.spec.alpha :as s]))
 (s/def ::slug (s/and string? #(boolean (re-matches #\"[a-z]+\" %))))

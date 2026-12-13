@@ -14,7 +14,8 @@
     class? "java.lang.Class"
     bytes? "[B"
     char? "java.lang.Character"
-    ifn? "clojure.lang.IFn"
+    uuid? "java.util.UUID"
+    uri? "java.net.URI"
     var? "clojure.lang.Var"
     volatile? "clojure.lang.Volatile"})
 
@@ -118,6 +119,11 @@
                                                    clojure.core/string? clojure.core/keyword? clojure.core/symbol? clojure.core/boolean?
                                                    clojure.core/map? clojure.core/vector? clojure.core/set?
                                                    clojure.core/seq? clojure.core/coll? clojure.core/map-entry?
+                                                   clojure.core/ifn? clojure.core/fn?
+                                                   clojure.core/uuid? clojure.core/uri?
+                                                   clojure.core/associative? clojure.core/indexed? clojure.core/list?
+                                                   clojure.core/sorted? clojure.core/chunked-seq?
+                                                   clojure.core/seqable? clojure.core/sequential? clojure.core/counted?
                                                    clojure.core/zero? clojure.core/pos? clojure.core/neg?
                                                    clojure.core/number? clojure.core/integer? clojure.core/int?
                                                    clojure.core/pos-int? clojure.core/nat-int? clojure.core/neg-int?
@@ -150,6 +156,11 @@
 
 (defn partition-all-head? [head]
   (contains? '#{partition-all partitionv-all} head))
+
+(def transducer-type
+  ;; Construction accepts a reducer without invoking it. The reducing
+  ;; function returned by a stage can support different step arities.
+  ^{::t/fn-instance true} {:t :fn :arities [{:params [t/any] :ret (t/prim :fn)}]})
 
 (def ^:private partition-callable-types
   (let [n (t/prim :number)
@@ -196,7 +207,7 @@
 (def ^:private indexed-and-keep-callables
   (into {} (for [operator '[clojure.core/keep clojure.core/keep-indexed clojure.core/map-indexed]
                  :let [call {:op :indexed-or-keep :operator operator}]]
-             [operator {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call call}
+             [operator {:t :fn :arities [{:params [t/any] :ret transducer-type :deferred-call call}
                                          {:params [t/any t/any] :ret (t/prim :seq) :deferred-call call}]}])))
 
 (def ^:private while-callables
@@ -205,7 +216,7 @@
                        call {:op :while-sequence :operator operator}]]
              [operator {:t :fn :arities
                         (cond-> []
-                          (not split?) (conj {:params [t/any] :ret (t/prim :fn) :deferred-call call})
+                          (not split?) (conj {:params [t/any] :ret transducer-type :deferred-call call})
                           true (conj {:params [t/any t/any]
                                       :ret (if split? (t/tuple [(t/prim :seq) (t/prim :seq)]) (t/prim :seq))
                                       :deferred-call call}))}])))
@@ -223,7 +234,7 @@
              [operator {:t :fn :arities
                         (cond-> []
                           (#{'clojure.core/take 'clojure.core/drop} operator)
-                          (conj {:params [t/any] :ret (t/prim :fn)})
+                          (conj {:params [t/any] :ret transducer-type})
                           (= 'clojure.core/drop-last operator)
                           (conj {:params [t/any] :ret ret :deferred-call call})
                           true (conj {:params [t/any t/any] :ret ret :deferred-call call}))}])))
@@ -253,7 +264,7 @@
                     shape (fn [inputs]
                             (if (and (#{'clojure.core/interpose 'clojure.core/take-nth 'clojure.core/random-sample} operator)
                                      (= 1 (count inputs)))
-                              {:params inputs :ret (t/prim :fn)}
+                              {:params inputs :ret transducer-type}
                               (cond-> {:params inputs :deferred-call call
                                        :ret (case operator
                                               clojure.core/bounded-count (t/prim :int)
@@ -270,7 +281,7 @@
 
 (def ^:private function-constructors
   (into {}
-        (for [[head sizes] '{comp [0] partial [1] juxt [1] fnil [2 3 4] comparator [1] completing [1 2]}
+        (for [[head sizes] '{comp [0] partial [1] constantly [1] juxt [1] fnil [2 3 4] comparator [1] completing [1 2]}
               :let [operator (symbol "clojure.core" (name head))
                     arity (fn [size]
                             (cond-> {:params (vec (repeat size t/any)) :ret (t/prim :fn)
@@ -338,7 +349,7 @@
                collection-constructors function-constructors)
    {'clojure.core/partition-by
     (let [call {:op :partition-by :operator 'clojure.core/partition-by}]
-      {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call call}
+      {:t :fn :arities [{:params [t/any] :ret transducer-type :deferred-call call}
                         {:params [t/any t/any] :ret (t/prim :seq) :deferred-call call}]})
     'clojure.core/shuffle
     {:t :fn :arities [{:params [t/any] :ret (t/prim :vector) :deferred-call {:op :shuffle}}]}
@@ -433,14 +444,14 @@
    {:t :fn :arities [{:params [t/any] :rest t/any :ret (t/prim :boolean)
                       :deferred-call {:op :distinct-predicate}}]}
    'clojure.core/replace
-   {:t :fn :arities [{:params [t/any] :ret (t/prim :fn)}
+   {:t :fn :arities [{:params [t/any] :ret transducer-type}
                      {:params [t/any t/seqable-type] :ret t/unknown :deferred-call {:op :replace}}]}
    'clojure.core/dedupe
-   {:t :fn :arities [{:params [] :ret (t/prim :fn)}
+   {:t :fn :arities [{:params [] :ret transducer-type}
                      {:params [t/seqable-type] :ret {:t :coll :kind :seq :of t/unknown}
                       :deferred-call {:op :dedupe}}]}
    'clojure.core/distinct
-   {:t :fn :arities [{:params [] :ret t/unknown}
+   {:t :fn :arities [{:params [] :ret transducer-type}
                      {:params [t/seqable-type] :ret {:t :coll :kind :seq :of t/unknown}
                       :deferred-call {:op :distinct}}]}
    'clojure.core/set
@@ -514,19 +525,22 @@
    {:t :fn :arities [{:params [t/any] :rest t/any :ret (t/prim :fn)
                       :deferred-call {:op :some-fn-constructor}}]}
    'clojure.core/mapcat
-   {:t :fn :arities [{:params [t/any] :ret (t/prim :fn) :deferred-call {:op :mapcat}}
+   {:t :fn :arities [{:params [t/any] :ret transducer-type :deferred-call {:op :mapcat}}
                      {:params [t/any t/any] :rest t/any :ret (t/prim :seq)
                       :deferred-call {:op :mapcat}}]}
    'clojure.core/map
-   {:t :fn :arities [{:params [t/any] :ret t/unknown}
+   {:t :fn :arities [{:params [t/any] :ret transducer-type}
                      {:params [t/any t/any] :rest t/any :ret (t/prim :seq)
                       :deferred-call {:op :map}}]}
+   'clojure.core/pmap
+   {:t :fn :arities [{:params [t/any t/any] :rest t/any :ret (t/prim :seq)
+                      :deferred-call {:op :pmap}}]}
    'clojure.core/filter
-   {:t :fn :arities [{:params [t/any] :ret t/unknown}
+   {:t :fn :arities [{:params [t/any] :ret transducer-type}
                      {:params [t/any t/any] :ret (t/prim :seq)
                       :deferred-call {:op :filter-collection :operator 'clojure.core/filter}}]}
    'clojure.core/remove
-   {:t :fn :arities [{:params [t/any] :ret t/unknown}
+   {:t :fn :arities [{:params [t/any] :ret transducer-type}
                      {:params [t/any t/any] :ret (t/prim :seq)
                       :deferred-call {:op :filter-collection :operator 'clojure.core/remove}}]}
    'clojure.core/filterv

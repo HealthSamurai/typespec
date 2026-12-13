@@ -28,6 +28,12 @@
      clojure.core/binding clojure.core/set! clojure.core/eval clojure.core/load-string
      clojure.spec.alpha/def})
 
+(def ^:private spec-constructors
+  '#{clojure.spec.alpha/and clojure.spec.alpha/or clojure.spec.alpha/nilable
+     clojure.spec.alpha/spec clojure.spec.alpha/nonconforming clojure.spec.alpha/tuple
+     clojure.spec.alpha/int-in clojure.spec.alpha/coll-of clojure.spec.alpha/map-of
+     clojure.spec.alpha/keys clojure.spec.alpha/merge})
+
 (defn- literal? [node]
   (#{:kw :str :num :bool :nil} (:op node)))
 
@@ -49,9 +55,23 @@
     [:exact-number (symbol (name head))]
     (= 'clojure.core/some? head) [:nil false]
     (= 'clojure.core/nil? head) [:nil true]
+    (#{'clojure.core/true? 'clojure.core/false?} head) [:boolean-identity (= head 'clojure.core/true?)]
+    (and (= "clojure.core" (some-> head namespace))
+         (t/qualification-target (symbol (name head))))
+    [:qualification (t/qualification-target (symbol (name head)))]
     (= 'clojure.core/bytes? head) [:class "[B"]
     (= 'clojure.core/char? head) [:class "java.lang.Character"]
+    (= 'clojure.core/uuid? head) [:class "java.util.UUID"]
+    (= 'clojure.core/uri? head) [:class "java.net.URI"]
+    (= 'clojure.core/seqable? head) [:seqable]
+    (= 'clojure.core/sequential? head) [:class "clojure.lang.Sequential"]
+    (= 'clojure.core/counted? head) [:class "clojure.lang.Counted"]
+    (and (= "clojure.core" (some-> head namespace))
+         (t/collection-interface-predicates (symbol (name head))))
+    [:class (t/collection-interface-predicates (symbol (name head)))]
     (= 'clojure.core/map-entry? head) [:class "java.util.Map$Entry"]
+    (= 'clojure.core/ifn? head) [:class "clojure.lang.IFn"]
+    (= 'clojure.core/fn? head) [:class "clojure.lang.Fn"]
     (= 'clojure.core/coll? head) [:class "clojure.lang.IPersistentCollection"]
     (predicates head) [:predicate head]))
 
@@ -103,7 +123,7 @@
 (defn- compile-body-in-scope
   "The resolver returns the actual var symbol for a head, without loading it.
   Scope entries either identify the original parameter or hold a saved condition recipe."
-  [{:keys [resolve-head class-name macro? callable? membership-values java-list-empty-call?]}
+  [{:keys [resolve-head class-name macro? callable? membership-values java-list-empty-call? valid-predicate]}
    initial-scope body projected-params]
   (let [resolve-head (if (and projected-params (< 1 (count projected-params)))
                        (cached-head-resolver resolve-head)
@@ -112,7 +132,8 @@
                        (or (some #(#{'t/cast 't/any} (:val (first (:children %)))) (:directives node))
                            (let [head (resolve-head node)]
                              (or (dynamic-heads head)
-                                 (and (macro? head) (not (flow-heads head)))))))]
+                                 (and (macro? head) (not (flow-heads head))
+                                      (not (and valid-predicate (spec-constructors head))))))))]
     (when (supported-body? body unsupported?)
       (letfn [(argument? [scope node]
                 (and (= :sym (:op node)) (= :argument (get scope (:val node)))))
@@ -208,8 +229,14 @@
                         [:or (mapv #(vector :equal %) values)]
                         [:opaque])
                       clojure.spec.alpha/valid?
-                      (if (and (= 2 (count args)) (= :kw (:op a)) (argument? scope b))
-                        [:spec (:val a)] [:opaque])
+                      (if (and (= 2 (count args)) (argument? scope b))
+                        (or (when (and valid-predicate
+                                       (supported-body? [a] #(and (= :sym (:op %))
+                                                                  (contains? scope (:val %)))))
+                              (valid-predicate args))
+                            (when (= :kw (:op a)) [:spec (:val a)])
+                            [:opaque])
+                        [:opaque])
                       clojure.core/instance?
                       (if-let [class (and (= 2 (count args)) (= :sym (:op a)) (argument? scope b)
                                           (not (contains? scope (:val a))) (class-name (:val a)))]
@@ -217,15 +244,10 @@
                       (if (and (= 1 (count args)) (argument? scope a))
                         (or (unary-type-test head)
                             (cond
-                              (#{'clojure.core/true? 'clojure.core/false?} head)
-                              [:boolean-identity (= head 'clojure.core/true?)]
                               (= 'clojure.core/empty? head) [:count-equal 0]
                               (#{'clojure.core/seq 'clojure.core/not-empty} head) [:not [:count-equal 0]]
                               (= 'clojure.core/namespace head) [:namespace]
                               (= 'clojure.string/blank? head) [:blank]
-                              (and (= "clojure.core" (some-> head namespace))
-                                   (t/qualification-target (symbol (name head))))
-                              [:qualification (t/qualification-target (symbol (name head)))]
                               (callable? head) [:call head]
                               :else [:opaque]))
                         [:opaque])))))
@@ -263,7 +285,7 @@
 (defn useful? [plan]
   (reduce-plan (fn [_ node]
                  (if (and (vector? node) (#{:truth :nil :predicate :qualification :namespace :namespace-equal :blank :equal :count-equal
-                                            :numeric-sign :floating-kind :exact-number :integer :floating :key-equal :class :spec :call :boolean-identity}
+                                            :numeric-sign :floating-kind :exact-number :integer :fixed-range :floating :key-equal :class :seqable :spec :call :boolean-identity}
                                           (nth node 0 nil)))
                    (reduced true)
                    false))
@@ -344,9 +366,14 @@
      "clojure.lang.PersistentTreeMap") :map
     ("clojure.lang.PersistentHashSet" "clojure.lang.PersistentTreeSet") :set
     ("clojure.lang.PersistentList" "clojure.lang.PersistentList$EmptyList"
-     "clojure.lang.Cons" "clojure.lang.LazySeq" "clojure.lang.LongRange"
-     "clojure.lang.PersistentVector$ChunkedSeq") :seq
-    (when (and (= :map (:t type)) (or (:fresh type) (:plain-map? type)) (not (:record type))) :map)))
+     "clojure.lang.Cons" "clojure.lang.LazySeq" "clojure.lang.LongRange" "clojure.lang.StringSeq"
+     "clojure.lang.Range" "clojure.lang.Repeat" "clojure.lang.Iterate" "clojure.lang.Cycle" "clojure.lang.ChunkedCons"
+     "clojure.lang.APersistentVector$Seq" "clojure.lang.APersistentVector$RSeq"
+     "clojure.lang.APersistentMap$KeySeq" "clojure.lang.APersistentMap$ValSeq" "clojure.lang.PersistentTreeMap$Seq"
+     "clojure.lang.PersistentVector$ChunkedSeq" "clojure.lang.ArraySeq" "clojure.lang.PersistentArrayMap$Seq") :seq
+    (cond
+      (and (= :seq (:kind type)) (= :hash (:map-storage type))) :seq
+      (and (#{:map :map-of} (:t type)) (or (:fresh type) (:plain-map? type)) (not (:record type))) :map)))
 
 (defn- definitely-disjoint? [a b]
   (let [scalars #{:string :keyword :symbol :boolean :number :int :double}
@@ -454,6 +481,8 @@
       (fixed-integer-range-parts leaf range)
       :else [leaf leaf])))
 
+(declare class-split)
+
 (defn qualification-parts [env target leaf]
   (cond
     (= t/never leaf) [t/never t/never]
@@ -466,7 +495,10 @@
             (if (= qualified? known) [leaf t/never] [t/never leaf])
             [arm (assoc arm :qualified? (not qualified?))])
           [leaf t/never])
-        (if (every? #(definitely-disjoint? leaf %) targets)
+        (if (every? #(or (definitely-disjoint? leaf %)
+                         (and (= :class (:t leaf))
+                              (= t/never (first (class-split env leaf (t/prim->class (:name %)))))))
+                    targets)
           [t/never leaf]
           [target leaf])))))
 
@@ -525,6 +557,14 @@
   ;; A primitive array class has no subtypes. Object, Cloneable and
   ;; Serializable can still refer to one, unlike a reference array.
   (cond
+    ;; Both are final and implement neither collection nor callable interfaces.
+    (#{"java.util.UUID" "java.net.URI"} class-name)
+    (case (:t leaf)
+      (:map :map-of :coll :fn :atom :volatile) true
+      :prim (and (contains? t/prim->class (:name leaf))
+                 (not= class-name (t/prim->class (:name leaf))))
+      false)
+
     (or (primitive-array-classes class-name) (= "java.lang.Character" class-name))
     (case (:t leaf)
       :class (when-let [^Class declared (t/load-class (:name leaf))]
@@ -538,6 +578,61 @@
     (when-let [^Class target (t/load-class class-name)]
       (not (.isAssignableFrom target (t/load-class (:name leaf)))))))
 
+(defn- known-function? [leaf]
+  ;; A bare callable signature can also describe data implementing IFn.
+  (and (= :fn (:t leaf))
+       (or (::t/native-closure (meta leaf)) (::t/core-function (meta leaf)))))
+
+(def ^:private collection-interfaces (set (vals t/collection-interface-predicates)))
+
+(defn seqable-class? [^Class cls]
+  (or (.isArray cls)
+      (some #(.isAssignableFrom ^Class % cls)
+            [clojure.lang.Seqable java.lang.Iterable java.lang.CharSequence java.util.Map])))
+
+(defn- seqable-parts [leaf]
+  (let [^Class actual (guard-input-class leaf)]
+    (cond
+      (= :lit (:t leaf)) (if (seqable? (:val leaf)) [leaf t/never] [t/never leaf])
+      (or (#{:nil :coll :map :map-of} (:t leaf))
+          (and (= :prim (:t leaf)) (#{:coll :seq :vector :set :map :string} (:name leaf)))
+          (and actual (seqable-class? actual))) [leaf t/never]
+      (or (known-function? leaf) (t/cell-classes (:t leaf)) (:delay-result leaf)
+          (and (= :prim (:t leaf)) (#{:boolean :keyword :symbol :uuid} (:name leaf)))
+          (:typespec.check/transient-kind leaf)
+          (:fixed-int? leaf) (:int-range leaf) (= :double (:name leaf))
+          (and actual (or (::t/exact-jvm-class (meta leaf))
+                          (Modifier/isFinal (.getModifiers actual))))) [t/never leaf]
+      (vague-tags (:t leaf)) [t/seqable-type (t/non-nil-leaf leaf)]
+      :else [leaf leaf])))
+
+(defn non-seqable-input? [leaf]
+  (and (not (#{:never :nil :coll :map :map-of} (:t leaf)))
+       (= t/never (first (seqable-parts leaf)))))
+
+(defn counted-status [member]
+  (let [kind (or (:kind member) (when (= :prim (:t member)) (:name member)))
+        ^Class actual (guard-input-class member)]
+    (cond
+      (or (#{:vector :set :map} kind) (#{:map :map-of} (:t member))
+          (and actual (.isAssignableFrom clojure.lang.Counted actual))) :counted
+      (or (= :nil (:t member)) (= :string kind) (known-function? member)
+          (t/cell-classes (:t member)) (:delay-result member)
+          (= :seq (standard-collection-kind member))
+          (and actual (or (= :lit (:t member))
+                          (::t/exact-jvm-class (meta member))
+                          (Modifier/isFinal (.getModifiers actual))))) :uncounted
+      :else :unknown)))
+
+(defn sequential-marker-parts [leaf]
+  ;; Sequential is only a marker. Keep the unknown value gradual for
+  ;; operations such as count, but remember a successful interface test.
+  (let [marker (t/class-type "clojure.lang.Sequential")]
+    (if (and (:non-nil? leaf) (= marker (:upper-bound leaf)))
+      [leaf t/never]
+      [(assoc (if (= :unknown (:t leaf)) leaf t/unknown)
+              :non-nil? true :upper-bound marker) leaf])))
+
 (defn- class-split [env leaf class-name]
   (let [target (t/class-type class-name)
         ^Class expected (t/load-class class-name)
@@ -546,11 +641,66 @@
       (= :nil (:t leaf)) [t/never leaf]
       (= "java.lang.Object" class-name) [leaf (if (vague-tags (:t leaf)) t/nil-t t/never)]
       (incompatible-class-test? class-name leaf) [t/never leaf]
+      (= "clojure.lang.Counted" class-name)
+      (case (counted-status leaf)
+        :counted [leaf t/never]
+        :uncounted [t/never leaf]
+        (if (vague-tags (:t leaf)) [target leaf] [leaf leaf]))
+      (and (= "clojure.lang.Sequential" class-name) (#{:unknown :any} (:t leaf)))
+      (sequential-marker-parts leaf)
+      (and (= "clojure.lang.Sequential" class-name)
+           (or (#{:vector :sequential} (:kind leaf))
+               (and (= :seq (:kind leaf)) (or (:plain-map? (:entry-map leaf))
+                                              (= :hash (:map-storage leaf)))))) [leaf t/never]
+      (and (= "clojure.lang.Sequential" class-name)
+           (or (#{:map :set} (standard-collection-kind leaf))
+               (:typespec.check/transient-kind leaf)
+               (known-function? leaf) (t/cell-classes (:t leaf)) (:delay-result leaf))) [t/never leaf]
+      (and (= "clojure.lang.IPersistentList" class-name)
+           (standard-collection-kind leaf) (not (:list-kind? leaf))
+           (not (and actual (.isAssignableFrom expected actual)))) [t/never leaf]
+      (and (known-function? leaf)
+           (#{"java.util.Map$Entry" "clojure.lang.IPersistentCollection"
+              "java.lang.Double" "java.lang.Float"} class-name))
+      [t/never leaf]
+      (and (= "clojure.lang.Fn" class-name)
+           (or (::t/native-closure (meta leaf)) (true? (::t/fn-instance (meta leaf)))
+               (and (= :prim (:t leaf)) (= :fn (:name leaf)))))
+      [leaf t/never]
+      (and (= "clojure.lang.Fn" class-name)
+           (or (false? (::t/fn-instance (meta leaf))) (standard-collection-kind leaf)
+               (#{:keyword :symbol} (:name leaf))))
+      [t/never leaf]
+      (and (#{"clojure.lang.IFn" "clojure.lang.Fn"} class-name)
+           (::t/reified (meta leaf)))
+      (if (t/sub? env leaf target) [leaf t/never] [t/never leaf])
+      (and (#{"clojure.lang.IFn" "clojure.lang.Fn"} class-name)
+           (or (= :seq (standard-collection-kind leaf))
+               (t/cell-classes (:t leaf)) (:delay-result leaf) (:future-result leaf)
+               (and (= :seq (:kind leaf)) (:plain-map? (:entry-map leaf)))
+               (:java-map-content leaf) (:java-factory-list? leaf) (:java-entry-items leaf)
+               (and (= :prim (:t leaf))
+                    (or (= :double (:name leaf)) (:fixed-int? leaf) (:int-range leaf)))))
+      [t/never leaf]
+      (and (= "clojure.lang.IFn" class-name)
+           (or (= :fn (:t leaf)) (and (= :all (:t leaf)) (= :fn (:t (:body leaf))))
+               (#{:map :vector :set} (standard-collection-kind leaf))
+               (and (= :prim (:t leaf)) (= :fn (:name leaf)))))
+      [leaf t/never]
       (and (= "java.util.Map$Entry" class-name) (standard-collection-kind leaf)
            (not (:map-entry? leaf))) [t/never leaf]
       (and (= "clojure.lang.IPersistentCollection" class-name)
            (= :coll (:t leaf)) (= :vector (:kind leaf))) [leaf t/never]
       (and actual (.isAssignableFrom expected actual)) [leaf t/never]
+      (and (= "clojure.lang.Associative" class-name)
+           (or (#{:map :map-of} (:t leaf)) (= :vector (:kind leaf)))) [leaf t/never]
+      (and (= "clojure.lang.Indexed" class-name) (= :vector (:kind leaf))) [leaf t/never]
+      ;; Only rule out extra interfaces for known implementations. A user
+      ;; collection can implement several interfaces at the same time.
+      (and (collection-interfaces class-name)
+           (or (standard-collection-kind leaf) (known-function? leaf)
+               (and (= :seq (:kind leaf)) (:plain-map? (:entry-map leaf)))
+               (t/cell-classes (:t leaf)) (:delay-result leaf))) [t/never leaf]
       (and actual (or (= :lit (:t leaf)) (::t/exact-jvm-class (meta leaf))
                       (and (.isArray actual) (not (.isArray expected)))
                       (disjoint-guard-classes? actual expected))) [t/never leaf]
@@ -568,10 +718,14 @@
       (= head 'clojure.core/int?) (fixed-integer-parts leaf)
       range (fixed-integer-range-parts leaf range)
       (#{:lit :nil} (:t leaf)) (if (predicate (:val leaf)) [leaf t/never] [t/never leaf])
+      ;; The collection interface is independent of the element contract.
+      (or (and (= kind :vector) (= :coll (:t leaf)) (= :vector (:kind leaf)))
+          (and (= kind :map) (= :map (:t leaf)))) [leaf t/never]
+      (known-function? leaf) [t/never leaf]
       (proves? env leaf target) [leaf t/never]
       (and (= :class (:t leaf)) (t/prim-interface kind)
            (= t/never (first (class-split env leaf (t/prim-interface kind))))) [t/never leaf]
-      (and (= :class (:t leaf)) (#{:string :keyword :symbol :boolean} kind))
+      (and (= :class (:t leaf)) (#{:string :keyword :symbol :boolean :number} kind))
       (class-split env leaf (t/prim->class kind))
       (definitely-disjoint? leaf target) [t/never leaf]
       :else [target leaf])))
@@ -585,11 +739,13 @@
    'rational? (conj integer-classes BigDecimal clojure.lang.Ratio)})
 
 (defn- excludes-number-kind? [predicate leaf]
-  (when-let [^Class actual (guard-input-class leaf)]
-    (every? (fn [^Class target]
-              (and (not (.isAssignableFrom target actual))
-                   (disjoint-guard-classes? actual target)))
-            (numeric-classes predicate))))
+  (or (known-function? leaf) (standard-collection-kind leaf)
+      (when-let [^Class actual (guard-input-class leaf)]
+        (or (.isArray actual)
+            (every? (fn [^Class target]
+                      (and (not (.isAssignableFrom target actual))
+                           (disjoint-guard-classes? actual target)))
+                    (numeric-classes predicate))))))
 
 (defn- exact-number-parts [env predicate leaf]
   (let [target (t/builtin-predicate-type predicate)]
@@ -630,7 +786,7 @@
         double-only? (= 'double? head)
         target (t/builtin-predicate-type head)]
     (cond
-      (= :nil (:t leaf)) rejected
+      (or (= :nil (:t leaf)) (standard-collection-kind leaf)) rejected
       (and (= :lit (:t leaf)) (not (:ambiguous-number-box? leaf)))
       (if ((if double-only? double? float?) (:val leaf)) accepted rejected)
       (= boxed "java.lang.Double") accepted
@@ -659,6 +815,10 @@
                                      t/never
                                      leaf)]
       (and (= :prim (:t leaf)) (not (t/sub? env target leaf))) [t/never leaf]
+      (and (or (keyword? value) (string? value) (boolean? value))
+           (or (#{:map :map-of :coll :fn} (:t leaf))
+               (= :mismatch (:status (t/sub-result env target (or (:upper-bound leaf) leaf))))))
+      [t/never leaf]
       :else [target leaf])))
 
 (defn boolean-identity-parts [env value leaf]
@@ -789,6 +949,7 @@
     :boolean-identity (boolean-identity-parts env value leaf)
     :predicate (predicate-split env leaf (predicates value) value)
     :qualification (qualification-parts env value leaf)
+    :seqable (seqable-parts leaf)
     :namespace (namespace-parts env leaf)
     :namespace-equal (namespace-equality-parts value leaf)
     :blank (blank-parts leaf)
@@ -798,6 +959,7 @@
     :count-equal (mapv #(or % t/never) (count-parts value leaf))
     :floating-kind (floating-kind-parts value leaf)
     :numeric-sign (numeric-sign-parts value leaf)
+    :fixed-range (fixed-integer-range-parts leaf value)
     :integer (integer-parts env leaf)
     :floating (floating-parts env value leaf)
     :exact-number (exact-number-parts env value leaf)
@@ -805,6 +967,42 @@
             (if (evidence-type? env expected)
               [(if (proves? env leaf expected) leaf expected) leaf]
               [leaf leaf]))))
+
+(defn- keys-parts [env member {:keys [required fields extra-plan]} split]
+  ;; A complete row proves absence. Open rows may contain additional
+  ;; registered keys, so success alone cannot rule out failure.
+  (let [shape (if (= :map (:t member)) member {:t :map :req {} :opt {}})
+        closed? (:complete-keys? shape)
+        extra (filter #(and (qualified-keyword? %) (not (contains? fields %)))
+                      (concat (keys (:req shape)) (keys (:opt shape))))]
+    (loop [pending (seq (concat (keys fields) extra)) row shape failures (if closed? [] [member])]
+      (if-let [k (first pending)]
+        (let [present? (contains? (:req row) k)
+              must? (or present? (contains? required k))
+              value (if present? (get-in row [:req k])
+                        (get-in row [:opt k] (if closed? t/never t/unknown)))
+              plan (or (get fields k)
+                       (if extra-plan (extra-plan k)
+                           (when (or (get-in env [:specs k]) (seq (:spec-mutations env)))
+                             [:opaque])))
+              actual (or (::t/recovered-key-value (meta value)) value)
+              [pass fail] (if plan (split plan actual) [value t/never])]
+          (if (and must? (= t/never pass))
+            [t/never member]
+            (recur (next pending)
+                   (cond
+                     (= t/never pass) (t/dissoc-map-field row k true)
+                     must? (t/assoc-map-field row k pass)
+                     :else (assoc-in row [:opt k] pass))
+                   (cond-> failures
+                     (and closed? must? (not present?)) (conj (t/dissoc-map-field row k true))
+                     (and closed? (not= t/never fail)) (conj (t/assoc-map-field row k fail))))))
+        [row (apply t/union failures)]))))
+
+(defmulti split-collection-spec
+  "Collection operations live in the checker. Guard summaries store only data
+  and the split callback shares the enclosing guard's recursion budget."
+  (fn [plan _env _member _split] (first plan)))
 
 (defn- split-plan [env plan input]
   (let [budget (volatile! 256)]
@@ -819,7 +1017,19 @@
                                     (assoc member :items narrowed :of (apply t/union narrowed)))))
                         parts))
                 [member member]))
-            (run [[op a b c] ty active]
+            (tuple-parts [member plans active]
+              (let [n (count plans)]
+                (if (and (= :vector (:kind member)) (= [n n] (length/bounds member)))
+                  (let [items (or (:items member)
+                                  (mapv #(get (:prefix-items member) % (:of member)) (range n)))
+                        tuple (-> member (dissoc :prefix-items) (assoc :items items))]
+                    (loop [index 0 live tuple rejected []]
+                      (if (or (= index n) (= t/never live))
+                        [live (apply t/union rejected)]
+                        (let [[pass fail] (position-parts live index (nth plans index) active)]
+                          (recur (inc index) pass (cond-> rejected (not= t/never fail) (conj fail)))))))
+                  [member member])))
+            (run [[op a b c :as plan] ty active]
               (cond
                 (= t/never ty) [ty ty]
                 (neg? (vswap! budget dec)) [ty ty]
@@ -852,6 +1062,10 @@
                                           (cond
                                             (= t/never member) [t/never t/never]
                                             (= :position op) (position-parts member a b active)
+                                            (= :tuple-items op) (tuple-parts member a active)
+                                            (= :spec-keys op) (keys-parts env member a #(run %1 %2 active))
+                                            (#{:spec-coll :spec-map} op)
+                                            (split-collection-spec plan env member #(run %1 %2 active))
                                             :else (atoms env [op a] member)))
                                         members)]
                         [(apply t/union (map first parts)) (apply t/union (map second parts))]))))))]

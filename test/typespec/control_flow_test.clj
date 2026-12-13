@@ -418,6 +418,21 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest sequential-marker-survives-repeated-tests-and-spec-validation
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(defn direct [x] (when (sequential? x) (if (sequential? x) 0 (inc \"bad\"))))
+(defn via-class [x] (when (instance? clojure.lang.Sequential x) (if (sequential? x) 0 (inc \"bad\"))))
+(defn via-spec [x] (when (s/valid? sequential? x) (if (sequential? x) 0 (inc \"bad\"))))
+(defn validate [x] (when (sequential? x) (if (s/valid? sequential? x) 0 (inc \"bad\"))))
+(defn conform [x] (when (sequential? x) (if (s/invalid? (s/conform sequential? x)) (inc \"bad\") 0)))
+(defn size [x] (when (s/valid? sequential? x) (count x)))
+(defn may-lack-count [x] (when (sequential? x) (if (counted? x) 0 (inc \"reachable\"))))
+(defn may-lack-seq [x] (when (sequential? x) (if (seqable? x) 0 (inc \"reachable\"))))"
+                   {:strict-nil true})]
+    (is (= [[7 "TSP210-01"] [8 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
 (deftest sequential-guards-preserve-tuple-positions
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::column (s/or :keyword keyword? :symbol symbol? :aliased (s/tuple any? keyword?)))

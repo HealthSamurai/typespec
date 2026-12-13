@@ -203,6 +203,19 @@
       (is (nil? (::cancellation/canceled malformed)))
       (is (= 129 (:row malformed))))))
 
+(deftest standard-uuid-literals-do-not-invoke-data-readers
+  (let [source "#uuid \"00000000-0000-0000-0000-000000000000\"
+                #uuid \"bad\" #uuid 42 #uuid (inc \"hidden\")
+                #custom/uuid \"00000000-0000-0000-0000-000000000000\""
+        fail (fn [_] (throw (AssertionError. "unexpected data reader")))
+        file (binding [*data-readers* {'uuid fail 'custom/uuid fail}]
+               (parse/parse-string "uuid.clj" source))
+        forms (:forms file)]
+    (is (= [:uuid :opaque :opaque :opaque :opaque] (mapv :op forms)))
+    (is (= (java.util.UUID. 0 0) (parse/node->data (first forms))))
+    (is (= 1 (get-in forms [0 :pos :col])))
+    (is (empty? (:diagnostics (check/check-files [file] {}))))))
+
 (deftest tagged-literals-stay-opaque
   (let [source "(vector #js [(inc \"inside\")] #inst \"2020-01-01\" #sql/inline \"SELECT 1\" (inc \"bad\"))"
         file (parse/parse-string "tagged.cljc" source)

@@ -702,13 +702,15 @@
 (invalid? ::sp/invalid)
 (invalid? :other)
 (invalid? [:text \"hello\"])
-(sp/conform (identity ::alias) 10)")]
+(sp/conform (identity ::alias) 10)
+(defn parse-value [x]
+(sp/conform ::alias x))")]
     (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
-    (let [[named inline] (mapv #(main/type-at r "conformed.clj" % 1) [5 6])]
-      (is (= named inline))
-      (is (str/includes? named "(s/tuple :text string?)"))
-      (is (str/includes? named "(s/tuple :amount int?)"))
-      (is (str/includes? named ":clojure.spec.alpha/invalid")))
+    (let [[named inline raw] (mapv #(main/type-at r "conformed.clj" % 1) [5 6 12])]
+      (is (= "(s/tuple :amount 10)" named inline))
+      (is (str/includes? raw "(s/tuple :text string?)"))
+      (is (str/includes? raw "(s/tuple :amount int?)"))
+      (is (str/includes? raw ":clojure.spec.alpha/invalid")))
     (is (= ["true" "false" "false" "t/unknown"]
            (mapv #(main/type-at r "conformed.clj" % 1) [7 8 9 10])))))
 

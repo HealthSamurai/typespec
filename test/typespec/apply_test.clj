@@ -423,7 +423,7 @@
 (apply subs (list* \"text\" [\"bad\"]))
 (list* :key false)
 (list*)")]
-    (is (= ["string?" "string?" "[:string {:min 10, :max 10}]" "nil?" ":key"]
+    (is (= ["string?" "string?" "\":a:b:c:d:e\"" "nil?" ":key"]
            (mapv #(type-at r %) [2 3 4 5 6])))
     (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
@@ -572,7 +572,7 @@
 (inc (apply identity [\"bad\"]))
 (identity)
 (apply identity [1 2])")]
-    (is (= ["\"text\"" "nil?" "string?" "42" ":local"] (mapv #(type-at r %) [2 3 4 5 6])))
+    (is (= ["\"text\"" "nil?" "\"text\"" "42" ":local"] (mapv #(type-at r %) [2 3 4 5 6])))
     (is (= [[7 "TSP2345"] [8 "TSP2554"] [9 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= "text" (apply identity ["text"])))

@@ -117,7 +117,13 @@
                                ;; The runtime expansion contains reader-generated symbols.
                                :fn-lit [{:op :opaque :pos pos}]
                                (reader-error! (npos x) "Spliced reader conditional must produce a list or vector"))})))
-      {:op :opaque :pos (npos x)})))
+      ;; Recognize the standard UUID syntax without dispatching to data readers.
+      (or (when (and (= "uuid" marker) form (= :token (n/tag form)))
+            (let [value (convert form opts)]
+              (when (= :str (:op value))
+                (when-let [id (parse-uuid (:val value))]
+                  (syntax/token :uuid id (npos x))))))
+          {:op :opaque :pos (npos x)}))))
 
 (defn- template-node [node opts depth]
   (let [tag (n/tag node)
@@ -885,7 +891,7 @@
    (let [read-child #(node->data % positions?)]
      (case (:op n)
        :sym (cond-> (:val n) (seq (:meta n)) (vary-meta assoc ::source-meta true))
-       (:kw :str :num :bool :char) (:val n)
+       (:kw :str :num :bool :char :uuid) (:val n)
        :nil nil
        :list (let [form (apply list (map read-child (:children n)))]
                (if positions? (with-meta form {:typespec/pos (:pos n)}) form))

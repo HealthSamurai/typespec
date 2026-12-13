@@ -427,8 +427,8 @@
 
 (deftest core-functions-without-value-signatures-have-a-located-origin
   (let [source (str "(ns example)\n"
-                    "(defn aliased [] (let [f interleave] (partial f identity)))\n"
-                    "(defn composed [] (comp count clojure.core/cycle))\n"
+                    "(defn aliased [] (let [f pmap] (partial f identity)))\n"
+                    "(defn composed [] (comp count clojure.core/iteration))\n"
                     "(defn spread [] (partial tree-seq odd?))\n"
                     "(defn opaque [f] (partial f 1))\n"
                     "(defn unresolved [] (partial missing 1))")
@@ -440,6 +440,8 @@
                    "(defn ordered [] (comp count clojure.core/sort))\n"
                    "(defn spread [] (partial apply =))\n"
                    "(defn opaque {:t/sig '[[int? :-> int?] :-> any?]} [f] (partial f 1))\n"
+                   "(defn woven [] (let [f interleave] (partial f [1 2])))\n"
+                   "(defn cycled [] (comp first clojure.core/cycle))\n"
                    "(defn direct [^long x] (mapv inc [x]))")
         check (fn [text]
                 (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
@@ -448,10 +450,10 @@
         sites (mapv :unknown-origin diagnostics)]
     (is (= (repeat 5 "TSP210-01") (map :code diagnostics)))
     (is (= (concat (repeat 3 :missing-core-function-signature) [:untyped-parameter :unresolved-value]) (map :reason sites)))
-    (is (= ["clojure.core/interleave" "clojure.core/cycle" "clojure.core/tree-seq" "f" "missing"] (mapv :symbol sites)))
+    (is (= ["clojure.core/pmap" "clojure.core/iteration" "clojure.core/tree-seq" "f" "missing"] (mapv :symbol sites)))
     (is (= [2 3 4 5 6] (mapv #(get-in % [:pos :row]) sites)))
     (is (str/includes? (main/format-diagnostic (first diagnostics))
-                       "the checker lacks a signature for clojure.core/interleave as a function value"))
+                       "the checker lacks a signature for clojure.core/pmap as a function value"))
     (is (empty? (check typed)))))
 
 (deftest partial-results-retain-a-shared-unknown-origin
@@ -459,13 +461,13 @@
         source (str "(defn invoke [x] (odd? ((partial combine x) 1)))\n"
                     "(defn shared [x] (odd? ((partial combine x x))))\n"
                     "(defn different [x y] (odd? ((partial combine x y))))\n"
-                    "(defn chain [] (comp count (partial interleave identity)))\n"
+                    "(defn chain [] (comp count (partial pmap identity)))\n"
                     "(defn bound [f] (comp count (partial f 1)))")
         typed (str "(defn render {:t/sig '[int? :-> string?]} [x] (str x))\n"
                    (-> source
                        (str/replace "[x]" "[^long x]")
                        (str/replace "[x y]" "[^long x ^long y]")
-                       (str/replace "(partial interleave identity)" "(partial render 1)")
+                       (str/replace "(partial pmap identity)" "(partial render 1)")
                        (str/replace "bound [f]" "bound {:t/sig '[[int? :-> string?] :-> any?]} [f]")))
         check (fn [text]
                 (:diagnostics (check/check-files [(parse/parse-string "example.clj" (str header text))]
@@ -480,7 +482,7 @@
     (is (= ["x" "x" "x"] (symbols 4)))
     (is (apply = (origins 4)))
     (is (= [nil "x" "y"] (symbols 5)))
-    (is (= ["clojure.core/interleave" "clojure.core/interleave"] (symbols 6)))
+    (is (= ["clojure.core/pmap" "clojure.core/pmap"] (symbols 6)))
     (is (apply = (origins 6)))
     (is (= ["f" "f"] (symbols 7)))
     (is (apply = (origins 7)))
@@ -489,7 +491,7 @@
 
 (deftest unknown-source-var-values-and-calls-point-to-their-declarations
   (let [provider (str "(ns provider (:require [clojure.spec.alpha :as s]))\n"
-                      "(def opaque (memoize identity))\n"
+                      "(def opaque (var-get #'identity))\n"
                       "(def hierarchy (make-hierarchy))\n"
                       "(defmulti route identity :hierarchy #'hierarchy)\n"
                       "(defmethod route :default [x] x)")
@@ -500,7 +502,7 @@
                     "(defn direct [] (name (p/route :start)))\n"
                     "(defn direct-opaque [] (inc (p/opaque 1)))")
         typed (-> provider
-                  (str/replace "(def opaque (memoize identity))"
+                  (str/replace "(def opaque (var-get #'identity))"
                                "(defn opaque {:t/sig '[int? :-> int?]} [x] x)")
                   (str/replace "(defmethod"
                                "(s/fdef route :args (s/cat :x keyword?) :ret keyword?)\n(defmethod"))
@@ -676,16 +678,16 @@
 (deftest var-get-and-deref-retain-a-single-unknown-source
   (let [source (str "(ns example)\n"
                     "(declare late)\n"
-                    "(def opaque (memoize identity))\n"
-                    "(def other (memoize identity))\n"
+                    "(def opaque (var-get #'identity))\n"
+                    "(def other (var-get #'identity))\n"
                     "(defn via-get [] (inc (var-get #'late)))\n"
                     "(defn via-deref [] (inc @#'late))\n"
                     "(defn via-function [] (partial (var-get #'opaque) 1))\n"
                     "(defn ambiguous [p] (partial (var-get (if p #'opaque #'other)) 1))")
         typed (-> source
                   (str/replace "(declare late)" "(def late 41)")
-                  (str/replace "(def opaque (memoize identity))" "(defn opaque {:t/sig '[int? :-> int?]} [x] x)")
-                  (str/replace "(def other (memoize identity))" "(defn other {:t/sig '[int? :-> int?]} [x] x)"))
+                  (str/replace "(def opaque (var-get #'identity))" "(defn opaque {:t/sig '[int? :-> int?]} [x] x)")
+                  (str/replace "(def other (var-get #'identity))" "(defn other {:t/sig '[int? :-> int?]} [x] x)"))
         check (fn [text]
                 (:diagnostics (check/check-files [(parse/parse-string "example.clj" text)]
                                                  {::check/diagnostics-only true :strict-nil true})))

@@ -515,7 +515,7 @@
         result (check/check-files [(parse/parse-string "positional.clj" source)] {:strict true})]
     (is (= [[11 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["string?" "int?" ":early" ":seed" "t/never"]
+    (is (= ["[:string {:min 1, :max 1}]" "4" ":early" ":seed" "t/never"]
            (mapv #(main/type-at result "positional.clj" % 1) [2 4 7 9 13])))
     (is (re-find #":missing" (main/type-at result "positional.clj" 12 1))))
   (doseq [operator '[clojure.core/transduce clojure.core/completing clojure.core/identity]]
@@ -633,7 +633,7 @@
   (transduce (drop n) (completing (fn [_ x] (inc x))) 0 [:skip \"skip\" 10]))"
         result (check/check-files [(parse/parse-string "offsets.clj" source)] {:strict true})]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= [":second" "int?" "int?" "2" ":b"]
+    (is (= [":second" "11" "3" "2" ":b"]
            (mapv #(main/type-at result "offsets.clj" % 1) [2 3 4 5 7]))))
   (is (= [[:first :second] [:third] [:first :third]]
          (mapv #(into [] % [:first :second :third]) [(take 1.5) (drop 3/2) (take-nth -2)]))))
@@ -658,7 +658,7 @@
 (transduce (comp (partition-all 2) (map second)) + 0 [1 2 3 4])"
         result (check/check-files [(parse/parse-string "grouped.clj" source)] {:strict true :strict-nil true})]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= ["int?" "\"last\"" "false" "1" "(s/int-in 1 3)" ":done"]
+    (is (= ["5" "\"last\"" "false" "1" "(s/int-in 1 3)" ":done"]
            (mapv #(main/type-at result "grouped.clj" % 1) [2 5 8 10 12 14]))))
   (is (= 5 (transduce (partition-all 2)
                       (completing (fn [acc [item]] (if (keyword? item) (inc acc) (count acc))))
@@ -680,7 +680,7 @@
            :empty [[\"stop\" :unvisited] [:also-unvisited]])"
         result (check/check-files [(parse/parse-string "flattened.clj" source)] {:strict true})]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= ["int?" "\"last\"" "\"b\"" "\"stop\""]
+    (is (= ["9" "\"last\"" "\"b\"" "\"stop\""]
            (mapv #(main/type-at result "flattened.clj" % 1) [2 5 7 9]))))
   (is (= 9 (transduce cat
                       (completing (fn [acc x] (if (string? x) (count acc) (+ acc x))))
@@ -790,7 +790,7 @@
         result (check/check-files [(parse/parse-string "mapped.clj" source)] {:strict true})]
     (is (= [[13 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["int?" "int?" "0" "1" "true"]
+    (is (= ["8" "8" "0" "1" "true"]
            (mapv #(main/type-at result "mapped.clj" % 1) [2 5 8 10 14]))))
   (let [source (parse/parse-string "rebound.clj" "(ns rebound)
 (with-redefs [clojure.core/volatile! (fn [_] (clojure.lang.Volatile. 41))] nil)
@@ -827,7 +827,7 @@
            (completing (fn [_ item] item)) :seed [1 :skip 2])"
         result (check/check-files [(parse/parse-string "filtered.clj" source)] {:strict true})]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= ["int?" "1" "3" ":seed" "2" "(t/or :seed int? keyword?)"]
+    (is (= ["8" "1" "3" ":seed" "2" "(t/or :seed int? keyword?)"]
            (mapv #(main/type-at result "filtered.clj" % 1) [2 5 7 9 13 15])))
     (is (= "(t/or :seed int?)" (main/type-at result "filtered.clj" 12 3)))
     (is (= 1 (get-in result [:trust :cast]))))
@@ -852,7 +852,7 @@
         result (check/check-files [(parse/parse-string "indexed.clj" source)] {:strict true})]
     (is (= [[8 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["int?" "4" "int?"] (mapv #(main/type-at result "indexed.clj" % 1) [2 4 6]))))
+    (is (= ["43" "4" "43"] (mapv #(main/type-at result "indexed.clj" % 1) [2 4 6]))))
   (is (= [4 43] (transduce (map-indexed (fn [i x] (if (zero? i) (count x) (inc x))))
                           (completing conj) [] ["name" 42])))
   (is (= [4] (transduce (keep-indexed (fn [i x] (when (zero? i) (count x))))
@@ -941,7 +941,7 @@
            (completing (fn [_ x] x)) :empty [1 :skip 2])"
         result (check/check-files [(parse/parse-string "kept.clj" source)] {:strict true})]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= ["int?" "3" "1" ":empty" "(t/or :empty int?)"]
+    (is (= ["8" "3" "1" ":empty" "(t/or :empty int?)"]
            (mapv #(main/type-at result "kept.clj" % 1) [2 5 7 9 13])))
     (is (= "(t/or :empty int?)" (main/type-at result "kept.clj" 12 3)))
     (is (= 1 (get-in result [:trust :cast]))))
@@ -1313,7 +1313,7 @@
     (is (= [[9 "TSP2345"] [10 "TSP2554"] [11 "TSP2554"] [12 "TSP2554"] [13 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
-    (is (= ["(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"
+    (is (= ["(s/coll-of [:string {:min 1}] :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of string? :kind vector? :max-count 2)"
             "(s/coll-of keyword? :kind vector?)"
             "(s/coll-of string? :kind vector? :min-count 1 :max-count 1)"]
@@ -2214,7 +2214,7 @@
         result (check/check-files [source] {:strict true})]
     (is (= [[7 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["\"first\"" "\"last\"" ":end" "int?"]
+    (is (= ["\"first\"" "\"last\"" ":end" "43"]
            (mapv #(main/type-at result "mapped-rows.clj" % 1) [2 3 4 5]))))
   (is (= [4 43] (vec (sequence (map (fn [flag value] (if flag (inc value) (count value))))
                                [false true] ["name" 42 :unused])))))
@@ -3071,7 +3071,7 @@
   :ret (s/coll-of string? :kind seq? :min-count 1 :max-count 3))
 (defn labels [xs] (map-indexed (fn [i [label n]] (str (+ i n) (str/upper-case label))) xs))")]
     (is (empty? (codes result)) (pr-str (:diagnostics result)))
-    (is (= ["(s/coll-of string? :kind seq? :min-count 1 :max-count 1)"
+    (is (= ["(s/coll-of [:string {:min 1}] :kind seq? :min-count 1 :max-count 1)"
             "(s/coll-of [:string {:min 4, :max 4}] :kind vector? :min-count 1 :max-count 1)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
@@ -3145,7 +3145,7 @@
         result (check/check-files [(parse/parse-string "ordered.clj" source)] {:strict true})]
     (is (= [[5 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["int?" "int?" ":done" "string?" "t/unknown" ":done" ":done"]
+    (is (= ["4" "4" ":done" "string?" "t/unknown" ":done" ":done"]
            (mapv (fn [[row col]] (main/type-at result "ordered.clj" row col))
                  [[2 1] [3 1] [4 1] [6 1] [8 3] [10 3] [13 1]])))
     (is (= (t/union (t/lit "abc") (t/lit 3))
@@ -3466,10 +3466,10 @@
 (defn finish-unknown {:t/sig '[clojure.lang.ITransientCollection :-> t/unknown]} [source]
   (persistent! source))"
         result (check/check-files [(parse/parse-string "builders.clj" source)] {:strict true})]
-    (is (= [[9 "TSP2345"] [10 "TSP2345"]]
+    (is (= [[9 "TSP2345"] [10 "TSP2345"] [12 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["map?" "map?" ":local" "t/unknown" "t/unknown"]
+    (is (= ["map?" "map?" ":local" "t/never" "t/unknown"]
            (mapv (fn [[row col]] (main/type-at result "builders.clj" row col))
                  [[3 3] [7 1] [11 1] [12 1] [14 3]]))))
   (let [source (parse/parse-string "rebound.clj" "(ns rebound)
@@ -3477,6 +3477,7 @@
   (let [put! clojure.core/assoc!] (put! (transient {}) :a 1)))")
         result (check/check-files [source] {})]
     (is (= "t/unknown" (main/type-at result "rebound.clj" 2 1))))
+  (is (thrown? ClassCastException (transient (sorted-map :a 1))))
   (is (= {:a 1 :b 2} (persistent! (reduce-kv assoc! (transient {:a 1}) {:b 2}))))
   (is (thrown? ClassCastException (assoc! {} :a 1))))
 
@@ -3518,7 +3519,7 @@
     (is (= [[6 "TSP2345"] [7 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["int?" "int?" ":seed" ":seed" "t/never"]
+    (is (= ["int?" "3" ":seed" ":seed" "t/never"]
            (mapv #(main/type-at result "client.clj" % 1) [2 3 4 5 8]))))
   (let [read-entries (fn [acc k v] (conj acc [k v]))]
     (is (= [] (reduce-kv read-entries [] "")))
@@ -3560,7 +3561,7 @@
     (is (= [[8 "TSP2345"] [9 "TSP2345"] [10 "TSP2554"] [11 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["(s/coll-of string? :kind vector? :min-count 1)" "int?" "int?"]
+    (is (= ["(s/coll-of [:string {:min 1}] :kind vector? :min-count 1)" "4" "int?"]
            (mapv #(main/type-at result "callbacks.clj" % 1) [5 6 7])))))
 
 (deftest reduce-kv-follows-persistent-vector-positions
@@ -3575,7 +3576,7 @@
         result (check/check-files [(parse/parse-string "indexed.clj" source)] {:strict true})]
     (is (= [[4 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["int?" ":done" ":first" "true" "int?"]
+    (is (= ["8" ":done" ":first" "true" "int?"]
            (mapv (fn [[row col]] (main/type-at result "indexed.clj" row col))
                  [[2 1] [3 1] [5 1] [6 1] [8 3]]))))
   (doseq [operator '[clojure.core/reduce-kv clojure.core.protocols/kv-reduce clojure.core/assoc]]

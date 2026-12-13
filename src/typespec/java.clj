@@ -108,6 +108,39 @@
           arguments (.getAnnotatedActualTypeArguments ^AnnotatedParameterizedType annotated))
     arguments))
 
+(def ^:private temporal-factories
+  ;; Each listed overload requires non-null reference inputs and returns a
+  ;; non-null value on success. Keep these separate from return-only contracts.
+  (let [parsers #{["java.lang.CharSequence"] ["java.lang.CharSequence" "java.time.format.DateTimeFormatter"]}
+        clocks #{[] ["java.time.Clock"] ["java.time.ZoneId"]}
+        instant #{["java.time.Instant" "java.time.ZoneId"]}]
+    {java.time.LocalDate
+     {"now" clocks "parse" parsers "ofInstant" instant
+      "of" #{["int" "int" "int"] ["int" "java.time.Month" "int"]}
+      "ofYearDay" #{["int" "int"]} "ofEpochDay" #{["long"]}}
+     java.time.LocalTime
+     {"now" clocks "parse" parsers "ofInstant" instant
+      "of" #{["int" "int"] ["int" "int" "int"] ["int" "int" "int" "int"]}
+      "ofSecondOfDay" #{["long"]} "ofNanoOfDay" #{["long"]}}
+     java.time.LocalDateTime
+     {"now" clocks "parse" parsers "ofInstant" instant
+      "of" (into #{["java.time.LocalDate" "java.time.LocalTime"]}
+                 (for [month ["int" "java.time.Month"] extra (range 3)]
+                   (into ["int" month "int" "int" "int"] (repeat extra "int"))))
+      "ofEpochSecond" #{["long" "int" "java.time.ZoneOffset"]}}
+     java.time.Instant
+     {"now" #{[] ["java.time.Clock"]} "parse" #{["java.lang.CharSequence"]}
+      "ofEpochSecond" #{["long"] ["long" "long"]} "ofEpochMilli" #{["long"]}}
+     java.time.ZoneOffset
+     {"of" #{["java.lang.String"]} "ofHours" #{["int"]} "ofHoursMinutes" #{["int" "int"]}
+      "ofHoursMinutesSeconds" #{["int" "int" "int"]} "ofTotalSeconds" #{["int"]}}
+     java.time.Period
+     {"parse" #{["java.lang.CharSequence"]} "of" #{["int" "int" "int"]}
+      "ofYears" #{["int"]} "ofMonths" #{["int"]} "ofWeeks" #{["int"]} "ofDays" #{["int"]}}
+     java.time.Duration
+     {"parse" #{["java.lang.CharSequence"]} "of" #{["long" "java.time.temporal.TemporalUnit"]}
+      "ofNanos" #{["long"]}}}))
+
 (def ^:private non-null-library-methods
   {clojure.lang.BigInt
    {"fromBigInteger" #{["java.math.BigInteger"]} "fromLong" #{["long"]}}
@@ -162,8 +195,7 @@
     "fixed" #{["java.time.Instant" "java.time.ZoneId"]}
     "instant" #{[]}}
    java.time.Instant
-   {"now" #{[] ["java.time.Clock"]}
-    "from" #{["java.time.temporal.TemporalAccessor"]}
+   {"from" #{["java.time.temporal.TemporalAccessor"]}
     "atZone" #{["java.time.ZoneId"]}
     "atOffset" #{["java.time.ZoneOffset"]}
     "plus" #{["java.time.temporal.TemporalAmount"] ["long" "java.time.temporal.TemporalUnit"]}
@@ -175,10 +207,10 @@
    java.sql.Timestamp
    {"toInstant" #{[]}}
    java.time.LocalDateTime
-   {"parse" #{["java.lang.CharSequence"] ["java.lang.CharSequence" "java.time.format.DateTimeFormatter"]}
-    "atZone" #{["java.time.ZoneId"]}}
+   {"atZone" #{["java.time.ZoneId"]}}
    java.time.LocalDate
-   {"now" #{[] ["java.time.Clock"] ["java.time.ZoneId"]}
+   {"plusYears" #{["long"]} "plusMonths" #{["long"]} "plusWeeks" #{["long"]} "plusDays" #{["long"]}
+    "minusYears" #{["long"]} "minusMonths" #{["long"]} "minusWeeks" #{["long"]} "minusDays" #{["long"]}
     "atStartOfDay" #{[] ["java.time.ZoneId"]}
     "getDayOfWeek" #{[]}
     "getMonth" #{[]}}
@@ -311,8 +343,12 @@
           parameter-marked? (if (record-equals? method (:params signature)) (delay false) marked?)
           annotated-return (when (and method (not (.isPrimitive (.getReturnType method))))
                              (.getAnnotatedReturnType method))
+          temporal? (and method
+                         (when-let [factories (get temporal-factories (.getDeclaringClass method))]
+                           (contains? (get factories (.getName method)) (:params signature))))
           return-nullness (when annotated-return
                             (or (generics/type-use-nullness annotated-return marked?)
+                                (when temporal? :non-null)
                                 (when-let [methods (get non-null-library-methods (.getDeclaringClass method))]
                                   (when (contains? (get methods (.getName method)) (:params signature))
                                     :non-null))))
@@ -327,7 +363,9 @@
                                (:map-classes signature) arguments-nullness))
           annotated-params (.getAnnotatedParameterTypes executable)
           parameter-nullness (when (= (count annotated-params) (count (:params signature)))
-                               (mapv #(generics/type-use-nullness % parameter-marked?) annotated-params))]
+                               (mapv #(or (generics/type-use-nullness % parameter-marked?)
+                                          (when temporal? :non-null))
+                                     annotated-params))]
       (cond-> (dissoc signature :argument-nullness)
         (and method (= String (.getDeclaringClass method)) (= "subSequence" (.getName method))
              (= ["int" "int"] (:params signature)))
@@ -536,7 +574,16 @@
   ([cls proxy?] (:constructors (constructor-contracts cls proxy?))))
 
 (def ^:private jdk-non-null-fields
-  {java.time.format.DateTimeFormatter
+  {java.math.BigInteger #{"ZERO" "ONE" "TWO" "TEN"}
+   java.math.BigDecimal #{"ZERO" "ONE" "TWO" "TEN"}
+   java.time.LocalDate #{"MIN" "MAX" "EPOCH"}
+   java.time.LocalTime #{"MIN" "MAX" "MIDNIGHT" "NOON"}
+   java.time.LocalDateTime #{"MIN" "MAX"}
+   java.time.Instant #{"MIN" "MAX" "EPOCH"}
+   java.time.ZoneOffset #{"MIN" "MAX" "UTC"}
+   java.time.Duration #{"ZERO" "MIN" "MAX"}
+   java.time.Period #{"ZERO"}
+   java.time.format.DateTimeFormatter
    #{"BASIC_ISO_DATE" "ISO_DATE" "ISO_DATE_TIME" "ISO_INSTANT" "ISO_LOCAL_DATE"
      "ISO_LOCAL_DATE_TIME" "ISO_LOCAL_TIME" "ISO_OFFSET_DATE" "ISO_OFFSET_DATE_TIME" "ISO_OFFSET_TIME"
      "ISO_ORDINAL_DATE" "ISO_TIME" "ISO_WEEK_DATE" "ISO_ZONED_DATE_TIME" "RFC_1123_DATE_TIME"}})

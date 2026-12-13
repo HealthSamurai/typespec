@@ -561,7 +561,7 @@
         (is (= ["TSP2345"] (mapv :code (:diagnostics edited))))
         (is (= "expected one JSON request object" (:error malformed)))
         (is (= "type-at requires file, line, and column" (:error bad-position)))
-        (is (= "int?" (:type disk)))
+        (is (= "2" (:type disk)))
         (is (= [saved buffer saved] (mapv second (filter #(= (str entry) (first %)) @calls))))
         (is (= 4 (count @calls)))
         (is (= saved (slurp entry)))
@@ -807,7 +807,7 @@
       (let [output (with-out-str (with-in-str input (#'main/serve! root nil {:incremental true})))
             [disk buffer incomplete check complete]
             (mapv #(json/read-str % :key-fn keyword) (str/split-lines output))]
-        (is (= ["int?" "[:string {:min 2, :max 2}]" nil]
+        (is (= ["2" "[:string {:min 2, :max 2}]" nil]
                (mapv :type [disk buffer incomplete])))
         (is (every? :partial [disk buffer incomplete]))
         (is (= (edits/text-sha unsaved) (:file_sha buffer) (:file_sha incomplete)))

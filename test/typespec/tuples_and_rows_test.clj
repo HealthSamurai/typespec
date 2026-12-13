@@ -148,7 +148,7 @@
 (update-keys {:source 2} inc)
 (update-keys 42 str)
 (update-keys {})")]
-    (is (= ["int?" "2" ":default" "(t/or \"missing\" string?)"]
+    (is (= ["3" "2" ":default" "(t/or \"missing\" string?)"]
            (mapv #(type-at r %) [2 3 4 5])))
     (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"] [9 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
@@ -165,7 +165,7 @@
 (merge-with 42 {:n 2} {:n 3})
 (merge-with)
 (merge-with + false)")]
-    (is (= ["int?" "\"word\"" "\"word\"" "nil?" "nil?" "nil?"] (mapv #(type-at r %) [2 3 4 5 6 10])))
+    (is (= ["5" "\"word\"" "\"word\"" "nil?" "nil?" "nil?"] (mapv #(type-at r %) [2 3 4 5 6 10])))
     (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= {:n 5 :other "word"} (merge-with + {:n 2 :other "word"} {:n 3})))

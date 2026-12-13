@@ -1111,3 +1111,68 @@
     (is (= [[4 true] [5 true] [9 false] [10 false] [12 false] [14 false]]
            (mapv (juxt (comp :row :pos) (comp boolean :fixes)) issues)) (pr-str issues))
     (is (every? #(= "TSP7023" (:code %)) issues))))
+
+(deftest memfn-checks-java-dispatch-through-callbacks-and-partials
+  (let [source "(ns methods)
+((memfn ^String length) \"abc\")
+((clojure.core/memfn ^String indexOf ch) \"abc\" \"b\")
+(map (memfn ^String length) [\"abc\"])
+(let [f (memfn ^String substring start)] (f \"abc\" :bad))
+(apply (memfn ^String substring start) [\"abc\" :bad])
+((partial (memfn ^String substring start) \"abc\") :bad)
+(let [f (memfn ^String substring i)] ((partial f \"abc\") :bad))
+((memfn ^String substring receiver) \"abc\" 2)
+((memfn ^String indexOf ch) \"abc\" :bad)
+((memfn ^String length))
+((memfn ^String missing) \"abc\")
+((memfn ^String length) nil)
+(let [memfn (fn [x] x)] (memfn 42))
+(memfn)
+(memfn :length)
+(memfn ^String substring 1)"
+        r (check/check-files [(parse/parse-string "methods.clj" source)] {:strict-nil true})]
+    (is (= ["int" "int" "(s/coll-of int :kind seq? :min-count 1 :max-count 1)"
+            "(s/nilable String)" "int?"]
+           (mapv #(main/type-at r "methods.clj" % 1) [2 3 4 9 14])))
+    (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"]
+            [10 "TSP2345"] [11 "TSP2554"] [12 "TSP2339"] [13 "TSP2531"]
+            [15 "TSP2554"] [16 "TSP2345"] [17 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= 3 ((memfn ^String length) "abc")))
+  (is (= "c" ((memfn ^String substring receiver) "abc" 2))))
+
+(deftest memfn-vars-recheck-the-method-at-call-sites
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(def cut (memfn ^String substring start))
+(def len (memfn ^String length))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/cut \"abc\" :bad)
+(a/len :bad)
+(a/len \"x\")
+(a/len nil)
+(a/len)
+((partial a/cut \"abc\") :bad)
+(map a/cut [\"x\"] [:bad])")
+        r (check/check-files [client api] {:strict-nil true})]
+    (is (= "int" (main/type-at r "client.clj" 4 1)))
+    (is (every? #(= "client.clj" (:file %)) (:diagnostics r)))
+    (is (= [[2 14 "TSP2345"] [3 8 "TSP2345"] [5 8 "TSP2531"] [6 1 "TSP2554"]
+            [7 24 "TSP2345"] [8 6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos) :code) (:diagnostics r)))))
+  (let [file (parse/parse-string "rebound.clj" "(ns rebound)
+(def len (memfn ^String length))
+(with-redefs [len (fn [_] :ok)] (len 2))")]
+    (is (empty? (:diagnostics (check/check-files [file] {}))))))
+
+(deftest memfn-reflection-hints-need-review-for-shared-receivers
+  (let [file (parse/parse-string "methods.clj" "(ns methods)
+(let [f (memfn length)] [(f \"a\") (f (StringBuilder.))])")
+        r (check/check-files [file] {})
+        ds (:diagnostics r)]
+    (is (= ["TSP7023" "TSP7023"] (mapv :code ds)))
+    (is (= #{"^String " "^StringBuilder "} (set (map #(get-in % [:fixes 0 :edits 0 :text]) ds))))
+    (doseq [d ds]
+      (is (= "review" (get-in d [:fixes 0 :risk])))
+      (is (= {:start [2 16] :end [2 16]} (get-in d [:fixes 0 :edits 0 :range])))
+      (is (not (re-find #"receiver__\d+" (:message d)))))))

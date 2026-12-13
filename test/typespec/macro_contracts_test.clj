@@ -129,7 +129,7 @@
         (pr-str diagnostics))
     (is (= "typespec.edn" (get-in (last diagnostics) [:related 0 :file])))
     (is (some #(contains? (set (:trust %)) :lint-as) (get-in result [:coverage :expressions])))
-    (is (= "int?" (main/type-at result "app.clj" 2 1)))))
+    (is (= "2" (main/type-at result "app.clj" 2 1)))))
 
 (deftest lint-as-rejects-cycles-and-keeps-configured-contract-precedence
   (let [file (parse/parse-string "app.clj" "(ns app (:require [dsl :as d]))

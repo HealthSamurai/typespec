@@ -12,7 +12,8 @@
    'clojure.core/pos-int? [:int pos-int?] 'clojure.core/nat-int? [:int nat-int?]
    'clojure.core/neg-int? [:int neg-int?]
    'clojure.core/map? [:map map?] 'clojure.core/vector? [:vector vector?]
-   'clojure.core/set? [:set set?] 'clojure.core/boolean? [:boolean boolean?]
+   'clojure.core/set? [:set set?] 'clojure.core/seq? [:seq seq?]
+   'clojure.core/boolean? [:boolean boolean?]
    'clojure.core/symbol? [:symbol symbol?]})
 
 (def exact-number-predicates
@@ -39,8 +40,18 @@
 
 (defn unary-type-test [head]
   (cond
+    (#{'clojure.core/pos? 'clojure.core/neg? 'clojure.core/zero?} head) [:numeric-sign (symbol (name head))]
+    (= 'clojure.core/NaN? head) [:floating-kind :nan]
+    (= 'clojure.core/infinite? head) [:floating-kind :infinite]
+    (= 'clojure.core/integer? head) [:integer]
+    (#{'clojure.core/double? 'clojure.core/float?} head) [:floating (symbol (name head))]
+    (and (= "clojure.core" (some-> head namespace)) (exact-number-predicates (symbol (name head))))
+    [:exact-number (symbol (name head))]
     (= 'clojure.core/some? head) [:nil false]
     (= 'clojure.core/nil? head) [:nil true]
+    (= 'clojure.core/bytes? head) [:class "[B"]
+    (= 'clojure.core/char? head) [:class "java.lang.Character"]
+    (= 'clojure.core/map-entry? head) [:class "java.util.Map$Entry"]
     (= 'clojure.core/coll? head) [:class "clojure.lang.IPersistentCollection"]
     (predicates head) [:predicate head]))
 
@@ -215,9 +226,6 @@
                               (and (= "clojure.core" (some-> head namespace))
                                    (t/qualification-target (symbol (name head))))
                               [:qualification (t/qualification-target (symbol (name head)))]
-                              (and (= "clojure.core" (some-> head namespace))
-                                   (exact-number-predicates (symbol (name head))))
-                              [:exact-number (symbol (name head))]
                               (callable? head) [:call head]
                               :else [:opaque]))
                         [:opaque])))))
@@ -255,7 +263,7 @@
 (defn useful? [plan]
   (reduce-plan (fn [_ node]
                  (if (and (vector? node) (#{:truth :nil :predicate :qualification :namespace :namespace-equal :blank :equal :count-equal
-                                            :numeric-sign :exact-number :key-equal :class :spec :call :boolean-identity}
+                                            :numeric-sign :floating-kind :exact-number :integer :floating :key-equal :class :spec :call :boolean-identity}
                                           (nth node 0 nil)))
                    (reduced true)
                    false))
@@ -326,6 +334,20 @@
     :coll (or kind :coll)
     nil))
 
+(defn- standard-collection-kind [type]
+  ;; Only concrete persistent implementations exclude other collection
+  ;; interfaces. An arbitrary user type may implement several of them.
+  (case (:jvm-class type)
+    ("clojure.lang.AMapEntry" "clojure.lang.MapEntry") (when (:map-entry? type) :vector)
+    ("clojure.lang.PersistentVector" "clojure.lang.APersistentVector$SubVector") :vector
+    ("clojure.lang.PersistentArrayMap" "clojure.lang.PersistentHashMap"
+     "clojure.lang.PersistentTreeMap") :map
+    ("clojure.lang.PersistentHashSet" "clojure.lang.PersistentTreeSet") :set
+    ("clojure.lang.PersistentList" "clojure.lang.PersistentList$EmptyList"
+     "clojure.lang.Cons" "clojure.lang.LazySeq" "clojure.lang.LongRange"
+     "clojure.lang.PersistentVector$ChunkedSeq") :seq
+    (when (and (= :map (:t type)) (or (:fresh type) (:plain-map? type)) (not (:record type))) :map)))
+
 (defn- definitely-disjoint? [a b]
   (let [scalars #{:string :keyword :symbol :boolean :number :int :double}
         numbers #{:number :int :double}
@@ -336,7 +358,9 @@
         left (value-kind a)
         right (value-kind b)]
     ;; A Number or BigInteger subclass can implement a collection interface.
-    (or (and (non-collection-scalar? a left) (collections right))
+    (or (and (or (numbers right) (#{:map :vector :set :seq} right))
+             (when-let [kind (standard-collection-kind a)] (not= right kind)))
+        (and (non-collection-scalar? a left) (collections right))
         (and (collections left) (non-collection-scalar? b right))
         (and (scalars left) (scalars right) (not= left right)
              (not (and (numbers left) (numbers right)))))))
@@ -345,7 +369,10 @@
 
 (defn- truth-split [leaf]
   (case (:t leaf)
-    (:any :unknown :rigid :var :ivar :all :class) [leaf leaf]
+    (:any :unknown :rigid :var :ivar :all :some :brand) [leaf leaf]
+    :class (let [^Class cls (t/load-class (:name leaf))]
+             (if (and cls (not (.isAssignableFrom cls Boolean)))
+               [leaf t/never] [leaf leaf]))
     :nil [t/never leaf]
     :lit (if (:val leaf) [leaf t/never] [t/never leaf])
     :prim (if (= :boolean (:name leaf)) [(t/lit true) (t/lit false)] [leaf t/never])
@@ -364,6 +391,7 @@
              (int? val) accepted
              :else rejected)
       :prim (cond
+              (#{"java.lang.Float" "java.lang.Double"} (or (:java-boxed-class leaf) (:name leaf))) rejected
               (or fixed-int? int-range) accepted
               (#{:int :number :inst} name) possible
               :else rejected)
@@ -395,6 +423,23 @@
                  (t/union (refine lower (min upper start))
                           (refine (max lower end) upper))])))))
 
+(defn floating-kind [n]
+  ;; Both predicates take a double. Even an exact decimal can overflow
+  ;; during this conversion.
+  (let [d (double n)]
+    (cond (Double/isNaN d) :nan (Double/isInfinite d) :infinite :else :finite)))
+
+(defn- floating-kind-parts [kind leaf]
+  (let [known (or (:floating-kind leaf)
+                  (when (and (= :lit (:t leaf)) (number? (:val leaf))
+                             (not (:ambiguous-number-box? leaf)))
+                    (floating-kind (:val leaf)))
+                  (when (or (:fixed-int? leaf) (:int-range leaf)) :finite))]
+    (cond
+      (= known kind) [leaf t/never]
+      known [t/never leaf]
+      :else [leaf leaf])))
+
 (defn numeric-sign-parts [sign leaf]
   (let [[predicate range] (case sign
                             zero? [zero? (t/fixed-int-range 0 1)]
@@ -403,33 +448,11 @@
     (cond
       (and (= :lit (:t leaf)) (number? (:val leaf)))
       (if (predicate (:val leaf)) [leaf t/never] [t/never leaf])
+      (:floating-sign leaf)
+      (if (= sign (:floating-sign leaf)) [leaf t/never] [t/never leaf])
       (or (:fixed-int? leaf) (:int-range leaf))
       (fixed-integer-range-parts leaf range)
       :else [leaf leaf])))
-
-(defn exact-number-parts [env predicate leaf]
-  (let [target (t/builtin-predicate-type predicate)]
-    (cond
-      (= t/never leaf) [leaf leaf]
-      (#{:lit :nil} (:t leaf))
-      (if ((exact-number-predicates predicate) (:val leaf)) [leaf t/never] [t/never leaf])
-      (proves? env leaf target) [leaf t/never]
-      (and (= :prim (:t leaf))
-           (or (#{:string :keyword :symbol :boolean :uuid :double} (:name leaf))
-               (and (= :int (:name leaf)) (not= 'rational? predicate))))
-      [t/never leaf]
-      :else [target leaf])))
-
-(defn- predicate-split [env leaf [kind predicate] head]
-  (let [target (t/prim kind)
-        range (t/fixed-integer-predicate-range (symbol (name head)))]
-    (cond
-      (= head 'clojure.core/int?) (fixed-integer-parts leaf)
-      range (fixed-integer-range-parts leaf range)
-      (#{:lit :nil} (:t leaf)) (if (predicate (:val leaf)) [leaf t/never] [t/never leaf])
-      (proves? env leaf target) [leaf t/never]
-      (definitely-disjoint? leaf target) [t/never leaf]
-      :else [target leaf])))
 
 (defn qualification-parts [env target leaf]
   (cond
@@ -496,6 +519,25 @@
            (and (not (.isArray expected)) (Modifier/isFinal (.getModifiers expected)))
            (not (or (.isArray actual) (.isArray expected) (.isInterface actual) (.isInterface expected))))))
 
+(def ^:private primitive-array-classes (set (vals t/primitive-array-casts)))
+
+(defn incompatible-class-test? [class-name leaf]
+  ;; A primitive array class has no subtypes. Object, Cloneable and
+  ;; Serializable can still refer to one, unlike a reference array.
+  (cond
+    (or (primitive-array-classes class-name) (= "java.lang.Character" class-name))
+    (case (:t leaf)
+      :class (when-let [^Class declared (t/load-class (:name leaf))]
+               (not (.isAssignableFrom (if (= Character/TYPE declared) Character declared)
+                                       (t/load-class class-name))))
+      :lit (not (and (= "java.lang.Character" class-name) (char? (:val leaf))))
+      (:coll :map :map-of :fn :atom) true
+      :prim (contains? t/prim->class (:name leaf))
+      false)
+    (primitive-array-classes (:name leaf))
+    (when-let [^Class target (t/load-class class-name)]
+      (not (.isAssignableFrom target (t/load-class (:name leaf)))))))
+
 (defn- class-split [env leaf class-name]
   (let [target (t/class-type class-name)
         ^Class expected (t/load-class class-name)
@@ -503,14 +545,108 @@
     (cond
       (= :nil (:t leaf)) [t/never leaf]
       (= "java.lang.Object" class-name) [leaf (if (vague-tags (:t leaf)) t/nil-t t/never)]
+      (incompatible-class-test? class-name leaf) [t/never leaf]
+      (and (= "java.util.Map$Entry" class-name) (standard-collection-kind leaf)
+           (not (:map-entry? leaf))) [t/never leaf]
+      (and (= "clojure.lang.IPersistentCollection" class-name)
+           (= :coll (:t leaf)) (= :vector (:kind leaf))) [leaf t/never]
       (and actual (.isAssignableFrom expected actual)) [leaf t/never]
-      (and actual (or (= :lit (:t leaf)) (disjoint-guard-classes? actual expected))) [t/never leaf]
+      (and actual (or (= :lit (:t leaf)) (::t/exact-jvm-class (meta leaf))
+                      (and (.isArray actual) (not (.isArray expected)))
+                      (disjoint-guard-classes? actual expected))) [t/never leaf]
       (and (or (= :class (:t leaf))
                 (= "clojure.lang.IPersistentCollection" class-name)
                 (#{:string :keyword :boolean :symbol} (:name target)))
            (proves? env leaf target)) [leaf t/never]
       (#{:coll :map :map-of} (:t leaf)) [leaf leaf]
       :else [target leaf])))
+
+(defn- predicate-split [env leaf [kind predicate] head]
+  (let [target (t/prim kind)
+        range (t/fixed-integer-predicate-range (symbol (name head)))]
+    (cond
+      (= head 'clojure.core/int?) (fixed-integer-parts leaf)
+      range (fixed-integer-range-parts leaf range)
+      (#{:lit :nil} (:t leaf)) (if (predicate (:val leaf)) [leaf t/never] [t/never leaf])
+      (proves? env leaf target) [leaf t/never]
+      (and (= :class (:t leaf)) (t/prim-interface kind)
+           (= t/never (first (class-split env leaf (t/prim-interface kind))))) [t/never leaf]
+      (and (= :class (:t leaf)) (#{:string :keyword :symbol :boolean} kind))
+      (class-split env leaf (t/prim->class kind))
+      (definitely-disjoint? leaf target) [t/never leaf]
+      :else [target leaf])))
+
+(def ^:private integer-classes [Byte Short Integer Long clojure.lang.BigInt BigInteger])
+
+(def ^:private numeric-classes
+  {'integer? integer-classes
+   'decimal? [BigDecimal]
+   'ratio? [clojure.lang.Ratio]
+   'rational? (conj integer-classes BigDecimal clojure.lang.Ratio)})
+
+(defn- excludes-number-kind? [predicate leaf]
+  (when-let [^Class actual (guard-input-class leaf)]
+    (every? (fn [^Class target]
+              (and (not (.isAssignableFrom target actual))
+                   (disjoint-guard-classes? actual target)))
+            (numeric-classes predicate))))
+
+(defn- exact-number-parts [env predicate leaf]
+  (let [target (t/builtin-predicate-type predicate)]
+    (cond
+      (= t/never leaf) [leaf leaf]
+      (#{:lit :nil} (:t leaf))
+      (if ((exact-number-predicates predicate) (:val leaf)) [leaf t/never] [t/never leaf])
+      (proves? env leaf target) [leaf t/never]
+      (excludes-number-kind? predicate leaf) [t/never leaf]
+      (and (= :prim (:t leaf))
+           (or (#{:string :keyword :symbol :boolean :uuid :double} (:name leaf))
+               (and (= :int (:name leaf)) (not= 'rational? predicate))))
+      [t/never leaf]
+      :else [target leaf])))
+
+(defn integer-parts [env leaf]
+  (let [tag (:t leaf)]
+    (cond
+      (= :never tag) [t/never t/never]
+      (#{:lit :nil} (:t leaf)) (if (integer? (:val leaf)) [leaf t/never] [t/never leaf])
+      (#{:unknown :any} tag) [t/integer-type leaf]
+      (and (#{:prim :class} tag)
+           (or (not= :class tag) (t/load-class (:name leaf)))
+           (t/sub? env leaf t/integer-type)) [leaf t/never]
+      (excludes-number-kind? 'integer? leaf) [t/never leaf]
+      (and (= :prim tag) (= :number (:name leaf))) [t/integer-type leaf]
+      (or (= :atom tag)
+          (and (= :prim tag) (#{:string :keyword :symbol :boolean :double :uuid} (:name leaf))))
+      [t/never leaf]
+      ;; A BigInteger subclass can implement collection and callable interfaces.
+      :else [leaf leaf])))
+
+(defn- floating-parts [env head leaf]
+  ;; The same Float can come from a cast or from a nominal class.
+  (let [boxed (:java-boxed-class leaf)
+        accepted [leaf t/never]
+        rejected [t/never leaf]
+        double-only? (= 'double? head)
+        target (t/builtin-predicate-type head)]
+    (cond
+      (= :nil (:t leaf)) rejected
+      (and (= :lit (:t leaf)) (not (:ambiguous-number-box? leaf)))
+      (if ((if double-only? double? float?) (:val leaf)) accepted rejected)
+      (= boxed "java.lang.Double") accepted
+      (= boxed "java.lang.Float") (if double-only? rejected accepted)
+      (= :double (:name leaf)) accepted
+      (or (= :int (:name leaf)) (and (= :lit (:t leaf)) (not (float? (:val leaf))))) rejected
+      :else
+      (let [[d other] (class-split env leaf "java.lang.Double")]
+        (cond
+          (= t/never other) accepted
+          double-only? (if (= t/never d) rejected [target leaf])
+          :else (let [[f other] (class-split env other "java.lang.Float")]
+                  (cond
+                    (= t/never other) accepted
+                    (= t/never d f) rejected
+                    :else [target leaf])))))))
 
 (defn- literal-split [env leaf value]
   (let [target (literal-type value)
@@ -660,7 +796,10 @@
     :equal (literal-split env leaf value)
     :key-equal (keyword-field-split env leaf (:key value) (:value value))
     :count-equal (mapv #(or % t/never) (count-parts value leaf))
+    :floating-kind (floating-kind-parts value leaf)
     :numeric-sign (numeric-sign-parts value leaf)
+    :integer (integer-parts env leaf)
+    :floating (floating-parts env value leaf)
     :exact-number (exact-number-parts env value leaf)
     :spec (let [expected (t/runtime-spec-type env value)]
             (if (evidence-type? env expected)

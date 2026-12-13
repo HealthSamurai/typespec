@@ -1121,3 +1121,8 @@ p/ignored")
     (is (= [[8 "TSP2345"] [10 "TSP2345"] [13 "TSP2345"] [17 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest lazy-cat-does-not-initialize-a-var-at-load-time
+  (let [r (checked "(def xs (lazy-cat [] (do (def pending 1) [pending])))" "p/pending")]
+    (is (= [["consumer.clj" "TSP721-01"]]
+           (mapv (juxt :file :code) (:diagnostics r))))))

@@ -83,7 +83,7 @@ This file is generated from the card headers by `clojure -M:test --update`.
 | [F530](F530-java-generics-nullability.md) | Java generics и nullability | `implemented` | `implemented` | java | Clojure |
 | [F610](F610-macro-contracts.md) | Макросы и границы проверяемого кода | `implemented` | `implemented` | core | Typespec |
 | [F611](F611-conditional-threading.md) | Условные шаги cond-> и cond->> | `implemented` | `implemented` | core | Clojure |
-| [F612](F612-core-wrapper-bodies.md) | Проверка тел time, lazy-seq и future | `implemented` | `implemented` | core | Clojure |
+| [F612](F612-core-wrapper-bodies.md) | Проверка тел time, lazy-seq, lazy-cat и future | `implemented` | `implemented` | core | Clojure |
 | [F710](F710-externs-and-exports.md) | Контракты библиотек и экспорт интерфейсов | `implemented` | `implemented` | core | Typespec |
 | [F711](F711-external-declarations.md) | Внешние декларации для библиотек и core | `implemented` | `implemented` | modules | TypeScript |
 | [F720](F720-module-interfaces.md) | Интерфейсы ns и инкрементальная проверка | `implemented` | `implemented` | core | Typespec |

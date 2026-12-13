@@ -19,6 +19,10 @@
  clojure.core/transient  [t/unknown :-> t/unknown]
  clojure.core/assoc!     [clojure.lang.ITransientAssociative t/unknown t/unknown & t/unknown
                          :-> t/unknown]
+ clojure.core/pop!       [clojure.lang.ITransientVector :-> clojure.lang.ITransientVector]
+ clojure.core/dissoc!    [clojure.lang.ITransientMap t/unknown & t/unknown :-> clojure.lang.ITransientMap]
+ clojure.core/disj!      ([t/unknown :-> t/unknown]
+                          [clojure.lang.ITransientSet t/unknown & t/unknown :-> clojure.lang.ITransientSet])
  clojure.core/persistent! [clojure.lang.ITransientCollection :-> t/unknown]
  clojure.core/format     [string? & any? :-> string?]
  clojure.core/boolean    [any? :-> boolean?]
@@ -30,7 +34,7 @@
  clojure.core/short      [(t/or number? java.lang.Character) :-> int?]
  clojure.core/byte       [(t/or number? java.lang.Character) :-> int?]
  clojure.core/double     [number? :-> double?]
- clojure.core/float      [number? :-> number?]
+ clojure.core/float      [number? :-> java.lang.Float]
  clojure.core/char       [(t/or number? java.lang.Character) :-> java.lang.Character]
  clojure.core/bigint     [(t/or number? string? bytes?) :-> clojure.lang.BigInt]
  clojure.core/biginteger [(t/or number? string? bytes?) :-> java.math.BigInteger]
@@ -43,11 +47,32 @@
  clojure.core/unchecked-add ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
  clojure.core/unchecked-subtract ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
  clojure.core/unchecked-multiply ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
+ clojure.core/unchecked-inc-int [number? :-> int?]
+ clojure.core/unchecked-dec-int [number? :-> int?]
+ clojure.core/unchecked-negate-int [number? :-> int?]
+ clojure.core/unchecked-add-int [number? number? :-> int?]
+ clojure.core/unchecked-subtract-int [number? number? :-> int?]
+ clojure.core/unchecked-multiply-int [number? number? :-> int?]
+ clojure.core/unchecked-divide-int [number? number? :-> int?]
+ clojure.core/unchecked-remainder-int [number? number? :-> int?]
+ clojure.core/unchecked-byte [number? :-> int?]
+ clojure.core/unchecked-short [number? :-> int?]
+ clojure.core/unchecked-int [(t/or number? java.lang.Character) :-> int?]
+ clojure.core/unchecked-long [number? :-> int?]
+ clojure.core/unchecked-char [(t/or number? java.lang.Character) :-> java.lang.Character]
+ clojure.core/unchecked-float [number? :-> java.lang.Float]
+ clojure.core/unchecked-double [number? :-> double?]
  ;; Clojure 1.11+: Numbers/abs preserves integer inputs; ratios stay numeric.
  clojure.core/abs        ([int? :-> int?] [integer? :-> integer?] [number? :-> number?])
- clojure.core/+          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
+ clojure.core/+          ([:-> int?] [int? :-> int?] [integer? :-> integer?] [number? :-> number?]
+                          [nil? :-> nil?] [(s/nilable number?) :-> (s/nilable number?)]
+                          [int? int? & int? :-> int?] [integer? integer? & integer? :-> integer?]
+                          [number? number? & number? :-> number?])
  clojure.core/-          ([int? & int? :-> int?] [integer? & integer? :-> integer?] [number? & number? :-> number?])
- clojure.core/*          ([& int? :-> int?] [& integer? :-> integer?] [& number? :-> number?])
+ clojure.core/*          ([:-> int?] [int? :-> int?] [integer? :-> integer?] [number? :-> number?]
+                          [nil? :-> nil?] [(s/nilable number?) :-> (s/nilable number?)]
+                          [int? int? & int? :-> int?] [integer? integer? & integer? :-> integer?]
+                          [number? number? & number? :-> number?])
  clojure.core/+'         ([:-> int?] [int? :-> int?] [integer? :-> integer?] [number? :-> number?]
                           [nil? :-> nil?] [(s/nilable number?) :-> (s/nilable number?)]
                           [integer? integer? & integer? :-> integer?] [number? number? & number? :-> number?])
@@ -58,10 +83,11 @@
  clojure.core/inc'       ([integer? :-> integer?] [number? :-> number?])
  clojure.core/dec'       ([integer? :-> integer?] [number? :-> number?])
  clojure.core//          [number? & number? :-> number?]
- clojure.core/<          [number? & number? :-> boolean?]
- clojure.core/>          [number? & number? :-> boolean?]
- clojure.core/<=         [number? & number? :-> boolean?]
- clojure.core/>=         [number? & number? :-> boolean?]
+ clojure.core/<          ([any? :-> boolean?] [number? number? & number? :-> boolean?])
+ clojure.core/>          ([any? :-> boolean?] [number? number? & number? :-> boolean?])
+ clojure.core/<=         ([any? :-> boolean?] [number? number? & number? :-> boolean?])
+ clojure.core/>=         ([any? :-> boolean?] [number? number? & number? :-> boolean?])
+ clojure.core/==         ([any? :-> boolean?] [number? number? & number? :-> boolean?])
  clojure.core/identical? [any? any? :-> boolean?]
  clojure.core/compare    [any? any? :-> int?]
  clojure.core/min        ([any? :-> t/unknown]
@@ -74,6 +100,10 @@
                           [number? number? & number? :-> number?])
  clojure.core/min-key    [t/unknown t/unknown & t/unknown :-> t/unknown]
  clojure.core/max-key    [t/unknown t/unknown & t/unknown :-> t/unknown]
+ clojure.core/num         ([number? :-> number?] [nil? :-> nil?] [(s/nilable number?) :-> (s/nilable number?)])
+ clojure.core/rationalize ([number? :-> number?] [nil? :-> nil?] [(s/nilable number?) :-> (s/nilable number?)])
+ clojure.core/numerator   [ratio? :-> java.math.BigInteger]
+ clojure.core/denominator [ratio? :-> java.math.BigInteger]
  clojure.core/quot       ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
  clojure.core/rem        ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
  clojure.core/mod        ([int? int? :-> int?] [integer? integer? :-> integer?] [number? number? :-> number?])
@@ -125,6 +155,9 @@
  clojure.core/keyword    ([(t/or string? keyword? symbol?) :-> keyword?]
                           [any? :-> (s/nilable keyword?)]
                           [(s/nilable string?) string? :-> keyword?])
+ clojure.core/find-keyword ([keyword? :-> keyword?]
+                            [any? :-> (s/nilable keyword?)]
+                            [(s/nilable string?) string? :-> (s/nilable keyword?)])
  clojure.core/symbol     ([(t/or string? keyword? symbol? clojure.lang.Var) :-> symbol?]
                           [(s/nilable string?) string? :-> symbol?])
  clojure.core/gensym     ([:-> symbol?] [any? :-> symbol?])
@@ -203,9 +236,18 @@
                            [any? any? :-> (s/nilable (s/coll-of any? :kind set? :min-count 1))])
  clojure.core/=          [any? & any? :-> boolean?]
  clojure.core/not=       [any? & any? :-> boolean?]
+ clojure.core/print      [& any? :-> nil?]
  clojure.core/println    [& any? :-> nil?]
+ clojure.core/printf     [string? & any? :-> nil?]
+ clojure.core/pr         [& any? :-> nil?]
  clojure.core/prn        [& any? :-> nil?]
+ clojure.core/print-str  [& any? :-> string?]
+ clojure.core/println-str [& any? :-> string?]
  clojure.core/pr-str     [& any? :-> string?]
+ clojure.core/prn-str    [& any? :-> string?]
+ clojure.core/newline    [:-> nil?]
+ clojure.core/flush      [:-> nil?]
+ clojure.core/read-line  [:-> (s/nilable string?)]
  ;; Sources, targets, and options are open to IOFactory extensions.
  clojure.core/slurp      [any? & any? :-> string?]
  clojure.core/spit       [any? any? & any? :-> nil?]
@@ -253,6 +295,8 @@
  clojure.core/volatile!  [any? :-> clojure.lang.Volatile]
  clojure.core/volatile?  [any? :-> boolean?]
  clojure.core/vreset!    [clojure.lang.Volatile any? :-> t/unknown]
+ clojure.core/get-validator [clojure.lang.IRef :-> (s/nilable clojure.lang.IFn)]
+ clojure.core/set-validator! [clojure.lang.IRef (s/nilable clojure.lang.IFn) :-> nil?]
  clojure.core/add-watch  [clojure.lang.IRef any? (s/nilable clojure.lang.IFn) :-> clojure.lang.IRef]
  clojure.core/remove-watch [clojure.lang.IRef any? :-> clojure.lang.IRef]
  clojure.core/promise    [:-> t/unknown]

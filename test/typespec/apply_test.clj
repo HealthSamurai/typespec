@@ -225,7 +225,7 @@
 (apply (fn [x] (inc x)) [1])
 (let [apply (fn [_ _] :local)] (apply subs []))")]
     (is (empty? (codes r)) (pr-str (:diagnostics r)))
-    (is (= ["string?" "string?" "int?" "int?" "int?" "int?" "string?" "string?" "int?" ":local"]
+    (is (= ["string?" "string?" "0" "0" "0" "0" "string?" "string?" "2" ":local"]
            (mapv #(type-at r %) (range 2 12))))))
 
 (deftest applies-java-list-positions-and-bounded-stream-results
@@ -256,7 +256,7 @@
     (is (= [[3 "TSP2554"] [6 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["string?" "int?" "int?"]
+    (is (= ["string?" "0" "43"]
            (mapv #(main/type-at r "client.clj" % 1) [2 4 5]))))
   (is (= 43 (apply (fn [entry] (inc (val entry))) {:a 42})))
   (is (thrown? clojure.lang.ArityException (apply (fn [_ _] :ok) {:a 1}))))
@@ -440,7 +440,7 @@
 (apply subs (lazy-seq [\"text\"]))
 (lazy-seq 42)
 (lazy-seq java.time.Instant/EPOCH)")]
-    (is (= ["string?" "int?" "\"word\"" ":ok"] (mapv #(type-at r %) [2 3 4 5])))
+    (is (= ["string?" "0" "\"word\"" ":ok"] (mapv #(type-at r %) [2 3 4 5])))
     (is (= [[6 "TSP2345"] [7 "TSP2554"] [8 "TSP2345"] [9 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= "ext" (apply subs (lazy-seq ["text" 1]))))
@@ -539,7 +539,7 @@
 (apply val [[:amount 42]])
 (apply key [nil])
 (apply val [])")]
-    (is (= [":amount" "42" "int?"] (mapv #(type-at r %) [2 3 4])))
+    (is (= [":amount" "42" "43"] (mapv #(type-at r %) [2 3 4])))
     (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2531"] [8 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= 42 (apply val [(find {:amount 42} :amount)])))
@@ -689,7 +689,7 @@
     (is (= [[4 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["[:string {:min 2, :max 2}]" "[:string {:min 2, :max 2}]" "int?"]
+    (is (= ["[:string {:min 2, :max 2}]" "[:string {:min 2, :max 2}]" "0"]
            (mapv #(type-at r %) [2 3 5]))))
   (is (= 2 (count (apply (fn [x y] (str x y)) "ab"))))
   (is (= "😀" (apply (fn [x y] (str x y)) "😀")))
@@ -905,3 +905,198 @@
 (map (partial apply inc) [[1 2]])")]
     (is (= ["TSP2554" "TSP2345" "TSP2345" "TSP2345" "TSP2554" "TSP2554"] (codes bad)))
     (is (= [3 23] ((juxt :row :col) (:pos (second (:diagnostics bad))))))))
+
+(deftest lazy-cat-combines-positions-and-checks-each-body
+  (let [r (checked "(apply subs (lazy-cat [\"text\"] nil [1]))
+(first (lazy-cat [] nil [\"word\"] [2]))
+(second (clojure.core/lazy-cat [\"word\"] [2]))
+(count (lazy-cat nil [1] [] [2 3]))
+(count (lazy-cat))
+(let [_ (lazy-cat (throw (Exception.)))] :ok)
+(first (lazy-cat [1] (throw (Exception.))))
+(lazy-cat 42)
+(apply subs (lazy-cat [\"text\"] [\"wrong\"]))
+(apply subs (lazy-cat [\"text\"] nil))
+(lazy-cat (throw (Exception.)) [(inc :bad)])
+(lazy-cat [(inc :bad)] [(inc :oops)])
+(let [lazy-cat inc] (lazy-cat :bad))" {:strict-nil true})]
+    (is (= ["string?" "\"word\"" "2" "3" "0" ":ok" "1"] (mapv #(type-at r %) (range 2 9))))
+    (is (= [[9 "TSP2345"] [10 "TSP2345"] [11 "TSP2554"] [12 "TSP2345"]
+            [13 "TSP2345"] [13 "TSP2345"] [14 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))
+    (is (= [17 30] (mapv (comp :col :pos) (filter #(= 13 (get-in % [:pos :row])) (:diagnostics r))))))
+  (is (= "ext" (apply subs (lazy-cat ["text"] nil [1]))))
+  (is (= 1 (first (lazy-cat [1] (throw (Exception.))))))
+  (is (= ["TSP210-01"] (codes (checked "(with-redefs [concat str] (inc (first (lazy-cat [\"bad\"]))))")))))
+
+(deftest indirect-reduce-checks-actual-calls
+  (let [r (checked "(apply reduce [+ 0 [1 :oops]])
+(let [f reduce] (f + 0 [1 :oops]))
+((partial reduce + 0) [1 :oops])
+(let [f (let [step +] (partial reduce step 0)) step str] (f [1 :bad]))
+(apply reduce [inc 0 [1]])
+((partial reduce inc) [])
+(apply reduce [+ 0 42])
+(apply reduce [42 0 [1]])")]
+    (is (= ["TSP2345" "TSP2345" "TSP2345" "TSP2345" "TSP2554" "TSP2554" "TSP2345" "TSP2345"]
+           (codes r)))
+    (is (= [2 3 4 5 6 7 8 9] (mapv (comp :row :pos) (:diagnostics r))))))
+
+(deftest indirect-reduce-preserves-seeds-and-positions
+  (let [r (checked "(apply reduce [inc 7 []])
+((partial reduce inc) [1])
+(apply reduce [+ []])
+(second (apply reduce [conj [] [1 :x]]))
+(second ((partial reduce into []) [[1] [:tail]]))
+(let [f reduce] (f str \"\" [1 2]))")]
+    (is (empty? (codes r)))
+    (is (= ["7" "int?" "0" ":x" ":tail" "string?"]
+           (mapv #(type-at r %) (range 2 8))))))
+
+(deftest indirect-reduce-respects-rebindings
+  (let [r (checked "(with-redefs [reduce (fn [& _] :fixed)] (apply reduce [+ 0 [1 :bad]]))")]
+    (is (= "t/unknown" (type-at r 2)))
+    (is (not-any? #{"TSP2345"} (codes r)))))
+
+(deftest applied-reduce-checks-inline-functions-with-their-inputs
+  (let [r (checked "(apply reduce [#(+ %1 %2) 0 [1 :bad]])
+(apply reduce (fn [a x] (+ a x)) [0 [1 :bad]])
+(apply reduce [(fn [a x] (+ a x)) 0 [1 2]])
+(apply reduce (fn [a x] (if (keyword? x) (reduced x) a)) 0 [[1 :hit 2]])
+(apply reduce [#(+ %1 %2) 7 []])
+(apply reduce [#(+ %1 %2)])
+(apply reduce [(fn [a x] x) 0 42])")]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [7 "TSP2554"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["int?" ":hit" "7"] (mapv #(type-at r %) [4 5 6])))))
+
+(deftest indirect-reductions-and-map-rewrites-check-callbacks
+  (let [r (checked "(apply reduce-kv [+ 0 {:a 1}])
+((partial reductions + 0) [1 :bad])
+(let [f update-vals] (f {:a :bad} inc))
+((partial update-keys {:a 1}) inc)
+(apply update-vals [{:a :oops} #(inc %)])
+(apply update-keys {:a 1} [#(inc %)])
+(apply reduce-kv [(fn [a k v] (inc v)) 0 [1 :x]])
+(apply reductions [#(+ %1 %2) 0 [1 :x]])")]
+    (is (= (mapv #(vector % "TSP2345") (range 2 10))
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))))
+
+(deftest indirect-reductions-and-map-rewrites-check-arities
+  (let [r (checked "(apply reduce-kv [+ 0])
+(apply update-vals [{}])
+(apply reductions [inc 0 [1 2]])
+(apply reduce-kv [inc 0 {:a 1}])
+(apply update-keys [{:a 1} assoc])
+(apply reduce-kv [(fn [a k v] v) {}])
+(apply update-keys [{} (fn [k] k) :extra])")]
+    (is (= (repeat 7 "TSP2554") (codes r)))))
+
+(deftest indirect-reductions-preserve-early-returns-and-positions
+  (let [r (checked "(apply reduce-kv [inc :seed {}])
+((partial reduce-kv + 42) nil)
+(get (apply reduce-kv [assoc {} [1 :x]]) 1)
+(second (apply reductions [(fn [a x] (reduced x)) 0 [:hit :skip]]))
+(first (apply reductions [+ []]))
+(let [f update-vals] (:a (f {:a 1} inc)))
+(let [u update-keys] (get (u {:a 1} (constantly :key)) :key))
+(get ((partial reduce-kv assoc {}) [:a :b]) 0)")]
+    (is (empty? (codes r)))
+    (is (= [":seed" "42" ":x" ":hit" "int?" "2" "1" ":a"]
+           (mapv #(type-at r %) (range 2 10))))))
+
+(deftest map-rewrite-inputs-and-identity
+  (let [r (checked "(:a (update-vals (seq {:a 1}) inc))
+(get (update-vals (subvec [1 :bad] 0 2) identity) 1)
+(:a (update-vals {:a :x :b 2} identity))
+(:a (apply update-keys [{:a :x :b 2} identity]))
+(get (update-keys [:a :b] identity) 0)
+(first (update-vals [1 :b] identity))
+(:x (update-keys (list) inc) :absent)
+(:x (update-keys \"\" inc) :absent)
+(update-vals #{} inc)
+(update-vals (seq {:a :oops}) inc)
+(update-vals (list [:a 1]) inc)")]
+    (is (= [[11 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["2" ":bad" ":x" ":x" ":a" "1" ":absent" ":absent"]
+           (mapv #(type-at r %) (range 2 10)))))
+  (is (= {0 1 1 :bad} (update-vals (subvec [1 :bad] 0 2) identity)))
+  (is (= {:a 2} (update-vals (seq {:a 1}) inc)))
+  (is (thrown? ClassCastException (update-vals (list [:a 1]) inc))))
+
+(deftest intermediate-vector-positions-and-numeric-keys
+  (let [r (checked "(nth (second (reductions conj [] [:a :b])) 0 :missing)
+(nth (last (apply reductions [conj [] [:a :b]])) 1 :missing)
+(first (second ((partial reductions into []) [[:a] [:b]])))
+(get (reduce-kv assoc {} [false 2]) 0 :missing)
+(get (apply reduce-kv [assoc {0 :old} [1 2]]) 0 :missing)
+(get (let [r reduce-kv] (r assoc nil [1 2])) 1 :missing)")]
+    (is (empty? (codes r)))
+    (is (= [":a" ":b" ":a" "false" "1" "2"] (mapv #(type-at r %) (range 2 8))))))
+
+(deftest reducer-callability-depends-on-the-source
+  (let [r (checked "(reduce 42 0 [1])
+(apply reduce-kv [42 0 {:a 1}])
+(reduce nil 0 [1])
+(apply reduce [42 0 []])
+(reduce-kv 42 0 {})
+(apply reduce [42 0 nil])
+(reduce nil 0 [])
+(reduce-kv nil :seed {})
+(reduce 42 0 {})")]
+    (is (= (mapv #(vector % "TSP2345") (range 2 7))
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["0" "0" ":seed" "0"] (mapv #(type-at r %) (range 7 11)))))
+  (is (thrown? ClassCastException (reduce 42 0 [])))
+  (is (thrown? ClassCastException (reduce-kv 42 0 {})))
+  (is (= 0 (apply reduce [42 0 nil])))
+  (is (= 0 (reduce 42 0 {}))))
+
+(deftest select-keys-projects-vectors-and-preserves-stored-nil
+  (let [r (checked "(get (select-keys [:x nil false] [1 2]) 1 :absent)
+(get (apply select-keys [[:x nil false] [1 2]]) 2 :absent)
+(get ((partial select-keys [:x nil false]) [1 2]) 0 :absent)
+(get (select-keys [:x] [1 :a]) 1 :absent)
+(get (select-keys {nil false} [nil]) nil :absent)
+(let [pick select-keys] (:a (pick {:a :x :b 2} [:a])))
+(get (select-keys 42 []) :a :absent)
+(select-keys {:a 1} 42)
+(apply select-keys [{:a 1} 42])
+(apply select-keys [{}])")]
+    (is (= ["nil?" "false" ":absent" ":absent" "false" ":x" ":absent"]
+           (mapv #(type-at r %) (range 2 9))))
+    (is (= [[9 "TSP2345"] [10 "TSP2345"] [11 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
+  (is (= {1 nil 2 false} (select-keys [:x nil false] [1 2])))
+  (is (= {} (select-keys 42 []))))
+
+(deftest empty-preserves-collection-kinds-and-zero-length
+  (let [r (checked "(count (empty [1]))
+(get (apply empty [{:a 1}]) :a :absent)
+(let [f empty] (count (f #{:x})))
+(peek (empty (list :x)))
+(nth (empty [:x]) 0 :absent)
+(empty (find {:a 1} :a))
+(empty \"abc\")
+(empty (int-array 3))
+(first (conj (empty [1]) :x))
+(first (conj (empty (list 1)) :x))
+(pop (empty [:x]))
+(apply empty [])")]
+    (is (= ["0" ":absent" "0" "nil?" ":absent" "nil?" "nil?" "nil?" ":x" ":x"]
+           (mapv #(type-at r %) (range 2 12))))
+    (is (= [[12 "TSP330-02"] [13 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
+  (is (nil? (empty (find {:a 1} :a))))
+  (is (nil? (empty "abc"))))
+
+(deftest contextual-callbacks-survive-aliases-and-captured-sources
+  (let [r (checked "(let [r reduce] (r #(+ %1 %2) 0 [1 :bad]))
+(let [r reduce-kv] (r (fn [a k v] (inc v)) 0 [1 :oops]))
+((partial update-vals {:a :bad}) #(inc %))
+(let [f (partial update-keys {:a 1})] (:x (f (fn [k] :x))))
+(let [r reductions] (second (r (fn [a x] (reduced x)) 0 [:hit :ignored])))")]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["1" ":hit"] (mapv #(type-at r %) [5 6])))))

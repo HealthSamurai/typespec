@@ -699,3 +699,45 @@
         (is (= [[12 "TSP2531"] [16 "TSP2531"] [19 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest temporal-factories-check-inputs-and-preserve-non-null-results
+  (let [source (parse/parse-string "dates.clj" "(ns dates
+  (:import [java.time LocalDate LocalTime LocalDateTime Instant Month ZoneOffset Period Duration]
+           [java.time.format DateTimeFormatter]))
+(.getYear (.plusDays (LocalDate/of 2025 1 1) 3))
+(.getMonth (.minusMonths (LocalDate/of 2026 Month/MARCH 2) 1))
+(.getDayOfMonth (LocalDateTime/of LocalDate/EPOCH LocalTime/NOON))
+(.getHour (LocalDateTime/of 2025 Month/JULY 1 10 20 30 40))
+(.getDayOfYear (LocalDate/parse \"2026-02-01\" DateTimeFormatter/ISO_LOCAL_DATE))
+(.getMinute (LocalTime/parse \"12:34\"))
+(.getYear (LocalDate/ofInstant (Instant/ofEpochMilli 0) ZoneOffset/UTC))
+(.getSeconds (Duration/ofNanos 1))
+(.getMonths (Period/of 1 2 3))
+(.getTotalSeconds (ZoneOffset/ofHours 2))
+(LocalDate/of 2020 nil 1)
+(LocalDate/parse nil)
+(LocalDateTime/of nil nil)
+(Instant/parse nil)
+(LocalTime/parse \"12:34\" nil)
+(LocalDate/ofInstant Instant/EPOCH nil)")
+        r (check/check-files [source] {:strict-nil true})]
+    (is (= [[14 "TSP2531"] [15 "TSP2531"] [16 "TSP2531"] [16 "TSP2531"]
+            [17 "TSP2531"] [18 "TSP2531"] [19 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest known-jdk-constants-can-be-used-as-receivers
+  (let [source (parse/parse-string "constants.clj" "(ns constants)
+(.intValue java.math.BigDecimal/ZERO)
+(.bitLength java.math.BigInteger/TEN)
+((memfn ^java.math.BigInteger shiftLeft n) java.math.BigInteger/ONE 1)
+((memfn ^java.time.LocalDate plusDays n) (java.time.LocalDate/of 2025 1 1) 1)
+(.getEpochSecond java.time.Instant/EPOCH)
+(.getYear java.time.LocalDateTime/MAX)
+(.getSeconds java.time.Duration/ZERO)
+(.getYears java.time.Period/ZERO)
+(.length (System/getProperty \"maybe\"))")
+        r (check/check-files [source] {:strict-nil true})]
+    (is (= [[10 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))

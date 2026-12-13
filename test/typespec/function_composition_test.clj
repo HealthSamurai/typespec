@@ -632,7 +632,7 @@
     ;; The rightmost function takes every supplied argument.
     (is (= ["TSP2554"] (codes result)) (pr-str (:diagnostics result)))
     (is (= "[t/count-input :-> int?]" (main/type-at result "composition.clj" 2 1)))
-    (is (= "int?" (main/type-at result "composition.clj" 3 26))))
+    (is (= "4" (main/type-at result "composition.clj" 3 26))))
   (let [result (checked "(defn parse-and-slice {:t/sig '[string? int? :-> string?]}
                            [s n] (subs s n))
                          ((comp str/trim parse-and-slice) \" test \" 1)
@@ -771,9 +771,9 @@
            (mapv (juxt (comp :row :pos) :code) ds))
         (pr-str ds))
     (is (re-find #"^\(s/map-of \(s/nilable #\{:json :charset\}\)" (main/type-at r "client.clj" 2 1)))
-    (is (= ["int?"
+    (is (= ["43"
             "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
-            "int?" "int?" "int?" ":json" "nil?" "nil?"]
+            "2" "43" "2" ":json" "nil?" "nil?"]
            (mapv #(main/type-at r "client.clj" % 1) [3 7 8 9 11 12 13 14])))))
 
 (deftest composition-instantiates-a-rightmost-generic-with-the-actual-arguments
@@ -800,8 +800,8 @@
     (is (= [[3 "TSP2345"] [8 "TSP2345"] [10 "TSP2345"] [11 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["int?" "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
-            "int?" "int?" "int?" ":item"]
+    (is (= ["43" "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
+            "4" "43" "2" ":item"]
            (mapv #(main/type-at r "client.clj" % 1) [2 4 5 6 7 9])))))
 
 (deftest composition-looks-up-a-rightmost-key-with-an-optional-default
@@ -829,7 +829,7 @@
     (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2554"] [8 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["int?" "int?" "int?" "int?" "int?" "\"default\"" "nil?"]
+    (is (= ["42" "42" "42" "42" "42" "\"default\"" "nil?"]
            (mapv #(main/type-at r "client.clj" % 1) [2 3 7 9 10 11 12])))))
 
 (deftest composition-uses-callable-sets-at-entry-and-through-local-bindings
@@ -2093,3 +2093,389 @@
         issues (:diagnostics (checked source))]
     (is (= [[4 "TSP2345"] [5 "TSP2531"] [9 "TSP2345"] [10 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest complement-checks-forwarded-arguments-and-reverses-filter-branches
+  (let [r (checked "((complement :ok) {:ok false})
+((complement :ok) {:ok 1})
+(mapv inc (remove (complement number?) [1 :x]))
+(mapv inc (filter (complement nil?) [1 nil]))
+(mapv inc (filter (complement number?) [1 :x]))
+((complement inc) :oops)
+((complement inc))
+((apply complement [inc]) :oops)
+(let [negate complement] ((negate +) 1 2 :oops))
+(inc ((complement nil?) 1))
+(complement 42)
+(let [complement constantly] ((complement 1) :x))")]
+    (is (= ["true" "false"] (mapv #(main/type-at r "composition.clj" % 1) [2 3])))
+    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"] [9 "TSP2345"]
+            [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest every-pred-checks-only-reachable-calls-and-narrows-each-argument
+  (let [r (checked "((every-pred inc))
+((every-pred number? inc) :oops)
+((every-pred :ok inc) {:ok false})
+((every-pred number? pos?) 1 2 :oops)
+(defn valid {:t/sig '[(s/nilable number?) :-> boolean?]} [x] ((every-pred some? pos?) x))
+((every-pred inc) 1 :oops)
+((apply every-pred [inc]) :oops)
+(let [both every-pred] ((both some? inc) 1 2 3 :oops))
+(every-pred 42)
+(every-pred)
+(inc ((every-pred string?) 1))")]
+    (is (= ["true" "false" "false" "false"]
+           (mapv #(main/type-at r "composition.clj" % 1) [2 3 4 5])))
+    (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"]
+            [11 "TSP2554"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest composed-predicates-keep-branch-facts-through-local-bindings
+  (let [r (checked "(defn direct {:t/sig '[(s/nilable number?) :-> number?]} [x]
+  (if ((complement nil?) x) (inc x) 0))
+(defn saved {:t/sig '[(s/nilable number?) :-> number?]} [x]
+  (let [p (complement some?)] (if (p x) 0 (inc x))))
+(let [p (complement nil?)] (mapv inc (filter p [1 nil])))
+(let [p (every-pred some? number?)] (mapv inc (filter p [1 nil :oops])))
+((every-pred (complement nil?) inc) nil)
+(let [p (complement nil?)] (mapv inc (remove p [1 nil])))
+(defn wrong {:t/sig '[(s/nilable number?) :-> number?]} [x]
+  (let [p (complement some?)] (if (p x) (inc x) 0)))")]
+    (is (= "false" (main/type-at r "composition.clj" 8 1)))
+    (is (= [[9 "TSP2531"] [11 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest predicate-roots-preserve-results-and-refinements-across-files
+  (let [provider (parse/parse-string "provider.clj" "(ns provider)
+(def present? (clojure.core/complement nil?))
+(def positive? (every-pred number? pos?))
+(def pick (some-fn :a :b))")
+        client (parse/parse-string "client.clj" "(ns client (:require [provider :as p] [clojure.spec.alpha :as s]))
+(mapv inc (filter p/present? [nil 1]))
+(mapv inc (filter p/positive? [1 :bad]))
+(defn read-n {:t/sig '[(s/nilable number?) :-> number?]} [x]
+  (if (p/present? x) (inc x) 0))
+(inc (p/pick {:a 1 :b :bad}))
+(inc (p/pick {:a false :b :bad}))
+(inc (p/present? nil))
+(inc (p/positive? 1))")]
+    (doseq [files [[client provider] [provider client]]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil true}))]
+        (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+        (is (every? #(= "client.clj" (:file %)) issues))))))
+
+(deftest unstable-predicate-roots-do-not-prove-a-result
+  (doseq [source ["(def ^:dynamic *p* (complement nil?)) (inc (*p* nil))"
+                  "(def p (every-pred number? pos?)) (with-redefs [p identity] (inc (p 1)))"
+                  "(def p (complement nil?)) (with-redefs [complement identity] (inc (p 1)))"
+                  "(def p (some-fn :a :b)) (def p identity) (inc (p {:a :bad}))"]]
+    (is (= ["TSP210-01"] (codes (checked source))) source)))
+
+(deftest inline-predicates-short-circuit-before-incompatible-calls
+  (let [r (checked "((every-pred #(number? %) inc) :x)
+((every-pred (fn [x] (string? x)) inc) :x)
+((complement (fn [x] (nil? x))) nil)
+((every-pred #(keyword? %) inc) :x)")]
+    (is (= ["false" "false" "false"] (mapv #(main/type-at r "composition.clj" % 1) [2 3 4])))
+    (is (= [[5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))))
+
+(deftest memoize-preserves-arguments-results-and-arities
+  (let [r (checked "(inc ((memoize inc) 1))
+((memoize inc) :bad)
+((memoize inc))
+(inc ((memoize str) 1))
+((apply memoize [inc]) :bad)
+(let [cache memoize] ((cache inc) :bad))
+(mapv (memoize inc) [:bad])
+((memoize :id) {} 1 2)
+(memoize 42)
+(memoize)
+(memoize inc str)
+(def label (memoize (fn [x y] (str x y))))
+(inc (label 1 2))
+(label 1)
+(def join (memoize (fn [x & ys] (str x ys))))
+(subs (join 1 2 3) 0)
+(join)")]
+    (is (= [[3 "TSP2345"] [4 "TSP2554"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]
+            [8 "TSP2345"] [9 "TSP2554"] [10 "TSP2345"] [11 "TSP2554"] [12 "TSP2554"]
+            [14 "TSP2345"] [15 "TSP2554"] [18 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest memoized-signatures-cross-namespace-boundaries
+  (let [provider (parse/parse-string "provider.clj" "(ns provider)
+(defn measure {:t/sig '[string? :-> int?]} [s] (count s))
+(def size (memoize measure))
+(def bump (clojure.core/memoize clojure.core/inc))
+(def label (memoize (fn [^String s] (str s))))")
+        client (parse/parse-string "client.clj" "(ns client (:require [provider :as p]))
+(inc (p/size \"ok\"))
+(inc (p/bump 1))
+(subs (p/label \"ok\") 0)
+(p/size 1)
+(subs (p/size \"ok\") 0)
+(p/bump nil)
+(p/label :bad)
+(apply p/size [1])
+((partial p/size) :bad)")]
+    (doseq [files [[client provider] [provider client]]]
+      (let [issues (:diagnostics (check/check-files files {:strict-nil true}))]
+        (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [8 "TSP2345"]
+                [9 "TSP2345"] [10 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+        (is (every? #(= "client.clj" (:file %)) issues))))))
+
+(deftest memoized-identity-does-not-assume-the-current-collection-representation
+  (let [cached (memoize identity)
+        r (checked "(def cached (memoize identity))
+(cached '(1))
+(cached [1])
+(cached nil)
+(cached false)
+(inc (cached \"bad\"))
+(inc (cached 1))")]
+    (is (list? (cached '(1))))
+    (is (list? (cached [1])))
+    (is (= ["t/unknown" "nil?" "false"]
+           (mapv #(main/type-at r "composition.clj" % 1) [4 5 6])))
+    (is (= ["TSP2345"] (codes r)) (pr-str (:diagnostics r)))))
+
+(deftest memoized-roots-respect-replacements
+  (doseq [source ["(def p (memoize inc)) (with-redefs [inc str] (subs (p 1) 0))"
+                  "(def p (memoize inc)) (with-redefs [memoize identity] (subs (p 1) 0))"
+                  "(def p (memoize inc)) (def p str) (subs (p 1) 0)"
+                  "(def ^:dynamic *p* (memoize inc)) (subs (*p* 1) 0)"]]
+    (is (= ["TSP210-01"] (codes (checked source))) source)))
+
+(deftest memoize-checks-inner-calls-after-defaults-and-predicate-guards
+  (let [r (checked "(def bump (memoize (fnil inc 0)))
+(inc (bump nil))
+(bump :bad)
+(bump)
+((memoize (fnil inc 0)) \"bad\")
+((memoize (complement inc)) \"bad\")
+(def suffix (memoize (partial subs \"abc\")))
+(inc (suffix 1))
+(suffix :bad)
+((memoize (every-pred number? inc)) :bad)
+((memoize (every-pred inc number?)) :bad)")]
+    (is (= [[4 "TSP2345"] [5 "TSP2554"] [6 "TSP2345"] [7 "TSP2345"]
+            [9 "TSP2345"] [10 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest trampoline-checks-initial-arguments-and-zero-argument-continuations
+  (let [r (checked "(trampoline inc :bad)
+(trampoline inc)
+(trampoline 42)
+(trampoline)
+(trampoline (fn [] inc))
+(trampoline (fn [] (fn [x] x)))
+(trampoline (fn [x] x))
+(trampoline (fn [x] (fn [] (inc x))) :bad)
+(inc (trampoline (fn [] (fn [] \"bad\"))))
+(apply trampoline [inc :bad])
+((partial trampoline inc) :bad)
+(let [t trampoline] (t (fn [x] (fn [] (inc x))) :bad))")]
+    (is (= [[2 "TSP2345"] [3 "TSP2554"] [4 "TSP2345"] [5 "TSP2554"]
+            [6 "TSP2554"] [7 "TSP2554"] [8 "TSP2554"] [9 "TSP2345"]
+            [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"] [13 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))
+    (is (= 17 (get-in r [:diagnostics 0 :pos :col])))))
+
+(deftest trampoline-returns-callable-data-and-combines-possible-exits
+  (let [r (checked "(trampoline :id {:id 1})
+(trampoline [42] 0)
+(trampoline (fn [] nil))
+(trampoline (fn [] false))
+(trampoline (fn [x] (fn [] x)) :done)
+(trampoline (fn [] (if (rand-nth [true false]) :stop (fn [] 42))))
+(trampoline (if (rand-nth [true false]) (fn [] 1) (fn [] :ok)))
+(inc (:id (trampoline (fn [] {:id 1}))))
+(inc (first (trampoline (fn [] (fn [] [1 2])))))
+(contains? (trampoline (fn [] #{:a})) :a)
+(inc (apply trampoline [inc 3]))
+(inc ((partial trampoline inc) 3))
+(let [trampoline (fn [x] x)] (inc (trampoline 1)))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["1" "42" "nil?" "false" ":done" "#{:stop 42}" "#{1 :ok}"]
+           (mapv #(main/type-at r "composition.clj" % 1) (range 2 9))))))
+
+(deftest trampoline-follows-recursive-and-mutually-recursive-literal-exits
+  (let [r (checked "(defn bounce [^long n] (if (zero? n) :done (fn [] (bounce (dec n)))))
+(trampoline bounce 3)
+(inc (trampoline bounce 3))
+(declare odd-step)
+(defn even-step [^long n] (if (zero? n) true #(odd-step (dec n))))
+(defn odd-step [^long n] (if (zero? n) false #(even-step (dec n))))
+(trampoline even-step 3)
+(inc (trampoline odd-step 4))")]
+    (is (= [":done" "#{true false}"] (mapv #(main/type-at r "composition.clj" % 1) [3 8])))
+    (is (= [[4 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))))
+
+(deftest trampoline-stops-at-unproven-or-replaced-steps
+  (doseq [source ["(defn step [^long n] (if (zero? n) :ok #(step (dec n))))
+(with-redefs [step str] (inc (trampoline step 1)))"
+                  "(with-redefs [clojure.core/fn? identity] (inc (trampoline (fn [] :ok))))"
+                  "(with-redefs [clojure.core/trampoline identity] (inc (trampoline (fn [] :ok))))"
+                  "(defn step [step] (if step :ok #(step nil))) (inc (trampoline step nil))"
+                  "(defn step [] #(step)) (inc (trampoline step))"]]
+    (is (= ["TSP210-01"] (codes (checked source))) source)))
+
+(deftest trampoline-propagates-inputs-through-fixed-apply-and-partial
+  (let [r (checked "(apply trampoline [(fn [x] (fn [] (inc x))) 1])
+(apply trampoline (fn [x] (fn [] (inc x))) [:bad])
+((partial trampoline (fn [x] (fn [] (inc x)))) :bad)
+(let [t (partial trampoline (fn [x] (fn [] (inc x))))] (t :bad))
+(apply trampoline [(fn [] :ok)])
+((partial trampoline (fn [] (fn [] 42))))
+(apply trampoline [(fn [x] x)])")]
+    (is (= ["2" ":ok" "42"] (mapv #(main/type-at r "composition.clj" % 1) [2 6 7])))
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))))
+
+(deftest trampoline-limits-the-number-of-continuations
+  (let [chain (fn [n] (str "(trampoline " (nth (iterate #(str "(fn [] " % ")") "42") n) ")"))
+        r (checked (str (chain 32) "\n" (chain 33)))]
+    (is (empty? (:diagnostics r)))
+    (is (= ["42" "t/unknown"] (mapv #(main/type-at r "composition.clj" % 1) [2 3])))))
+
+(deftest function-constructors-preserve-results-through-aliases-and-apply
+  (let [r (checked "((comp inc count) [1 2])
+(let [make comp] ((make inc count) [1 2]))
+((apply comp [inc count]) [1 2])
+((partial + 2) 3)
+(let [make partial] ((make + 2) 3))
+((apply partial [+ 2]) 3)
+((fnil inc 0) nil)
+(let [make fnil] ((make inc 0) nil))
+((apply fnil [inc 0]) nil)
+((juxt :a :b) {:a 1 :b 2})
+(let [make juxt] ((make :a :b) {:a 1 :b 2}))
+((apply juxt [:a :b]) {:a 1 :b 2})")]
+    (is (empty? (codes r)))
+    (is (= (concat ["3" "3" "3" "5" "5" "5" "1" "1" "1"] (repeat 3 "(s/coll-of int? :kind vector?)"))
+           (mapv #(main/type-at r "composition.clj" % 1) (range 2 14))))))
+
+(deftest indirect-constructors-check-the-resulting-function
+  (let [r (checked "(defn lexical? {:t/sig '[string? string? :-> boolean?]} [a b] (neg? (compare a b)))
+((apply comparator [lexical?]) 1 2)
+((apply completing [+ str]) 1)
+((apply completing [+ str]) 1 2)
+((apply comp []) :x)
+((apply partial [identity :key]))
+((apply partial [nth [1 :two]]) 1)
+((apply fnil [identity :default]) false)
+((apply fnil [identity :default]) nil)
+((apply juxt [inc dec]) :bad)
+((apply comp [inc :a]) {:a :bad})
+((apply partial [inc]) :bad)
+((apply fnil [inc 0]) :bad)
+((partial comp inc) count)
+(((partial comp inc) count) [1])
+((apply comp [(fn [x] (inc x)) count]) [1])
+((comp (fn [x] (inc x)) count) [1])
+(let [build comp] ((build (fn [x] (inc x)) count) []))
+((apply partial [str :k]) 1)")]
+    (is (= [[3 32] [3 34] [11 1] [11 1] [12 1] [13 24] [14 23]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos)) (:diagnostics r))))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (= ["string?" "3" ":x" ":key" ":two" "false" ":default"
+            "2" "int?" "int?" "int?" "string?"]
+           (mapv #(main/type-at r "composition.clj" % 1) [4 5 6 7 8 9 10 16 17 18 19 20])))))
+
+(deftest indirect-composition-context-and-partial-captures
+  (let [r (checked "(let [make comp] ((apply make [(fn [s] (inc s)) (fn [x] (inc x)) count]) []))
+((apply comp (fn [s] (inc s)) [str]) :x)
+((apply comp [(fn [x] (inc x)) str]) 1)
+((apply comp [(fn [x] (inc x)) (fn [s] (count s)) str]) :x)
+(let [make juxt] (first ((make :a :b) {:a 1 :b \"b\"})))
+(let [make partial] ((make nth [1 \"b\"]) 1))
+(let [make fnil] ((make identity :missing) false))
+((apply partial [identity :a]) 2)
+((apply partial [nth [1 2]]) 2)
+((apply fnil [inc \"s\"]) nil)
+(let [build completing] ((build + str) 1))
+((apply comp [count str]) 1)
+((apply comp [inc inc]) \"oops\")
+((apply comp [inc]) \"oops\")
+((apply comp [str inc]) \"oops\")")]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [9 "TSP2554"] [10 "TSP330-02"]
+            [11 "TSP2345"] [14 "TSP2345"] [15 "TSP2345"] [16 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["int?" "int?" "1" "\"b\"" "false" "t/never" "string?" "int?"]
+           (mapv #(main/type-at r "composition.clj" % 1) [2 5 6 7 8 10 12 13])))))
+
+(deftest spread-constructor-errors-identify-individual-callbacks
+  (let [r (checked "(let [xs [identity first]] ((apply juxt xs)))
+(let [xs [inc dec]] ((apply juxt xs) :bad))
+(let [xs [inc nil]] (apply partial xs))
+(first ((juxt first) 1))
+(let [xs [first]] (first ((apply juxt xs) 1)))
+((juxt first first) :bad)")
+        issues (:diagnostics r)]
+    (is (= [[2 "TSP2554"] [2 "TSP2554"] [3 "TSP2345"] [3 "TSP2345"]
+            [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)))
+    (is (= ["xs at index 0" "xs at index 1"]
+           (mapv #(re-find #"xs at index [01]" (:message %)) (take 2 issues))))
+    (is (= ["t/unknown" "t/unknown"] (mapv #(main/type-at r "composition.clj" % 1) [5 6])))))
+
+(deftest arithmetic-compositions-select-overloads-at-the-call
+  (let [r (checked "((comp inc +) 2 3)
+((comp inc +) nil)
+((comp inc inc) 3)
+((comp inc /) 1 2)
+((comp inc /) 1 0)
+((comp numerator /) 1 2)
+((comp numerator /) 2 2)
+((comp str +) 2 3)
+((partial (comp str inc) 3))
+(comp name inc)
+((comp inc (partial + 2)) 3)
+((partial (comp inc +) 2) 3)
+(apply (comp inc +) [1 2])
+((comp inc inc +) 1 2)
+((comp inc +) 1/3 1/3)
+((comp inc +) 2.0 3)
+((comp inc +))
+((comp not <) 3 2 :skipped)
+((comp not <) 1 2 :bad)
+((comp inc (comp inc +)) 2 3)
+((comp unchecked-inc-int inc) 2147483647)")]
+    (is (= [3 6 8 11 20 22] (mapv (comp :row :pos) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (= ["6" "5" "3/2" "t/never" "1" "string?" "string?" "6" "6" "4" "5"
+            "5/3" "double?" "1" "true" "7" "t/never"]
+           (mapv #(main/type-at r "composition.clj" % 1)
+                 [2 4 5 6 7 9 10 12 13 14 15 16 17 18 19 21 22]))))
+  (is (= 6 ((comp inc +) 2 3)))
+  (is (= 1 ((comp numerator /) 1 2)))
+  (is (thrown? ClassCastException ((comp numerator /) 2 2)))
+  (is (thrown? ArithmeticException ((comp inc /) 1 0))))
+
+(deftest boolean-stages-defer-only-value-dependent-checks
+  (let [r (checked "(comp inc not number?)
+(comp inc not)
+(comp first not zero?)
+(comp first boolean string?)
+(comp inc (complement number?))
+((comp first boolean string?) 1)
+(comp inc string? identity)
+(comp inc (comp not string?))
+(defn only-true {:t/sig '[#{true} :-> any?]} [x] x)
+((comp only-true number?) 1)
+((comp only-true number?) :bad)")]
+    (is (= [2 3 4 5 6 7 8 9 12] (mapv (comp :row :pos) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (= "any?" (main/type-at r "composition.clj" 11 1)))
+    (is (re-find #"false is not accepted" (:message (last (:diagnostics r)))))))

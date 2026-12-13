@@ -416,7 +416,7 @@
   (str/last-index-of text \"long\"))"
         result (check/check-files [(parse/parse-string file source)] {})]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= ["2" "nil?" "3" "2" "nil?" "int?" "1"]
+    (is (= ["2" "nil?" "3" "2" "nil?" "2" "1"]
            (mapv #(main/type-at result file % 1) (range 2 9)))))
   (is (= 2 (str/index-of "😀ab" "ab")))
   (is (= 1 (str/index-of "ab" "" 4294967297))))
@@ -1041,6 +1041,51 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))))
   (is (= "local" (name 'space/local)))
   (is (thrown? ClassCastException (name 42))))
+
+(deftest core-text-io-checks-output-types-and-end-of-input
+  (let [file (parse/parse-string "text.clj" "(ns text)
+(print :ok)
+(pr 1 nil)
+((partial printf \"%s\") :x)
+(newline)
+(flush)
+(let [render print-str] (render 1))
+(println-str)
+(apply prn-str [1 2])
+(read-line)
+(if-let [line (read-line)] (subs line 0) \"\")
+(subs (read-line) 0)
+(inc (print-str :ok))
+(printf :bad)
+(printf)
+(newline :bad)
+(flush :bad)
+(read-line :bad)")
+        result (check/check-files [file] {:strict-nil true})]
+    (is (= ["nil?" "nil?" "nil?" "nil?" "nil?" "string?" "string?" "string?" "(s/nilable string?)"]
+           (mapv #(main/type-at result "text.clj" % 1) (range 2 11))))
+    (is (= [[12 "TSP2531"] [13 "TSP2345"] [14 "TSP2345"] [15 "TSP2554"]
+            [16 "TSP2554"] [17 "TSP2554"] [18 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))))
+  (is (= ["ok" nil] (with-in-str "ok" [(read-line) (read-line)]))))
+
+(deftest find-keyword-may-miss-even-for-valid-names
+  (let [file (parse/parse-string "lookup.clj" "(ns lookup)
+(find-keyword :ok)
+(find-keyword \"ok\")
+(find-keyword 'ok)
+(find-keyword nil \"ok\")
+(find-keyword 42)
+(find-keyword :ns \"ok\")
+(find-keyword \"ns\" nil)
+(find-keyword)")
+        result (check/check-files [file] {:strict-nil true})]
+    (is (= "keyword?" (main/type-at result "lookup.clj" 2 1)))
+    (is (every? #{"(s/nilable keyword?)"} (map #(main/type-at result "lookup.clj" % 1) (range 3 7))))
+    (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))))
+  (is (= :ok (find-keyword :ok)))
+  (is (nil? (find-keyword 42))))
 
 (deftest parse-long-keeps-known-integers-and-failed-parses
   (let [file (parse/parse-string "parsing.clj" "(ns parsing)

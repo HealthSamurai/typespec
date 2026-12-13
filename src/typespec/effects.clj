@@ -2,6 +2,7 @@
   "Bounded may-effect summaries over checked source, without executing program forms."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
+            [typespec.comparison :as comparison]
             [typespec.env :as env]
             [typespec.parse :as parse]
             [typespec.recursive-types :as graph]
@@ -19,10 +20,15 @@
   '{println :io print :io prn :io pr :io printf :io newline :io flush :io
     read :io read-line :io slurp :io spit :io
     rand :nondeterministic rand-int :nondeterministic random-uuid :nondeterministic
-    shuffle :nondeterministic gensym :nondeterministic
+    rand-nth :nondeterministic shuffle :nondeterministic gensym :nondeterministic
+    transient :allocate-state persistent! :write-state conj! :write-state assoc! :write-state
+    pop! :write-state dissoc! :write-state disj! :write-state
     reset! :write-state vreset! :write-state reset-vals! :write-state
     compare-and-set! :write-state ref-set :write-state var-set :write-state
-    aset :write-state aset-int :write-state aset-long :write-state aset-double :write-state
+    aset :write-state aset-boolean :write-state aset-byte :write-state
+    aset-char :write-state aset-short :write-state aset-float :write-state
+    aset-int :write-state aset-long :write-state aset-double :write-state
+    get-validator :read-state set-validator! :write-state
     deliver :write-state add-watch :write-state remove-watch :write-state
     atom :allocate-state volatile! :allocate-state ref :allocate-state agent :allocate-state promise :allocate-state
     deref :read-state var-get :read-state realized? :read-state
@@ -30,7 +36,12 @@
 
 (def ^:private math-operators
   '#{+ +' - -' * *' / inc inc' dec dec' quot rem mod min max
-     < <= > >= zero? pos? neg? even? odd? abs})
+     num rationalize numerator denominator
+     unchecked-inc unchecked-dec unchecked-negate unchecked-add unchecked-subtract unchecked-multiply
+     unchecked-inc-int unchecked-dec-int unchecked-negate-int unchecked-add-int unchecked-subtract-int
+     unchecked-multiply-int unchecked-divide-int unchecked-remainder-int
+     unchecked-byte unchecked-short unchecked-int unchecked-long unchecked-float unchecked-double unchecked-char
+     < <= > >= == zero? pos? neg? even? odd? abs})
 
 (def ^:private predicates
   '#{nil? some? true? false? boolean boolean? not string? keyword? symbol?
@@ -43,7 +54,7 @@
 (def ^:private standard-ops
   (into (set (keys primitive-effects))
         (concat math-operators predicates realization-ops
-                '#{force map mapv filter filterv remove keep keep-indexed reduce transduce sequence
+                '#{force concat random-sample map mapv filter filterv remove keep keep-indexed reduce transduce sequence
                    apply partial comp swap! vswap! swap-vals! alter commute alter-var-root
                    str subs name namespace get get-in contains? assoc dissoc empty vector list hash-map hash-set})))
 
@@ -106,6 +117,7 @@
                    (:map :map-of) :persistent
                    :class (cond (number-classes name) :number
                                 (= "java.lang.String" name) :string
+                                (= "java.lang.Character" name) :character
                                 :else :unknown)
                    :unknown)))
           (t/members (assoc (:env ctx) :strict-nil true) ty))))
@@ -115,7 +127,8 @@
         :num :number
         :str :string
         :nil :nil
-        (:kw :bool :char) :scalar
+        (:kw :bool) :scalar
+        :char :character
         (:map :set :vector) :persistent
         nil)
       (let [kinds (categories ctx (observed ctx node))]
@@ -125,7 +138,7 @@
   (let [category (scalar-kind ctx node)]
     (cond-> v
       category (assoc :category category)
-      (and (= :unknown (:kind v)) (#{:number :string :scalar :nil} category)) (dissoc :later)
+      (and (= :unknown (:kind v)) (#{:number :string :scalar :character :nil} category)) (dissoc :later)
       (#{:nil :kw :str :char :num :bool} (:op node)) (assoc :literal? true :literal (:val node)))))
 
 (defn- truth [ctx node]
@@ -324,6 +337,7 @@
         (:captured value) (update :captured #(mapv substitute %))
         (:callables value) (update :callables #(mapv substitute %))
         (:elements value) (update :elements #(mapv substitute %))
+        (:segments value) (update :segments #(mapv substitute %))
         (:entries value) (update :entries #(update-vals % substitute))
         (:alternatives value) (update :alternatives #(mapv substitute %))
         (:clauses value) (update :clauses #(mapv (fn [clause]
@@ -358,7 +372,7 @@
     :unknown (or (:later value) (at ctx node :unknown "realization has no effect contract"))
     :bottom {}
     :joined (apply combine (map #(realize-value ctx node %) (:alternatives value)))
-    (if (#{:persistent :string :nil} (:category value))
+    (if (or (= :sequential (:collection-kind value)) (#{:persistent :string :nil} (:category value)))
       {}
       (if (= :parameter (:kind value))
         (at ctx node [:realize (:owner value) (:index value)] "realizes a parameter")
@@ -366,7 +380,7 @@
 
 (defn- escaped-effects [ctx node value]
   (case (:kind value)
-    :parameter (if (#{:number :string :scalar :nil} (:category value))
+    :parameter (if (#{:number :string :scalar :character :nil} (:category value))
                  {}
                  (at ctx node [:escape (:owner value) (:index value)] "returns a parameter with unknown latent effects"))
     :function (let [target (:target value)]
@@ -416,6 +430,48 @@
   (cond
     (= :sequential (:collection-kind value)) (:elements value)
     (= 0 (exact-count value)) []))
+
+(defn- sequence-remainder [ctx node op source]
+  ;; A tail must not advertise the original first element or its length.
+  ;; Otherwise a subsequent lazy-cat read can skip effects in the next part.
+  (if-let [items (exact-elements source)]
+    (let [tail (vec (rest items))]
+      (if (and (= 'next op) (empty? tail))
+        (assoc passive :category :nil)
+        (cond-> {:kind :passive :collection-kind :sequential :elements tail
+                 :later (apply combine (map #(escaped-effects ctx node %) tail))}
+          (:element-category source) (assoc :element-category (:element-category source)))))
+    (if (= :parameter (:kind source))
+      (assoc unknown-value :later (escaped-effects ctx node source))
+      (dissoc (or source unknown-value) :segments :entries :elements :collection-kind))))
+
+(defn- lazy-segment [ctx node {:keys [now value]}]
+  (let [forced (combine now (realize-value ctx node value))]
+    {:kind :lazy :force forced :realized value :element (element-value value)
+     :later (combine forced (escaped-effects ctx node value))}))
+
+(defn- concatenation [ctx node segments]
+  ;; Each segment has its own realization cost. Keep a bounded description
+  ;; for prefix reads and the complete effects for full or unknown reads.
+  (let [parts (remove #(= 0 (exact-count (:realized %))) segments)
+        element (when (seq parts)
+                  (:value (join-results ctx node (map #(result {} (:element %)) parts))))]
+    (result {} (cond-> {:kind :lazy
+                        :force (apply combine (map :force segments))
+                        :later (apply combine (map :later segments))
+                        :element (or element (assoc passive :category :nil))}
+                 (<= (count segments) 16) (assoc :segments segments)))))
+
+(defn- concatenation-read [source op index]
+  (let [position (case op (first empty?) 0 second 1 nth index nil)]
+    (when (and (:segments source) (integer? position) (<= 0 position Integer/MAX_VALUE))
+      (loop [[part & more] (:segments source) i position effects {}]
+        (when part
+          (when-let [items (exact-elements (:realized part))]
+            (let [effects (combine effects (:force part))]
+              (if (< i (count items))
+                (result effects (nth items i))
+                (recur more (- i (count items)) effects)))))))))
 
 (defn- advance-fold [ctx node step value item]
   (update (step value item) :value #(bounded-value ctx node % 3)))
@@ -497,7 +553,7 @@
     (assoc unknown-value :later (combine (escaped-effects ctx node source) (escaped-effects ctx node default)))))
 
 (defn- pure-scalar? [value]
-  (#{:number :string :scalar :nil} (:category value)))
+  (#{:number :string :scalar :character :nil} (:category value)))
 
 (defn- intrinsic [ctx node name values]
   (let [[a b c & _] values
@@ -506,10 +562,22 @@
         unsupported (fn [] (operation (at ctx node :unknown (str "cannot prove effects of " name)) unknown-value))
         may-throw (fn [] (at ctx node :throw (str name " may throw")))]
     (cond
+      (and (comparison/operators name) (seq values))
+      (let [{:keys [checked]} (comparison/analyze name values)]
+        (operation (if (= 1 checked) {}
+                       (apply combine (may-throw) (map #(number-requirement ctx node %) (take checked values))))
+                   (assoc passive :category :scalar)))
+      (and (#{'num 'rationalize '+ '* '+' '*'} name) (= 1 (count values)) (= :nil (:category a)))
+      (operation {} a)
       (math-operators name)
-      (operation (apply combine (may-throw) (map #(number-requirement ctx node %) values))
-                 (assoc passive :category (if (#{'< '<= '> '>= 'zero? 'pos? 'neg? 'even? 'odd?} name)
-                                            :scalar :number)))
+      (let [operands (if (#{'unchecked-char 'unchecked-int} name)
+                       (remove #(= :character (:category %)) values)
+                       values)]
+        (operation (apply combine (may-throw) (map #(number-requirement ctx node %) operands))
+                   (assoc passive :category (case name
+                                              (zero? pos? neg? even? odd?) :scalar
+                                              unchecked-char :character
+                                              :number))))
       (predicates name) (operation {} (assoc passive :category :scalar))
       (= 'str name) (if (every? pure-scalar? values)
                       (operation {} (assoc passive :category :string))
@@ -528,13 +596,23 @@
         (or (not (#{:unknown :parameter :joined} (:kind a)))
             (pure-scalar? a) (= :persistent (:category a))) (operation {} a)
         :else (operation (realize-value ctx node a) unknown-value))
+      (= 'rand-nth name)
+      (operation (combine (at ctx node :nondeterministic "rand-nth") (realize-value ctx node a))
+                 (element-value a))
+      (= 'random-sample name)
+      ;; A sample draws once per input when the filter is realized.
+      (intrinsic ctx node 'filter (into [{:kind :intrinsic :target 'rand}] (rest values)))
+      (= 'concat name)
+      (concatenation ctx node (mapv #(lazy-segment ctx node (result {} %)) values))
       (realization-ops name)
-      (let [now (realize-value ctx node a)
+      (let [prefix (concatenation-read a name (:literal b))
+            now (or (:now prefix) (realize-value ctx node a))
             value (case name
-                    (first second last nth) (selected-element ctx node a name (:literal b) c)
+                    (first second last nth) (or (:value prefix) (selected-element ctx node a name (:literal b) c))
                     (count empty?) (assoc passive :category (if (= 'count name) :number :scalar))
                     dorun (assoc passive :category :nil)
-                    (doall rest next seq not-empty) (or a unknown-value)
+                    (rest next) (sequence-remainder ctx node name a)
+                    (doall seq not-empty) (or a unknown-value)
                     (assoc passive :category :persistent))]
         (operation (cond-> now (= 'nth name) (combine (may-throw))) value))
       (#{'map 'mapv 'filter 'filterv 'remove 'keep 'keep-indexed} name)
@@ -588,6 +666,22 @@
       (#{'swap! 'vswap! 'swap-vals! 'alter 'commute 'alter-var-root} name)
       (let [called (invoke ctx node b (into [unknown-value] tail))]
         (operation (combine (at ctx node :write-state (str name " updates state")) (:now called)) (:value called)))
+      (= 'set-validator! name)
+      (let [validation (when-not (= :nil (:category b))
+                         (combine (may-throw) (:now (invoke ctx node b [unknown-value]))))]
+        (operation (combine (at ctx node :write-state "set-validator!") validation)
+                   (assoc passive :category :nil)))
+      (= 'atom name)
+      (let [options (map-entries (rest values))
+            validator (:validator options)
+            validation (cond
+                         (nil? options) (at ctx node :unknown "atom options may supply a validator")
+                         (or (nil? validator) (and (:literal? validator) (not (:literal validator)))) {}
+                         :else (combine (may-throw) (:now (invoke ctx node validator [a]))))]
+        (operation (combine (at ctx node :allocate-state "atom") validation) unknown-value))
+      (and (#{'conj! 'disj!} name) (= 1 (count values))) (operation {} a)
+      (and (= 'conj! name) (empty? values))
+      (operation (at ctx node :allocate-state "conj! creates a transient vector") unknown-value)
       (primitive-effects name)
       (operation (at ctx node (primitive-effects name) (str name)) unknown-value)
       (#{'vector 'list 'hash-map 'hash-set} name)
@@ -663,7 +757,7 @@
         test (if some?
                (cond
                  (= :nil (:category value)) :false
-                 (#{:number :string :scalar :persistent} (:category value)) :true)
+                 (#{:number :string :scalar :character :persistent} (:category value)) :true)
                (truth ctx source))
         scope (bind-value ctx pattern value)
         when-present (fn [] (cond-> (sequence-result scope (first branches))
@@ -745,14 +839,13 @@
     (result {} {:kind :unknown :later (at ctx node :unknown "unsupported reader function arity")})))
 
 (defn- deferred [ctx node kind forms]
-  (let [{:keys [now value]} (sequence-result ctx forms)
-        forced (if (= :lazy kind) (combine now (realize-value ctx node value)) now)
-        latent (combine forced (escaped-effects ctx node value))]
-    (if (= :future kind)
-      (result (combine now (at ctx node :async "starts a future"))
-              {:kind :future :later (escaped-effects ctx node value) :realized value})
-      (result {} {:kind kind :later latent :force forced :realized value
-                  :element (when (= :lazy kind) (element-value value))}))))
+  (let [{:keys [now value] :as body} (sequence-result ctx forms)]
+    (case kind
+      :lazy (result {} (lazy-segment ctx node body))
+      :future (result (combine now (at ctx node :async "starts a future"))
+                      {:kind :future :later (escaped-effects ctx node value) :realized value})
+      :delay (result {} {:kind :delay :later (combine now (escaped-effects ctx node value))
+                         :force now :realized value}))))
 
 (defn- call-expression [ctx node]
   (let [[head & forms] (:children node)
@@ -762,6 +855,9 @@
     (case standard
       (quote var) empty-result
       (fn fn*) (local-function ctx node)
+      memfn (if-let [form (parse/memfn-form node)]
+              (local-function ctx form)
+              (result (at ctx node :unknown "invalid memfn") unknown-value))
       (let let* loop loop*) (local-body ctx a (rest forms))
       (do) (sequence-result ctx forms)
       (if if-not) (if-result ctx node a [(if (= 'if standard) b c)] [(if (= 'if standard) c b)])
@@ -772,6 +868,9 @@
       cond (conditional-clauses ctx node forms)
       try (try-result ctx node forms)
       (and or) (short-circuit ctx node forms (= 'and standard))
+      lazy-cat (if (standard-name ctx 'clojure.core/concat)
+                 (concatenation ctx node (mapv #(lazy-segment ctx % (expression ctx %)) forms))
+                 (result (at ctx node :unknown "concat has been replaced") unknown-value))
       (delay lazy-seq future) (deferred ctx node (case standard delay :delay lazy-seq :lazy future :future) forms)
       throw (let [{:keys [now]} (args ctx forms)]
               (result (combine now (at ctx node :throw "explicit throw")) bottom))
@@ -786,6 +885,20 @@
       set! (let [{:keys [now]} (args ctx (rest forms))]
              (result (combine now (at ctx node :write-state "set! updates a Var or field")) unknown-value))
       binding (update (local-body ctx a (rest forms)) :now combine (at ctx node :write-state "changes a dynamic binding"))
+      (dosync sync)
+      (update (sequence-result ctx (parse/transaction-body standard forms))
+              :now combine (at ctx node :read-state "enters a transaction"))
+      io! (let [failure (at ctx node :throw "io! throws in a transaction")]
+            (if (::parse/transaction-expression node)
+              (result failure bottom)
+              (update (sequence-result ctx (parse/wrapper-expressions standard forms)) :now combine failure)))
+      with-precision
+      (let [{:keys [body]} (parse/precision-parts forms)
+            evaluated (sequence-result ctx (parse/wrapper-expressions standard forms))]
+        (cond-> (update evaluated :now combine
+                        (at ctx node :write-state "changes the math context")
+                        (at ctx node :throw "invalid math context may throw"))
+          (and (empty? body) (not= :bottom (get-in evaluated [:value :kind]))) (assoc :value passive)))
       locking (update (sequence-result ctx forms) :now combine (at ctx node :read-state "synchronizes with external state"))
       (if (and (empty? forms) (jvm-clock? ctx name))
         (result (at ctx node :nondeterministic (str name " reads the clock")) (typed-value ctx node unknown-value))
@@ -832,7 +945,7 @@
   (let [nested (fn [child] (bounded-value ctx node child (dec depth)))
         bounded-seq #(mapv nested (take 16 %))
         children [:realized :element :callable :callback]
-        groups [:elements :captured :alternatives :callables]]
+        groups [:elements :segments :captured :alternatives :callables]]
     (cond
       (and (neg? depth) (or (some value children) (some value groups) (:clauses value)))
       (assoc unknown-value :later (combine (escaped-effects ctx node value)

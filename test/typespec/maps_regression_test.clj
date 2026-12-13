@@ -264,7 +264,7 @@
     (is (= [[10 "TSP2345"] [11 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["int?" "2" ":shadowed"]
+    (is (= ["3" "2" ":shadowed"]
            (mapv #(main/type-at result "totals.clj" % 1) [8 9 12]))))
   (let [source (parse/parse-string "rebound.clj" "(ns rebound)
 (with-redefs [clojure.core/merge-with (fn [& _] :replaced)]
@@ -300,7 +300,7 @@
 (name (first (apply set/union #{:seed} [#{:left} #{:right}])))"
         result (check/check-files [(parse/parse-string "spread.clj" source)] {:strict true})]
     (is (empty? (:diagnostics result)) (pr-str (:diagnostics result)))
-    (is (= ["t/unknown" "t/unknown" "int?" "string?"]
+    (is (= ["t/unknown" "t/unknown" "6" "string?"]
            (mapv (fn [[row col]] (main/type-at result "spread.clj" row col))
                  [[3 3] [5 3] [6 1] [7 1]]))))
   (is (= 3 (count (apply set/union #{:seed} [#{:left} #{:right}])))))
@@ -2532,7 +2532,7 @@
     (is (= #{#{:sibling :get} #{:sibling :post}}
            (set (map #(set (keys (get-in % [:req :routes :req]))) branches))))
     (is (= #{(t/lit :kept)} (set (map #(get-in % [:req :routes :req :sibling]) branches)))))
-  (is (= t/fixed-integer-type (infer-type "(let [path [:route :count]]
+  (is (= (t/lit 4) (infer-type "(let [path [:route :count]]
                                            (get-in (update-in {:route {:count 3}} path inc) path))")))
   (let [schema (parse/parse-string "schema.clj" "(ns schema (:require [clojure.spec.alpha :as s]))
 (s/def ::handler string?)
@@ -2597,7 +2597,7 @@
            ["(get-in (assoc-in {} [\"outer\" :inner] nil) [\"outer\" :inner] :missing)"
             t/nil-t]
            ["(get-in (update-in {:headers {\"count\" 2}} [:headers \"count\"] inc) [:headers \"count\"])"
-            t/fixed-integer-type]
+            (t/lit 3)]
            ["(get-in (update-in {:headers {}} [:headers \"count\"] (fn [old n] (if-some [x old] (+ x n) n)) 1) [:headers \"count\"])"
             (t/lit 1)]]]
     (is (= expected (infer-type source)) source)))
@@ -2820,8 +2820,8 @@
 (deftest computed-key-update-retains-each-possible-shape
   (let [result (infer-type "(update {\"a\" 1 \"b\" 2 \"keep\" :sibling} key inc)"
                            {'key (t/union (t/lit "a") (t/lit "b"))})]
-    (is (= #{{"a" t/fixed-integer-type "b" (t/lit 2) "keep" (t/lit :sibling)}
-             {"a" (t/lit 1) "b" t/fixed-integer-type "keep" (t/lit :sibling)}}
+    (is (= #{{"a" (t/lit 2) "b" (t/lit 2) "keep" (t/lit :sibling)}
+             {"a" (t/lit 1) "b" (t/lit 3) "keep" (t/lit :sibling)}}
            (set (map :req (alternatives result))))))
   (is (= (t/prim :map)
          (infer-type "(update {} key identity)"

@@ -88,7 +88,8 @@
 
 ;; These facts do not change the nominal type.
 (def ^:private strip-keys
-  #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class
+  #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class :floating-sign :floating-kind
+    :narrow-integer-box
     :iterate-seed :prefix-items :seqable-element
     :regex-groups :regex-required-groups :regex-total? :java-element-class :java-element-nullness :java-element-value :java-map-classes :java-map-nullness
     :java-entry-fields :java-entry-items :java-element-entry-fields :java-known-args :java-generic-receiver :java-argument-bounds :java-map-content
@@ -204,6 +205,12 @@
           (and nullable? (not (#{:any :unknown :nil :never} (:t result)))) (assoc :platform true)
           unchecked? (vary-meta assoc ::unchecked-contract true))))))
 
+(defn narrow-integer-box [ty]
+  (or (:narrow-integer-box ty)
+      (when (or (#{"java.lang.Byte" "java.lang.Short"} (:java-boxed-class ty))
+                (#{Byte Short} (literal-number-class ty)))
+        :always)))
+
 (defn- merge-member-shape [merged prior x]
   (cond-> merged
     (and (:items x) (not (identical? (:items prior) (:items x))))
@@ -222,6 +229,13 @@
     (not (:generic-failure x)) (dissoc :generic-failure)
     (and (::exact-jvm-class (meta prior)) (not (::exact-jvm-class (meta x))))
     (vary-meta dissoc ::exact-jvm-class)
+    (and (::character-bounds (meta prior)) (not (::character-bounds (meta x))))
+    (vary-meta dissoc ::character-bounds)
+    (and (::character-bounds (meta prior)) (::character-bounds (meta x)))
+    (vary-meta update ::character-bounds
+               (fn [[lo hi]]
+                 (let [[l h] (::character-bounds (meta x))]
+                   [(min lo l) (max hi h)])))
     (not (:exact-array? x)) (dissoc :exact-array?)
     (not (:fixed-int? x)) (dissoc :fixed-int?)
     (not= (::identifier-namespace prior) (::identifier-namespace x))
@@ -231,6 +245,13 @@
     (and (::nonempty-name? prior) (not (::nonempty-name? x)))
     (dissoc ::nonempty-name?)
     (not= (:java-boxed-class prior) (:java-boxed-class x)) (dissoc :java-boxed-class)
+    ;; Numeric equality can hide the distinction between a valid vector
+    ;; index and a Byte or Short with the same value.
+    (and (#{:prim :lit} (:t x)) (or (narrow-integer-box prior) (narrow-integer-box x)))
+    (assoc :narrow-integer-box (if (= :always (narrow-integer-box prior) (narrow-integer-box x))
+                                 :always :possible))
+    (not= (:floating-kind prior) (:floating-kind x)) (dissoc :floating-kind)
+    (not= (:floating-sign prior) (:floating-sign x)) (dissoc :floating-sign)
     (and (:iterate-seed prior) (:iterate-seed x)) (update :iterate-seed union (:iterate-seed x))
     (not (:iterate-seed x)) (dissoc :iterate-seed)
     (and (:prefix-items prior) (:prefix-items x))
@@ -542,9 +563,18 @@
 (defn tuple-contract [items]
   (with-meta (tuple items) {::tuple-contract true}))
 
-(defn map-entry-type [key-type value-type]
-  (assoc (tuple [key-type value-type])
-         :map-entry? true :jvm-class "clojure.lang.IMapEntry"))
+(defn map-entry-type
+  ([key-type value-type] (map-entry-type nil key-type value-type))
+  ([source key-type value-type]
+   ;; Standard maps and vectors return AMapEntry subclasses. A custom
+   ;; Associative only promises IMapEntry, which may implement other interfaces.
+   (let [standard? (or (and (#{:map :map-of} (:t source)) (not (:record source))
+                            (or (:fresh source) (:plain-map? source)))
+                       (#{"clojure.lang.PersistentTreeMap" "clojure.lang.PersistentArrayMap"
+                          "clojure.lang.PersistentHashMap" "clojure.lang.PersistentVector"
+                          "clojure.lang.APersistentVector$SubVector"} (:jvm-class source)))]
+     (assoc (tuple [key-type value-type])
+            :map-entry? true :jvm-class (if standard? "clojure.lang.AMapEntry" "clojure.lang.IMapEntry")))))
 
 ;; ---- Java classes ----
 
@@ -649,7 +679,20 @@
 (defn class-type [n]
   (cond (= n "void") nil-t
         (= n "java.lang.Object") any
+        (#{"float" "java.lang.Float"} n) {:t :class :name "java.lang.Float"}
         :else (if-let [p (class->prim n)] (prim p) {:t :class :name n})))
+
+(defn character-literal [value]
+  (let [code (int value)]
+    (with-meta (class-type "java.lang.Character") {::character-bounds [code code]})))
+
+(defn character-bounds [ty]
+  (when (= "java.lang.Character" (:name ty))
+    (or (::character-bounds (meta ty)) [0 65535])))
+
+(defn character-value [ty]
+  (when-let [[lo hi] (character-bounds ty)]
+    (when (= lo hi) (char lo))))
 
 (defn java-argument-class [argument]
   (generics/argument-class argument))
@@ -687,6 +730,9 @@
 (def integer-type
   (assoc (union (prim :int) (class-type "clojure.lang.BigInt") (class-type "java.math.BigInteger"))
          :as "integer?"))
+
+(def floating-type
+  (assoc (union (prim :double) (class-type "java.lang.Float")) :as "float?"))
 
 (def fixed-integer-type (assoc (prim :int) :fixed-int? true))
 
@@ -2007,6 +2053,10 @@
       (vswap! *display-namespaces* conj n))
     (if (and *cur-ns* (= n (str *cur-ns*))) (str "::" (name k)) (str k))))
 
+(def primitive-array-casts
+  '{booleans "[Z" bytes "[B" chars "[C" shorts "[S"
+    ints "[I" longs "[J" floats "[F" doubles "[D"})
+
 (def ^:private array-class-names
   ["[Z" "[B" "[C" "[S" "[I" "[J" "[F" "[D" "[Ljava.lang.Object;"])
 
@@ -2156,7 +2206,7 @@
 
 (def ^:private pred-prims
   '{string? :string
-    double? :double float? :double number? :number
+    double? :double number? :number
     keyword? :keyword
     symbol? :symbol boolean? :boolean uuid? :uuid inst? :inst
     map? :map vector? :vector set? :set seq? :seq coll? :coll
@@ -2178,6 +2228,8 @@
       nil? nil-t
       int? fixed-integer-type
       integer? integer-type
+      ;; Clojure float? accepts both boxed floating point classes.
+      float? floating-type
       decimal? (assoc (class-type "java.math.BigDecimal") :as "decimal?")
       ratio? (assoc (class-type "clojure.lang.Ratio") :as "ratio?")
       rational? (assoc (union integer-type
@@ -2187,6 +2239,7 @@
       seqable? seqable-type
       sequential? (assoc (class-type sequential-class) :as "sequential?")
       counted? (assoc (class-type counted-class) :as "counted?")
+      map-entry? (class-type "java.util.Map$Entry")
       associative? (class-type "clojure.lang.Associative")
       reversible? (class-type "clojure.lang.Reversible")
       record? (class-type "clojure.lang.IRecord")

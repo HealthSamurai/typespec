@@ -80,7 +80,7 @@
       (stream-fingerprint stream))))
 
 (def ^:private checker-resources
-  ["associated.clj" "baseline.clj" "cancellation.clj" "check.clj" "classpath_resources.clj"
+  ["associated.clj" "baseline.clj" "cancellation.clj" "check.clj" "classpath_resources.clj" "comparison.clj"
    "contract_diff.clj" "contract_exports.clj" "contract_sources.clj" "core_types.clj" "coverage.clj"
    "dependency_sources.clj" "destructuring.clj" "edits.clj" "effects.clj" "env.clj" "externs.clj"
    "guards.clj" "incremental.clj" "java.clj" "java_bytecode.clj" "java_generics.clj" "length.clj"

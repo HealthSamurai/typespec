@@ -27,7 +27,7 @@
 
 (def ^:private control
   '#{do if if-not when when-not and or throw assert recur time locking
-     lazy-seq delay future while with-out-str})
+     lazy-seq lazy-cat delay future while with-out-str})
 
 (defn- pattern-defaults [pattern]
   (case (:op pattern)
@@ -101,6 +101,7 @@
                     (declarations h) nil
                     (#{'defn 'defn-} h) (function locals (:arities (env/defn-parts node)))
                     (#{'def 'defonce} h) (when-let [init (env/definition-initializer node)] (visit locals init))
+                    (= 'memfn h) (site node :value)
                     (#{'fn 'fn*} h) (let [named? (= :sym (:op (first args)))
                                          scope (cond-> locals named? (conj (:val (first args))))
                                          arities (:arities (env/defn-parts (if named? node
@@ -110,6 +111,9 @@
                     (#{'let 'let* 'loop 'loop* 'if-let 'if-some 'when-let 'when-some 'binding 'with-open} h)
                     (do (site node :control)
                         (bindings locals (first args) (rest args)))
+                    (#{'dosync 'sync 'io! 'with-precision} h)
+                    (do (site node :control)
+                        (visit-many locals (parse/wrapper-expressions h args)))
                     (control h) (do (site node :control)
                                     (when-not (and (= 'assert h) (= :disabled (:assert-mode env)))
                                       (visit-many locals args)))

@@ -207,7 +207,7 @@
 (iterate 42 :value)
 (iterate inc)
 (iterate parse-long \"1\")")]
-    (is (= ["0" "\"word\"" "(s/coll-of (t/or int? string?) :kind seq? :min-count 1)"]
+    (is (= ["0" "\"word\"" "(s/coll-of (t/or int? string?) :kind seq? :min-count 16)"]
            (mapv #(at r %) (range 2 5))))
     (is (= [[5 "TSP2345"] [6 "TSP2554"] [7 "TSP2345"] [8 "TSP2554"] [9 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
@@ -322,9 +322,9 @@
 (first (reductions (fn [acc x] (+ acc x)) [(reduced :done) :bad]))")]
     (is (= [[10 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= ["\"abc\"" "3" "int?" "2" ":done" "keyword?"]
+    (is (= ["\"abc\"" "3" "4" "2" ":done" "keyword?"]
            (mapv #(at result %) (range 2 8))))
-    (is (= "(t/or int? :missing)" (main/type-at result "length.clj" 9 3)))
+    (is (= "#{3 :missing}" (main/type-at result "length.clj" 9 3)))
     (is (= ":done" (at result 11))))
   (doseq [operator '[clojure.core/reductions clojure.core/cons clojure.core/rest]]
     (let [result (checked (str "(with-redefs [" operator " (fn [& _] :replacement)]\n"
@@ -1631,7 +1631,7 @@
             "(s/coll-of (s/nilable int?) :kind seq? :min-count 3 :max-count 3)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
             "(s/coll-of t/never :kind seq? :max-count 0)"
-            "t/unknown"]
+            "fn?"]
            (mapv #(at r %) [2 3 4 5 6 11])))))
 
 (deftest interpose-keeps-known-positions-and-counts-literal-strings
@@ -3738,7 +3738,7 @@
         (pr-str (:diagnostics r)))
     (is (= ["java.lang.Character" "nil?" "java.lang.Character" "nil?" "nil?" "nil?"
             "(s/coll-of java.lang.Character :kind seq? :min-count 1 :max-count 1)"
-            "(s/coll-of t/never :kind seq? :max-count 0)" "(s/int-in -2147483648 2147483648)"]
+            "(s/coll-of t/never :kind seq? :max-count 0)" "(s/int-in 0 65536)"]
            (mapv #(at r %) (range 2 11))))))
 
 (deftest array-sequences-preserve-length-and-component-across-namespaces
@@ -4813,7 +4813,7 @@
             [12 "TSP2554"] [13 "TSP2554"] [14 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["[Ljava.lang.String;" "[I" "[[I" "\"new\"" "42" "double?"]
+    (is (= ["[Ljava.lang.String;" "[I" "[[I" "\"new\"" "42" "java.lang.Float"]
            (mapv #(at r %) [2 3 4 6 7 8])))))
 
 (deftest aclone-preserves-the-array-contract-across-namespaces
@@ -5196,7 +5196,7 @@
             [11 "TSP210-01"] [12 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= ["int?" "boolean?" "int?" "double?" "double?" "java.lang.Character"]
+    (is (= ["int?" "boolean?" "int?" "java.lang.Float" "java.lang.Float" "java.lang.Character"]
            (mapv #(at r %) [3 5 8 9 10 13])))))
 
 (deftest variadic-aset-uses-array-set-and-preserves-the-original-value
@@ -5352,14 +5352,14 @@
 (defn store! [^float/1 values] (aset values 0 3.5))")
                (parse/parse-string "consumer.clj"
                                    "(ns consumer (:require [provider :as p] [clojure.spec.alpha :as s]))
-(s/fdef store-float! :args (s/cat) :ret double?)
+(s/fdef store-float! :args (s/cat) :ret float?)
 (defn store-float! [] (p/store! (float-array 1)))
 (p/store! (double-array 1))")]
         r (check/check-files files {})]
     (is (= [["consumer.clj" 4 11 "TSP2345"]]
            (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))
-    (is (= "double?" (main/type-at r "consumer.clj" 3 23)))))
+    (is (= "java.lang.Float" (main/type-at r "consumer.clj" 3 23)))))
 
 (deftest primitive-aset-checks-jvm-widening-and-clojure-coercion
   (let [r (checked "(aset-int (int-array 1) 0 42)
@@ -6667,3 +6667,865 @@
           (pr-str issues))
       (is (re-find #"got at least 2" (:message (first issues))))
       (is (re-find #"got at most 1" (:message (second issues)))))))
+
+(deftest replace-preserves-positions-and-distinguishes-falsey-values-from-misses
+  (let [r (checked "(first (replace {:a nil} [:a]))
+(second (replace {:b false} [:a :b]))
+(nth (replace {:a :b :b :c} [:a :b :missing]) 2)
+(first (replace {:a :b :b :c} [:a]))
+(first (replace {nil :none} [nil]))
+(first (replace {false :no} [false]))
+(first (replace {1 :x} [1.0]))
+(second (replace [:x :y] [2 1]))
+(first (replace nil [:unchanged]))
+(replace {:a 1} [:a :a])
+(replace {:a 1} (list :a :a))
+(first (replace {:a 1} (if (pos? (rand)) [:a] (list :a :b))))
+(first (replace :bad []))
+(first (replace {} nil))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["nil?" "false" ":missing" ":b" ":none" ":no" "1.0" ":y" ":unchanged"
+            "(s/coll-of int? :kind vector? :min-count 2 :max-count 2)"
+            "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
+            "1" "nil?" "nil?"]
+           (mapv #(at r %) (range 2 16)))))
+  (is (= [nil false :z] (replace {:a nil :b false} [:a :b :z])))
+  (is (= [] (replace :bad []))))
+
+(deftest replace-checks-invalid-inputs-and-result-uses
+  (let [r (checked "(replace)
+(replace {} [] :extra)
+(replace {} 42)
+(replace :bad [:a])
+(let [m #{:a}] (replace m [:a]))
+(replace (list 1) [2])
+(inc (first (replace {:a nil} [:a])))
+(inc (first (replace {:a false} [:a])))
+(inc (nth (apply replace [{:a :bad} [:a]]) 0))
+(inc (first ((partial replace {:a :bad}) [:a])))
+(nth (replace {:a 1} [:a]) 1)")]
+    (is (= [[2 "TSP2554"] [3 "TSP2554"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"]
+            [7 "TSP2345"] [8 "TSP2531"] [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"]
+            [12 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest replace-uses-the-collection-contract-and-stable-lookup-functions
+  (let [r (checked "(defn v {:t/sig '[clojure.lang.IPersistentVector :-> vector?]} [xs] (replace {} xs))
+(defn general {:t/sig '[(s/coll-of keyword?) :-> sequential?]} [xs] (replace {} xs))
+(defn disjoint {:t/sig '[(s/coll-of int? :kind vector?) :-> (s/coll-of int? :kind vector?)]} [xs] (replace {:a :x} xs))
+(defn unsafe {:t/sig '[(s/coll-of keyword? :kind vector?) :-> (s/coll-of keyword? :kind vector?)]} [xs] (replace {:a 1} xs))
+(let [f replace] (first (f {:a false} [:a])))
+((comp first replace) {:a :b} [:a])
+(let [replace (fn [_ xs] xs)] (first (replace {:a 1} [:a])))")
+        rebound (checked "(with-redefs-fn {#'find (fn [_ _] nil)} (fn [] nil))
+(first (replace {:a 1} [:a]))")]
+    (is (= [[5 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["false" ":b" ":a"] (mapv #(at r %) [6 7 8])))
+    (is (= "t/unknown" (at rebound 3)))))
+
+(deftest replace-transducers-pass-only-emitted-values-to-the-next-stage
+  (let [r (checked "(first (into [] (comp (replace {:a :b}) (replace {:b 1})) [:a]))
+(second (into [] (replace {:a nil :b false}) [:a :b]))
+(first (sequence (replace {:a 1}) [:a]))
+(first (eduction (replace {:a 1}) [:a]))
+(let [xf (replace {:a 1})] (transduce xf + [:a]))
+(transduce (replace {:a 1}) + 0 [:a])
+(transduce (comp (replace {:a 1}) (map inc)) + [:a])
+(transduce (replace {:a :bad}) + 0 [:a])
+(into [] (replace :bad) [])
+(into [] (replace :bad) [1])")]
+    (is (= ["1" "false" "1" "1" "int?" "int?" "int?"]
+           (mapv #(at r %) (range 2 9))))
+    (is (= [[9 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest indirect-repetitions-use-the-right-count-conversion
+  (let [r (checked "(second (apply repeat [1.9 :x]))
+(second (apply replicate [1.9 :x]))
+(count ((partial repeat 5/3) :x))
+(count ((partial replicate 5/3) :x))
+(count (let [r repeatedly] (r 5/3 (fn [] 1))))
+(first (apply repeat [false]))
+(first ((partial repeatedly 0) 42))
+(first (apply repeatedly [0 (throw (Exception.))]))
+((comp first (partial repeat 1)) :x)
+(apply repeatedly [2 inc])
+(apply repeatedly [2 42])
+(apply repeatedly [1 :x])
+(apply repeat [9223372036854775808N true])
+(replicate :bad 1)
+(replicate 1)")]
+    (is (= ["nil?" ":x" "1" "2" "2" "false" "nil?" "t/never" ":x"]
+           (mapv #(at r %) (range 2 11))))
+    (is (= [[11 "TSP2554"] [12 "TSP2345"] [13 "TSP2554"] [14 "TSP2345"]
+            [15 "TSP2345"] [16 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r))))
+  (is (= [1 2 2] [(count (repeat 5/3 :x)) (count (replicate 5/3 :x))
+                  (count (repeatedly 5/3 (constantly :x)))])))
+
+(deftest indirect-sequence-operations-retain-positions-and-validate-arguments
+  (let [r (checked "(nth (apply cycle [[:a :b]]) 5)
+(second (apply interpose [:sep [1 2]]))
+(nth ((partial interleave [1 2]) [:a :b]) 2)
+(second (let [step take-nth] (step 2 [:a :b :c])))
+(apply bounded-count [:unused [1 2 3]])
+(apply bounded-count [1 \"abc\"])
+(first (apply iterate [inc 1]))
+(first (apply cycle [[]]))
+(apply iterate [inc :bad])
+((partial interpose :s) 42)
+(apply interleave [[:x] :bad])
+(apply cycle [:bad])
+(apply take-nth [:bad [:a :b]])
+(apply bounded-count [:bad \"ab\"])
+(let [cycle (fn [x] [x])] (first (cycle 2)))")]
+    (is (= [":b" ":sep" "2" ":c" "3" "1" "1" "nil?"] (mapv #(at r %) (range 2 10))))
+    (is (= (mapv #(vector % "TSP2345") (range 10 16))
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest infinite-producers-do-not-add-nil-to-present-positions
+  (let [r (checked "(inc (second (apply iterate [inc 0])))
+(inc (second (iterate inc 0)))
+(inc (second (iterate (constantly nil) 1)))
+(inc (second (repeatedly (fn [] 3))))
+(inc (second (apply repeatedly [(fn [] nil)])))
+(inc (second (repeatedly 1 (fn [] 3))))
+(inc (second (apply repeatedly [1 (fn [] 3)])))")]
+    (is (= [[4 "TSP2531"] [6 "TSP2531"] [7 "TSP2531"] [8 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest take-nth-repeats-the-first-position-for-nonpositive-steps
+  (let [r (checked "(nth (take-nth 0 [:a :b]) 4 :missing)
+(nth (apply take-nth [-3 [nil 2]]) 5 :missing)
+(nth ((partial take-nth -0.25) [false :b]) 2 :missing)
+(nth (take-nth 0 []) 4 :missing)
+(second (take-nth 1.1 [:a :b :c]))
+(second (apply take-nth [3/2 [:a :b :c]]))
+(second (take-nth 2.1M (list :a :b :c :d)))
+(into [] (take-nth 0) [1])")]
+    (is (= [":a" "nil?" "false" ":missing" ":c" ":c" ":d"]
+           (mapv #(at r %) (range 2 9))))
+    (is (= [[9 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
+  (is (= [:a :a :a] (vec (take 3 (take-nth 0 [:a :b])))))
+  (is (= [:a :c] (vec (take-nth 3/2 [:a :b :c])))))
+
+(deftest indirect-index-and-path-lookups
+  (let [r (checked "(apply nth [[1 :x] 1])
+(let [f nth] (f [1 :x] 1))
+((partial nth [1 :x]) 1)
+((partial nth []) 0 false)
+(apply nth [[nil] 0 :absent])
+((partial get-in {:a {:b 1}}) [:a :b])
+(let [f get-in] (f {:a nil} [:a] :absent))
+((partial get-in {} [:a]) :absent)
+(second ((partial find {:a 1}) :a))
+(first (apply find [[:x] 0]))
+(let [f find] (f {} :missing))")]
+    (is (empty? (codes r)))
+    (is (= [":x" ":x" ":x" "false" "nil?" "1" "nil?" ":absent" "1" "0" "nil?"]
+           (mapv #(at r %) (range 2 13))))))
+
+(deftest indirect-lookup-diagnostics
+  (let [r (checked "(apply nth [[1] :bad])
+((partial nth [1]) 4)
+(apply find [42 :a])
+(let [f get-in] (f {} 42))
+(let [f nth] (f [1]))")]
+    (is (= ["TSP2345" "TSP330-02" "TSP2345" "TSP2345" "TSP2554"] (codes r)))))
+
+(deftest stack-order-and-indirect-sequence-operations
+  (let [r (checked "(peek (pop '(1 :yes)))
+(peek (pop [1 :yes]))
+(peek (pop (list :only)))
+(apply peek [[1 :y]])
+((comp first reverse) [1 :x])
+((comp last butlast) [1 :x :y])
+(peek (reverse [1 :x]))
+(let [f peek] (f (list false nil)))
+(peek (range 0))
+(pop nil)")]
+    (is (empty? (codes r)))
+    (is (= [":yes" "1" "nil?" ":y" ":x" ":x" ":x" "false" "nil?" "nil?"]
+           (mapv #(at r %) (range 2 12))))))
+
+(deftest stack-operations-reject-known-non-stacks
+  (let [r (checked "(peek 42)
+(apply pop [{:a 1}])
+(let [f peek] (f #{1 2}))
+(peek (range 3))
+(peek (seq [1 2]))
+(peek (map inc [1]))
+(pop '())
+(pop (list))")]
+    (is (= (concat (repeat 6 "TSP2345") (repeat 2 "TSP330-02")) (codes r)))))
+
+(deftest stack-compatibility-of-sequence-results
+  (let [r (checked "(peek (reverse nil))
+(peek (seq (list 1 :x)))
+(peek (rest '(false :x)))
+(pop (reverse []))
+(peek (butlast [1 2]))")]
+    (is (= ["nil?" "1" ":x"] (mapv #(at r %) [2 3 4])))
+    (is (= ["TSP330-02" "TSP2345"] (codes r)))))
+
+(deftest indirect-prefix-and-tail-operations
+  (let [r (checked "(first (apply cons [:head [:tail]]))
+(second ((partial cons :head) [:tail]))
+(nth (apply list* [:a :b [:c]]) 2)
+(let [f list*] (second (f :a :b [:c])))
+(apply list* [[]])
+(peek (cons :x nil))
+(first (apply nthrest [[:a :b] 1]))
+(first ((partial nthnext [:a :b]) 1))
+(apply nthnext [[] 1])
+(count (apply nthrest [[] 1]))
+((partial nthrest :original) 0)
+(apply nthnext [nil :unused])")]
+    (is (empty? (codes r)))
+    (is (= [":head" ":tail" ":c" ":b" "nil?" ":x" ":b" ":b" "nil?" "0" ":original" "nil?"]
+           (mapv #(at r %) (range 2 14))))))
+
+(deftest indirect-prefix-and-tail-errors
+  (let [r (checked "(peek (cons :x []))
+(peek (list* :a :b nil))
+(apply cons [1 42])
+(apply list* [1 2 42])
+(apply nthnext [[] :bad])
+((partial nthrest []) :bad)
+(apply cons [1])
+(apply list* [])")]
+    (is (= (concat (repeat 6 "TSP2345") (repeat 2 "TSP2554")) (codes r))))
+  (is (= :x (peek (cons :x nil))))
+  (is (thrown? ClassCastException (peek (cons :x [])))))
+
+(deftest fractional-sequence-offsets-respect-both-drop-implementations
+  (let [r (checked "(first (take-last 1.5 [1 :x :y]))
+(first (nthrest [1 :x :y] 3/2))
+(first (apply nthnext [[1 :x :y] 1.2]))
+(first (drop 1.1 [1 :x :y]))
+(second (take 3/2 [1 :x :y]))
+(first (second (split-at 1.5 [1 :x :y])))
+(first (nthnext [:a :b] 1E-400M))
+(first (drop 1E-400M [:a :b]))
+(first (nthrest [:a :b :c] 1.00000000000000001M))")]
+    (is (empty? (codes r)))
+    (is (= [":x" ":y" ":y" ":y" ":x" ":y"] (mapv #(at r %) (range 2 8))))
+    (is (every? #(not (#{":a" ":b" ":c"} (at r %))) [8 9 10])))
+  (is (= [:a :b] (mapv #(first (nthnext % 1E-400M)) [[:a :b] '(:a :b)])))
+  (is (= [:b :c] (mapv #(first (nthrest % 1.00000000000000001M))
+                       [[:a :b :c] '(:a :b :c)]))))
+
+(deftest array-function-values-preserve-components-and-check-reflective-stores
+  (let [r (checked "(apply aget [(int-array 2) 2])
+(apply aset [(int-array 1) 0 1])
+(apply alength [(int-array 2)])
+(alength (apply int-array [3]))
+(aget (int-array 1) 0)
+(aset (int-array 1) 0 1)
+((partial aget (int-array 1)) 0)
+(let [f aset-int] (f (int-array 1) 0 1))
+((comp alength aclone) (long-array 4))
+(apply make-array [String 2 3])
+(apply into-array [String [\"x\"]])
+(alength (apply to-array-2d [[[1] [2]]]))
+(alength (apply to-array [[:x :y]]))
+(apply aset-int [(double-array 1) 0 1])")]
+    (is (= [[2 "TSP330-02"] [3 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["t/never" "1" "2" "3" "int?" "int?" "int?" "1" "4"
+            "[[Ljava.lang.String;" "[Ljava.lang.String;" "2" "2" "1"]
+           (mapv #(at r %) (range 2 16))))))
+
+(deftest primitive-array-initializers-check-only-consumed-elements
+  (let [r (checked "(byte-array 2 (byte 1))
+(short-array 2 (short 1))
+(int-array -1)
+(boolean-array [1])
+(char-array [1])
+(int-array [nil])
+(apply int-array [[1 :bad]])
+(int-array 1 [1 :bad])
+(let [f int-array] (f 2 :bad))
+(boolean-array 0 [1])
+(char-array \"abc\")
+(char-array [\\a])
+(char-array 2 \\a)
+(byte-array 2 1)
+(boolean-array [true false])
+(int-array (int-array 3))
+(int-array \"abc\")
+(object-array -2)")]
+    (is (= [4 5 6 7 8 10 15 18 19] (mapv (comp :row :pos) (:diagnostics r))))
+    (is (every? #{"TSP2345"} (codes r)))))
+
+(deftest array-constructors-distinguish-sized-and-sequence-inputs
+  (let [r (checked "(int-array {:a 1})
+(int-array 0 {:a 1})
+(object-array \\a)
+(alength (int-array 4294967297))
+(apply int-array [4294967297 1])
+(alength (int-array -0.5))
+(alength (object-array {:a 1}))
+(alength (char-array {}))")]
+    (is (= [[2 "TSP2345"] [4 "TSP2345"] [6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["1" "0" "1" "0"] (mapv #(at r %) [5 7 8 9])))))
+
+(deftest sampling-function-values-use-the-known-input
+  (let [r (checked "(apply rand-nth [[:only]])
+(let [pick rand-nth] (pick []))
+(apply rand-nth [#{1}])
+(second ((partial random-sample 1) [1 :two]))
+(first (apply random-sample [0 [1 2]]))
+(apply random-sample [:bad [1]])
+(apply random-sample [:ignored []])")]
+    (is (= [[3 "TSP330-02"] [4 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= [":only" "t/never" "t/never" ":two" "nil?"] (mapv #(at r %) (range 2 7))))))
+
+(deftest sorted-lookups-respect-numeric-comparison-and-stored-values
+  (let [r (checked "(contains? (sorted-set 1) 1.0)
+((sorted-set 1) 1.0)
+(get-in (sorted-set 1) [1.0] :no)
+(get (sorted-set-by (fn [_ _] 0) 1) 99 :no)
+(get (sorted-map 1 :ok) 1 :no)
+(get (sorted-map 1 :ok) 1.0 :no)
+(get (sorted-map 1 :ok) 2 :no)
+((sorted-map 1 :ok) 1.0 :no)
+(get-in (sorted-map 1 :ok) [1.0] :no)
+(get (sorted-map 1M :ok) 1 :no)
+(contains? (sorted-map 1 :ok) 1M)
+(get (hash-map 1 :ok) 1.0 :no)
+(get (hash-set 1) 1.0 :no)
+(contains? (sorted-set-by compare 1) 1.0)")]
+    (is (empty? (codes r)))
+    (is (= ["true" "1" "1" "#{:no 1}" ":ok" ":ok" ":no" ":ok" ":ok" ":ok"
+            "true" ":no" ":no" "boolean?"]
+           (mapv #(at r %) (range 2 16)))))
+  (is (integer? (get (sorted-set 1) 1.0)))
+  (is (= 1 (get (sorted-set-by (fn [_ _] 0) 1) 99 :no)))
+  (is (= :no (get (hash-set 1) 1.0 :no))))
+
+(deftest sorted-map-replaces-values-for-equivalent-numeric-keys
+  (let [r (checked "(count (sorted-map 1 :old 1.0 :new))
+(get (sorted-map 1 :old 1.0 :new) 1)
+(count (apply sorted-map [1 :a 2 :b 1.0 :c]))")]
+    (is (empty? (codes r)))
+    (is (= ["1" ":new" "2"] (mapv #(at r %) [2 3 4]))))
+  (is (= {1 :new} (sorted-map 1 :old 1.0 :new))))
+
+(deftest sorted-constructors-check-reachable-comparators-and-aliases
+  (let [r (checked "(sorted-map-by (fn [_] 0) :a 1)
+(sorted-map-by (fn [_] 0) :a 1 :b 2)
+(apply sorted-map-by [(fn [x y] (compare (inc x) y)) :a 1 :b 2])
+(let [build sorted-map-by] (build (fn [x y] (compare (inc x) y)) :a 1 :b 2))
+(apply sorted-map-by (fn [_ _] :bad) [:a 1 :b 2])
+(let [build sorted-set-by] (build (fn [x y] (compare (inc x) y)) :a :b))
+(apply sorted-set-by [inc 1 2])
+(let [f sorted-map] (f :key))
+((partial sorted-set 1) :bad)
+(count (let [f hash-set] (f 1 1)))
+(:x ((partial sorted-map :x) 3))
+(count ((partial sorted-set 1) 1.0))
+(contains? (sorted-map 1 :a) 2.0)
+(sorted-map-by compare 1 :ok 2 :good)
+(sorted-map-by (fn [x y] (< x y)) 1 :ok 2 :good)")]
+    (is (= [[3 "TSP2554"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]
+            [8 "TSP2554"] [9 "TSP2554"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["1" "3" "1" "false"] (mapv #(at r %) (range 11 15)))))
+  (is (= [[:a 1]] (vec (sorted-map-by (fn [_] 0) :a 1))))
+  (is (thrown? clojure.lang.ArityException (sorted-map-by (fn [_] 0) :a 1 :b 2)))
+  (is (thrown? ClassCastException (sorted-map-by (fn [_ _] :bad) :a 1 :b 2))))
+
+(deftest primitive-array-casts-preserve-length-and-reject-incompatible-classes
+  (let [r (checked "(ints (int-array 2))
+(alength (ints (int-array 2)))
+(ints (byte-array 2))
+(ints [1])
+(ints nil)
+(apply bytes [(byte-array 3)])
+(aget (doubles (double-array 2)) 2)
+(ints)
+(cast (Class/forName \"[I\") (object-array 1))
+(cast (Class/forName \"[I\") [1])
+(let [f shorts] (f (long-array 1)))
+((partial longs) nil)
+(alength (apply floats [(float-array 4)]))
+(defn convert [x] (ints x))
+(convert nil)
+(defn ok {:t/sig '[java.io.Serializable :-> any?]} [v] (ints v))
+(defn ok2 {:t/sig '[java.lang.Cloneable :-> any?]} [v] (ints v))
+(defn bad {:t/sig '[int? :-> any?]} [v] (ints v))")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [8 "TSP330-02"] [9 "TSP2554"]
+            [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"] [19 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["[I" "2" "t/never" "t/never" "nil?" "[B" "nil?" "4" "(s/nilable [I)"]
+           (mapv #(at r %) [2 3 4 5 6 7 13 14 16]))))
+  (is (nil? (ints nil)))
+  (is (thrown? ClassCastException (ints (byte-array 1))))
+  (is (thrown? ClassCastException (apply ints [[1]]))))
+
+(deftest character-and-byte-array-predicates-narrow-inputs
+  (let [r (checked "(defn consume [x] (if (bytes? x) (alength x) 0))
+(bytes? (byte-array 1))
+(bytes? nil)
+(bytes? 1)
+(defn sum-bytes [x] (when (bytes? x) (inc (aget x 0))))
+(defn cast-text [x] ((partial cast String) x))
+(cast-text 1)
+(let [c cast] (c String 1))
+(apply cast [(Class/forName \"[I\") (byte-array 1)])
+(let [f bytes?] (f (int-array 1)))
+(first (filter bytes? [(int-array 2) (byte-array 3)]))
+(first (filter char? [1 \\a]))
+(apply char? [\\a])
+(defn use-ch [x] (when (char? x) (Character/isLetter x)))
+(defn pred [x] (let [b bytes?] (when (b x) (alength x))))")]
+    (is (= [[9 "TSP2345"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["true" "false" "false" "(s/nilable string?)" "t/never" "t/never"
+            "false" "[B" "java.lang.Character" "true"]
+           (mapv #(at r %) [3 4 5 8 9 10 11 12 13 14]))))
+  (let [r (checked "(defn branch {:t/sig '[(t/or bytes? string?) :-> int?]} [x] (if (bytes? x) (alength x) (count (clojure.string/upper-case x))))
+(defn character {:t/sig '[(t/or char? string?) :-> int?]} [x] (if (char? x) (int x) (count (clojure.string/upper-case x))))
+(first (remove bytes? [(int-array 1) (byte-array 2)]))
+(first (filter bytes? [[1] 42 :no]))
+(first (filter char? [[1] 42 :no]))
+(let [bytes? (constantly true)] (when (bytes? 1) (alength 1)))
+(let [ints identity] (ints :x))
+(let [n (if (pos? (rand)) (byte-array 1) (int-array 2))] (if (bytes? n) (alength n) (alength n)))")]
+    (is (= [[7 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["[I" "nil?" "nil?" ":x" "#{1 2}"] (mapv #(at r %) [4 5 6 8 9])))))
+
+(deftest transient-removal-and-insertion-keep-builder-kind
+  (let [r (checked "(persistent! (apply pop! [(transient (vector 1))]))
+(persistent! (let [drop-key dissoc!] (drop-key (transient (hash-map :a 1)) :a)))
+(persistent! ((partial disj! (transient (hash-set 1))) 1))
+(disj! :ok)
+(assoc! (transient [1]) 1 :new 2 :more)
+(assoc! (transient [1]) 2 :new)
+(apply assoc! [(transient []) 0 :a 1 :b 3 :c])
+(assoc! (transient []) :bad 1)
+(assoc! (transient [1]) (short 0) 1)
+(assoc! (transient [1]) 4294967296 :ok)
+(assoc! (transient {}) :a 1 :b)
+(pop! (transient []))
+(pop! (conj!))
+(let [v (transient [])] (conj! v 1) (persistent! (pop! v)))
+(conj! (transient {}) [1])
+(conj! (transient {}) [1 2])
+(conj! (transient {}) (list [1 2]))
+(conj! (transient {}) (seq {:x 1}))
+(conj! (transient {}) nil)")]
+    (is (= [[7 "TSP330-02"] [8 "TSP330-02"] [9 "TSP2345"] [10 "TSP2345"]
+            [13 "TSP330-02"] [14 "TSP330-02"] [16 "TSP2345"] [18 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["vector?" "map?" "set?" ":ok" "t/never" "vector?"]
+           (mapv #(at r %) [2 3 4 5 13 15]))))
+  (is (= [1 2] (persistent! (assoc! (transient []) 0 1 1 2))))
+  (is (= {:a 1 :b nil} (persistent! (assoc! (transient {}) :a 1 :b))))
+  (is (thrown? ClassCastException (conj! (transient {}) (list [1 2]))))
+  (is (= {:x 1} (persistent! (conj! (transient {}) (seq {:x 1}))))))
+
+(deftest transient-operators-reject-incompatible-collections
+  (let [r (checked "(pop! (transient {}))
+(disj! (transient []) :x)
+(dissoc! (transient #{}) :x)
+(apply pop! [])
+(let [f disj!] (f))
+(dissoc! (transient {}))
+(transient (sorted-set 1))
+(transient (list 1))
+(transient (subvec [1] 0))
+(transient nil)
+(transient 3)
+(transient (transient []))
+(let [pop! identity] (pop! :ok))")]
+    (is (= (range 2 14) (map (comp :row :pos) (:diagnostics r))))
+    (is (= (concat (repeat 3 "TSP2345") (repeat 3 "TSP2554") (repeat 6 "TSP2345"))
+           (codes r)))
+    (is (= ":ok" (at r 14)))))
+
+(deftest transient-use-after-persistent-reports-the-finalizing-call
+  (let [r (checked "(let [v (transient [1])] (persistent! v) (conj! v 1))
+(let [v (transient [1]) a v _ (persistent! v)] (persistent! a))
+(let [v (transient [])] (persistent! v) (count v))
+(let [v (transient [])] (persistent! v) (get v 0))
+(let [v (transient [])] (persistent! v) (contains? v 0))
+(let [v (transient [])] (persistent! v) (nth v 0 :x))
+(let [v (transient [])] (persistent! v) (nth v -1 :x))
+(let [v (transient [])] (persistent! v) (let [v (transient [])] (conj! v 1)))
+(let [v (transient []) f persistent!] (f v) (apply pop! [v]))
+(let [v (transient [])] (apply persistent! [v]) (assoc! v 0 1))
+(let [v (transient [])] (when (pos? (rand)) (persistent! v)) (conj! v 1))
+(let [v (transient #{})] (persistent! v) (disj! v))")
+        issues (:diagnostics r)]
+    (is (= [2 3 4 5 6 7 10 11] (mapv (comp :row :pos) issues)))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (every? #(= "t/never" (at r (get-in % [:pos :row]))) issues))
+    (is (= ["length.clj" 2 26]
+           ((juxt :file (comp :row :pos) (comp :col :pos)) (first (:related (first issues)))))))
+  (let [v (transient [1])]
+    (persistent! v)
+    (is (thrown? IllegalAccessError (count v)))
+    (is (thrown? IllegalAccessError (conj! v 2)))
+    (is (= :x (nth v -1 :x)))))
+
+(deftest transient-identity-respects-shadowing-and-replacement
+  (let [r (checked "(let [v (transient []) b (conj! v 1)] (persistent! b) (count v))
+(let [v (transient #{1})] (persistent! (disj! v 1)) (conj! v 2))
+(let [m (transient {}) n (assoc! m :a 1)] (persistent! n) (count m))
+(let [m (transient {}) a m] (persistent! a) (dissoc! m :k))
+(let [v (transient [])] (persistent! v) (apply get [v 1]))
+(let [v (transient [])] (persistent! v) (apply count [v]))
+(let [v (transient []) persistent! identity] (persistent! v) (count v))
+(let [v (transient [])] (do (persistent! v)) (count v))
+(let [v (transient [1]) v (persistent! v)] (count v))")]
+    (is (= [2 3 5 6 7 9] (mapv (comp :row :pos) (:diagnostics r))))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (= ["int?" "int?" "int?"] (mapv #(at r %) [4 8 10]))))
+  (let [m (transient {})
+        n (reduce #(assoc! %1 %2 %2) m (range 20))]
+    (is (not (identical? m n)))
+    (persistent! n)
+    (is (pos? (count m)))))
+
+(deftest contains-checks-callable-forms-indices-and-sorted-probes
+  (let [r (checked "(let [has contains?] (has {:a nil} :a))
+(apply contains? [[1] 1])
+((partial contains? #{:x}) :x)
+(apply contains? [(list 1) 0])
+(apply contains? [42 :x])
+(contains? \"ab\" :x)
+((partial contains? (int-array 1)) nil)
+(contains? [] :x)
+(contains? (sorted-map 1 :x) :a)
+(contains? (sorted-set :a) 1)
+(contains? (sorted-set-by (fn [_ _] 0) :a) 1)
+(let [v (transient [])] (persistent! v) (apply contains? [v 0]))
+(let [v (transient {}) has contains?] (persistent! v) (has v :k))
+(contains? (range 2) 0)
+(contains? (map inc [1]) 0)
+(contains? (sorted-map) 1)
+(contains? (sorted-map 1 :ok) nil)")]
+    (is (= [5 6 7 8 10 11 13 14 15 16] (mapv (comp :row :pos) (:diagnostics r))))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (= ["true" "false" "true" "false" "boolean?" "false" "false"]
+           (mapv #(at r %) [2 3 4 9 12 17 18]))))
+  (is (false? (contains? [] :x)))
+  (is (thrown? IllegalArgumentException (contains? "ab" :x)))
+  (is (thrown? IllegalArgumentException (contains? (int-array 1) nil)))
+  (is (thrown? ClassCastException (contains? (sorted-map 1 :x) :a)))
+  (is (true? (contains? (sorted-set-by (fn [_ _] 0) :a) 1))))
+
+(deftest sorted-key-checks-follow-lookups-and-sequential-edits
+  (let [r (checked "(get (sorted-map :a 1) 1)
+(get-in {:a (sorted-map 1 2)} [:a :bad])
+(apply find [(sorted-map 1 2) :a])
+(assoc (sorted-map) :a 1 2 :b)
+(dissoc (sorted-map :x 1 :y 2) :x 2)
+(conj (sorted-set) 1 :a)
+(disj (sorted-set 1 2) 2 :a)
+(conj (sorted-map :a 1) [1 2])
+((sorted-map 1 2) :bad)
+((sorted-set 1) :bad)
+(:bad (sorted-map 1 2))
+(let [k :bad] (k (sorted-set 1)))
+(dissoc (sorted-map :x 1) :x 2)
+(disj (sorted-set 1) 1 :x)
+(assoc (sorted-map nil 1) :a 1)
+(disj (sorted-set-by (fn [_ _] 0) 1) :bad)
+(get (sorted-map 1 2) 1.0)
+(assoc (sorted-map-by (fn [_ _] 0)) :a 1 2 :b)
+(apply dissoc [(sorted-map :a 1) :b 2])
+(let [drop-keys disj] (drop-keys (sorted-set 1) nil :bad))
+((partial get (sorted-set 1)) :bad)")]
+    (is (= (concat (range 2 14) [20 21 22]) (map (comp :row :pos) (:diagnostics r))))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (every? #{"t/never"} (map #(at r %) (range 2 14))))
+    (is (= "2" (at r 18))))
+  (is (thrown? ClassCastException (:bad (sorted-map 1 2))))
+  (is (thrown? ClassCastException (conj (sorted-map :a 1) [1 2])))
+  (is (thrown? ClassCastException (disj (sorted-set 1) nil :bad)))
+  (is (= #{} (disj (sorted-set 1) 1 :bad)))
+  (is (= {} (dissoc (sorted-map :x 1) :x 2))))
+
+(deftest numeric-tree-lookups-preserve-the-stored-key-and-current-value
+  (let [r (checked "(key (find (sorted-map 1 :x) 1.0))
+(val (find (sorted-map 1 :a 2 :b) 2.0))
+(contains? (update-vals (sorted-map 1 :a) identity) 1.0)
+(get (update-vals (sorted-map 1 :a) identity) 1.0 :no)
+(get (sorted-map 1 :a 2 :b) 99 :no)
+(get-in (sorted-map 1 {:a 3} 2 {:a 2}) [1.0 :a])
+((sorted-map 1 :a 2 :b) 1.0)
+(contains? (sorted-map 1 :a 2 :b) 1.0)
+(find (sorted-map 1 :a 2 :b) 3)
+(get (sorted-map 1 :a 2 :b) 1.0)
+(get (assoc (sorted-map 1 :a) 1.0 :b) 1)
+(get (dissoc (sorted-map 1 :a) 1.0) 1)
+(count (assoc (sorted-map 1 :a) 2 :b 2.0 :c))
+(key (find (assoc (sorted-map 1 :a) 1.0 :b) 1M))
+(get (dissoc (sorted-map 1 :a 2 :b) 1.0) 2.0)
+(get (update-keys (sorted-map 1 :a) identity) 1.0 :no)
+(get (conj (sorted-map 1 :a) [1.0 :b]) 1)
+(get (update (sorted-map 1 :a) 1.0 (constantly :b)) 1)
+(get (assoc-in (sorted-map 1 :a) [1.0] :b) 1)
+(get-in (update-in (sorted-map 1 {:a :x}) [1.0 :a] identity) [1 :a])
+(get (update (sorted-map 1 :x) 1.0 identity) 1)")]
+    (is (empty? (codes r)))
+    (is (= ["1" ":b" "boolean?" ":no" ":no" "3" ":a" "true" "nil?" ":a"
+            ":b" "nil?" "2" "1" ":b" ":no" ":b" ":b" ":b" ":x" ":x"]
+           (mapv #(at r %) (range 2 23)))))
+  (let [m (sorted-map 1 :a 2 :b)]
+    (is (= [1 :new] (find (assoc m 1.0 :new) 1M)))
+    (is (= :b (get (dissoc m 1.0) 2.0)))
+    (is (= :no (get (update-vals m identity) 1.0 :no)))
+    (is (= :no (get (update-keys m identity) 1.0 :no)))))
+
+(deftest empty-predicate-requires-a-sequence-source-and-retains-length-evidence
+  (let [r (checked "(empty? 1)
+(empty? :hi)
+(empty? false)
+(empty? nil)
+(let [e empty?] (e 1))
+(empty? [])
+(empty? {})
+(apply empty? [1])
+((partial empty? :x))
+((comp empty? identity) 1)
+(empty? (float 1))
+(empty? (short 1))
+(empty? (int-array 2))
+(empty? (int-array 0))
+(let [p empty?] (p [2]))
+(apply empty? [nil])
+((partial empty? []))
+((comp not empty?) \"ok\")
+(empty?)
+(empty? [] [])")]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"] [6 "TSP2345"]
+            [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2345"] [12 "TSP2345"]
+            [13 "TSP2345"] [20 "TSP2554"] [21 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["true" "true" "true" "false" "true" "false" "true" "true" "true"]
+           (mapv #(at r %) [5 7 8 14 15 16 17 18 19])))))
+
+(deftest collection-predicates-recognize-concrete-classes-and-narrow-aliases
+  (let [r (checked "(map? {})
+((comp not vector?) {})
+(let [p set?] (p #{}))
+((partial seq? (list)))
+(apply coll? [[]])
+(coll? (first {:a 1}))
+(vector? (first {:a 1}))
+(map? (int-array 1))
+(vector? (float 1))
+(set? \\a)
+(coll? nil)
+(seq? (range 3))
+(if (map? []) (inc :bad) 2)
+(if (seq? (map inc [1])) 3 (inc :bad))
+(defn f {:t/sig '[(t/or string? vector?) :-> any?]} [x] (let [p vector?] (if (p x) (conj x 1) (subs x 1))))")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["true" "true" "true" "true" "true" "true" "true"
+            "false" "false" "false" "false" "true" "2" "3"]
+           (mapv #(at r %) (range 2 16))))))
+
+(deftest map-entry-contract-distinguishes-entries-from-pairs
+  (let [r (checked "(defn k {:t/sig '[map-entry? :-> any?]} [x] (key x))
+(k [:x 0])
+(k (find {:x 1} :x))
+(map-entry? (first {:a 1}))
+(map-entry? [:a 1])
+(map-entry? (find {:a 1} :a))
+(map-entry? (find {:a 1} :b))
+(map? (first {:x 1}))
+(set? (first (seq {:x 1})))
+(seq? (find (sorted-map :a 1) :a))
+(map-entry? (java.util.AbstractMap$SimpleEntry. :x 1))
+(map-entry? (find [:x] 0))
+(map-entry? (first (sorted-map :x 1)))
+(k (java.util.AbstractMap$SimpleEntry. :x 1))
+(k nil)
+(defn opt {:t/sig '[(s/nilable map-entry?) :-> any?]} [x] (if (map-entry? x) (key x) nil))")]
+    (is (= [[3 "TSP2345"] [16 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["true" "false" "true" "false" "false" "false" "false" "true" "true" "true"]
+           (mapv #(at r %) (range 5 15))))
+    (is (map-entry? (java.util.AbstractMap$SimpleEntry. :x 1)))
+    (is (not (map-entry? [:x 1])))))
+
+(deftest map-entry-predicates-keep-custom-implementations-open
+  (let [r (checked "(defn arbitrary {:t/sig '[map-entry? :-> any?]} [e] (if (map? e) (inc :bad) :ok))
+(defn general {:t/sig '[(s/map-of keyword? int?) :-> any?]} [m] (if (set? (first m)) (inc :bad) nil))
+(defn nullable {:t/sig '[(s/nilable map-entry?) :-> any?]} [x] (let [p map-entry?] (if (p x) (key x) nil)))
+((comp not map-entry?) [:k 1])
+(apply map-entry? [(first {:a 1})])
+((partial map-entry? (find [:v] 0)))
+(map-entry? (first (seq (sorted-map :x 1))))
+(if (map-entry? [1 2]) (inc :bad) :ok)
+(if (map-entry? (first {:a 2})) (inc (val (first {:a 2}))) (inc :bad))")]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["true" "true" "true" "true" ":ok" "3"]
+           (mapv #(at r %) (range 5 11))))))
+
+(deftest editing-map-entries-produces-vectors-unless-no-item-is-added
+  (let [r (checked "(defn unknown {:t/sig '[int? :-> any?]} [i] (let [e (assoc (clojure.lang.MapEntry/create :a 1) i :v)] (if (map-entry? e) 1 (inc :bad))))
+(defn read-key {:t/sig '[int? :-> any?]} [i] (key (assoc (clojure.lang.MapEntry/create :a 1) i :v)))
+(key (assoc (find {:a 1} :a) 1 2))
+(val (vec (find {:a 1} :a)))
+(key (conj (find {:a 1} :a) 2))
+(val (pop (find {:a 1} :a)))
+(key (into [] (find {:a 1} :a)))
+(key (into (find {:a 1} :a) []))
+(map-entry? (into (find {:a 1} :a) [1]))
+(map-entry? (update (find {:a 1} :a) 1 inc))
+(map-entry? (assoc-in (find {:a 1} :a) [1] :b))
+(count (assoc (find {:a 1} :a) (rand-int 2) :b))")]
+    (is (= (vec (range 2 9)) (mapv (comp :row :pos) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (= [":a" "false" "false" "false" "2"]
+           (mapv #(at r %) (range 9 14)))))
+  (let [entry (find {:a 1} :a)]
+    (is (map-entry? (into entry [])))
+    (is (not-any? map-entry? [(assoc entry 1 2) (pop entry) (vec entry) (conj entry 3)]))))
+
+(deftest vector-assoc-uses-index-ranges-and-rejects-invalid-boxes
+  (let [r (checked "(assoc [1 2] (short 0) 7)
+(assoc [1 2] (byte 1) 7)
+(assoc {:a 1} (byte 1) 7)
+(assoc [1 2] (+ 3 (rand-int 2)) 0)
+(assoc [1 2] (- (rand-int 2) 3) 0)
+(count (assoc [1 2 3] (rand-int 3) :x))
+(nth (assoc [1 2 3] (rand-int 2) :x) 2)
+(first (assoc [1 2 3] (inc (rand-int 2)) :x))
+(count (assoc [1 2 3] (rand-int 4) :x))
+(count (assoc [1 2] (+ 2 (rand-int 3)) :x))
+(get (assoc [1 2 3] (rand-int 2) :x) 0)
+(assoc [1 2] 4294967297 3)")]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [5 "TSP330-02"] [6 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["3" "3" "1" "(s/int-in 3 5)" "3" "#{1 :x}"]
+           (mapv #(at r %) (range 7 13)))))
+  (is (thrown? IllegalArgumentException (assoc [1 2] (short 0) 7)))
+  (is (= [1 3] (assoc [1 2] 4294967297 3))))
+
+(deftest narrow-jvm-integers-are-not-vector-keys
+  (let [r (checked "(get [:x :y] (byte 1))
+(get [:x :y] (short 1) :missing)
+(find [:x :y] (byte 1))
+(contains? [:x :y] (short 1))
+(nth [:x :y] (byte 1))
+([:x :y] (short 1))
+(let [v [:x :y]] (v (byte 1)))
+(apply [:x] [(short 0)])
+(get-in {:v [:x]} [:v (byte 0)] :not-found)
+(get [1] (unchecked-byte 0))
+(get [1] (unchecked-short 0))
+(update [1] (byte 0) identity)
+(assoc-in {:v [1]} [:v (short 0)] 2)
+(get \"a\" (short 0))
+(get (int-array 1) (byte 0))")]
+    (is (= [[7 "TSP2345"] [8 "TSP2345"] [9 "TSP2345"] [13 "TSP2345"] [14 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["nil?" ":missing" "nil?" "false" ":y" "t/never" "t/never" "t/never"
+            ":not-found" "nil?" "nil?" "t/never" "t/never" "java.lang.Character" "int?"]
+           (mapv #(at r %) (range 2 17)))))
+  (doseq [i [(byte 0) (short 0)]]
+    (is (= :missing (get [:x] i :missing)))
+    (is (nil? (find [:x] i)))
+    (is (false? (contains? [:x] i)))
+    (is (= :x (nth [:x] i)))
+    (is (thrown? IllegalArgumentException ([:x] i)))))
+
+(deftest nested-vector-writes-use-index-ranges-and-propagate-failed-writes
+  (let [r (checked "(get-in {:v [1]} [:v (unchecked-short 0)] :none)
+(contains? [1] (unchecked-byte 0))
+(find [1] (unchecked-byte 0))
+(assoc-in {:v [1]} [:v (unchecked-byte 0)] 2)
+(get-in (assoc-in {:v [1 2]} [:v (rand-int 2)] :k) [:v 0])
+(get-in (update-in {:v [1 2 3]} [:v (rand-int 2)] inc) [:v 2])
+(get-in (assoc-in {:v [1 2]} [:v (+ 4 (rand-int 2))] :bad) [:v 0])
+(get-in (assoc-in {:v [1 2]} [:v (int 1)] 7) [:v 1])
+(get-in (update-in {:v [1 2 3]} [:v (rand-int 2)] inc) [:v 0])")]
+    (is (= [[5 "TSP2345"] [8 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= [":none" "false" "nil?" "t/never" "#{1 :k}" "3" "t/never" "7" "(t/or 1 (s/int-in 2 4))"]
+           (mapv #(at r %) (range 2 11))))))
+
+(deftest equal-integer-keys-keep-their-vector-lookup-behavior
+  (let [r (checked "(let [i (if (pos? (rand)) (unchecked-byte 0) 0)] (if (contains? [:ok] i) 1 (inc :bad)))
+(let [i (if (pos? (rand)) (unchecked-byte 0) (unchecked-short 0))] (get [:ok] i :missing))
+(let [i (if (pos? (rand)) (int 0) (byte 0))] (get [:ok] i :missing))
+(let [i (if (pos? (rand)) 0N 0)] (get [:ok] i :missing))
+(let [i (if (pos? (rand)) (unchecked-short 0) 0)] (get-in {:v [1]} [:v i]))
+(let [i (if (pos? (rand)) (short 0) (int 0))] (some? (find [1] i)))
+(let [i (if (pos? (rand)) 0 (unchecked-short 0))] (get-in {:v [1]} [:v i]))")]
+    (is (= [[2 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= [":missing" "#{:ok :missing}" ":ok" "(s/nilable 1)" "boolean?" "(s/nilable 1)"]
+           (mapv #(at r %) (range 3 9))))))
+
+(deftest vector-invocation-accepts-big-integers-and-checks-cast-index-ranges
+  (let [r (checked "(bigint 5/2)
+(biginteger \"23\")
+(bigint \"x\")
+(bigint ##NaN)
+(biginteger ##Inf)
+([:a] (bigint 0))
+([:a] (int 3))
+([:a] (rand-int 2))
+([:a] (biginteger 0))
+(let [f bigint] (f -2.3M))
+((comp int? bigint) 1)
+((partial bigint \"0007\"))
+(apply biginteger [2.5])
+(inc (bigint 2))
+(biginteger 1e5000M)")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [8 "TSP330-02"] [9 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["2N" "java.math.BigInteger" "t/never" "t/never" "t/never" ":a" "t/never" ":a" ":a"
+            "-2N" "false" "7N" "java.math.BigInteger" "3N" "java.math.BigInteger"]
+           (mapv #(at r %) (range 2 17))))))
+
+(deftest checked-casts-distinguish-inlined-and-function-calls
+  (let [r (checked "(int 2147483648)
+(apply int [2147483648])
+(let [n byte] (n 128))
+(byte 128)
+(apply short [32768])
+(apply long [9223372036854775808N])
+(apply float [##Inf])
+(apply float [1E100])
+(apply int [##NaN])
+(int \\a)
+(int 1.2)
+(int 4/3)
+(long 9223372036854775808N)
+(short 1.5)
+(byte 9223372036854775808N)
+((partial short 32768))
+((comp byte identity) 128)")]
+    (is (= [3 4 6 7 8 9 14 17 18] (mapv (comp :row :pos) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (every? #{"TSP2345"} (codes r)))
+    (is (= ["(s/int-in -2147483648 2147483648)" "(s/int-in -128 128)"
+            "(s/int-in 0 1)" "(s/int-in 97 98)" "(s/int-in 1 2)" "(s/int-in 1 2)" "t/never"]
+           (mapv #(at r %) [2 5 10 11 12 13 14]))))
+  (is (thrown? IllegalArgumentException (long 9223372036854775808N)))
+  (is (thrown? IllegalArgumentException (apply byte [128]))))

@@ -202,7 +202,7 @@
     (symbol (str (:ns file)) (name (:val node)))))
 
 (def empty-test-vars
-  '#{clojure.core/empty? clojure.core/counted? clojure.core/count clojure.core/zero?
+  '#{clojure.core/empty? clojure.core/counted? clojure.core/bounded-count clojure.core/iterate clojure.core/count clojure.core/zero?
      clojure.core/not clojure.core/seq})
 
 (def sequence-shape-vars
@@ -210,26 +210,33 @@
      clojure.core/take-last clojure.core/drop-last clojure.core/split-at clojure.core/splitv-at
      clojure.core/take-nth clojure.core/partition clojure.core/partition-all clojure.core/partition-by
      clojure.core/partitionv clojure.core/partitionv-all
-     clojure.core/interpose clojure.core/interleave clojure.core/cycle clojure.core/repeat clojure.core/repeatedly clojure.core/range
+     clojure.core/interpose clojure.core/interleave clojure.core/cycle clojure.core/repeat clojure.core/replicate clojure.core/repeatedly clojure.core/range
      clojure.core/group-by clojure.core/frequencies clojure.core/zipmap
      clojure.core/reduce clojure.core/conj clojure.core/into clojure.core/merge clojure.core/merge-with
      clojure.core/reduce-kv clojure.core.protocols/kv-reduce clojure.core/assoc
+     clojure.core/update-keys clojure.core/update-vals
      clojure.core/reductions clojure.core/cons clojure.core/rest
      clojure.core/transduce clojure.core.protocols/coll-reduce clojure.core/completing clojure.core/identity
+     clojure.core/atom clojure.core/swap! clojure.core/swap-vals!
+     clojure.core/reset! clojure.core/reset-vals! clojure.core/compare-and-set!
      clojure.core/volatile! clojure.core/vreset! clojure.core/vswap!
      clojure.core/reduced clojure.core/reduced? clojure.core/ensure-reduced clojure.core/unreduced
+     clojure.core/pop! clojure.core/dissoc! clojure.core/disj!
      clojure.core/transient clojure.core/assoc! clojure.core/conj! clojure.core/persistent!
+     clojure.core/hash-set clojure.core/sorted-map clojure.core/sorted-map-by
+     clojure.core/sorted-set clojure.core/sorted-set-by
      clojure.core/set clojure.core/concat clojure.core/deref clojure.core/get
      clojure.core/find clojure.core/contains? clojure.core/first clojure.core/second clojure.core/next clojure.core/peek
-     clojure.core/not-empty
+     clojure.core/not-empty clojure.core/empty clojure.core/select-keys
      clojure.core/key clojure.core/val
      clojure.core/name clojure.core/namespace clojure.core/keyword clojure.core/symbol
-     clojure.core/flatten clojure.core/shuffle clojure.core/tree-seq clojure.core/sequential?
+     clojure.core/flatten clojure.core/rand-nth clojure.core/shuffle clojure.core/tree-seq clojure.core/sequential?
      clojure.core/sort clojure.core/sort-by clojure.core/sequence clojure.core/eduction clojure.core/iteration clojure.core/map
+     clojure.core/juxt clojure.core/fnil clojure.core/partial
      clojure.core/comp clojure.core/apply clojure.core/last clojure.core/butlast clojure.core/with-redefs-fn
-     clojure.core/distinct clojure.core/distinct? clojure.core/dedupe clojure.core/map-indexed clojure.core/cat
+     clojure.core/distinct clojure.core/distinct? clojure.core/dedupe clojure.core/replace clojure.core/vector? clojure.core/nth clojure.core/map-indexed clojure.core/cat
      clojure.core/keep clojure.core/keep-indexed clojure.core/mapcat clojure.core/random-sample clojure.core/rand
-     clojure.core/filter clojure.core/filterv clojure.core/remove clojure.core/every-pred
+     clojure.core/filter clojure.core/filterv clojure.core/remove clojure.core/every-pred clojure.core/some-fn
      clojure.core/list* clojure.core/every? clojure.core/not-every? clojure.core/some clojure.core/not-any?
      clojure.core/take-while clojure.core/drop-while clojure.core/split-with clojure.core/complement
      clojure.core/re-find clojure.core/re-matches
@@ -238,8 +245,12 @@
      clojure.string/includes? clojure.string/starts-with? clojure.string/ends-with?
      clojure.core/line-seq clojure.core/comparator clojure.core/min-key clojure.core/max-key
      clojure.core/boolean-array clojure.core/byte-array clojure.core/char-array clojure.core/short-array
+     clojure.core/cast clojure.core/bytes? clojure.core/char?
+     clojure.core/booleans clojure.core/bytes clojure.core/chars clojure.core/shorts
+     clojure.core/ints clojure.core/longs clojure.core/floats clojure.core/doubles
      clojure.core/int-array clojure.core/long-array clojure.core/float-array clojure.core/double-array
      clojure.core/object-array clojure.core/make-array clojure.core/aclone
+     clojure.core/into-array clojure.core/to-array clojure.core/to-array-2d
      clojure.core/alength clojure.core/aget clojure.core/aset
      clojure.core/aset-boolean clojure.core/aset-byte clojure.core/aset-char clojure.core/aset-short
      clojure.core/aset-int clojure.core/aset-long clojure.core/aset-float clojure.core/aset-double
@@ -787,10 +798,11 @@
         (def defonce) (when-let [init (definition-initializer form)] [init])
         (let let* loop loop* binding with-redefs with-open if-let if-some when-let when-some when-first)
         (concat (binding-values a) more)
+        (dosync sync io! with-precision) (parse/wrapper-expressions operator (rest (:children form)))
         time (when (and a (empty? more)) [a])
         case (concat [a] (map second (partition 2 more))
                      (when (odd? (count more)) [(last more)]))
-        (do if if-not when when-not and or cond condp while try finally throw future lazy-seq locking clojure.test/with-test)
+        (do if if-not when when-not and or cond condp while try finally throw future lazy-seq lazy-cat locking clojure.test/with-test)
         (rest (:children form))
         catch (drop 3 (:children form))
         nil)
@@ -818,15 +830,31 @@
   '#{clojure.core/vector clojure.core/list clojure.core/array-map clojure.core/hash-map clojure.core/hash-set})
 
 (def ^:private core-roots-used-by-inference
-  '#{clojure.core/fnil clojure.core/apply clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
-     clojure.core/boolean clojure.core/class clojure.core/type clojure.core/when
+  '#{clojure.core/memfn clojure.core/trampoline clojure.core/fn?
+     clojure.core/atom clojure.core/swap! clojure.core/fnil clojure.core/apply clojure.core/reverse clojure.core/memoize clojure.core/some clojure.core/partial clojure.core/instance?
+     clojure.core/map? clojure.core/vector? clojure.core/set? clojure.core/seq? clojure.core/coll? clojure.core/map-entry?
+     clojure.core/string? clojure.core/keyword? clojure.core/symbol? clojure.core/boolean?
+     clojure.core/not clojure.core/boolean clojure.core/class clojure.core/type clojure.core/when
      clojure.core/get-in clojure.core/assoc!
+     clojure.core/zero? clojure.core/pos? clojure.core/neg? clojure.core/number? clojure.core/integer?
+     clojure.core/int? clojure.core/pos-int? clojure.core/neg-int? clojure.core/nat-int?
+     clojure.core/even? clojure.core/odd? clojure.core/decimal? clojure.core/ratio? clojure.core/rational?
+     clojure.core/NaN? clojure.core/infinite? clojure.core/bigint clojure.core/biginteger
+     clojure.core/float? clojure.core/double? clojure.core/float clojure.core/double
+     clojure.core/+ clojure.core/- clojure.core/* clojure.core/inc clojure.core/dec
+     clojure.core/+' clojure.core/-' clojure.core/*' clojure.core/inc' clojure.core/dec'
+     clojure.core// clojure.core/num clojure.core/rationalize clojure.core/numerator clojure.core/denominator
      clojure.core/subvec clojure.core/quot clojure.core/rem clojure.core/mod
      clojure.core/min clojure.core/max clojure.core/abs
      clojure.core/byte clojure.core/short clojure.core/int clojure.core/long
+     clojure.core/unchecked-inc-int clojure.core/unchecked-dec-int clojure.core/unchecked-negate-int
+     clojure.core/unchecked-add-int clojure.core/unchecked-subtract-int clojure.core/unchecked-multiply-int
+     clojure.core/unchecked-divide-int clojure.core/unchecked-remainder-int clojure.core/unchecked-byte
+     clojure.core/unchecked-short clojure.core/unchecked-int clojure.core/unchecked-long
+     clojure.core/char clojure.core/unchecked-char clojure.core/unchecked-float clojure.core/unchecked-double
      clojure.core/unchecked-inc clojure.core/unchecked-dec clojure.core/unchecked-negate
      clojure.core/unchecked-add clojure.core/unchecked-subtract clojure.core/unchecked-multiply
-     clojure.core/< clojure.core/<= clojure.core/> clojure.core/>= clojure.core/not=
+     clojure.core/< clojure.core/<= clojure.core/> clojure.core/>= clojure.core/== clojure.core/not=
      clojure.core/bit-and clojure.core/bit-or clojure.core/bit-xor clojure.core/bit-and-not clojure.core/bit-not
      clojure.core/bit-clear clojure.core/bit-set clojure.core/bit-flip clojure.core/bit-test
      clojure.core/bit-shift-left clojure.core/bit-shift-right clojure.core/unsigned-bit-shift-right})
@@ -888,22 +916,34 @@
     nil))
 
 (defn- combinator-initializer [file node]
-  (when (and (= :list (:op node)) (<= 3 (count (:children node)))
+  (when (and (= :list (:op node)) (<= 2 (count (:children node)))
              (empty? (:directives node)) (not (tag-node node)))
     (let [[head callback & args] (:children node)
           op (when (= :sym (:op head))
-               (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (:val head)))]
+               (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (:val head)))
+          nested (when (and (= 'memoize op) (= :list (:op callback))
+                            (#{'fnil 'partial 'comp 'complement 'every-pred 'some-fn}
+                             (some->> (get-in callback [:children 0 :val])
+                                      (t/core-name (assoc file :defined-symbols (::top-level-vars file))))))
+                   (combinator-initializer file callback))]
       ;; Resolve callbacks against the complete namespace index at use time.
       (when (and (case op
-                   comp (every? #(#{:sym :kw} (:op %)) (rest (:children node)))
-                   partial (and (#{:sym :kw} (:op callback)) (every? literal-constant? args))
-                   fnil (and (= :sym (:op callback)) (<= (count args) 3)
+                   memoize (and (empty? args)
+                                (or nested (#{:sym :kw :fn-lit} (:op callback))
+                                    (and (= :list (:op callback))
+                                         (#{'fn 'fn* 'clojure.core/fn} (get-in callback [:children 0 :val])))))
+                   complement (and (empty? args) (#{:sym :kw} (:op callback)))
+                   (comp every-pred some-fn) (and (or (not= op 'comp) (seq args))
+                                                 (every? #(#{:sym :kw} (:op %)) (rest (:children node))))
+                   partial (and (seq args) (#{:sym :kw} (:op callback)) (every? literal-constant? args))
+                   fnil (and (= :sym (:op callback)) (<= 1 (count args) 3)
                              (every? #(or (literal-constant? %)
                                           (and (= :sym (:op %)) (qualified-symbol? (:val %))
                                                (#{"MIN_VALUE" "MAX_VALUE"} (name (:val %))))) args))
                    false)
                  (every? #(and (empty? (:directives %)) (not (tag-node %))) (:children node)))
-        {:file file :node node :operator (symbol "clojure.core" (name op))}))))
+        (cond-> {:file file :node node :operator (symbol "clojure.core" (name op))}
+          nested (assoc :nested nested))))))
 
 (defn- scalar-conversion-initializer [file initializer]
   (when (and (= :list (:op initializer)) (= 2 (count (:children initializer)))
@@ -995,6 +1035,9 @@
                                  (when (= 'clojure.core/hash-set (:constructor collection-initializer))
                                    (finite-set-items false (rest (:children value))))))
                   initializer-head (when nondynamic-root? (head file value))
+                  memfn-initializer? (and (= 'memfn initializer-head)
+                                          (empty? (:directives value)) (not (tag-node value))
+                                          (parse/valid-memfn? value))
                   regex-initializer? (and data-initializer
                                           (or (= :regex (:op value)) (= 're-pattern initializer-head)
                                               (and (= "compile" (some-> initializer-head clojure.core/name))
@@ -1015,6 +1058,7 @@
                                   collection-initializer (assoc :collection-initializer collection-initializer)
                                   set-root (assoc :set-root set-root)
                                   (and conversion (not constant)) (assoc :conversion-initializer conversion)
+                                  memfn-initializer? (assoc :memfn-initializer {:node value :file file})
                                   regex-initializer? (assoc :regex-initializer {:node value :file file})))
                   by-name (reduce #(assoc-in %1 [%2 :root-may-change?] true) by-name later-writes)
                   by-name (reduce #(assoc-in %1 [%2 :root-rebound?] true) by-name
@@ -1533,7 +1577,7 @@
                                     (nil-safe-map-read? (precondition-head file node) arity (first more))))))))
                    nodes)))))
 
-(def ^:private map-callback-wrappers '#{fn fn* delay lazy-seq -> ->> some-> some->>})
+(def ^:private map-callback-wrappers '#{fn fn* delay lazy-seq lazy-cat -> ->> some-> some->>})
 
 (defn- map-callback-requirements [file params fixed pattern body]
   (let [binding (attr-get pattern :as)

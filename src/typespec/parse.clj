@@ -900,6 +900,53 @@
                  (cond-> {::reader-fn true} positions? (assoc :typespec/pos (:pos n))))
        ::opaque))))
 
+(defn valid-memfn? [node]
+  (let [[_ method & params] (:children node)]
+    (and (= :sym (:op method))
+         (every? #(and (= :sym (:op %)) (simple-symbol? (:val %)) (not= '& (:val %))) params))))
+
+(defn memfn-form
+  "Model (memfn ^T method arg) as (fn [^T receiver arg] (. receiver (method arg))).
+   The method token is also where a receiver hint belongs in the source."
+  [node]
+  (when (valid-memfn? node)
+    (let [[_ method & params] (:children node)
+          names (set (map :val params))
+          target (first (remove names (iterate #(symbol (str % "_")) 'receiver)))
+          receiver (assoc method :val target :synthetic true ::memfn-method (:val method))
+          member (dissoc method :meta)
+          call {:op :list :pos (:pos method) :synthetic true
+                :children [{:op :sym :val '.} (dissoc receiver :meta)
+                           {:op :list :children (into [member] params) :synthetic true}]}]
+      (assoc node :children [{:op :sym :val 'clojure.core/fn}
+                             {:op :vector :children (into [receiver] params) :synthetic true}
+                             call]))))
+
+(defn precision-parts [[precision option mode :as args]]
+  (let [rounding? (= :rounding (:val option))]
+    {:precision precision
+     :rounding? rounding?
+     :mode (when rounding? mode)
+     :mode-args (when (and rounding? (= :list (:op mode))) (rest (:children mode)))
+     :body (if rounding? (drop 3 args) (rest args))}))
+
+(defn wrapper-expressions
+  "Executable arguments of core transaction and precision macros. Flags,
+   exception messages and rounding constants are syntax, not expressions."
+  [head args]
+  (case head
+    dosync args
+    sync (rest args)
+    io! (if (= :str (:op (first args))) (rest args) args)
+    with-precision
+    (let [{:keys [precision mode-args body]} (precision-parts args)]
+      (when precision (concat [precision] mode-args body)))))
+
+(defn transaction-body [head args]
+  ;; Only mark direct expressions. A closure created in a transaction can
+  ;; be invoked after the transaction ends.
+  (map #(assoc % ::transaction-expression true) (wrapper-expressions head args)))
+
 (defn try-clause
   "Returns the literal catch or finally marker in a try clause."
   [node]

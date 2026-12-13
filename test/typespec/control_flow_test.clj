@@ -887,7 +887,7 @@
             ["client.clj" 5 "TSP2345"] ["client.clj" 8 "TSP2345"] ["client.clj" 9 "TSP2554"]]
            (mapv (juxt :file (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
-    (is (= [":value" "int?"] (mapv #(main/type-at result "client.clj" % 1) [6 7]))))
+    (is (= [":value" "4"] (mapv #(main/type-at result "client.clj" % 1) [6 7]))))
   (is (= :value (with-bindings* {} :lookup {:lookup :value})))
   (is (= 1 (with-bindings* {#'*print-length* 1} (fn [] *print-length*)))))
 
@@ -2099,6 +2099,60 @@
     (is (= "boolean?" (main/type-at rebound "flow.clj" 3 1))))
   (is (= [true false true] [(<= 2 2 3) (< 2 2 3) (> 9 4 0)])))
 
+(deftest numeric-comparisons-only-require-reached-operands
+  (let [r (checked "(ns flow)
+(< nil)
+(<= :x)
+(> [])
+(>= false)
+(== :x)
+(== 1 1.0)
+(< 2 1 nil)
+(let [same ==] (same 1 2 :bad))
+(apply >= [1 2 :bad])
+((partial < 2) 1 :bad)
+((partial == 1 2) nil)
+((complement ==) 1 2 :bad)
+(== 1M 1/3)" {:strict-nil true})]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["true" "true" "true" "true" "true" "true"
+            "false" "false" "false" "false" "false" "true" "boolean?"]
+           (mapv #(main/type-at r "flow.clj" % 1) (range 2 15)))))
+  (let [r (checked "(ns flow)
+(==)
+(== 1 :bad)
+(< 1 2 nil)
+(< 2 1 (inc :bad))
+((partial == 1 1) :bad)
+(apply >= [3 2 :bad])" {:strict-nil true})]
+    (is (= [[2 1 "TSP2554"] [3 7 "TSP2345"] [4 8 "TSP2345"]
+            [5 13 "TSP2345"] [6 19 "TSP2345"] [7 16 "TSP2345"]]
+           (mapv #(subvec % 0 3) (issues r))))))
+
+(deftest numeric-equality-intersects-ranges-only-for-stable-comparisons
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(defn disjoint {:t/sig '[(s/int-in 0 2) (s/int-in 0 8) (s/int-in 4 7) :-> #{false}]} [a b c]
+  (== a b c :bad))
+(defn possible {:t/sig '[(s/int-in 0 3) (s/int-in 2 4) :-> boolean?]} [a b]
+  (== a b))")
+        rebound (checked "(ns flow)
+(with-redefs-fn {#'== (fn [& _] true)} (fn [] nil))
+(== 1 2)")]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= "false" (main/type-at r "flow.clj" 3 3)))
+    (is (= "boolean?" (main/type-at r "flow.clj" 5 3)))
+    (is (= "boolean?" (main/type-at rebound "flow.clj" 3 1)))))
+
+(deftest numeric-comparisons-evaluate-even-uncompared-arguments
+  (let [r (checked "(ns flow)
+(defn unary [x] (< x))
+(defn skipped [x] (== 1 2 x))
+(defn eager [] (> 1 2 (println :x)))" {:effects true})]
+    (is (false? (:may-throw (effect-summary r "unary"))))
+    (is (empty? (:requirements (effect-summary r "unary"))))
+    (is (empty? (:requirements (effect-summary r "skipped"))))
+    (is (= [:io] (:effects (effect-summary r "eager"))))))
+
 (deftest empty-predicate-infers-known-results-for-supported-sources
   (let [result (checked "(ns flow)
 (empty? nil)
@@ -2460,7 +2514,7 @@
     (let [r (checked (str "(ns flow)\n(defn ok [x] (" head " (loop [i x] (recur i))))"
                           "\n(defn bad [x] (" head " (recur x)))"))]
       (is (= [[3 "TSP420-02"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) head)))
-  (doseq [head ["with-bindings {}" "with-redefs [inc dec]" "lazy-seq" "delay" "future"]]
+  (doseq [head ["with-bindings {}" "with-redefs [inc dec]" "lazy-seq" "lazy-cat" "delay" "future"]]
     (let [r (checked (str "(ns flow)\n(defn ok [x] (try (" head " (recur)) (finally nil)))"
                           "\n(defn bad [x] (" head " (recur x)))"))]
       (is (= [[3 "TSP2554"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) head)))
@@ -2511,3 +2565,355 @@
     (is (thrown? NullPointerException (with-open [r nil] (swap! reached conj :close))))
     (is (thrown? NullPointerException (with-in-str nil (swap! reached conj :open))))
     (is (= [:close] @reached))))
+
+(deftest lazy-cat-realizes-only-the-needed-prefix
+  (let [result (checked "(ns flow)
+(defn prepared [] (lazy-cat [1] (do (println :later) [2])))
+(defn discard {:t/pure true} [] (let [xs (prepared)] 1))
+(defn early {:t/pure true} [] (first (prepared)))
+(defn later {:t/pure true} [] (second (prepared)))
+(defn all [] (count (prepared)))
+(defn skipped-empty [] (first (lazy-cat (do (println :first) []) [1])))
+(defn eager [] (first (concat [1] (do (println :now) [2]))))
+(defn kept [] (first (lazy-cat [(delay (println :kept))] [1])))
+(defn dropped [] (second (lazy-cat [(delay (println :kept))] [1])))
+(defn initial [] (empty? (lazy-cat [1] (do (println :later) [2]))))")
+        summary #(select-keys (effect-summary result %) [:effects :latent-effects])]
+    (is (= [[5 "TSP450-02" #{:io}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) (effect-diagnostics result))))
+    (is (= {:effects [] :latent-effects []}
+           (summary "discard") (summary "early") (summary "dropped") (summary "initial")))
+    (is (= {:effects [:io] :latent-effects []}
+           (summary "later") (summary "all") (summary "skipped-empty") (summary "eager")))
+    (is (= {:effects [] :latent-effects [:io]} (summary "prepared") (summary "kept"))))
+  (let [calls (atom [])
+        xs (lazy-cat [1] (do (swap! calls conj :later) [2]))]
+    (is (= 1 (first xs)))
+    (is (empty? @calls))
+    (is (= 2 (second xs)))
+    (is (= [:later] @calls))))
+
+(deftest effects-use-the-remaining-positions-after-rest-and-next
+  (doseq [op ["rest" "next"]]
+    (let [r (checked (str "(ns flow)\n"
+                          "(defn empty-tail [] (first (lazy-cat (" op " [1]) (do (println :used) [2]))))\n"
+                          "(defn nonempty-tail [] (first (lazy-cat (" op " [1 2]) (do (println :unused) [3]))))\n"
+                          "(defn kept [] (first (" op " [1 (delay (println :later))])))")
+                     {:effects true})
+          summary #(select-keys (effect-summary r %) [:effects :latent-effects])]
+      (is (= {:effects [:io] :latent-effects []} (summary "empty-tail")) op)
+      (is (= {:effects [] :latent-effects []} (summary "nonempty-tail")) op)
+      (is (= {:effects [] :latent-effects [:io]} (summary "kept")) op))))
+
+(deftest lazy-cat-realization-uses-argument-lengths-at-call-sites
+  (let [r (checked "(ns flow)
+(defn prefix [xs] (lazy-cat xs (do (println :later) [2])))
+(defn short [] (first (prefix [1])))
+(defn empty-prefix [] (first (prefix [])))
+(defn nil-prefix [] (first (prefix nil)))
+(defn earlier-index [] (nth (prefix [1]) 0))
+(defn later-index [] (nth (prefix [1]) 1))" {:effects true})
+        effects #(:effects (effect-summary r %))]
+    (is (= [] (effects "short") (effects "earlier-index")))
+    (is (= [:io] (effects "empty-prefix") (effects "nil-prefix") (effects "later-index")))))
+
+(deftest transactions-and-io-check-only-executable-forms
+  (let [r (checked "(ns flow)
+(dosync)
+(sync (inc :ignored) :ok)
+(io! \"message\")
+(io! \"message\" 3)
+(dosync (io! (inc :unreachable)))
+((dosync (fn [] (io! 1))))
+(dosync (inc :bad))
+(sync nil (inc :bad))
+(io! \"message\" (inc :bad))
+(sync)
+(loop [i 0] (dosync (recur i)))
+(loop [i 0] (io! (recur i)))")]
+    (is (= ["nil?" ":ok" "nil?" "3" "t/never" "1"]
+           (mapv #(main/type-at r "flow.clj" % 1) (range 2 8))))
+    (is (= [[8 "TSP2345"] [9 "TSP2345"] [10 "TSP2345"] [11 "TSP2554"] [12 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
+  (is (= :ok (sync (inc :ignored) :ok)))
+  (is (nil? (io! "message")))
+  (is (thrown? IllegalStateException (dosync (io! (inc :unreachable)))))
+  (is (= 1 ((dosync (fn [] (io! 1)))))))
+
+(deftest with-precision-checks-options-and-preserves-the-last-type
+  (let [r (checked "(ns flow)
+(with-precision 4)
+(with-precision 4 :rounding UP 1 :ok)
+(with-precision \"precision=3 roundingMode=UP\" :value)
+(with-precision 3 :rounding java.math.RoundingMode/HALF_UP 2)
+(with-precision :bad 1)
+(with-precision 4 :rounding BAD 1)
+(with-precision 4 :rounding)
+(with-precision)
+(with-precision 4 :rounding HALF_UP (inc :bad))
+(loop [i 0] (with-precision 2 (recur i)))")]
+    (is (= ["nil?" ":ok" ":value" "2"]
+           (mapv #(main/type-at r "flow.clj" % 1) (range 2 6))))
+    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"] [9 "TSP2554"]
+            [10 "TSP2345"] [11 "TSP420-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))))
+
+(deftest transaction-and-precision-effects-follow-evaluation-order
+  (let [r (checked "(ns flow)
+(defn tx [] (sync (println 1) 2))
+(defn fail [] (dosync (io! (println :bad))))
+(defn ok [] (io! \"msg\" (println :ok)))
+(defn precise [] (with-precision 2 :rounding UP (println 3)))" {:effects true})]
+    (is (empty? (:diagnostics r)))
+    (is (= [:read-state] (:effects (effect-summary r "tx")) (:effects (effect-summary r "fail"))))
+    (is (:may-throw (effect-summary r "fail")))
+    (is (= [:io] (:effects (effect-summary r "ok"))))
+    (is (= [:io :write-state] (:effects (effect-summary r "precise"))))))
+
+(deftest atom-creation-executes-only-the-effective-validator
+  (let [r (checked "(ns flow)
+(defn io {:t/pure true} [] (atom 1 :validator (fn [x] (println x) true)))
+(defn off {:t/pure true} [] (atom 1 :validator (fn [x] (println x) true) :validator false))
+(defn via {:t/pure true} [] (apply atom [1 :validator (fn [x] (println x) true)]))")]
+    (is (= [[2 #{:io :allocate-state}] [3 #{:allocate-state}] [4 #{:io :allocate-state}]]
+           (mapv (juxt (comp :row :pos) :reasons) (effect-diagnostics r))))))
+
+(deftest validator-access-effects-include-validation
+  (let [r (checked "(ns flow)
+(defn read-v {:t/pure true} [a] (get-validator a))
+(defn clear-v {:t/pure true} [a] (set-validator! a nil))
+(defn update-v {:t/pure true} [a] (apply set-validator! [a (fn [x] (println x) true)]))")]
+    (is (= [[2 #{:read-state}] [3 #{:write-state}] [4 #{:io :write-state}]]
+           (mapv (juxt (comp :row :pos) :reasons) (effect-diagnostics r))))))
+
+(deftest primitive-array-stores-report-writes
+  (let [r (checked "(ns flow)
+(defn set-b {:t/pure true} [a] (aset-boolean a 0 true))
+(defn set-f {:t/pure true} [a] (apply aset-float [a 0 1]))")]
+    (is (= [[2 #{:write-state}] [3 #{:write-state}]]
+           (mapv (juxt (comp :row :pos) :reasons) (effect-diagnostics r))))))
+
+(deftest random-sampling-draws-on-realization
+  (let [r (checked "(ns flow)
+(defn draw {:t/pure true} [] (apply rand-nth [[1 2]]))
+(defn ignored {:t/pure true} [] (random-sample 0.5 [1]) :done)
+(defn empty-input {:t/pure true} [] (first (random-sample 0.5 [])))
+(defn read-one {:t/pure true} [] (first (apply random-sample [0.5 [1]])))
+(defn return-sample {:t/pure true} [] (random-sample 0.5 [1]))
+(defn force-input {:t/pure true} [] (rand-nth (map println [1])))")]
+    (is (= [[2 #{:nondeterministic}] [5 #{:nondeterministic}]
+            [6 #{:nondeterministic}] [7 #{:io :nondeterministic}]]
+           (mapv (juxt (comp :row :pos) :reasons) (effect-diagnostics r))))))
+
+(deftest transient-effects-distinguish-allocation-from-updates
+  (let [r (checked "(ns flow)
+(defn start {:t/pure true} [] (transient []))
+(defn empty-builder {:t/pure true} [] (conj!))
+(defn same {:t/pure true} [] (disj! (conj! :ok)))
+(defn drop-last! {:t/pure true} [v] (apply pop! [v]))
+(defn finish {:t/pure true} [] (persistent! (dissoc! (transient {}) :a)))")]
+    (is (= [[2 #{:allocate-state}] [3 #{:allocate-state}] [5 #{:write-state}]
+            [6 #{:allocate-state :write-state}]]
+           (mapv (juxt (comp :row :pos) :reasons) (effect-diagnostics r))))))
+
+(deftest unchecked-numeric-operations-preserve-argument-effects
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(defn calc {:t/pure true :t/sig '[(s/int-in 1 10) :-> (s/int-in 2 20)]} [x] (unchecked-multiply-int x 2))
+(defn convert {:t/pure true :t/sig '[java.lang.Character :-> int?]} [x] (unchecked-int x))
+(defn code {:t/pure true} [] (unchecked-int (unchecked-char 65)))
+(defn noisy {:t/pure true} [] (unchecked-int (do (println 3) 5)))")]
+    (is (= [[5 "TSP450-02"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))))
+
+(deftest numeric-predicates-prune-impossible-branches
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(if (zero? (- 2 2)) 1 (inc :bad))
+(if (pos? (- 2 2)) (inc :bad) 1)
+(if (neg? (- 1 2)) 1 (inc :bad))
+(if (ratio? (/ 1 2)) 1 (inc :bad))
+(if (integer? 1) 1 (inc :bad))
+(apply pos? [2])
+(let [p zero?] (p 0))
+((comp zero? -) 2 2)
+((comp integer? /) 4 2)
+((comp even? +) 1 3)
+(neg-int? -1)
+(pos-int? 1N)
+(nat-int? 0)
+(double? (float 1.5))
+(float? (double 1.5))"
+                   {:strict-nil true})]
+    (is (= []
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["1" "1" "1" "1" "1" "true" "true" "true" "true" "true" "true" "false" "true" "false" "true"]
+           (mapv #(main/type-at r "flow.clj" % 1) (range 2 17))))))
+
+(deftest numeric-aliases-narrow-both-branches
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(defn f {:t/sig '[(t/or string? int?) :-> int?]} [x] (let [p number?] (if (p x) (inc x) (count x))))
+(defn g {:t/sig '[(t/or string? integer?) :-> integer?]} [x] (let [p integer?] (if (p x) (inc x) (count x))))
+(defn h {:t/sig '[(t/or string? double?) :-> number?]} [x] (let [p float?] (if (p x) (inc x) (count x))))
+(defn r {:t/sig '[(t/or string? ratio?) :-> number?]} [x] (let [p ratio?] (if (p x) (numerator x) (count x))))
+(defn z {:t/sig '[(s/int-in -2 3) :-> any?]} [x] (if (zero? (inc x)) (inc :bad) (dec x)))
+(defn ok {:t/sig '[(s/int-in 1 4) :-> int?]} [x] (if (pos? x) (inc x) (inc :bad)))
+(defn possible {:t/sig '[float? :-> any?]} [x] (if (double? x) :yes (inc :bad)))"
+                   {:strict-nil true})]
+    (is (= [[6 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest rebound-predicates-preserve-reachable-branches
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(with-redefs-fn {#'int? (constantly false) #'number? (constantly false)} (fn [] nil))
+(if (int? 1) :x (inc :bad))
+(let [p number?] (if (p 1) :x (inc :bad)))"
+                   {:strict-nil true})]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest floating-contracts-and-predicate-compositions
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(defn expect-double {:t/sig '[double? :-> double?]} [x] x)
+(defn expect-floating {:t/sig '[float? :-> float?]} [x] x)
+(expect-double (float 1))
+(expect-floating (float 1))
+(expect-double (double 1))
+(expect-floating (double 1))
+(expect-floating 1)
+(expect-floating (apply float [1]))
+(float? (expect-floating 2.0))
+(double? (expect-floating 2.0))
+(double? (expect-double 2.0))
+(quot 1 (float 0))
+(apply / [1 (double 0)])
+(/ 1 (double 0))
+(comp first number?)
+((comp first number?) 1)
+((comp inc number?) 1)"
+                   {:strict-nil true})]
+    (is (= [[4 "TSP2345"] [8 "TSP2345"] [13 "TSP2345"] [14 "TSP2345"] [16 "TSP2345"] [17 "TSP2345"] [18 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["true" "boolean?" "true" "t/never" "t/never" "double?"]
+           (mapv #(main/type-at r "flow.clj" % 1) (range 10 16))))))
+
+(deftest floating-point-joins-preserve-uncertainty
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(let [f (rand)] (zero? (if (pos? f) (double 0) (double 1))))
+(let [f (rand)] (double? (if (pos? f) (aget (float-array 1) 0) (double 1))))
+(defn d {:t/sig '[double? :-> double?]} [x] x)
+(d (aget (float-array 2) 0))
+(defn boxed {:t/sig '[java.lang.Float :-> boolean?]} [x] (double? x))
+(boxed (float 1))
+(boxed (double 1))
+(float? (aget (float-array 1) 0))
+(let [f (rand)] (pos? (if (pos? f) (float -1) (float 1))))
+(neg? (float -1.5))
+(zero? (double 0))
+(pos? (inc 1.5))
+(pos? ##NaN)"
+                   {:strict-nil true})]
+    (is (= [[5 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["true" "boolean?" "true" "true" "true" "false"]
+           (mapv #(main/type-at r "flow.clj" % 1) (range 9 15))))))
+
+(deftest exact-numeric-contracts-have-disjoint-representations
+  (let [r (checked "(ns flow)
+(defn i {:t/sig '[integer? :-> integer?]} [x]
+  (if (or (ratio? x) (decimal? x)) (inc :bad) x))
+(defn d {:t/sig '[decimal? :-> decimal?]} [x]
+  (if (or (integer? x) (ratio? x)) (inc :bad) x))
+(defn q {:t/sig '[ratio? :-> ratio?]} [x]
+  (if (or (integer? x) (decimal? x)) (inc :bad) x))
+(defn mixed {:t/sig '[rational? :-> any?]} [x]
+  (if (integer? x) (inc :yes) (inc :no)))"
+                   {:strict-nil true})]
+    (is (= [[9 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest truth-and-scalar-predicates-through-composition
+  (let [r (checked "(ns flow)
+(not true)
+(not nil)
+(boolean :hi)
+(let [n not] (n false))
+(apply boolean [nil])
+((comp not number?) 1)
+((comp boolean zero?) 0)
+((comp not not) nil)
+(let [p (comp not zero?)] (if (p 0) (inc :bad) 2))
+(let [p (comp not number?)] (if (p :example) 2 (inc :bad)))
+(if ((comp not string?) 1) 1 (inc :bad))
+((partial keyword? :k))
+(apply symbol? ['s])
+(let [p boolean?] (p false))"
+                   {:strict-nil true})]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))
+    (is (= ["false" "true" "true" "true" "false" "false" "true" "false"
+            "2" "2" "1" "true" "true" "true"]
+           (mapv #(main/type-at r "flow.clj" % 1) (range 2 16))))))
+
+(deftest truth-predicates-keep-false-in-non-nil-contracts
+  (let [r (checked "(ns flow (:require [clojure.spec.alpha :as s]))
+(defn s {:t/sig '[(t/or string? int?) :-> int?]} [x] (let [p string?] (if (p x) (count x) (inc x))))
+(defn f {:t/sig '[(s/nilable int?) :-> int?]} [x] (let [p not] (if (p x) 0 (inc x))))
+(defn b {:t/sig '[boolean? :-> any?]} [x] (if (not x) (inc :yes) (inc :no)))
+(defn any {:t/sig '[some? :-> any?]} [x] (if (boolean x) (inc :yes) (inc :no)))
+(if (boolean (float 1)) 1 (inc :bad))
+(if (string? (float 1)) (inc :bad) 1)"
+                   {:strict-nil true})]
+    (is (= [[4 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest predicate-composition-tracks-boolean-conversions-and-negation
+  (let [r (checked "(ns flow)
+(defn a {:t/sig '[(t/or string? int?) :-> int?]} [x] (let [p (comp not string?)] (if (p x) (inc x) (count x))))
+(defn b {:t/sig '[(t/or string? int?) :-> int?]} [x] (let [p (comp boolean string?)] (if (p x) (count x) (inc x))))
+(defn c {:t/sig '[(t/or string? int?) :-> int?]} [x] (let [p (comp not number?)] (if (p x) (count x) (inc x))))
+(defn d {:t/sig '[(t/or string? int?) :-> int?]} [x] (let [p (complement number?)] (if (p x) (count x) (inc x))))
+(def p (comp not string?))
+(defn s {:t/sig '[(t/or string? int?) :-> int?]} [x] (if (p x) (inc x) (count x)))
+(defn n {:t/sig '[(t/or string? int?) :-> int?]} [x] (if ((comp not string?) x) (inc x) (count x)))
+(defn k {:t/sig '[(t/or string? int?) :-> int?]} [x] (if ((comp not boolean not string?) x) (count x) (inc x)))"
+                   {:strict-nil true})]
+    (is (empty? (:diagnostics r)) (pr-str (:diagnostics r)))))
+
+(deftest composition-cannot-reuse-an-inverted-or-discarded-predicate
+  (let [r (checked "(ns flow)
+(defn g {:t/sig '[(t/or string? int?) :-> any?]} [x] (let [p (comp not (complement string?))] (if (p x) (inc x) 0)))
+(defn h {:t/sig '[(t/or string? int?) :-> any?]} [x] (let [p (comp not (every-pred string?))] (if (p x) (count x) 0)))
+(defn k {:t/sig '[(t/or string? int?) :-> any?]} [x] (let [p (comp (constantly true) (complement string?))] (if (p x) (inc x) 0)))"
+                   {:strict-nil true})]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))
+
+(deftest nonfinite-predicates-use-double-conversion-and-keep-uncertain-branches
+  (let [r (checked "(ns flow)
+(NaN? ##NaN)
+(infinite? ##-Inf)
+(apply NaN? [(float ##NaN)])
+((partial infinite? (unchecked-float 1e40)))
+(let [p infinite?] (p 1E400M))
+((comp not infinite?) 42)
+(if (NaN? (inc ##NaN)) 1 (inc :bad))
+(if (infinite? 1/2) (inc :bad) 2)
+(let [x (if (pos? (rand)) (double ##Inf) (double 2))] (infinite? x))
+(let [x (if (pos? (rand)) (float ##NaN) (float 2))] (NaN? x))
+(defn finite {:t/sig '[int? :-> any?]} [x] (if (infinite? x) (inc :bad) x))
+(defn possible {:t/sig '[double? :-> any?]} [x] (if (NaN? x) (inc :bad) x))
+(NaN? :bad)
+(infinite? nil)"
+                   {:strict-nil true})]
+    (is (= [[13 "TSP2345"] [14 "TSP2345"] [15 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))
+    (is (= ["true" "true" "true" "true" "true" "true" "1" "2" "boolean?" "boolean?"]
+           (mapv #(main/type-at r "flow.clj" % 1) (range 2 12))))
+    (is (infinite? 1E400M))
+    (is (infinite? (unchecked-float 1e40)))))

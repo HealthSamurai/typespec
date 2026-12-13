@@ -277,3 +277,116 @@
     (is (= [["state.clj" 8 "TSP2345"] ["state.clj" 9 "TSP2345"]]
            (locations result))
         (pr-str (:diagnostics result)))))
+
+(deftest indirect-atom-construction-and-write-results
+  (let [r (checked "(deref (apply atom [1]))
+(let [f atom] @(f 1))
+((partial swap! (atom 0) +) 1)
+(first (apply swap-vals! [(atom 1) inc]))
+(second (apply reset-vals! [(atom 1) 7]))
+((partial compare-and-set! (atom 1) :ignored) 2)
+(apply swap! (atom 1) (fn [n x] (+ n x)) [2])
+(let [s (partial swap! (atom 0))] (s (fn [a b] (+ a b)) 1))
+(let [f swap!] (f (atom 1) (fn [n] (inc n))))
+(apply swap-vals! [(atom 1) (fn [n] (throw (Exception.)))])")]
+    (is (empty? (locations r)))
+    (is (= ["int?" "int?" "int?" "int?" "7" "boolean?" "int?" "int?" "int?" "t/never"]
+           (mapv #(main/type-at r "state.clj" % 1) (range 2 12))))))
+
+(deftest indirect-atom-writes-check-the-update-and-the-stored-value
+  (let [r (checked "(apply swap! [(atom :bad) inc])
+(let [f swap!] (f (atom :bad) inc))
+(apply reset! [(atom 0) :bad])
+(apply compare-and-set! [(atom 1) 1 :bad])
+(apply swap! [(atom 1) (fn [n] :bad)])
+((partial reset-vals! (atom 1)) :bad)
+((partial swap-vals! (atom 1)) (fn [n] :bad))
+(apply swap! [(atom [1]) assoc 0 :bad])
+(apply reset! [42 1])
+(apply atom [1 :meta])
+(apply atom [])
+(apply swap-vals! [(atom 1) inc 1])
+(apply compare-and-set! [(atom 0) 1])")]
+    (is (= (mapv #(vector "state.clj" % (if (< % 11) "TSP2345" "TSP2554")) (range 2 15))
+           (locations r)))))
+
+(deftest indirect-write-respects-redefined-vars
+  (let [r (checked "(with-redefs [swap! (fn [& args] :replacement)]
+  (apply swap! [(atom :bad) inc]))")]
+    (is (not-any? #(= "TSP2345" (:code %)) (:diagnostics r)))
+    (is (= "t/unknown" (main/type-at r "state.clj" 3 3)))))
+
+(deftest atom-options-check-initial-validation
+  (let [r (checked "(atom :bad :validator inc)
+(atom 1 :validator (fn [] true))
+(atom 1 :meta 42)
+(atom 1 :validator string?)
+(atom 1 :validator (constantly false))
+(atom 1 :validator 42)
+(atom false :validator identity)
+(atom {:a 1} :validator :absent)
+(apply atom [:bad :validator inc])
+(let [make atom] (make 1 :validator (fn [x] (string? x))))
+((partial atom 1) :validator (fn [_] false))
+(atom 1 :validator (fn [_] (throw (Exception.))))")]
+    (is (= (mapv #(vector "state.clj" % (if (= % 3) "TSP2554" "TSP2345")) (range 2 13))
+           (locations r)))
+    (is (every? #(= "t/never" (main/type-at r "state.clj" % 1)) [5 6 8 9 11 12 13])))
+  (is (thrown? IllegalStateException (atom 1 :validator string?)))
+  (is (thrown? ClassCastException (atom :bad :validator inc)))
+  (is (thrown? ClassCastException (atom 1 :meta 42))))
+
+(deftest atom-options-are-selected-before-calling-the-validator
+  (let [r (checked "(atom 1 :validator 42 :validator inc)
+(atom 1 :meta false :validator false)
+(atom 1 :meta 42 :meta {} :validator nil)
+(atom 1 :validator (fn [x] (inc x)))
+(apply atom [1 :validator (fn [x] (inc x))])
+(let [a atom] (a 1 :validator #(inc %)))
+((partial atom 1) :validator #(inc %))
+(atom {:a 1} :validator :a)
+(atom nil :validator nil?)")]
+    (is (empty? (locations r)) (pr-str (:diagnostics r))))
+  (is (= 1 @(atom 1 :validator 42 :validator inc)))
+  (is (= 1 @(atom 1 :meta false :validator false))))
+
+(deftest atom-validators-distinguish-concrete-collections-and-numeric-signs
+  (let [r (checked "(atom [] :validator seq?)
+(apply atom [{} :validator vector?])
+((partial atom #{1}) :validator map?)
+(atom [1] :validator number?)
+(atom 0 :validator pos?)
+(atom 1 :validator neg?)
+(atom (list 1) :validator seq?)
+(atom [1] :validator vector?)
+(atom #{1} :validator set?)
+(atom -1 :validator neg?)
+(atom 1 :validator pos?)
+(defn check-unknown [x] (atom x :validator vector?))")]
+    (is (= (mapv #(vector "state.clj" % "TSP2345") (range 2 8)) (locations r))
+        (pr-str (:diagnostics r)))))
+
+(deftest validator-accessors-use-current-reference-content
+  (let [r (checked "(set-validator! (atom 0) string?)
+(get-validator (atom 0))
+(set-validator! (atom 1) false)
+(set-validator! 42 int?)
+(set-validator! (atom 1) nil)
+(apply set-validator! [(atom 1) (fn [x] (inc x))])
+(let [f set-validator!] (f (atom :bad) inc))
+((partial set-validator! (atom 1)) (fn [x] (subs x 0)))
+(set-validator! (atom 1) (fn [] true))
+(set-validator! (atom 1) (constantly false))
+(apply get-validator [42])
+(let [cell (atom 1)] (set-validator! cell (get-validator cell)))")]
+    (is (= [[2 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [8 "TSP2345"]
+            [9 "TSP2345"] [10 "TSP2554"] [11 "TSP2345"] [12 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))))
+    (is (= ["t/never" "(s/nilable clojure.lang.IFn)" "nil?" "nil?" "t/never" "nil?"]
+           (mapv #(main/type-at r "state.clj" % 1) [2 3 6 7 11 13]))))
+  (let [cell (atom 1)]
+    (is (nil? (set-validator! cell int?)))
+    (is (identical? int? (get-validator cell)))
+    (is (thrown? IllegalStateException (set-validator! cell string?)))
+    (is (thrown? ClassCastException (set-validator! cell false)))
+    (is (nil? (set-validator! cell nil)))))

@@ -103,7 +103,7 @@
   (let [result (analyze "(ns example)
 (defmacro hidden [& args] (cons 'do args))
 (hidden (+ 1 \"bad\"))
-(lazy-cat (+ 2 \"bad\"))
+(with-loading-context (+ 2 \"bad\"))
 `(inc \"opaque reader form\")
 #?(:clj 1 :cljs (inc \"inactive form\"))")
         report (:coverage result)]
@@ -242,3 +242,32 @@
       (finally
         (Files/deleteIfExists link)
         (doseq [file (reverse (file-seq (.toFile root)))] (io/delete-file file))))))
+
+(deftest lazy-cat-visits-each-deferred-expression
+  (let [r (analyze "(ns example)\n(lazy-cat [(inc :bad)] [2])")
+        report (:coverage r)]
+    (is (= ["TSP2345"] (mapv :code (:diagnostics r))))
+    (is (:complete report))
+    (is (= 6 (get-in report [:summary :expressions]) (get-in report [:summary :visited])))
+    (is (= :failed (:obligation (at report 2 12))))
+    (is (:proved (at report 2 25)))))
+
+(deftest transaction-and-precision-syntax-is-excluded-from-coverage
+  (let [r (analyze "(ns example)
+(dosync (inc 1))
+(sync (inc :ignored) 3)
+(io! \"msg\" 4)
+(with-precision 4 :rounding UP 3)")
+        report (:coverage r)]
+    (is (empty? (:diagnostics r)))
+    (is (:complete report))
+    (is (= 10 (get-in report [:summary :expressions]) (get-in report [:summary :visited])))))
+
+(deftest memfn-method-and-parameter-names-are-not-expressions
+  (let [r (analyze "(ns example)
+((memfn ^String length) \"abc\")
+(map (memfn ^String substring i) [\"abc\"] [1])")
+        report (:coverage r)]
+    (is (empty? (:diagnostics r)))
+    (is (:complete report))
+    (is (= 9 (get-in report [:summary :expressions]) (get-in report [:summary :visited])))))

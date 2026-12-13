@@ -2506,3 +2506,43 @@
     (is (= [[3 "TSP2531"] [4 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) issues)))
         (pr-str issues))))
+
+(deftest immutable-entries-preserve-keys-and-values-across-clojure-and-java
+  (let [r (checked "(key (clojure.lang.MapEntry/create :x 1))
+(val (clojure.lang.MapEntry. :x 1))
+(map-entry? (clojure.lang.MapEntry/create nil nil))
+(key (java.util.AbstractMap$SimpleImmutableEntry. nil :v))
+(val (java.util.AbstractMap$SimpleImmutableEntry. :k nil))
+(.getKey (clojure.lang.MapEntry/create :x 1))
+(.getValue (clojure.lang.MapEntry. :x 1))
+(.getValue (java.util.AbstractMap$SimpleImmutableEntry. :x 1))
+(.getValue (find {:x 42} :x))
+(nth (clojure.lang.MapEntry/create :k 7) 1)
+(inc (val (clojure.lang.MapEntry/create :x :bad)))
+(.setValue (java.util.AbstractMap$SimpleImmutableEntry. :x 1) 2)
+(.setValue (clojure.lang.MapEntry/create :x 1) 2)
+(.setValue (java.util.AbstractMap$SimpleEntry. :x 1) 2)
+(let [e (java.util.AbstractMap$SimpleEntry. :a 1)] (.setValue e :x) (val e))"
+                   {:strict-nil true})
+        issues (remove #(= "TSP7023" (:code %)) (:diagnostics r))]
+    (is (= [":x" "1" "true" "nil?" "nil?" ":x" "1" "1" "42" "7"]
+           (mapv #(main/type-at r "interop.clj" % 1) (range 2 12))))
+    (is (= [[12 "TSP2345"] [13 "TSP2345"] [14 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (thrown? UnsupportedOperationException (.setValue (clojure.lang.MapEntry/create :x 1) 2)))
+  (is (= :x (let [e (java.util.AbstractMap$SimpleEntry. :a 1)] (.setValue e :x) (val e)))))
+
+(deftest map-of-entries-requires-non-null-fields-even-when-entry-construction-allows-nil
+  (let [r (checked "(get (java.util.Map/ofEntries (into-array java.util.Map$Entry [(clojure.lang.MapEntry/create :a 3)])) :a)
+(java.util.Map/ofEntries (into-array java.util.Map$Entry [(clojure.lang.MapEntry/create :a nil)]))
+(java.util.Map/ofEntries (into-array java.util.Map$Entry [(java.util.AbstractMap$SimpleImmutableEntry. nil :v)]))
+(get (java.util.Map/ofEntries (into-array java.util.Map$Entry [(find {:a 1} :a)])) :a)
+(key (java.util.AbstractMap$SimpleImmutableEntry. (java.util.Map/entry :x 1)))
+(val (java.util.AbstractMap$SimpleImmutableEntry. (clojure.lang.MapEntry/create nil 12)))"
+                   {:strict-nil true})]
+    (is (= ["3" "t/never" "t/never" "1" ":x" "12"]
+           (mapv #(main/type-at r "interop.clj" % 1) (range 2 8))))
+    (is (= [[3 "TSP2531"] [4 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
+        (pr-str (:diagnostics r)))))

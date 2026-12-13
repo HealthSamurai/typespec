@@ -741,3 +741,22 @@
     (is (= [[10 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))
         (pr-str (:diagnostics r)))))
+
+(deftest saved-when-disjunction-needs-one-original-truthy-operand
+  (let [source (parse/parse-string "flags.clj" "(ns flags)
+(defn flags [a b]
+  (let [needed (or a b)
+        value (when needed 42)
+        direct (when (or a b) 42)
+        maybe (when needed (when b 42))]
+    (when a (inc value))
+    (when b (inc value))
+    (when b (inc direct))
+    (when a (inc maybe))
+    (when-not a (inc value))
+    (let [b true] (when b (inc value)))
+    (when (some? a) (inc value))))")
+        result (check/check-files [source] {:strict-nil true})]
+    (is (= [[10 "TSP2531"] [11 "TSP2531"] [12 "TSP2531"] [13 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

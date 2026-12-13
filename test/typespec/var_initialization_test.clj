@@ -1126,3 +1126,16 @@ p/ignored")
   (let [r (checked "(def xs (lazy-cat [] (do (def pending 1) [pending])))" "p/pending")]
     (is (= [["consumer.clj" "TSP721-01"]]
            (mapv (juxt :file :code) (:diagnostics r))))))
+
+(deftest a-hinted-composition-is-still-callable
+  (let [result (checked "(import java.time.ZonedDateTime)
+(defn source [] (System/getProperty \"zone\"))
+(def ^ZonedDateTime clock (comp (fn [zone] (ZonedDateTime/now)) source))
+(def ^ZonedDateTime instant (ZonedDateTime/now))
+(def ^ZonedDateTime broken (comp (fn [_] 42) source))"
+                        "(p/clock)
+(p/instant)")]
+    (is (= [["consumer.clj" 3 "TSP2345"] ["provider.clj" 6 "TSP2322"]]
+           (mapv (juxt :file (comp :row :pos) :code)
+                 (filter #(= :error (:severity %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

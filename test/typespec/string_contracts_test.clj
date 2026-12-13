@@ -1844,3 +1844,17 @@
                 [26 "TSP2531"] [30 "TSP2531"] [32 "TSP2531"]]
                (mapv (juxt (comp :row :pos) :code) issues))
             (pr-str issues))))))
+
+(deftest successful-index-tests-prove-presence-only-for-the-same-pair
+  (let [source "(ns search (:require [clojure.string :as str]))
+(defn lookup [^String text]
+  (when (str/index-of text \":\")
+    (subs text 0 (str/index-of text \":\"))
+    (inc (str/last-index-of text \":\"))
+    (inc (str/index-of text \"!\"))
+    (inc (str/index-of text \":\" 2)))
+  (when (str/last-index-of text \":\") (inc (str/index-of text \":\"))))"
+        result (check/check-files [(parse/parse-string "search.clj" source)] {})]
+    (is (= [[6 "TSP2531"] [7 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))

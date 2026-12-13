@@ -827,7 +827,15 @@
           upper (when (every? second bounds) (apply max (map second bounds)))]
       ["TSP330-01" (length-message (length/with-bounds {} lower upper) target)])))
 
-(defn- collection-problem [ctx actual expected]
+(defn- collection-length-message [node source target]
+  (if (and (= [1 nil] (length/bounds target)) (= [0 nil] (length/bounds source)))
+    (let [expr (when (and node (not (:synthetic node)))
+                 (or (:display node) (parse/unparse node)))]
+      (str (if (and (seq expr) (<= (count expr) 80)) expr "collection")
+           " may be empty, expected at least one element"))
+    (length-message source target)))
+
+(defn- collection-problem [ctx node actual expected]
   (let [env (:env ctx)
         am (t/members env actual)
         em (t/members env expected)
@@ -859,13 +867,13 @@
         (and (compatible-collection-kind? source target)
              (or (length/constrained? target) (and e (length/constrained? source)))
              (not (length/subset? source target)))
-        ["TSP330-01" (length-message source target)]
+        ["TSP330-01" (collection-length-message node source target)]
 
         (length/repeated-item? source target)
         ["TSP2345" "collection must contain distinct elements"]
 
         (and map-source (not (length/subset? map-source target)))
-        ["TSP330-01" (length-message map-source target)]))))
+        ["TSP330-01" (collection-length-message node map-source target)]))))
 
 (defn- possible-java-downcast? [ctx actual expected]
   (let [env (dissoc (:env ctx) :strict-nil)
@@ -923,7 +931,7 @@
                        (or (nested-platform-problem ctx "TSP2531" actual expected result)
                            (nested-type-problem ctx (if (:fresh actual) "TSP2322" "TSP2345")
                                                 (or (exact-map-mismatch env actual expected result) result))))
-        collection-error (when (= :mismatch (:status result)) (collection-problem ctx actual expected))]
+        collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))]
     (when (and bypasses (seq (:assumptions result)))
       (vswap! bypasses into (:assumptions result)))
     (doseq [assumption (:assumptions result)]
@@ -1075,10 +1083,11 @@
                                 #(and (not (t/assumption %))
                                       (or (::t/truthy? %) (and (= :lit (:t %)) (:val %))))
                                 #(and (not (t/may-be-nil-leaf? %)) (t/sub? env % t/some-t)))]
-               (every? (fn [[local id]]
-                         (and (= id (get-in ctx [:binding-ids local]))
-                              (every? satisfies? (t/members env (get-in ctx [:locals local])))))
-                       dependencies)))
+               ((if (::any-input? (meta dependencies)) some every?)
+                (fn [[local id]]
+                  (and (= id (get-in ctx [:binding-ids local]))
+                       (every? satisfies? (t/members env (get-in ctx [:locals local])))))
+                dependencies)))
       (t/with-assumption (t/non-nil-leaf (t/remove-nil (:env ctx) type)) (t/assumption type))
       type)))
 
@@ -1826,8 +1835,31 @@
       (and (= :prim (:t leaf)) (not (t/sub? (:env ctx) literal leaf))) [nil leaf]
       :else [literal leaf])))
 
+(defn- keyword-dispatch-subject [ctx test]
+  ;; keyword is the identity on keywords and nil. Keep the original map
+  ;; variant only when no conversion (e.g. string -> keyword) is possible.
+  (when (and (= :list (:op test)) (= 2 (count (:children test)))
+             (empty? (:directives test)) (not (env/tag-node test))
+             (not (:guards-disabled? ctx))
+             (empty? (:directives (first (:children test))))
+             (not (env/tag-node (first (:children test))))
+             (= 'clojure.core/keyword (guard-symbol ctx (first (:children test))))
+             (stable-collection-callable? ctx 'clojure.core/keyword))
+    (when-let [{:keys [type path] :as subject} (stable-path ctx (second (:children test)))]
+      (let [paths (path-alternatives ctx type path true)]
+        (when (and (seq paths)
+                   (every? (fn [[leaf]] (or (= :nil (:t leaf))
+                                            (and (= :lit (:t leaf)) (keyword? (:val leaf)))))
+                           paths))
+          (assoc subject :alternatives paths))))))
+
 (defn- equality-contexts [ctx expr value]
-  (refine-path ctx expr #(equality-parts ctx value %)))
+  (if-let [{:keys [alternatives] :as subject} (keyword-dispatch-subject ctx expr)]
+    (mapv (fn [matches?]
+            (refine-alternatives ctx subject alternatives
+                                 #(when (= matches? (= value (:val %))) %)))
+          [true false])
+    (refine-path ctx expr #(equality-parts ctx value %))))
 
 (declare ^:private root-initialized?)
 
@@ -3510,7 +3542,9 @@
             (or (boolean-cast-contexts ctx a) [ctx ctx]))
           [ctx ctx]))
 
-      (#{'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?} h)
+      ;; An unbounded search is truthy even at position zero.
+      (#{'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?
+         'clojure.string/index-of 'clojure.string/last-index-of} h)
       (or (substring-test-contexts ctx test h) [ctx ctx])
 
       (#{'empty? 'seq 'not-empty 'peek 'next 'nnext} h) (or (emptiness-contexts ctx test false) [ctx ctx])
@@ -7840,6 +7874,27 @@
                     [sym (delay (shared-function-plan declarations opts sym v))]))
           (:vars declarations))))
 
+(defn- composition-return-hint? [ctx node type]
+  ;; Multi-stage comp always creates a function. A final, non-callable
+  ;; class tag on its Var describes invocation results, even without :arglists.
+  (and (= :class (:t type)) (= :list (:op node)) (<= 3 (count (:children node)))
+       (empty? (:directives node)) (not (env/tag-node node))
+       (not (:guards-disabled? ctx))
+       (= 'clojure.core/comp (guard-symbol ctx (first (:children node))))
+       (stable-collection-callable? ctx 'clojure.core/comp)
+       (when-let [^Class c (t/load-class (:name type))]
+         (and (java.lang.reflect.Modifier/isFinal (.getModifiers c))
+              (not (.isAssignableFrom clojure.lang.IFn c))))))
+
+(defn- hinted-composition [ctx sym {:keys [type java-initializer]}]
+  (let [{:keys [file node]} java-initializer]
+    (when (and (composition-return-hint? (assoc ctx :file file :locals {}) node type)
+               (env/stable-var-initializer (:env ctx) sym))
+      (let [actual (initializer-type ctx sym java-initializer)]
+        (if (#{:fn :all} (:t actual))
+          actual
+          ^{::t/fn-instance true} {:t :fn :arities [] :ret type})))))
+
 (defn var-type
   "Resolve a declared signature or infer its return in the caller's checking context."
   [ctx sym]
@@ -7860,6 +7915,7 @@
             (when (and (:node constant) (or (:literal? constant) (not rewritten?)))
               (initializer-type ctx sym constant))
             hinted-function
+            (when (:java-initializer hint) (hinted-composition ctx sym hint))
             (when (and collection-initializer (java-collection-hint? (:type hint))
                        (not (:guards-disabled? ctx)) (env/stable-var-initializer (:env ctx) sym))
               (with-java-return-facts (:env ctx) (initializer-type ctx sym collection-initializer) (:type hint)))
@@ -8301,6 +8357,17 @@
                 (mapcat #(inputs % (dec depth)) (take 16 (args-of node))))))]
     (not-empty (into {} (inputs test 3)))))
 
+(defn- disjunction-inputs [ctx node]
+  ;; A truthy operand proves an or result truthy. The converse cannot
+  ;; identify which operand succeeded, so keep this out of when-test-bindings.
+  (when (and (= :list (:op node)) (<= 3 (count (:children node)) 17)
+             (let [op (get-in node [:children 0 :val])] (and (symbol? op) (= "or" (name op))))
+             (not (:guards-disabled? ctx)) (not (::opaque-root-redefs? ctx))
+             (= 'clojure.core/or (stable-proof-head ctx node)))
+    (let [locals (mapv #(when-not (env/tag-node %) (plain-local ctx %)) (args-of node))]
+      (when (every? #(get-in ctx [:binding-ids %]) locals)
+        (select-keys (:binding-ids ctx) locals)))))
+
 (defn- local-size-bounds [ctx node local]
   (if (count-measurement ctx node)
     ;; The built-in count returns the JVM int produced by RT.count.
@@ -8370,9 +8437,11 @@
                                        (or (nil? tag) (not (env/primitive-tag? tag))))
                               (saved-when-test ctx init))
                   when-inputs (when when-test (when-test-bindings ctx when-test))
-                  direct-when (when (and when-inputs (nil? tag) (plain-local ctx when-test))
-                                when-inputs)
-                  when-result (when direct-when (volatile! false))
+                  alternatives (when (and when-test (nil? tag))
+                                 (or (get (::disjunctions ctx) (get (:binding-ids ctx) (plain-local ctx when-test)))
+                                     (disjunction-inputs ctx when-test)))
+                  direct-when (when (and when-inputs (nil? tag) (plain-local ctx when-test)) when-inputs)
+                  when-result (when (or direct-when alternatives) (volatile! false))
                   ty (cond
                        callback (callback-local-type callback)
                        transducer (record! ctx init (:type transducer))
@@ -8383,7 +8452,8 @@
                   why (why-of ctx init ty)
                   captured (when (and sym (not (env/tag-node p))) (condition-capture ctx init))
                   non-nil-deps (if (and when-result @when-result)
-                                 (with-meta direct-when {::requires-truthy? true})
+                                 (with-meta (merge alternatives direct-when)
+                                   {::requires-truthy? true ::any-input? (boolean alternatives)})
                                  (when (and sym (#{:union :unknown} (:t ty))
                                             (empty? (:directives p)) (not (env/tag-node p)))
                                    (conditional-non-nil-dependencies ctx init)))
@@ -8393,6 +8463,7 @@
                                          (and (not (env/tag-node init))
                                               (contains? (::compiler-receiver-hints ctx) (plain-local ctx init)))))
                   plain-binding? (and sym (empty? (:directives p)) (not (env/tag-node p)))
+                  disjunction (when plain-binding? (disjunction-inputs ctx init))
                   count-id (when (and plain-binding? (= :coll (:t ty)) (= :vector (:kind ty)))
                              (repeated-vector-count-id ctx init))
                   axes (when (and plain-binding? (= :list (:op init)))
@@ -8411,6 +8482,7 @@
                 captured (assoc-in [:conditions sym] captured)
                 non-nil-deps (assoc-in [::conditional-non-nil (get-in ctx' [:binding-ids sym])] non-nil-deps)
                 when-inputs (assoc-in [::when-test-bindings binding-id] when-inputs)
+                disjunction (assoc-in [::disjunctions binding-id] disjunction)
                 count-id (update-in [::repeated-vector-counts count-id] (fnil conj #{}) binding-id)
                 axes (assoc-in [::rectangular-vector-axes binding-id] axes)
                 axes (update ::rectangular-sizes (fnil into #{}) axes)
@@ -13268,7 +13340,11 @@
             target (second (:children node))]
         (if-let [signature (env/hinted-var-function (:file ctx) target)]
           (check-return! ctx init (function-arities-and-results (:env ctx) actual) signature)
-          (check-hint! ctx target actual "type of the initializer" :var))))
+          (if (composition-return-hint? ctx init (env/hint-type (:file ctx) target))
+            (let [shape (if (= :all (:t actual)) (:body actual) actual)
+                  results (or (seq (keep :ret (:arities shape))) [(or (:ret shape) t/unknown)])]
+              (check-hint! ctx target (apply t/union results) "return type of the composition" :return))
+            (check-hint! ctx target actual "type of the initializer" :var)))))
     t/unknown))
 
 (defn- fresh-let-java-argument [ctx bindings body]
@@ -13978,11 +14054,12 @@
                            (every? #(#{:kw :str :bool :nil} (:op %)) labels)
                            (apply distinct? (map :val labels)))
                   (:results capture))
-        subject (stable-path ctx test)
+        subject (or (stable-path ctx test) (keyword-dispatch-subject ctx test))
         int-mode? (every? #(case-int? (:val %)) labels)
         count-test? (and literal-labels? int-mode? (some? (count-source ctx test)))
         paths (when (and subject literal-labels?)
-                (for [[member rebuild] (path-alternatives ctx (:type subject) (:path subject))
+                (for [[member rebuild] (or (:alternatives subject)
+                                           (path-alternatives ctx (:type subject) (:path subject)))
                       leaf (expand-boolean member)]
                   [leaf rebuild]))
         leaves (if subject (map first paths) (mapcat expand-boolean (t/members env (eff ctx tty))))
@@ -26833,7 +26910,7 @@
           nested-error (when (= :mismatch (:status result))
                          (or (nested-platform-problem ctx "TSP2322" actual expected result)
                              (nested-type-problem ctx "TSP2322" (or (exact-map-mismatch env actual expected result) result))))
-          collection-error (when (= :mismatch (:status result)) (collection-problem ctx actual expected))
+          collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))
           emit (fn [problem]
                  (let [[c m extra] (annotate-schema-problem ctx expected problem)
                        message (if implementation (str m " (" implementation ")") m)
@@ -29562,25 +29639,40 @@
                               :matched-regex-groups (conj groups 0))]
               (private-argument-site ctx reference {index type} #{(count args)}))))))))
 
+(defn- collected-argument [ctx node]
+  ;; A fresh persistent destination gives seq guards a countable shape.
+  ;; Neither the source nor a mapping transducer guarantees a lower bound.
+  (let [[dest xf :as args] (args-of node)]
+    (when (and (= 'clojure.core/into (stable-proof-head ctx node))
+               (#{:set :vector} (:op dest)) (empty? (:children dest))
+               (empty? (:directives dest)) (not (env/tag-node dest))
+               (or (= 2 (count args))
+                   (and (= 3 (count args)) (= 'clojure.core/map (stable-proof-head ctx xf))
+                        (= 1 (count (args-of xf))))))
+      (coll-of (:op dest) t/unknown))))
+
 (defn- private-lexical-argument-sites [ctx params body targets]
   ;; Follow executed bodies of known forms. References under other forms
   ;; still count in the source census, so they can invalidate the proof.
   (let [budget (volatile! 256)
         declare-local (fn [ctx sym] (-> ctx (assoc-in [:locals sym] t/unknown)
-                                         (update ::array-arguments dissoc sym)))]
+                                         (update ::array-arguments dissoc sym)
+                                         (update ::enum-arguments dissoc sym)))]
     (letfn [(allocated-array [ctx node]
               (when (and (= :list (:op node)) (= 1 (count (args-of node))))
                 (when-let [operator (stable-proof-head ctx node)]
                   (when (= "clojure.core" (namespace operator))
                     (when-let [class (builtins/array-constructors (symbol (name operator)))]
                       (assoc (annotated-java-type class :non-null nil) :exact-array? true))))))
-            (with-bindings [ctx bindings allocate?]
-              (reduce (fn [ctx [pattern init]]
-                        (let [array (when (and allocate? (= :sym (:op pattern)))
-                                      (allocated-array ctx init))
-                              ctx (reduce declare-local ctx (env/parameter-bindings pattern))]
-                          (cond-> ctx array (assoc-in [::array-arguments (:val pattern)] array))))
-                      ctx (partition 2 (:children bindings))))
+            (visit-bindings [ctx bindings allocate?]
+              ;; Each initializer runs before its own name shadows a Var.
+              (reduce (fn [[scope sites] [pattern init]]
+                        (let [sites (into sites (visit scope init))
+                              array (when (and allocate? (= :sym (:op pattern)))
+                                      (allocated-array scope init))
+                              scope (reduce declare-local scope (env/parameter-bindings pattern))]
+                          [(cond-> scope array (assoc-in [::array-arguments (:val pattern)] array)) sites]))
+                      [ctx []] (partition 2 (:children bindings))))
             (visit [ctx node]
               (when (and (= :list (:op node)) (not (neg? (vswap! budget dec)))
                          (empty? (:directives node)) (not (env/tag-node node)))
@@ -29589,32 +29681,59 @@
                       target (when (and (= :sym (:op reference)) (not (contains? (:locals ctx) (:val reference))))
                                (qualified-var (:file ctx) (:val reference)))]
                   (if (contains? targets target)
-                    (let [nonempty-reduction? (get targets target)
+                    (let [purpose (get targets target)
                           inputs (into {} (keep-indexed (fn [index arg]
                                                           (when (and (empty? (:directives arg)) (not (env/tag-node arg)))
                                                             (case (:op arg)
-                                                              :sym (when-let [type (get-in ctx [::array-arguments (:val arg)])]
+                                                              :sym (when-let [type (or (get-in ctx [::array-arguments (:val arg)])
+                                                                                       (when (contains? (:keywords purpose) index)
+                                                                                         (get-in ctx [::enum-arguments (:val arg)])))]
                                                                      [index type])
-                                                              :vector (when (and nonempty-reduction? (zero? index) (seq (:children arg)))
+                                                              :kw (when (and (contains? (:dispatch purpose) index)
+                                                                             (literal-node? arg))
+                                                                    [index (t/lit (:val arg))])
+                                                              :list (when (and (= :sequence purpose) (zero? index))
+                                                                      (when-let [type (collected-argument ctx arg)]
+                                                                        [index type]))
+                                                              :vector (when (and (= :reduction purpose) (zero? index) (seq (:children arg)))
                                                                         [index {:t :coll :kind :vector :of t/unknown :min-count 1}])
                                                               nil))))
                                        args)]
                       (when-let [site (private-argument-site ctx reference inputs #{(count args)})] [site]))
                     (case op
                       (clojure.core/let clojure.core/loop)
-                      (let [scope (with-bindings ctx (first args) (= 'clojure.core/let op))]
-                        (cond->> (mapcat #(visit scope %) (next args))
+                      (let [[scope sites] (visit-bindings ctx (first args) (= 'clojure.core/let op))]
+                        (cond->> (concat sites (mapcat #(visit scope %) (next args)))
                           (= 'clojure.core/let op) (concat (when-let [site (matched-private-argument-site ctx node targets)] [site]))))
                       clojure.core/letfn
                       (let [scope (reduce declare-local ctx (keep (comp :val first :children) (:children (first args))))]
                         (mapcat #(visit scope %) (next args)))
                       (clojure.core/if clojure.core/when clojure.core/when-not)
                       (mapcat #(visit ctx %) (next args))
-                      (clojure.core/do clojure.core/recur clojure.core/int clojure.core/long)
+                      clojure.core/cond (mapcat #(visit ctx %) (take-nth 2 (next args)))
+                      (clojure.core/when-let clojure.core/when-some clojure.core/if-let clojure.core/if-some)
+                      (when (= 2 (count (:children (first args))))
+                        (let [scope (reduce declare-local ctx (env/parameter-bindings (first (:children (first args)))))]
+                          (if (#{'clojure.core/if-let 'clojure.core/if-some} op)
+                            (concat (visit scope (second args)) (visit ctx (nth args 2 nil)))
+                            (mapcat #(visit scope %) (next args)))))
+                      (clojure.core/do clojure.core/recur clojure.core/int clojure.core/long clojure.core/apply)
                       (mapcat #(visit ctx %) args)
                       (clojure.core/-> clojure.core/->>) (visit ctx (first args))
                       nil)))))]
-      (mapcat #(visit (reduce declare-local ctx (env/parameter-bindings params)) %) body))))
+      (let [scope (reduce declare-local ctx (env/parameter-bindings params))
+            enums (into {} (keep (fn [param]
+                                   (when-let [ty (:declared-parameter-type param)]
+                                     (when (and (#{:ref :lit :union} (:t ty))
+                                                (plain-proof-symbol param) (not (t/assumption ty))
+                                                (every? #(and (= :lit (:t %)) (keyword? (:val %)))
+                                                        (t/members (:env ctx) ty)))
+                                       [(:val param) ty]))))
+                        (:fixed (env/split-params params)))
+            scope (if (and (seq enums) (not-any? #(source-contains? (fn [n] (= 'recur (:val n))) %) body))
+                    (assoc scope ::enum-arguments enums)
+                    scope)]
+        (mapcat #(visit scope %) body)))))
 
 (defn- private-argument-sites [ctx form lexical-targets]
   (let [operator (:val (first (:children form)))]
@@ -29681,18 +29800,46 @@
                     [tail (second (:children tail))])
           (not-any? #(= 'recur (:val %)) (mapcat #(tree-seq :children :children %) body)))))))
 
+(defn- private-collection-inputs [{:keys [pfile parts]}]
+  ;; This pass selects candidates only. A parameter is narrowed below
+  ;; only if every use of the private Var proves its input.
+  (let [[{:keys [params body]} & others] (:arities parts)
+        {:keys [fixed rest]} (env/split-params params)]
+    (when (and (empty? others) (not rest) (seq fixed))
+      (let [positions (into {} (keep-indexed (fn [i p] (when-let [sym (plain-proof-symbol p)] [sym i])) fixed))
+            keys-used (volatile! #{})
+            forwarded (volatile! #{})
+            seq-test? (volatile! false)
+            scan (fn [node]
+                   (when (and (= :list (:op node)) (= 2 (count (:children node))))
+                     (let [[head arg] (:children node)]
+                       (when-let [i (get positions (plain-proof-symbol arg))]
+                         (cond
+                           (= :map (:op head)) (vswap! keys-used conj i)
+                           (and (= 1 (count fixed))
+                                (#{'seq 'not-empty 'empty?} (t/core-name pfile (:val head))))
+                           (vreset! seq-test? true)
+                           (qualified-symbol? (:val head)) (vswap! forwarded conj i)))))
+                   (= 'recur (:val node)))]
+        (when-not (some #(source-contains? scan %) body)
+          (cond
+            @seq-test? :sequence
+            (or (seq @keys-used) (seq @forwarded))
+            {:dispatch @keys-used :keywords (into @keys-used @forwarded)}))))))
+
 (defn- private-argument-inputs [files env]
   (let [context #(hash-map :file (env/with-source-class-imports % (:source-class-imports env))
                            :env env :locals {})
         lexical-targets (reduce-kv (fn [targets sym entry]
                                    (if (and (:private? entry) (= :hints (:source entry)))
-                                     (let [reduction? (private-reduction-input? entry)]
-                                       (if (or reduction?
+                                     (let [purpose (if (private-reduction-input? entry) :reduction
+                                                       (private-collection-inputs entry))]
+                                       (if (or purpose
                                                (some #(some (fn [type] (or (array-component type)
                                                                         (= "java.util.regex.Matcher" (:name type))))
                                                             (:params %))
                                                      (get-in entry [:type :arities])))
-                                         (assoc-in targets [(:file entry) sym] (boolean reduction?))
+                                         (assoc-in targets [(:file entry) sym] purpose)
                                          targets))
                                      targets))
                                  {} (:vars env))

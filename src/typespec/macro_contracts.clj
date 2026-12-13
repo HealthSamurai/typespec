@@ -456,17 +456,36 @@
                (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head]))
       (t/core-name file (:val head)))))
 
+(defn- literal-map-keys [node]
+  ;; Values need not be constants. Never evaluate them to obtain an enum.
+  (when (and (= :map (:op node)) (empty? (:directives node)) (not (env/tag-node node))
+             (even? (count (:children node))) (<= (count (:children node)) 512))
+    (let [nodes (take-nth 2 (:children node))]
+      (when (every? #(and (#{:kw :str :num :bool} (:op %)) (empty? (:directives %))
+                          (not (env/tag-node %))) nodes)
+        nodes))))
+
+(defn- enum-source [context node]
+  (when (and (empty? (:directives node)) (not (env/tag-node node)))
+    (if (= :sym (:op node))
+      (source-schema-initializer context (:val node))
+      node)))
+
 (defn- malli-literal-enum [context node]
-  (when (and (not (::unstable-enum-into? context)) (= 'into (core-form-head context node)))
-    (let [[_ prefix collection & extra] (:children node)
-          [kind & args] (:children prefix)
-          values (if (= :sym (:op collection))
-                   (source-schema-initializer context (:val collection))
-                   collection)]
-      (when (and (empty? extra) (= :vector (:op prefix)) (= :kw (:op kind)) (= :enum (:val kind))
-                 (#{:vector :set} (:op values))
-                 (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [prefix kind collection values]))
-        (malli-enum-type (malli-schema-children (malli-arguments (into (vec args) (:children values)))))))))
+  (let [unstable (::unstable-enum-operators context)]
+    (when (and (not (contains? unstable 'clojure.core/into)) (= 'into (core-form-head context node)))
+      (let [[_ prefix collection & extra] (:children node)
+            [kind & args] (:children prefix)
+            values (enum-source context collection)
+            members (cond
+                      (#{:vector :set} (:op values)) (:children values)
+                      (and (not (contains? unstable 'clojure.core/keys))
+                           (= 'keys (core-form-head context collection))
+                           (= 2 (count (:children collection))))
+                      (literal-map-keys (enum-source context (second (:children collection)))))]
+        (when (and members (empty? extra) (= :vector (:op prefix)) (= :kw (:op kind)) (= :enum (:val kind))
+                   (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [prefix kind]))
+          (malli-enum-type (malli-schema-children (malli-arguments (into (vec args) members)))))))))
 
 (def ^:private malli-map-utilities '#{malli.util/dissoc malli.util/select-keys})
 
@@ -568,7 +587,7 @@
   (assoc (env/type-ctx file nil)
          ::source-file (:file file)
          :locals (:locals file)
-         ::unstable-enum-into? (::unstable-enum-into? file)
+         ::unstable-enum-operators (::unstable-enum-operators file)
          ::unstable-map-utilities (::unstable-map-utilities file)
          ::instance-schema-builders (::instance-schema-builders file)
          ::literal-schema-vars (::literal-schema-vars file)))
@@ -1215,6 +1234,7 @@
                           [initializer #{}])]
       (when (and (empty? (:directives node)) (not (env/tag-node node))
                  (or (#{:kw :regex :sym} (:op node))
+                     (seq (literal-map-keys node))
                      (and (= :num (:op node)) (integer? (:val node)))
                      (and (#{:vector :set} (:op node))
                           (or (and (= :vector (:op node)) (= :kw (:op (first (:children node)))))
@@ -1236,7 +1256,7 @@
 (defn- source-schema-declarations [files selectors namespace-env]
   (let [mutable? (partial mutable-source-var? namespace-env)
         selectors (into #{} (remove mutable?) selectors)
-        unstable-enum-into? (mutable? 'clojure.core/into)
+        unstable-enum-operators (into #{} (filter mutable?) '[clojure.core/into clojure.core/keys])
         unstable-map-utilities (into #{} (filter mutable?) malli-map-utilities)
         candidates (for [file files, form (:forms file)
                          :let [target (second (:children form))]
@@ -1262,13 +1282,13 @@
                                               :context (malli-type-context
                                                         (-> file
                                                             (assoc ::instance-schema-builders builders
-                                                                   ::unstable-enum-into? unstable-enum-into?
+                                                                   ::unstable-enum-operators unstable-enum-operators
                                                                    ::unstable-map-utilities unstable-map-utilities)
                                                             (update :locals #(into (set %) locals))))}])))
                            stable)]
-        {:builders builders :literals literals :unstable-enum-into? unstable-enum-into?
+        {:builders builders :literals literals :unstable-enum-operators unstable-enum-operators
          :unstable-map-utilities unstable-map-utilities})
-      {:unstable-enum-into? unstable-enum-into? :unstable-map-utilities unstable-map-utilities})))
+      {:unstable-enum-operators unstable-enum-operators :unstable-map-utilities unstable-map-utilities})))
 
 (defn- malli-registries [files definitions]
   (let [operators (into #{} (comp (filter :read-schemas?) (keep :registry-def)) (vals definitions))]
@@ -1312,11 +1332,11 @@
                     (let [operators (stable-integer-setting-operators namespace-env)]
                       (mapv #(assoc % ::integer-setting-operators operators) files))
                     files)
-            {:keys [builders literals unstable-enum-into? unstable-map-utilities]}
+            {:keys [builders literals unstable-enum-operators unstable-map-utilities]}
             (when read-schemas? (source-schema-declarations files selectors namespace-env))
-            files (if (or (seq builders) (seq literals) unstable-enum-into? (seq unstable-map-utilities))
+            files (if (or (seq builders) (seq literals) (seq unstable-enum-operators) (seq unstable-map-utilities))
                     (mapv #(assoc % ::instance-schema-builders builders ::literal-schema-vars literals
-                                  ::unstable-enum-into? unstable-enum-into?
+                                  ::unstable-enum-operators unstable-enum-operators
                                   ::unstable-map-utilities unstable-map-utilities) files)
                     files)
             registries (malli-registries files definitions)

@@ -3627,3 +3627,45 @@ api/delayed")
         issues (:diagnostics (check/check-files [file] {}))]
     (is (= (mapv #(vector % "TSP7031") (range 12 18))
            (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest malli-enums-from-stable-map-keys
+  (let [opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                          :registry-def demo.registry/def}}}
+        api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [demo.registry :as r]))
+(def modes {:read (Object.) :write nil})
+(def ^:dynamic changing {:read 1})
+(r/def ::mode (into [:enum {:error/message \"unknown mode\"}] (keys modes)))
+(m/defn run [mode :- ::mode] mode)
+(m/defn inline [mode :- (into [:enum] (keys {\"fast\" true}))] mode)
+(m/defn dynamic [mode :- (into [:enum] (keys changing))] mode)
+(m/defn computed [mode :- (into [:enum] (keys {(keyword \"read\") 1}))] mode)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as api]))
+(api/run :read)
+(api/run :unknown)
+(api/inline \"fast\")
+(api/inline \"slow\")
+(api/dynamic :other)
+(api/computed :other)")
+        errors (fn [files]
+                 (->> (:diagnostics (check/check-files files opts))
+                      (filter #(= :error (:severity %)))
+                      (mapv (juxt :file (comp :row :pos) :code))))]
+    (is (= [["client.clj" 3 "TSP2345"] ["client.clj" 5 "TSP2345"]] (errors [api client])))
+    (is (empty? (errors [api client (parse/parse-string "other.clj"
+                                                         "(ns other) (alter-var-root #'clojure.core/keys identity)")])))))
+
+(deftest private-dispatch-can-use-a-forwarded-keyword-enum
+  (let [file (parse/parse-string "example.clj" "(ns example (:require [malli.experimental :as m]))
+(defn- render [mode] (let [f ({:up inc :down dec} mode)] (f 1)))
+(m/defn run [mode :- [:enum :up :down]] (when-let [x (identity mode)] (apply str (if-let [mode (identity nil)] mode (render mode)) [:ok])))
+(defn- shadow [mode] (let [f ({:up inc :down dec} mode)] (f 1)))
+(m/defn shadowed [mode :- [:enum :up :down]] (if-some [mode (identity :other)] (shadow mode) nil))
+(defn- unsafe [mode] (let [f ({:up inc :down dec} mode)] (f 1)))
+(m/defn typo [mode :- [:enum :up :oops]] (unsafe mode))
+(defn- optional [mode] (let [f ({:up inc :down dec} mode)] (f 1)))
+(m/defn nullable [mode :- [:maybe [:enum :up :down]]] (optional mode))")
+        opts {:strict-nil true
+              :macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        issues (:diagnostics (check/check-files [file] opts))]
+    (is (= [4 6 8] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) issues)))
+        (pr-str issues))))

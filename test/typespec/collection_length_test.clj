@@ -7867,3 +7867,43 @@
            (mapv #(at r %) [2 5 10 11 12 13 14]))))
   (is (thrown? IllegalArgumentException (long 9223372036854775808N)))
   (is (thrown? IllegalArgumentException (apply byte [128]))))
+
+(deftest private-sequence-guards-use-only-proven-collected-inputs
+  (let [result (checked "(s/fdef save :args (s/cat :rows (s/coll-of any? :min-count 1)))
+(defn- batch [ids] (when (seq ids) (save (vec ids))))
+(defn write [rows] (let [done (batch (into #{} (map :id) rows))] done))
+(defn- consume [xs] (when-not (empty? xs) (save (vec xs))))
+(defn run [rows] (consume (into [] rows)))
+(defn- mixed [ids] (when (seq ids) (save (vec ids))))
+(defn mixed-use [xs] (mixed (into #{} xs)) (mixed xs))
+(defn- hidden [ids] (when (seq ids) (save (vec ids))))
+(defn shadow [xs] (let [into (fn [_ v] v) value (hidden (into [] xs))] value))
+(defn- unguarded [ids] (save (vec ids)))
+(defn unsafe [xs] (unguarded (into #{} xs)))")
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [[7 "TSP330-01"] [9 "TSP330-01"] [11 "TSP330-01"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str (:diagnostics result)))))
+
+(deftest nonempty-diagnostics-distinguish-possible-and-known-empty-inputs
+  (let [result (checked "(s/fdef save :args (s/cat :rows (s/coll-of any? :min-count 1)))
+(defn write [xs] (save (mapv :id xs)))
+(save [])")]
+    (is (= ["(mapv :id xs) may be empty, expected at least one element"
+            "expected collection length at least 1, got 0"]
+           (mapv :message (filter #(= "TSP330-01" (:code %)) (:diagnostics result)))))))
+
+(deftest private-map-dispatch-requires-complete-key-evidence
+  (let [r (checked "(defn- step [x op] (let [f ({:+ inc :- dec} op)] (f x)))
+(defn change [x b] (cond b (step x :+) :else (step x :-)))
+(defn- bad [x op] (let [f ({:+ inc :- dec} op)] (f x)))
+(defn typo [x b] (if b (bad x :+) (bad x :typo)))
+(defn- escaped [op] (let [f ({:+ inc} op)] (f 1)))
+(defn run [] (escaped :+))
+(def indirect escaped)
+(defn- mixed [op] (let [f ({:+ inc} op)] (f 1)))
+(defn use-both [op] (mixed :+) (mixed op))")
+        errors (filter #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [[4 "TSP2531"] [6 "TSP2531"] [9 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) errors))
+        (pr-str (:diagnostics r)))))

@@ -723,3 +723,43 @@
                               (if (= tag :count) (str (inc (:payload event))) \"\"))
                             \"\"))")]
     (is (= ["TSP2345"] (mapv :code ds)) (pr-str ds))))
+
+(deftest keyword-case-preserves-the-source-variant
+  (is (empty? (diagnostics "(defn render [event]
+    (case (keyword (:kind event))
+      :count (str (inc (:payload event)))
+      (str/upper-case (:payload event))))")))
+  (is (= ["TSP8001" "TSP2345"]
+         (mapv :code (diagnostics "(defn render [event]
+    (case (keyword (:kind event))
+      :text (str (inc (:payload event)))
+      :count (str (inc (:payload event)))))"))))
+  (is (some #(= "TSP2345" (:code %))
+            (diagnostics "(defn render [event]
+    (let [keyword (constantly :count)]
+      (case (keyword (:kind event))
+        :count (str (inc (:payload event)))
+        \"\")))"))))
+
+(deftest keyword-case-retains-the-absent-tag-branch
+  (let [source "(s/def ::maybe-text (s/keys :opt-un [:text/kind] :req-un [:text/payload]))
+(s/fdef display :args (s/cat :event (s/or :text ::maybe-text :number ::count)) :ret string?)
+(defn display [event]
+  (case (keyword (:kind event))
+    :count (str (inc (:payload event)))
+    (:text :markdown) (str/upper-case (:payload event))))"
+        issues (diagnostics source)]
+    (is (= ["TSP8001"] (mapv :code issues)) (pr-str issues))
+    (is (str/includes? (:message (first issues)) "nil"))))
+
+(deftest keyword-equality-refines-both-sides-of-the-branch
+  (doseq [test ["(= (keyword (:kind event)) :count)" "(not (not= :count (keyword (:kind event))))"]]
+    (is (empty? (diagnostics (str "(defn render [event] (if " test "
+          (str (inc (:payload event)))
+          (str/upper-case (:payload event))))")))))
+  (let [issues (diagnostics "(s/def :text/kind #{\"count\"})
+(defn render [event]
+  (if (= (keyword (:kind event)) :count)
+    (str (inc (:payload event)))
+    \"\"))")]
+    (is (some #(= "TSP2345" (:code %)) issues) (pr-str issues))))

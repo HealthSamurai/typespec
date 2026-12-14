@@ -195,6 +195,9 @@ For a successful regex match, Typespec recognizes simple decimal captures
 such as `([0-9]{4})` and `(\d{1,2})`. A required capture with one to
 eighteen ASCII digits always fits in a signed 64-bit integer. An optional
 group can still be absent, and a run of nineteen digits can overflow.
+A single leading sign is allowed, as in `([+-]?\d{1,18})`. For
+`parse-double`, a match of `-?\d+` also rules out a nil result, though
+very large values can become infinite.
 
 With an `int?` guard, `(parse-long (str n))` always returns an integer.
 An `integer?` guard alone allows arbitrary precision integers that can

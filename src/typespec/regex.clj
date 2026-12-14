@@ -1,10 +1,10 @@
 (ns typespec.regex
   "Capture counts and conservative match information for JVM regular expressions."
-  (:require [clojure.set :as set])
+  (:require [clojure.set :as set]
+            [clojure.string :as str])
   (:import [java.util.regex Pattern]))
 
-(defn decimal-text
-  "Recognize a complete ASCII digit atom, without running the user's pattern."
+(defn- decimal-digits
   [pattern]
   (cond
     ;; Positive integers without leading zeroes still have no upper bound.
@@ -15,6 +15,11 @@
       (if (or plus (> (or (parse-long (or maximum minimum "1")) 19) 18))
         :may-overflow
         :fits-long))))
+
+(defn decimal-text
+  "Recognize ASCII integer text with at most one sign, without executing the pattern."
+  [pattern]
+  (decimal-digits (str/replace-first pattern #"^(?:-|\\\+|\[-\+\]|\[\+-\])\??" "")))
 
 (defn- capture-details [^String pattern groups digits?]
   (when (and (pos? groups) (<= groups 64) (<= (count pattern) 2048))

@@ -9377,7 +9377,12 @@
                    (= :nil (:t member)) t/never
                    (= :fits-long (:decimal-text member)) t/fixed-integer-type
                    :else (parsed-string-member parse-long t/lit member)))
-   'parse-double (partial parsed-string-member parse-double parsed-double-type)
+   'parse-double (fn [member]
+                   (cond
+                     (= :nil (:t member)) t/never
+                     ;; Even an overflowing decimal parses to an infinity.
+                     (:decimal-text member) (t/prim :double)
+                     :else (parsed-string-member parse-double parsed-double-type member)))
    'parse-boolean (partial parsed-string-member parse-boolean t/lit)
    'parse-uuid (partial parsed-string-member parse-uuid (constantly (t/prim :uuid)))})
 

@@ -1948,3 +1948,25 @@
   (inc (parse-long (str (double n)))))"
         ds (:diagnostics (check/check-files [(parse/parse-string "roundtrip.clj" source)] {}))]
     (is (= [5 6 7 8 9] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))
+
+(deftest signed-decimal-parser-results
+  (let [source "(ns signed)
+(defn parse-number [^String text]
+  (when (re-matches #\"[+-]?\\d{1,18}\" text) (inc (parse-long text)))
+  (when-let [[_ n] (re-find #\"x=(-?[0-9]{2})\" text)] (inc (parse-long n)))
+  (when-let [n (re-find #\"\\+\\d{3}\" text)] (inc (parse-long n)))
+  (when (re-matches #\"[-+]?\\d+\" text) (inc (parse-double text)))
+  (when (re-matches #\"[+-]?\\d{19}\" text) (inc (parse-long text)))
+  (when (re-matches #\"-?\\d*\" text) (inc (parse-double text)))
+  (when (re-matches #\"[+-]*\\d{2}\" text) (inc (parse-long text)))
+  (when (re-matches #\"[+|-]?\\d{2}\" text) (inc (parse-long text)))
+  (when (re-matches #\"[+-]?\\d+\" text) (inc (parse-long text)))
+  (when-let [[_ n] (re-find #\"x=(-?\\d+)?\" text)] (inc (parse-double n))))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "signed.clj" source)] {}))
+        errors (filter #(= :error (:severity %)) ds)]
+    (is (= [7 8 9 10 11 12] (mapv (comp :row :pos) errors)) (pr-str ds))
+    (is (= "n may be nil" (:message (last errors))))
+    (is (thrown? IllegalArgumentException (parse-double nil)))
+    (is (= -99 (parse-long "-99")))
+    (is (= 123 (parse-long "+123")))
+    (is (= Double/POSITIVE_INFINITY (parse-double (apply str (repeat 400 "9")))))))

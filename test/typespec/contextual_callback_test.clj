@@ -4023,3 +4023,28 @@
     (is (= [[7 8 "TSP2345"] [8 13 "TSP2345"]]
            (mapv (juxt (comp :row :pos) (comp :col :pos) :code) errors)) (pr-str errors))
     (is (every? #(not= "int?" (at %)) [10 11 12 13]))))
+
+(deftest callbacks-guarded-by-their-own-nonempty-vector
+  (let [file (parse/parse-string "guarded.clj" "(ns guarded (:require [clojure.spec.alpha :as s]))
+(s/def ::ids (s/coll-of keyword? :kind vector?))
+(s/fdef lookup :args (s/cat :ids ::ids :other ::ids :ok boolean?))
+(defn lookup [ids other ok]
+  (let [table (when (seq ids) {:a 1})
+        maybe (when (seq ids) (when ok {:a 1}))]
+    (keep table ids)
+    (filter table ids)
+    (mapv table ids)
+    (into [] (comp (keep table) (distinct)) ids)
+    (into [] (map table) ids)
+    (keep table other)
+    (let [ids other] (keep table ids))
+    (keep maybe ids)
+    (into [] (keep table) other)
+    (table :a)
+    (into [] (comp identity (keep table)) ids)
+    (let [xf (keep table)] (into [] xf ids))
+    (let [xf (keep table)] (into [] xf other))
+    (let [table maybe] (map table ids))
+    (into [] (map maybe) ids)))")
+        ds (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [12 13 14 15 16 19 20 21] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) ds))) (pr-str ds))))

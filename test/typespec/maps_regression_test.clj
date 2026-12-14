@@ -3965,3 +3965,17 @@
       (is (= [[3 "TSP2345"]]
              (mapv (juxt (comp :row :pos) :code)
                    (:diagnostics (check/check-files [file] {:strict-nil strict?}))))))))
+
+(deftest dynamic-contains-proves-only-the-receiver-is-present
+  (let [file (parse/parse-string "dynamic.clj" "(ns dynamic (:require [clojure.spec.alpha :as s]))
+(s/def ::rows (s/nilable (s/map-of string? (s/nilable string?))))
+(s/fdef lookup :args (s/cat :rows ::rows :k string?))
+(defn lookup [rows k] (cond-> {} (contains? rows k) (assoc :v (rows k))))
+(s/fdef value :args (s/cat :rows ::rows :k string?))
+(defn value [rows k] (when (contains? rows k) (subs (rows k) 0)))
+(s/fdef absent :args (s/cat :rows ::rows :k string?))
+(defn absent [rows k] (when-not (contains? rows k) (rows k)))
+(s/fdef shadow :args (s/cat :rows ::rows :k string?))
+(defn shadow [rows k] (let [contains? (constantly true)] (when (contains? rows k) (rows k))))")
+        ds (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [6 8 10] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))

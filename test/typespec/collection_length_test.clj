@@ -7907,3 +7907,59 @@
     (is (= [[4 "TSP2531"] [6 "TSP2531"] [9 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) errors))
         (pr-str (:diagnostics r)))))
+
+(deftest chained-count-equality-refines-each-measured-collection
+  (let [r (checked "(s/def ::xs (s/nilable (s/coll-of string? :kind vector?)))
+(s/fdef pair :args (s/cat :a ::xs :b ::xs))
+(defn pair [a b] (when (= 1 (count a) (count b)) (str (subs (first a) 0) (subs (first b) 0))))
+(s/fdef reverse-test :args (s/cat :a ::xs :b ::xs))
+(defn reverse-test [a b] (if (not= (count a) 1 (count b)) :no (subs (first b) 0)))
+(s/fdef mismatch :args (s/cat :a ::xs :b ::xs))
+(defn mismatch [a b] (if (= (count a) (count b) 1) :yes (subs (first a) 0)))
+(s/fdef zero-size :args (s/cat :a ::xs :b ::xs))
+(defn zero-size [a b] (when (= 0 (count a) (count b)) (subs (first b) 0)))
+(s/fdef shadowed :args (s/cat :a ::xs :b ::xs))
+(defn shadowed [a b] (let [= (constantly true)] (when (= 1 (count a) (count b)) (subs (first a) 0))))")]
+    (is (= [8 10 12] (mapv (comp :row :pos) (filter #(= :error (:severity %)) (:diagnostics r))))
+        (pr-str (:diagnostics r)))))
+
+(deftest nonempty-derived-collections-require-their-source
+  (let [file (parse/parse-string "derived.clj" "(ns derived (:require [clojure.spec.alpha :as s] [clojure.set :as set]))
+(s/def ::xs (s/nilable (s/coll-of string? :kind vector?)))
+(s/fdef need :args (s/cat :v vector?) :ret any?)
+(defn need [v] v)
+(s/fdef rename-tags :args (s/cat :xs ::xs :ys ::xs))
+(defn rename-tags [xs ys]
+  (let [left (not-empty (into #{} (map identity) xs))
+        right (not-empty (into #{} (map identity) ys))
+        removed (set/difference left right)]
+    (when (= 1 (count removed))
+      (need xs)
+      (subs (first xs) 0)
+      (need ys))
+    (when (seq removed) (need xs))
+    (when (empty? removed) (need xs))
+    (when (pos? (count removed)) (let [xs ys] (need xs)))
+    (when (> (count removed) 0) (need xs))))
+(s/fdef seeded :args (s/cat :xs ::xs))
+(defn seeded [xs] (let [out (into #{:seed} (map identity) xs)] (when (seq out) (need xs))))
+(s/fdef custom :args (s/cat :xs ::xs :xf any?))
+(defn custom [xs xf] (let [out (into [] xf xs)] (when (seq out) (need xs))))
+(s/fdef shadow :args (s/cat :xs ::xs))
+(defn shadow [xs] (let [into (fn [_ _ _] [1]) out (into [] (map identity) xs)] (when (seq out) (need xs))))")
+        errors (filter #(= :error (:severity %)) (:diagnostics (check/check-files [file] {:strict-nil true})))]
+    (is (= [13 15 16 19 21 23] (mapv (comp :row :pos) errors)) (pr-str errors))))
+
+(deftest nonempty-input-follows-checked-wrappers-only
+  (let [files [(parse/parse-string "helpers.clj" "(ns helpers)
+(defn present [xs] (when (seq xs) xs))
+(defn padded [xs] (or (not-empty xs) [:fallback]))")
+               (parse/parse-string "caller.clj" "(ns caller (:require [clojure.spec.alpha :as s] [helpers :as h]))
+(s/fdef use-items :args (s/cat :xs (s/nilable (s/coll-of string? :kind vector?))))
+(defn use-items [xs]
+  (let [a (h/present (into #{} (map identity) xs))
+        b (h/padded (into #{} (map identity) xs))]
+    (when (seq a) (subs (first xs) 0))
+    (when (seq b) (subs (first xs) 0))))")]
+        ds (:diagnostics (check/check-files files {:strict-nil true}))]
+    (is (= [7] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))

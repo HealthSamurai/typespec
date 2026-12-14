@@ -190,6 +190,24 @@ When a local receives a nullable call result, a related location can point
 to the call. For example, in `(let [n (parse-long s) size n] (inc size))`,
 the note points to `(parse-long s)`. A direct alias keeps that location.
 A new binding of the same name has its own location.
+
+For a successful regex match, Typespec recognizes simple decimal captures
+such as `([0-9]{4})` and `(\d{1,2})`. A required capture with one to
+eighteen ASCII digits always fits in a signed 64-bit integer. An optional
+group can still be absent, and a run of nineteen digits can overflow.
+
+```clojure
+(when-let [[_ year] (re-find #"year=([0-9]{4})" text)]
+  (inc (parse-long year)))
+
+(when-let [[_ id] (re-find #"id=([0-9]+)" text)]
+  (when-some [n (parse-long id)] n))
+```
+
+A successful `re-matches` with a literal pattern such as `#"[0-9]{1,8}"`
+also constrains the original string in the guarded branch. With `re-find`,
+only the matched substring carries this guarantee.
+
 In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
 
 

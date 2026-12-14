@@ -1877,3 +1877,61 @@
     (is (= [[6 "TSP2531"] [7 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest character-matches-prove-unbounded-string-searches
+  (let [source "(ns search (:require [clojure.string :as str]))
+(defn split-at-colon [^String text ^String other]
+  (when (= 1 (count (filter #{\\:} text)))
+    (subs text 0 (str/index-of text \":\"))
+    (inc (str/last-index-of text \\:))
+    (inc (str/index-of text \":\" 1))
+    (inc (str/index-of other \":\"))
+    (inc (str/index-of text \";\"))
+    (let [text other] (inc (str/index-of text \":\"))))
+  (when (seq (filterv #{\\:} text)) (inc (str/index-of text \":\")))
+  (when (some #{\\:} text) (inc (str/index-of text \":\")))
+  (when (pos? (count (filter #{\\:} text))) (inc (str/index-of text \\:)))
+  (when (zero? (count (filter #{\\:} text))) (inc (str/index-of text \":\")))
+  (when (seq (filter #{\\: \\;} text)) (inc (str/index-of text \":\")))
+  (let [filter (fn [_ _] [true])]
+    (when (= 1 (count (filter #{\\:} text))) (inc (str/index-of text \":\")))))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "search.clj" source)] {}))]
+    (is (= [6 7 8 9 13 14 16]
+           (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))
+
+(deftest parse-long-uses-decimal-capture-bounds
+  (let [source "(ns decimal)
+(defn read-date [^String text]
+  (when-let [[_ year month] (re-matches #\"(\\d{4})-([0-9]{1,2})\" text)]
+    (+ (parse-long year) (parse-long month)))
+  (when-let [n (re-find #\"\\d{1,18}\" text)] (inc (parse-long n)))
+  (when (re-matches #\"[0-9]{2}\" text) (inc (parse-long text)))
+  (when (re-find #\"[0-9]{2}\" text) (inc (parse-long text)))
+  (when-let [[_ n] (re-find #\"id:(\\d+)\" text)] (inc (parse-long n)))
+  (when-let [n (re-find #\"\\d{19}\" text)] (inc (parse-long n)))
+  (when-let [n (re-find #\"\\d{0,4}\" text)] (inc (parse-long n)))
+  (when-let [[_ n] (re-find #\"(\\d{2})?\" text)] (inc (parse-long n)))
+  (when-let [n (re-find #\"(?U)\\d{2}\" text)] (inc (parse-long n)))
+  (when-let [n (re-find #\"\\d{3}\" text)] (inc (parse-long (if (empty? text) n text)))))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "decimal.clj" source)] {}))
+        errors (filter #(= :error (:severity %)) ds)]
+    (is (= [7 8 9 10 11 12 13] (mapv (comp :row :pos) errors)) (pr-str ds))
+    (is (str/includes? (or (:message (first (filter #(= 8 (get-in % [:pos :row])) errors))) "") "64-bit"))
+    (is (= "n may be nil" (:message (first (filter #(= 11 (get-in % [:pos :row])) errors)))))
+    (is (thrown? IllegalArgumentException (parse-long nil)))
+    (is (= 999999999999999999 (parse-long "999999999999999999")))
+    (is (nil? (parse-long "9999999999999999999")))))
+
+(deftest decimal-captures-do-not-leak-across-patterns
+  (let [source "(ns dates)
+(defn run [^String text flag]
+  (let [pattern (if flag #\"(\\d{2})\" #\"([a-z]{2})\")]
+    (when-let [[_ part] (re-find pattern text)] (inc (parse-long part))))
+  (when-let [[_ part] (re-find #\"(?U:(\\d{2}))\" text)] (inc (parse-long part)))
+  (when-let [[_ part] (re-find #\"(?<month>[0-9]{2})\" text)] (inc (parse-long part)))
+  (when-let [part (re-matches (re-pattern \"[0-9]{1,8}\") text)] (inc (parse-long part)))
+  (when-let [part (re-find #\"[0-9]{1,}\" text)] (inc (parse-long part)))
+  (when-let [[_ name suffix] (re-matches #\"^(\\w+)_([1-9]\\d*)$\" text)] (dec (parse-long suffix))))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "dates.clj" source)] {}))]
+    (is (= [4 5 8 9] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))
+    (is (= [8 9] (mapv (comp :row :pos) (filter #(str/includes? (:message %) "64-bit") ds))))))

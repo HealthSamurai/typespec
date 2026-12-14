@@ -2469,21 +2469,22 @@
        (when-not (contains? (::present-map-keys ctx) bindings)
          (update ctx ::absent-map-keys (fnil conj #{}) bindings))])))
 
-(defn- truthy-dictionary-contexts [ctx node]
+(defn- dictionary-read-contexts [ctx node fact]
   ;; Only a read without a fallback proves presence. A false result can
   ;; still be a stored false or nil, so leave the other branch alone.
   (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node)))
     (let [[head a b & more] (:children node)
-          pair (cond
-                 (and a (not b)) (stable-dictionary-pair ctx head a)
-                 (and b (empty? more) (= 'get (builtin-head ctx node))
-                      (empty? (:directives head)) (not (env/tag-node head))
-                      (stable-collection-callable? ctx 'clojure.core/get))
-                 (stable-dictionary-pair ctx a b))]
-      (when pair
+          [source key-node] (cond
+                              (and a (not b)) [head a]
+                              (and b (empty? more) (= 'get (builtin-head ctx node))
+                                   (empty? (:directives head)) (not (env/tag-node head))
+                                   (stable-collection-callable? ctx 'clojure.core/get))
+                              [a b])]
+      (when-let [pair (and source (stable-dictionary-pair ctx source key-node))]
         [(-> ctx
+             (update-in [:locals (:val source)] #(t/remove-nil (:env ctx) %))
              (update ::present-map-keys (fnil conj #{}) pair)
-             (update ::truthy-map-keys (fnil conj #{}) pair))
+             (update fact (fnil conj #{}) pair))
          ctx]))))
 
 (defn- presence-contexts [ctx source key-node]
@@ -2829,7 +2830,7 @@
       (regex-contexts ctx node)
       (some-result-contexts ctx node)
       (namespace-contexts ctx node)
-      (truthy-dictionary-contexts ctx node)
+      (dictionary-read-contexts ctx node ::truthy-map-keys)
       (refine-path ctx node (fn [leaf]
                              (for [truthy? [true false]
                                    :let [ty (truth-part (:env ctx) leaf truthy?)]]
@@ -2883,6 +2884,7 @@
                                          (let [present (t/non-nil-leaf leaf)]
                                            [(when-not (= t/never present) present)
                                             (when (t/may-be-nil-leaf? leaf) t/nil-t)])))
+                 (dictionary-read-contexts ctx node ::non-nil-map-keys)
                  (tail-contexts ctx node)
                  (peek-contexts ctx node))]
     (if-let [local (plain-local ctx node)]
@@ -15808,6 +15810,12 @@
                           (contains? (::absent-map-keys ctx) pair) :absent)]
       (when (persistent-lookup-maps? members) presence))))
 
+(defn- present-map-value [ctx pair value]
+  (cond
+    (contains? (::truthy-map-keys ctx) pair) (truth-part (:env ctx) value true)
+    (contains? (::non-nil-map-keys ctx) pair) (t/remove-nil (:env ctx) value)
+    :else value))
+
 (defn- checked-get [ctx source-node key-node source-type key-type not-found]
   (let [env (:env ctx)
         source (eff ctx source-type)
@@ -15825,9 +15833,9 @@
        (some #{t/never} [source key-type not-found]) t/never
        (finished-builder? ctx source-node) t/never
        (invalid-sorted-probe? ctx "get" source key-node key-type) t/never
-       (and binding-pair (contains? (::truthy-map-keys ctx) binding-pair) (= #{:map} kinds))
-       (truth-part env (read-map-get ctx source key-node key-type t/never) true)
-       (= :present dictionary-presence) (read-map-get ctx source key-node key-type t/never)
+       (or (= :present dictionary-presence)
+           (and binding-pair (contains? (::truthy-map-keys ctx) binding-pair) (= #{:map} kinds)))
+       (present-map-value ctx binding-pair (read-map-get ctx source key-node key-type t/never))
        (= :absent dictionary-presence) not-found
        (= #{:indexed} kinds)
        (or (read-indexed-position-ranges ctx 'clojure.core/get source-node key-node key-type members not-found false)
@@ -16000,7 +16008,8 @@
       (when-let [presence (dictionary-key-presence ctx pair (t/members (:env ctx) source))]
         (when (stable-get-in-indexing? ctx)
           (case presence
-            :present {:type (read-map-get ctx source key-node key-type t/never) :optional? false}
+            :present {:type (present-map-value ctx pair (read-map-get ctx source key-node key-type t/never))
+                      :optional? false}
             :absent {:type t/never :optional? true}))))))
 
 (defn- padded-vector-path-step [ctx root size source key key-type]
@@ -17467,11 +17476,13 @@
         t/unknown)
 
       (spread-map-target? members)
-      (if (and (::truthy-map-keys ctx) (not (:guards-disabled? ctx))
-               (= 1 (count arg-types)) (identical? target (first (:children node)))
-               (contains? (::truthy-map-keys ctx) (local-index-pair ctx target (first arg-nodes))))
-        (truth-part env (apply-map-lookup ctx node label type arg-types) true)
-        (apply-map-lookup ctx node label type arg-types))
+      (let [value (apply-map-lookup ctx node label type arg-types)]
+        (if-let [pair (and (or (::truthy-map-keys ctx) (::non-nil-map-keys ctx))
+                           (not (:guards-disabled? ctx)) (= 1 (count arg-types))
+                           (identical? target (first (:children node)))
+                           (local-index-pair ctx target (first arg-nodes)))]
+          (present-map-value ctx pair value)
+          value))
 
       (spread-set-target? members)
       (apply-set-lookup ctx node target label type arg-types)

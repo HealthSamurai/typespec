@@ -232,6 +232,11 @@ has no namespace. Calling `namespace` or `name` on nil throws. In
 know that `k` is non-nil. Typespec reports a possibly nil `k` at the
 original `namespace` call.
 
+For a persistent map and a stable local key, `(some? (get m k))` proves
+that `(m k)` and `(get-in m [k])` return a non-nil value in the true
+branch. That value can still be `false`. A fallback in the test, as in
+`(some? (get m k 0))`, does not prove the key exists.
+
 In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
 
 

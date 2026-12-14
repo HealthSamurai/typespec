@@ -3979,3 +3979,28 @@
 (defn shadow [rows k] (let [contains? (constantly true)] (when (contains? rows k) (rows k))))")
         ds (:diagnostics (check/check-files [file] {:strict-nil true}))]
     (is (= [6 8 10] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))
+
+(deftest non-nil-dictionary-reads-preserve-false
+  (let [file (parse/parse-string "lookup.clj" "(ns lookup (:require [clojure.spec.alpha :as s]))
+(s/def ::counts (s/map-of keyword? (s/nilable int?)))
+(defn guarded {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (some? (get m k)) (inc (m k)) 0))
+(defn via-call {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (nil? (m k)) 0 (inc (get m k :fallback))))
+(defn via-path {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if-some [v (get m k)] (+ v (get-in m [k])) 0))
+(defn nullable {:t/sig '[(s/nilable ::counts) keyword? :-> int?]} [m k]
+  (if (some? (get m k)) (inc (m k)) 0))
+(defn other {:t/sig '[::counts keyword? keyword? :-> int?]} [m k j]
+  (if (some? (get m k)) (inc (get m j)) 0))
+(defn fallback {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (some? (get m k 1)) (inc (get m k)) 0))
+(defn rebound {:t/sig '[::counts keyword? keyword? :-> int?]} [m k j]
+  (if (some? (m k)) (let [k j] (inc (m k))) 0))
+(defn flags {:t/sig '[(s/map-of keyword? (s/nilable boolean?)) keyword? :-> any?]} [m k]
+  (if (some? (get m k)) (if (m k) 1 (inc \"reachable\")) 0))")]
+    (doseq [strict? [false true]]
+      (let [ds (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [[12 "TSP2531"] [14 "TSP2531"] [16 "TSP2531"] [18 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) ds)))
+            (pr-str ds))))))

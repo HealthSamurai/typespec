@@ -3,11 +3,25 @@
   (:require [clojure.set :as set])
   (:import [java.util.regex Pattern]))
 
-(defn- required-captures [^String pattern groups]
+(defn decimal-text
+  "Recognize a complete ASCII digit atom, without running the user's pattern."
+  [pattern]
+  (cond
+    ;; Positive integers without leading zeroes still have no upper bound.
+    (re-matches #"\[1-9\](?:\\d|\[0-9\])\*" pattern) :may-overflow
+    :else
+    (when-let [[_ minimum maximum plus]
+               (re-matches #"(?:\\d|\[0-9\])(?:\{([1-9][0-9]*)(?:,([0-9]*))?\}|(\+))?" pattern)]
+      (if (or plus (> (or (parse-long (or maximum minimum "1")) 19) 18))
+        :may-overflow
+        :fits-long))))
+
+(defn- capture-details [^String pattern groups digits?]
   (when (and (pos? groups) (<= groups 64) (<= (count pattern) 2048))
     (let [size (.length pattern)
           position (volatile! 0)
-          captures (volatile! 0)]
+          captures (volatile! 0)
+          decimals (volatile! {})]
       (letfn [(at [i] (when (< i size) (.charAt pattern i)))
               (peek-char [] (at @position))
               (consume! [] (vswap! position inc))
@@ -73,8 +87,12 @@
                                        (vswap! captures inc))]
                     (if (= :flags captured)
                       #{}
-                      (when-let [present (expression! (dec depth))]
-                        (when (= \) (peek-char))
+                      (let [start @position
+                            present (expression! (dec depth))]
+                        (when (and present (= \) (peek-char)))
+                          (when (and digits? captured (not= :negative captured))
+                            (when-let [kind (decimal-text (.substring pattern start @position))]
+                              (vswap! decimals assoc captured kind)))
                           (consume!)
                           (if (= :negative captured)
                             #{}
@@ -96,7 +114,7 @@
                       (when-let [required (quantified! atom)]
                         (recur (into present required) common))))))]
         (let [present (expression! 32)]
-          (when (and (= @position size) (= @captures groups)) present))))))
+          (when (and (= @position size) (= @captures groups)) [present @decimals]))))))
 
 (defn- total-dotall-pattern? [^String pattern flags]
   (when (and (<= (.length pattern) 256) (zero? (bit-and flags (bit-not Pattern/DOTALL))))
@@ -113,10 +131,17 @@
   ([pattern flags]
    (try
      (let [groups (.groupCount (.matcher (Pattern/compile pattern (int flags)) ""))
-           present (when (zero? (bit-and flags Pattern/COMMENTS))
-                     (required-captures pattern groups))]
+           ;; Unicode digit classes can match supplementary code points,
+           ;; which Long/parseLong does not accept as pairs of UTF-16 chars.
+           digits? (and (zero? flags) (<= (count pattern) 2048)
+                        (not (re-find #"\(\?[idmsuU-]*U" pattern)))
+           [present decimals] (when (zero? (bit-and flags Pattern/COMMENTS))
+                                (capture-details pattern groups digits?))
+           decimals (if-let [kind (and digits? (zero? groups) (decimal-text pattern))]
+                      {0 kind} decimals)]
        (cond-> {:regex-groups groups}
          (seq present) (assoc :regex-required-groups present)
+         (seq decimals) (assoc :regex-decimals decimals)
          (total-dotall-pattern? pattern flags) (assoc :regex-total? true)))
      (catch IllegalArgumentException _ nil)
      (catch StackOverflowError _ nil))))

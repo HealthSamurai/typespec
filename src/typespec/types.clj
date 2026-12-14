@@ -91,7 +91,7 @@
   #{:platform :as :generic-failure :exact-array? :array-length :ambiguous-number-box? :java-boxed-class :floating-sign :floating-kind
     :narrow-integer-box
     :iterate-seed :prefix-items :seqable-element
-    :regex-groups :regex-required-groups :regex-total? :java-element-class :java-element-nullness :java-element-value :java-map-classes :java-map-nullness
+    :regex-groups :regex-required-groups :regex-total? :regex-decimals :decimal-text :java-element-class :java-element-nullness :java-element-value :java-map-classes :java-map-nullness
     :java-entry-fields :java-entry-items :java-element-entry-fields :java-known-args :java-generic-receiver :java-argument-bounds :java-map-content
     :java-element-upper-bound :java-map-covariant-slots :java-x509-factory?
     :java-list-elements :java-list-items :java-empty-collection? :java-random-access-list? :java-factory-list?
@@ -260,6 +260,7 @@
                    [(min lo l) (max hi h)])))
     (not (:exact-array? x)) (dissoc :exact-array?)
     (not (:fixed-int? x)) (dissoc :fixed-int?)
+    (not= (:decimal-text prior) (:decimal-text x)) (dissoc :decimal-text)
     (not= (::identifier-namespace prior) (::identifier-namespace x))
     (dissoc ::identifier-namespace)
     (not= (::identifier-name prior) (::identifier-name x))
@@ -287,6 +288,7 @@
     (and (= :class (:t x)) (str/starts-with? (:name x) "["))
     (join-array-length prior x)
     (not= (:regex-groups prior) (:regex-groups x)) (dissoc :regex-groups :regex-required-groups)
+    (not= (:regex-decimals prior) (:regex-decimals x)) (dissoc :regex-decimals)
     (and (:regex-total? prior) (not (:regex-total? x))) (dissoc :regex-total?)
     (and (= (:regex-groups prior) (:regex-groups x))
          (not= (:regex-required-groups prior) (:regex-required-groups x)))

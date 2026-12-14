@@ -3076,6 +3076,25 @@
                               (string-search-operand ctx needle))]
             [haystack needle]))))))
 
+(defn- string-search-context [ctx test operator]
+  ;; Both outcomes require a completed search. A miss still dereferences
+  ;; the receiver and the substring, but says nothing about containment.
+  (let [args (rest (:children test))]
+    (if (and (or (= 2 (count args))
+                 (and (= 3 (count args))
+                      (#{'clojure.string/index-of 'clojure.string/last-index-of} operator)))
+             (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
+             (= operator (stable-proof-head ctx test))
+             (stable-collection-callable? ctx operator))
+      (reduce (fn [ctx arg]
+                (let [local (plain-local ctx arg)]
+                  (if (and local (not (env/tag-node arg))
+                           (t/nilable? (:env ctx) (get-in ctx [:locals local])))
+                    (or (first (some-contexts ctx arg)) ctx)
+                    ctx)))
+              ctx args)
+      ctx)))
+
 (defn- substring-test-contexts [ctx test operator]
   (when-let [pair (when (and (= 3 (count (:children test)))
                              (= operator (guard-symbol ctx (first (:children test))))
@@ -3669,7 +3688,8 @@
       ;; An unbounded search is truthy even at position zero.
       (#{'clojure.string/includes? 'clojure.string/starts-with? 'clojure.string/ends-with?
          'clojure.string/index-of 'clojure.string/last-index-of} h)
-      (or (substring-test-contexts ctx test h) [ctx ctx])
+      (let [ctx (string-search-context ctx test h)]
+        (or (substring-test-contexts ctx test h) [ctx ctx]))
 
       (#{'empty? 'seq 'not-empty 'peek 'next 'nnext} h) (or (emptiness-contexts ctx test false) [ctx ctx])
       (and (#{'zero? 'pos? 'neg? 'integer? 'int? 'nat-int? 'neg-int? 'pos-int?
@@ -3684,8 +3704,11 @@
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
       (if-let [branches (when (#{'zero? 'pos?} h) (count-equality-contexts ctx a 0))]
         (if (= 'zero? h) branches (vec (rseq branches)))
-        (let [split #(mapv (fn [part] (when-not (= t/never part) part))
-                           (guards/numeric-sign-parts h %))]
+        ;; zero?, pos? and neg? throw on nil before choosing a branch.
+        (let [split #(if (= :nil (:t %))
+                       [nil nil]
+                       (mapv (fn [part] (when-not (= t/never part) part))
+                             (guards/numeric-sign-parts h %)))]
           (or (when (and (literal-node? a) (number? (:val a)))
                 (mapv #(when % ctx) (split (t/lit (:val a)))))
               (refine-path ctx a split)

@@ -220,6 +220,12 @@ subsequent forms know that the locals `text` and `i` are non-nil.
 Typespec still reports a possibly missing index at the first call.
 If a surrounding `catch` can recover, the index may still be nil afterward.
 
+Both branches of `(if (zero? n) ... ...)` require a non-nil `n`, since
+`zero?` throws on nil. The same applies to `pos?`, `neg?` and the local
+arguments of `clojure.string` searches such as `starts-with?` and `index-of`.
+A failed search can return nil even though its arguments were non-nil.
+Predicates such as `int?` and `clojure.string/blank?` accept nil.
+
 In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
 
 

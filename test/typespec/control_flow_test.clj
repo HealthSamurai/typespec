@@ -2932,3 +2932,31 @@
            (mapv #(main/type-at r "flow.clj" % 1) (range 2 12))))
     (is (infinite? 1E400M))
     (is (infinite? (unchecked-float 1e40)))))
+
+(deftest strict-tests-refine-both-branches
+  (let [result (checked "(ns flow (:require [clojure.string :as str]))
+(defn timeout [^String s]
+  (let [n (parse-long s)]
+    (if (zero? n) (inc n) (min 10 n))
+    (when (pos? n) (inc n))
+    (when-not (neg? n) (dec n))
+    (if (int? n) n (inc n))))
+(defn external [k]
+  (let [s (namespace k)]
+    (and (not (str/starts-with? s \"app\")) (symbol s))
+    (if (str/ends-with? s \"x\") (subs s 1) (subs s 0))
+    (when (str/includes? s \"x\") (subs s (str/index-of s \"x\")))
+    (if (str/index-of s \"x\") (subs s 0) (subs s 1))))
+(defn shadowed [^String text]
+  (let [n (parse-long text) zero? (constantly false)]
+    (if (zero? n) 1 (inc n))))
+(defn caught [^String text]
+  (let [n (parse-long text)]
+    (if (try (zero? n) (catch Exception _ false)) 1 (inc n))))
+(defn bounded [^String text k]
+  (let [needle (namespace k) start (parse-long text)]
+    (if (str/last-index-of text needle start) (inc start) (subs needle 0))
+    (when (str/blank? needle) (subs needle 1))))")
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [4 5 6 7 10 11 12 13 16 19 19 22 22 23] (mapv (comp :row :pos) errors)) (pr-str errors))
+    (is (every? #(= "TSP2531" (:code %)) errors) (pr-str errors))))

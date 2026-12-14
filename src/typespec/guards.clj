@@ -507,13 +507,16 @@
           [target leaf])))))
 
 (defn namespace-parts [env leaf]
-  (if (proves? env leaf (t/qualification-target 'ident?))
+  ;; An unqualified identifier returns nil, but a nil receiver throws.
+  (cond
+    (= :nil (:t leaf)) [t/never t/never]
+    (proves? env leaf (t/qualification-target 'ident?))
     (qualification-parts env (t/qualification-target 'qualified-ident?) leaf)
-    [leaf leaf]))
+    :else [leaf leaf]))
 
 (defn namespace-equality-parts [value leaf]
   (cond
-    (= t/never leaf) [leaf leaf]
+    (#{:never :nil} (:t leaf)) [t/never t/never]
     (and (= :lit (:t leaf)) (ident? (:val leaf)))
     (if (= value (namespace (:val leaf))) [leaf t/never] [t/never leaf])
     (and (= :prim (:t leaf)) (#{:keyword :symbol} (:name leaf)))

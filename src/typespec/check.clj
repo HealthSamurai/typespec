@@ -8496,13 +8496,16 @@
                         :message "persistent! invalidated this transient"}])
     true))
 
-(defn- subs-success-context [ctx node]
-  ;; A normal return proves the string and both indices were non-nil.
+(defn- strict-core-success-context [ctx node]
   ;; Only track immutable locals, never re-evaluate an argument expression.
-  (if (and (= :list (:op node)) (#{3 4} (count (:children node)))
-           (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
-           (= 'clojure.core/subs (stable-proof-head ctx node))
-           (stable-collection-callable? ctx 'clojure.core/subs))
+  (if (and (= :list (:op node)) (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
+           (let [arity (dec (count (:children node)))
+                 op (when (<= 1 arity 3) (stable-proof-head ctx node))]
+             (and (case op
+                    (clojure.core/name clojure.core/namespace) (= 1 arity)
+                    clojure.core/subs (#{2 3} arity)
+                    false)
+                  (stable-collection-callable? ctx op))))
     (reduce (fn [ctx arg]
               (if (and (not (env/tag-node arg)) (plain-local ctx arg))
                 (or (first (some-contexts ctx arg)) ctx)
@@ -8512,7 +8515,7 @@
 
 (defn- call-success-context [ctx node]
   (-> ctx (objects-success-context node) (java-success-context node)
-      (checked-call-success-context node) (subs-success-context node)
+      (checked-call-success-context node) (strict-core-success-context node)
       (persistent-success-context node)))
 
 (defn- conditional-non-nil-dependencies [ctx node]

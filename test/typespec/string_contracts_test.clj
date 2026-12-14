@@ -1999,3 +1999,36 @@
     (is (= [4 8 12 13 18 21 23] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))
     (is (thrown? NullPointerException (subs "abc" 0 nil)))
     (is (thrown? NullPointerException (subs "abc" nil)))))
+
+(deftest namespace-requires-non-nil-input
+  (let [source "(ns identifiers)
+(defn dotted [x]
+  (let [k (keyword x)]
+    (if-let [scope (namespace k)]
+      (str scope \".\" (name k))
+      (name k))))
+(defn compare-scope [x]
+  (let [k (keyword x)]
+    (if (= \"app\" (namespace k)) (name k) (name k))))
+(defn parts [x]
+  (let [k (keyword x)
+        scope (namespace k)]
+    [scope (name k)]))
+(defn local-name [x]
+  (let [k (keyword x) n (name k)]
+    [n (namespace k)]))
+(defn caught [x]
+  (let [k (keyword x)]
+    (if-let [scope (try (namespace k) (catch Exception _ nil))]
+      scope
+      (name k))))
+(defn shadow [x]
+  (let [k (keyword x) namespace (constantly nil)]
+    (namespace k)
+    (name k)))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "identifiers.clj" source)] {}))
+        errors (filter #(= :error (:severity %)) ds)]
+    (is (= [4 9 12 15 19 21 25] (mapv (comp :row :pos) errors)) (pr-str errors))
+    (is (nil? (namespace :plain)))
+    (is (thrown? NullPointerException (namespace nil)))
+    (is (thrown? NullPointerException (name nil)))))

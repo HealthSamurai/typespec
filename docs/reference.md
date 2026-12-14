@@ -226,6 +226,12 @@ arguments of `clojure.string` searches such as `starts-with?` and `index-of`.
 A failed search can return nil even though its arguments were non-nil.
 Predicates such as `int?` and `clojure.string/blank?` accept nil.
 
+For identifiers, `(namespace :plain)` returns nil because the keyword
+has no namespace. Calling `namespace` or `name` on nil throws. In
+`(if-let [scope (namespace k)] ... (name k))`, both branches therefore
+know that `k` is non-nil. Typespec reports a possibly nil `k` at the
+original `namespace` call.
+
 In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
 
 

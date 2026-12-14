@@ -215,6 +215,11 @@ A successful `re-matches` with a literal pattern such as `#"[0-9]{1,8}"`
 also constrains the original string in the guarded branch. With `re-find`,
 only the matched substring carries this guarantee.
 
+If `(subs text 0 i)` completes in a statement or a `let` initializer,
+subsequent forms know that the locals `text` and `i` are non-nil.
+Typespec still reports a possibly missing index at the first call.
+If a surrounding `catch` can recover, the index may still be nil afterward.
+
 In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
 
 

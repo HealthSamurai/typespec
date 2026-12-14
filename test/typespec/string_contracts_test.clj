@@ -1970,3 +1970,32 @@
     (is (= -99 (parse-long "-99")))
     (is (= 123 (parse-long "+123")))
     (is (= Double/POSITIVE_INFINITY (parse-double (apply str (repeat 400 "9")))))))
+
+(deftest successful-subs-refines-local-index
+  (let [source "(ns index (:require [clojure.string :as str]))
+(defn split-at-marker [^String text]
+  (let [i (str/index-of text \":\")
+        prefix (subs text 0 i)]
+    [prefix (subs text (inc i))]))
+(defn after-statement [^String text]
+  (let [i (str/index-of text \":\")]
+    (subs text i)
+    (inc i)))
+(defn caught [^String text]
+  (let [i (str/index-of text \":\")]
+    (try (subs text i) (catch Exception _ nil))
+    (inc i)))
+(defn shadowed [^String text]
+  (let [i (str/index-of text \":\")
+        subs (fn [_ _] text)]
+    (subs text i)
+    (inc i)))
+(defn rebound [^String text]
+  (let [i (str/index-of text \":\")
+        prefix (subs text i)
+        i (str/index-of prefix \"/\")]
+    (inc i)))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "index.clj" source)] {}))]
+    (is (= [4 8 12 13 18 21 23] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))
+    (is (thrown? NullPointerException (subs "abc" 0 nil)))
+    (is (thrown? NullPointerException (subs "abc" nil)))))

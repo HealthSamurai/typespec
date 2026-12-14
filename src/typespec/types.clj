@@ -2124,9 +2124,15 @@
        (when (and min-count (not= min-count counted-max)) (str " :min-count " min-count))
        (when max-count (str " :max-count " max-count))))
 
+(def ^:private sign-range-names
+  (into {} (for [predicate '[pos-int? nat-int? neg-int?]]
+             [(:int-range (fixed-integer-predicate-range predicate)) (str predicate)])))
+
 (defn- show-primitive [{primitive :name :keys [numeric-predicates int-range] :as ty}]
   (let [base (cond
-               int-range (let [[start end] int-range] (str "(s/int-in " (pr-str start) " " (pr-str end) ")"))
+               int-range (or (get sign-range-names int-range)
+                             (let [[start end] int-range]
+                               (str "(s/int-in " (pr-str start) " " (pr-str end) ")")))
                (and (= :string primitive) (length/constrained? ty))
                (pr-str [:string (cond-> {}
                                   (:min-count ty) (assoc :min (:min-count ty))

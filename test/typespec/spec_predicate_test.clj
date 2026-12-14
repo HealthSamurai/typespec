@@ -3809,3 +3809,19 @@
             "(s/int-in 97 98)" "t/never" "t/never" "java.lang.Character" "t/never"
             "(s/int-in 97 98)" "(s/int-in 10 11)" "(s/int-in 0 1)"]
            (mapv #(main/type-at r "chars.clj" % 1) (range 2 17))))))
+
+(deftest sign-ranges-use-core-predicate-names
+  (doseq [predicate '[pos-int? nat-int? neg-int?]]
+    (let [range-type (t/fixed-integer-predicate-range predicate)]
+      (is (= (str predicate) (t/show range-type)))
+      (is (= range-type (t/builtin-predicate-type (symbol (t/show range-type)))))))
+  (is (= "(s/int-in 1 9223372036854775807)" (t/show (t/fixed-int-range 1 Long/MAX_VALUE))))
+  (is (= "(s/int-in -10 0)" (t/show (t/fixed-int-range -10 0))))
+  (is (= "(s/and pos-int? even?)"
+         (t/show (assoc (t/fixed-integer-predicate-range 'pos-int?) :numeric-predicates #{'even?}))))
+  (let [source "(ns ids)
+(defn lookup {:t/sig '[pos-int? :-> pos-int?]} [id] id)
+(defn read-id {:t/sig '[(s/nilable (t/or pos-int? string?)) :-> pos-int?]} [id] (lookup id))"
+        result (check/check-files [(parse/parse-string "ids.clj" source)] {})]
+    (is (= ["(s/nilable (t/or pos-int? string?)) is not assignable to pos-int?"]
+           (mapv :message (filter #(= :error (:severity %)) (:diagnostics result)))))))

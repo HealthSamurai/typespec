@@ -13401,7 +13401,12 @@
         (if (> lower Integer/MAX_VALUE)
           t/never
           (t/with-assumption (or (when (and upper (<= upper 256)) (literal-str-result ctx inputs))
-                                 (length/with-bounds result lower upper))
+                                 (cond-> (length/with-bounds result lower upper)
+                                   (and (= 1 (count inputs))
+                                        (not (t/assumption (first inputs)))
+                                        (fixed-long-input-bounds (assoc-in ctx [:env :strict-nil] true)
+                                                                 (first inputs)))
+                                   (assoc :decimal-text :fits-long)))
                              (or (t/assumption result) (some t/assumption inputs)))))
       result)))
 

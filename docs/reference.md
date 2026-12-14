@@ -196,6 +196,10 @@ such as `([0-9]{4})` and `(\d{1,2})`. A required capture with one to
 eighteen ASCII digits always fits in a signed 64-bit integer. An optional
 group can still be absent, and a run of nineteen digits can overflow.
 
+With an `int?` guard, `(parse-long (str n))` always returns an integer.
+An `integer?` guard alone allows arbitrary precision integers that can
+exceed the signed 64-bit range.
+
 ```clojure
 (when-let [[_ year] (re-find #"year=([0-9]{4})" text)]
   (inc (parse-long year)))

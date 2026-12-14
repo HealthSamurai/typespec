@@ -1935,3 +1935,16 @@
         ds (:diagnostics (check/check-files [(parse/parse-string "dates.clj" source)] {}))]
     (is (= [4 5 8 9] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))
     (is (= [8 9] (mapv (comp :row :pos) (filter #(str/includes? (:message %) "64-bit") ds))))))
+
+(deftest parse-long-after-str
+  (let [source "(ns roundtrip)
+(defn read-number [n]
+  (when (int? n) (inc (parse-long (str n))))
+  (inc (parse-long (str (long n))))
+  (when (integer? n) (inc (parse-long (str n))))
+  (when (int? n) (inc (parse-long (str n \"0\"))))
+  (inc (parse-long (str (when (int? n) n))))
+  (inc (parse-long (str 9223372036854775808N)))
+  (inc (parse-long (str (double n)))))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "roundtrip.clj" source)] {}))]
+    (is (= [5 6 7 8 9] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))

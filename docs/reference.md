@@ -237,6 +237,11 @@ that `(m k)` and `(get-in m [k])` return a non-nil value in the true
 branch. That value can still be `false`. A fallback in the test, as in
 `(some? (get m k 0))`, does not prove the key exists.
 
+The key can also be a keyword field of a persistent map. For example,
+after `(contains? m (:id row))`, the lookup `(m (get row :id) :missing)`
+cannot select the fallback. The stored value may still be nil. Rebinding
+`row` or calling an arbitrary function to compute the key loses this guarantee.
+
 In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
 
 

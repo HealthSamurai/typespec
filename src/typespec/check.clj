@@ -2451,14 +2451,46 @@
            (or (string? value) (keyword? value) (symbol? value) (boolean? value) (integer? value)))
     false))
 
+(defn- dictionary-field-id [ctx node]
+  ;; (:id row) and (get row :id) read the same immutable field. The
+  ;; binding ID distinguishes a later row of the same name and type.
+  (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node))
+             (not (:enclosing-source-class ctx)))
+    (let [[head a b & more] (:children node)
+          [row field] (cond
+                        (and a (not b) (= :kw (:op head))) [a head]
+                        (and (= :kw (:op b)) (empty? more)
+                             (= 'clojure.core/get (stable-proof-head ctx node))
+                             (stable-collection-callable? ctx 'clojure.core/get)) [a b])
+          local (when (and row (not (env/tag-node row))) (plain-local ctx row))
+          id (get (:binding-ids ctx) local)
+          key (when id (stable-map-key field))]
+      (when (keyword? key)
+        (let [env (:env ctx)
+              type (eff ctx (local-type ctx local))]
+          (when (and (not (t/assumption type))
+                     (every? #(and (#{:map :map-of} (:t %))
+                                   (not (or (:record %) (:java-map-classes %) (:jvm-class %))))
+                             (t/members env type)))
+            (when-let [value (projected-map-value ctx type key)]
+              (when (every? stable-dictionary-key? (t/members env value))
+                [::field id key]))))))))
+
+(defn- dictionary-index-pair [ctx source key-node]
+  (or (local-index-pair ctx source key-node)
+      (when (and (= :list (:op key-node)) (not (env/tag-node source)))
+        (when-let [id (get (:binding-ids ctx) (plain-local ctx source))]
+          (when-let [field (dictionary-field-id ctx key-node)]
+            [id field])))))
+
 (defn- stable-dictionary-pair [ctx source key-node]
   (when-not (:guards-disabled? ctx)
-    (when-let [bindings (local-index-pair ctx source key-node)]
+    (when-let [bindings (dictionary-index-pair ctx source key-node)]
       (let [env (:env ctx)
-            receiver (eff ctx (local-type ctx (:val source)))
-            selector (eff ctx (local-type ctx (:val key-node)))]
+            receiver (eff ctx (local-type ctx (:val source)))]
         (when (and (persistent-lookup-maps? (t/members env receiver))
-                   (every? stable-dictionary-key? (t/members env selector)))
+                   (or (= :list (:op key-node))
+                       (every? stable-dictionary-key? (t/members env (eff ctx (local-type ctx (:val key-node)))))))
           bindings)))))
 
 (defn- dictionary-key-contexts [ctx source key-node operator]
@@ -15824,7 +15856,7 @@
         kinds (set (keys (dissoc groups :nil :never)))
         binding-pair (when (and (or (::present-map-keys ctx) (::truthy-map-keys ctx) (::absent-map-keys ctx))
                                 (not (:guards-disabled? ctx)))
-                       (local-index-pair ctx source-node key-node))
+                       (dictionary-index-pair ctx source-node key-node))
         dictionary-presence (dictionary-key-presence ctx binding-pair members)]
     (when (and *key-sources* (= :str (:op key-node)))
       (capture-key-source! ctx source key-node))
@@ -16004,7 +16036,7 @@
 
 (defn- guarded-dictionary-path-step [ctx source-node source key-node key-type]
   (when (and (or (::present-map-keys ctx) (::absent-map-keys ctx)) (not (:guards-disabled? ctx)))
-    (when-let [pair (local-index-pair ctx source-node key-node)]
+    (when-let [pair (dictionary-index-pair ctx source-node key-node)]
       (when-let [presence (dictionary-key-presence ctx pair (t/members (:env ctx) source))]
         (when (stable-get-in-indexing? ctx)
           (case presence
@@ -17476,13 +17508,18 @@
         t/unknown)
 
       (spread-map-target? members)
-      (let [value (apply-map-lookup ctx node label type arg-types)]
-        (if-let [pair (and (or (::truthy-map-keys ctx) (::non-nil-map-keys ctx))
-                           (not (:guards-disabled? ctx)) (= 1 (count arg-types))
-                           (identical? target (first (:children node)))
-                           (local-index-pair ctx target (first arg-nodes)))]
-          (present-map-value ctx pair value)
-          value))
+      (let [pair (when (and (or (::present-map-keys ctx) (::absent-map-keys ctx) (::truthy-map-keys ctx))
+                            (not (:guards-disabled? ctx)) (#{1 2} (count arg-types))
+                            (identical? target (first (:children node))))
+                   (dictionary-index-pair ctx target (first arg-nodes)))]
+        (cond
+          (not pair) (apply-map-lookup ctx node label type arg-types)
+          (some #{t/never} arg-types) t/never
+          :else
+          (case (dictionary-key-presence ctx pair members)
+            :absent (or (second arg-types) t/nil-t)
+            :present (present-map-value ctx pair (apply-map-lookup ctx node label type [(first arg-types) t/never]))
+            (present-map-value ctx pair (apply-map-lookup ctx node label type arg-types)))))
 
       (spread-set-target? members)
       (apply-set-lookup ctx node target label type arg-types)

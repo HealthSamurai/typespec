@@ -4004,3 +4004,35 @@
         (is (= [[12 "TSP2531"] [14 "TSP2531"] [16 "TSP2531"] [18 "TSP2345"]]
                (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) ds)))
             (pr-str ds))))))
+
+(deftest stable-map-fields-as-dictionary-keys
+  (let [file (parse/parse-string "fields.clj" "(ns fields (:require [clojure.spec.alpha :as s]))
+(s/def ::id keyword?)
+(s/def ::other keyword?)
+(s/def ::row (s/keys :req-un [::id ::other]))
+(s/def ::counts (s/map-of keyword? int?))
+(s/def ::maybe (s/map-of keyword? (s/nilable int?)))
+(defn hit {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (contains? m (:id row)) (inc (get m (get row :id))) 0))
+(defn path {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (contains? m (get row :id)) (inc (get-in m [(:id row)])) 0))
+(defn present {:t/sig '[::maybe ::row :-> int?]} [m row]
+  (if (some? (get m (:id row))) (inc (m (:id row))) 0))
+(defn different {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (contains? m (:id row)) (inc (get m (:other row))) 0))
+(defn rebound {:t/sig '[::counts ::row ::row :-> int?]} [m row next-row]
+  (if (contains? m (:id row)) (let [row next-row] (inc (get m (:id row)))) 0))
+(defn stored-nil {:t/sig '[::maybe ::row :-> int?]} [m row]
+  (if (contains? m (:id row)) (inc (get m (:id row))) 0))
+(defn repeated-call {:t/sig '[::counts [:-> keyword?] :-> int?]} [m next-key]
+  (if (contains? m (next-key)) (inc (get m (next-key))) 0))
+(defn invoke {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (contains? m (:id row)) (inc (m (:id row) :missing)) (m (:id row) 0)))
+(defn invoke-nil {:t/sig '[::maybe ::row :-> int?]} [m row]
+  (if (contains? m (:id row)) (inc (m (:id row))) 0))
+(defn replacement {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (contains? m (:id row)) (let [get (fn [_ _] :other)] (inc (m (get row :id)))) 0))")]
+    (doseq [strict? [false true]]
+      (let [ds (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [14 16 18 20 24 26] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds)))
+            (pr-str ds))))))

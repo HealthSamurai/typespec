@@ -4440,3 +4440,24 @@ in cold latency or peak RSS.
 | Metabase | Strict nil | 7.998 → 8.140 | 298.4 → 291.5 | 4274.5 → 4202.7 |
 | data.json | Default | 1.297 → 1.324 | 163.8 → 164.1 | 249.0 → 248.6 |
 | data.json | Strict nil | 1.362 → 1.309 | 164.2 → 164.3 | 252.0 → 250.8 |
+
+## Concurrent return inference on short functions
+
+On `f80601c`, the checker waits for an in-flight return computation for
+definitions spanning at least 16 lines. A local variant allocated a pending
+slot for every definition using the same wait graph and validation. One
+ABBA series used JDK 27, a 1 GiB heap, the 1,966-file Metabase fixture
+(`41c8541`), `metabase.edn`, default nil checking and extended diagnostics.
+The private comparison reported matching diagnostics, file lists and exit
+codes in all four runs (557 errors, 20,765 warnings, exit 1).
+
+| Run | Wall (s) | Peak RSS (MiB) | Repeated empty reads | Waits | Worker seconds waiting |
+|---|---:|---:|---:|---:|---:|
+| Existing | 35.471 | 885.4 | 579 | 240 | 8.064 |
+| All sizes | 37.971 | 873.3 | 312 | 480 | 9.686 |
+| All sizes | 35.874 | 913.1 | 297 | 443 | 10.384 |
+| Existing | 36.865 | 866.0 | 636 | 227 | 9.122 |
+
+Waiting on short functions roughly halved repeated empty reads and doubled
+the wait count. The wall time ranges overlapped. The experiment showed no
+latency benefit, so the existing threshold remains in place.

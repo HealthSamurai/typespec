@@ -2096,3 +2096,36 @@
     (is (= "x" (.group m 1)))
     (is (.find m))
     (is (nil? (.group m 1)))))
+
+(deftest immediate-whole-match-after-success
+  (let [source "(ns matcher-guards (:require [clojure.string :as str]) (:import [java.util.regex Matcher]))
+(defn read-match [^Matcher m ^Matcher other]
+  (when (.find m) (str/trim (.group m)))
+  (if (.matches m) (.length (.group m 0)) 0)
+  (cond-> [] (.lookingAt m) (conj (str/trim (.group m))))
+  (when (.find m) (str/trim (.group m 1)))
+  (when (.matches m) (str/trim (.group other)))
+  (when (.find m) (.usePattern m #\"x\") (str/trim (.group m)))
+  (if (.matches m) \"\" (str/trim (.group m)))
+  (when-not (.lookingAt m) (str/trim (.group m)))
+  (when (.find m) (fn [] (str/trim (.group m))))
+  (when (.find m) (let [m other] (str/trim (.group m))))
+  (when (.find m) (str (.usePattern m #\"x\") (str/trim (.group m))))
+  (if-not (.find m) (str/trim (.group m)) nil)
+  (when (.find m) (let [_ (.usePattern m #\"y\") s (.group m)] (str/trim s)))
+  (cond (.find m) (str/trim (.group m 1)))
+  (when (.find m) (let [s (.group m)] (str/trim s)))
+  (if-not (.find m) nil (str/trim (.group m)))
+  (cond (.matches m) (str/trim (.group m)))
+  (while (.find m) (.length (.group m)))
+  (str/trim (.group m)))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "matcher_guards.clj" source)] {}))]
+    (is (= (mapv #(vector % "TSP2531") (conj (vec (range 6 17)) 21))
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [m (re-matcher #"(x)?y" "y")]
+    (is (.find m))
+    (is (= "y" (.group m) (.group m 0)))
+    (is (nil? (.group m 1)))
+    (.usePattern m #"y")
+    (is (nil? (.group m)))))

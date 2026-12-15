@@ -14404,34 +14404,50 @@
       (when-let [id (get (:binding-ids ctx) (plain-local ctx receiver))]
         [id (if selector (:val selector) 0)]))))
 
+(defn- proven-matcher-group [ctx test]
+  (case (get-in test [:children 0 :val])
+    .group (literal-group-read ctx test)
+    (.find .matches .lookingAt)
+    (let [[_ receiver & extra] (:children test)]
+      (when (and receiver (empty? extra) (not (env/tag-node receiver))
+                 (#{'clojure.core/.find 'clojure.core/.matches 'clojure.core/.lookingAt}
+                  (stable-proof-head ctx test)))
+        ;; A successful match guarantees group zero, even for an unknown pattern.
+        (when-let [id (get (:binding-ids ctx) (plain-local ctx receiver))]
+          [id 0])))
+    nil))
+
 (defn- guarded-group-context [ctx test expression]
   ;; Matcher is mutable. Identify one immediate read by its syntax node.
   ;; Never attach the fact to the matcher or carry it past another call.
-  (if-let [group (and ctx (= '.group (get-in test [:children 0 :val]))
-                      (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
-                      (literal-group-read ctx test))]
+  (if-let [group (and ctx (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
+                      (proven-matcher-group ctx test))]
     (loop [form expression]
-      (cond
-        (= group (literal-group-read ctx form)) (assoc ctx ::guarded-group-read form)
-        (#{'clojure.core/conj 'clojure.core/assoc 'clojure.core/subs 'clojure.core/str
-           'clojure.string/trim 'clojure.string/upper-case 'clojure.string/lower-case}
-         (stable-proof-head ctx form))
+      (case (stable-proof-head ctx form)
+        clojure.core/.group
+        (if (= group (literal-group-read ctx form)) (assoc ctx ::guarded-group-read form) ctx)
+        clojure.core/let
+        (recur (get-in form [:children 1 :children 1]))
+        (clojure.core/.length clojure.core/conj clojure.core/assoc clojure.core/subs clojure.core/str
+         clojure.string/trim clojure.string/upper-case clojure.string/lower-case)
         (recur (first (drop-while literal-node? (args-of form))))
-        :else ctx))
+        ctx))
     ctx))
 
 (defn- if-form [ctx node inverted?]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
         [test then else] (args-of node)
-        branches (if (and inverted? (not (stable-collection-callable? ctx 'clojure.core/not)))
+        unstable-not? (and inverted? (not (stable-collection-callable? ctx 'clojure.core/not)))
+        branches (if unstable-not?
                    (if (= t/never (infer (non-tail ctx) test)) [nil nil] [ctx ctx])
                    (condition-contexts ctx test))
         [tc fc] (if inverted? (reverse branches) branches)
-        then-ctx (if inverted? tc (guarded-group-context tc test then))]
+        then-ctx (if inverted? tc (guarded-group-context tc test then))
+        else-ctx (if (and inverted? (not unstable-not?)) (guarded-group-context fc test else) fc)]
     (conditional-result ctx node [tc fc]
                         [(if tc (infer-with-expected then-ctx then expected) t/never)
-                         (if fc (if else (infer-with-expected fc else expected) t/nil-t) t/never)])))
+                         (if fc (if else (infer-with-expected else-ctx else expected) t/nil-t) t/never)])))
 
 (defmethod special 'if [ctx node _] (if-form ctx node false))
 
@@ -14548,7 +14564,9 @@
         (empty? pairs) (apply t/union (conj out t/nil-t))
         :else (let [[test branch] (first pairs)
                     [tc fc] (condition-contexts ctx test)]
-                (recur fc (rest pairs) (cond-> out tc (conj (infer-with-expected tc branch expected)))))))))
+                (recur fc (rest pairs)
+                       (cond-> out tc (conj (infer-with-expected (guarded-group-context tc test branch)
+                                                                branch expected)))))))))
 
 (defn- logical-form [ctx args and? expected]
   (if (empty? args)

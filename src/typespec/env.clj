@@ -966,11 +966,20 @@
           nested (assoc :nested nested))))))
 
 (defn- scalar-conversion-initializer [file initializer]
-  (when (and (= :list (:op initializer)) (= 2 (count (:children initializer)))
-             (empty? (:directives initializer)) (not (tag-node initializer))
-             (#{'boolean 'byte 'short 'int 'long 'double 'float 'char 'bigint 'biginteger 'bigdec}
-              (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (get-in initializer [:children 0 :val]))))
-    {:node initializer :file file}))
+  (when (and (= :list (:op initializer))
+             (empty? (:directives initializer)) (not (tag-node initializer)))
+    (let [[head & args] (:children initializer)
+          op (t/core-name (assoc file :defined-symbols (::top-level-vars file)) (:val head))]
+      (when (if (= 'str op)
+              ;; Reuse the normal bounded str inference for simple fragments.
+              ;; Avoid following arbitrary calls from a Var initializer.
+              (and (<= (count args) 64)
+                   (every? #(and (#{:str :sym :kw :bool :nil :num} (:op %))
+                                 (empty? (:directives %)) (not (tag-node %)))
+                           (:children initializer)))
+              (and (= 1 (count args))
+                   (#{'boolean 'byte 'short 'int 'long 'double 'float 'char 'bigint 'biginteger 'bigdec} op)))
+        {:node initializer :file file}))))
 
 (defn- constant-initializer [file target initializer conversion]
   (let [flag (some (fn [metadata]

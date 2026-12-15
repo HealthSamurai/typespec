@@ -2129,3 +2129,24 @@
     (is (nil? (.group m 1)))
     (.usePattern m #"y")
     (is (nil? (.group m)))))
+
+(deftest re-pattern-with-string-fragments-from-vars
+  (let [source "(ns patterns)
+(def ^:private classes \"\\\\p{L}\\\\p{M}\\\\p{N}\")
+(def ^:private word (str \"[\\\\p{L}\\\\p{N}][\" classes \"]*\"))
+(def ^:private pattern (re-pattern word))
+(defn size [^String text] (.length text))
+(defn by-word [^String s] (mapv size (re-seq pattern s)))
+(def with-capture (str \"(\" classes \")\"))
+(defn problem [^String s] (mapv size (re-seq (re-pattern with-capture) s)))
+(def ^:dynamic *piece* \"a\")
+(def changing (str \"b\" *piece*))
+(defn unproven [^String s] (mapv size (re-seq (re-pattern changing) s)))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "patterns.clj" source)] {}))]
+    (is (= [[8 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (let [classes "\\p{L}\\p{M}\\p{N}"
+        pattern (re-pattern (str "[\\p{L}\\p{N}][" classes "]*"))]
+    (is (= ["item" "42"] (re-seq pattern "item 42")))
+    (is (= [["a" "a"]] (re-seq (re-pattern (str "([" classes "])")) "a")))))

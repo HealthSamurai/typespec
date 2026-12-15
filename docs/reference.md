@@ -215,6 +215,19 @@ A successful `re-matches` with a literal pattern such as `#"[0-9]{1,8}"`
 also constrains the original string in the guarded branch. With `re-find`,
 only the matched substring carries this guarantee.
 
+For a local Java `Matcher`, a truthy `(.group m 1)` also protects an
+immediate read of that same group in `if`, `when`, or a conditional
+threading step. This assumes the matcher and its input stay unchanged
+between the two reads. The check follows literal group numbers or names
+through simple eager calls, as in the following example.
+
+```clojure
+(cond-> [] (.group m 1) (conj (str/trim (.group m 1))))
+```
+
+An intervening call such as `(.find m)` can change the match. Use
+`(when-some [text (.group m 1)] ...)` to keep a snapshot for later use.
+
 If `(subs text 0 i)` completes in a statement or a `let` initializer,
 subsequent forms know that the locals `text` and `i` are non-nil.
 Typespec still reports a possibly missing index at the first call.

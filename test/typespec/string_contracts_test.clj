@@ -2032,3 +2032,32 @@
     (is (nil? (namespace :plain)))
     (is (thrown? NullPointerException (namespace nil)))
     (is (thrown? NullPointerException (name nil)))))
+
+(deftest matcher-group-guard-only-protects-immediate-read
+  (let [source "(ns groups (:require [clojure.string :as str]) (:import [java.util.regex Matcher]))
+(defn read-groups [^Matcher m ^Matcher other]
+  (cond-> [] (.group m 1) (conj (str/trim (.group m 1))))
+  (when (.group m \"id\") (str/trim (.group m \"id\")))
+  (if (.group m 1) (subs (.group m 1) 0) \"\")
+  (when (.group m 1) (str/trim (.group m 2)))
+  (when (.group m 1) (str/trim (.group other 1)))
+  (when (.group m 1) (.find m) (str/trim (.group m 1)))
+  (cond-> [] (.group m 1) (conj (.find m) (str/trim (.group m 1))))
+  (when (.group m 1) (let [m other] (str/trim (.group m 1))))
+  (when-not (.group m 1) (str/trim (.group m 1)))
+  (if (.group m 1) \"\" (str/trim (.group m 1)))
+  (when (.group m 1) (fn [] (str/trim (.group m 1))))
+  (str/trim (.group m 1))
+  (cond-> {} (.group m 1) (assoc :text (str/trim (.group m 1))))
+  (cond-> [] (.group m 1) (conj (str/trim (.group m 1)))
+             true (conj (str/trim (.group m 1))))
+  (when (.group m 1) (str/trim (.group m 1)) (str/trim (.group m 1))))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "groups.clj" source)] {}))
+        errors (filter #(= :error (:severity %)) ds)]
+    (is (= [6 7 8 9 10 11 12 13 14 17 18] (mapv (comp :row :pos) errors)) (pr-str errors))
+    (is (every? #(= "TSP2531" (:code %)) errors) (pr-str errors)))
+  (let [m (re-matcher #"(x)?y" "xy y")]
+    (is (.find m))
+    (is (= "x" (.group m 1)))
+    (is (.find m))
+    (is (nil? (.group m 1)))))

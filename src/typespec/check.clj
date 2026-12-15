@@ -12220,15 +12220,16 @@
           (cond-> (annotated-java-type ret :non-null nil)
             exact? (vary-meta assoc ::t/exact-jvm-class true)))))))
 
-(defn- matched-regex-group [ctx receiver method arg-types]
+(defn- matched-regex-group [ctx node receiver method arg-types]
   (when (and (= "java.util.regex.Matcher" (:declaring method)) (= "group" (:name method)))
     (let [params (:params method)
           group (cond (empty? params) 0
                       (= ["int"] params) (let [{:keys [t val]} (first arg-types)]
                                             (when (and (= :lit t) (integer? val)) val)))
           members (remove #(= :nil (:t %)) (t/read-members (:env ctx) receiver))]
-      (when (and (some? group) (seq members)
-                 (every? #(contains? (:matched-regex-groups %) group) members))
+      (when (or (and node (identical? node (::guarded-group-read ctx)))
+                (and (some? group) (seq members)
+                     (every? #(contains? (:matched-regex-groups %) group) members)))
         (t/prim :string)))))
 
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
@@ -12349,7 +12350,7 @@
                                                  (or (java-stream-method-result ctx member-node receiver owner method)
                                                      (java-stream-intermediate-result ctx member-node receiver owner method arg-nodes arg-types)))
                                   result (or future-value entry-value list-value optional-value map-value element-value exception-value stream-value
-                                             (when receiver (matched-regex-group ctx receiver method arg-types))
+                                             (when receiver (matched-regex-group ctx node receiver method arg-types))
                                              (when-not static? (java-receiver-return ctx member method))
                                              (java-ret ctx member-node owner
                                                        (cond-> method
@@ -14277,6 +14278,33 @@
         (vreset! continuation surviving))))
   (t/union-branches left right))
 
+(defn- literal-group-read [ctx form]
+  (let [[head receiver selector & extra] (:children form)]
+    (when (and (= '.group (:val head)) (empty? extra) receiver
+               (= 'clojure.core/.group (stable-proof-head ctx form))
+               (not (env/tag-node receiver))
+               (or (nil? selector)
+                   (and (literal-node? selector)
+                        (or (string? (:val selector)) (int? (:val selector))))))
+      (when-let [id (get (:binding-ids ctx) (plain-local ctx receiver))]
+        [id (if selector (:val selector) 0)]))))
+
+(defn- guarded-group-context [ctx test expression]
+  ;; Matcher is mutable. Identify one immediate read by its syntax node.
+  ;; Never attach the fact to the matcher or carry it past another call.
+  (if-let [group (and ctx (= '.group (get-in test [:children 0 :val]))
+                      (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
+                      (literal-group-read ctx test))]
+    (loop [form expression]
+      (cond
+        (= group (literal-group-read ctx form)) (assoc ctx ::guarded-group-read form)
+        (#{'clojure.core/conj 'clojure.core/assoc 'clojure.core/subs 'clojure.core/str
+           'clojure.string/trim 'clojure.string/upper-case 'clojure.string/lower-case}
+         (stable-proof-head ctx form))
+        (recur (first (drop-while literal-node? (args-of form))))
+        :else ctx))
+    ctx))
+
 (defn- if-form [ctx node inverted?]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -14284,9 +14312,10 @@
         branches (if (and inverted? (not (stable-collection-callable? ctx 'clojure.core/not)))
                    (if (= t/never (infer (non-tail ctx) test)) [nil nil] [ctx ctx])
                    (condition-contexts ctx test))
-        [tc fc] (if inverted? (reverse branches) branches)]
+        [tc fc] (if inverted? (reverse branches) branches)
+        then-ctx (if inverted? tc (guarded-group-context tc test then))]
     (conditional-result ctx node [tc fc]
-                        [(if tc (infer-with-expected tc then expected) t/never)
+                        [(if tc (infer-with-expected then-ctx then expected) t/never)
                          (if fc (if else (infer-with-expected fc else expected) t/nil-t) t/never)])))
 
 (defmethod special 'if [ctx node _] (if-form ctx node false))
@@ -14299,7 +14328,8 @@
         [test & body] (args-of node)
         branches (condition-contexts ctx test)
         [tc fc] (if inverted? (reverse branches) branches)
-        success (if tc (infer-body tc body expected) t/never)
+        body-ctx (if inverted? tc (guarded-group-context tc test (first body)))
+        success (if tc (infer-body body-ctx body expected) t/never)
         [tracked present] (::saved-when ctx)]
     (when (and tc fc (identical? tracked node) (not= t/never success) (not (t/assumption success))
                (let [env (assoc (:env ctx) :strict-nil true)]
@@ -15211,7 +15241,7 @@
                 ;; Before any step can run, the accumulator still aliases the original local.
                 input (fn [branch] (or (when (identical? previous x) (get-in branch [:locals source-local])) ty))
                 executed (if on
-                           (threaded-step on step first? previous
+                           (threaded-step (guarded-group-context on test step) step first? previous
                                           (cond-> (threaded-input-form node x size)
                                             (> size 2) (assoc ::conditional-result true))
                                           (input on)

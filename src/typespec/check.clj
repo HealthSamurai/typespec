@@ -813,18 +813,41 @@
                  ["TSP2353" (str "key " (show-map-key k) " is not allowed in this closed map") nil [:key k]]
                  ["TSP2353" (str "unknown key " k " in a literal of " (t/show expected) (hint-suffix k known)) nil [:key k]])))))))))
 
+(defn- tagged-map-target [source targets]
+  ;; Only a required literal can select a branch. An open or optional
+  ;; discriminator in a sibling leaves the choice ambiguous.
+  (when (and (<= 2 (count targets) 32) (every? #(= :map (:t %)) targets))
+    (let [choices (for [[key value] (:req source)
+                        :when (and (= :lit (:t value)) (or (string? (:val value)) (keyword? (:val value))))
+                        :let [tag (:val value)
+                              possible (remove (fn [target]
+                                                 (let [field (get-in target [:req key])]
+                                                   (or (and (= :lit (:t field)) (not= tag (:val field)))
+                                                       (contains? (::t/excluded-tags field) tag))))
+                                               targets)]
+                        :when (and (= 1 (count possible))
+                                   (= tag (get-in (first possible) [:req key :val])))]
+                    [(first possible) [key tag]])]
+      (when (= 1 (count choices)) (first choices)))))
+
 (defn- missing-req
-  "[key optional-there?] when `actual` is a map type that lacks a required key of `expected`."
+  "Find a missing required key in the single applicable map contract."
   [ctx actual expected]
   (let [env (:env ctx)
         am (remove #(= :nil (:t %)) (t/members env actual))
         em (remove #(= :nil (:t %)) (t/members env expected))]
-    (when (and (= 1 (count am) (count em)) (= :map (:t (first am)) (:t (first em))) (not (t/nilable? env actual)))
-      (let [source (first am)]
-        (when-let [[k] (seq (remove #(or (contains? (:req source) %)
-                                        (recursive/presence-unchecked? source %))
-                                    (keys (:req (first em)))))]
-          [k (and (contains? (:opt source) k) (not= t/never (get-in source [:opt k])))])))))
+    (when (and (= 1 (count am)) (= :map (:t (first am))) (not (t/nilable? env actual)))
+      (let [source (first am)
+            [target tag] (if (= 1 (count em)) [(first em)] (tagged-map-target source em))]
+        (when (= :map (:t target))
+          (when-let [[k] (seq (remove #(or (contains? (:req source) %)
+                                          (recursive/presence-unchecked? source %))
+                                      (keys (:req target))))]
+            [k (and (contains? (:opt source) k) (not= t/never (get-in source [:opt k]))) tag]))))))
+
+(defn- tagged-key-message [missing [key tag] returned?]
+  (str (if returned? "returned map" "map") " with " (show-map-key key) " = " (pr-str tag)
+       " requires key " (show-map-key missing)))
 
 (defn- compatible-collection-kind? [source target]
   (and (= :coll (:t source) (:t target))
@@ -998,8 +1021,9 @@
            (possible-java-downcast? ctx actual expected))
       [(incomplete-problem ctx actual expected {:reasons #{:java-downcast}})]
       :else
-      (if-let [[k opt?] (missing-req ctx actual expected)]
-        [["TSP2741" (str "required key " (show-map-key k) " is missing in " (t/show actual)
+      (if-let [[k opt? tag] (missing-req ctx actual expected)]
+        [["TSP2741" (str (if tag (tagged-key-message k tag false)
+                               (str "required key " (show-map-key k) " is missing in " (t/show actual)))
                          (when opt? " (it is optional there)"))]]
         (let [note (spec-field-note ctx actual expected result)]
           [(cond-> ["TSP2345" (or (when-let [path (::atom-assoc-path ctx)]
@@ -27805,8 +27829,9 @@
         (emit ["TSP2322" (str "may return nil, but the signature says " (show-ref ctx expected)
                              (when-let [w (and (= :sym (:op node)) (get-in ctx [:why (:val node)]))]
                                (str ": " w)))])
-        :else (if-let [[k opt?] (missing-req ctx actual expected)]
-                (emit ["TSP2741" (str "the returned map has no required key " k " of " (t/show expected)
+        :else (if-let [[k opt? tag] (missing-req ctx actual expected)]
+                (emit ["TSP2741" (str (if tag (tagged-key-message k tag true)
+                                         (str "the returned map has no required key " k " of " (t/show expected)))
                                      (when opt? " (it is optional in the returned map)"))])
                 (let [note (spec-field-note ctx actual expected result)]
                   (emit (cond-> ["TSP2322" (str "returns " (show-ref ctx actual) ", but the signature says "

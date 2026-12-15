@@ -1382,7 +1382,10 @@
                                                {:macro-contracts
                                                 '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
                                                                            :registry-def demo.registry/def}}}))]
-    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"]
+    (is (= ["map with :kind = :text requires key :text"
+            "map with :kind = :count requires key :id"]
+           (mapv :message (take 2 issues))))
+    (is (= [["client.clj" 4 "TSP2741"] ["client.clj" 5 "TSP2741"]
             ["client.clj" 6 "TSP2345"] ["client.clj" 7 "TSP2345"]
             ["client.clj" 9 "TSP2322"] ["client.clj" 9 "TSP2741"] ["client.clj" 10 "TSP2741"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
@@ -1416,7 +1419,8 @@
                                                {:macro-contracts
                                                 '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
                                                                            :registry-def demo.registry/def}}}))]
-    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 7 "TSP2322"]]
+    (is (= "map with :kind = :count requires key :shared" (:message (second issues))))
+    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2741"] ["client.clj" 7 "TSP2322"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
@@ -1447,7 +1451,7 @@
                 (check/check-files [(parse/parse-string "typed_events.clj" source)]
                                    {:macro-contracts
                                     '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
-    (is (= [[10 "TSP2741"] [10 "TSP2741"] [12 "TSP2345"] [21 "TSP2345"]]
+    (is (= [[10 "TSP2741"] [10 "TSP2741"] [12 "TSP2741"] [21 "TSP2741"]]
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
 
@@ -1481,7 +1485,7 @@
         issues (:diagnostics (check/check-files [client api]
                                                 {:macro-contracts
                                                  '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
-    (is (= [["client.clj" 4 "TSP2345"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
+    (is (= [["client.clj" 4 "TSP2741"] ["client.clj" 5 "TSP2345"] ["client.clj" 6 "TSP2345"]
             ["client.clj" 8 "TSP2741"] ["client.clj" 9 "TSP2322"]]
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
@@ -3742,6 +3746,28 @@ api/delayed")
                 (check/check-files [(parse/parse-string "events.clj" source)]
                                    {:macro-contracts
                                     '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
-    (is (= [[9 "TSP2741"] [9 "TSP2741"] [10 "TSP2345"]]
+    (is (= "map with :kind = :hello requires key :title" (:message (last issues))))
+    (is (= [[9 "TSP2741"] [9 "TSP2741"] [10 "TSP2741"]]
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))))
+
+(deftest missing-keys-require-an-unambiguous-tag
+  (let [source "(ns tagged-return (:require [malli.experimental :as mu]))
+(mu/defn must-return :- [:multi {:dispatch :kind}
+                        [:hello [:map [:title :string]]]
+                        [:other [:map [:code :int]]]]
+  [] {:kind :hello})
+(mu/defn ambiguous [m :- [:or [:map [:kind [:= :hello]] [:title :string]]
+                             [:map [:kind :keyword] [:count :int]]]] m)
+(ambiguous {:kind :hello})
+(mu/defn duplicate [m :- [:or [:map [:kind [:= :hello]] [:title :string]]
+                             [:map [:kind [:= :hello]] [:count :int]]]] m)
+(duplicate {:kind :hello})"
+        issues (:diagnostics
+                (check/check-files [(parse/parse-string "tagged_return.clj" source)]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [[5 "TSP2741"] [8 "TSP2345"] [11 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))
+    (is (= "returned map with :kind = :hello requires key :title" (:message (first issues))))))

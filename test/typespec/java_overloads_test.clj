@@ -514,6 +514,25 @@
            (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest a-subclass-can-implement-an-unrelated-interface
+  (let [file (parse/parse-string "overlap.clj" "(ns overlap)
+(defn worker [^java.io.InputStream x] (let [^Runnable r x] r))
+(defn stream [^Runnable x] (let [^java.io.InputStream s x] s))
+(defn concrete [^java.util.ArrayList x] (let [^Runnable r x] r))
+(let [^Runnable r (java.util.ArrayList.)] r)
+(defn final-type [^java.net.URI x] (let [^Runnable r x] r))
+(defn unrelated [^java.io.InputStream x] (let [^java.util.ArrayList r x] r))")
+        diagnostics (fn [opts]
+                      (mapv (juxt (comp :row :pos) :code)
+                            (:diagnostics (check/check-files [file] opts))))
+        errors [[5 "TSP2322"] [6 "TSP2322"] [7 "TSP2322"]]]
+    (is (= errors (diagnostics {})))
+    (is (= (into [[2 "TSP111-02"] [3 "TSP111-02"] [4 "TSP111-02"]] errors)
+           (diagnostics {:levels {'TSP111-02 :warning}}))))
+  (let [stream (proxy [java.io.InputStream Runnable] [] (read [] -1) (run [] nil))]
+    (is (instance? java.io.InputStream stream))
+    (is (instance? Runnable stream))))
+
 (deftest unrelated-jvm-interfaces-can-overlap-in-type-hints
   (let [api (parse/parse-string "api.clj" "(ns api (:require [clojure.spec.alpha :as s]))
 (s/def ::resource (partial instance? java.io.Closeable))

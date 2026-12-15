@@ -4972,8 +4972,16 @@
 (defn- java-hint-overlap? [left right]
   (when (and (= :class (:t left) (:t right))
              (not (::t/exact-jvm-class (meta left))))
-    (and (some-> ^Class (t/load-class (:name left)) .isInterface)
-         (some-> ^Class (t/load-class (:name right)) .isInterface))))
+    ;; A subclass can implement an interface absent from its declared base.
+    ;; The hint is still an assumption, not proof of that implementation.
+    (let [^Class a (t/load-class (:name left))
+          ^Class b (t/load-class (:name right))]
+      (and a b
+           (or (and (.isInterface a) (.isInterface b))
+               (and (or (.isInterface a) (.isInterface b))
+                    (not (Modifier/isFinal (.getModifiers a)))
+                    (not (Modifier/isFinal (.getModifiers b)))
+                    (not (.isSealed a)) (not (.isSealed b))))))))
 
 (defn- hint-conflicts? [env actual hint]
   (let [hint (dissoc hint :platform)]

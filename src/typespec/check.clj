@@ -2967,40 +2967,59 @@
        (if branches miss ctx)]
       branches)))
 
-(defn- some-thread-input [ctx node]
-  (when (and (= :list (:op node)) (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
-             (let [op (get-in node [:children 0 :val])]
-               (and (symbol? op) (#{"some->" "some->>"} (name op))))
-             (#{'clojure.core/some-> 'clojure.core/some->>} (stable-proof-head ctx node))
-             (stable-collection-callable? ctx 'clojure.core/nil?))
-    (let [source (second (:children node))]
-      (when-let [local (when-not (env/tag-node source) (plain-local ctx source))]
-        (when-let [id (get-in ctx [:binding-ids local])]
-          [local id])))))
+(def ^:private string-parsers
+  '#{clojure.core/parse-long clojure.core/parse-double clojure.core/parse-boolean clojure.core/parse-uuid})
 
-(defn- require-thread-input [branch [local id]]
+(defn- stable-string-parser [ctx head]
+  (when (and (= :sym (:op head)) (empty? (:directives head)) (not (env/tag-node head)))
+    (when-let [op (string-parsers (guard-symbol ctx head))]
+      (when (stable-collection-callable? ctx op) op))))
+
+(defn- guarded-input [ctx node]
+  (when (and (= :list (:op node)) (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
+             (empty? (:directives node)) (not (env/tag-node node)))
+    (let [[head source step] (:children node)
+          op (:val head)]
+      (when (and (symbol? op) source (= :sym (:op source)) (not (env/tag-node source)))
+        (when-let [local (plain-local ctx source)]
+          (when-let [id (get-in ctx [:binding-ids local])]
+            (cond
+              (and (#{"some->" "some->>"} (name op))
+                   (#{'clojure.core/some-> 'clojure.core/some->>} (stable-proof-head ctx node))
+                   (stable-collection-callable? ctx 'clojure.core/nil?))
+              ;; Later steps are skipped when the first parser returns nil.
+              [local id (stable-string-parser ctx step)]
+
+              (and (nil? step) (#{"parse-long" "parse-double" "parse-boolean" "parse-uuid"} (name op)))
+              (when-let [parser (stable-string-parser ctx head)]
+                [local id parser]))))))))
+
+(defn- require-guarded-input [branch [local id parser]]
   ;; A non-nil result excludes nil at the start. False passes through
   ;; some->, and any later step can still return nil.
   (if (and branch id (= id (get-in branch [:binding-ids local])) (not (:guards-disabled? branch)))
-    (if-let [parts (refine-path branch {:op :sym :val local}
-                                (fn [leaf]
-                                  (let [ty (t/non-nil-leaf leaf)]
-                                    [(when-not (= t/never ty) ty) leaf])))]
-      (first parts)
-      branch)
+    (let [parts (refine-path branch {:op :sym :val local}
+                             (if parser
+                               #(predicate-parts branch 'string? (t/prim :string) %)
+                               (fn [leaf]
+                                 (let [ty (t/non-nil-leaf leaf)]
+                                   [(when-not (= t/never ty) ty) leaf]))))
+          present (if parts (first parts) branch)]
+      (cond-> present
+        (and present parser) (update ::successful-parses (fnil conj #{}) [id parser])))
     branch))
 
-(defn- some-thread-contexts [ctx node]
-  (when-let [input (some-thread-input ctx node)]
-    [(require-thread-input ctx input) ctx]))
+(defn- guarded-input-contexts [ctx node]
+  (when-let [input (guarded-input ctx node)]
+    [(require-guarded-input ctx input) ctx]))
 
-(defn- require-saved-thread-input [branches ctx local]
-  (if-let [input (get (::thread-inputs ctx) (get (:binding-ids ctx) local))]
-    (update branches 0 require-thread-input input)
+(defn- require-saved-input [branches ctx local]
+  (if-let [input (get (::guarded-inputs ctx) (get (:binding-ids ctx) local))]
+    (update branches 0 require-guarded-input input)
     branches))
 
 (defn- truth-contexts [ctx node]
-  (or (some-thread-contexts ctx node)
+  (or (guarded-input-contexts ctx node)
       (find-contexts ctx node)
       (regex-contexts ctx node)
       (some-result-contexts ctx node)
@@ -3051,7 +3070,7 @@
 
 (defn- some-contexts [ctx node]
   (when-let [branches
-             (or (some-thread-contexts ctx node)
+             (or (guarded-input-contexts ctx node)
                  (find-contexts ctx node)
                  (regex-contexts ctx node)
                  (some-result-contexts ctx node)
@@ -3065,7 +3084,7 @@
                  (peek-contexts ctx node))]
     (if-let [local (plain-local ctx node)]
       (cond-> (update branches 1 clear-absent-bindings local)
-        (::thread-inputs ctx) (require-saved-thread-input ctx local)
+        (::guarded-inputs ctx) (require-saved-input ctx local)
         (::when-test-bindings ctx) (update 0 #(require-saved-when-inputs ctx local %)))
       branches)))
 
@@ -3946,7 +3965,7 @@
                            (truth-contexts ctx test))
                          [(local-truth-branch ctx local true) (local-truth-branch ctx local false)])]
         (cond-> branches
-          (::thread-inputs ctx) (require-saved-thread-input ctx local)
+          (::guarded-inputs ctx) (require-saved-input ctx local)
           (::when-test-bindings ctx) (update 0 #(require-saved-when-inputs ctx local %))))
 
       (#{'some? 'nil?} h)
@@ -8984,7 +9003,7 @@
                                          (and (not (env/tag-node init))
                                               (contains? (::compiler-receiver-hints ctx) (plain-local ctx init)))))
                   plain-binding? (and sym (empty? (:directives p)) (not (env/tag-node p)))
-                  thread-input (when plain-binding? (some-thread-input ctx init))
+                  input-proof (when plain-binding? (guarded-input ctx init))
                   input (when (and plain-binding? (#{:coll :union} (:t ty))) (nonempty-input ctx init))
                   disjunction (when plain-binding? (disjunction-inputs ctx init))
                   count-id (when (and plain-binding? (= :coll (:t ty)) (= :vector (:kind ty)))
@@ -9003,7 +9022,7 @@
                 alias (assoc-in [::builder-aliases binding-id] alias)
                 (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
                 captured (assoc-in [:conditions sym] captured)
-                thread-input (assoc-in [::thread-inputs binding-id] thread-input)
+                input-proof (assoc-in [::guarded-inputs binding-id] input-proof)
                 non-nil-deps (assoc-in [::conditional-non-nil (get-in ctx' [:binding-ids sym])] non-nil-deps)
                 when-inputs (assoc-in [::when-test-bindings binding-id] when-inputs)
                 (and seq-input @when-result) (assoc-in [::seq-callbacks binding-id] seq-input)
@@ -13578,7 +13597,11 @@
 
 (doseq [head '[parse-long parse-double parse-boolean parse-uuid]]
   (defmethod special head [ctx node _]
-    (core-unary-result ctx node (unary-callback-refiners head))))
+    (let [result (core-unary-result ctx node (unary-callback-refiners head))
+          [_ id parser] (when (::successful-parses ctx) (guarded-input ctx node))]
+      (if (and parser (contains? (::successful-parses ctx) [id parser]))
+        (t/remove-nil (:env ctx) result)
+        result))))
 
 (defn- qualified-name-type [kind qualified?]
   (cond-> (t/prim kind) (some? qualified?) (assoc :qualified? qualified?)))
@@ -14550,8 +14573,8 @@
   (let [branches (or (emptiness-contexts ctx init some?)
                      (if some? (some-contexts ctx init) (truth-contexts ctx init))
                      [ctx ctx])]
-    (if (and (not some?) (::thread-inputs ctx) (not (env/tag-node init)))
-      (require-saved-thread-input branches ctx (plain-local ctx init))
+    (if (and (not some?) (::guarded-inputs ctx) (not (env/tag-node init)))
+      (require-saved-input branches ctx (plain-local ctx init))
       branches)))
 
 (defn- bind-conditional-pattern [ctx pattern init ty]

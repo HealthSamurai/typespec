@@ -2176,3 +2176,51 @@
         (pr-str issues)))
   (is (= "false" (some-> false str)))
   (is (nil? (some-> "present" (get :missing)))))
+
+(deftest repeated-string-parses-use-the-same-parser-and-binding
+  (let [source "(ns parse-saved)
+(defn read-value [^String s ^String other]
+  (when (parse-long s) (inc (parse-long s)))
+  (when (some? (parse-long s)) (inc (parse-long s)))
+  (when-let [n (parse-long s)] (+ n (parse-long s)))
+  (when (parse-long s) (inc (parse-long other)))
+  (when (parse-long s) (let [s other] (inc (parse-long s))))
+  (when (parse-long s) (inc (parse-double s)))
+  (when-not (parse-long s) (inc (parse-long s)))
+  (when (parse-double s) (inc (parse-double s)))
+  (when (parse-uuid s) (.version (parse-uuid s)))
+  (inc (parse-long s)))
+(defn saved [^String s]
+  (let [parsed (parse-long s)]
+    (when parsed (inc (parse-long s))))
+  (when (some-> s parse-long) (inc (parse-long s)))
+  (when (some-> s (str \"1\") parse-long) (inc (parse-long s)))
+  (when (some-> s parse-long str) (inc (parse-long s)))
+  (let [parse-long (constantly 4)] (when (parse-long s) (inc (clojure.core/parse-long s)))))
+(defn bool-only {:t/sig '[boolean? :-> boolean?]} [flag] flag)
+(defn bool-value [^String s]
+  (when-some [v (parse-boolean s)] (bool-only (parse-boolean s)))
+  (when-not (parse-boolean s) (bool-only (parse-boolean s))))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "parse_saved.clj" source)] {}))]
+    (is (= (mapv #(vector % "TSP2531") [6 7 8 9 12 17 19 23])
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (false? (parse-boolean "false")))
+  (is (nil? (parse-boolean "invalid")))
+  (is (= 1 (some-> "" (str "1") parse-long)))
+  (is (nil? (parse-long ""))))
+
+(deftest parsing-checks-the-input-before-refining-it
+  (let [source "(ns parsed-inputs (:require [clojure.string :as str]))
+(defn parse-id [id]
+  (cond-> {} (some-> id parse-long) (assoc :id (inc (parse-long id)))))
+(defn label [raw]
+  (when-let [n (parse-long raw)] (str/trim raw)))
+(defn invalid [^String s]
+  (when s (inc (parse-long s))))
+(defn fail [^String s]
+  (when (parse-long s) (inc (parse-long (str s \"x\")))))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "parsed_inputs.clj" source)] {}))]
+    (is (= [[3 22 "TSP210-01"] [5 28 "TSP210-01"] [7 16 "TSP2531"] [9 29 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos) :code) issues))
+        (pr-str issues))))

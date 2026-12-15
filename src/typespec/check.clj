@@ -6607,12 +6607,13 @@
     bounds))
 
 (defn- promoting-binary-bounds [operator [lo hi] [other-lo other-hi]]
-  (case operator
-    clojure.core/+' [(+' lo other-lo) (+' hi other-hi)]
-    clojure.core/-' [(-' lo other-hi) (-' hi other-lo)]
-    clojure.core/*' (let [products [(*' lo other-lo) (*' lo other-hi)
-                                    (*' hi other-lo) (*' hi other-hi)]]
-                     [(apply min products) (apply max products)])))
+  ;; A hash-based case on these three symbols emits a 6,151-slot tableswitch.
+  (condp = operator
+    'clojure.core/+' [(+' lo other-lo) (+' hi other-hi)]
+    'clojure.core/-' [(-' lo other-hi) (-' hi other-lo)]
+    'clojure.core/*' (let [products [(*' lo other-lo) (*' lo other-hi)
+                                     (*' hi other-lo) (*' hi other-hi)]]
+                      [(apply min products) (apply max products)])))
 
 (defn- promoting-range-result [ctx operator inputs]
   (let [[first-bounds & remaining :as bounds] (mapv #(fixed-integer-bounds ctx %) inputs)]
@@ -15618,7 +15619,8 @@
     (when (= 1 (count kinds)) (first kinds))))
 
 (defn- sorted-lookup-key-kind [ctx member]
-  (case (:jvm-class member)
+  ;; Direct comparisons avoid a sparse tableswitch on the two class names.
+  (condp = (:jvm-class member)
     "clojure.lang.PersistentTreeSet"
     (when (and (not (:custom-comparator? member)) (pos? (first (length/bounds member))))
       (common-sorted-kind ctx (:of member)))

@@ -21,7 +21,10 @@ and the JAR digests. A false `matches_first` produces exit 1. A missing JIT
 event can also mean the workload was too short to trigger compilation.
 To inspect the AOT method size, run `java dev/cold-check/MethodSizes.java target/typespec.jar`
 from the Typespec checkout with JDK 25+. The size check fails if the
-`sub1?` dispatch method is missing or exceeds 8,000 bytes.
+`sub1?` dispatch method is missing or any new AOT `invokeStatic` method exceeds
+8,000 bytes. Existing oversized dispatchers are listed in `MethodSizes.java`.
+Remove each exception once the method fits. Generated namespace initializers
+are reported separately and do not fail the check.
 
 ## Comparing packaged builds
 

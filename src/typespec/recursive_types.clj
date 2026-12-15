@@ -322,7 +322,7 @@
     (if-let [key (peek queue)]
       (let [{:keys [op edges status incomplete-reasons]} (graph key)
             inputs (map #(get states (second %) 2) edges)
-            result (case op
+            result (condp = op
                      :all (reduce min (if (seq incomplete-reasons) 1 2) inputs)
                      :any (reduce max 0 inputs)
                      (rank status))]

@@ -217,6 +217,27 @@
   (is (= "namevalue" (reduce-kv (fn [acc key value] (str acc key value))
                                "" (java.util.HashMap. {"name" "value"})))))
 
+(deftest assignable-from-a-runtime-class-refines-the-tested-value
+  (let [file (parse/parse-string "assign.clj" "(ns assign (:import [java.util Collection List]))
+(defn use-list [^List xs] (.size xs))
+(defn dispatch [^Collection x]
+  (when (.isAssignableFrom List (class x)) (use-list x))
+  (when (.isAssignableFrom List (.getClass x)) (use-list x))
+  (when (Class/.isAssignableFrom List (class x)) (use-list x))
+  (let [c List ok (. c isAssignableFrom (class x))]
+    (when ok (use-list x)))
+  (let [class (constantly List)]
+    (when (.isAssignableFrom List (class x)) (use-list x)))
+  (when (.isAssignableFrom (class x) List) (use-list x))
+  (when (.isAssignableFrom List (class x)) (let [x (java.util.HashSet.)] (use-list x)))
+  (use-list x))")
+        diagnostics (:diagnostics (check/check-files [file] {}))]
+    (is (= [[10 "TSP210-01"] [11 "TSP210-01"] [12 "TSP2345"] [13 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) diagnostics))
+        (pr-str diagnostics)))
+  (is (.isAssignableFrom java.util.List (class (java.util.ArrayList.))))
+  (is (not (.isAssignableFrom (class (java.util.ArrayList.)) java.util.List))))
+
 (deftest argument-hints-can-require-a-jvm-downcast
   (let [api (parse/parse-string "api.clj" "(ns api
   (:require [clojure.spec.alpha :as s])

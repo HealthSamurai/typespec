@@ -3080,20 +3080,37 @@
       [t/never member]
       (guards/split env [:class (:name reduced-class)] member))))
 
+(defn- runtime-class-subject [ctx expression]
+  (when (and (= :list (:op expression)) (= 2 (count (:children expression)))
+             (empty? (:directives expression)) (not (env/tag-node expression)))
+    (let [[head value] (:children expression)]
+      (when (or (= 'clojure.core/class (stable-proof-head ctx expression))
+                (and (= '.getClass (builtin-head ctx expression))
+                     (empty? (:directives head)) (not (env/tag-node head))))
+        value))))
+
 (defn- class-instance-operands [ctx head args]
   (when (and head (not (:guards-disabled? ctx)))
     (cond
-      (and (or (= '.isInstance head)
-               (and (= ".isInstance" (name head)) (= "java.lang.Class" (java-static? ctx head))))
-           (= 2 (count args)))
-      args
+      (and (= 2 (count args))
+           (#{".isInstance" ".isAssignableFrom"} (name head))
+           (or (not (namespace head)) (= "java.lang.Class" (java-static? ctx head))))
+      ;; Only the argument's runtime class identifies the tested value.
+      ;; Reversing the operands changes the test.
+      (if (= ".isInstance" (name head))
+        args
+        (when-let [subject (runtime-class-subject ctx (second args))]
+          [(first args) subject]))
 
       (= '. head)
       (let [[receiver member & trailing] args
             [method & operands] (if (= :list (:op member)) (:children member) (cons member trailing))]
-        (when (and (= 'isInstance (:val method)) (= 1 (count operands))
+        (when (and (#{'isInstance 'isAssignableFrom} (:val method)) (= 1 (count operands))
                    (not (dot-static-class ctx receiver)))
-          [receiver (first operands)])))))
+          (if (= 'isInstance (:val method))
+            [receiver (first operands)]
+            (when-let [subject (runtime-class-subject ctx (first operands))]
+              [receiver subject])))))))
 
 (defn- class-instance-contexts [ctx receiver subject]
   (when-not (:guards-disabled? ctx)

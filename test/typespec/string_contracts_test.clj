@@ -2150,3 +2150,29 @@
         pattern (re-pattern (str "[\\p{L}\\p{N}][" classes "]*"))]
     (is (= ["item" "42"] (re-seq pattern "item 42")))
     (is (= [["a" "a"]] (re-seq (re-pattern (str "([" classes "])")) "a")))))
+
+(deftest a-present-threaded-result-requires-a-present-source
+  (let [source "(ns saved-source (:require [clojure.string :as str]))
+(defn paths {:t/sig '[(s/nilable string?) (s/nilable string?) :-> t/unknown]} [domain other]
+  (let [base (some-> domain (str/replace #\"^www\\.\" \"\"))]
+    (when base (str/starts-with? domain \"www.\")) (when-let [x base] (str/trim domain))
+    (when (some? base) (str/trim domain))
+    (when-not base (str/trim domain))
+    (when base (str/trim other))
+    (let [domain other] (when base (str/trim domain))))
+  (let [tail (some->> domain (str \"prefix\"))]
+    (when (some? tail) (str/trim domain)))
+  (when-let [base (some-> domain str/trim)] (str/trim domain))
+  (when (some-> domain str/trim) (str/trim domain))
+  (when (some? (some-> domain str/trim)) (str/trim domain))
+  (when-some [tail (some->> domain str)] (str/trim domain))
+  (str/trim domain))
+(defn maybe-flag {:t/sig '[(s/nilable boolean?) :-> t/unknown]} [x]
+  (let [label (some-> x str)]
+    (when label (if x 0 (inc \"bad\")))))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "saved_source.clj" source)] {}))]
+    (is (= [[6 "TSP2531"] [7 "TSP2531"] [8 "TSP2531"] [15 "TSP2531"] [18 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= "false" (some-> false str)))
+  (is (nil? (some-> "present" (get :missing)))))

@@ -32,7 +32,12 @@ to test the filtering.
 
 The script runs four JVMs in ABBA order. It compares the file inventory,
 diagnostics and exit status locally. Its JSON contains aggregate statistics
-and the JAR digests. A false `matches_first` produces exit 1. A missing JIT
+and the JAR digests. A false `matches_first` produces exit 1.
+`comparison_to_first` reports whether the file list and exit status match,
+plus counts of added, removed and changed diagnostics. A changed diagnostic
+keeps its file, range, code and severity. A moved diagnostic counts as one
+removal and one addition. Paths, raw messages and diagnostic hashes stay local.
+A missing JIT
 event can also mean the workload was too short to trigger compilation.
 To inspect the AOT method size, run `java dev/cold-check/MethodSizes.java target/typespec.jar`
 from the Typespec checkout with JDK 25+. The size check fails if the

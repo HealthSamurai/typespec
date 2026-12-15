@@ -2,7 +2,27 @@ import io
 import json
 import unittest
 
-from private_check import compare_phases, phase_metrics
+from private_check import compare_phases, compare_reports, diagnostic_inventory, phase_metrics
+
+
+class DiagnosticComparisonTest(unittest.TestCase):
+    def test_only_counts_leave_the_process(self):
+        issue = dict(file="private.clj", range={"start": [4, 2], "end": [4, 3]},
+                     severity="error", code="TSP2531", message="private text")
+        before = diagnostic_inventory([issue, issue, dict(issue, code="TSP2345")])
+        after = diagnostic_inventory([dict(issue, message="other"), issue,
+                                      dict(issue, severity="warning"), dict(issue, file="other.clj")])
+        result = compare_reports((["private.clj"], before, 1), (["other.clj"], after, 0))
+        self.assertEqual(result, dict(same_files=False, same_exit=False,
+                                      removed=1, added=2, changed=1))
+
+    def test_diagnostic_order_does_not_change_the_report(self):
+        issues = [dict(code="TSP2531", message=m) for m in ["first", "second", "first"]]
+        before = diagnostic_inventory(issues)
+        after = diagnostic_inventory(reversed(issues))
+        self.assertEqual(before, after)
+        self.assertEqual(compare_reports(([], before, 1), ([], after, 1)),
+                         dict(same_files=True, same_exit=True, removed=0, added=0, changed=0))
 
 
 class PhaseMetricsTest(unittest.TestCase):

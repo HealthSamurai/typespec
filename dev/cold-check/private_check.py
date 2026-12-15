@@ -65,6 +65,30 @@ def compare_phases(runs, group="wall-ms"):
     return sorted(changes, key=lambda row: abs(row["delta_ms"]), reverse=True)
 
 
+def diagnostic_inventory(diagnostics):
+    """Local multisets keep repeated diagnostics at one site distinct."""
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).digest()
+
+    full, sites = collections.Counter(), collections.Counter()
+    for item in diagnostics:
+        full[digest(item)] += 1
+        site = [item.get(key) for key in ("file", "range", "severity", "code")]
+        sites[digest(site)] += 1
+    return full, sites
+
+
+def compare_reports(reference, observed):
+    before_files, (before, before_sites), before_exit = reference
+    after_files, (after, after_sites), after_exit = observed
+    # A matching diagnostic always has a matching site. The remaining pairs
+    # at the same site differ in text, evidence, fixes or other details.
+    shared = sum((before_sites & after_sites).values())
+    return dict(same_files=before_files == after_files, same_exit=before_exit == after_exit,
+                added=sum(after.values()) - shared, removed=sum(before.values()) - shared,
+                changed=shared - sum((before & after).values()))
+
+
 def run(java, jar, flags, args):
     cp = os.pathsep.join(filter(None, [str(jar), os.getenv("TYPESPEC_CLASSPATH")]))
     # Keep all raw output in a private temporary directory. In particular, JVM
@@ -99,8 +123,7 @@ def run(java, jar, flags, args):
             raise ValueError("Incomplete input")
         diagnostics = report["diagnostics"]
         # Compare locally. Do not include hashes of customer content in the report.
-        fingerprint = sorted(hashlib.sha256(json.dumps(item, sort_keys=True).encode()).digest()
-                             for item in diagnostics)
+        fingerprint = diagnostic_inventory(diagnostics)
         errors = collections.Counter(item["code"] for item in diagnostics
                                      if item["severity"] == "error" and
                                      re.fullmatch(r"TSP[0-9]+(?:-[0-9]+)?", item["code"]))
@@ -146,7 +169,8 @@ def main():
         metrics, observed = run(java, jars[variant], flags, args)
         if reference is None:
             reference = observed
-        results["runs"].append(dict(variant=variant, matches_first=observed == reference, **metrics))
+        results["runs"].append(dict(variant=variant, matches_first=observed == reference,
+                                    comparison_to_first=compare_reports(reference, observed), **metrics))
     if args.extended_diagnostics:
         results["wall_changes"] = compare_phases(results["runs"])
         analysis = compare_phases(results["runs"], "analysis-ms")

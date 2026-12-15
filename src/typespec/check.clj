@@ -8411,6 +8411,17 @@
                     (combinator-root-type ctx sym combinator-initializer))
                   (when conversion-initializer (initializer-type ctx sym conversion-initializer)))))))))
 
+(defn- parse-failure-reason [ctx init operator]
+  (case operator
+    clojure.core/parse-long
+    (if (= :may-overflow (:decimal-text (get (:locals ctx) (plain-local ctx (second (:children init))))))
+      "parse-long can return nil when the digits exceed the signed 64-bit range"
+      "parse-long returns nil for invalid integers or values outside the signed 64-bit range")
+    clojure.core/parse-double "parse-double returns nil for invalid floating-point text"
+    clojure.core/parse-boolean "parse-boolean returns nil unless the text is \"true\" or \"false\""
+    clojure.core/parse-uuid "parse-uuid returns nil for invalid UUID text"
+    nil))
+
 (defn- why-of [ctx init ty]
   (cond
     (= :sym (:op init)) (get-in ctx [:why (:val init)])
@@ -8423,9 +8434,7 @@
     (and (= :list (:op init)) (= :sym (:op (first (:children init)))) (t/nilable? (:env ctx) ty))
     (let [operator (stable-proof-head ctx init)]
       (cond
-        (and (= 'clojure.core/parse-long operator)
-             (= :may-overflow (:decimal-text (get (:locals ctx) (plain-local ctx (second (:children init)))))))
-        "parse-long can return nil when the digits exceed the signed 64-bit range"
+        (string-parsers operator) (parse-failure-reason ctx init operator)
 
         (#{'clojure.string/index-of 'clojure.string/last-index-of} operator)
         (str (parse/unparse (first (:children init))) " returns nil when no match is found")
@@ -14531,6 +14540,15 @@
         ctx))
     ctx))
 
+(defn- nullable-parse-site [ctx expression type]
+  (when (and ctx (not (:quiet ctx)) (= :list (:op expression)) (:pos expression)
+             (not (:synthetic expression)) (= 2 (count (:children expression)))
+             (#{:nil :union} (:t type)))
+    (when-let [parser (stable-string-parser ctx (first (:children expression)))]
+      (when (and (= parser (stable-proof-head ctx expression)) (t/nilable? (:env ctx) type))
+        {:file (:file (:file ctx)) :pos (:pos expression)
+         :message (parse-failure-reason ctx expression parser)}))))
+
 (defn- if-form [ctx node inverted?]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -14541,10 +14559,12 @@
                    (condition-contexts ctx test))
         [tc fc] (if inverted? (reverse branches) branches)
         then-ctx (if inverted? tc (guarded-group-context tc test then))
-        else-ctx (if (and inverted? (not unstable-not?)) (guarded-group-context fc test else) fc)]
-    (conditional-result ctx node [tc fc]
-                        [(if tc (infer-with-expected then-ctx then expected) t/never)
-                         (if fc (if else (infer-with-expected else-ctx else expected) t/nil-t) t/never)])))
+        else-ctx (if (and inverted? (not unstable-not?)) (guarded-group-context fc test else) fc)
+        left (if tc (infer-with-expected then-ctx then expected) t/never)
+        right (if fc (if else (infer-with-expected else-ctx else expected) t/nil-t) t/never)
+        result (conditional-result ctx node [tc fc] [left right])
+        site (or (nullable-parse-site then-ctx then left) (nullable-parse-site else-ctx else right))]
+    (if site (vary-meta result assoc ::parse-branch [(:pos node) site]) result)))
 
 (defmethod special 'if [ctx node _] (if-form ctx node false))
 
@@ -27849,9 +27869,13 @@
         collection-error (let [[code message] collection-error]
                       (emit [(if (= "TSP330-01" code) code "TSP2322") message]))
         (and (t/nilable? env actual) (not (t/nilable? env expected)) (t/sub? env (t/remove-nil env actual) expected))
-        (emit ["TSP2322" (str "may return nil, but the signature says " (show-ref ctx expected)
-                             (when-let [w (and (= :sym (:op node)) (get-in ctx [:why (:val node)]))]
-                               (str ": " w)))])
+        (let [[origin site] (::parse-branch (meta actual))
+              branch? (and origin (= origin (:pos node)) (= (:file site) (:file (:file ctx))))
+              reason (if (= :sym (:op node)) (get-in ctx [:why (:val node)])
+                         (:message (nullable-parse-site ctx node actual)))]
+          (emit (cond-> ["TSP2322" (str "may return nil, but the signature says " (show-ref ctx expected)
+                                       (when reason (str ": " reason)))]
+                  branch? (conj {:related (into [site] (::return-origins ctx))}))))
         :else (if-let [[k opt? tag] (missing-req ctx actual expected)]
                 (emit ["TSP2741" (str (if tag (tagged-key-message k tag true)
                                          (str "the returned map has no required key " k " of " (t/show expected)))

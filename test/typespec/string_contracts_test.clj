@@ -1969,7 +1969,8 @@
   (when-let [[_ name suffix] (re-matches #\"^(\\w+)_([1-9]\\d*)$\" text)] (dec (parse-long suffix))))"
         ds (:diagnostics (check/check-files [(parse/parse-string "dates.clj" source)] {}))]
     (is (= [4 5 8 9] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))
-    (is (= [8 9] (mapv (comp :row :pos) (filter #(str/includes? (:message %) "64-bit") ds))))))
+    (is (= [4 5] (mapv (comp :row :pos) (filter #(str/includes? (:message %) "invalid integers") ds))))
+    (is (= [8 9] (mapv (comp :row :pos) (filter #(str/includes? (:message %) "digits exceed") ds))))))
 
 (deftest parse-long-after-str
   (let [source "(ns roundtrip)
@@ -2224,3 +2225,29 @@
     (is (= [[3 22 "TSP210-01"] [5 28 "TSP210-01"] [7 16 "TSP2531"] [9 29 "TSP2531"]]
            (mapv (juxt (comp :row :pos) (comp :col :pos) :code) issues))
         (pr-str issues))))
+
+(deftest nullable-parser-results-explain-the-failing-branch
+  (let [source "(ns parse-reason)
+(defn to-numeric {:t/sig '[string? :-> number?]} [s]
+  (if (re-find #\"\\.\" s)
+    (parse-double s)
+    (or (parse-long s) (biginteger s))))
+(defn millis [^String s] (* 1000 (parse-long s)))
+(defn label {:t/sig '[string? :-> boolean?]} [s] (parse-boolean s))
+(defn guarded {:t/sig '[string? :-> number?]} [s]
+  (if (some? (parse-double s)) (parse-double s) nil))
+(defn maybe-id [^String s]
+  (let [id (parse-uuid s)] (.version id)))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "parse_reason.clj" source)] {}))
+        [branch integer flag guarded uuid] issues]
+    (is (= [[3 "TSP2322"] [6 "TSP2531"] [7 "TSP2322"] [9 "TSP2322"] [11 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= {:file "parse_reason.clj" :pos {:row 4 :col 5 :end-row 4 :end-col 21}
+            :message "parse-double returns nil for invalid floating-point text"}
+           (first (:related branch))))
+    (is (str/includes? (:message integer) "signed 64-bit range"))
+    (is (str/includes? (:message flag) "\"true\" or \"false\""))
+    (is (empty? (:related guarded)))
+    (is (str/includes? (:message uuid) "invalid UUID text")))
+  (is (nil? (parse-double "1.2.3")))
+  (is (nil? (parse-boolean "TRUE"))))

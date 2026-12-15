@@ -8,9 +8,7 @@ import java.util.jar.JarFile;
 public final class MethodSizes {
     // Existing exceptions only. Remove entries as the dispatchers are split.
     private static final Set<String> OVERSIZED = Set.of(
-            "typespec/check$apply_transducer.class",
             "typespec/check$check_files_with_class_resolutions.class",
-            "typespec/check$narrow_test.class",
             "typespec/main$check_project_STAR_.class",
             "typespec/syntax$def_fixed_map.class");
 

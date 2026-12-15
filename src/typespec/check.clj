@@ -3705,6 +3705,86 @@
       (update-in branches [1 ::excluded-case-labels id] (fnil conj #{}) value)
       branches)))
 
+(defn- binary-equality-contexts [ctx test h a b]
+  (let [literal-a (equality-literal-type a)
+        literal-b (equality-literal-type b)
+        value-a (:val literal-a)
+        value-b (:val literal-b)
+        comparison (guard-symbol ctx (first (:children test)))
+        stable-comparison? (and (= comparison (symbol "clojure.core" (name h)))
+                                (stable-collection-callable? ctx comparison))
+        branches (or (local-nil-equality-contexts ctx a b)
+                     (class-equality-contexts ctx a b)
+                     (class-equality-contexts ctx b a)
+                     (cond (and literal-a literal-b)
+                           (if (= value-a value-b) [ctx nil] [nil ctx])
+                           literal-b (or (count-equality-contexts ctx a value-b)
+                                         (when stable-comparison? (namespace-equality-contexts ctx a value-b))
+                                         (equality-contexts ctx a value-b)
+                                         (keyword-tag-contexts ctx a value-b))
+                           literal-a (or (count-equality-contexts ctx b value-a)
+                                         (when stable-comparison? (namespace-equality-contexts ctx b value-a))
+                                         (equality-contexts ctx b value-a)
+                                         (keyword-tag-contexts ctx b value-a)))
+                     (when (and stable-comparison? (not (:guards-disabled? ctx))
+                                (nil? literal-a) (nil? literal-b)
+                                (empty? (:directives test)) (not (env/tag-node test))
+                                (empty? (:directives (first (:children test))))
+                                (not (env/tag-node (first (:children test)))))
+                       (or (named-keyword-contexts ctx a b)
+                           (named-keyword-contexts ctx b a)
+                           (matching-tag-contexts ctx a b)
+                           (matching-tag-contexts ctx b a)))
+                     [ctx ctx])
+        branches (if (and stable-comparison? (or literal-a literal-b))
+                   (exclude-case-label ctx branches test a b literal-a literal-b)
+                   branches)]
+    (if (= '= h)
+      (if (and stable-comparison? (::loop-index-limits ctx))
+        (sentinel-equality-contexts ctx a b branches)
+        branches)
+      (vec (reverse branches)))))
+
+(defn- registered-spec-contexts [ctx h a b]
+  (let [env (:env ctx)
+        spec (:val a)
+        changed (or (env/runtime-spec-mutation env spec)
+                    (when (or (get-in env [:var-declarations h :root-may-change?])
+                              (get-in env [:var-declarations h :root-rebound?]))
+                      {:reason :redefined-validation-predicate}))
+        expected (when-not changed (t/runtime-spec-type env spec))
+        validation (get-in env [:validation-specs spec])
+        valid-evidence? (and validation (not (:reason validation)) (stable-path ctx b)
+                             (not changed) (not (:guards-disabled? ctx)))
+        accepted (fn [current]
+                   (if (and (not (#{:unknown :any} (:t (t/resolve-t env current))))
+                            (t/sub? env current expected))
+                     current
+                     expected))
+        possibly-valid? (fn [leaf]
+                          (or (not (finite-value? leaf))
+                              (not= :mismatch (:status (t/contract-sub-result env leaf expected)))))]
+    (when-let [reason (:reason (or changed validation))]
+      (coverage/uncovered! ctx a reason)
+      (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP260-02]))
+        (report! ctx a "TSP260-02" (str "cannot use Spec " spec " as validation evidence (" (name reason) ")")
+                 :severity :warning :reasons #{reason}
+                 :related (when-let [site (:pos (or changed validation))]
+                            [{:file (:file (or changed validation)) :pos site
+                              :message (if changed "runtime Spec registration" "Spec declaration")}]))))
+    (cond
+      changed [ctx ctx]
+      valid-evidence?
+      (do (when coverage/*state* (coverage/trusted! ctx :spec-registry))
+          (let [trusted (cond-> ctx (::test-evidence ctx)
+                          (update ::test-evidence assoc :proof :trusted :dependency (str spec)))]
+            (or (refine-path trusted b
+                             (fn [leaf] [(when (possibly-valid? leaf) (t/validated-type spec)) leaf]))
+                [ctx ctx])))
+      :else (or (when-not (#{:unknown :any} (:t (t/resolve-t env expected)))
+                  (refine-path ctx b (fn [leaf] [(when (possibly-valid? leaf) (accepted leaf)) leaf])))
+                [ctx ctx]))))
+
 (defn- narrow-test [ctx test h]
   (let [env (:env ctx)
         [a b :as args] (vec (rest (:children test)))
@@ -3806,44 +3886,7 @@
         (if (= '= h) branches (vec (rseq branches))))
 
       (and (#{'= 'not=} h) (= 2 (count args)))
-      (let [literal-a (equality-literal-type a)
-            literal-b (equality-literal-type b)
-            value-a (:val literal-a)
-            value-b (:val literal-b)
-            comparison (guard-symbol ctx (first (:children test)))
-            stable-comparison? (and (= comparison (symbol "clojure.core" (name h)))
-                                    (stable-collection-callable? ctx comparison))
-            branches (or (local-nil-equality-contexts ctx a b)
-                         (class-equality-contexts ctx a b)
-                         (class-equality-contexts ctx b a)
-                         (cond (and literal-a literal-b)
-                               (if (= value-a value-b) [ctx nil] [nil ctx])
-                               literal-b (or (count-equality-contexts ctx a value-b)
-                                             (when stable-comparison? (namespace-equality-contexts ctx a value-b))
-                                             (equality-contexts ctx a value-b)
-                                             (keyword-tag-contexts ctx a value-b))
-                               literal-a (or (count-equality-contexts ctx b value-a)
-                                             (when stable-comparison? (namespace-equality-contexts ctx b value-a))
-                                             (equality-contexts ctx b value-a)
-                                             (keyword-tag-contexts ctx b value-a)))
-                         (when (and stable-comparison? (not (:guards-disabled? ctx))
-                                    (nil? literal-a) (nil? literal-b)
-                                    (empty? (:directives test)) (not (env/tag-node test))
-                                    (empty? (:directives (first (:children test))))
-                                    (not (env/tag-node (first (:children test)))))
-                           (or (named-keyword-contexts ctx a b)
-                               (named-keyword-contexts ctx b a)
-                               (matching-tag-contexts ctx a b)
-                               (matching-tag-contexts ctx b a)))
-                         [ctx ctx])
-            branches (if (and stable-comparison? (or literal-a literal-b))
-                       (exclude-case-label ctx branches test a b literal-a literal-b)
-                       branches)]
-        (if (= '= h)
-          (if (and stable-comparison? (::loop-index-limits ctx))
-            (sentinel-equality-contexts ctx a b branches)
-            branches)
-          (vec (reverse branches))))
+      (binary-equality-contexts ctx test h a b)
 
       (and (#{'< '<= '> '>=} h) (= 2 (count args))
            (stable-proof-var? env (guard-symbol ctx (first (:children test)))))
@@ -3905,43 +3948,7 @@
           [ctx ctx])
 
       (and (= 'clojure.spec.alpha/valid? h) (= 2 (count args)) (= :kw (:op a)))
-      (let [spec (:val a)
-            changed (or (env/runtime-spec-mutation env spec)
-                        (when (or (get-in env [:var-declarations h :root-may-change?])
-                                  (get-in env [:var-declarations h :root-rebound?]))
-                          {:reason :redefined-validation-predicate}))
-            expected (when-not changed (t/runtime-spec-type env spec))
-            validation (get-in env [:validation-specs spec])
-            valid-evidence? (and validation (not (:reason validation)) (stable-path ctx b)
-                                 (not changed) (not (:guards-disabled? ctx)))
-            accepted (fn [current]
-                       (if (and (not (#{:unknown :any} (:t (t/resolve-t env current))))
-                                (t/sub? env current expected))
-                         current
-                         expected))
-            possibly-valid? (fn [leaf]
-                              (or (not (finite-value? leaf))
-                                  (not= :mismatch (:status (t/contract-sub-result env leaf expected)))))]
-        (when-let [reason (:reason (or changed validation))]
-          (coverage/uncovered! ctx a reason)
-          (when (#{:warning :error} (get-in ctx [:opts :levels 'TSP260-02]))
-            (report! ctx a "TSP260-02" (str "cannot use Spec " spec " as validation evidence (" (name reason) ")")
-                     :severity :warning :reasons #{reason}
-                     :related (when-let [site (:pos (or changed validation))]
-                                [{:file (:file (or changed validation)) :pos site
-                                  :message (if changed "runtime Spec registration" "Spec declaration")}]))))
-        (cond
-          changed [ctx ctx]
-          valid-evidence?
-          (do (when coverage/*state* (coverage/trusted! ctx :spec-registry))
-              (let [trusted (cond-> ctx (::test-evidence ctx)
-                              (update ::test-evidence assoc :proof :trusted :dependency (str spec)))]
-                (or (refine-path trusted b
-                                 (fn [leaf] [(when (possibly-valid? leaf) (t/validated-type spec)) leaf]))
-                    [ctx ctx])))
-          :else (or (when-not (#{:unknown :any} (:t (t/resolve-t env expected)))
-                      (refine-path ctx b (fn [leaf] [(when (possibly-valid? leaf) (accepted leaf)) leaf])))
-                    [ctx ctx])))
+      (registered-spec-contexts ctx h a b)
 
       (and (= 'clojure.spec.alpha/invalid? h) (= 1 (count args)))
       (or (refine-path ctx a #(invalid-parts ctx %)) [ctx ctx])
@@ -26353,6 +26360,119 @@
                                   (if (= (= 'filter head) truthy?) (conj kept item) kept)))))
                      {:emitted kept :tested-count index}))))))))
 
+(defn- apply-callback-transducer
+  [ctx xf head f source-id input
+   {:keys [element lower upper items source-items layouts] :or {lower 0} :as ordered-input}]
+  (let [ctx (invoked-on-element ctx f source-id)
+        indexed? (#{'map-indexed 'keep-indexed} head)
+        keeping? (#{'keep 'keep-indexed} head)
+        consumer (:transducer-consumer ctx)
+        keep-positions? (and keeping?
+                             (or (#{'into 'sequence 'eduction} consumer)
+                                 (and (= 'transduce consumer) (:transducer-unwrapped-initial? ctx)
+                                      (not (source-contains? (comp seq :directives) f)))))]
+    (record! ctx xf (t/prim :fn))
+    (if (= t/never element)
+      (let [params (if indexed? [(t/prim :int) element] [element])]
+        (if (callback-node? ctx f)
+          (infer ctx f {:t :fn :arities [{:params params :ret t/unknown}]})
+          (infer ctx f))
+        (if (#{'map 'map-indexed 'filter 'remove 'take-while 'drop-while 'keep 'keep-indexed} head)
+          ordered-input input))
+      (let [{:keys [emitted tested-count]}
+            (when (and items (#{'filter 'remove 'take-while 'drop-while} head))
+              (predicate-transducer-plan ctx head f items))
+            source (or items source-items)
+            positional? (and (or indexed? keep-positions?) source (not *ordered-reduction*))
+            inline-branches (when positional? (ordered-inline-branches ctx f (if indexed? 2 1)))
+            mapping-items (when positional?
+                            (or items (when (and (:transducer-unwrapped-initial? ctx)
+                                                 (or inline-branches (= :kw (:op f))))
+                                        source-items)))
+            checked-mapping (when mapping-items
+                              (if inline-branches
+                                (check-mapped-items ctx f indexed? mapping-items inline-branches)
+                                (keyword-mapping ctx f indexed? mapping-items)))
+            mapped-layouts (when (and layouts (not *ordered-reduction*)
+                                      (or (#{'map 'map-indexed} head)
+                                          (and (:transducer-unwrapped-initial? ctx)
+                                               (or (= 'mapcat head)
+                                                   (and (= 'partition-by head) (not (t/assumption element)))))
+                                          keep-positions?))
+                             (check-mapped-layouts ctx head f indexed? ordered-input))
+            kept (when-let [positions (and keeping? (:positions checked-mapping))]
+                   (keep-position-summary ctx positions))
+            mapped (case head
+                     map (if-let [positions (or items
+                                                (when (or (::map-source-entry-positions ctx)
+                                                          (and source-items (positional-constructor ctx f)))
+                                                  source-items))]
+                           (mapped-transducer-items ctx head f positions)
+                           (when (and source-items (not (t/assumption element)))
+                             (mapped-ordered-positions ctx f source-items)))
+                     (map-indexed keep keep-indexed)
+                     (if checked-mapping
+                       (if keeping?
+                         (:items kept)
+                         (let [positions (:positions checked-mapping)]
+                           (when-not (some #(#{:unknown :any} (:t %)) positions) positions)))
+                       (when-let [positions (if indexed? mapping-items items)]
+                         (mapped-transducer-items ctx head f positions)))
+                     (mapcat partition-by)
+                     (when (and (:transducer-unwrapped-initial? ctx) source (not (t/assumption element)))
+                       (mapped-transducer-items ctx head f source))
+                     nil)
+            tested-element (if (and tested-count (< tested-count (count items)))
+                             (t/with-assumption (apply t/union (subvec items 0 tested-count))
+                                                (t/assumption element))
+                             element)
+            [out predicate-minimum predicate-layout-output]
+            (case head
+              (map keep mapcat partition-by) [(or (:result mapped-layouts) (:result checked-mapping)
+                                                 (apply-fn-node ctx f [element]))]
+              (map-indexed keep-indexed)
+              [(or (:result mapped-layouts) (:result checked-mapping) (apply-indexed-callback ctx f element))]
+              (filter remove take-while drop-while)
+              (predicate-transducer-result ctx head f tested-element ordered-input))
+            constant-key? (and (= 'partition-by head) (:transducer-unwrapped-initial? ctx)
+                               (not (t/assumption element)) (exact-runtime-literal? (eff ctx out)))
+            output (case head
+                     (keep keep-indexed) (t/remove-nil (:env ctx) (eff ctx out))
+                     partition-by (length/with-bounds (coll-of :vector element)
+                                                      (if constant-key? (max 1 lower) 1) upper)
+                     out)
+            minimum (case head
+                      (map map-indexed) lower
+                      partition-by (min 1 lower)
+                      (keep keep-indexed)
+                      (cond kept (:lower kept)
+                            (keep-always-emits? ctx out) lower
+                            (and indexed? (pos? lower) (keep-first-element? ctx f element)) 1
+                            :else 0)
+                      (or predicate-minimum 0))]
+        (cond
+          (= 'mapcat head) (flatten-transducer-output ctx f "mapcat cannot reduce callback result "
+                                                      (assoc input :element out :items mapped :layouts (:layouts mapped-layouts)))
+          (= 'partition-by head)
+          (or (when-let [groups (partition-by-transducer-items source mapped)]
+                (positional-transducer-output groups (t/assumption output)))
+              (partition-by-layout-output ctx f output
+                                          (cond
+                                            (:layouts mapped-layouts) (map vector layouts (:layouts mapped-layouts))
+                                            mapped [[source mapped]]))
+              (transducer-output output minimum (if constant-key? 1 upper)))
+          predicate-layout-output predicate-layout-output
+          (:layouts mapped-layouts)
+          (if keeping?
+            (selected-transducer-layout-output (:layouts mapped-layouts) (t/with-assumption output (t/assumption out))
+                                               (partial keep-position-summary ctx))
+            (transducer-layout-output (:layouts mapped-layouts) (t/assumption output)))
+          :else
+          (if-some [positions (or emitted mapped)]
+            (positional-transducer-output positions (t/assumption output))
+            (cond-> (transducer-output output minimum (get kept :upper upper))
+              (:layouts kept) (assoc :layouts (:layouts kept)))))))))
+
 (defn- apply-transducer
   "Infer the emitted element type and its count bounds. Nil denotes an opaque stage."
   [ctx xf {:keys [element lower upper items source-items layouts] :or {lower 0} :as ordered-input}]
@@ -26502,115 +26622,7 @@
 
       (and (#{'map 'map-indexed 'filter 'remove 'take-while 'drop-while
               'keep 'keep-indexed 'mapcat 'partition-by} head) f (empty? more))
-      (let [ctx (invoked-on-element ctx f source-id)
-            indexed? (#{'map-indexed 'keep-indexed} head)
-            keeping? (#{'keep 'keep-indexed} head)
-            consumer (:transducer-consumer ctx)
-            keep-positions? (and keeping?
-                                 (or (#{'into 'sequence 'eduction} consumer)
-                                     (and (= 'transduce consumer) (:transducer-unwrapped-initial? ctx)
-                                          (not (source-contains? (comp seq :directives) f)))))]
-        (record! ctx xf (t/prim :fn))
-        (if (= t/never element)
-          (let [params (if indexed? [(t/prim :int) element] [element])]
-            (if (callback-node? ctx f)
-              (infer ctx f {:t :fn :arities [{:params params :ret t/unknown}]})
-              (infer ctx f))
-            (if (#{'map 'map-indexed 'filter 'remove 'take-while 'drop-while 'keep 'keep-indexed} head)
-              ordered-input input))
-          (let [{:keys [emitted tested-count]}
-                (when (and items (#{'filter 'remove 'take-while 'drop-while} head))
-                  (predicate-transducer-plan ctx head f items))
-                source (or items source-items)
-                positional? (and (or indexed? keep-positions?) source (not *ordered-reduction*))
-                inline-branches (when positional? (ordered-inline-branches ctx f (if indexed? 2 1)))
-                mapping-items (when positional?
-                                (or items (when (and (:transducer-unwrapped-initial? ctx)
-                                                     (or inline-branches (= :kw (:op f))))
-                                            source-items)))
-                checked-mapping (when mapping-items
-                                  (if inline-branches
-                                    (check-mapped-items ctx f indexed? mapping-items inline-branches)
-                                    (keyword-mapping ctx f indexed? mapping-items)))
-                mapped-layouts (when (and layouts (not *ordered-reduction*)
-                                          (or (#{'map 'map-indexed} head)
-                                              (and (:transducer-unwrapped-initial? ctx)
-                                                   (or (= 'mapcat head)
-                                                       (and (= 'partition-by head) (not (t/assumption element)))))
-                                              keep-positions?))
-                                 (check-mapped-layouts ctx head f indexed? ordered-input))
-                kept (when-let [positions (and keeping? (:positions checked-mapping))]
-                       (keep-position-summary ctx positions))
-                mapped (case head
-                         map (if-let [positions (or items
-                                                    (when (or (::map-source-entry-positions ctx)
-                                                              (and source-items (positional-constructor ctx f)))
-                                                      source-items))]
-                               (mapped-transducer-items ctx head f positions)
-                               (when (and source-items (not (t/assumption element)))
-                                 (mapped-ordered-positions ctx f source-items)))
-                         (map-indexed keep keep-indexed)
-                         (if checked-mapping
-                           (if keeping?
-                             (:items kept)
-                             (let [positions (:positions checked-mapping)]
-                               (when-not (some #(#{:unknown :any} (:t %)) positions) positions)))
-                           (when-let [positions (if indexed? mapping-items items)]
-                             (mapped-transducer-items ctx head f positions)))
-                         (mapcat partition-by)
-                         (when (and (:transducer-unwrapped-initial? ctx) source (not (t/assumption element)))
-                           (mapped-transducer-items ctx head f source))
-                         nil)
-                tested-element (if (and tested-count (< tested-count (count items)))
-                                 (t/with-assumption (apply t/union (subvec items 0 tested-count))
-                                                    (t/assumption element))
-                                 element)
-                [out predicate-minimum predicate-layout-output]
-                (case head
-                  (map keep mapcat partition-by) [(or (:result mapped-layouts) (:result checked-mapping)
-                                                     (apply-fn-node ctx f [element]))]
-                  (map-indexed keep-indexed)
-                  [(or (:result mapped-layouts) (:result checked-mapping) (apply-indexed-callback ctx f element))]
-                  (filter remove take-while drop-while)
-                  (predicate-transducer-result ctx head f tested-element ordered-input))
-                constant-key? (and (= 'partition-by head) (:transducer-unwrapped-initial? ctx)
-                                   (not (t/assumption element)) (exact-runtime-literal? (eff ctx out)))
-                output (case head
-                         (keep keep-indexed) (t/remove-nil (:env ctx) (eff ctx out))
-                         partition-by (length/with-bounds (coll-of :vector element)
-                                                          (if constant-key? (max 1 lower) 1) upper)
-                         out)
-                minimum (case head
-                          (map map-indexed) lower
-                          partition-by (min 1 lower)
-                          (keep keep-indexed)
-                          (cond kept (:lower kept)
-                                (keep-always-emits? ctx out) lower
-                                (and indexed? (pos? lower) (keep-first-element? ctx f element)) 1
-                                :else 0)
-                          (or predicate-minimum 0))]
-            (cond
-              (= 'mapcat head) (flatten-transducer-output ctx f "mapcat cannot reduce callback result "
-                                                          (assoc input :element out :items mapped :layouts (:layouts mapped-layouts)))
-              (= 'partition-by head)
-              (or (when-let [groups (partition-by-transducer-items source mapped)]
-                    (positional-transducer-output groups (t/assumption output)))
-                  (partition-by-layout-output ctx f output
-                                              (cond
-                                                (:layouts mapped-layouts) (map vector layouts (:layouts mapped-layouts))
-                                                mapped [[source mapped]]))
-                  (transducer-output output minimum (if constant-key? 1 upper)))
-              predicate-layout-output predicate-layout-output
-              (:layouts mapped-layouts)
-              (if keeping?
-                (selected-transducer-layout-output (:layouts mapped-layouts) (t/with-assumption output (t/assumption out))
-                                                   (partial keep-position-summary ctx))
-                (transducer-layout-output (:layouts mapped-layouts) (t/assumption output)))
-              :else
-              (if-some [positions (or emitted mapped)]
-                (positional-transducer-output positions (t/assumption output))
-                (cond-> (transducer-output output minimum (get kept :upper upper))
-                  (:layouts kept) (assoc :layouts (:layouts kept))))))))
+      (apply-callback-transducer ctx xf head f source-id input ordered-input)
 
       :else
       (let [type (infer ctx xf)]

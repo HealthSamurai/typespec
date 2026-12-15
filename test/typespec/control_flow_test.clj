@@ -2960,3 +2960,34 @@
         errors (filter #(= :error (:severity %)) (:diagnostics result))]
     (is (= [4 5 6 7 10 11 12 13 16 19 19 22 22 23] (mapv (comp :row :pos) errors)) (pr-str errors))
     (is (every? #(= "TSP2531" (:code %)) errors) (pr-str errors))))
+
+(deftest excluded-case-labels-restrict-returned-functions
+  (let [result (checked "(ns flow)
+(defn unary [x] x)
+(defn binary [x y] [x y])
+(defn pick [op] (case op \"one\" unary \"two\" binary))
+(defn fallback [op] (case op \"one\" unary \"two\" binary binary))
+(defn choose [op] (case op :two binary unary))
+(defn guarded [op] (if (= op \"two\") nil ((pick op) 1)))
+(defn reversed [op] (when (not= :two op) ((choose op) 1)))
+(defn different [op other] (when-not (= op \"two\") ((pick other) 1)))
+(defn rebound [op other] (when-not (= op \"two\") (let [op other] ((pick op) 1))))
+(defn default-call [op] (when-not (= op \"two\") ((fallback op) 1)))
+(defn wrong [op] (when-not (= op \"two\") ((pick op) 1 2)))
+(defn after [op] (when-not (= op \"two\") nil) ((pick op) 1))")
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [9 10 11 12 13] (mapv (comp :row :pos) errors)) (pr-str errors))
+    (is (every? #(= "TSP2554" (:code %)) errors) (pr-str errors))))
+
+(deftest sequence-tests-only-return-on-seqable-alternatives
+  (let [result (checked "(ns flow)
+(defn data [flag] (if flag [1] true))
+(defn by-empty [flag] (let [v (data flag)] (if (empty? v) 0 (count v))))
+(defn by-seq [flag] (let [v (data flag)] (if (seq v) (count v) 0)))
+(defn by-not-empty [flag] (let [v (data flag)] (when (not-empty v) (count v))))
+(defn caught [flag] (let [v (data flag)]
+  (try (empty? v) (catch Exception _ nil))
+  (count v)))")
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [3 4 5 7 8] (mapv (comp :row :pos) errors)) (pr-str errors))
+    (is (thrown? IllegalArgumentException (empty? true)))))

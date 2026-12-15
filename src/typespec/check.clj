@@ -930,6 +930,24 @@
   (report! ctx node "TSP2531" message
            (if (= :sym (:op node)) (nullable-binding-details ctx (:val node)) {})))
 
+(defn- atom-entry-mismatch [env path actual expected]
+  ;; assoc-in can create a partial entry when the outer key is absent.
+  ;; Only name a field required by every allowed entry shape.
+  (let [entries (fn [ty]
+                  (let [maps (t/members env ty)]
+                    (when (every? #(= :map-of (:t %)) maps)
+                      (mapcat #(t/members env (:v %)) maps))))
+        targets (entries expected)]
+    (when (and (seq targets) (every? #(= :map (:t %)) targets))
+      (let [required (apply set/intersection (map #(set (keys (:req %))) targets))]
+        (when-let [missing (and (seq required)
+                                (some (fn [entry]
+                                        (when (= :map (:t entry))
+                                          (first (sort-by str (remove #(contains? (:req entry) %) required)))))
+                                      (entries actual)))]
+          (str "assoc-in at " (parse/unparse path)
+               " can leave an atom entry without required key " (show-map-key missing)))))))
+
 (defn- raw-problems
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
@@ -972,7 +990,9 @@
         [["TSP2741" (str "required key " (show-map-key k) " is missing in " (t/show actual)
                          (when opt? " (it is optional there)"))]]
         (let [note (spec-field-note ctx actual expected result)]
-          [(cond-> ["TSP2345" (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected))]
+          [(cond-> ["TSP2345" (or (when-let [path (::atom-assoc-path ctx)]
+                                    (atom-entry-mismatch env path actual expected))
+                                  (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected)))]
              note (conj {:related [note]}))])))))
 
 (defn- origins-at [origins path]
@@ -2451,17 +2471,31 @@
            (or (string? value) (keyword? value) (symbol? value) (boolean? value) (integer? value)))
     false))
 
+(defn- stable-get-in-indexing? [ctx]
+  (every? #(stable-collection-callable? ctx %)
+          '[clojure.core/get-in clojure.core/get clojure.core/reduce1
+            clojure.core/seq clojure.core/first clojure.core/next clojure.core/identical?]))
+
+(defn- single-map-read [ctx node]
+  (let [[head a b fallback & extra] (:children node)]
+    (when (and a (empty? extra) (nil-lookup-default? ctx fallback))
+      (cond
+        (= :kw (:op head)) (when (and (not fallback) (nil-lookup-default? ctx b)) [a head])
+        (plain-local ctx head) (when (and (not fallback) (nil-lookup-default? ctx b)) [head a])
+        b (case (stable-proof-head ctx node)
+            clojure.core/get (when (stable-collection-callable? ctx 'clojure.core/get) [a b])
+            clojure.core/get-in (when (and (= :vector (:op b)) (= 1 (count (:children b)))
+                                           (empty? (:directives b)) (not (env/tag-node b))
+                                           (stable-get-in-indexing? ctx))
+                                  [a (first (:children b))])
+            nil)))))
+
 (defn- dictionary-field-id [ctx node]
   ;; (:id row) and (get row :id) read the same immutable field. The
   ;; binding ID distinguishes a later row of the same name and type.
   (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node))
              (not (:enclosing-source-class ctx)))
-    (let [[head a b & more] (:children node)
-          [row field] (cond
-                        (and a (not b) (= :kw (:op head))) [a head]
-                        (and (= :kw (:op b)) (empty? more)
-                             (= 'clojure.core/get (stable-proof-head ctx node))
-                             (stable-collection-callable? ctx 'clojure.core/get)) [a b])
+    (let [[row field] (single-map-read ctx node)
           local (when (and row (not (env/tag-node row))) (plain-local ctx row))
           id (get (:binding-ids ctx) local)
           key (when id (stable-map-key field))]
@@ -2502,16 +2536,10 @@
          (update ctx ::absent-map-keys (fnil conj #{}) bindings))])))
 
 (defn- dictionary-read-contexts [ctx node fact]
-  ;; Only a read without a fallback proves presence. A false result can
+  ;; Only a read with a nil fallback proves presence. A false result can
   ;; still be a stored false or nil, so leave the other branch alone.
   (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node)))
-    (let [[head a b & more] (:children node)
-          [source key-node] (cond
-                              (and a (not b)) [head a]
-                              (and b (empty? more) (= 'get (builtin-head ctx node))
-                                   (empty? (:directives head)) (not (env/tag-node head))
-                                   (stable-collection-callable? ctx 'clojure.core/get))
-                              [a b])]
+    (let [[source key-node] (single-map-read ctx node)]
       (when-let [pair (and source (stable-dictionary-pair ctx source key-node))]
         [(-> ctx
              (update-in [:locals (:val source)] #(t/remove-nil (:env ctx) %))
@@ -2932,18 +2960,26 @@
       (= t/nil-t marker) (some-> (some-contexts ctx source) rseq vec)
       (keyword? (:val marker)) (equality-contexts ctx source (:val marker)))))
 
+(defn- sequence-size-parts [member]
+  ;; A non-seqable alternative throws before either branch can execute.
+  (if (guards/non-seqable-input? member)
+    [nil nil]
+    (guards/count-parts 0 member)))
+
 (defn- emptiness-contexts [ctx node some?]
   (let [[source & extra] (rest (:children node))]
     (when (and source (empty? extra))
       (case (builtin-head ctx node)
-        seq (some-> (size-contexts ctx source #(guards/count-parts 0 %) 0) rseq vec)
-        not-empty (when (stable-collection-callable? ctx 'clojure.core/not-empty)
-                    (some-> (size-contexts ctx source #(guards/count-parts 0 %) 0) rseq vec))
+        seq (when (stable-collection-callable? ctx 'clojure.core/seq)
+              (some-> (size-contexts ctx source sequence-size-parts 0) rseq vec))
+        not-empty (when (and (stable-collection-callable? ctx 'clojure.core/not-empty)
+                             (stable-collection-callable? ctx 'clojure.core/seq))
+                    (some-> (size-contexts ctx source sequence-size-parts 0) rseq vec))
         (next nnext) (tail-contexts ctx node)
         peek (peek-contexts ctx node)
         empty? (when (and (not some?) (stable-empty-test? ctx)
                           (= 'clojure.core/empty? (guard-symbol ctx (first (:children node)))))
-                 (size-contexts ctx source #(guards/count-parts 0 %) 0))
+                 (size-contexts ctx source sequence-size-parts 0))
         nil))))
 
 (defn- local-nil-equality-contexts [ctx a b]
@@ -3659,6 +3695,16 @@
                    (cond-> outputs
                      (not= t/never value) (conj (if tag (conform/tagged-entry tag value) value))))))))))
 
+(defn- exclude-case-label [ctx branches test a b literal-a literal-b]
+  (let [[arg value] (if literal-b [a (:val literal-b)] [b (:val literal-a)])]
+    (if-let [id (and (second branches) (or (string? value) (keyword? value))
+                     (not (:guards-disabled? ctx)) (not (:enclosing-source-class ctx))
+                     (not (env/tag-node arg)) (stable-proof-head ctx test)
+                     (stable-collection-callable? ctx 'clojure.core/=)
+                     (get (:binding-ids ctx) (plain-local ctx arg)))]
+      (update-in branches [1 ::excluded-case-labels id] (fnil conj #{}) value)
+      branches)))
+
 (defn- narrow-test [ctx test h]
   (let [env (:env ctx)
         [a b :as args] (vec (rest (:children test)))
@@ -3789,7 +3835,10 @@
                                (named-keyword-contexts ctx b a)
                                (matching-tag-contexts ctx a b)
                                (matching-tag-contexts ctx b a)))
-                         [ctx ctx])]
+                         [ctx ctx])
+            branches (if (and stable-comparison? (or literal-a literal-b))
+                       (exclude-case-label ctx branches test a b literal-a literal-b)
+                       branches)]
         (if (= '= h)
           (if (and stable-comparison? (::loop-index-limits ctx))
             (sentinel-equality-contexts ctx a b branches)
@@ -7853,7 +7902,8 @@
         (when (and index (= :sym (:op test)) (empty? (:directives test)) (not (env/tag-node test))
                    (= 1 (get (frequencies (env/parameter-bindings params)) param))
                    (<= 2 (count clauses) 65) (plain-conditional-return? form))
-          {:form form :index index :results (volatile! {}) :default (volatile! nil)})))))
+          {:form form :index index :results (volatile! {}) :default (volatile! nil)
+           :has-default? (odd? (count clauses))})))))
 
 (defn- delegated-return [ctx sym bodies arities index]
   ;; Follow only a plain tail call to another fixed arity of the same
@@ -8048,6 +8098,7 @@
                                       projection (assoc :deferred-call projection)
                                       (and capture (seq @(:results capture)))
                                       (assoc :deferred-call {:op :literal-case :index (:index capture)
+                                                             :has-default? (:has-default? capture)
                                                              :results @(:results capture) :default @(:default capture)
                                                              :fallback (:ret a)})
                                       guarded-result (assoc :deferred-call (assoc guarded-result :fallback (:ret a))))))))
@@ -15980,11 +16031,6 @@
         {:type (apply t/union (map :type steps))
          :optional? (boolean (or (seq absent) (some :optional? steps)))}))))
 
-(defn- stable-get-in-indexing? [ctx]
-  (every? #(stable-collection-callable? ctx %)
-          '[clojure.core/get-in clojure.core/get clojure.core/reduce1
-            clojure.core/seq clojure.core/first clojure.core/next clojure.core/identical?]))
-
 (defn- vector-interval-path-step [ctx members key-type]
   (when-let [interval (jvm-index-interval ctx key-type)]
     (when (and (not-any? :platform members) (stable-get-in-indexing? ctx))
@@ -18105,7 +18151,7 @@
                             (reduced fallback)))))
             source steps)))
 
-(defn- select-case-return [ctx {:keys [results default fallback]} arg]
+(defn- select-case-return [ctx {:keys [results default fallback has-default? index]} arg sites]
   (if (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
     fallback
     (let [input (eff ctx arg)
@@ -18117,7 +18163,15 @@
           types (when (<= 1 (count members) 32) (mapv select members))]
       (if (and types (every? some? types))
         (t/with-assumption (apply t/union types) (t/assumption input))
-        fallback))))
+        (let [id (when (::excluded-case-labels ctx)
+                   (get (:binding-ids ctx) (plain-local ctx (nth sites index nil))))
+              excluded (get (::excluded-case-labels ctx) id)
+              remaining (when (some #(contains? results %) excluded)
+                          (cond-> (vals (apply dissoc results excluded)) has-default? (conj default)))]
+          ;; An opaque arm (including the default) must keep the original union.
+          (if (and (seq remaining) (every? some? remaining))
+            (t/with-assumption (apply t/union remaining) (t/assumption input))
+            fallback))))))
 
 (declare ^:private partition-by-result ^:private shuffle-result ^:private flattened-sequence)
 
@@ -18677,7 +18731,7 @@
                               :nonempty (not-empty-result ctx (or (nth arg-nodes (:index descriptor) nil) node)
                                                           arg operator)))
                           (:fallback descriptor)))
-    :literal-case (select-case-return ctx descriptor (nth args (:index descriptor) nil))
+    :literal-case (select-case-return ctx descriptor (nth args (:index descriptor) nil) arg-nodes)
     :apply (if (and (not (::representative-spread? ctx))
                     (stable-collection-callable? ctx 'clojure.core/apply)
                     (< (::apply-depth ctx 0) 16))
@@ -27399,7 +27453,11 @@
             (if (or (= t/never result) (some #{t/never} arg-types))
               t/never
               (do (when (or (not= :unknown (:t result)) (= before (count @*diags*)))
-                    (doseq [content (distinct contents)] (cell-write! ctx f result content :atom)))
+                    (let [write-ctx (cond-> ctx
+                                      (and (= :vector (:op (first args)))
+                                           (= 'clojure.core/assoc-in (guard-symbol ctx f)))
+                                      (assoc ::atom-assoc-path (first args)))]
+                      (doseq [content (distinct contents)] (cell-write! write-ctx f result content :atom))))
                   (if values? (atom-value-pairs contents nil) current))))
           (do (infer ctx f)
               (cond (or (= t/never ty) (some #{t/never} arg-types)) t/never

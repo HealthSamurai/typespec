@@ -4036,3 +4036,40 @@
       (let [ds (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
         (is (= [14 16 18 20 24 26] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds)))
             (pr-str ds))))))
+
+(deftest single-step-get-in-guards
+  (let [file (parse/parse-string "reads.clj" "(ns reads (:require [clojure.spec.alpha :as s]))
+(s/def ::counts (s/map-of keyword? (s/nilable int?)))
+(s/def ::id keyword?)
+(s/def ::row (s/keys :req-un [::id]))
+(defn hit {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (some? (get-in m [k])) (inc (get m k)) 0))
+(defn via-call {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (get-in m [k] nil) (inc (m k)) 0))
+(defn via-get {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if-some [v (get m k nil)] (+ v (get-in m [k])) 0))
+(defn via-default {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (nil? (m k nil)) 0 (inc (get-in m [k]))))
+(defn field {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (some? (get-in m [(get-in row [:id])])) (inc (m (:id row))) 0))
+(defn fallback {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (if (some? (get-in m [k] false)) (inc (m k)) 0))
+(defn other {:t/sig '[::counts keyword? keyword? :-> int?]} [m k j]
+  (if (get-in m [k]) (inc (get m j)) 0))
+(defn flags {:t/sig '[(s/map-of keyword? (s/nilable boolean?)) keyword? :-> any?]} [m k]
+  (if (some? (get-in m [k])) (if (m k) 1 (inc \"reachable\")) 0))
+(defn shadow {:t/sig '[::counts keyword? :-> int?]} [m k]
+  (let [get-in (constantly true)] (if (get-in m [k]) (inc (m k)) 0)))")]
+    (doseq [strict? [false true]]
+      (let [ds (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [16 18 20 22] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds)))
+            (pr-str ds))))))
+
+(deftest keyword-reads-on-mixed-jvm-scalar-and-map-results
+  (let [row (map-type {:id (t/lit 1)} {})
+        input (t/union row (t/platform (t/class-type "long") "long")
+                       (t/platform (t/class-type "double") "double")
+                       (t/prim :boolean) (t/prim :string))]
+    (is (= #{(t/lit 1) t/nil-t} (alternatives (infer-type "(:id x)" {'x input}))))
+    (is (= #{(t/lit 1) (t/lit 0)} (alternatives (infer-type "(:id x 0)" {'x input}))))
+    (is (= [1 nil nil nil nil] (mapv :id [{:id 1} 1 1.5 true "x"])))))

@@ -845,7 +845,9 @@
     :nil true
     :lit (let [value (:val leaf)]
            (or (string? value) (boolean? value) (keyword? value) (symbol? value) (char? value) (int? value)))
-    :prim (or (#{:string :boolean :keyword :symbol :char} (:name leaf)) (:fixed-int? leaf) (:int-range leaf))
+    :prim (or (#{:string :boolean :keyword :symbol :char :double} (:name leaf))
+              (:fixed-int? leaf) (:int-range leaf)
+              (and (= :int (:name leaf)) (= :int (t/class->prim (:as leaf)))))
     false))
 
 (defn- keyword-field-split [env leaf key value]

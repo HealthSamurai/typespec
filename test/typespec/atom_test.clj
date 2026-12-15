@@ -390,3 +390,11 @@
     (is (thrown? IllegalStateException (set-validator! cell string?)))
     (is (thrown? ClassCastException (set-validator! cell false)))
     (is (nil? (set-validator! cell nil)))))
+
+(deftest nested-swap-explains-the-missing-entry-field
+  (let [result (checked "(defn update-stats [ids]
+  (let [state (atom (into {} (map (fn [id] [id {:count 0}])) ids))]
+    (swap! state assoc-in [:open :seen] true)))")
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [["TSP2345" "assoc-in at [:open :seen] can leave an atom entry without required key :count"]]
+           (mapv (juxt :code :message) errors)) (pr-str errors))))

@@ -234,13 +234,32 @@ original `namespace` call.
 
 For a persistent map and a stable local key, `(some? (get m k))` proves
 that `(m k)` and `(get-in m [k])` return a non-nil value in the true
-branch. That value can still be `false`. A fallback in the test, as in
-`(some? (get m k 0))`, does not prove the key exists.
+branch. That value can still be `false`. A single-step test such as
+`(some? (get-in m [k]))` works the same way. An explicit nil default
+keeps this guarantee. A non-nil default in `(some? (get m k 0))` can
+make the test succeed even when the key is absent.
 
 The key can also be a keyword field of a persistent map. For example,
 after `(contains? m (:id row))`, the lookup `(m (get row :id) :missing)`
 cannot select the fallback. The stored value may still be nil. Rebinding
 `row` or calling an arbitrary function to compute the key loses this guarantee.
+
+For a function whose body is a literal `case`, an earlier comparison
+can rule out a returned function with a different arity. For example,
+if `(choose op)` selects a binary function only for `:two`, then
+`(when-not (= op :two) ((choose op) x))` checks the remaining arms,
+including any default. Rebinding `op` loses the exclusion.
+
+When a decoder can return either a vector or a scalar, check the shape
+before calling a sequence function. A successful `empty?` call rules out
+non-seqable inputs in both branches. The call itself can still throw.
+
+```clojure
+(let [errors (decode result)]
+  (if (vector? errors)
+    (count errors)
+    (throw (ex-info "Expected a vector of errors" {}))))
+```
 
 In strict nil mode, a related location can point to a type hint such as `^String` on a parameter. A class hint alone allows nil. [Destructuring](../features/F113-destructuring.md)
 

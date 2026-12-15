@@ -14685,6 +14685,10 @@
                   [leaf rebuild]))
         leaves (if subject (map first paths) (mapcat expand-boolean (t/members env (eff ctx tty))))
         closed? (and literal-labels? (seq leaves) (every? #(case-tag-type? int-mode? %) leaves))
+        ;; A Malli default still accepts other strings. It cannot compete
+        ;; with an explicit branch, and it never closes the domain.
+        fallback? (and (not closed?) (seq paths) (every? #(string? (:val %)) labels)
+                       (every? #(or (::t/excluded-strings %) (case-tag-type? false %)) leaves))
         variants (when closed? paths)
         members (distinct leaves)
         handled (set (map :val labels))
@@ -14692,7 +14696,13 @@
         local (plain-local ctx test)
         infer-variant (fn [base labels branch]
                         (if-let [branch-ctx (cond
-                                             (or (nil? base) (not closed?)) base
+                                             (nil? base) nil
+                                             fallback?
+                                             (refine-alternatives base subject paths
+                                                                  #(if-let [excluded (::t/excluded-strings %)]
+                                                                     (when-not (every? excluded labels) %)
+                                                                     (when (contains? labels (:val %)) %)))
+                                             (not closed?) base
                                              variants (refine-alternatives base subject variants
                                                                            #(when (contains? labels (:val %)) %))
                                              (some #(contains? labels (:val %)) members) base)]

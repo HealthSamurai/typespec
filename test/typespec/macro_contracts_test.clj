@@ -1420,6 +1420,37 @@
            (mapv (juxt :file (comp :row :pos) :code) issues))
         (pr-str issues))))
 
+(deftest malli-string-dispatch-keeps-known-tags-out-of-the-default
+  (let [source "(ns typed-events (:require [malli.core :as mc] [malli.experimental :as mu]))
+(mu/defn greet [x :- [:map [:type [:= \"greet\"]] [:name :string]]] (:name x))
+(mu/defn add [x :- [:map [:type [:= \"add\"]] [:amount :int]]] (inc (:amount x)))
+(mu/defn handle [body :- [:multi {:dispatch :type}
+                           [\"greet\" [:map [:type :string] [:name :string]]]
+                           [\"add\" [:map [:type :string] [:amount :int]]]
+                           [::mc/default [:map {:closed true} [:type :string]]]]]
+  (case (:type body) \"greet\" (greet body) \"add\" (add body) nil)
+  (if (= (:type body) \"greet\") (greet body) nil)
+  (case (:type body) \"greet\" (add body) \"other\" (greet body) nil))
+(handle {:type \"other\"})
+(handle {:type \"greet\"})
+(handle {:type \"add\" :amount 1})
+(mu/defn fallback [event :- [:multi {:dispatch :type}
+                            [\"greet\" [:map [:name :string]]]
+                            [::mc/default [:map [:type :string] [:count :int]]]]]
+  (case (:type event)
+    \"greet\" (greet event)
+    (inc (:count event))))
+(fallback {:type \"other\" :count 3})
+(fallback {:type \"greet\" :count 3})
+(fallback {:type \"greet\" :name \"Alex\"})"
+        issues (:diagnostics
+                (check/check-files [(parse/parse-string "typed_events.clj" source)]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [[10 "TSP2741"] [10 "TSP2741"] [12 "TSP2345"] [21 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest malli-keyword-dispatch-checks-implicit-map-tags
   (let [api (parse/parse-string "api.clj"
               "(ns api (:require [malli.experimental :as m]))

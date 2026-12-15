@@ -3426,6 +3426,68 @@
       (when (and (= :map-of (:t index)) (not (length/constrained? index)))
         (vary-meta (assoc (parse-keys ctx form fields) :map-index index) assoc ::keyword-tail true)))))
 
+(defn- parse-spec-call [ctx form op p fail]
+  (case op
+    :s/nilable (if (= 2 (count form))
+                 (vary-meta (union (p (second form)) nil-t) assoc ::shape-form 's/nilable)
+                 (fail))
+    :s/or (let [clauses (rest form)
+                tags (vec (take-nth 2 clauses))]
+            (if (and (even? (count clauses)) (every? keyword? tags))
+              (vary-meta (apply union (map p (take-nth 2 (next clauses))))
+                         assoc ::shape-form 's/or ::spec-tags tags)
+              (fail)))
+    :s/and (let [operands (next form)
+                 counted (when (:spec? ctx) (count-range-spec ctx operands #{}))
+                 {:keys [type exact?]} (cond
+                                         (empty? operands) {:type any :exact? true}
+                                         counted {:type counted :exact? true}
+                                         (:spec? ctx) (spec-conjunction ctx operands)
+                                         :else {:type (p (first operands)) :exact? (empty? (next operands))})
+                 nonempty (when (and (not counted) (:spec? ctx) (= 2 (count operands))
+                                      (#{'seq 'not-empty} (core-name ctx (second operands)))
+                                      (emptiness-preserving-spec? ctx (first operands)))
+                            (nonempty-collection-type type))
+                 model (vary-meta (or nonempty type) assoc ::shape-form (first form))]
+             (if (or exact? nonempty)
+               model
+               (unchecked-spec ctx form :unmodeled-conjunction model)))
+    :s/spec (if-let [inner (wrapped-spec-form :s/spec form)]
+              (or (packed-regex-type ctx form) (p inner))
+              (fail))
+    :s/nonconforming (if (= 2 (count form))
+                       (or (packed-regex-type ctx form) (p (second form)))
+                       (fail))
+    :s/with-gen (if (= 3 (count form)) (p (second form)) (fail))
+    :s/int-in (or (int-range-spec-type ctx form) (fail))
+    :s/keys (if-let [options (spec-keys-options (rest form))] (parse-keys ctx form options) (fail))
+    :s/merge {:t :merge :types (mapv p (rest form))}
+    (:s/coll-of :s/every) (if-let [options (when (next form) (spec-option-map (drop 2 form)))]
+                           (collection-type ctx form (second form) options)
+                           (fail))
+    :s/every-kv (if-let [options (when (nnext form) (spec-option-map (drop 3 form)))]
+                  (let [[_ key value] form]
+                    (collection-type ctx form (list 'clojure.spec.alpha/tuple key value) options))
+                  (fail))
+    :s/map-of (if-let [options (when (nnext form) (spec-option-map (drop 3 form)))]
+                (map-of-type ctx form options)
+                (fail))
+    :s/tuple (if (or (next form) (not (:spec? ctx)))
+               (tuple-contract (mapv p (rest form)))
+               (fail))
+    :s/conformer (if (<= 2 (count form) 3)
+                   (unchecked-spec ctx form :spec-conformer (fail))
+                   (fail))
+    :s/fspec (if-let [{:keys [args ret] relation :fn} (when-not (:inside-all ctx) (spec-option-map (rest form)))]
+               (let [r (if ret (p ret) unknown)
+                     arities (spec-args->arities ctx args r)
+                     type (with-meta {:t :fn :arities arities :ret r} (meta arities))]
+                 (if (some? relation)
+                   (unchecked-spec ctx relation :spec-function-relation type)
+                   type))
+               (fail))
+    (or (callable-predicate-type ctx form) (fail))))
+
 (defn parse-type
   "Reads a type form (plain data). ctx: {:aliases :imports :fail (fn [form])}."
   [ctx form]
@@ -3453,107 +3515,50 @@
                        (and (:inside-all ctx) (some #{'&} form)) (fail)
                        :else (parse-sig ctx form))
       (seq? form)
-      (case (type-form-op ctx (first form))
-        :t/all (parse-all ctx form)
-        :t/atom (if (= 2 (count form)) {:t :atom :of (p (second form))} (fail))
-        :t/volatile (if (= 2 (count form)) {:t :volatile :of (p (second form))} (fail))
-        :t/validated (let [[_ spec & extra] form]
-                       (if (and (not (:spec? ctx)) (empty? extra) (qualified-keyword? spec)
-                                (contains? (:validated-specs ctx) spec))
-                         (validated-type spec)
+      (let [op (type-form-op ctx (first form))]
+        (case op
+          :t/all (parse-all ctx form)
+          :t/atom (if (= 2 (count form)) {:t :atom :of (p (second form))} (fail))
+          :t/volatile (if (= 2 (count form)) {:t :volatile :of (p (second form))} (fail))
+          :t/validated (let [[_ spec & extra] form]
+                         (if (and (not (:spec? ctx)) (empty? extra) (qualified-keyword? spec)
+                                  (contains? (:validated-specs ctx) spec))
+                           (validated-type spec)
+                           (fail)))
+          :t/brand (if (and (true? (:brands ctx)) (not (:spec? ctx))
+                            (= 3 (count form)) (qualified-keyword? (nth form 2)))
+                     (let [base (p (second form))]
+                       (if (scalar-brand-base? base)
+                         (with-meta {:t :brand :base base :id (nth form 2)}
+                           (select-keys (meta form) [:typespec/pos]))
                          (fail)))
-        :t/brand (if (and (true? (:brands ctx)) (not (:spec? ctx))
-                          (= 3 (count form)) (qualified-keyword? (nth form 2)))
-                   (let [base (p (second form))]
-                     (if (scalar-brand-base? base)
-                       (with-meta {:t :brand :base base :id (nth form 2)}
-                         (select-keys (meta form) [:typespec/pos]))
-                       (fail)))
-                   (fail))
-        :quote (let [value (second form)]
-                 (if (set? value)
-                   (or (parse-literal-set ctx value true) (fail))
-                   (p value)))
-        :s/nilable (if (= 2 (count form))
-                     (vary-meta (union (p (second form)) nil-t) assoc ::shape-form 's/nilable)
                      (fail))
-        :s/or (let [clauses (rest form)
-                    tags (vec (take-nth 2 clauses))]
-                (if (and (even? (count clauses)) (every? keyword? tags))
-                  (vary-meta (apply union (map p (take-nth 2 (next clauses))))
-                             assoc ::shape-form 's/or ::spec-tags tags)
-                  (fail)))
-        :t/or (vary-meta (apply union (map p (rest form))) assoc ::shape-form 't/or)
-        :s/and (let [operands (next form)
-                     counted (when (:spec? ctx) (count-range-spec ctx operands #{}))
-                     {:keys [type exact?]} (cond
-                                             (empty? operands) {:type any :exact? true}
-                                             counted {:type counted :exact? true}
-                                             (:spec? ctx) (spec-conjunction ctx operands)
-                                             :else {:type (p (first operands)) :exact? (empty? (next operands))})
-                     nonempty (when (and (not counted) (:spec? ctx) (= 2 (count operands))
-                                          (#{'seq 'not-empty} (core-name ctx (second operands)))
-                                          (emptiness-preserving-spec? ctx (first operands)))
-                                (nonempty-collection-type type))
-                     model (vary-meta (or nonempty type) assoc ::shape-form (first form))]
-                 (if (or exact? nonempty)
-                   model
-                   (unchecked-spec ctx form :unmodeled-conjunction model)))
-        :t/and (vary-meta (p (second form)) assoc ::shape-form (first form) ::unchecked-contract true)
-        :s/spec (if-let [inner (wrapped-spec-form :s/spec form)]
-                  (or (packed-regex-type ctx form) (p inner))
-                  (fail))
-        :s/nonconforming (if (= 2 (count form))
-                           (or (packed-regex-type ctx form) (p (second form)))
-                           (fail))
-        :s/with-gen (if (= 3 (count form)) (p (second form)) (fail))
-        :s/int-in (or (int-range-spec-type ctx form) (fail))
-        :s/keys (if-let [options (spec-keys-options (rest form))] (parse-keys ctx form options) (fail))
-        :t/keys (or (when-not (:spec? ctx) (parse-keyword-tail ctx form)) (fail))
-        :t/keys-str (or (when-not (:spec? ctx) (parse-string-keys p form)) (fail))
-        :s/merge {:t :merge :types (mapv p (rest form))}
-        (:s/coll-of :s/every) (if-let [options (when (next form) (spec-option-map (drop 2 form)))]
-                               (collection-type ctx form (second form) options)
-                               (fail))
-        :s/every-kv (if-let [options (when (nnext form) (spec-option-map (drop 3 form)))]
-                      (let [[_ key value] form]
-                        (collection-type ctx form (list 'clojure.spec.alpha/tuple key value) options))
-                      (fail))
-        :s/map-of (if-let [options (when (nnext form) (spec-option-map (drop 3 form)))]
-                    (map-of-type ctx form options)
-                    (fail))
-        :s/tuple (if (or (next form) (not (:spec? ctx)))
-                   (tuple-contract (mapv p (rest form)))
-                   (fail))
-        :s/conformer (if (<= 2 (count form) 3)
-                       (unchecked-spec ctx form :spec-conformer (fail))
-                       (fail))
-        :s/fspec (if-let [{:keys [args ret] relation :fn} (when-not (:inside-all ctx) (spec-option-map (rest form)))]
-                   (let [r (if ret (p ret) unknown)
-                         arities (spec-args->arities ctx args r)
-                         type (with-meta {:t :fn :arities arities :ret r} (meta arities))]
-                     (if (some? relation)
-                       (unchecked-spec ctx relation :spec-function-relation type)
-                       type))
-                   (fail))
-        :t/fn (if (:inside-all ctx)
-                (if (and (= 2 (count form)) (vector? (second form))) (p (second form)) (fail))
-                (parse-sig ctx (second form)))
-        (:fn* :fn) (or (predicate-spec-type ctx form) (fail))
-        :partial (or (partial-instance-type ctx form) (fail))
-        :t/class (or (parse-java-class-type ctx form) (fail))
-        (:t/pick :t/omit :t/partial :t/keys-of :t/get :t/exact)
-        (if (:operator-error ctx) (parse-operator ctx (first form) form) (fail))
-        :t/template (if (:operator-error ctx) (parse-template ctx form) (fail))
-        :t/map-fields (if (:operator-error ctx) (parse-map-fields ctx form) (fail))
-        (:t/if-sub :t/element-of :t/return-of)
-        (if (:operator-error ctx) (parse-conditional-operator ctx (first form) form) (fail))
-        :t/direct-protocol (or (parse-direct-protocol ctx form) (fail))
-        (:t/associated :t/associated-source) (if (:operator-error ctx)
-                                              (parse-associated ctx (type-form-op ctx (first form)) form)
-                                              (fail))
-        (:t/row-assoc :t/row-dissoc) (if (:operator-error ctx)
-                                     (parse-row-edit ctx (type-form-op ctx (first form)) form)
-                                     (fail))
-        (or (callable-predicate-type ctx form) (fail)))
+          :quote (let [value (second form)]
+                   (if (set? value)
+                     (or (parse-literal-set ctx value true) (fail))
+                     (p value)))
+          :t/or (vary-meta (apply union (map p (rest form))) assoc ::shape-form 't/or)
+          :t/and (vary-meta (p (second form)) assoc ::shape-form (first form) ::unchecked-contract true)
+          :t/keys (or (when-not (:spec? ctx) (parse-keyword-tail ctx form)) (fail))
+          :t/keys-str (or (when-not (:spec? ctx) (parse-string-keys p form)) (fail))
+          :t/fn (if (:inside-all ctx)
+                  (if (and (= 2 (count form)) (vector? (second form))) (p (second form)) (fail))
+                  (parse-sig ctx (second form)))
+          (:fn* :fn) (or (predicate-spec-type ctx form) (fail))
+          :partial (or (partial-instance-type ctx form) (fail))
+          :t/class (or (parse-java-class-type ctx form) (fail))
+          (:t/pick :t/omit :t/partial :t/keys-of :t/get :t/exact)
+          (if (:operator-error ctx) (parse-operator ctx (first form) form) (fail))
+          :t/template (if (:operator-error ctx) (parse-template ctx form) (fail))
+          :t/map-fields (if (:operator-error ctx) (parse-map-fields ctx form) (fail))
+          (:t/if-sub :t/element-of :t/return-of)
+          (if (:operator-error ctx) (parse-conditional-operator ctx (first form) form) (fail))
+          :t/direct-protocol (or (parse-direct-protocol ctx form) (fail))
+          (:t/associated :t/associated-source) (if (:operator-error ctx)
+                                                (parse-associated ctx op form)
+                                                (fail))
+          (:t/row-assoc :t/row-dissoc) (if (:operator-error ctx)
+                                       (parse-row-edit ctx op form)
+                                       (fail))
+          (parse-spec-call ctx form op p fail)))
       :else (fail))))

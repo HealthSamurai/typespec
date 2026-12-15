@@ -11,10 +11,8 @@ public final class MethodSizes {
             "typespec/check$apply_transducer.class",
             "typespec/check$check_files_with_class_resolutions.class",
             "typespec/check$narrow_test.class",
-            "typespec/check$run_deferred_call.class",
             "typespec/main$check_project_STAR_.class",
-            "typespec/syntax$def_fixed_map.class",
-            "typespec/types$parse_type.class");
+            "typespec/syntax$def_fixed_map.class");
 
     public static void main(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("Expected a Typespec JAR");

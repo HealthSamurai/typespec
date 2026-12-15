@@ -18,6 +18,7 @@ import time
 WALL_PHASES = ("discovery", "inputs", "environment", "contracts", "macro-contracts",
                "macro-preparation", "cache", "guards", "private-inputs", "multimethods",
                "bodies", "effects", "diagnostics", "output", "other")
+ANALYSIS_PHASES = ("assignability", "narrowing", "return-inference", "callback-inference", "java-overloads")
 WORKER_PHASES = ("read-decode", "parse", "return-wait")
 
 
@@ -41,16 +42,18 @@ def phase_metrics(stream):
         result["wall-ms"] = wall
         if isinstance(data.get("worker-ms"), dict):
             result["worker-ms"] = numbers(data["worker-ms"], WORKER_PHASES)
+        if isinstance(data.get("analysis-ms"), dict):
+            result["analysis-ms"] = numbers(data["analysis-ms"], ANALYSIS_PHASES)
         return result
     raise ValueError("Missing extended diagnostics")
 
 
-def compare_phases(runs):
-    """Rank wall-time changes. A phase absent from one run is not a zero."""
-    common = set.intersection(*(set(run["phases"]["wall-ms"]) for run in runs))
+def compare_phases(runs, group="wall-ms"):
+    """Rank timing changes. A metric absent from one run is not a zero."""
+    common = set.intersection(*(set(run["phases"].get(group, {})) for run in runs))
     changes = []
     for phase in sorted(common):
-        a, b = (median(run["phases"]["wall-ms"][phase] for run in runs
+        a, b = (median(run["phases"][group][phase] for run in runs
                        if run["variant"] == variant) for variant in "AB")
         changes.append(dict(phase=phase, a_ms=round(a, 3), b_ms=round(b, 3),
                             delta_ms=round(b - a, 3)))
@@ -141,6 +144,9 @@ def main():
         results["runs"].append(dict(variant=variant, matches_first=observed == reference, **metrics))
     if args.extended_diagnostics:
         results["wall_changes"] = compare_phases(results["runs"])
+        analysis = compare_phases(results["runs"], "analysis-ms")
+        if analysis:
+            results["analysis_changes"] = analysis
     print(json.dumps(results, indent=2, sort_keys=True))
     return 0 if all(r["matches_first"] for r in results["runs"]) else 1
 

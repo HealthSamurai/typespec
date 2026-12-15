@@ -948,7 +948,7 @@
           (str "assoc-in at " (parse/unparse path)
                " can leave an atom entry without required key " (show-map-key missing)))))))
 
-(defn- raw-problems
+(defn- raw-problems*
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
   (let [env (:env ctx) actual (eff ctx actual)
@@ -994,6 +994,9 @@
                                     (atom-entry-mismatch env path actual expected))
                                   (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected)))]
              note (conj {:related [note]}))])))))
+
+(defn- raw-problems [ctx node actual expected]
+  (timings/measured :assignability (raw-problems* ctx node actual expected)))
 
 (defn- origins-at [origins path]
   (seq (keep (fn [[prefix origin]] (when (= prefix path) origin)) origins)))
@@ -4081,7 +4084,7 @@
                :proof (if (= :trusted (:mode summary)) :trusted :checked)}
         summary (assoc :dependency (str head))))))
 
-(defn- narrow
+(defn- narrow*
   "Truth and falsity contexts. A nil context denotes an unreachable path."
   [ctx test]
   (let [prior (::test-evidence ctx)
@@ -4110,6 +4113,9 @@
     (if (or prior (::test-evidence ctx))
       (mapv #(when % (if prior (assoc % ::test-evidence prior) (dissoc % ::test-evidence))) branches)
       branches)))
+
+(defn- narrow [ctx test]
+  (timings/measured :narrowing (narrow* ctx test)))
 
 (declare ^:private java-success-context)
 
@@ -7536,7 +7542,7 @@
             result (binding [*return-events* events *batch-returns* nil
                              guards/*proof-reads* proofs t/*display-namespaces* display-namespaces
                              *nested-definition* definition?]
-                     (compute ctx))]
+                     (timings/measured :return-inference (compute ctx)))]
         (when *return-events* (.addAll ^java.util.ArrayList *return-events* events))
         ;; The enclosing cache entry must validate observations made by
         ;; nested inferences as well as observations made by its own body.
@@ -7600,7 +7606,7 @@
    (if (or (not (::parallel-bodies (:opts ctx))) *types* *case-observations*
            *var-uses* coverage/*state* t/*inconclusive*
            (and *nested-definition* @*nested-definition*))
-     (compute ctx)
+     (timings/measured :return-inference (compute ctx))
      (let [opts (:opts ctx)
            mode [(boolean (:strict opts)) (::strict-scope opts) (::transitive-strict opts)
                  *ordered-reduction* t/*strict-shapes*]]
@@ -9229,7 +9235,7 @@
           (vary-meta assoc ::callback-arity-error
                      [(count (:params (first targets))) (count (:params (first shapes)))]))))))
 
-(defn- infer-callback [ctx node expected & [options]]
+(defn- infer-callback* [ctx node expected options]
   (let [[prepared-node prepared-bodies] (::callback-bodies ctx)
         [lookup-callback collection-binding parameter-index evidence] (::callback-lookup-input ctx)
         [reducer padded-plan] (::padded-reducer ctx)
@@ -9274,6 +9280,9 @@
                     {:op :memfn :owner (env/hint-class (:file ctx) (env/tag-node receiver))
                      :method (munge (name method))})
           shape)))))
+
+(defn- infer-callback [ctx node expected & [options]]
+  (timings/measured :callback-inference (infer-callback* ctx node expected options)))
 
 (defn- infer-fn [ctx node arg-types]
   (infer-callback ctx node (when arg-types (direct-callback-context (vec arg-types) false))))
@@ -11456,7 +11465,7 @@
           (when (empty? others) [exact])
           (resolved-reference-signatures inputs signatures))))))
 
-(defn- checked-java-overloads [ctx node label arg-nodes arg-types candidates]
+(defn- checked-java-overloads* [ctx node label arg-nodes arg-types candidates]
   ;; Clojure calls the JVM descriptor directly, with one array argument for varargs.
   (let [fits (filterv #(= (count arg-nodes) (count (:params %))) candidates)]
     (if (empty? fits)
@@ -11486,6 +11495,9 @@
             :else
             (do (report-java-argument-mismatch! argument-ctx node label arg-nodes arg-types considered)
                 considered)))))))
+
+(defn- checked-java-overloads [ctx node label arg-nodes arg-types candidates]
+  (timings/measured :java-overloads (checked-java-overloads* ctx node label arg-nodes arg-types candidates)))
 
 (defn- java-parameter-tags [member]
   (let [tags (some #(case (:op %)

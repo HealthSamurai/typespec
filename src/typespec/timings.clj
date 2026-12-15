@@ -35,7 +35,46 @@
 
 (defn- ms [nanos] (/ (Math/round (/ (double nanos) 1000.0)) 1000.0))
 
-(defn- report [data total]
+;; Each worker owns one clock. Charge a nested check to its innermost
+;; category, including recursive calls, then resume the caller's clock.
+(def ^:private checks
+  [:assignability :narrowing :java-overloads :return-inference :callback-inference])
+
+(def ^:dynamic *check-clocks* nil)
+
+(defn- check-clocks [workers]
+  (ThreadLocal/withInitial
+   (reify java.util.function.Supplier
+     (get [_]
+       ;; Slot 0 stores the active category, slot 1 the last transition.
+       (let [clock (long-array (+ 2 (count checks)))]
+         (swap! workers conj clock)
+         clock)))))
+
+(defn switch-check! ^long [^longs clock ^long category ^long now]
+  (let [previous (aget clock 0)]
+    (when (pos? previous)
+      (aset clock previous (+ (aget clock previous) (- now (aget clock 1)))))
+    (aset clock 0 category)
+    (aset clock 1 now)
+    previous))
+
+(defmacro measured [key expression]
+  (let [index (.indexOf ^java.util.List checks key)]
+    (when (neg? index)
+      (throw (IllegalArgumentException. (str "Unknown check " key))))
+    `(if-let [^ThreadLocal clocks# *check-clocks*]
+       (let [clock# (.get clocks#)
+             previous# (switch-check! clock# ~(+ index 2) (System/nanoTime))]
+         (try ~expression (finally (switch-check! clock# previous# (System/nanoTime)))))
+       ~expression)))
+
+(defn- check-totals [workers]
+  (into {} (map-indexed (fn [i key]
+                          [key (ms (reduce + 0 (map #(aget ^longs % (+ i 2)) workers)))])
+                        checks)))
+
+(defn- report [data total workers]
   (let [wall (into {} (for [[k _] phases] [k (get data k 0)]))
         other (- total (reduce + (vals wall)))
         heap (.getHeapMemoryUsage (ManagementFactory/getMemoryMXBean))]
@@ -44,10 +83,11 @@
      :wall-ms (update-vals (assoc wall :other other) ms)
      :worker-ms (update-vals (merge {:read-decode 0 :parse 0 :return-wait 0}
                                     (select-keys data [:read-decode :parse :return-wait])) ms)
+     :analysis-ms (check-totals workers)
      :heap-used-mib (quot (.getUsed heap) 1048576)
      :total-ms (ms total)}))
 
-(defn- print-report [{:keys [counts wall-ms worker-ms heap-used-mib check-ms total-ms]}]
+(defn- print-report [{:keys [counts wall-ms worker-ms analysis-ms heap-used-mib check-ms total-ms]}]
   (println "Extended diagnostics")
   (doseq [[k n] (sort counts)] (println (format "  %-27s %10d" (name k) n)))
   (println (format "  %-27s %10d MiB" "Heap used at end" heap-used-mib))
@@ -56,14 +96,17 @@
   (println (format "  %-27s %10.3f ms" "Type checking (subtotal)" check-ms))
   (println (format "  %-27s %10.3f ms" "Total check command" total-ms))
   (println "Worker time (overlaps elapsed time)")
-  (doseq [[k n] (sort worker-ms)] (println (format "  %-27s %10.3f ms" (name k) n))))
+  (doseq [[k n] (sort worker-ms)] (println (format "  %-27s %10.3f ms" (name k) n)))
+  (println "Selected checks (worker time, nested checks counted once)")
+  (doseq [[k n] (sort analysis-ms)] (println (format "  %-27s %10.3f ms" (name k) n))))
 
 (defn run [json? check]
-  (binding [*stats* (atom {})]
-    (let [started (System/nanoTime)
-          result (check)
-          stats (report @*stats* (- (System/nanoTime) started))]
-      (binding [*out* *err*]
-        (if json? (println (json/write-str stats)) (print-report stats))
-        (flush))
-      result)))
+  (let [workers (atom [])]
+    (binding [*stats* (atom {}) *check-clocks* (check-clocks workers)]
+      (let [started (System/nanoTime)
+            result (check)
+            stats (report @*stats* (- (System/nanoTime) started) @workers)]
+        (binding [*out* *err*]
+          (if json? (println (json/write-str stats)) (print-report stats))
+          (flush))
+        result))))

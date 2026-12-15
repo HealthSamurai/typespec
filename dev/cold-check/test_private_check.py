@@ -13,9 +13,16 @@ class PhaseMetricsTest(unittest.TestCase):
         self.assertEqual(compare_phases(runs), [
             dict(phase="bodies", a_ms=11, b_ms=5, delta_ms=-6),
             dict(phase="guards", a_ms=1, b_ms=4, delta_ms=3)])
+        for run in runs:
+            run["phases"]["analysis-ms"] = {"assignability": 2 if run["variant"] == "A" else 5}
+        self.assertEqual(compare_phases(runs, "analysis-ms"), [
+            dict(phase="assignability", a_ms=2, b_ms=5, delta_ms=3)])
+        del runs[0]["phases"]["analysis-ms"]
+        self.assertEqual(compare_phases(runs, "analysis-ms"), [])
 
     def test_only_known_numeric_metrics_leave_the_process(self):
         data = {"total-ms": 15.5, "check-ms": 10, "heap-used-mib": 128,
+                "analysis-ms": {"assignability": 5, "private class": 8, "narrowing": "private"},
                 "file": "private.clj", "diagnostics": ["private error"],
                 "wall-ms": {"bodies": 10, "other": 0, "inputs": "private path",
                             "private namespace": 42, "guards": True, "output": -1},
@@ -25,6 +32,7 @@ class PhaseMetricsTest(unittest.TestCase):
                             json.dumps(data).encode() + b'\nprivate log\n')
         self.assertEqual(phase_metrics(stream), {
             "total-ms": 15.5, "check-ms": 10, "heap-used-mib": 128,
+            "analysis-ms": {"assignability": 5},
             "wall-ms": {"bodies": 10, "other": 0}, "worker-ms": {"parse": 4}})
 
     def test_missing_metrics_fail_without_echoing_input(self):

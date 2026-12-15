@@ -237,6 +237,20 @@ JVM or library messages before sharing it.
 bodies and effects. `worker-ms` sums overlapping intervals across threads.
 `heap-used-mib` measures JVM heap in use at the end of the check.
 
+`analysis-ms` shows how much worker time went into selected checks across
+all phases. For example, if a callback checks a Java method argument, the
+argument check temporarily stops the callback timer. Parallel workers can
+accumulate more time than the command takes. These numbers cover only the
+listed operations and overlap with `wall-ms` and `worker-ms`.
+
+| Field | Work measured |
+|---|---|
+| `assignability` | Checking a value against an expected type |
+| `narrowing` | Inferring what a condition proves on each branch |
+| `java-overloads` | Checking Java method and constructor candidates |
+| `return-inference` | Computing function returns on demand, excluding cache hits |
+| `callback-inference` | Inferring callbacks from their calling context |
+
 On Corretto 26, the launcher used about 300 MiB of peak process memory
 to check 965 Metabase files in either nil mode. This includes memory outside
 the Java heap. Project size, classpath and JVM settings affect the result.

@@ -10,7 +10,8 @@
             [typespec.lsp :as lsp]
             [typespec.main :as main]
             [typespec.parse :as parse]
-            [typespec.sarif :as sarif])
+            [typespec.sarif :as sarif]
+            [typespec.timings :as timings])
   (:import [java.io ByteArrayInputStream ByteArrayOutputStream]
            [java.nio.charset StandardCharsets]
            [java.nio.file Files]
@@ -58,6 +59,29 @@
     (is (= ["[" "[1," "[1,null,"] @prefixes))
     (is (= "[1,null,3]" (str out)))))
 
+(deftest nested-analysis-timers-credit-only-the-innermost-check
+  (let [clock (long-array 4)
+        idle (timings/switch-check! clock 2 100)
+        outer (timings/switch-check! clock 3 115)
+        inner (timings/switch-check! clock 3 120)]
+    (timings/switch-check! clock inner 125)
+    (timings/switch-check! clock outer 130)
+    (timings/switch-check! clock idle 140)
+    (is (= [0 140 25 15] (vec clock)))))
+
+(deftest analysis-timers-are-local-to-a-worker-and-restored-on-throw
+  (let [clocks (#'timings/check-clocks (atom []))]
+    (binding [timings/*check-clocks* clocks]
+      (let [^longs clock (.get ^ThreadLocal clocks)]
+        (timings/measured :narrowing
+          (let [active (aget clock 0)
+                other @(future (.get ^ThreadLocal timings/*check-clocks*))]
+            (is (not (identical? clock other)))
+            (is (pos? active))
+            (is (thrown? Exception (timings/measured :assignability (throw (Exception.)))))
+            (is (= active (aget clock 0)))))
+        (is (zero? (aget clock 0)))))))
+
 (deftest extended-diagnostics-stay-out-of-output-and-cache
   (let [root (.toFile (Files/createTempDirectory "typespec-timing" (make-array FileAttribute 0)))
         file (io/file root "src/private_client.clj")
@@ -74,12 +98,15 @@
       (spit file "(ns private-client)\n(defn hidden [] (inc \"private-value\"))")
       (let [[code out err] (run ["--json"] false)
             [status measured stats] (run ["--json" "--extendedDiagnostics"] false)
-            {:keys [counts total-ms wall-ms worker-ms check-ms]} (json/read-str stats :key-fn keyword)]
+            {:keys [counts total-ms wall-ms worker-ms analysis-ms check-ms]} (json/read-str stats :key-fn keyword)]
         (is (= 1 code status))
         (is (= out measured))
         (is (empty? err))
         (is (not (re-find #"private[-_](client|value)|hidden|\.clj" stats)))
         (is (= [1 1 0] (mapv counts [:files :errors :reused-files])))
+        (is (= #{:narrowing :assignability :return-inference :callback-inference :java-overloads}
+               (set (keys analysis-ms))))
+        (is (pos? (:assignability analysis-ms)))
         (is (every? pos? [(:inputs wall-ms) (:environment wall-ms) (:bodies wall-ms)
                           (:parse worker-ms) (:output wall-ms) check-ms total-ms]))
         (is (< (abs (- total-ms (reduce + (vals wall-ms)))) 0.02)))
@@ -96,6 +123,7 @@
         (is (= 0 status))
         (is (not (str/includes? out "Elapsed time")))
         (is (str/includes? err "Type checking (subtotal)"))
+        (is (str/includes? err "Selected checks"))
         (is (not (str/includes? err "private-client"))))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"supported by check"
                             (#'main/dispatch-command {:extended-diagnostics true} "coverage" [])))

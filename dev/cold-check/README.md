@@ -19,6 +19,10 @@ Add `--extended-diagnostics` when both JARs support it. Each run then includes
 `phases` with the check time, total time, end-of-check heap usage and a breakdown
 of wall and worker time. `wall_changes` ranks shared phases by absolute
 change in median wall time. Positive `delta_ms` means B took longer than A.
+When a JAR reports `analysis-ms`, the script includes its selected checker
+timings under `runs[].phases.analysis-ms`. Older JARs can omit this field.
+If both versions report the same checks, `analysis_changes` ranks their
+median worker time changes separately.
 Worker times can overlap. The script exports only known numeric fields from stderr and
 fails if the timing summary is missing. Run `python3 dev/cold-check/test_private_check.py`
 to test the filtering.

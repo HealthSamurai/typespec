@@ -4,13 +4,57 @@ import argparse
 import collections
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import sys
 import tempfile
 import time
+
+
+WALL_PHASES = ("discovery", "inputs", "environment", "contracts", "macro-contracts",
+               "macro-preparation", "cache", "guards", "private-inputs", "multimethods",
+               "bodies", "effects", "diagnostics", "output", "other")
+WORKER_PHASES = ("read-decode", "parse", "return-wait")
+
+
+def phase_metrics(stream):
+    """Extract only known numeric metrics. Libraries can also write JSON to stderr."""
+    def numbers(obj, keys):
+        return {k: obj[k] for k in keys if type(obj.get(k)) in (int, float)
+                and 0 <= obj[k] < math.inf}
+
+    for line in stream:
+        try:
+            data = json.loads(line)
+        except (ValueError, UnicodeError, RecursionError):
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("wall-ms"), dict):
+            continue
+        result = numbers(data, ("total-ms", "check-ms", "heap-used-mib"))
+        wall = numbers(data["wall-ms"], WALL_PHASES)
+        if "total-ms" not in result or not wall:
+            continue
+        result["wall-ms"] = wall
+        if isinstance(data.get("worker-ms"), dict):
+            result["worker-ms"] = numbers(data["worker-ms"], WORKER_PHASES)
+        return result
+    raise ValueError("Missing extended diagnostics")
+
+
+def compare_phases(runs):
+    """Rank wall-time changes. A phase absent from one run is not a zero."""
+    common = set.intersection(*(set(run["phases"]["wall-ms"]) for run in runs))
+    changes = []
+    for phase in sorted(common):
+        a, b = (median(run["phases"]["wall-ms"][phase] for run in runs
+                       if run["variant"] == variant) for variant in "AB")
+        changes.append(dict(phase=phase, a_ms=round(a, 3), b_ms=round(b, 3),
+                            delta_ms=round(b - a, 3)))
+    return sorted(changes, key=lambda row: abs(row["delta_ms"]), reverse=True)
 
 
 def run(java, jar, flags, args):
@@ -25,9 +69,12 @@ def run(java, jar, flags, args):
             cmd.extend(["--config", args.config])
         if args.strict_nil:
             cmd.append("--strict-nil")
-        with tempfile.TemporaryFile() as output:
+        if args.extended_diagnostics:
+            cmd.append("--extended-diagnostics")
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as timings:
             start = time.monotonic()
-            with subprocess.Popen(cmd, stdout=output, stderr=subprocess.DEVNULL) as process:
+            stderr = timings if args.extended_diagnostics else subprocess.DEVNULL
+            with subprocess.Popen(cmd, stdout=output, stderr=stderr) as process:
                 _, status, usage = os.wait4(process.pid, 0)
                 process.returncode = os.waitstatus_to_exitcode(status)
             elapsed = time.monotonic() - start
@@ -35,6 +82,9 @@ def run(java, jar, flags, args):
                 raise ValueError("Check failed")
             output.seek(0)
             report = json.load(output)
+            if args.extended_diagnostics:
+                timings.seek(0)
+                phases = phase_metrics(timings)
         coverage = report["source-coverage"]
         found, read = int(coverage["found"]), int(coverage["read"])
         if coverage["status"] != "complete" or found != read or not read:
@@ -56,6 +106,8 @@ def run(java, jar, flags, args):
                        sub1_jit_bytes=max(compiled, default=None), errors_by_code=dict(errors),
                        errors=sum(i["severity"] == "error" for i in diagnostics),
                        warnings=sum(i["severity"] == "warning" for i in diagnostics))
+        if args.extended_diagnostics:
+            metrics["phases"] = phases
         return metrics, (sorted(coverage["files"]), fingerprint, process.returncode)
 
 
@@ -66,6 +118,8 @@ def main():
     parser.add_argument("--candidate", type=Path, help="Compare two JARs instead of toggling the JIT flag")
     parser.add_argument("--config")
     parser.add_argument("--strict-nil", action="store_true")
+    parser.add_argument("--extended-diagnostics", action="store_true",
+                        help="Include aggregate phase timings from both JARs")
     parser.add_argument("--heap", default="8g", type=lambda s: s.lower())
     args = parser.parse_args()
     if not re.fullmatch("[1-9][0-9]*[mg]", args.heap) or not (sys.platform.startswith("linux") or sys.platform == "darwin"):
@@ -85,6 +139,8 @@ def main():
         if reference is None:
             reference = observed
         results["runs"].append(dict(variant=variant, matches_first=observed == reference, **metrics))
+    if args.extended_diagnostics:
+        results["wall_changes"] = compare_phases(results["runs"])
     print(json.dumps(results, indent=2, sort_keys=True))
     return 0 if all(r["matches_first"] for r in results["runs"]) else 1
 

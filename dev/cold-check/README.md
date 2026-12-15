@@ -15,6 +15,14 @@ Set `TYPESPEC_CLASSPATH` to the project classpath if needed. Use `--heap 8g`
 With no candidate, the B runs use the same JAR with `-XX:-DontCompileHugeMethods`.
 Use this mode only to investigate a suspected JIT regression.
 
+Add `--extended-diagnostics` when both JARs support it. Each run then includes
+`phases` with the check time, total time, end-of-check heap usage and a breakdown
+of wall and worker time. `wall_changes` ranks shared phases by absolute
+change in median wall time. Positive `delta_ms` means B took longer than A.
+Worker times can overlap. The script exports only known numeric fields from stderr and
+fails if the timing summary is missing. Run `python3 dev/cold-check/test_private_check.py`
+to test the filtering.
+
 The script runs four JVMs in ABBA order. It compares the file inventory,
 diagnostics and exit status locally. Its JSON contains aggregate statistics
 and the JAR digests. A false `matches_first` produces exit 1. A missing JIT

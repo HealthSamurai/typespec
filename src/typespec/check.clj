@@ -948,6 +948,18 @@
           (str "assoc-in at " (parse/unparse path)
                " can leave an atom entry without required key " (show-map-key missing)))))))
 
+(defn- local-union-mismatch [ctx node actual expected]
+  ;; Explain only small, decisive unions. Preserve the full type if any
+  ;; alternative is unresolved or if none of the alternatives would work.
+  (when (and (= :union (:t actual)) (= :sym (:op node))
+             (contains? (:locals ctx) (:val node)) (empty? (:directives node))
+             (not (env/tag-node node)) (<= (count (:types actual)) 8))
+    (let [parts (group-by #(:status (t/sub-result (:env ctx) % expected)) (:types actual))
+          rejected (:mismatch parts)]
+      (when (and (seq rejected) (seq (:proved parts)) (empty? (:inconclusive parts)))
+        (str (parse/unparse node) " can be " (show-ref ctx (apply t/union rejected))
+             ", which is not assignable to " (show-ref ctx expected))))))
+
 (defn- raw-problems*
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
@@ -992,6 +1004,7 @@
         (let [note (spec-field-note ctx actual expected result)]
           [(cond-> ["TSP2345" (or (when-let [path (::atom-assoc-path ctx)]
                                     (atom-entry-mismatch env path actual expected))
+                                  (local-union-mismatch ctx node actual expected)
                                   (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected)))]
              note (conj {:related [note]}))])))))
 

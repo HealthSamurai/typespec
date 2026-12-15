@@ -3823,5 +3823,20 @@
 (defn lookup {:t/sig '[pos-int? :-> pos-int?]} [id] id)
 (defn read-id {:t/sig '[(s/nilable (t/or pos-int? string?)) :-> pos-int?]} [id] (lookup id))"
         result (check/check-files [(parse/parse-string "ids.clj" source)] {})]
-    (is (= ["(s/nilable (t/or pos-int? string?)) is not assignable to pos-int?"]
+    (is (= ["id can be (s/nilable string?), which is not assignable to pos-int?"]
            (mapv :message (filter #(= :error (:severity %)) (:diagnostics result)))))))
+
+(deftest union-errors-isolate-incompatible-local-alternatives
+  (let [source "(ns alternatives)
+(defn number-only {:t/sig '[number? :-> number?]} [x] x)
+(defn row {:t/sig '[(t/or int? (s/coll-of boolean? :kind sequential?)) :-> number?]} [bottom]
+  (number-only bottom))
+(defn none {:t/sig '[(t/or keyword? string?) :-> number?]} [x] (number-only x))
+(defn maybe {:t/sig '[(s/nilable int?) :-> number?]} [x] (number-only x))"
+        result (check/check-files [(parse/parse-string "alternatives.clj" source)] {})
+        [mixed all-bad nullable :as issues] (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= ["TSP2345" "TSP2345" "TSP2531"] (mapv :code issues)) (pr-str issues))
+    (is (= "bottom can be (s/coll-of boolean? :kind sequential?), which is not assignable to number?"
+           (:message mixed)))
+    (is (str/starts-with? (:message all-bad) "(t/or "))
+    (is (str/starts-with? (:message nullable) "x may be nil"))))

@@ -8228,10 +8228,16 @@
       (when (= :opt (:status (lookup-key ctx mty k)))
         (str k " is optional in " (t/show (t/remove-nil (:env ctx) mty)))))
     (and (= :list (:op init)) (= :sym (:op (first (:children init)))) (t/nilable? (:env ctx) ty))
-    (if (and (= 'clojure.core/parse-long (stable-proof-head ctx init))
+    (let [operator (stable-proof-head ctx init)]
+      (cond
+        (and (= 'clojure.core/parse-long operator)
              (= :may-overflow (:decimal-text (get (:locals ctx) (plain-local ctx (second (:children init)))))))
-      "parse-long can return nil when the digits exceed the signed 64-bit range"
-      (str (parse/unparse (first (:children init))) " returns " (t/show ty)))))
+        "parse-long can return nil when the digits exceed the signed 64-bit range"
+
+        (#{'clojure.string/index-of 'clojure.string/last-index-of} operator)
+        (str (parse/unparse (first (:children init))) " returns nil when no match is found")
+
+        :else (str (parse/unparse (first (:children init))) " returns " (t/show ty))))))
 
 (def ^:private compiler-tagged-fns '#{str subs name format})
 
@@ -17853,13 +17859,17 @@
               (if (contains? backward-truth false) (t/lit 0) t/never))
      (or (t/assumption forward) (t/assumption backward) (t/assumption (:type target))))))
 
-(defn- string-search-member [search source needle from fallback]
+(defn- string-search-member [operator source needle from fallback]
   (let [text (:val source)
-        value (:val needle)
+        value (or (:val needle) (t/character-value needle))
         offset (:val from)]
     (cond
-      (and (string? text) (string? value) (or (nil? from) (int? offset)))
-      (let [result (if from (search text value offset) (search text value))]
+      (and (= operator 'clojure.string/last-index-of) (int? offset) (neg? (unchecked-int offset)))
+      t/nil-t
+
+      (and (string? text) (or (string? value) (char? value)) (or (nil? from) (int? offset)))
+      (let [search (if (= 'clojure.string/index-of operator) str/index-of str/last-index-of)
+            result (if from (search text value offset) (search text value))]
         (if (nil? result) t/nil-t (t/lit result)))
 
       (or (string? text) (= :string (:name source)))
@@ -17877,10 +17887,9 @@
 (defn- string-search-result [ctx operator args fallback]
   (let [members (mapv #(vec (take 17 (t/members (:env ctx) (eff ctx %)))) args)]
     (if (<= (reduce * (map count members)) 16)
-      (let [[sources needles offsets] members
-            search (if (= 'clojure.string/index-of operator) str/index-of str/last-index-of)]
+      (let [[sources needles offsets] members]
         (apply t/union (for [source sources needle needles from (or offsets [nil])]
-                         (string-search-member search source needle from fallback))))
+                         (string-search-member operator source needle from fallback))))
       fallback)))
 
 (defn- exact-suffix-index [ctx [haystack needle]]
@@ -17896,17 +17905,23 @@
         pair (when (and (seq facts) (= (inc (count args)) (count (:children node)))
                         (= operator (guard-symbol ctx (first (:children node)))))
                (string-search-operands ctx node))
-        without-offset? (= 2 (count args))
+        ;; The JVM implementation narrows the starting position to a signed int.
+        offset (:val (nth args 2 nil))
+        full-search? (or (= 2 (count args))
+                         (and (int? offset)
+                              (if (= 'clojure.string/index-of operator)
+                                (<= (unchecked-int offset) 0)
+                                (= (unchecked-int offset) Integer/MAX_VALUE))))
         result (cond
                  (contains? facts [pair :absent]) t/nil-t
-                 (and without-offset? (= 'clojure.string/index-of operator) (contains? facts [pair :prefix]))
+                 (and full-search? (= 'clojure.string/index-of operator) (contains? facts [pair :prefix]))
                  (t/lit 0)
                  :else
-                 (let [exact (when (and without-offset? (= 'clojure.string/last-index-of operator)
+                 (let [exact (when (and full-search? (= 'clojure.string/last-index-of operator)
                                         (contains? facts [pair :suffix]))
                                (exact-suffix-index ctx args))
                        inferred (or exact (string-search-result ctx operator args fallback))]
-                   (if (and without-offset? (contains? facts [pair :present]))
+                   (if (and full-search? (contains? facts [pair :present]))
                      (t/remove-nil (:env ctx) inferred)
                      inferred)))]
     (t/with-assumption result (some t/assumption args))))

@@ -421,6 +421,41 @@
   (is (= 2 (str/index-of "😀ab" "ab")))
   (is (= 1 (str/index-of "ab" "" 4294967297))))
 
+(deftest string-search-with-characters-and-explicit-offsets
+  (let [file "offsets.clj"
+        source "(ns offsets (:require [clojure.string :as str]))
+(str/index-of \"😀ab\" \\a)
+(str/last-index-of \"aba\" \\a 1)
+(str/index-of \"abb\" \\a 1)
+(defn forward {:t/sig '[string? string? :-> int?]} [s n]
+  (if (str/includes? s n) (str/index-of s n 0) -1))
+(defn wrapped {:t/sig '[string? :-> int?]} [s]
+  (if (str/starts-with? s \"a\") (str/index-of s \\a 4294967296) -1))
+(defn backward {:t/sig '[string? :-> int?]} [s]
+  (if (str/includes? s \"b\") (str/last-index-of s \"b\" 2147483647) -1))
+(defn missed {:t/sig '[string? :-> nil?]} [s]
+  (str/last-index-of s \"a\" -1))
+(defn partial-search {:t/sig '[string? :-> any?]} [s]
+  (when (str/includes? s \"b\") (inc (str/last-index-of s \"b\" 0)))
+  (when (str/includes? s \"b\") (inc (str/index-of s \"b\" 4294967297))))"
+        result (check/check-files [(parse/parse-string file source)] {})]
+    (is (= ["2" "0" "nil?"] (mapv #(main/type-at result file % 1) [2 3 4])))
+    (is (= [[14 "TSP2531"] [15 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result)))))
+
+(deftest missing-string-index-explains-the-nil-path
+  (let [source "(ns missing-index (:require [clojure.string :as text]))
+(defn find-separator {:t/sig '[string? :-> any?]} [s]
+  (let [i (text/index-of s \":\")
+        j (text/last-index-of s \":\")]
+    (pos? i)
+    (inc j)))"
+        result (check/check-files [(parse/parse-string "missing.clj" source)] {})]
+    (is (= ["i may be nil: text/index-of returns nil when no match is found"
+            "j may be nil: text/last-index-of returns nil when no match is found"]
+           (mapv :message (:diagnostics result))))))
+
 (deftest string-search-refinement-respects-replaced-and-shadowed-functions
   (let [file "rebound-search.clj"
         source "(ns rebound-search (:require [clojure.string :as str]))

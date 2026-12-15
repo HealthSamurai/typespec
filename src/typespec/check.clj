@@ -2889,28 +2889,42 @@
   ;; A homogeneous vector describes all elements. Keep evidence for one
   ;; index separate so that reads at other indices retain nullable elements.
   (when (and (= :list (:op node)) (not (:guards-disabled? ctx))
+             (not (:enclosing-source-class ctx))
              (empty? (:directives node)) (not (env/tag-node node)))
-    (let [[head source selector default & extra] (:children node)
-          local (plain-local ctx source)
-          id (get (:binding-ids ctx) local)]
-      (when (and local id (empty? extra) (empty? (:directives head)) (not (env/tag-node head))
-                 (not (env/tag-node source)))
-        (let [operator (guard-symbol ctx head)
-              index (if selector
-                      (when (and (#{'clojure.core/get 'clojure.core/nth} operator)
-                                 (stable-collection-callable? ctx operator)
-                                 (nil-lookup-default? ctx default))
-                        (let [value (stable-selector-value ctx selector)]
-                          (when (and (int? value) (<= 0 value Integer/MAX_VALUE)) value)))
-                      (positional-callback-index ctx head))]
-          (when (and index (every? #(or (= :nil (:t %)) (= :vector (:kind %)))
-                                   (t/members (:env ctx) (get (:locals ctx) local))))
+    (let [[head a b default & extra] (:children node)
+          [source index]
+          (cond
+            (and a (nil? b) (plain-local ctx head))
+            [head (vector-invocation-index ctx head a)]
+
+            (and a (nil? b))
+            [a (positional-callback-index ctx head)]
+
+            (and b (empty? extra) (= 'clojure.core/nth (stable-proof-head ctx node))
+                 (stable-collection-callable? ctx 'clojure.core/nth)
+                 (nil-lookup-default? ctx default))
+            [a (stable-selector-value ctx b)]
+
+            (and b (not (plain-local ctx head)))
+            (when-let [[source selector] (single-map-read ctx node)]
+              [source (stable-selector-value ctx selector)]))
+          local (when (and (int? index) (<= 0 index Integer/MAX_VALUE)
+                           (not (env/tag-node source)))
+                  (plain-local ctx source))]
+      (when-let [id (and local (get (:binding-ids ctx) local))]
+        (let [type (local-type ctx local)]
+          (when (and (not (t/assumption type))
+                     (every? #(or (= :nil (:t %)) (= :vector (:kind %)))
+                             (t/members (:env ctx) type)))
             [id index]))))))
 
 (defn- refine-present-read [ctx node split]
-  (when-let [[hit miss :as branches] (refine-path ctx node split)]
-    (if-let [key (when hit (vector-read-key ctx node))]
-      [(update hit ::non-nil-positions (fnil conj #{}) key) miss]
+  (let [[hit miss :as branches] (refine-path ctx node split)]
+    (if-let [key (when (or hit (nil? branches)) (vector-read-key ctx node))]
+      ;; Direct vector calls and two-argument nth can throw before the
+      ;; branch is entered. Only record what a successful read proves.
+      [(update (or hit ctx) ::non-nil-positions (fnil conj #{}) key)
+       (if branches miss ctx)]
       branches)))
 
 (defn- truth-contexts [ctx node]

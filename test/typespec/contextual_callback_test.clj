@@ -19,6 +19,20 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest successful-vector-reads-prove-the-same-position-only
+  (let [source "(defn invoke {:t/sig '[(s/coll-of (s/nilable fn?) :kind vector?) :-> any?]} [xs]
+  (when (nth xs 0) ((xs 0) 1))
+  (when (xs 0) ((nth xs 0 nil) 1))
+  (when (some? (get-in xs [0])) ((first xs) 1))
+  (when (first xs) ((get-in xs [0]) 1))
+  (when (xs 1) ((first xs) 1))
+  (when (get-in xs [0] true) ((first xs) 1))
+  (when (some? (nth xs 0 identity)) ((xs 0) 1)))"
+        issues (:diagnostics (check-source source))]
+    (is (= [[10 "TSP2531"] [11 "TSP2531"] [12 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest nullable-vector-read-evidence-is-specific-to-binding-and-index
   (let [source "(defn run-at {:t/sig '[(s/coll-of (s/nilable fn?) :kind vector?)
                                  (s/coll-of (s/nilable fn?) :kind vector?) boolean? :-> any?]} [xs ys flag]

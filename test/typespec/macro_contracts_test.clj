@@ -3724,3 +3724,24 @@ api/delayed")
         issues (:diagnostics (check/check-files [file] opts))]
     (is (= [4 6 8] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) issues)))
         (pr-str issues))))
+
+(deftest malli-keyword-default-excludes-explicit-dispatch-values
+  (let [source "(ns events (:require [malli.core :as mc] [malli.experimental :as mu]))
+(mu/defn hello [row :- [:map [:kind [:= :hello]] [:title :string]]] (subs (:title row) 0))
+(mu/defn other [row :- [:map [:count :int]]] (inc (:count row)))
+(mu/defn route [row :- [:multi {:dispatch :kind}
+                        [:hello [:map [:title :string]]]
+                        [::mc/default [:map [:kind :keyword] [:count :int]]]]]
+  (case (:kind row) :hello (hello row) (other row))
+  (when (= :hello (:kind row)) (hello row))
+  (case (:kind row) :hello (other row) :new (hello row) nil))
+(route {:kind :hello :count 2})
+(route {:kind :new :count 2})
+(route {:kind :hello :title \"hi\"})"
+        issues (:diagnostics
+                (check/check-files [(parse/parse-string "events.clj" source)]
+                                   {:macro-contracts
+                                    '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= [[9 "TSP2741"] [9 "TSP2741"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))

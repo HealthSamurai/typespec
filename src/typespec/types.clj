@@ -1752,11 +1752,11 @@
               (when-let [^Class actual (load-class source)]
                 (when-let [^Class expected (load-class target)]
                   (.isAssignableFrom expected actual))))))
-      (::excluded-strings t)
+      (::excluded-tags t)
       (and (if (= :lit st)
-             (not (contains? (::excluded-strings t) (:val s)))
-             (every? (or (::excluded-strings s) #{}) (::excluded-strings t)))
-           (sub1? env s (dissoc t ::excluded-strings)))
+             (not (contains? (::excluded-tags t) (:val s)))
+             (every? (or (::excluded-tags s) #{}) (::excluded-tags t)))
+           (sub1? env s (dissoc t ::excluded-tags)))
       (= :lit st) (if (= :lit tt)
                     (= (:val s) (:val t))
                     (and (numeric-literal-fits? s (:numeric-predicates t))
@@ -2174,8 +2174,8 @@
   "Prints a type in the type language, so it can be pasted back into code."
   [t]
   (or (:as t)
-      (when-let [excluded (::excluded-strings t)]
-        (str "(s/and string? (complement " (pr-str (into (sorted-set) excluded)) "))"))
+      (when-let [excluded (::excluded-tags t)]
+        (str "(s/and " (show-primitive t) " (complement " (pr-str (into (sorted-set) excluded)) "))"))
       (some-> t meta ::operator-form pr-str)
     (case (:t t)
       :any "any?" :unknown (if (:non-nil? t) "some?" "t/unknown") :never "t/never" :nil "nil?" :some "some?"

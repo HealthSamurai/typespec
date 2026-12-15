@@ -14685,23 +14685,29 @@
                   [leaf rebuild]))
         leaves (if subject (map first paths) (mapcat expand-boolean (t/members env (eff ctx tty))))
         closed? (and literal-labels? (seq leaves) (every? #(case-tag-type? int-mode? %) leaves))
-        ;; A Malli default still accepts other strings. It cannot compete
+        ;; A Malli default still accepts other tags. It cannot compete
         ;; with an explicit branch, and it never closes the domain.
-        fallback? (and (not closed?) (seq paths) (every? #(string? (:val %)) labels)
-                       (every? #(or (::t/excluded-strings %) (case-tag-type? false %)) leaves))
+        fallback? (and (not closed?) (seq paths) (every? #(#{:str :kw} (:op %)) labels)
+                       (every? #(or (::t/excluded-tags %) (case-tag-type? false %)) leaves))
         variants (when closed? paths)
         members (distinct leaves)
         handled (set (map :val labels))
         missing (remove #(contains? handled (:val %)) members)
         local (plain-local ctx test)
-        infer-variant (fn [base labels branch]
+        infer-variant (fn [base labels branch default-branch?]
                         (if-let [branch-ctx (cond
                                              (nil? base) nil
                                              fallback?
-                                             (refine-alternatives base subject paths
-                                                                  #(if-let [excluded (::t/excluded-strings %)]
-                                                                     (when-not (every? excluded labels) %)
-                                                                     (when (contains? labels (:val %)) %)))
+                                             (refine-alternatives
+                                              base subject paths
+                                              (fn [leaf]
+                                                (cond
+                                                  (not (::t/excluded-tags leaf))
+                                                  (when (contains? labels (:val leaf)) leaf)
+                                                  default-branch? leaf
+                                                  :else (when-let [matches (seq (filter #(t/sub? env % leaf)
+                                                                                       (map t/lit (sort-by pr-str labels))))]
+                                                          (apply t/union matches)))))
                                              (not closed?) base
                                              variants (refine-alternatives base subject variants
                                                                            #(when (contains? labels (:val %)) %))
@@ -14722,7 +14728,7 @@
                                      (and local (not closed?) (every? case-label? branch-labels))
                                      (assoc-in ctx [:locals local] (apply t/union (map literal-type values)))
                                      :else ctx)]]
-              (let [result (infer-variant branch-ctx (set values) branch)]
+              (let [result (infer-variant branch-ctx (set values) branch false)]
                 ;; A matched but opaque branch must never select the default.
                 (when results
                   (let [type (captured-case-type ctx node result)]
@@ -14730,7 +14736,7 @@
                 result))
             (when default?
               (let [result (infer-variant (if count-test? (second (case-count-contexts ctx test (map :val labels))) ctx)
-                                          (set (map :val missing)) (last clauses))]
+                                          (set (map :val missing)) (last clauses) true)]
                 (when results (vreset! (:default capture) (captured-case-type ctx node result)))
                 [result]))))))
 

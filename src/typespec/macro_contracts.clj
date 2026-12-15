@@ -270,16 +270,17 @@
         (when-let [type (read-schema schema)]
           [(:val key) type])))))
 
-(defn- malli-dispatch-branch [dispatch strings [tag branch]]
+(defn- malli-dispatch-branch [dispatch tags [tag branch]]
   (cond
     (not (keyword? dispatch)) branch
     (= :malli.core/default tag)
     ;; A default branch cannot accept an explicit dispatch value, even
-    ;; when its schema would otherwise accept every string.
-    (if (and (seq strings) (= :map (:t branch))
-             (= (t/prim :string) (get-in branch [:req dispatch])))
-      (assoc-in branch [:req dispatch ::t/excluded-strings] strings)
-      branch)
+    ;; when its schema would otherwise accept every string or keyword.
+    (let [field (get-in branch [:req dispatch])
+          excluded (get tags (:name field))]
+      (if (and (seq excluded) (= :map (:t branch)) (= (t/prim (:name field)) field))
+        (assoc-in branch [:req dispatch ::t/excluded-tags] excluded)
+        branch))
 
     (or (keyword? tag) (string? tag))
     (let [tag-type (t/lit tag)]
@@ -310,8 +311,10 @@
     (let [branches (mapv (partial malli-multi-branch read-schema) entries)]
       (when (and (seq branches) (every? some? branches) (apply distinct? (map first branches)))
         (let [dispatch (when (= :kw (:op (:dispatch options))) (:val (:dispatch options)))
-              strings (into #{} (filter string?) (map first branches))]
-          (-> (apply t/union (map (partial malli-dispatch-branch dispatch strings) branches))
+              tags (map first branches)
+              explicit {:string (into #{} (filter string?) tags)
+                        :keyword (disj (into #{} (filter keyword?) tags) :malli.core/default)}]
+          (-> (apply t/union (map (partial malli-dispatch-branch dispatch explicit) branches))
               (vary-meta dissoc ::plain-map)
               (vary-meta assoc ::t/unchecked-contract true)))))))
 

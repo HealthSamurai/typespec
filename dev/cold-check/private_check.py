@@ -20,7 +20,8 @@ WALL_PHASES = ("discovery", "inputs", "environment", "contracts", "macro-contrac
                "bodies", "effects", "diagnostics", "output", "other")
 RETURN_COUNTS = ("returns-computed", "returns-reused", "returns-from-guards", "return-waits",
                  "return-miss-empty", "return-miss-mode", "return-miss-display",
-                 "return-miss-guards", "return-miss-replay", "return-bypass")
+                 "return-miss-guards", "return-miss-replay", "return-bypass", "return-empty-repeat",
+                 "return-stored", "return-skip-definition", "return-skip-observations")
 ANALYSIS_PHASES = ("assignability", "narrowing", "return-inference", "callback-inference", "java-overloads")
 WORKER_PHASES = ("read-decode", "parse", "return-wait")
 

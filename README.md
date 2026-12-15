@@ -264,7 +264,15 @@ the first reason it needed to recompute a return type.
 | `replay` | Nested return reads or writes no longer match |
 
 `return-bypass` counts computations outside the return cache separately.
-A high `empty` count alone does not mean that results are being discarded.
+`return-empty-repeat` counts the subset of empty reads after the first
+empty read of each cache entry. This includes concurrent reads. Subtract
+it from `return-miss-empty` to count distinct entries seen empty.
+
+For completed computations, `return-stored`, `return-skip-definition`
+and `return-skip-observations` break down the outcomes. The checker skips
+storage when a body contains a nested definition or when it records
+observations such as diagnostics that a cache hit would omit. A nested
+definition takes precedence if both reasons apply.
 
 On Corretto 26, the launcher used about 300 MiB of peak process memory
 to check 965 Metabase files in either nil mode. This includes memory outside

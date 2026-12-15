@@ -23,8 +23,11 @@
 (def return-misses
   [:return-miss-empty :return-miss-mode :return-miss-display :return-miss-guards :return-miss-replay])
 
+(def return-outcomes [:return-stored :return-skip-definition :return-skip-observations])
+
 (defn return-stats! [{:keys [computed reused from-guard waits wait-nanos] :as stats}]
-  (counts! (assoc (select-keys stats (conj return-misses :return-bypass))
+  (counts! (assoc (select-keys stats (into (conj return-misses :return-bypass :return-empty-repeat)
+                                           return-outcomes))
                   :returns-computed computed :returns-reused reused
                   :returns-from-guards from-guard :return-waits waits))
   (swap! *stats* assoc :return-wait wait-nanos))

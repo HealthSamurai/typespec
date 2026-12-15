@@ -34,7 +34,7 @@
            [java.lang.reflect Method Modifier]
            [java.util ArrayDeque IdentityHashMap]
            [java.util.concurrent.atomic AtomicReference LongAdder]
-           [java.util.concurrent Callable CountDownLatch ExecutionException ExecutorService Executors Future FutureTask]
+           [java.util.concurrent Callable ConcurrentHashMap CountDownLatch ExecutionException ExecutorService Executors Future FutureTask]
            [java.util.regex Pattern]))
 
 (def ^:dynamic *diags* nil)
@@ -7541,6 +7541,12 @@
            (reduced nil)))))
    returns events))
 
+(defn- return-counters []
+  (into {:empty-entries (ConcurrentHashMap/newKeySet)}
+        (map (fn [k] [k (LongAdder.)]))
+        (concat [:reused :from-guard :waits :wait-nanos :return-bypass :return-empty-repeat]
+                timings/return-misses timings/return-outcomes)))
+
 (defn- memoized-return-entry [entry ctx compute mode]
   (let [env (:env ctx)
         saved @entry
@@ -7553,6 +7559,11 @@
                :return-miss-guards)
         returns (when-not miss (replay-return-events @*rets* (:events saved)))]
     (when *return-stats*
+      ;; Each function owns one volatile. Count repeated empty reads even
+      ;; when different workers race to compute the same entry.
+      (when (and (= miss :return-miss-empty)
+                 (not (.add ^java.util.Set (:empty-entries *return-stats*) entry)))
+        (.increment ^LongAdder (:return-empty-repeat *return-stats*)))
       (let [counter (cond (not returns) (or miss :return-miss-replay)
                           (and (not *guard-validation*) (:guard-validation saved)) :from-guard
                           :else :reused)]
@@ -7581,9 +7592,13 @@
           (vswap! t/*display-namespaces* into @display-namespaces))
         (when (and *nested-definition* @definition?)
           (vreset! *nested-definition* true))
-        (when (and (not @definition?) (same-inference-state? before))
-          (vreset! entry {:mode mode :display-namespaces @display-namespaces :ns t/*cur-ns*
-                          :proofs @proofs :events events :result result :guard-validation *guard-validation*}))
+        (let [outcome (cond @definition? :return-skip-definition
+                            (same-inference-state? before) :return-stored
+                            :else :return-skip-observations)]
+          (when *return-stats* (.increment ^LongAdder (get *return-stats* outcome)))
+          (when (= outcome :return-stored)
+            (vreset! entry {:mode mode :display-namespaces @display-namespaces :ns t/*cur-ns*
+                            :proofs @proofs :events events :result result :guard-validation *guard-validation*})))
         result))))
 
 (defn- begin-return-wait! [^IdentityHashMap waits current owner]
@@ -31166,12 +31181,10 @@
   [files opts]
   (binding [t/*class-resolutions* (atom {})
             *return-stats* (when (or timings/*stats* (Boolean/getBoolean "typespec.profile"))
-                             (into {} (map (fn [k] [k (LongAdder.)]))
-                                   (into [:reused :from-guard :waits :wait-nanos :return-bypass]
-                                         timings/return-misses)))]
+                             (return-counters))]
     (let [result (check-files-with-class-resolutions files opts)]
       (when *return-stats*
-        (let [stats (update-vals *return-stats* #(.sum ^LongAdder %))
+        (let [stats (update-vals (dissoc *return-stats* :empty-entries) #(.sum ^LongAdder %))
               stats (assoc stats :computed (reduce + (map stats timings/return-misses)))]
           (when timings/*stats* (timings/return-stats! stats))
           (when (Boolean/getBoolean "typespec.profile")

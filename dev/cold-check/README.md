@@ -25,7 +25,8 @@ If both versions report the same checks, `analysis_changes` ranks their
 median worker time changes separately.
 For high return inference time, compare the return cache counters under
 `runs[].phases.counts`. The [CLI guide](../../README.md) explains the
-`return-miss-*` reasons and the separate bypass count.
+`return-miss-*` reasons, repeated empty reads, storage outcomes and the
+separate bypass count.
 Worker times can overlap. The script exports only known numeric fields from stderr and
 fails if the timing summary is missing. Run `python3 dev/cold-check/test_private_check.py`
 to test the filtering.

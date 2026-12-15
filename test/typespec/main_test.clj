@@ -100,8 +100,26 @@
         bypassed (read-counts false)]
     (is (pos? (:return-miss-empty enabled)))
     (is (= (:returns-computed enabled) (reduce + (map enabled timings/return-misses))))
+    (is (= (:returns-computed enabled) (reduce + (map enabled timings/return-outcomes))))
+    (is (<= 0 (:return-empty-repeat enabled) (:return-miss-empty enabled)))
     (is (pos? (:return-bypass bypassed)))
     (is (zero? (:returns-computed bypassed)))))
+
+(deftest repeated-empty-reads-distinguish-uncacheable-computations
+  (let [stats (#'check/return-counters)
+        entry (volatile! nil)
+        run (fn [slot f] (#'check/memoized-return slot {:opts {::check/parallel-bodies true}} f))
+        count-of (fn [k] (.sum ^java.util.concurrent.atomic.LongAdder (get stats k)))]
+    (with-bindings {#'check/*return-stats* stats #'check/*rets* (atom {}) #'check/*diags* (atom [])}
+      (run entry (fn [_] (swap! check/*diags* conj :diagnostic)))
+      (run entry (fn [_] (vreset! @#'check/*nested-definition* true)))
+      (is (nil? @entry))
+      (run entry (constantly :value))
+      (is (= :value (run entry (constantly :unexpected))))
+      (run (volatile! nil) (constantly :other))
+      (is (= [4 2 1 1 2 1]
+             (mapv count-of [:return-miss-empty :return-empty-repeat :return-skip-observations
+                             :return-skip-definition :return-stored :reused]))))))
 
 (deftest extended-diagnostics-stay-out-of-output-and-cache
   (let [root (.toFile (Files/createTempDirectory "typespec-timing" (make-array FileAttribute 0)))

@@ -42,7 +42,9 @@ class PhaseMetricsTest(unittest.TestCase):
 
     def test_only_known_numeric_metrics_leave_the_process(self):
         data = {"total-ms": 15.5, "check-ms": 10, "heap-used-mib": 128,
-                "counts": {"return-miss-empty": 2, "return-miss-mode": "private", "private": 1},
+                "counts": {"return-miss-empty": 2, "return-miss-mode": "private", "private": 1,
+                           "return-empty-repeat": 1, "return-skip-definition": 1,
+                           "return-skip-observations": 0, "return-stored": 1},
                 "analysis-ms": {"assignability": 5, "private class": 8, "narrowing": "private"},
                 "file": "private.clj", "diagnostics": ["private error"],
                 "wall-ms": {"bodies": 10, "other": 0, "inputs": "private path",
@@ -53,7 +55,8 @@ class PhaseMetricsTest(unittest.TestCase):
                             json.dumps(data).encode() + b'\nprivate log\n')
         self.assertEqual(phase_metrics(stream), {
             "total-ms": 15.5, "check-ms": 10, "heap-used-mib": 128,
-            "counts": {"return-miss-empty": 2},
+            "counts": {"return-miss-empty": 2, "return-empty-repeat": 1, "return-skip-definition": 1,
+                       "return-skip-observations": 0, "return-stored": 1},
             "analysis-ms": {"assignability": 5},
             "wall-ms": {"bodies": 10, "other": 0}, "worker-ms": {"parse": 4}})
 

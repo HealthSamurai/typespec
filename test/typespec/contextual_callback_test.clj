@@ -19,6 +19,37 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest nullable-callables-without-arity-information
+  (doseq [predicate ["fn?" "ifn?"]]
+    (let [source (str "(defn invoke-one {:t/sig '[(s/nilable " predicate ") :-> any?]} [f]
+  (when (some? f) (f {}))
+  (f {}))")
+          issues (:diagnostics (check-source source))]
+      (is (= [["TSP2531" "f may be nil" 4]]
+             (mapv (juxt :code :message (comp :col :pos)) issues))
+          (pr-str [predicate issues])))))
+
+(deftest nonempty-validator-sequence-can-still-have-a-nil-element
+  (doseq [element ["fn?" "(s/nilable fn?)"]
+          guard ["(nil? (seq validators))" "(not (some? (not-empty validators)))" "(empty? validators)"]]
+    (let [source (str "(defn validate {:t/sig '[(s/coll-of " element " :kind vector?) :-> any?]} [xs]
+  (loop [validators xs]
+    (cond " guard " true
+          ((nth validators 0 nil) 1) (recur (rest validators))
+          :else false)))")
+          issues (:diagnostics (check-source source))]
+      (is (= (if (= element "fn?") [] [["TSP2531" "(nth validators 0 nil) may be nil"]])
+             (mapv (juxt :code :message) issues))
+          (pr-str [element guard issues]))))
+  (is (= ["TSP2531"]
+         (codes (check-source "(defn test-empty {:t/sig '[(s/coll-of fn? :kind vector?) :-> any?]} [xs]
+  (when (some? (empty? xs)) ((nth xs 0 nil) 1)))"))))
+  (is (= ["TSP2531"]
+         (codes (check-source "(defn shadowed {:t/sig '[(s/coll-of fn? :kind vector?) :-> any?]} [xs]
+  (let [seq (constantly true)]
+    (when (some? (seq xs)) ((nth xs 0 nil) 1))))"))))
+  (is (thrown? NullPointerException ((nth [nil] 0 nil) 1))))
+
 (deftest loop-widening-preserves-guarded-nonempty-tails
   (let [result (check-source "
 (defn present {:t/sig '[number? :-> string?]} [n]

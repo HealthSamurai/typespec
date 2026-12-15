@@ -3818,7 +3818,9 @@
       (#{'some? 'nil?} h)
       (if-let [branches (when (and (= 1 (count args))
                                    (or (= 'nil? h) (stable-collection-callable? ctx 'clojure.core/some?)))
-                          (some-contexts ctx a))]
+                          (or (some-contexts ctx a)
+                              (when (and (= :list (:op a)) (not (:guards-disabled? ctx)))
+                                (emptiness-contexts ctx a true))))]
         (if (= 'some? h) branches (vec (rseq branches)))
         [ctx ctx])
 
@@ -17620,7 +17622,12 @@
                          (t/assumption type))
 
       (and (= :union (:t type))
-           (some #(or (function-alternative? %) (and (= :lit (:t %)) (ident? (:val %)))
+           (some #(or (function-alternative? %)
+                      ;; fn? and ifn? describe callable values without arity information.
+                      ;; A nil alternative still fails before the function body runs.
+                      (and (= :class (:t %)) (#{"clojure.lang.Fn" "clojure.lang.IFn"} (:name %)))
+                      (and (= :prim (:t %)) (= :fn (:name %)))
+                      (and (= :lit (:t %)) (ident? (:val %)))
                       (vector-member? %) (set-type? %) (spread-map-target? [%])) members))
       (call-alternatives ctx node target label type members arg-nodes arg-types))))
 

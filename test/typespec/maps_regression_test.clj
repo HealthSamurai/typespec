@@ -99,6 +99,36 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
 
+(deftest integer-parameters-in-vector-write-paths
+  (let [source "(ns vector-index)
+(defn good {:t/sig '[int? :-> number?]} [i]
+  (inc (nth (assoc-in [1 2] [i] 3) 0)))
+(defn bad {:t/sig '[int? :-> number?]} [i]
+  (inc (nth (assoc-in [1 2] [i] \"oops\") 0)))
+(defn update-bad {:t/sig '[int? :-> t/unknown]} [i]
+  (update-in [\"one\" \"two\"] [i] inc))
+(defn nested {:t/sig '[int? :-> number?]} [i]
+  (inc (first (:xs (assoc-in {:xs [1 2]} [:xs i] \"oops\")))))
+(defn scalar {:t/sig '[int? :-> t/unknown]} [i]
+  (assoc-in true [i] 3))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "vector_index.clj" source)] {}))]
+    (is (= [[5 "TSP2345"] [7 "TSP2345"] [9 "TSP2345"] [11 "TSP2339"]]
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues)))
+  (is (= 4 (inc (nth (assoc-in [1 2] [0] 3) 0))))
+  (is (thrown? ClassCastException (inc (nth (assoc-in [1 2] [0] "oops") 0))))
+  (is (thrown? ClassCastException (update-in ["one" "two"] [0] inc))))
+
+(deftest indexing-mapped-rows-by-the-original-length-does-not-create-map-entries
+  (let [source "(ns grid-last)
+(defn read-id {:t/sig '[map? :-> t/unknown]} [item] (:id item))
+(defn rows {:t/sig '[(s/coll-of (s/coll-of int? :kind vector?) :kind vector?) :-> t/unknown]} [xs]
+  (let [result (cond-> (mapv (fn [row] (mapv (fn [x] {:id x}) row)) xs)
+                 (seq xs) (assoc-in [(dec (count xs)) (dec (count (peek xs))) :last] true))]
+    (mapv read-id (mapcat identity result))))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "grid_last.clj" source)] {}))]
+    (is (empty? (filter #(= :error (:severity %)) issues)) (pr-str issues))))
+
 (deftest named-keyword-fields-override-the-typed-map-tail
   (let [file (parse/parse-string "maps.clj" "(ns maps (:require [clojure.spec.alpha :as s]))
 (s/def ::id string?)
@@ -4073,3 +4103,14 @@
     (is (= #{(t/lit 1) t/nil-t} (alternatives (infer-type "(:id x)" {'x input}))))
     (is (= #{(t/lit 1) (t/lit 0)} (alternatives (infer-type "(:id x 0)" {'x input}))))
     (is (= [1 nil nil nil nil] (mapv :id [{:id 1} 1 1.5 true "x"])))))
+
+(deftest integer-map-paths-retain-unrelated-fields
+  (let [source "(ns path-map)
+(defn grow {:t/sig '[int? :-> int?]} [id]
+  (let [acc (assoc-in {:results {} :queries 1} [:results id :values] [1])]
+    (inc (:queries acc))))
+(defn invalidate {:t/sig '[int? :-> number?]} [id]
+  (let [acc (assoc-in {:results {} :queries \"one\"} [:results id :values] [1])]
+    (inc (:queries acc))))"
+        issues (:diagnostics (check/check-files [(parse/parse-string "path_map.clj" source)] {}))]
+    (is (= [[7 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))

@@ -16404,8 +16404,12 @@
   (or (literal-map-key-type? ty)
       (and (= :prim (:t ty)) (#{:keyword :string :symbol} (:name ty)))))
 
+(defn- unbounded-vector-index? [ty]
+  (and (= :prim (:t ty)) (= :int (:name ty)) (not (:int-range ty))))
+
 (defn- path-write-key-type? [ty]
-  (or (:int-range ty) (#{:nil :unknown :any} (:t ty)) (some? (map-lookup-key ty)) (numeric-tree-key? ty) (map-path-key-type? ty)))
+  (or (:int-range ty) (unbounded-vector-index? ty) (#{:nil :unknown :any} (:t ty))
+      (some? (map-lookup-key ty)) (numeric-tree-key? ty) (map-path-key-type? ty)))
 
 (defn- fixed-map-key-sequences [ctx path path-type supported-key?]
   (let [env (:env ctx)
@@ -16517,8 +16521,15 @@
                              (and unresolved-key? (map-assoc-source? member) (not (:record member)))
                              [(unresolved-map-path-write member more)]
 
+                             ;; An unbounded intermediate index may select an existing
+                             ;; element or append. Following the missing path as nil would
+                             ;; invent nested maps when the index depends on the length.
+                             (and (seq more) (unbounded-vector-index? key-type) (vector-member? member))
+                             [unchecked]
+
                              (or (#{:map :nil :map-of} (:t member))
-                                 (and (or (integer? k) (:int-range key-type)) (vector-member? member)))
+                                 (and (vector-member? member)
+                                      (or (integer? k) (:int-range key-type) (unbounded-vector-index? key-type))))
                              (if-let [[previous store] (map-path-entry ctx member key key-type)]
                                (if (seq more)
                                  (for [[leaf rebuild] (walk previous more)]

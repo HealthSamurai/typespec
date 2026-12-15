@@ -20,9 +20,13 @@
 (defn counts! [values]
   (when *stats* (swap! *stats* update :counts merge values)))
 
-(defn return-stats! [{:keys [computed reused from-guard waits wait-nanos]}]
-  (counts! {:returns-computed computed :returns-reused reused
-            :returns-from-guards from-guard :return-waits waits})
+(def return-misses
+  [:return-miss-empty :return-miss-mode :return-miss-display :return-miss-guards :return-miss-replay])
+
+(defn return-stats! [{:keys [computed reused from-guard waits wait-nanos] :as stats}]
+  (counts! (assoc (select-keys stats (conj return-misses :return-bypass))
+                  :returns-computed computed :returns-reused reused
+                  :returns-from-guards from-guard :return-waits waits))
   (swap! *stats* assoc :return-wait wait-nanos))
 
 (def ^:private phases

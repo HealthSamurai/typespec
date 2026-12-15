@@ -82,6 +82,27 @@
             (is (= active (aget clock 0)))))
         (is (zero? (aget clock 0)))))))
 
+(deftest extended-diagnostics-explain-return-cache-misses
+  (let [source "(ns timed)
+(defn f [x] (if (some? x) (inc x) 0))
+(defn g [x] (f x))
+(f 1)
+(g 2)"
+        read-counts (fn [parallel?]
+                      (let [out (java.io.StringWriter.)]
+                        (binding [*err* out]
+                          (timings/run true
+                            #(check/check-files [(parse/parse-string "timed.clj" source)]
+                                                {::check/parallel-bodies parallel?
+                                                 ::check/diagnostics-only true})))
+                        (:counts (json/read-str (str out) :key-fn keyword))))
+        enabled (read-counts true)
+        bypassed (read-counts false)]
+    (is (pos? (:return-miss-empty enabled)))
+    (is (= (:returns-computed enabled) (reduce + (map enabled timings/return-misses))))
+    (is (pos? (:return-bypass bypassed)))
+    (is (zero? (:returns-computed bypassed)))))
+
 (deftest extended-diagnostics-stay-out-of-output-and-cache
   (let [root (.toFile (Files/createTempDirectory "typespec-timing" (make-array FileAttribute 0)))
         file (io/file root "src/private_client.clj")

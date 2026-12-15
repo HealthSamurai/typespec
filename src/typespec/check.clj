@@ -7519,12 +7519,16 @@
 (defn- memoized-return-entry [entry ctx compute mode]
   (let [env (:env ctx)
         saved @entry
-        returns (when (and saved (= mode (:mode saved))
-                           (t/same-display-context? (:display-namespaces saved) (:ns saved) t/*cur-ns*)
-                           (every? (fn [[k proof]] (identical? (guards/summary env k) proof)) (:proofs saved)))
-                  (replay-return-events @*rets* (:events saved)))]
+        miss (cond
+               (nil? saved) :return-miss-empty
+               (not= mode (:mode saved)) :return-miss-mode
+               (not (t/same-display-context? (:display-namespaces saved) (:ns saved) t/*cur-ns*))
+               :return-miss-display
+               (not (every? (fn [[k proof]] (identical? (guards/summary env k) proof)) (:proofs saved)))
+               :return-miss-guards)
+        returns (when-not miss (replay-return-events @*rets* (:events saved)))]
     (when *return-stats*
-      (let [counter (cond (not returns) :computed
+      (let [counter (cond (not returns) (or miss :return-miss-replay)
                           (and (not *guard-validation*) (:guard-validation saved)) :from-guard
                           :else :reused)]
         (.increment ^LongAdder (get *return-stats* counter))))
@@ -7606,7 +7610,8 @@
    (if (or (not (::parallel-bodies (:opts ctx))) *types* *case-observations*
            *var-uses* coverage/*state* t/*inconclusive*
            (and *nested-definition* @*nested-definition*))
-     (timings/measured :return-inference (compute ctx))
+     (do (when *return-stats* (.increment ^LongAdder (:return-bypass *return-stats*)))
+         (timings/measured :return-inference (compute ctx)))
      (let [opts (:opts ctx)
            mode [(boolean (:strict opts)) (::strict-scope opts) (::transitive-strict opts)
                  *ordered-reduction* t/*strict-shapes*]]
@@ -31136,11 +31141,14 @@
   [files opts]
   (binding [t/*class-resolutions* (atom {})
             *return-stats* (when (or timings/*stats* (Boolean/getBoolean "typespec.profile"))
-                             (into {} (map (fn [k] [k (LongAdder.)]) [:computed :reused :from-guard :waits :wait-nanos])))]
+                             (into {} (map (fn [k] [k (LongAdder.)]))
+                                   (into [:reused :from-guard :waits :wait-nanos :return-bypass]
+                                         timings/return-misses)))]
     (let [result (check-files-with-class-resolutions files opts)]
-      (when timings/*stats*
-        (timings/return-stats! (update-vals *return-stats* #(.sum ^LongAdder %))))
-      (when (Boolean/getBoolean "typespec.profile")
-        (binding [*out* *err*]
-          (println "Function inference:" (update-vals *return-stats* #(.sum ^LongAdder %)))))
+      (when *return-stats*
+        (let [stats (update-vals *return-stats* #(.sum ^LongAdder %))
+              stats (assoc stats :computed (reduce + (map stats timings/return-misses)))]
+          (when timings/*stats* (timings/return-stats! stats))
+          (when (Boolean/getBoolean "typespec.profile")
+            (binding [*out* *err*] (println "Function inference:" stats)))))
       result)))

@@ -251,6 +251,21 @@ listed operations and overlap with `wall-ms` and `worker-ms`.
 | `return-inference` | Computing function returns on demand, excluding cache hits |
 | `callback-inference` | Inferring callbacks from their calling context |
 
+When `return-inference` dominates, inspect `counts`. The five
+`return-miss-*` counters add up to `returns-computed`. Each lookup records
+the first reason it needed to recompute a return type.
+
+| Suffix | Reason |
+|---|---|
+| `empty` | No result was available, including the first lookup |
+| `mode` | The checking mode changed |
+| `display` | Names would be displayed differently in this namespace |
+| `guards` | A predicate used by the previous result changed |
+| `replay` | Nested return reads or writes no longer match |
+
+`return-bypass` counts computations outside the return cache separately.
+A high `empty` count alone does not mean that results are being discarded.
+
 On Corretto 26, the launcher used about 300 MiB of peak process memory
 to check 965 Metabase files in either nil mode. This includes memory outside
 the Java heap. Project size, classpath and JVM settings affect the result.

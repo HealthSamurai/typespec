@@ -19,6 +19,24 @@
 
 (defn- codes [result] (mapv :code (:diagnostics result)))
 
+(deftest nullable-vector-read-evidence-is-specific-to-binding-and-index
+  (let [source "(defn run-at {:t/sig '[(s/coll-of (s/nilable fn?) :kind vector?)
+                                 (s/coll-of (s/nilable fn?) :kind vector?) boolean? :-> any?]} [xs ys flag]
+  (when (some? (first xs)) ((nth xs 0 nil) 1))
+  (when (second xs) ((get xs 1) 1))
+  (when-let [f (get xs 0)] ((first xs) 1))
+  (when (some? (nth xs 1 nil)) ((second xs) 1))
+  (when (first xs) ((second xs) 1))
+  (when (first xs) ((first ys) 1))
+  (when (first xs) (let [xs ys] ((first xs) 1)))
+  (when (or (first xs) flag) ((first xs) 1))
+  (when (some? (nth xs 0 identity)) ((first xs) 1))
+  (let [first (constantly identity)] (when (first xs) ((nth xs 0 nil) 1))))"
+        issues (:diagnostics (check-source source))]
+    (is (= (mapv #(vector % "TSP2531") (range 11 17))
+           (mapv (juxt (comp :row :pos) :code) issues))
+        (pr-str issues))))
+
 (deftest nullable-callables-without-arity-information
   (doseq [predicate ["fn?" "ifn?"]]
     (let [source (str "(defn invoke-one {:t/sig '[(s/nilable " predicate ") :-> any?]} [f]

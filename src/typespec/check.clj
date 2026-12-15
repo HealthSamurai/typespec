@@ -2885,16 +2885,44 @@
     (refine-path ctx subject #(mapv (fn [ty] (when-not (= t/never ty) ty))
                                    (guards/namespace-equality-parts value %)))))
 
+(defn- vector-read-key [ctx node]
+  ;; A homogeneous vector describes all elements. Keep evidence for one
+  ;; index separate so that reads at other indices retain nullable elements.
+  (when (and (= :list (:op node)) (not (:guards-disabled? ctx))
+             (empty? (:directives node)) (not (env/tag-node node)))
+    (let [[head source selector default & extra] (:children node)
+          local (plain-local ctx source)
+          id (get (:binding-ids ctx) local)]
+      (when (and local id (empty? extra) (empty? (:directives head)) (not (env/tag-node head))
+                 (not (env/tag-node source)))
+        (let [operator (guard-symbol ctx head)
+              index (if selector
+                      (when (and (#{'clojure.core/get 'clojure.core/nth} operator)
+                                 (stable-collection-callable? ctx operator)
+                                 (nil-lookup-default? ctx default))
+                        (let [value (stable-selector-value ctx selector)]
+                          (when (and (int? value) (<= 0 value Integer/MAX_VALUE)) value)))
+                      (positional-callback-index ctx head))]
+          (when (and index (every? #(or (= :nil (:t %)) (= :vector (:kind %)))
+                                   (t/members (:env ctx) (get (:locals ctx) local))))
+            [id index]))))))
+
+(defn- refine-present-read [ctx node split]
+  (when-let [[hit miss :as branches] (refine-path ctx node split)]
+    (if-let [key (when hit (vector-read-key ctx node))]
+      [(update hit ::non-nil-positions (fnil conj #{}) key) miss]
+      branches)))
+
 (defn- truth-contexts [ctx node]
   (or (find-contexts ctx node)
       (regex-contexts ctx node)
       (some-result-contexts ctx node)
       (namespace-contexts ctx node)
       (dictionary-read-contexts ctx node ::truthy-map-keys)
-      (refine-path ctx node (fn [leaf]
-                             (for [truthy? [true false]
-                                   :let [ty (truth-part (:env ctx) leaf truthy?)]]
-                               (when-not (= :never (:t ty)) ty))))))
+      (refine-present-read ctx node (fn [leaf]
+                                     (for [truthy? [true false]
+                                           :let [ty (truth-part (:env ctx) leaf truthy?)]]
+                                       (when-not (= :never (:t ty)) ty))))))
 
 (defn- clear-absent-bindings [ctx local]
   (when ctx
@@ -2940,10 +2968,10 @@
                  (regex-contexts ctx node)
                  (some-result-contexts ctx node)
                  (namespace-contexts ctx node)
-                 (refine-path ctx node (fn [leaf]
-                                         (let [present (t/non-nil-leaf leaf)]
-                                           [(when-not (= t/never present) present)
-                                            (when (t/may-be-nil-leaf? leaf) t/nil-t)])))
+                 (refine-present-read ctx node (fn [leaf]
+                                                 (let [present (t/non-nil-leaf leaf)]
+                                                   [(when-not (= t/never present) present)
+                                                    (when (t/may-be-nil-leaf? leaf) t/nil-t)])))
                  (dictionary-read-contexts ctx node ::non-nil-map-keys)
                  (tail-contexts ctx node)
                  (peek-contexts ctx node))]
@@ -29966,7 +29994,11 @@
              (computed-map-literal ctx pairs static-keys (mapv #(infer ctx %) children))))
     :quote (quoted-data-type ctx (first (:children node)))
     :fn-lit (infer-callback ctx node nil)
-    :list (infer-list ctx node)
+    :list (let [result (infer-list ctx node)]
+            (if (and (::non-nil-positions ctx)
+                     (contains? (::non-nil-positions ctx) (vector-read-key ctx node)))
+              (t/remove-nil (:env ctx) result)
+              result))
     t/unknown))
 
 (defn- infer-expression [ctx node callback-arity]

@@ -23,6 +23,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+          cache: maven
+          cache-dependency-path: deps.edn
       - name: Install Clojure CLI
         working-directory: ${{ runner.temp }}
         run: |
@@ -32,11 +34,24 @@ jobs:
           echo '5ae63b082ed33bf4c29bf1a8317c5c15249d1bc753676b2f5177fb3804ad6f77  clojure-install.sh' | sha256sum --check
           bash clojure-install.sh --prefix "$RUNNER_TEMP/clojure"
           echo "$RUNNER_TEMP/clojure/bin" >> "$GITHUB_PATH"
+      - name: Prepare dependencies
+        run: |
+          prepare_dependencies() {
+            clojure -P -M:test && clojure -P -T:build
+          }
+          # Maven Central can rate-limit fresh runners. Only retry preparation.
+          for delay in 10 30 60; do
+            if prepare_dependencies; then exit 0; fi
+            sleep "$delay"
+          done
+          prepare_dependencies
+      - name: Test private report filtering
+        run: python3 dev/cold-check/test_private_check.py
       - name: Test
         run: clojure -M:test
       - name: Build executable JAR
         run: clojure -T:build uber
-      - name: Check AOT subtype dispatch size
+      - name: Check AOT method sizes
         run: java dev/cold-check/MethodSizes.java target/typespec.jar
       - name: Check packaged CLI
         run: |

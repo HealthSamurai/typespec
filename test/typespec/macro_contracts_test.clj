@@ -4058,3 +4058,19 @@ api/delayed")
         refs (fn [d] (filter #(= "source.clj" (:file %)) (:related d)))]
     (is (= [2 3 4 5] (mapv (comp :row :pos) ds)) (pr-str ds))
     (is (= [[2] [2] [] []] (mapv #(mapv (comp :row :pos) (refs %)) ds)) (pr-str ds))))
+
+(deftest literal-format-templates-guarantee-the-length-of-fixed-text
+  (let [source (parse/parse-string "names.clj" "(ns names (:require [malli.experimental :as m]))
+(m/defn save [name :- [:string {:min 4}]] name)
+(defn file [x] (save (format \"%s.png\" x)))
+(defn progress [x] (save (format \"%% = %s\" x)))
+(defn dynamic [template x] (save (format template x)))
+(defn empty-possible [x] (save (format \"%s\" x)))
+(defn width [x] (save (format \"%1$4s\" x)))
+(defn short [] (save (format \"%%\")))
+(defn shadow [x] (let [format (fn [_ _] \"\")] (save (format \"%s.png\" x))))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (remove #(= #{:unknown} (:reasons %)) (:diagnostics (check/check-files [source] opts)))]
+    (is (= [[5 "TSP210-01"] [6 "TSP210-01"] [7 "TSP210-01"]
+            [8 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))

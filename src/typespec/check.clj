@@ -14035,6 +14035,35 @@
                :severity :warning))
     (bounded-str-result ctx inputs (call-fn ctx node (str (:val head)) type args inputs))))
 
+(defn- format-literal-bounds [^String template]
+  ;; Count only text that survives formatting. An arbitrary %s may be
+  ;; empty. Leave flags, width, precision and indexed arguments opaque.
+  (loop [start 0 fixed 0 dynamic? false]
+    (let [index (.indexOf template "%" (int start))]
+      (if (neg? index)
+        (let [size (+ fixed (- (.length template) start))]
+          [size (when-not dynamic? size)])
+        (when (< (inc index) (.length template))
+          (let [size (+ fixed (- index start))]
+            (case (.charAt template (inc index))
+              \% (recur (+ index 2) (inc size) dynamic?)
+              (\s \S \d \f \b \B \x \X \n) (recur (+ index 2) size true)
+              nil)))))))
+
+(defn- bounded-format-result [ctx inputs result]
+  (let [template (first inputs)]
+    (if-let [[lower upper] (when (and (= :string (:name result)) (not (length/constrained? result))
+                                       (= :lit (:t template)) (string? (:val template))
+                                       (not (t/assumption template)) (not (:guards-disabled? ctx))
+                                       (stable-collection-callable? ctx 'clojure.core/format))
+                              (format-literal-bounds (:val template)))]
+      (length/with-bounds result lower upper)
+      result)))
+
+(defmethod special 'format [ctx node _]
+  (let [[inputs result] (core-call-result ctx node)]
+    (bounded-format-result ctx inputs result)))
+
 (defn- substring-bounds [ctx [source start end :as inputs]]
   (when-let [[start-min start-max] (fixed-integer-bounds ctx start)]
     (when (<= 0 start-min start-max Integer/MAX_VALUE)
@@ -19866,7 +19895,7 @@
 (declare ^:private set-overlap-result)
 
 (def ^:private apply-constructors
-  (into '#{vector list str hash-map array-map hash-set merge merge-with dissoc assoc assoc-in get-in conj update
+  (into '#{vector list str format hash-map array-map hash-set merge merge-with dissoc assoc assoc-in get-in conj update
            update-in concat map pmap mapcat juxt sorted-map sorted-map-by sorted-set sorted-set-by trampoline swap! swap-vals! atom set-validator!}
         (concat builtins/partition-heads (keys reduction-arities))))
 
@@ -20036,6 +20065,7 @@
                           (let [result (call-fn ctx node label ty nodes types)]
                             (cond
                               (= 'str constructor) (bounded-str-result ctx types result)
+                              (= 'format constructor) (bounded-format-result ctx types result)
                               (and unary-refiner (= 1 (count types)))
                               (refine-unary-result ctx (first types) result unary-refiner)
                               :else result))

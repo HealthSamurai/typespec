@@ -585,7 +585,8 @@
 (format :wrong)
 (apply format [:wrong 42])
 (format)")]
-    (is (= ["string?" "string?" "string?"] (mapv #(type-at r %) [2 3 4])))
+    (is (= ["[:string {:min 7, :max 7}]" "[:string {:min 6}]" "[:string {:min 6}]"]
+           (mapv #(type-at r %) [2 3 4])))
     (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))))
   (is (= "value=42" (apply format ["value=%s" 42])))

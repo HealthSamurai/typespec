@@ -13,4 +13,4 @@
   metabase.util.log/logp {:shape :expression-args :evaluation :conditional}
   metabase.util.log/log {:shape :expression-args :evaluation :conditional}
   metabase.util.log/logf {:shape :expression-args :evaluation :conditional
-                          :format {:index 1 :literal-message? true}}}}
+                          :format {:index 1 :literal-message? true :throwable-first? true}}}}

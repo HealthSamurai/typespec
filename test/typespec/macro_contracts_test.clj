@@ -4100,3 +4100,29 @@ api/delayed")
            (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
     (doseq [options [{:index -1} {:index 1 :literal-message? :yes} {:index 1 :extra true} {}]]
       (is (some #(= "TSP9004" (:code %)) (:diagnostics (run options)))))))
+
+(deftest formatted-expression-macros-allow-a-leading-throwable
+  (let [lib (parse/parse-string "logger.clj" "(ns logger)
+(defmacro logf [level & xs] `(str ~level ~@xs))
+(defmacro errorf [& xs] `(logf :error ~@xs))")
+        client (parse/parse-string "caller.clj" "(ns caller (:require [logger :as l]))
+(l/logf :error (Exception.) \"%d\" :bad)
+(l/errorf (IllegalArgumentException.) \"%s\")
+(l/errorf \"%s\")
+(l/errorf (Exception.) \"%s\" :ok)
+(l/errorf nil \"%d\" :ignored)
+(defn dynamic [x] (l/errorf x \"%d\" :ignored))
+(try (throw (Exception.)) (catch Exception ex (l/errorf ex \"%d\" :bad)))
+(l/errorf \"%d\" :bad)
+(defn maybe [p] (l/errorf (when p (Exception.)) \"%d\" :ignored))")
+        run (fn [flag]
+              (:diagnostics
+               (check/check-files [client lib]
+                                  {:macro-contracts
+                                   {'logger/logf {:shape :expression-args :evaluation :conditional
+                                                  :format {:index 1 :literal-message? true
+                                                           :throwable-first? flag}}}})))
+        cases (fn [flag] (mapv (juxt (comp :row :pos) :code) (run flag)))]
+    (is (= [[2 "TSP2345"] [3 "TSP2554"] [8 "TSP2345"] [9 "TSP2345"]] (cases true)))
+    (is (= [[9 "TSP2345"]] (cases false)))
+    (is (some #(= "TSP9004" (:code %)) (run :yes)))))

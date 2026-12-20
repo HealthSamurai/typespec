@@ -997,7 +997,16 @@ comes first in `(app.log/logf :info "%d" n)`.
 This checks the template against the remaining arguments when the template
 is known. With `:literal-message? true`, a lone string literal at that
 position is logged verbatim. Omit the flag for macros that always format
-the string. A wrapper that prepends a constant level inherits the adjusted
+the string.
+
+Set `:throwable-first? true` inside `:format` for macros that accept an
+exception before the template. In `(app.log/logf :error ex "%d" n)`, the
+checker shifts the template index from 1 to 2 only when `ex` is known to
+be a non-nil `Throwable`. The exception overload always formats its message,
+so `(app.log/logf :error ex "%d")` reports a missing argument even with
+`:literal-message? true`.
+
+A wrapper that prepends a constant level inherits the adjusted
 index. If the wrapper supplies the template itself, only the caller's
 expressions are checked. Use `:ret` to describe the return value if known.
 The `:format` option cannot be combined with `:sig`.

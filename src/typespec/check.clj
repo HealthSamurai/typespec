@@ -24342,7 +24342,7 @@
           (= 0 upper) (if (= t/never (infer ctx f)) t/never source)
           :else
           (let [[ret yes no] (apply-predicate ctx f element true)
-                ret (eff ctx ret)
+                ret (t/allow-platform-nil ret)
                 all? (or (= t/never no) (= t/never (truth-part env ret false)))
                 none? (or (= t/never yes) (= t/never (truth-part env ret true)))]
             (t/with-assumption
@@ -24683,7 +24683,7 @@
                                      (t/assumption ty)))
               (let [{:keys [reachable split]} (short-circuit-predicate-input ctx f members element false (first inputs))
                     [ret yes no split] (apply-predicate ctx f reachable true split (first inputs))
-                    ret (eff ctx ret)
+                    ret (t/allow-platform-nil ret)
                     can-pass? (and (not= t/never yes) (not= t/never (truth-part (:env ctx) ret true)))
                     can-fail? (and (not= t/never no) (not= t/never (truth-part (:env ctx) ret false)))
                     predicate {:can-pass? can-pass? :can-fail? can-fail? :split split :yes yes}]
@@ -24837,7 +24837,8 @@
                       (short-circuit-predicate-input ctx f members element stop-on-truthy? (first inputs)))
                     [ret yes no confirmed-split] (apply-predicate ctx f reachable short-circuit? split (first inputs))
                     result (scan-result ctx head
-                                        (cond-> (assoc shape :ret (eff ctx ret) :yes yes :no no)
+                                        (cond-> (assoc shape :ret (if short-circuit? (t/allow-platform-nil ret) (eff ctx ret))
+                                                       :yes yes :no no)
                                           (and confirmed-split stops?) (assoc :stops? true)))]
                 (t/with-assumption result (or (t/assumption ty) (t/assumption ret)))))))))))
 
@@ -26751,7 +26752,7 @@
 
 (defn- predicate-truth-possible? [ctx ret part truthy?]
   (and (not= t/never part)
-       (not= t/never (truth-part (:env ctx) (eff ctx ret) truthy?))))
+       (not= t/never (truth-part (:env ctx) (t/allow-platform-nil ret) truthy?))))
 
 (defn- cached-predicate-parts [split truthy?]
   (let [^IdentityHashMap parts (IdentityHashMap.)]
@@ -30021,6 +30022,16 @@
         (infer-body body-ctx args))
       (or ret t/unknown))))
 
+(defn- leading-throwable? [ctx ty]
+  (when (and ty (not (t/assumption ty)))
+    (let [members (t/members (assoc (:env ctx) :strict-nil true) ty)]
+      (and (seq members)
+           (every? (fn [member]
+                     (when (= :class (:t member))
+                       (when-let [cls (t/load-class (:name member))]
+                         (.isAssignableFrom Throwable cls))))
+                   members)))))
+
 (defn- check-macro-expressions [ctx node sym args {:keys [sig ret evaluation format]}]
   (when coverage/*state* (coverage/trusted! ctx :macro-contract))
   (let [ctx (dissoc ctx :load-time? :recur-target)
@@ -30028,12 +30039,15 @@
                  sig (call-fn ctx node (str sym) sig args)
                  format
                  (let [types (mapv #(infer ctx %) args)
-                       index (:index format)]
+                       start (:index format)
+                       cause? (and (:throwable-first? format)
+                                   (leading-throwable? ctx (get types start)))
+                       index (if cause? (inc start) start)]
                    (if (some #(= :never (:t %)) types)
                      t/never
                      (do
                        (when (and (< index (count args))
-                                  (not (and (:literal-message? format)
+                                  (not (and (not cause?) (:literal-message? format)
                                             (= index (dec (count args)))
                                             (= :str (:op (nth args index))))))
                          (checked-format-result ctx node (subvec (vec args) index)

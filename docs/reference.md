@@ -759,7 +759,9 @@ to narrow compatibility gaps to those attributed to undeclared external calls.
 For `TSP210-01`, `--origin REASON` selects an exact `unknown-origin.reason`.
 For example, `--origin missing-extern --origin missing-extern-var` selects
 external calls and Var reads without declarations. Use `--origin unknown`
-for checks with no reliable source. Repeat the option to include any of
+for checks with no single reliable source. When two to four branch locations
+call the same undeclared external function, related notes can identify those
+calls while the primary origin remains `unknown`. Repeat the option to include any of
 several reasons. Other filters apply to the resulting set. These options
 also work with `--summary` and `--stdin`. The selected diagnostics determine
 the examples, unknown origins and skipped macro groups shown. The report

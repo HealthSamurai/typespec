@@ -196,6 +196,28 @@
                         (:types input)))
     true))
 
+(defn external-sites [ty] (::external-sites (meta ty)))
+
+(defn- shared-external-sites [inputs]
+  ;; Keep a bounded set of alternate calls only if every unknown branch
+  ;; names the same dependency. Never choose an arbitrary primary site.
+  (loop [xs (seq inputs) sites #{} symbol nil]
+    (if-let [x (first xs)]
+      (case (:t x)
+        :unknown
+        (let [origin (unknown-source x)
+              calls (if origin [origin] (external-sites x))
+              sym (:symbol (first calls))]
+          (when (and sym (or (nil? symbol) (= symbol sym))
+                     (every? #(and (= :missing-extern (:reason %)) (:file %) (:pos %)) calls))
+            (let [combined (into sites calls)]
+              (when (<= (count combined) 4)
+                (recur (next xs) combined sym)))))
+        (:any :ref :union) nil
+        (recur (next xs) sites symbol))
+      (when (< 1 (count sites))
+        (vec (sort-by (juxt :file #(get-in % [:pos :row]) #(get-in % [:pos :col])) sites))))))
+
 (defn- carry-union-metadata [result inputs nullable?]
   (let [collect-origins? (#{:unknown :any} (:t result))]
     (loop [remaining (seq inputs), trusted nil, origins nil, source nil, unchecked? false]
@@ -209,9 +231,14 @@
                  (or unchecked? (::unchecked-contract data))))
         (cond-> (with-assumption result trusted)
           origins (vary-meta assoc ::unknown-origins origins)
-          (and source (= :unknown (:t result))
-               (every? #(compatible-unknown-source? source %) inputs))
-          (with-unknown-source source)
+          (and (= :unknown (:t result))
+               (or source (some external-sites inputs)))
+          (as-> ty
+            (if (and source (every? #(compatible-unknown-source? source %) inputs))
+              (with-unknown-source ty source)
+              (if-let [sites (shared-external-sites inputs)]
+                (vary-meta ty assoc ::external-sites sites)
+                ty)))
           (and nullable? (not (#{:any :unknown :nil :never} (:t result)))) (assoc :platform true)
           unchecked? (vary-meta assoc ::unchecked-contract true))))))
 

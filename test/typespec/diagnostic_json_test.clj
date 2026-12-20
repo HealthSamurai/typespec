@@ -2244,3 +2244,26 @@
                 [:untyped-parameter "load-fn"]]
                (mapv (juxt :reason :symbol) origins)) (pr-str origins))
         (is (every? #(= "caller.clj" (:file %)) origins))))))
+
+(deftest branching-external-calls-retain-both-sites
+  (let [file (parse/parse-string "deps.clj" "(ns deps (:require [external.repo :as repo]))
+(defn choose [p]
+  (inc (if p (repo/id 1) (repo/id 2))))
+(defn mixed [p]
+  (inc (if p (repo/id 1) (repo/other 2))))
+(defn rows [f xs] (into [] (mapcat f) xs))
+(defn select [p]
+  (inc (first (if p (rows #(repo/ids %) [1]) (rows #(repo/ids %) [2])))))
+(defn three [p] (inc (case p 1 (repo/id 1) 2 (repo/id 2) (repo/id 3))))
+(defn five [p] (inc (case p 1 (repo/id 1) 2 (repo/id 2) 3 (repo/id 3) 4 (repo/id 4) (repo/id 5))))
+(defn partial-info [p x] (inc (if p (repo/id 1) x)))")
+        issues (mapv main/diag->json (:diagnostics (check/check-files [file] {})))
+        sites (fn [row] (->> issues (filter #(= row (get-in % [:range :start 0])))
+                             (mapcat :related) (mapv #(get-in % [:range :start]))))]
+    (is (= [[3 15] [3 27]] (sites 3)) (pr-str issues))
+    (is (empty? (sites 5)))
+    (is (= 2 (count (sites 8))) (pr-str issues))
+    (is (= 3 (count (sites 9))) (pr-str issues))
+    (is (empty? (sites 10)))
+    (is (empty? (sites 11)))
+    (is (= (repeat 6 :unknown) (map #(get-in % [:unknown-origin :reason]) issues)) (pr-str issues))))

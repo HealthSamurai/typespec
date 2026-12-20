@@ -592,6 +592,10 @@
 (defn- unknown-leaf-origin [type]
   (when (= :unknown (:t type)) (t/unknown-source type)))
 
+(defn- compatibility-leaf [type]
+  (or (unknown-leaf-origin type)
+      (when-let [sites (t/external-sites type)] {::external-sites sites})))
+
 (defn- positional-unknown-origin [env actual expected]
   (let [source-items (:items actual)
         target-items (:items expected)
@@ -608,16 +612,16 @@
                 {:keys [status reasons]} (t/sub-result env source target)]
             (case status
               :proved (recur (inc index) origin)
-              :inconclusive (when-let [site (and (= #{:unknown} reasons) (unknown-leaf-origin source))]
+              :inconclusive (when-let [site (and (= #{:unknown} reasons) (compatibility-leaf source))]
                               (when (or (nil? origin) (= origin site))
                                 (recur (inc index) site)))
               nil)))))))
 
 (defn- collection-unknown-origin [env actual expected]
   (let [items (:items actual)
-        element-origin (when-not items (unknown-leaf-origin (:of actual)))]
+        element-origin (when-not items (compatibility-leaf (:of actual)))]
     (when (or element-origin (and items (<= (count items) structured-origin-limit)
-                                (some unknown-leaf-origin items)))
+                                (some compatibility-leaf items)))
       (let [expected (t/resolve-t env expected)]
         (when (= :coll (:t expected))
           (if (or items (:items expected))
@@ -659,7 +663,7 @@
           (when-not other origin))))))
 
 (defn- located-structured-leaf [actual path]
-  (when-let [origin (unknown-leaf-origin (get-in actual path))]
+  (when-let [origin (compatibility-leaf (get-in actual path))]
     (let [parent-path (pop path)
           key (peek path)
           presence? (when (= :opt (peek parent-path))
@@ -704,7 +708,8 @@
   (when (and (contains? reasons :unknown) (not coverage/*state*))
     (let [structured? (= #{:unknown} (disj reasons :key-presence))]
       (case (:t actual)
-        (:unknown :ref) (t/unknown-source actual)
+        :unknown (compatibility-leaf actual)
+        :ref (t/unknown-source actual)
         :coll (or (when (= #{:unknown} reasons)
                     (collection-unknown-origin (:env ctx) actual expected))
                   (when structured? (nested-unknown-origin (:env ctx) actual expected)))
@@ -720,7 +725,11 @@
         " (" (str/join ", " (sort (map name reasons))) ")")
    (let [origin (compatibility-unknown-origin ctx actual expected reasons)]
      (cond-> {:severity (if (:strict (:opts ctx)) :error :warning) :reasons reasons}
-       origin (assoc :unknown-origin origin)))])
+       (::external-sites origin)
+       (assoc :related (mapv (fn [{:keys [symbol file pos]}]
+                               {:file file :pos pos :message (str "possible source of the unknown type at undeclared external call " symbol)})
+                             (::external-sites origin)))
+       (and origin (not (::external-sites origin))) (assoc :unknown-origin origin)))])
 
 (defn- length-message [actual expected]
   (str "expected collection length " (length/describe expected) ", got " (length/describe actual)))

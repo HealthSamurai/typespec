@@ -1941,3 +1941,17 @@
         (is (= [[3 16] [3 16] [3 16] [9 16] [3 16]]
                (mapv #(get-in % [:related 0 :range :start]) issues)))
         (is (every? #(= "this expression can produce nil" (get-in % [:related 0 :message])) issues))))))
+
+(deftest defaults-preserve-binding-locations-without-refining-the-map
+  (let [issues (diagnostics "(let [{{:keys [limit] :or {limit 10}} :params} {:params {:limit nil}}] (inc limit))
+(let [{:keys [n] :or {n 1} :as m} {}] (when n (inc (:n m))))
+(let [{:keys [n] :or {n nil}} {}] (inc n))")
+        [stored lookup absent] issues]
+    (is (= [[2 "TSP2531"] [3 "TSP2531"] [4 "TSP2531"]] (locations issues)) (pr-str issues))
+    (is (= [:params :limit] (:binding-path stored)))
+    (is (= [2 16] ((juxt :row :col) (get-in stored [:related 0 :pos]))))
+    (is (str/includes? (:message stored) ":or applies only when the key is absent"))
+    (is (nil? (:binding-path lookup)))
+    (is (= [:n] (:binding-path absent)))
+    (is (str/includes? (:message absent) "the :or default for :n can be nil"))
+    (is (nil? (let [{:keys [limit] :or {limit 10}} {:limit nil}] limit)))))

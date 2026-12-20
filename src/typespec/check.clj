@@ -4356,6 +4356,8 @@
         bang? (and (not (::inherited-missing? ctx)) (has-bang? pattern))
         tname (when (and declared? (or optional? bang?)) (t/show (t/remove-nil env ty)))
         why (cond
+              (and default optional? (t/nilable? env default-type))
+              (str "the :or default for " key " can be nil when the key is absent")
               default (when (t/nilable? env type)
                         (str key " is " (t/show (t/resolve-t env type))
                              ", and :or applies only when the key is absent"))
@@ -4365,10 +4367,14 @@
                           :else (str key " may be absent")))]
     (when (and bang? declared? (or optional? (t/nilable? env type)))
       (report! ctx node "TSP2741" (str ":keys! below requires " key ", but it is optional in " tname)))
+    ;; Keep the source location for diagnostics. A default can change the
+    ;; value, so its truth must never refine the corresponding map entry.
     (bind-pattern (note-binding-stop ctx default-type)
-                  pattern (cond bang? (t/remove-nil env type)
-                                optional? (t/union type (or default-type t/nil-t))
-                                :else type)
+                  (cond-> pattern
+                    (and local default projection) (assoc ::default-path (:path projection)))
+                  (cond bang? (t/remove-nil env type)
+                        optional? (t/union type (or default-type t/nil-t))
+                        :else type)
                   why
                   (when-not (or default bang?) projection))))
 
@@ -5305,7 +5311,7 @@
                                          (and why (t/nilable? (dissoc env :strict-nil) ty)))
                                  why)
                           :hinted (boolean h) :compiler-class compiler-class :declaration pattern
-                          :binding-path (when (seq path) path)
+                          :binding-path (if (seq path) path (::default-path pattern))
                           :initializer-pos (when-not use-hint? initializer-pos))
               origin (remember-projection (:val pattern) origin path)))
      :map (if (= :alpha11 (destructuring/dialect (get-in ctx [:opts :clojure])))

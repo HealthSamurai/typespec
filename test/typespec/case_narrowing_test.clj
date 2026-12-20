@@ -801,3 +801,38 @@
   (doseq [v [1 (int 1) (byte 1) (short 1) 1N (biginteger 1)]]
     (is (= :ok (case v :unknown nil 1 :ok :other))))
   (is (= :other (case (int -1) :unknown nil -1 :ok :other))))
+
+(deftest condp-checks-finite-expressions-once
+  (let [file (parse/parse-string "state.clj"
+               "(ns state (:require [clojure.spec.alpha :as s]))
+(s/fdef read-mode :args (s/cat) :ret (s/nilable #{:ready :waiting}))
+(defn read-mode [] nil)
+(condp = (read-mode) :ready 1 :waiting 2)
+(condp clojure.core/= (read-mode) nil 0 :ready :>> identity)
+(condp = (odd? 1) true 1 false 0)
+(condp = (read-mode) :ready 1 nil 0 :waiting 2)
+(condp = (read-mode) :ready 1 0)
+(defn dynamic-label [label] (condp = (read-mode) label 1))
+(defn shadow [=] (condp = (read-mode) :ready 1))
+(defn open [x] (condp = x :ready 1))
+(defn flag [x] (condp = (if x false nil) nil 0))
+(s/fdef describe :args (s/cat) :ret string?)
+(defn describe []
+  (condp = (read-mode)
+    :impossible (inc nil)
+    nil \"missing\"
+    nil :>> (fn [_] (inc nil))
+    :ready \"ok\"
+    :waiting \"later\"
+    42))
+(condp = (read-mode) :ready (inc nil) 0)")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[4 "TSP8001" ["nil"]] [5 "TSP8001" [":waiting"]] [12 "TSP8001" ["false"]]
+            [22 "TSP2345" nil]]
+           (mapv (juxt (comp :row :pos) :code :missing-cases) ds)) (pr-str ds))
+    (is (seq (:related (first ds)))))
+  (let [file (parse/parse-string "rebound.clj"
+               "(ns rebound)
+(with-redefs [clojure.core/= (constantly true)]
+  (let [mode :ready] (condp = mode :waiting 1)))")]
+    (is (empty? (:diagnostics (check/check-files [file] {}))))))

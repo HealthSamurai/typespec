@@ -15812,11 +15812,16 @@
         cond (cond-form ctx node)
         case (case-form ctx node)))))
 
-(defn- literal-domain [ctx expr]
-  (when-let [{:keys [type path]} (stable-path ctx expr)]
-    (let [leaves (mapcat (comp expand-boolean first) (path-alternatives ctx type path))]
-      (when (and (seq leaves) (every? finite-value? leaves))
-        (distinct (map :val leaves))))))
+(defn- condp-domain [ctx expr expr-type pairs]
+  ;; condp evaluates its input once. A call has no local to refine, but
+  ;; its result still has a domain we can compare with literal tests.
+  (when (every? (comp equality-literal-type first) pairs)
+    (let [members (if-let [{:keys [type path]} (stable-path ctx expr)]
+                    (map first (path-alternatives ctx type path))
+                    (t/members (:env ctx) (eff ctx expr-type)))
+          leaves (mapcat expand-boolean members)]
+      (when (every? finite-value? leaves)
+        (seq (distinct (map :val leaves)))))))
 
 (defn- match-scalar-literal? [pattern]
   (contains? #{:kw :str :bool :nil :num :char} (:op pattern)))
@@ -16094,15 +16099,19 @@
                      (t/with-assumption
                       (apply t/union (keep #(regex-source-member ctx %) (t/read-members env (eff ctx expr-type))))
                       (t/assumption expr-type)))
-        equality? (= '= (builtin-head ctx {:op :list :children [pred]}))
-        finite? (and equality? (every? (comp equality-literal-type first) pairs) (seq (literal-domain ctx expr)))]
-    (loop [ctx ctx expr-type expr-type [[test result invoke?] & more] pairs out []]
+        equality? (and (= '= (builtin-head ctx {:op :list :children [pred]}))
+                       (not (:guards-disabled? ctx))
+                       (not (::opaque-root-redefs? ctx))
+                       (stable-proof-var? env 'clojure.core/=))
+        domain (when equality? (condp-domain ctx expr expr-type pairs))]
+    (loop [ctx ctx expr-type expr-type [[test result invoke?] & more] pairs out []
+           remaining (when domain (set domain))]
       (cond
         (nil? ctx) (apply t/union out)
         (nil? test) (if default
                       (apply t/union (conj out (infer ctx default)))
-                      (do (when-let [missing (and finite? (seq (literal-domain ctx expr)))]
-                            (report-missing-cases! ctx node "condp" expr missing))
+                      (do (when remaining
+                            (report-missing-cases! ctx node "condp" expr (filter #(contains? remaining %) domain)))
                           (apply t/union out)))
         :else (let [test-type (infer ctx test)
                     regex-clause? (and regex? (empty? (:directives test)) (not (env/tag-node test)))
@@ -16112,7 +16121,10 @@
                     matched (if inline?
                               (apply-fn-node ctx pred [test-type expr-type])
                               (apply-type ctx callable [test-type expr-type] test "condp predicate"))
-                    [yes no] (or (when-let [literal (and equality? (equality-literal-type test))]
+                    literal (and equality? (equality-literal-type test))
+                    possible? (or (nil? remaining) (contains? remaining (:val literal)))
+                    remaining (when remaining (disj remaining (:val literal)))
+                    [yes no] (or (when literal
                                   (equality-contexts ctx expr (:val literal)))
                                 ;; Both results require a successful matcher call.
                                 (when-let [branches (when regex-clause? (regex-source-contexts ctx expr))]
@@ -16121,13 +16133,14 @@
                                 [ctx ctx])
                     present (truth-part (:env ctx) matched true)
                     absent (truth-part (:env ctx) matched false)
-                    yes (when-not (= :never (:t present)) yes)
-                    no (when-not (= :never (:t absent)) no)]
+                    yes (when (and possible? (not= :never (:t present))) yes)
+                    no (when-not (or (= :never (:t absent)) (and remaining (empty? remaining))) no)]
                 (recur no (if regex-clause? regex-type expr-type) more
                        (cond-> out yes
                          (conj (if invoke?
                                  (apply-fn-node yes result [present])
-                                 (infer yes result))))))))))
+                                 (infer yes result))))
+                       remaining))))))
 
 (defmethod special 'fn [ctx node _] (infer-fn ctx node nil))
 (defmethod special 'fn* [ctx node _] (infer-fn ctx node nil))

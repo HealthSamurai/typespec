@@ -367,7 +367,7 @@ In strict nil mode, a related location can point to a type hint such as `^String
 - **Narrowing** after `if`/`when`/`cond`/`case`/`when-let`, `some?`/`nil?`/type predicates/`instance?`/`=` with a literal/`contains?` on a map. For a function with one positional parameter, the checker can infer independent truthy and falsy facts from its body. An explicit `{:t/guard '{:type ::patient :mode :checked}}` requires a truthy proof. Add `:two-sided true` to require a falsy proof. The trusted form `{:t/guard '::patient}` supplies a truthy fact and is counted once per declaration in the trust budget. `filter`, `filterv` and `take-while` narrow elements using the truthy fact. `remove` uses the falsy fact.
 - **Validation evidence.** Enable a scalar Spec in `:validated-specs` to require `(t/validated :ns/key)` in a type-only signature. A successful `s/valid?` on a local value establishes that evidence for the branch. The project opts into a stable runtime Spec registry. [F260](../features/F260-opaque-refinements.md)
 - **Tagged conformation.** `s/conform` of a known `s/or` yields tagged entries or `:clojure.spec.alpha/invalid`. After checking `s/invalid?`, destructure the entry and use `case` on its tag to narrow the payload. The `contracts` command adds a `conform` field to referenced tagged specs. [Supported specs and example](../features/F261-spec-conform.md)
-- **Exhaustiveness**: `case` over literal unions, `cond`/`condp` using `=` on a single variable, and `defmulti` with closed dispatch (`{:t/closed true}`). A `cond` without `:else` yields `T | nil`; this is not an error.
+- **Exhaustiveness**: `case` over literal unions, `cond` using `=` on a single variable, `condp` using `=` over a finite result, and `defmulti` with closed dispatch (`{:t/closed true}`). A `cond` without `:else` yields `T | nil`; this is not an error.
 - **nil-punning**: `(first nil)` → `nil`, `(seq x)` narrows to a non-empty collection, lookup on an unknown receiver may yield an unknown result. Passing an unknown value to a concrete contract gives `TSP210-01`.
 - **Literal dispatch.** If a stable function's body is a `case` on a
   parameter, an argument with up to 32 known literal alternatives can select
@@ -839,6 +839,10 @@ or equality-based `condp` that can receive nil. Use `--reason unhandled-value`
 for missing non-nil values. A diagnostic can have both reasons. JSON and
 SARIF result properties include `missing-cases` as a list of printed Clojure
 literals. The list distinguishes nil from the string `"nil"`.
+For example, `(condp = (read-mode) :ready 1 :waiting 2)` misses nil if
+`read-mode` returns `(s/nilable #{:ready :waiting})`. A default branch or
+a computed test prevents a missing-value report.
+
 Mixed `case` labels can include nonnegative integers through 2147483647.
 For example, `(case x 0 :zero :unknown nil)` misses `1` when the domain
 is `#{0 1 :unknown}`. For mixed labels with negative integers the JVM
@@ -1558,7 +1562,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP7031` | unknown macro. Use a supported `:lint-as` rule or `:macro-contracts` entry. |
 | `TSP721-01` | the root of a declared Var may be unbound at this read |
 | `TSP722-01` | incompatible spec declarations share a name across files |
-| `TSP8001` | `case` or `condp` is not exhaustive. For `case`, look for a related binding or source function behind the missing value. |
+| `TSP8001` | `case` or `condp` is not exhaustive. Look for a related binding or source function behind the missing value. |
 | `TSP8002` | an assertion tests a predicate function itself or compares a single value |
 | `TSP8003` | duplicate `case` constant, including a repeated member of a group. A related note points to its first occurrence. |
 | `TSP9001` | form is not a type |

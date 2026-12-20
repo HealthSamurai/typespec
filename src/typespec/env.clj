@@ -97,7 +97,10 @@
 (defn- hint-type-from-tag [file tag]
   (when tag
     (when-let [c (hint-class file tag)]
-      (t/platform (t/class-type c) (str (:val tag))))))
+      (cond-> (t/platform (t/class-type c) (str (:val tag)))
+        (= :int (t/class->prim c))
+        (assoc :java-boxed-class (get {"byte" "java.lang.Byte" "short" "java.lang.Short"
+                                      "int" "java.lang.Integer" "long" "java.lang.Long"} c c))))))
 
 (defn hint-type [file node]
   (hint-type-from-tag file (tag-node node)))

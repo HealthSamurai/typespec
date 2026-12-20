@@ -3879,3 +3879,15 @@
                    (when-let [{:keys [file pos]} (first (:related issue))]
                      [file (:row pos) (:col pos)]))
                  issues)))))
+
+(deftest sign-guards-narrow-boxed-fixed-integers
+  (let [file (parse/parse-string "ids.clj" "(ns ids)
+(defn take-id {:t/sig '[pos-int? :-> string?]} [x] (str x))
+(defn boxed [^Integer x] (when (pos? x) (take-id x)))
+(defn java [s] (let [x (Integer/parseInt s)] (if (pos? x) (take-id x) (take-id x))))
+(defn zero [^Long x] (when (zero? x) (take-id x)))
+(defn short-id [^Short x] (when (neg? x) (take-id x)))
+(defn bad [^Integer x] (when (neg? x) (take-id x)))")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))

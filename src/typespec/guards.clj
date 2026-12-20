@@ -483,6 +483,8 @@
       (if (= sign (:floating-sign leaf)) [leaf t/never] [t/never leaf])
       (or (:fixed-int? leaf) (:int-range leaf))
       (fixed-integer-range-parts leaf range)
+      (and (= :int (:name leaf)) (= :int (t/class->prim (:java-boxed-class leaf))))
+      (fixed-integer-range-parts (assoc leaf :fixed-int? true) range)
       :else [leaf leaf])))
 
 (declare class-split)

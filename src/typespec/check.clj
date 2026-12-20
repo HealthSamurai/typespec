@@ -19050,14 +19050,26 @@
         flatten? (= consumer 'clojure.core/into)
         arities (when (= :fn (:t callback)) (matching-arities callback 1))
         returns (mapv :ret arities)]
-    (if (and (seq arities) (not (:platform callback)) (not (t/assumption callback))
+    (if (and (not (:platform callback)) (not (t/assumption callback))
              (stable-collection-callable? ctx consumer)
              (or (not composed?) (stable-collection-callable? ctx 'clojure.core/comp))
-             (or (not flatten?) (stable-collection-callable? ctx 'clojure.core/mapcat))
-             (every? #(and % (not (#{:never :unknown :any} (:t %)))
-                           (not (:platform %)) (not (t/assumption %))
-                           (or (not flatten?) (and (= :coll (:t %)) (:of %)))) returns))
-      (assoc fallback :of (apply t/union (if flatten? (map :of returns) returns)))
+             (or (not flatten?) (stable-collection-callable? ctx 'clojure.core/mapcat)))
+      (let [opaque (if (= :unknown (:t callback)) callback
+                       (when (= 1 (count returns)) (first returns)))]
+        (cond
+          ;; Keep the unknown element, but point to the caller's actual
+          ;; dependency instead of the wrapper's untyped parameter.
+          (and (= :unknown (:t opaque)) (t/unknown-source opaque)
+               (not (:platform opaque)) (not (t/assumption opaque)))
+          (assoc fallback :of (t/with-unknown-source t/unknown (t/unknown-source opaque)))
+
+          (and (seq returns)
+               (every? #(and % (not (#{:never :unknown :any} (:t %)))
+                             (not (:platform %)) (not (t/assumption %))
+                             (or (not flatten?) (and (= :coll (:t %)) (:of %)))) returns))
+          (assoc fallback :of (apply t/union (if flatten? (map :of returns) returns)))
+
+          :else fallback))
       fallback)))
 
 (defn- mapped-sum-return [ctx node {:keys [index fallback composed? consumer source-index]} args sites]

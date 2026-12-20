@@ -2221,3 +2221,26 @@
     (doseq [m [(pr-str schema) (str ":opt [" keys "]") "(s/keys :opt [:a :b])"
                (str "(s/keys :req [" keys "])")]]
       (is (str/includes? (main/format-diag (assoc d :message m)) m)))))
+
+(deftest vector-wrappers-identify-the-actual-opaque-mapper
+  (let [helper (parse/parse-string "helper.clj" "(ns helper)
+(defn batches [f xs] (into [] (mapcat (comp f vec)) (partition-all 2 xs)))
+(defn collect [f xs] (mapv f xs))")
+        caller (parse/parse-string "caller.clj" "(ns caller (:require [helper :as h] [external.repo :as repo]))
+(inc (first (h/batches #(repo/fetch %) [1])))
+(inc (first (h/batches #(repo/query %) [1])))
+(inc (first (h/collect #(repo/id %) [1])))
+(inc (first (h/batches repo/all [1])))
+(defn run [load-fn] (inc (first (h/batches load-fn [1]))))")]
+    (doseq [strict-nil [false true]]
+      (let [r (check/check-files [helper caller] {::check/diagnostics-only true :strict-nil strict-nil})
+            issues (mapv main/diag->json (filter #(= "caller.clj" (:file %)) (:diagnostics r)))
+            origins (mapv :unknown-origin issues)]
+        (is (= (repeat 5 "TSP210-01") (map :code issues)) (pr-str issues))
+        (is (= [[:missing-extern "external.repo/fetch"]
+                [:missing-extern "external.repo/query"]
+                [:missing-extern "external.repo/id"]
+                [:missing-extern-var "external.repo/all"]
+                [:untyped-parameter "load-fn"]]
+               (mapv (juxt :reason :symbol) origins)) (pr-str origins))
+        (is (every? #(= "caller.clj" (:file %)) origins))))))

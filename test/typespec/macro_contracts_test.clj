@@ -4201,3 +4201,23 @@ api/delayed")
     (is (= [9 10 11 12] (mapv (comp :row :pos) errors)) (pr-str errors))
     (is (every? #(and (str/includes? (:message %) "IPending")
                       (str/includes? (:message %) "IFn")) errors))))
+
+(deftest nullable-return-sites-survive-binding-and-aliases
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn load-id :-
+  [:maybe :int] [] nil)
+(m/defn save [x :- :int] x)")
+        caller (parse/parse-string "client.clj" "(ns client (:require [api :as api]))
+(api/save (api/load-id))
+(let [x (api/load-id) y x] (api/save y))
+(let [x (api/load-id) x nil] (api/save x))
+(let [load-id (fn [] nil) x (load-id)] (api/save x))
+(when-let [x (api/load-id)] (api/save x))")
+        result (check/check-files [api caller]
+                                  {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}})
+        ds (filterv #(= "TSP2531" (:code %)) (:diagnostics result))]
+    (is (= [2 3 4 5] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [#{:nullable-return} #{:nullable-return} nil nil] (mapv :reasons ds)))
+    (is (= [["client.clj" 3] ["api.clj" 3] ["api.clj" 4]]
+           (mapv (juxt :file (comp :row :pos)) (:related (second ds)))))
+    (is (not-any? #(= "Malli return schema" (:message %)) (mapcat :related (drop 2 ds))))))

@@ -808,6 +808,11 @@ call without a contract. Other nullable conversions use
 `--reason keyword-conversion`. A string, symbol or keyword input always
 produces a keyword.
 
+`--reason nullable-return` selects nullable results linked to a project
+function. The diagnostic points to its Malli return schema or definition.
+If a `let` saves the result, a direct alias retains both the initializer
+and the declaration location.
+
 `--reason search-miss` selects potentially missing indices from
 `clojure.string/index-of` and `last-index-of`. A successful search from
 an offset proves that an unrestricted search of the same immutable string

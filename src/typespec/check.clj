@@ -989,7 +989,7 @@
 ;; Identity (including under shadowing) is the same as for an ordinary
 ;; Object binding ID. Keep lexical evidence independent of flow joins.
 (deftype LocatedBinding [pos path sequence-members])
-(deftype NullableInitializer [pos])
+(deftype NullableInitializer [pos site])
 (deftype DeclaredBinding [pos])
 
 (defn- nullable-binding-details [ctx local]
@@ -1048,9 +1048,14 @@
 
 (defn- nullable-sites [ctx node actual]
   (let [local (when (and (= :sym (:op node)) (not (:synthetic node))) (:val node))
-        details (when local (nullable-binding-details ctx local))]
-    (if-let [site (or (::nil-note (meta actual)) (source-call-site ctx node))]
-      (update details :related (fnil conj []) site)
+        details (when local (nullable-binding-details ctx local))
+        id (when local (get-in ctx [:binding-ids local]))
+        source (if (instance? NullableInitializer id)
+                 (.-site ^NullableInitializer id)
+                 (source-call-site ctx node))]
+    (if-let [site (or (::nil-note (meta actual)) source)]
+      (cond-> (update details :related (fnil conj []) site)
+        source (assoc :reasons #{:nullable-return}))
       (or (not-empty details)
           (when (and local (instance? DeclaredBinding (get-in ctx [:binding-ids local])))
             (local-value-details ctx local "value bound here"))
@@ -1297,7 +1302,7 @@
 
 ;; ---- locals and narrowing ----
 
-(defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration binding-path initializer-pos]}]
+(defn- bind [ctx sym ty & {:keys [why hinted param compiler-class declaration binding-path initializer]}]
   (when (and *reference-sites* declaration (not (::highlights *observed-position*)) (selected-editor-node? ctx declaration))
     (vswap! *reference-sites* update :targets conj [:local sym (get-in ctx [:file :file]) (:pos declaration)]))
   (let [ty (if (and (= :ref (:t ty)) (:pos declaration) (not (t/unknown-source ty))
@@ -1314,7 +1319,7 @@
              (and (:pos declaration)
                   (or (seq binding-path) (and hinted (:platform ty) (env/tag-node declaration))))
              (LocatedBinding. (:pos declaration) binding-path (::sequence-members declaration))
-             initializer-pos (if why (NullableInitializer. initializer-pos) (ValueInitializer. initializer-pos))
+             initializer initializer
              (and (:pos declaration) (not (:synthetic declaration)) (not (:quiet ctx)))
              (DeclaredBinding. (:pos declaration))
              :else (Object.))
@@ -5580,7 +5585,7 @@
   ([ctx pattern ty] (bind-pattern ctx pattern ty nil))
   ([ctx pattern ty why] (bind-pattern ctx pattern ty why nil))
   ([ctx pattern ty why projection] (bind-pattern ctx pattern ty why projection nil))
-  ([ctx pattern ty why projection initializer-pos]
+  ([ctx pattern ty why projection initializer]
    (binding-syntax! ctx pattern false)
    (case (:op pattern)
      :sym (let [h (check-hint! ctx pattern ty "type" :binding)
@@ -5605,7 +5610,7 @@
                                  why)
                           :hinted (boolean h) :compiler-class compiler-class :declaration pattern
                           :binding-path (if (seq path) path (::diagnostic-path pattern))
-                          :initializer-pos (when-not use-hint? initializer-pos))
+                          :initializer (when-not use-hint? initializer))
               origin (remember-projection (:val pattern) origin path)))
      :map (if (= :alpha11 (destructuring/dialect (get-in ctx [:opts :clojure])))
             (alpha-destructure-map ctx pattern ty why projection)
@@ -9281,16 +9286,20 @@
 
 (declare ^:private padded-vector-axes)
 
-(defn- binding-initializer-pos [ctx init why]
-  ;; Propagate only the range through a direct alias. Each binding still
-  ;; gets a fresh identity for shadowing, refinements and closure capture.
+(defn- binding-initializer [ctx init why]
+  ;; A direct alias keeps the call and declaration sites but needs a fresh
+  ;; identity for shadowing, refinements and closure capture.
   (when-not (or (:synthetic init) (seq (:directives init)))
     (case (:op init)
-      :list (:pos init)
+      :list (when-let [pos (:pos init)]
+              (if why
+                (NullableInitializer. pos (source-call-site ctx init))
+                (ValueInitializer. pos)))
       :sym (let [id (get-in ctx [:binding-ids (:val init)])]
              (if why
-               (when (instance? NullableInitializer id) (.-pos ^NullableInitializer id))
-               (when (instance? ValueInitializer id) (.-pos ^ValueInitializer id))))
+               (when (instance? NullableInitializer id)
+                 (NullableInitializer. (.-pos ^NullableInitializer id) (.-site ^NullableInitializer id)))
+               (when (instance? ValueInitializer id) (ValueInitializer. (.-pos ^ValueInitializer id)))))
       nil)))
 
 (defn- stored-value [ty]
@@ -9416,7 +9425,7 @@
                   ctx' (bind-pattern next-ctx p ty why (stable-path ctx init)
                                      (when (or (and sym why)
                                                (and plain-binding? (#{:unknown :union} (:t ty)) (not (:quiet ctx))))
-                                       (binding-initializer-pos ctx init why)))
+                                       (binding-initializer ctx init why)))
                   binding-id (get-in ctx' [:binding-ids sym])
                   alias (when (and plain-binding? (::transient-kind ty)) (builder-source-id ctx init))]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))

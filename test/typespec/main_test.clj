@@ -3218,3 +3218,20 @@
     (t/is (false? @seen))))")
         ds (:diagnostics (check/check-files [file] {}))]
     (is (= [8 11 14] (mapv (comp :row :pos) ds)) (pr-str ds))))
+
+(deftest expected-npe-does-not-cover-an-unrealized-for
+  (let [file (parse/parse-string "lazy_test.clj" "(ns lazy-test (:require [clojure.test :as t]))
+(t/deftest expected
+  (t/is (thrown? NullPointerException (for [x [1]] (inc nil))))
+  (t/is (thrown? NullPointerException (for [x [1] :let [y (inc nil)]] y)))
+  (t/is (thrown? NullPointerException (for [x [1] y [(inc nil)]] x)))
+  (t/is (thrown? NullPointerException (for [x [(inc nil)]] x)))
+  (t/is (thrown? NullPointerException (doseq [x [1]] (inc nil))))
+  (try (for [x [1] :when (pos? nil)] x) (catch NullPointerException _ nil))
+  (t/is (thrown? NullPointerException (doall (for [x [1]] (inc nil))))))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [3 4 5 8] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= :test (:source-kind %)) issues)))
+  (let [xs (try (for [_ [1]] (inc nil)) (catch NullPointerException _ :caught))]
+    (is (thrown? NullPointerException (first xs))))
+  (is (= :caught (try (for [x [(inc nil)]] x) (catch NullPointerException _ :caught)))))

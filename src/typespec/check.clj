@@ -9141,7 +9141,7 @@
                           (symbol "clojure.core" (name head))))
         receiver))))
 
-(defn- bind-seq-pairs [ctx head bindings & [eager?]]
+(defn- bind-seq-pairs [ctx head bindings & [eager? deferred-for?]]
   (reduce (fn [{:keys [ctx lower upper assumption] :as state} [p init]]
             (if (= :kw (:op p))
               (case (:val p)
@@ -9156,6 +9156,9 @@
                                    :else (reduced nil)))
                 state)
               (let [source (eff ctx (infer ctx init))
+                    ;; The first source expression runs immediately. Destructuring,
+                    ;; qualifiers, nested sources and the body run on realization.
+                    ctx (if deferred-for? (dissoc ctx ::expected-npe) ctx)
                     {compatible false incompatible true} (group-by guards/non-seqable-input?
                                                                     (t/members (:env ctx) source))
                     _ (when-let [bad (first incompatible)]
@@ -13982,10 +13985,10 @@
         dispatch (:val operator)]
     (if (and (= :list (:op assertion)) (= :sym (:op operator))
              (#{'thrown? 'thrown-with-msg?} dispatch) exception)
-      (let [with-message? (= 'thrown-with-msg? dispatch)]
+      (let [with-message? (= 'thrown-with-msg? dispatch)
+            body (if with-message? (next args) args)]
         (when (and with-message? (seq args)) (infer ctx (first args)))
-        (infer-body (cond-> (try-boundary ctx) (npe-class? ctx exception) (assoc ::expected-npe true))
-                    (if with-message? (next args) args)))
+        (infer-body (cond-> (try-boundary ctx) (npe-class? ctx exception) (assoc ::expected-npe body)) body))
       (when assertion (infer ctx assertion)))))
 
 (defmethod special 'clojure.test/is [ctx node _]
@@ -15340,7 +15343,7 @@
               (report! ctx cleanup "TSP420-02" "finally must be the last clause of try")
               (report! ctx cleanup "TSP420-02" "only catch or finally may follow catch")))
         expected? (test-handles-npe? ctx catches)
-        normal (apply t/union (infer-body (cond-> ctx expected? (assoc ::expected-npe true)) body)
+        normal (apply t/union (infer-body (cond-> ctx expected? (assoc ::expected-npe body)) body)
                       (catch-result-types ctx catches (direct-thrown-values ctx body)))
         cleanup-type (when finally? (infer-body ctx (args-of cleanup)))]
     (doseq [form (cond-> after (and cleanup (not finally?)) (conj cleanup))]
@@ -15417,8 +15420,10 @@
     type))
 
 (defmethod special 'for [ctx node _]
-  (let [[bindings & body] (args-of node)]
-    (if-let [{body-ctx :ctx :keys [lower upper assumption]} (bind-seq-pairs ctx 'for bindings)]
+  (let [[bindings & body] (args-of node)
+        ;; A nested consumer such as doall can force the sequence inside the try.
+        deferred? (some #(identical? node %) (::expected-npe ctx))]
+    (if-let [{body-ctx :ctx :keys [lower upper assumption]} (bind-seq-pairs ctx 'for bindings false deferred?)]
       (t/with-assumption
        (lazy-seq-shape
         (length/with-bounds {:t :coll :kind :seq :of (widen (dissoc (infer-body body-ctx body) :fresh))}

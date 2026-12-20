@@ -162,6 +162,13 @@ a `try` that catches `NullPointerException` also allows them in the protected
 body. Broad catches such as `Exception` keep the diagnostics. A wrong argument
 type such as `(inc "bad")` is still reported.
 
+A standalone `for` in the protected body evaluates its first collection
+expression immediately. Its loop body runs later, when the sequence is read.
+For example, `(is (thrown? NullPointerException (for [x [1]] (inc nil))))`
+returns a lazy sequence from `for` before the exception can occur. Typespec
+reports the invalid argument. Wrapping the `for` in `doall` forces the body
+inside the assertion.
+
 For `first`, `second` and `nth` with a literal nonnegative integer index,
 Typespec uses the guaranteed length of earlier `lazy-cat` arguments. Once
 those arguments supply the requested element, later arguments need not return

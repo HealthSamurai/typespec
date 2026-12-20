@@ -17269,6 +17269,27 @@
 (defn- vector-update? [ctx source]
   (every? vector-member? (t/members (:env ctx) (eff ctx source))))
 
+(defn- update-last-vector-value [ctx receiver source key key-type invoke]
+  ;; The last index and the vector must refer to the same immutable binding.
+  ;; A different vector's count may instead select the append position.
+  (when (and (= 'clojure.core/dec (stable-proof-head ctx key))
+             (= 2 (count (:children key))) (not (t/assumption key-type)))
+    (when-let [id (stable-counted-vector ctx receiver)]
+      (when-let [counted (counted-vector-source ctx (second (:children key)))]
+        (let [members (t/members (:env ctx) source)]
+          (when (and (identical? id (stable-counted-vector ctx counted))
+                     (every? #(and (:of %) (pos? (first (length/bounds %)))) members))
+            (apply t/union
+                   (for [member members
+                         :let [items (:items member)
+                               previous (if items (peek items) (:of member))
+                               value (invoke previous)]
+                         :when (not= t/never value)]
+                     (if items
+                       (assoc-vector-position ctx member key (dec (count items)) value)
+                       (let [[lo hi] (length/bounds member)]
+                         (length/with-bounds (assoc-vector-position ctx member key nil value) lo hi)))))))))))
+
 (defn- update-vector-value [ctx source key key-type f invoke]
   (let [members (t/members (:env ctx) (eff ctx source))
         indices (finite-vector-indices ctx (first members) key-type (quot map-path-budget (count members)))]
@@ -17299,7 +17320,10 @@
           (apply-arity! ctx node "update" ["3+"] (count arguments)))
 
       (vector-update? ctx mty)
-      (update-vector-value ctx mty k (infer ctx k) f #(apply-fn-node ctx f (into [%] arg-types)))
+      (let [key-type (infer ctx k)
+            invoke #(apply-fn-node ctx f (into [%] arg-types))]
+        (or (update-last-vector-value ctx m mty k key-type invoke)
+            (update-vector-value ctx mty k key-type f invoke)))
 
       (= :kw (:op k))
       (let [cur (read-key ctx mty (:val k) k)
@@ -25057,6 +25081,13 @@
   (and (#{:lit :nil :union} (:t type))
        (finite-literal-type? type #(or (nil? %) (keyword? %)))))
 
+(defn- widen-growing-groups [env ty]
+  ;; Appending to the last group grows its width on each iteration.
+  (when (and (vector-member? ty) (not (:items ty)) (= :union (get-in ty [:of :t]))
+             (every? vector-member? (t/members env (:of ty))))
+    (when-let [element (widen-collection-growth env (:of ty))]
+      (assoc ty :of element))))
+
 (defn- reduction-accumulator [ctx f seed inputs empty-call?]
   (loop [acc seed iterations 0]
     (let [args (into [acc] inputs)
@@ -25074,7 +25105,9 @@
                                (join-accumulator ctx (if finite-state? (widen acc) acc) (widen step)))
                     ;; Repeated addition can increase the bound at every
                     ;; iteration. Keep the integer guarantee after widening.
-                    widened (when (>= iterations 3) (widen-loop-integer-growth (:env ctx) next-acc))]
+                    widened (when (>= iterations 3)
+                              (or (widen-loop-integer-growth (:env ctx) next-acc)
+                                  (widen-growing-groups (:env ctx) next-acc)))]
                 (recur (or widened next-acc) (inc iterations)))))))
 
 (defn- iteration-element [ctx seed next-elements step-shape]

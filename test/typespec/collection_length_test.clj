@@ -8175,3 +8175,27 @@
                 {:seen #{} :out []} xs)))")
         ds (:diagnostics (check/check-files [source] {}))]
     (is (= [[9 "TSP2322"] [11 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))
+
+(deftest grouping-into-vectors-of-vectors-preserves-the-input-element
+  (let [source (parse/parse-string "groups.clj" "(ns groups (:require [clojure.spec.alpha :as s]))
+(defn groups {:t/sig '[(s/coll-of string? :kind vector?) :-> (s/coll-of (s/coll-of string? :kind vector?) :kind vector?)]} [xs]
+  (reduce (fn [out x]
+            (if (empty? x)
+              (conj out [])
+              (update out (dec (count out)) conj x)))
+          [[]] xs))")
+        ds (:diagnostics (check/check-files [source] {}))]
+    (is (empty? ds) (pr-str ds))))
+
+(deftest last-vector-update-needs-evidence-of-the-same-nonempty-vector
+  (let [source (parse/parse-string "last.clj" "(ns last-test (:require [clojure.spec.alpha :as s]))
+(defn ok {:t/sig '[(s/coll-of int? :kind vector? :min-count 1) :-> any?]} [xs]
+  (update xs (dec (count xs)) inc))
+(defn other {:t/sig '[(s/coll-of int? :kind vector? :min-count 1) (s/coll-of int? :kind vector? :min-count 1) :-> any?]} [xs ys]
+  (update xs (dec (count ys)) inc))
+(defn nullable {:t/sig '[(s/coll-of (s/nilable int?) :kind vector? :min-count 1) :-> any?]} [xs]
+  (update xs (dec (count xs)) inc))
+(defn empty-vector [] (let [xs []] (update xs (dec (count xs)) identity)))")
+        ds (:diagnostics (check/check-files [source] {}))]
+    (is (= [[5 "TSP2531"] [7 "TSP2531"] [8 "TSP330-02"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))

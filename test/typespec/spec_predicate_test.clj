@@ -3840,3 +3840,20 @@
            (:message mixed)))
     (is (str/starts-with? (:message all-bad) "(t/or "))
     (is (str/starts-with? (:message nullable) "x may be nil"))))
+
+(deftest union-errors-link-repeated-uses-to-the-same-expression
+  (let [source "(ns choices)
+(defn number-only {:t/sig '[number? :-> number?]} [x] x)
+(defn choose [flag]
+  (let [id (if flag 1 \"bad\")
+        alias id]
+    (number-only id)
+    (number-only alias)
+    (let [id (if flag 1 :bad)] (number-only id))))
+(defn nullable [flag] (let [id (if flag 1 nil)] (number-only id)))"
+        issues (filter #(= :error (:severity %))
+                       (:diagnostics (check/check-files [(parse/parse-string "choices.clj" source)] {})))]
+    (is (= ["TSP2345" "TSP2345" "TSP2345" "TSP2531"] (mapv :code issues)) (pr-str issues))
+    (is (= [4 4 8 9] (mapv #(get-in % [:related 0 :pos :row]) issues)) (pr-str issues))
+    (is (= "this expression supplies the local value" (get-in (first issues) [:related 0 :message])))
+    (is (= "this expression can produce nil" (get-in (last issues) [:related 0 :message])))))

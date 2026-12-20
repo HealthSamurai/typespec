@@ -134,7 +134,7 @@
 
 (declare ^:private stable-proof-head ^:private inside?)
 
-(deftype UnknownInitializer [pos])
+(deftype ValueInitializer [pos])
 
 (defn- unknown-local-note [ctx node code details]
   ;; An unresolved choice can still have one definite binding site.
@@ -143,8 +143,8 @@
              (contains? (:reasons details) :unknown)
              (not (:unknown-origin details)) (not (:synthetic node)))
     (let [id (get-in ctx [:binding-ids (:val node)])]
-      (when (instance? UnknownInitializer id)
-        {:file (get-in ctx [:file :file]) :pos (.-pos ^UnknownInitializer id)
+      (when (instance? ValueInitializer id)
+        {:file (get-in ctx [:file :file]) :pos (.-pos ^ValueInitializer id)
          :message "this expression supplies the local value"}))))
 
 (defn- body-result-note [ctx node code details]
@@ -971,6 +971,17 @@
           (str "assoc-in at " (parse/unparse path)
                " can leave an atom entry without required key " (show-map-key missing)))))))
 
+(defn- local-union-note [ctx node]
+  (when-not (:synthetic node)
+    (let [id (get-in ctx [:binding-ids (:val node)])
+          pos (cond
+                (instance? ValueInitializer id) (.-pos ^ValueInitializer id)
+                (instance? NullableInitializer id) (.-pos ^NullableInitializer id)
+                (instance? LocatedBinding id) (.-pos ^LocatedBinding id))]
+      (when pos
+        {:file (get-in ctx [:file :file]) :pos pos
+         :message "this expression supplies the local value"}))))
+
 (defn- local-union-mismatch [ctx node actual expected]
   ;; Explain only small, decisive unions. Preserve the full type if any
   ;; alternative is unresolved or if none of the alternatives would work.
@@ -1025,12 +1036,13 @@
         [["TSP2741" (str (if tag (tagged-key-message k tag false)
                                (str "required key " (show-map-key k) " is missing in " (t/show actual)))
                          (when opt? " (it is optional there)"))]]
-        (let [note (spec-field-note ctx actual expected result)]
-          [(cond-> ["TSP2345" (or (when-let [path (::atom-assoc-path ctx)]
-                                    (atom-entry-mismatch env path actual expected))
-                                  (local-union-mismatch ctx node actual expected)
+        (let [note (spec-field-note ctx actual expected result)
+              entry (when-let [path (::atom-assoc-path ctx)] (atom-entry-mismatch env path actual expected))
+              mismatch (when-not entry (local-union-mismatch ctx node actual expected))
+              origin (when mismatch (local-union-note ctx node))]
+          [(cond-> ["TSP2345" (or entry mismatch
                                   (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected)))]
-             note (conj {:related [note]}))])))))
+             (or note origin) (conj {:related (cond-> [] note (conj note) origin (conj origin))}))])))))
 
 (defn- raw-problems [ctx node actual expected]
   (timings/measured :assignability (raw-problems* ctx node actual expected)))
@@ -1108,7 +1120,7 @@
              (and (:pos declaration)
                   (or (seq binding-path) (and hinted (:platform ty) (env/tag-node declaration))))
              (LocatedBinding. (:pos declaration) binding-path)
-             initializer-pos (if why (NullableInitializer. initializer-pos) (UnknownInitializer. initializer-pos))
+             initializer-pos (if why (NullableInitializer. initializer-pos) (ValueInitializer. initializer-pos))
              :else (Object.))
         bound (cond-> (-> (transient (or ctx {}))
                           (assoc! :locals locals)
@@ -8944,7 +8956,7 @@
       :sym (let [id (get-in ctx [:binding-ids (:val init)])]
              (if why
                (when (instance? NullableInitializer id) (.-pos ^NullableInitializer id))
-               (when (instance? UnknownInitializer id) (.-pos ^UnknownInitializer id))))
+               (when (instance? ValueInitializer id) (.-pos ^ValueInitializer id))))
       nil)))
 
 (defn- stored-value [ty]
@@ -9051,7 +9063,7 @@
                   next-ctx (cond-> (note-binding-stop ctx ty) (not= t/never ty) (call-success-context init))
                   ctx' (bind-pattern next-ctx p ty why (stable-path ctx init)
                                      (when (or (and sym why)
-                                               (and plain-binding? (= :unknown (:t ty)) (not (:quiet ctx))))
+                                               (and plain-binding? (#{:unknown :union} (:t ty)) (not (:quiet ctx))))
                                        (binding-initializer-pos ctx init why)))
                   binding-id (get-in ctx' [:binding-ids sym])
                   alias (when (and plain-binding? (::transient-kind ty)) (builder-source-id ctx init))]

@@ -190,10 +190,143 @@
     (:literal-codepoint :codepoint-case) (check-codepoint-macro ctx node args contract)
     (check-macro-body ctx node args contract)))
 
+(defn- macro-contract [ctx contract-sym origin argc]
+  (let [env (:env ctx)
+        macro-contracts (:macro-contracts env)]
+    (or (get macro-contracts contract-sym)
+        (when origin
+          (let [original (get macro-contracts origin)]
+            (when (#{:binding-body :expression-args :deferred-body :named-function-body
+                     :malli-fn :literal-codepoint :codepoint-case :methodical-defmethod} (:shape original))
+              original)))
+        (when-let [forwarder (get (:expression-argument-forwarders env) (or origin contract-sym))]
+          (forwarded-expression-contract ctx (or origin contract-sym) forwarder argc)))))
+
+(defn- infer-source-macro [ctx node h args contract-sym origin]
+  (let [env (:env ctx)
+        sym (:val h)
+        spec-contract (when-not (:guards-disabled? ctx)
+                        (let [contracts (:spec-macro-contracts env)]
+                          (or (get contracts contract-sym) (when origin (get contracts origin)))))
+        let-result-macros (:let-result-macros env)
+        let-result-binding (or (get let-result-macros contract-sym)
+                               (when origin (get let-result-macros origin)))
+        constructor (source-constructor env contract-sym)
+        body-function-macros (:body-function-macros env)
+        body-function (or (get body-function-macros contract-sym)
+                          (when origin (get body-function-macros origin)))
+        try-nil-macro (get-in env [:try-nil-macros (or origin contract-sym)])
+        import-forwarder (get (:import-forwarders env) contract-sym)]
+    (cond
+      import-forwarder
+      (if-let [operator (env/import-forwarder-head import-forwarder node)]
+        (special ctx node operator)
+        (do (report! ctx h "TSP2554" (str sym " is called with " (count args) " argument(s)"))
+            t/unknown))
+      spec-contract (check-spec-macro ctx node contract-sym spec-contract args)
+      let-result-binding (check-let-result-macro ctx node let-result-binding args)
+      constructor (check-constructor-macro ctx node constructor args)
+      body-function (check-body-function-macro ctx node body-function args)
+      (and try-nil-macro (not (:guards-disabled? ctx))
+           (proofs/stable-collection-callable? ctx contract-sym)
+           (or (not origin) (proofs/stable-collection-callable? ctx origin)))
+      (check-try-nil-macro ctx node try-nil-macro args)
+      :else ::none)))
+
+(defn- infer-symbol-call [ctx node h args]
+  (let [sym (:val h)
+        file (:file ctx)
+        env (:env ctx)
+        resolved (env/resolve-sym file sym)
+        source-head (env/resolved-head sym resolved)
+        own? (and (nil? (namespace resolved))
+                  (contains? (get (:ns-defs env) (:ns file)) source-head))
+        core-name (when-not own? (t/core-name file sym))
+        head (or core-name source-head)
+        core-sym (if (namespace head) head (symbol "clojure.core" (name head)))
+        extern? (= :extern (:source (get (:vars env) core-sym)))
+        rule (when (and (not own?) (not extern?))
+               (if *parallel-special-dispatch*
+                 (special-rule head)
+                 (when (not= (get-method special head) (get-method special ::none))
+                   special)))
+        ;; env/build includes declared and imported macros in :ns-defs.
+        ;; A bare name outside that set cannot select a local macro.
+        macros (:macros env)
+        contract-sym (if (namespace resolved)
+                       resolved
+                       (when (and own? (seq macros))
+                         (let [local-sym (symbol (str (:ns file)) (name source-head))]
+                           (when (contains? macros local-sym) local-sym))))
+        origin (when contract-sym (get (:var-imports env) contract-sym))
+        contract (when contract-sym (macro-contract ctx contract-sym origin (count args)))
+        _ (when (and (::transitive-strict (:opts ctx)) (not own?)
+                     (#{'eval 'load 'load-file 'load-string 'require 'use 'alias 'refer 'requiring-resolve 'resolve 'ns-resolve}
+                      core-name)
+                     (not (contains? (::parse/literal-loader-sites file) (:pos node))))
+            (report! ctx h "TSP730-03" (str "strict scope cannot resolve the dependencies of " sym)))
+        r (cond
+            contract (check-macro-contract ctx node h sym args contract)
+            (and rule (env/sequence-shape-vars core-sym)
+                 (not (proofs/stable-collection-callable? ctx core-sym)))
+            (if (some #{t/never} (mapv #(infer ctx %) args)) t/never t/unknown)
+            rule (do (when (and *callables* (selected-editor-node? ctx h) (not (core/stdlib-macro? core-sym)))
+                       (record-callable! ctx h core-sym (builtin-var-type ctx core-sym)))
+                     (rule ctx node head))
+            contract-sym (infer-source-macro ctx node h args contract-sym origin)
+            :else ::none)]
+    (cond
+      (not= ::none r) r
+      (and (not contract) (not rule) (not own?) (not extern?) (core/stdlib-macro? core-sym))
+      (do (coverage/uncovered! ctx node :skipped-macro)
+          (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro core-sym))
+      :else
+      (let [n (name sym)
+            cname (java-static? ctx sym)
+            constructor-sym (dotted-constructor-symbol sym)]
+        (cond
+          (and (nil? (namespace sym)) (str/starts-with? n ".-")) (instance-field-call ctx node (subs n 2))
+          (and (nil? (namespace sym)) (str/starts-with? n ".") (> (count n) 1) (not= ".." n))
+          (let [[target & arg-nodes] args]
+            (method-call ctx node target h (subs n 1) arg-nodes :no-zero-arg-method))
+          constructor-sym
+          (constructor-call ctx node (t/resolve-class (:imports file) constructor-sym) args)
+          cname (if (and (> (count n) 1) (str/starts-with? n "."))
+                  (qualified-instance-call ctx node h cname args)
+                  (java-call ctx node h cname n true args :no-methods
+                             {:tags (java-parameter-tags h)}))
+          (source-macro? env file resolved macros)
+          (let [macro-sym (or contract-sym resolved)]
+            (report! ctx h "TSP7031" (str "macro " sym " is not described: its body is not checked")
+                     :severity :warning :skipped-macro (str macro-sym))
+            (coverage/uncovered! ctx node :skipped-macro)
+            (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro macro-sym))
+          :else
+          (let [{full :sym :keys [type known-ns? private?]} (read-var ctx sym h :call resolved)
+                ctx (cond-> ctx
+                      (and (::lazy-probe ctx) full (not= "clojure.core" (namespace full)))
+                      (assoc ::probe-args args))]
+            (if type
+              (do (when *callables* (record-callable! ctx h full type))
+                  (call-typed-value ctx node h type args nil))
+              (let [reason (cond known-ns? :missing-contract
+                                 (qualified-symbol? resolved) :missing-extern
+                                 (= (namespace full) (str (:ns file))) :unresolved-call
+                                 :else :missing-contract)
+                    result (t/unknown-from reason)
+                    located (or (when-not private?
+                                  (or (untyped-dynamic-var ctx full result)
+                                      (untyped-source-var ctx full result)))
+                                (unknown-at ctx h result reason (if (qualified-symbol? resolved) full sym)))]
+                (when (and (= :missing-extern reason)
+                           (#{:warning :error} (get-in ctx [:opts :levels 'TSP711-02])))
+                  (report! ctx h "TSP711-02" (str "no external declaration for " full)
+                           :severity :warning :reasons #{reason}))
+                (check-unknown-call ctx args located)))))))))
+
 (defn- infer-list [ctx node]
   (let [h (first (:children node))
-        args (args-of node)
-        file (:file ctx)]
+        args (args-of node)]
     (when (and (#{:sym :kw} (:op h))
                (some literal-directive? (:directives h)))
       (infer ctx h))
@@ -235,123 +368,7 @@
           (let [type (get-in ctx [:locals (:val h)])]
             (when *callables* (record-callable! ctx h (:val h) type))
             (call-typed-value ctx node h type args nil))))
-      :else
-      (let [sym (:val h) n (name sym) env (:env ctx)
-            resolved (env/resolve-sym file sym)
-            source-head (env/resolved-head sym resolved)
-            own? (and (nil? (namespace resolved))
-                      (contains? (get (:ns-defs env) (:ns file)) source-head))
-            head (or (when-not own? (t/core-name file sym)) source-head)
-            core-sym (if (namespace head) head (symbol "clojure.core" (name head)))
-            extern? (= :extern (:source (get (:vars env) core-sym)))
-            rule (when (and (not own?) (not extern?))
-                   (if *parallel-special-dispatch*
-                     (special-rule head)
-                     (when (not= (get-method special head) (get-method special ::none))
-                       special)))
-            ;; An unqualified, unreferred head names a contract only when this
-            ;; namespace itself defines that macro: never a function or core form.
-            macros (:macros env)
-            contract-sym (if (namespace resolved)
-                           resolved
-                           (when (pos? (count macros))
-                             (let [local-sym (symbol (str (:ns file)) (name source-head))]
-                               (when (contains? macros local-sym) local-sym))))
-            origin (when contract-sym (get (:var-imports env) contract-sym))
-            macro-contracts (:macro-contracts env)
-            contract (or (get macro-contracts contract-sym)
-                         (when origin
-                           (let [original (get macro-contracts origin)]
-                             (when (#{:binding-body :expression-args :deferred-body :named-function-body
-                                      :malli-fn :literal-codepoint :codepoint-case :methodical-defmethod} (:shape original)) original)))
-                         (when-let [forwarder (get (:expression-argument-forwarders env) (or origin contract-sym))]
-                           (forwarded-expression-contract ctx (or origin contract-sym) forwarder (count args))))
-            spec-contract (when-not (:guards-disabled? ctx)
-                            (let [contracts (:spec-macro-contracts env)]
-                              (or (get contracts contract-sym) (when origin (get contracts origin)))))
-            let-result-macros (:let-result-macros env)
-            let-result-binding (or (get let-result-macros contract-sym)
-                                   (when origin (get let-result-macros origin)))
-            constructor (source-constructor env contract-sym)
-            body-function-macros (:body-function-macros env)
-            body-function (or (get body-function-macros contract-sym)
-                              (when origin (get body-function-macros origin)))
-            try-nil-macro (get-in env [:try-nil-macros (or origin contract-sym)])
-            import-forwarder (get (:import-forwarders env) contract-sym)
-            _ (when (and (::transitive-strict (:opts ctx)) (not own?)
-                         (#{'eval 'load 'load-file 'load-string 'require 'use 'alias 'refer 'requiring-resolve 'resolve 'ns-resolve}
-                          (t/core-name file sym))
-                         (not (contains? (::parse/literal-loader-sites file) (:pos node))))
-                (report! ctx h "TSP730-03" (str "strict scope cannot resolve the dependencies of " sym)))
-            r (if contract
-                (check-macro-contract ctx node h sym args contract)
-                (cond
-                    (and rule (env/sequence-shape-vars core-sym)
-                         (not (proofs/stable-collection-callable? ctx core-sym)))
-                    (if (some #{t/never} (mapv #(infer ctx %) args)) t/never t/unknown)
-                    rule (do (when (and *callables* (selected-editor-node? ctx h) (not (core/stdlib-macro? core-sym)))
-                               (record-callable! ctx h core-sym (builtin-var-type ctx core-sym)))
-                             (rule ctx node head))
-                    import-forwarder
-                    (if-let [operator (env/import-forwarder-head import-forwarder node)]
-                      (special ctx node operator)
-                      (do (report! ctx h "TSP2554" (str sym " is called with " (count args) " argument(s)"))
-                          t/unknown))
-                    spec-contract (check-spec-macro ctx node contract-sym spec-contract args)
-                    let-result-binding (check-let-result-macro ctx node let-result-binding args)
-                    constructor (check-constructor-macro ctx node constructor args)
-                    body-function (check-body-function-macro ctx node body-function args)
-                    (and try-nil-macro (not (:guards-disabled? ctx))
-                         (proofs/stable-collection-callable? ctx contract-sym)
-                         (or (not origin) (proofs/stable-collection-callable? ctx origin)))
-                    (check-try-nil-macro ctx node try-nil-macro args)
-                    ;; a macro of Clojure itself without a rule yet: its body is not checked
-                    (and (not own?) (not extern?) (core/stdlib-macro? core-sym))
-                    (do (coverage/uncovered! ctx node :skipped-macro)
-                        (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro core-sym))
-                    :else ::none))
-            cname (when (= ::none r) (java-static? ctx sym))
-            constructor-sym (when (= ::none r) (dotted-constructor-symbol sym))]
-        (cond
-          (not= ::none r) r
-          (and (nil? (namespace sym)) (str/starts-with? n ".-")) (instance-field-call ctx node (subs n 2))
-          (and (nil? (namespace sym)) (str/starts-with? n ".") (> (count n) 1) (not= ".." n))
-          (let [[target & arg-nodes] args]
-            (method-call ctx node target h (subs n 1) arg-nodes :no-zero-arg-method))
-          constructor-sym
-          (constructor-call ctx node (t/resolve-class (:imports file) constructor-sym) args)
-          cname (if (and (> (count n) 1) (str/starts-with? n "."))
-                  (qualified-instance-call ctx node h cname args)
-                  (java-call ctx node h cname n true args :no-methods
-                             {:tags (java-parameter-tags h)}))
-          (source-macro? env file resolved macros)
-          (let [macro-sym (or contract-sym resolved)]
-            (report! ctx h "TSP7031" (str "macro " sym " is not described: its body is not checked")
-                     :severity :warning :skipped-macro (str macro-sym))
-            (coverage/uncovered! ctx node :skipped-macro)
-            (unknown-at ctx h (t/unknown-from :unsupported-macro) :unsupported-macro macro-sym))
-          :else
-          (let [{full :sym :keys [type known-ns? private?]} (read-var ctx sym h :call resolved)
-                ctx (cond-> ctx
-                      (and (::lazy-probe ctx) full (not= "clojure.core" (namespace full)))
-                      (assoc ::probe-args args))]
-            (if type
-              (do (when *callables* (record-callable! ctx h full type))
-                  (call-typed-value ctx node h type args nil))
-              (let [reason (cond known-ns? :missing-contract
-                                 (qualified-symbol? resolved) :missing-extern
-                                 (= (namespace full) (str (:ns file))) :unresolved-call
-                                 :else :missing-contract)
-                    result (t/unknown-from reason)
-                    located (or (when-not private?
-                                  (or (untyped-dynamic-var ctx full result)
-                                      (untyped-source-var ctx full result)))
-                                (unknown-at ctx h result reason (if (qualified-symbol? resolved) full sym)))]
-                (when (and (= :missing-extern reason)
-                           (#{:warning :error} (get-in ctx [:opts :levels 'TSP711-02])))
-                  (report! ctx h "TSP711-02" (str "no external declaration for " full)
-                           :severity :warning :reasons #{reason}))
-                (check-unknown-call ctx args located)))))))))
+      :else (infer-symbol-call ctx node h args))))
 
 (defn- literal-element-type [ctx types]
   (apply t/union (if (:preserve-literals? ctx) types (map widen types))))
@@ -426,9 +443,10 @@
     :var (var-reference ctx (:children node))
     :regex (regex-literal-type node)
     :sym (let [s (:val node)
-               cname (java-static? ctx s)
-               class-name (class-symbol-name ctx node)]
-           (cond (contains? (:locals ctx) s) (local-type ctx s)
+               local? (contains? (:locals ctx) s)
+               cname (when-not local? (java-static? ctx s))
+               class-name (when-not local? (class-symbol-name ctx node))]
+           (cond local? (local-type ctx s)
                  class-name (class-object-type class-name)
                  cname (let [{:keys [field reason]} (java/field-contract cname (name s) true)]
                          (when reason (unavailable-java-contract! ctx node cname reason))

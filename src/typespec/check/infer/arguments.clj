@@ -316,16 +316,19 @@
                (not-any? unresolved-type? (:params ca)))
       (:params ca))))
 
-(defn- inline-callback? [ctx node]
+(defn- callback-form? [node head]
   (or (= :fn-lit (:op node))
-      (case (proofs/builtin-head ctx (dissoc node :directives :meta))
+      (case head
         (fn fn* bound-fn) true
         memfn (parse/valid-memfn? node)
         false)))
 
+(defn- inline-callback? [ctx node]
+  (callback-form? node (when (= :list (:op node)) (proofs/operator-head ctx node))))
+
 (defn- callback-form [ctx node]
   (if (and (= :list (:op node)) (= :sym (:op (second (:children node))))
-           (= 'memfn (proofs/builtin-head ctx (dissoc node :directives :meta))))
+           (= 'memfn (proofs/operator-head ctx node)))
     (or (parse/memfn-form node) node)
     node))
 
@@ -394,15 +397,21 @@
     (into [] (map-indexed f) args)))
 
 (defn- infer-call-arguments [ctx call-node arg-nodes fits]
-  (let [pending? (fn [i arg]
-                   (and (callback-node? ctx arg)
-                        (some #(callback-signature ctx (argument-type ctx % arg-nodes i)) fits)))
-        types (indexed-arguments
+  ;; Callback recognition ignores annotations. A cell constructor can use
+  ;; the expected content type only on an unannotated call.
+  (let [types (indexed-arguments
                (fn [i arg]
-                 (when-not (pending? i arg)
-                   (let [params (when (cell-constructors (proofs/builtin-head ctx arg))
-                                  (map #(argument-type ctx % arg-nodes i) fits))]
-                     (infer-with-expected ctx arg (when (and (seq params) (apply = params)) (first params))))))
+                 (let [head (when (= :list (:op arg)) (proofs/operator-head ctx arg))]
+                   (cond
+                     (and (or (callback-form? arg head) (deferred-callback ctx arg))
+                          (some #(callback-signature ctx (argument-type ctx % arg-nodes i)) fits))
+                     nil
+
+                     (and (cell-constructors head) (empty? (:directives arg)) (not (env/tag-node arg)))
+                     (let [params (map #(argument-type ctx % arg-nodes i) fits)]
+                       (infer-with-expected ctx arg (when (and (seq params) (apply = params)) (first params))))
+
+                     :else (infer ctx arg))))
                arg-nodes)]
     (if (some nil? types)
       (let [possible (filter #(every? (fn [[_ [code]]] (= "TSP210-01" code))

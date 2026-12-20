@@ -295,39 +295,46 @@
         ["TSP2322" (str "value of " (show-map-key k) ": " (t/show (eff ctx v))
                         " is not assignable to " (show-ref ctx expected)) nil [:value k]]))))
 
-(defn- fresh-problems [ctx actual expected]
-  (let [env (:env ctx)
-        ms (remove #(= :nil (:t %)) (t/members env expected))]
-    (when (and (or (:fresh actual) (::known-map-fields (meta actual)))
-               (seq ms) (every? #(= :map (:t %)) ms))
-      (let [fields #(merge (:opt %) (:req %))
-            m (first ms)
-            known (concat (keys (:req m)) (keys (:opt m)))
-            rest-type (when (:string-keys? m) (get-in m [:map-index :v]))]
-        (if (next ms)
-          ;; A value that fails the same field contract in every alternative
-          ;; can be reported at that field even when the required keys vary.
-          (let [others (map fields (rest ms))
-                shared (into {} (filter (fn [[k v]] (every? #(= v (get % k)) others))) (fields m))]
-            (filter #(= "TSP2322" (first %)) (fresh-field-problems ctx actual shared)))
-          (concat
-           (for [k (keys (:req m)) :when (not (contains? (:req actual) k))]
-             (cond-> ["TSP2741" (str "required key " (show-map-key k) " of " (t/show expected) " is missing")]
-               (:string-keys? m) (conj {:type-path [k]})))
-           (fresh-field-problems ctx actual (if rest-type
-                                              (merge (zipmap (filter string? (keys (:req actual))) (repeat rest-type)) (fields m))
-                                              (fields m)))
-           ;; An open inferred shape only describes the keys we have seen.
-           (when (and (:fresh actual) (not rest-type) (or (not (:inferred m)) (:complete-keys? m)))
-             (for [k (keys (:req actual))
-                   :when (and (not (some #{k} known))
-                              (not (and (qualified-keyword? k) (get-in env [:specs k])))
-                              ;; a qualified key with no spec is already reported as TSP2304
-                              (not (and (qualified-keyword? k) (contains? (:key-nss env) (namespace k))))
-                              (or (:exact-keys? m) (qualified-keyword? k) (suggestions/similar k known)))]
-               (if (:exact-keys? m)
-                 ["TSP2353" (str "key " (show-map-key k) " is not allowed in this closed map") nil [:key k]]
-                 ["TSP2353" (str "unknown key " k " in a literal of " (t/show expected) (suggestions/hint-suffix k known)) nil [:key k]])))))))))
+(defn- unexpected-key-problems [env actual expected target]
+  ;; An open inferred shape only describes the keys we have seen.
+  (when (and (:fresh actual) (or (not (:inferred target)) (:complete-keys? target)))
+    (let [known (concat (keys (:req target)) (keys (:opt target)))]
+      (for [k (keys (:req actual))
+            :when (and (not (contains? (:req target) k)) (not (contains? (:opt target) k))
+                       (not (and (qualified-keyword? k) (get-in env [:specs k])))
+                       ;; A qualified key with no spec is already reported as TSP2304.
+                       (not (and (qualified-keyword? k) (contains? (:key-nss env) (namespace k))))
+                       (or (:exact-keys? target) (qualified-keyword? k) (suggestions/similar k known)))]
+        (if (:exact-keys? target)
+          ["TSP2353" (str "key " (show-map-key k) " is not allowed in this closed map") nil [:key k]]
+          ["TSP2353" (str "unknown key " k " in a literal of " (t/show expected) (suggestions/hint-suffix k known)) nil [:key k]])))))
+
+(defn- fresh-problems [ctx actual expected status]
+  ;; After a successful subtype check only unexpected literal keys can
+  ;; produce diagnostics. Do not compare each field a second time.
+  (when (or (:fresh actual) (and (not= :proved status) (::known-map-fields (meta actual))))
+    (let [env (:env ctx)
+          [m & others :as ms] (remove #(= :nil (:t %)) (t/members env expected))
+          fields #(merge (:opt %) (:req %))]
+      (when (and m (every? #(= :map (:t %)) ms))
+        (if (seq others)
+          ;; Only fields with the same contract in all branches are comparable.
+          (when-not (= :proved status)
+            (let [alternatives (map fields others)
+                  shared (into {} (filter (fn [[k v]] (every? #(= v (get % k)) alternatives))) (fields m))]
+              (filter #(= "TSP2322" (first %)) (fresh-field-problems ctx actual shared))))
+          (let [rest-type (when (:string-keys? m) (get-in m [:map-index :v]))
+                extras (when-not rest-type (unexpected-key-problems env actual expected m))]
+            (if (= :proved status)
+              extras
+              (concat
+               (for [k (keys (:req m)) :when (not (contains? (:req actual) k))]
+                 (cond-> ["TSP2741" (str "required key " (show-map-key k) " of " (t/show expected) " is missing")]
+                   (:string-keys? m) (conj {:type-path [k]})))
+               (fresh-field-problems ctx actual (if rest-type
+                                                  (merge (zipmap (filter string? (keys (:req actual))) (repeat rest-type)) (fields m))
+                                                  (fields m)))
+               extras))))))))
 
 (defn- tagged-map-target [source targets]
   ;; Only a required literal can select a branch. An open or optional
@@ -719,16 +726,19 @@
                            (nested-type-problem ctx (if (:fresh actual) "TSP2322" "TSP2345")
                                                 (or (exact-map-mismatch env actual expected result) result))
                            (map-of-field-problem ctx "TSP2345" actual expected)))
-        collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))]
+        field-errors (when-not (or nested-error (:generic-failure actual))
+                       (fresh-problems ctx actual expected (:status result)))
+        collection-error (when (and (= :mismatch (:status result)) (not nested-error) (empty? field-errors))
+                           (collection-problem ctx node actual expected))]
     (when (and bypasses (seq (:assumptions result)))
       (vswap! bypasses into (:assumptions result)))
     (doseq [assumption (:assumptions result)]
       (coverage/trusted! ctx assumption))
     (cond
       (:generic-failure actual) []
-      (= :proved (:status result)) (if (:fresh actual) (filter #(= "TSP2353" (first %)) (fresh-problems ctx actual expected)) [])
+      (= :proved (:status result)) (or field-errors [])
       nested-error [nested-error]
-      (seq (fresh-problems ctx actual expected)) (fresh-problems ctx actual expected)
+      (seq field-errors) field-errors
       (= :inconclusive (:status result)) [(incomplete-problem ctx actual expected result)]
       collection-error [collection-error]
       (and (not (#{:nil :map} (:op node))) (t/nilable? env actual) (not (t/nilable? env expected))

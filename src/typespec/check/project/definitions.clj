@@ -9,7 +9,10 @@
                        (or (nested-platform-problem ctx "TSP2322" actual expected result)
                            (nested-type-problem ctx "TSP2322" (or (exact-map-mismatch env actual expected result) result))
                            (map-of-field-problem ctx "TSP2322" actual expected)))
-        collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))
+        field-errors (when-not (or nested-error (= :proved (:status result)))
+                       (fresh-problems ctx actual expected (:status result)))
+        collection-error (when (and (= :mismatch (:status result)) (not nested-error) (empty? field-errors))
+                           (collection-problem ctx node actual expected))
         emit (fn [problem]
                (let [[c m extra location] (annotate-schema-problem ctx expected problem)
                      site (problem-site node c location)
@@ -27,9 +30,13 @@
     (when (and coverage/*state* (= :proved (:status result)))
       (coverage/checked! ctx node :return))
     (cond
-      (= :proved (:status result)) (run! emit (raw-problems ctx node actual expected))
+      (= :proved (:status result))
+      ;; Only tracking modes need another comparison with bypass recording.
+      (cond
+        (or coverage/*state* (::compatibility-bypasses ctx)) (run! emit (raw-problems ctx node actual expected))
+        (not (:generic-failure actual)) (run! emit (fresh-problems ctx actual expected :proved)))
       nested-error (emit nested-error)
-      (seq (fresh-problems ctx actual expected)) (run! emit (fresh-problems ctx actual expected))
+      (seq field-errors) (run! emit field-errors)
       (= :inconclusive (:status result)) (emit (incomplete-problem ctx actual expected result))
       collection-error (emit (if (= "TSP330-01" (first collection-error))
                                collection-error

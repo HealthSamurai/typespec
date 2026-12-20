@@ -4152,3 +4152,19 @@
     (is (every? #(re-find #"sequential\?.*list.*vector" (:message %)) issues)))
   (is (= [[1]] (assoc-in [[0]] [0 0] 1)))
   (is (thrown? ClassCastException (assoc-in '((0)) [0 0] 1))))
+
+(deftest proved-map-returns-reuse-the-subtype-check
+  (let [file (parse/parse-string "return.clj" "{:name \"Ada\" :nam 1}")
+        node (first (:forms file))
+        actual (assoc (map-type {:name (t/lit "Ada") :nam (t/lit 1)} {}) :fresh true)
+        expected (map-type {:name (t/prim :string)} {})
+        compare-types t/sub-result
+        comparisons (atom [])
+        diagnostics (atom [])]
+    (binding [check/*diags* diagnostics]
+      (with-redefs [t/sub-result (fn [env a b]
+                                   (swap! comparisons conj [a b])
+                                   (compare-types env a b))]
+        (#'check/check-return-contract! {:env {} :file file} node actual expected nil)))
+    (is (= [[actual expected]] @comparisons))
+    (is (= ["TSP2353"] (mapv :code @diagnostics)) (pr-str @diagnostics))))

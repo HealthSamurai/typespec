@@ -3,21 +3,25 @@
   (:require [typespec.env :as env]
             [typespec.types :as t]))
 
+(defn operator-head
+  "Resolve the operator without interpreting annotations on the call itself."
+  [ctx node]
+  (let [file (:file ctx)]
+    (when-let [source-head (env/head file node)]
+      (let [env (:env ctx)
+            raw (:val (first (:children node)))]
+        (when-not (or (contains? (:locals ctx) raw)
+                      (contains? (get (:ns-defs env) (:ns file)) source-head))
+          (let [head (if (and (simple-symbol? raw) (= raw source-head))
+                       (or (t/core-name file raw) source-head)
+                       source-head)
+                core-sym (if (namespace head) head (symbol "clojure.core" (name head)))]
+            (when-not (= :extern (:source (get (:vars env) core-sym)))
+              head)))))))
+
 (defn builtin-head [ctx node]
-  (let [file (:file ctx)
-        env (:env ctx)
-        source-head (env/head file node)
-        raw (:val (first (:children node)))
-        head (if (and (simple-symbol? raw) (= raw source-head))
-               (or (t/core-name file raw) source-head)
-               source-head)
-        ns-sym (:ns file)
-        core-sym (when head (if (namespace head) head (symbol "clojure.core" (name head))))]
-    (when (and head (empty? (:directives node)) (not (env/tag-node node))
-               (not (contains? (:locals ctx) raw))
-               (not (contains? (get (:ns-defs env) ns-sym) source-head))
-               (not= :extern (:source (get (:vars env) core-sym))))
-      head)))
+  (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node)))
+    (operator-head ctx node)))
 
 (defn guard-symbol [ctx node]
   (when (and (= :sym (:op node)) (not (contains? (:locals ctx) (:val node))))

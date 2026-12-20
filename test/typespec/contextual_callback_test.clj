@@ -4139,3 +4139,13 @@
     (is (re-find #"coll-of .*coll-of" (at 13)) (at 13))
     (is (= [9] (mapv #(get-in % [:pos :row]) (filter #(= "TSP2345" (:code %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+(deftest annotated-callbacks-preserve-expected-parameter-types
+  (let [issues (:diagnostics (check-source "(use-name ^:demo (fn [x] (str/upper-case x)))
+(use-name ^:demo (fn [x] (inc x) x))"))]
+    (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest locals-shadow-class-and-core-names
+  (let [issues (:diagnostics (check-source "(let [inc str] (inc \"ok\"))
+(let [String \"ok\"] (inc String))"))]
+    (is (= [[6 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))

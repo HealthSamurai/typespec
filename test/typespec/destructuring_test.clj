@@ -1955,3 +1955,17 @@
     (is (= [:n] (:binding-path absent)))
     (is (str/includes? (:message absent) "the :or default for :n can be nil"))
     (is (nil? (let [{:keys [limit] :or {limit 10}} {:limit nil}] limit)))))
+
+(deftest sequential-inputs-retain-binding-sites-without-stable-projections
+  (let [file (parse/parse-string "rows.clj" "(ns rows)
+(defn parse-row {:t/sig '[(s/coll-of (t/or int? string?) :kind sequential?) :-> any?]} [[x]]
+  (inc x))
+(defn parse-grid {:t/sig '[(t/or (s/coll-of (s/coll-of boolean? :kind sequential?) :kind sequential?) (s/coll-of int? :kind vector?)) :-> any?]} [grid]
+  (let [[x _] grid] (inc x)))
+(defn read-field {:t/sig '[(s/coll-of int? :kind sequential?) :-> any?]} [[_ n]]
+  (inc n))")
+        issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[3 "TSP2345"] [5 "TSP2345"] [7 "TSP2531"]] (locations issues)) (pr-str issues))
+    (is (= [[0] [0] [1]] (mapv :binding-path issues)))
+    (is (= [2 5 6] (mapv #(get-in % [:related 0 :pos :row]) issues)))
+    (is (= "destructured from sequence index 0" (get-in issues [1 :related 0 :message])))))

@@ -975,16 +975,18 @@
           (str "assoc-in at " (parse/unparse path)
                " can leave an atom entry without required key " (show-map-key missing)))))))
 
-(defn- local-union-note [ctx node]
+(defn- local-union-details [ctx node]
   (when-not (:synthetic node)
     (let [id (get-in ctx [:binding-ids (:val node)])
           pos (cond
                 (instance? ValueInitializer id) (.-pos ^ValueInitializer id)
                 (instance? NullableInitializer id) (.-pos ^NullableInitializer id)
                 (instance? LocatedBinding id) (.-pos ^LocatedBinding id))]
-      (when pos
-        {:file (get-in ctx [:file :file]) :pos pos
-         :message "this expression supplies the local value"}))))
+      (cond
+        (and (instance? LocatedBinding id) (seq (.-path ^LocatedBinding id)))
+        (nullable-binding-details ctx (:val node))
+        pos {:related [{:file (get-in ctx [:file :file]) :pos pos
+                        :message "this expression supplies the local value"}]}))))
 
 (defn- local-union-mismatch [ctx node actual expected]
   ;; Explain only small, decisive unions. Preserve the full type if any
@@ -1043,10 +1045,11 @@
         (let [note (spec-field-note ctx actual expected result)
               entry (when-let [path (::atom-assoc-path ctx)] (atom-entry-mismatch env path actual expected))
               mismatch (when-not entry (local-union-mismatch ctx node actual expected))
-              origin (when mismatch (local-union-note ctx node))]
+              origin (when mismatch (local-union-details ctx node))
+              details (if note (update origin :related #(into [note] %)) origin)]
           [(cond-> ["TSP2345" (or entry mismatch
                                   (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected)))]
-             (or note origin) (conj {:related (cond-> [] note (conj note) origin (conj origin))}))])))))
+             (seq details) (conj details))])))))
 
 (defn- raw-problems [ctx node actual expected]
   (timings/measured :assignability (raw-problems* ctx node actual expected)))
@@ -4400,7 +4403,7 @@
     ;; value, so its truth must never refine the corresponding map entry.
     (bind-pattern (note-binding-stop ctx default-type)
                   (cond-> pattern
-                    (and local default projection) (assoc ::default-path (:path projection)))
+                    (and local default projection) (assoc ::diagnostic-path (:path projection)))
                   (cond bang? (t/remove-nil env type)
                         optional? (t/union type (or default-type t/nil-t))
                         :else type)
@@ -5340,7 +5343,7 @@
                                          (and why (t/nilable? (dissoc env :strict-nil) ty)))
                                  why)
                           :hinted (boolean h) :compiler-class compiler-class :declaration pattern
-                          :binding-path (if (seq path) path (::default-path pattern))
+                          :binding-path (if (seq path) path (::diagnostic-path pattern))
                           :initializer-pos (when-not use-hint? initializer-pos))
               origin (remember-projection (:val pattern) origin path)))
      :map (if (= :alpha11 (destructuring/dialect (get-in ctx [:opts :clojure])))
@@ -5371,6 +5374,11 @@
                        (let [step (cond (every? #(contains? (:items %) i) members) i
                                         sequence-positions? {:seq-index i})
                              slot (when step (project (conj path step)))
+                             ;; Sequential inputs can have a known binding position
+                             ;; even when a stable projection cannot be proved.
+                             p (if (and (nil? slot) (= :sym (:op p)))
+                                 (assoc p ::diagnostic-path (conj (or (:path projection) []) {:seq-index i}))
+                                 p)
                              bound (bind-pattern ctx p (positional-type ctx ty i position-members) nil slot)]
                          (recur bound (inc i) more)))))
      ctx)))

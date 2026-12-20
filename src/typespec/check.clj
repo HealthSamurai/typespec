@@ -748,6 +748,27 @@
                                 (:length? mismatch)))))
           mismatch)))))
 
+(defn- map-of-field-problem [ctx code actual expected]
+  ;; A general dictionary may have no entries. A mismatch with a required
+  ;; shape is a missing guarantee, not proof that a specific key is absent.
+  (let [env (:env ctx)
+        source (when (#{:ref :map} (:t actual)) (t/resolve-t env actual))
+        target (when (and (= :map (:t source)) (not (:fresh source)))
+                 (t/resolve-t env expected))]
+    (when (= :map (:t target))
+      (some (fn [[k contract]]
+              (let [value (some->> (get (:req source) k) (t/resolve-t env))]
+                (when (and (= :map-of (:t value)) (zero? (first (length/bounds value))))
+                  (let [shape (t/resolve-t env contract)
+                        keys (keys (:req shape))]
+                    (when (and (= :map (:t shape)) (seq keys)
+                               (= :mismatch (:status (t/sub-result env value shape))))
+                      [code (str "at " (pr-str [k]) ": " (show-ref ctx value)
+                                 " does not guarantee required " (if (next keys) "keys " "key ")
+                                 (str/join ", " (map show-map-key keys)))
+                       {:type-path [k]}])))))
+            (:req target)))))
+
 (defn- spec-field-note [ctx actual expected result]
   ;; Keep the primary message and anchor stable for existing baselines.
   ;; Only follow unambiguous named fields, never a guessed union branch.
@@ -1014,7 +1035,17 @@
                (local-union-details ctx node)
                {:related [{:file (:file entry) :pos pos :message "function defined here"}]})]))))))
 
-(defn- callback-var-fields [ctx node actual expected]
+(defn- callback-var-type [ctx node actual expected]
+  (when (and (= :class (:t actual)) (= "clojure.lang.Var" (:name actual))
+             (callback-signature ctx expected))
+    (let [root (or (referenced-var-value (assoc ctx :quiet true) node actual t/unknown) t/unknown)]
+      ;; A Var itself passes a truthiness guard even when its root is nil.
+      ;; Invoking it still fails, including for a nilable callback contract.
+      (if (t/nilable? (:env ctx) root)
+        (assoc actual :as "clojure.lang.Var (root can be nil)")
+        root))))
+
+(defn- callback-comparison-type [ctx node actual expected]
   ;; Adapt only the comparison view. The stored value remains a Var for
   ;; deref, var-get and ordinary class checks.
   (if (and (= :map (:t actual)) (or (:fresh actual) (::known-map-fields (meta actual)))
@@ -1022,30 +1053,26 @@
     (let [[target & others] (remove #(= :nil (:t %)) (t/members (:env ctx) expected))]
       (if (and (empty? others) (= :map (:t target)))
         (reduce-kv (fn [shape k v]
-                     (if (and (:var-symbols v) (= "clojure.lang.Var" (:name v))
-                              (when-let [contract (or (get (:req target) k) (get (:opt target) k))]
-                                (callback-signature ctx contract)))
-                       (assoc-in shape [:req k] (or (referenced-var-value (assoc ctx :quiet true) node v) t/unknown))
+                     (if-let [root (when-let [contract (or (get (:req target) k) (get (:opt target) k))]
+                                     (callback-var-type ctx node v contract))]
+                       (assoc-in shape [:req k] root)
                        shape))
                    actual (:req actual))
         actual))
-    actual))
+    (or (callback-var-type ctx node actual expected) actual)))
 
 (defn- raw-problems*
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
-  (let [env (:env ctx) actual (eff ctx actual)
-        actual (if (and (= :class (:t actual)) (= "clojure.lang.Var" (:name actual))
-                        (callback-signature ctx expected))
-                 (or (referenced-var-value (assoc ctx :quiet true) node actual) t/unknown)
-                 (callback-var-fields ctx node actual expected))
+  (let [env (:env ctx) actual (callback-comparison-type ctx node (eff ctx actual) expected)
         bypasses (::compatibility-bypasses ctx)
         result (t/sub-result (cond-> env (or bypasses coverage/*state*) (assoc ::t/track-bypasses? true))
                              actual expected)
         nested-error (when (= :mismatch (:status result))
                        (or (nested-platform-problem ctx "TSP2531" actual expected result)
                            (nested-type-problem ctx (if (:fresh actual) "TSP2322" "TSP2345")
-                                                (or (exact-map-mismatch env actual expected result) result))))
+                                                (or (exact-map-mismatch env actual expected result) result))
+                           (map-of-field-problem ctx "TSP2345" actual expected)))
         collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))]
     (when (and bypasses (seq (:assumptions result)))
       (vswap! bypasses into (:assumptions result)))
@@ -28042,11 +28069,12 @@
 
 (defn- check-return! [ctx node actual expected & [implementation]]
   (when-not (or (:generic-failure actual) (#{:unknown :any} (:t expected)))
-    (let [env (:env ctx) actual (callback-var-fields ctx node (eff ctx actual) expected)
+    (let [env (:env ctx) actual (callback-comparison-type ctx node (eff ctx actual) expected)
           result (t/sub-result env actual expected)
           nested-error (when (= :mismatch (:status result))
                          (or (nested-platform-problem ctx "TSP2322" actual expected result)
-                             (nested-type-problem ctx "TSP2322" (or (exact-map-mismatch env actual expected result) result))))
+                             (nested-type-problem ctx "TSP2322" (or (exact-map-mismatch env actual expected result) result))
+                             (map-of-field-problem ctx "TSP2322" actual expected)))
           collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))
           emit (fn [problem]
                  (let [[c m extra location] (annotate-schema-problem ctx expected problem)

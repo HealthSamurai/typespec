@@ -3873,3 +3873,20 @@ api/delayed")
     (is (= (::t/class-origin (meta left)) (::t/class-origin (meta (t/union left left)))))
     (doseq [inputs [[left right] [right left] [left klass] [klass left]]]
       (is (nil? (::t/class-origin (meta (apply t/union inputs))))))))
+
+(deftest endpoint-response-explains-unconstrained-body-keys
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [framework :as f] [malli.experimental :as m]))
+(m/defn response :- [:map {:closed true}
+                     [:status [:= 202]]
+                     [:headers [:map-of :string :string]]
+                     [:body [:map-of :keyword :int]]]
+  [] {:status 202 :headers {} :body {:id 1}})
+(f/defendpoint :get \"/run\" :- [:map [:status [:= 202]] [:body [:map {:closed true} [:id :int]]]]
+  [] (response))")
+        opts {:macro-contracts
+              '{framework/defendpoint {:shape :malli-defendpoint :read-schemas? true}
+                malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (:diagnostics (check/check-files [api] opts))]
+    (is (= ["TSP2322"] (mapv :code ds)) (pr-str ds))
+    (is (= [:body] (:type-path (first ds))) (pr-str ds))
+    (is (re-find #"does not guarantee required key :id" (:message (first ds))))))

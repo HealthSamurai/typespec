@@ -3235,3 +3235,28 @@
   (let [xs (try (for [_ [1]] (inc nil)) (catch NullPointerException _ :caught))]
     (is (thrown? NullPointerException (first xs))))
   (is (= :caught (try (for [x [(inc nil)]] x) (catch NullPointerException _ :caught)))))
+
+(deftest parser-assertions-match-the-exception-thrown-for-nil
+  (let [file (parse/parse-string "parser_test.clj" "(ns parser-test (:require [clojure.test :as t]))
+(t/deftest expecting-npe
+  (t/is (thrown? NullPointerException (parse-long nil)))
+  (t/is (thrown? NullPointerException (parse-double nil)))
+  (t/is (thrown? NullPointerException (parse-boolean nil)))
+  (t/is (thrown? NullPointerException (parse-uuid nil))))
+(t/deftest expecting-invalid-argument
+  (t/is (thrown? IllegalArgumentException (parse-long nil)))
+  (t/is (thrown? IllegalArgumentException (parse-double nil)))
+  (t/is (thrown? IllegalArgumentException (parse-boolean nil)))
+  (t/is (thrown? IllegalArgumentException (parse-uuid nil))))
+(t/is (thrown? NullPointerException (parse-long (do (inc nil) \"1\"))))
+(t/is (thrown? IllegalArgumentException (inc nil)))
+(t/is (thrown-with-msg? IllegalArgumentException #\"Expected\" (clojure.core/parse-long nil)))
+(parse-long nil)")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [3 4 5 11 13 15] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (str/includes? (:message (first issues)) "parse-long throws IllegalArgumentException for nil"))
+    (is (str/includes? (:message (nth issues 3)) "parse-uuid throws NullPointerException for nil"))
+    (is (every? #(= "TSP2345" (:code %)) issues)))
+  (doseq [parser [parse-long parse-double parse-boolean]]
+    (is (thrown? IllegalArgumentException (parser nil))))
+  (is (thrown? NullPointerException (parse-uuid nil))))

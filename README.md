@@ -162,6 +162,11 @@ a `try` that catches `NullPointerException` also allows them in the protected
 body. Broad catches such as `Exception` keep the diagnostics. A wrong argument
 type such as `(inc "bad")` is still reported.
 
+For a direct parser call with a literal `nil`, Typespec checks which
+exception the assertion expects. On the JVM, `parse-long`, `parse-double`
+and `parse-boolean` throw `IllegalArgumentException` for this input.
+`parse-uuid` throws `NullPointerException`.
+
 A standalone `for` in the protected body evaluates its first collection
 expression immediately. Its loop body runs later, when the sequence is read.
 For example, `(is (thrown? NullPointerException (for [x [1]] (inc nil))))`

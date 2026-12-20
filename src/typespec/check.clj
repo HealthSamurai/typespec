@@ -170,12 +170,16 @@
 
 (defn- report! [ctx node code msg & {:as extra}]
   (when-not (or (:quiet ctx)
+                (and (= "TSP2345" code) node (identical? node (::expected-parser-nil ctx)))
                 (and (::expected-npe ctx)
                      ;; A literal nil argument is reported as a type mismatch,
                      ;; while an inferred nullable value gets TSP2531.
                      (or (= code "TSP2531")
                          (and (= code "TSP2345") (= :nil (:op node))))))
-    (let [at (at-type-path node (:type-path extra))
+    (let [msg (if (and (= "TSP2345" code) (= :nil (:op node)) (::parser-exception ctx))
+                (str msg " (" (::parser-exception ctx) ")")
+                msg)
+          at (at-type-path node (:type-path extra))
           extra (if-let [note (or (body-result-note ctx at code extra)
                                   (unknown-local-note ctx at code extra))]
                   (update extra :related #(conj (vec %) note))
@@ -13445,13 +13449,24 @@
 (defmethod special 'quote [ctx node _]
   (quoted-data-type ctx (second (:children node))))
 
+(defn- unary-string-parser [ctx node]
+  ;; These parsers reject non-strings with IllegalArgumentException.
+  ;; parse-uuid delegates to UUID/fromString, where nil throws NPE.
+  (when (= 2 (count (:children node)))
+    (when-let [op (string-parsers (stable-proof-head ctx node))]
+      (when (stable-collection-callable? ctx op) op))))
+
 (defn- core-call-result [ctx node]
   (let [head (first (:children node))
         sym (:val head)
         args (args-of node)
         {:keys [type]} (read-var ctx sym head :call)
         inputs (infer-call-arguments ctx node args (matching-arities type (count args)))]
-    [inputs (call-fn ctx node (str sym) type args inputs)]))
+    ;; Keep the surrounding handler active while evaluating the argument.
+    (let [parser (when (::expected-npe ctx) (unary-string-parser ctx node))
+          call-ctx (if (and parser (not= parser 'clojure.core/parse-uuid))
+                     (dissoc ctx ::expected-npe) ctx)]
+      [inputs (call-fn call-ctx node (str sym) type args inputs)])))
 
 (defn- checked-spec-test [ctx node plan index]
   (if plan
@@ -13976,9 +13991,24 @@
 (defmethod special 'clojure.test/testing [ctx node _]
   (infer-body (assoc ctx ::test-code true) (args-of node)))
 
-(defn- npe-class? [ctx node]
-  (and (= :sym (:op node))
-       (= "java.lang.NullPointerException" (t/resolve-class (get-in ctx [:file :imports]) (:val node)))))
+(defn- assertion-body-context [ctx exception body]
+  (let [ctx (try-boundary ctx)
+        class-name (when (= :sym (:op exception))
+                     (t/resolve-class (get-in ctx [:file :imports]) (:val exception)))
+        expr (first body)
+        arg (second (:children expr))
+        parser (when (and (not (next body)) (= :nil (:op arg))) (unary-string-parser ctx expr))
+        npe? (= "java.lang.NullPointerException" class-name)
+        invalid? (= "java.lang.IllegalArgumentException" class-name)]
+    (cond-> ctx
+      npe? (assoc ::expected-npe body)
+      (and invalid? parser (not= parser 'clojure.core/parse-uuid))
+      (assoc ::expected-parser-nil arg)
+      (and parser (or npe? invalid?))
+      (assoc ::parser-exception (str (name parser) " throws "
+                                     (if (= parser 'clojure.core/parse-uuid)
+                                       "NullPointerException" "IllegalArgumentException")
+                                     " for nil")))))
 
 (defn- check-test-assertion [ctx assertion]
   (let [[operator exception & args] (:children assertion)
@@ -13988,7 +14018,7 @@
       (let [with-message? (= 'thrown-with-msg? dispatch)
             body (if with-message? (next args) args)]
         (when (and with-message? (seq args)) (infer ctx (first args)))
-        (infer-body (cond-> (try-boundary ctx) (npe-class? ctx exception) (assoc ::expected-npe body)) body))
+        (infer-body (assertion-body-context ctx exception body) body))
       (when assertion (infer ctx assertion)))))
 
 (defmethod special 'clojure.test/is [ctx node _]

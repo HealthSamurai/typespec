@@ -15161,7 +15161,7 @@
         ty
         (let [branches (tested-branch-contexts ctx a)
               [proceed stop] (if and? branches (reverse branches))
-              ety (eff ctx ty)
+              ety (t/allow-platform-nil ty)
               proceed-type (truth-part (:env ctx) ety and?)
               stop-type (truth-part (:env ctx) ety (not and?))]
           (t/union (if stop stop-type t/never)

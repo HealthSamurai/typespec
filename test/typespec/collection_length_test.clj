@@ -8276,3 +8276,17 @@
       (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
         (is (= [[5 "TSP2345"] [6 "TSP2345"] [11 "TSP2554"]]
                (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))
+
+(deftest platform-reads-in-short-circuit-forms
+  (let [file (parse/parse-string "reads.clj" "(ns reads (:require [clojure.spec.alpha :as s]))
+(s/fdef via-or :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn via-or [xs]
+  (or (first xs) (inc :bad))
+  (if (and (first xs) true) :ok (inc :bad))
+  (inc (or (first xs) 0))
+  (or (first [1]) (inc :bad))
+  (and (first []) (inc :bad)))")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [[4 "TSP2345"] [5 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))

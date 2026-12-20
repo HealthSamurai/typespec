@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest import mock
 
-from private_check import compare_phases, compare_reports, diagnostic_inventory, main, phase_metrics, saved_summary, source_kind_counts
+from private_check import compare_process, compare_phases, compare_reports, diagnostic_inventory, main, phase_metrics, saved_summary, source_kind_counts
 
 
 class SavedReportTest(unittest.TestCase):
@@ -164,6 +164,16 @@ class DiagnosticComparisonTest(unittest.TestCase):
 
 
 class PhaseMetricsTest(unittest.TestCase):
+    def test_process_medians_include_spread_and_avoid_zero_division(self):
+        runs = [dict(variant=v, seconds=t, cpu_seconds=0, peak_rss_mib=rss, secret=42)
+                for v, t, rss in zip("ABBA", [12, 8, 7, 8], [100, 108, 112, 100])]
+        result = compare_process(runs)
+        self.assertEqual(result["seconds"], dict(a=10, b=7.5, delta=-2.5, delta_percent=-25,
+                                                 a_range=[8, 12], b_range=[7, 8]))
+        self.assertEqual(result["peak_rss_mib"]["delta_percent"], 10)
+        self.assertIsNone(result["cpu_seconds"]["delta_percent"])
+        self.assertNotIn("secret", result)
+
     def test_comparison_ranks_both_directions_and_ignores_missing_phases(self):
         runs = [dict(variant=v, phases={"wall-ms": dict(bodies=b, guards=g, output=0)})
                 for v, b, g in zip("ABBA", [10, 4, 6, 12], [1, 5, 3, 1])]

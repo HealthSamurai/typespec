@@ -131,7 +131,12 @@ to test the filtering.
 
 The script runs four JVMs in ABBA order. It compares the file inventory,
 diagnostics and exit status locally. Its JSON contains aggregate statistics
-and the JAR digests. A false `matches_first` produces exit 1.
+and the JAR digests. The `process_changes` section compares elapsed and CPU
+seconds and peak RSS in MiB, including JVM startup. It reports the median
+and observed range for A and B. The delta is B minus A. Percentages are
+relative to A and are null for a zero baseline. With only two runs per
+variant, check the ranges and file coverage before drawing conclusions.
+A false `matches_first` produces exit 1.
 `comparison_to_first` reports whether the file list and exit status match,
 plus counts of added, removed and changed diagnostics. A changed diagnostic
 keeps its file, range, code and severity. A moved diagnostic counts as one

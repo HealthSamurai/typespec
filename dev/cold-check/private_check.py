@@ -77,6 +77,18 @@ def phase_metrics(stream):
     raise ValueError("Missing extended diagnostics")
 
 
+def compare_process(runs):
+    """Report ABBA process medians and observed ranges in the original units."""
+    result = {}
+    for metric in ("seconds", "cpu_seconds", "peak_rss_mib"):
+        left, right = ([run[metric] for run in runs if run["variant"] == v] for v in "AB")
+        a, b = median(left), median(right)
+        result[metric] = dict(a=round(a, 4), b=round(b, 4), delta=round(b - a, 4),
+                              delta_percent=round(100 * (b - a) / a, 2) if a else None,
+                              a_range=[min(left), max(left)], b_range=[min(right), max(right)])
+    return result
+
+
 def compare_phases(runs, group="wall-ms"):
     """Rank timing changes. A metric absent from one run is not a zero."""
     common = set.intersection(*(set(run["phases"].get(group, {})) for run in runs))
@@ -416,6 +428,7 @@ def main():
             reference = observed
         results["runs"].append(dict(variant=variant, matches_first=observed == reference,
                                     comparison_to_first=compare_reports(reference, observed), **metrics))
+    results["process_changes"] = compare_process(results["runs"])
     if args.extended_diagnostics:
         results["wall_changes"] = compare_phases(results["runs"])
         analysis = compare_phases(results["runs"], "analysis-ms")

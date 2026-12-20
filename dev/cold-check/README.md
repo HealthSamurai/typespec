@@ -30,7 +30,12 @@ If both versions report the same checks, `analysis_changes` ranks their
 median worker time changes separately.
 When available, `runs[].phases.analysis-counts` gives the invocation count
 for each measured check. Compare counts alongside total worker time to see
-whether a slowdown coincides with more calls.
+whether a slowdown coincides with more calls. For each version with counts
+in every run, `analysis_changes` includes median calls (`a_calls`, `b_calls`).
+For positive counts it also gives the median of each run's mean worker
+microseconds per call (`a_us_per_call`, `b_us_per_call`).
+When one JAR lacks analysis timings, the other still reports its averages
+in `runs[].phases.analysis-us-per-call`. Checks with zero calls are omitted.
 For parallel checks, `runs[].phases.parallel-bodies` separates worker time,
 the longest batch, waits for ordered results and sequential retries. It
 contains aggregate numbers only.

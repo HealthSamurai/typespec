@@ -51,6 +51,29 @@ class PhaseMetricsTest(unittest.TestCase):
         del runs[0]["phases"]["analysis-ms"]
         self.assertEqual(compare_phases(runs, "analysis-ms"), [])
 
+    def test_analysis_cost_uses_per_run_ratios_and_handles_legacy_jars(self):
+        runs = [dict(variant=v, phases={"analysis-ms": {"narrowing": ms},
+                                        "analysis-counts": {"narrowing": count}})
+                for v, ms, count in zip("ABBA", [1, 2, 4, 9], [2, 4, 4, 6])]
+        row, = compare_phases(runs, "analysis-ms")
+        self.assertEqual(row, dict(phase="narrowing", a_ms=5, b_ms=3, delta_ms=-2,
+                                   a_calls=4, b_calls=4, a_us_per_call=1000, b_us_per_call=750))
+        del runs[0]["phases"]["analysis-counts"]
+        runs[1]["phases"]["analysis-counts"]["narrowing"] = 0
+        row, = compare_phases(runs, "analysis-ms")
+        self.assertEqual(row, dict(phase="narrowing", a_ms=5, b_ms=3, delta_ms=-2, b_calls=2))
+
+    def test_costs_survive_comparison_with_a_jar_without_analysis_timings(self):
+        old = phase_metrics([b'{"total-ms":1,"wall-ms":{"bodies":1}}'])
+        new = phase_metrics([b'{"total-ms":1,"wall-ms":{"bodies":1},'
+                             b'"analysis-ms":{"assignability":1,"narrowing":0},'
+                             b'"analysis-counts":{"assignability":3,"narrowing":0},'
+                             b'"analysis-us-per-call":{"untrusted":42}}'])
+        self.assertNotIn("analysis-us-per-call", old)
+        self.assertEqual(new["analysis-us-per-call"], {"assignability": 333.333})
+        self.assertEqual(compare_phases([dict(variant="A", phases=old),
+                                         dict(variant="B", phases=new)], "analysis-ms"), [])
+
     def test_only_known_numeric_metrics_leave_the_process(self):
         data = {"total-ms": 15.5, "check-ms": 10, "heap-used-mib": 128,
                 "counts": {"return-miss-empty": 2, "return-miss-mode": "private", "private": 1,
@@ -73,6 +96,7 @@ class PhaseMetricsTest(unittest.TestCase):
             "counts": {"return-miss-empty": 2, "return-empty-repeat": 1, "return-skip-definition": 1,
                        "return-skip-observations": 0, "return-stored": 1},
             "analysis-ms": {"assignability": 5},
+            "analysis-us-per-call": {"assignability": 294.118},
             "analysis-counts": {"assignability": 17, "java-overloads": 0},
             "parallel-bodies": {"workers": 8, "chunks": 20, "worker-ms": 52.1},
             "wall-ms": {"bodies": 10, "other": 0}, "worker-ms": {"parse": 4}})

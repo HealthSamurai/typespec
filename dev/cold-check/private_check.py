@@ -27,6 +27,12 @@ WORKER_PHASES = ("read-decode", "parse", "return-wait")
 PARALLEL_METRICS = ("workers", "chunks", "worker-ms", "longest-chunk-ms", "await-ms", "retry-ms")
 
 
+def analysis_costs(phases):
+    counts = phases.get("analysis-counts", {})
+    return {key: ms * 1000 / counts[key] for key, ms in phases.get("analysis-ms", {}).items()
+            if counts.get(key)}
+
+
 def phase_metrics(stream):
     """Extract only known numeric metrics. Libraries can also write JSON to stderr."""
     def numbers(obj, keys):
@@ -57,6 +63,9 @@ def phase_metrics(stream):
             result["analysis-counts"] = {key: value for key, value in
                                          numbers(data["analysis-counts"], ANALYSIS_PHASES).items()
                                          if type(value) is int}
+            costs = analysis_costs(result)
+            if costs:
+                result["analysis-us-per-call"] = {k: round(v, 3) for k, v in costs.items()}
         return result
     raise ValueError("Missing extended diagnostics")
 
@@ -68,8 +77,18 @@ def compare_phases(runs, group="wall-ms"):
     for phase in sorted(common):
         a, b = (median(run["phases"][group][phase] for run in runs
                        if run["variant"] == variant) for variant in "AB")
-        changes.append(dict(phase=phase, a_ms=round(a, 3), b_ms=round(b, 3),
-                            delta_ms=round(b - a, 3)))
+        row = dict(phase=phase, a_ms=round(a, 3), b_ms=round(b, 3), delta_ms=round(b - a, 3))
+        if group == "analysis-ms":
+            for variant in "AB":
+                samples = [run["phases"] for run in runs if run["variant"] == variant]
+                counts = [sample.get("analysis-counts", {}).get(phase) for sample in samples]
+                if None in counts:
+                    continue
+                row[variant.lower() + "_calls"] = median(counts)
+                if all(counts):
+                    costs = (analysis_costs(sample)[phase] for sample in samples)
+                    row[variant.lower() + "_us_per_call"] = round(median(costs), 3)
+        changes.append(row)
     return sorted(changes, key=lambda row: abs(row["delta_ms"]), reverse=True)
 
 

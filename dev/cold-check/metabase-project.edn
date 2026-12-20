@@ -1,0 +1,13 @@
+{:malli-instance-selectors #{metabase.util.performance/some}
+ :extern-resources ["typespec/externs/toucan2.edn"]
+ :macro-contracts
+ {metabase.util.malli/defn {:shape :malli-defn :read-schemas? true :registry-def metabase.util.malli.registry/def}
+  metabase.util.malli/defn- {:shape :malli-defn :private? true :read-schemas? true :registry-def metabase.util.malli.registry/def}
+  metabase.util.malli/defmethod {:shape :malli-defmethod :read-schemas? true :registry-def metabase.util.malli.registry/def}
+  metabase.api.macros/defendpoint {:shape :malli-defendpoint :read-schemas? true :registry-def metabase.util.malli.registry/def}
+  metabase.settings.core/defsetting {:shape :setting-accessors :read-types? true}
+  metabase.settings.models.setting/defsetting {:shape :setting-accessors :read-types? true}
+  metabase.util.i18n/tru {:shape :expression-args :sig [string? & any? :-> string?]}
+  metabase.util.i18n/trs {:shape :expression-args :sig [string? & any? :-> string?]}
+  metabase.util.log/log {:shape :expression-args :evaluation :conditional}
+  metabase.util.log/logf {:shape :expression-args :evaluation :conditional}}}

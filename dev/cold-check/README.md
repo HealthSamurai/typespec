@@ -2,6 +2,25 @@
 
 The Metabase and data.json measurements are in [RESULTS.md](RESULTS.md).
 
+## Checking the Metabase source tree
+
+For a checkout of Metabase at `41c8541`, run this from the Typespec repository.
+Replace the project path with your checkout.
+
+```sh
+java -Xmx3g -jar target/typespec.jar check --root /path/to/metabase src \
+  --config "$PWD/dev/cold-check/metabase-project.edn" --no-incremental \
+  --errors-only --summary --extended-diagnostics
+```
+
+The optional [project configuration](metabase-project.edn) checks arguments
+to the JVM translation macros `tru` and `trs` and treats their results as
+strings. It does not validate format placeholders. It also declares
+`metabase.util.performance/some` as a selector in Malli class predicates
+and uses the Toucan2 JDBC update-count contracts. Verify these assumptions
+before using the file with other revisions. The benchmark configuration
+in `metabase.edn` stays separate so previous measurements remain comparable.
+
 ## Profiling a private project
 
 For a single check, use `check src --json --no-incremental --extended-diagnostics`.

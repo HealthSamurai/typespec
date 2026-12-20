@@ -1014,6 +1014,23 @@
                (local-union-details ctx node)
                {:related [{:file (:file entry) :pos pos :message "function defined here"}]})]))))))
 
+(defn- callback-var-fields [ctx node actual expected]
+  ;; Adapt only the comparison view. The stored value remains a Var for
+  ;; deref, var-get and ordinary class checks.
+  (if (and (= :map (:t actual)) (or (:fresh actual) (::known-map-fields (meta actual)))
+           (some :var-symbols (vals (:req actual))))
+    (let [[target & others] (remove #(= :nil (:t %)) (t/members (:env ctx) expected))]
+      (if (and (empty? others) (= :map (:t target)))
+        (reduce-kv (fn [shape k v]
+                     (if (and (:var-symbols v) (= "clojure.lang.Var" (:name v))
+                              (when-let [contract (or (get (:req target) k) (get (:opt target) k))]
+                                (callback-signature ctx contract)))
+                       (assoc-in shape [:req k] (or (referenced-var-value (assoc ctx :quiet true) node v) t/unknown))
+                       shape))
+                   actual (:req actual))
+        actual))
+    actual))
+
 (defn- raw-problems*
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
@@ -1021,7 +1038,7 @@
         actual (if (and (= :class (:t actual)) (= "clojure.lang.Var" (:name actual))
                         (callback-signature ctx expected))
                  (or (referenced-var-value (assoc ctx :quiet true) node actual) t/unknown)
-                 actual)
+                 (callback-var-fields ctx node actual expected))
         bypasses (::compatibility-bypasses ctx)
         result (t/sub-result (cond-> env (or bypasses coverage/*state*) (assoc ::t/track-bypasses? true))
                              actual expected)
@@ -28012,7 +28029,7 @@
 
 (defn- check-return! [ctx node actual expected & [implementation]]
   (when-not (or (:generic-failure actual) (#{:unknown :any} (:t expected)))
-    (let [env (:env ctx) actual (eff ctx actual)
+    (let [env (:env ctx) actual (callback-var-fields ctx node (eff ctx actual) expected)
           result (t/sub-result env actual expected)
           nested-error (when (= :mismatch (:status result))
                          (or (nested-platform-problem ctx "TSP2322" actual expected result)

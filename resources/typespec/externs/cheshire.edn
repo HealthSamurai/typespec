@@ -3,4 +3,16 @@
 {cheshire.core/generate-string ([any? :-> string?]
                                 [any? (s/nilable map?) :-> string?])
  cheshire.core/encode ([any? :-> string?]
-                       [any? (s/nilable map?) :-> string?])}
+                       [any? (s/nilable map?) :-> string?])
+ cheshire.core/parse-string ([(s/nilable string?) :-> t/unknown]
+                             [(s/nilable string?) any? :-> t/unknown]
+                             [(s/nilable string?) any? any? :-> t/unknown])
+ cheshire.core/parse-string-strict ([(s/nilable string?) :-> t/unknown]
+                                    [(s/nilable string?) any? :-> t/unknown]
+                                    [(s/nilable string?) any? any? :-> t/unknown])
+ cheshire.core/decode ([(s/nilable string?) :-> t/unknown]
+                       [(s/nilable string?) any? :-> t/unknown]
+                       [(s/nilable string?) any? any? :-> t/unknown])
+ cheshire.core/decode-strict ([(s/nilable string?) :-> t/unknown]
+                              [(s/nilable string?) any? :-> t/unknown]
+                              [(s/nilable string?) any? any? :-> t/unknown])}

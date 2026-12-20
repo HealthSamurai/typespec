@@ -824,3 +824,23 @@
            (mapv (juxt #(get-in % [:pos :row]) :code) issues)) (pr-str issues))
     (is (empty? (select-keys (:vars (externs/load-contracts "." {}))
                              '[cheshire.core/generate-string clojure.tools.reader.reader-types/read-char])))))
+
+(deftest json-decoding-checks-inputs-without-assuming-output-shapes
+  (let [cfg {:extern-resources ["typespec/externs/cheshire.edn"]}
+        contracts (externs/load-contracts "." cfg)
+        file (parse/parse-string "decoder.clj" "(ns decoder (:require [cheshire.core :as json]))
+(json/parse-string \"[]\")
+(json/parse-string-strict nil true)
+(json/decode \"{}\" keyword (fn [_] []))
+(json/decode-strict \"false\" false)
+(json/parse-string 42)
+(json/decode-strict {})
+(json/decode)
+(json/parse-string-strict \"[]\" nil nil nil)
+(inc (json/parse-string \"1\"))")
+        result (check/check-files [file] {:extern-contracts contracts})
+        issues (:diagnostics result)]
+    (is (empty? (:diagnostics contracts)) (pr-str (:diagnostics contracts)))
+    (is (= [[6 "TSP2345"] [7 "TSP2345"] [8 "TSP2554"] [9 "TSP2554"] [10 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (= :unknown-extern-return (get-in (last issues) [:unknown-origin :reason])))))

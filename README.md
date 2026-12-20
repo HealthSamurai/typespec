@@ -434,7 +434,7 @@ declarations in `typespec.edn` with
 It leaves `query` unspecified because its result depends on the SQL statement.
 Omit these declarations if your project overrides the update-count reducer.
 
-Two optional declaration sets cover JSON encoding and character readers.
+Two optional declaration sets cover JSON and character readers.
 Add either resource or both to the existing `:extern-resources` vector.
 
 ```clojure
@@ -444,6 +444,9 @@ Add either resource or both to the existing `:extern-resources` vector.
 
 Cheshire's `generate-string` and `encode` return a string on success and
 accept an optional options map or nil. Serialization can still fail.
+For `parse-string`, `parse-string-strict`, `decode` and `decode-strict`, the
+checker accepts one to three arguments starting with a string or nil.
+The decoded value has type `t/unknown` until its shape is established.
 The `tools.reader` functions `read-char` and `peek-char` return a character
 or nil at end of stream. The declarations assume a valid reader.
 

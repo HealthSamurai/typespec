@@ -25,7 +25,18 @@ class DiagnosticComparisonTest(unittest.TestCase):
                                       dict(issue, severity="warning"), dict(issue, file="other.clj")])
         result = compare_reports((["private.clj"], before, 1), (["other.clj"], after, 0))
         self.assertEqual(result, dict(same_files=False, same_exit=False,
-                                      removed=1, added=2, changed=1))
+                                      removed=1, added=2, changed=1, by_code=[
+            dict(severity="error", code="TSP2345", removed=1, added=0, changed=0),
+            dict(severity="error", code="TSP2531", removed=0, added=1, changed=1),
+            dict(severity="warning", code="TSP2531", removed=0, added=1, changed=0)]))
+
+    def test_unrecognized_codes_and_severities_are_never_exported(self):
+        issue = dict(file="secret", code="TSP123-secret", severity="secret", message="secret")
+        result = compare_reports(([], diagnostic_inventory([]), 1),
+                                 ([], diagnostic_inventory([issue, dict(issue, code=None)]), 1))
+        self.assertNotIn("secret", json.dumps(result))
+        self.assertEqual(result["by_code"], [
+            dict(severity="unclassified", code="unclassified", removed=0, added=2, changed=0)])
 
     def test_diagnostic_order_does_not_change_the_report(self):
         issues = [dict(code="TSP2531", message=m) for m in ["first", "second", "first"]]

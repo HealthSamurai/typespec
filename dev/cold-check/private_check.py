@@ -104,6 +104,11 @@ def source_kind_counts(diagnostics):
     return counts
 
 
+def diagnostic_code(item):
+    code = item.get("code")
+    return code if isinstance(code, str) and re.fullmatch(r"TSP[0-9]+(?:-[0-9]+)?", code) else None
+
+
 def diagnostic_inventory(diagnostics):
     """Local multisets keep repeated diagnostics at one site distinct."""
     def digest(value):
@@ -111,9 +116,12 @@ def diagnostic_inventory(diagnostics):
 
     full, sites = collections.Counter(), collections.Counter()
     for item in diagnostics:
-        full[digest(item)] += 1
+        severity = item.get("severity")
+        bucket = (severity if severity in ("error", "warning") else "unclassified",
+                  diagnostic_code(item) or "unclassified")
+        full[bucket, digest(item)] += 1
         site = [item.get(key) for key in ("file", "range", "severity", "code")]
-        sites[digest(site)] += 1
+        sites[bucket, digest(site)] += 1
     return full, sites
 
 
@@ -122,10 +130,23 @@ def compare_reports(reference, observed):
     after_files, (after, after_sites), after_exit = observed
     # A matching diagnostic always has a matching site. The remaining pairs
     # at the same site differ in text, evidence, fixes or other details.
-    shared = sum((before_sites & after_sites).values())
-    return dict(same_files=before_files == after_files, same_exit=before_exit == after_exit,
-                added=sum(after.values()) - shared, removed=sum(before.values()) - shared,
-                changed=shared - sum((before & after).values()))
+    def totals(counter):
+        result = collections.Counter()
+        for (bucket, _), count in counter.items():
+            result[bucket] += count
+        return result
+
+    shared = totals(before_sites & after_sites)
+    changes = dict(added=totals(after_sites) - shared, removed=totals(before_sites) - shared,
+                   changed=shared - totals(before & after))
+    result = dict(same_files=before_files == after_files, same_exit=before_exit == after_exit,
+                  **{key: sum(counts.values()) for key, counts in changes.items()})
+    buckets = sorted(set().union(*changes.values()))
+    if buckets:
+        result["by_code"] = [dict(severity=level, code=code,
+                                  **{key: counts[level, code] for key, counts in changes.items()})
+                             for level, code in buckets]
+    return result
 
 
 def run(java, jar, flags, args):
@@ -163,9 +184,8 @@ def run(java, jar, flags, args):
         diagnostics = report["diagnostics"]
         # Compare locally. Do not include hashes of customer content in the report.
         fingerprint = diagnostic_inventory(diagnostics)
-        errors = collections.Counter(item["code"] for item in diagnostics
-                                     if item["severity"] == "error" and
-                                     re.fullmatch(r"TSP[0-9]+(?:-[0-9]+)?", item["code"]))
+        errors = collections.Counter(code for item in diagnostics
+                                     if item["severity"] == "error" and (code := diagnostic_code(item)))
         with log.open(errors="replace") as stream:
             compiled = [int(m[1]) for line in stream if
                         (m := re.search(r"typespec\.types\$sub1_QMARK_::invokeStatic \((\d+) bytes\)", line))]

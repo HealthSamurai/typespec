@@ -53,9 +53,11 @@ and the JAR digests. A false `matches_first` produces exit 1.
 `comparison_to_first` reports whether the file list and exit status match,
 plus counts of added, removed and changed diagnostics. A changed diagnostic
 keeps its file, range, code and severity. A moved diagnostic counts as one
-removal and one addition. Paths, raw messages and diagnostic hashes stay local.
-A missing JIT
-event can also mean the workload was too short to trigger compilation.
+removal and one addition. When diagnostics differ, `comparison_to_first.by_code`
+breaks down the counts by severity and Typespec code. Paths, raw messages
+and diagnostic hashes stay local.
+
+A missing JIT event can also mean the workload was too short to trigger compilation.
 To inspect the AOT method size, run `java dev/cold-check/MethodSizes.java target/typespec.jar`
 from the Typespec checkout with JDK 25+. The size check fails if the
 `sub1?` dispatch method is missing or any new AOT `invokeStatic` method exceeds

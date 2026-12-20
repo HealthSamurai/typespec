@@ -245,6 +245,10 @@ Both branches of `(if (zero? n) ... ...)` require a non-nil `n`, since
 `zero?` throws on nil. The same applies to `pos?`, `neg?` and the local
 arguments of `clojure.string` searches such as `starts-with?` and `index-of`.
 A failed search can return nil even though its arguments were non-nil.
+For a string of at most four UTF-16 code units, `(str/index-of text "x" 3)`
+returns 3 or nil. Starting at 4 always yields nil. The empty string also
+matches at the end, so `(str/index-of text "" 4)` returns the string length
+in this example. A negative starting index makes `last-index-of` return nil.
 Predicates such as `int?` and `clojure.string/blank?` accept nil.
 
 For identifiers, `(namespace :plain)` returns nil because the keyword

@@ -2339,3 +2339,23 @@
 (defn shadow [s] (let [index-of (fn [_ _] (when s 2)) i (index-of s \":\")] (inc i)))")]
     (is (= [#{:search-miss} #{:search-miss} nil]
            (mapv :reasons (filter #(= "TSP2531" (:code %)) ds))) (pr-str ds))))
+
+(deftest offsets-bound-possible-indices-even-without-literal-text
+  (let [source "(ns bounds (:require [clojure.string :as str] [clojure.spec.alpha :as s]))
+(s/def ::text (s/and string? #(<= 2 (count %) 4)))
+(defn beyond {:t/sig '[::text :-> nil?]} [s] (str/index-of s \"a\" 4))
+(defn only-last {:t/sig '[::text :-> (s/nilable #{3})]} [s] (str/index-of s \\a 3))
+(defn only-first {:t/sig '[string? :-> (s/nilable #{0})]} [s] (str/last-index-of s \"x\" 0))
+(defn empty-forward {:t/sig '[string? :-> #{0}]} [s] (str/index-of s \"\"))
+(defn clamped {:t/sig '[::text :-> (s/int-in 2 5)]} [s] (str/index-of s \"\" 9))
+(defn empty-back {:t/sig '[::text :-> #{1}]} [s] (str/last-index-of s \"\" 1))
+(defn wrapped {:t/sig '[::text :-> #{1}]} [s] (str/index-of s \"\" 4294967297))
+(defn offset {:t/sig '[string? int? :-> int?]} [s i] (str/index-of s \"\" i))
+(defn partial {:t/sig '[string? int? :-> any?]} [s i] (inc (str/last-index-of s \"\" i)))
+(defn maybe-empty {:t/sig '[::text string? :-> (s/nilable (s/int-in 2 5))]} [s n] (str/index-of s n 9))
+(defn not-always-nil {:t/sig '[::text string? :-> nil?]} [s n] (str/index-of s n 9))"
+        result (check/check-files [(parse/parse-string "bounds.clj" source)] {})]
+    (is (= [[11 "TSP2531"] [13 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
+        (pr-str (:diagnostics result))))
+  (is (= [0 2 2 nil] (mapv #(str/index-of "ab" %1 %2) ["" "" "" "a"] [-1 2 9 2])))
+  (is (= [nil 0 2 2] (mapv #(str/last-index-of "ab" "" %) [-1 0 2 9]))))

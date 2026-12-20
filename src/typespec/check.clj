@@ -18928,6 +18928,31 @@
               (if (contains? backward-truth false) (t/lit 0) t/never))
      (or (t/assumption forward) (t/assumption backward) (t/assumption (:type target))))))
 
+(defn- search-index-range [lower upper]
+  (if (= lower upper) (t/lit lower) (t/fixed-int-range lower (inc' upper))))
+
+(defn- bounded-string-index [operator source needle from fallback]
+  (let [[minimum maximum] (string-member-bounds source)
+        forward? (= operator 'clojure.string/index-of)
+        offset (when (int? (:val from)) (unchecked-int (:val from)))
+        start (if forward? (max 0 (or offset 0)) 0)
+        limit (when-not forward? offset)]
+    (if (= "" (:val needle))
+      ;; The empty string matches at every boundary, including the end.
+      (let [at (cond offset (max 0 offset)
+                     (nil? from) (if forward? 0 Integer/MAX_VALUE))
+            result (search-index-range (if at (min minimum at) 0)
+                                       (min (or maximum Integer/MAX_VALUE) (or at Integer/MAX_VALUE)))]
+        (if (and (not forward?) from (nil? offset)) (t/union t/nil-t result) result))
+      (if (or maximum limit (pos? start))
+        (let [width (or (first (string-member-bounds needle)) 0)
+              ;; An unknown needle may be empty. Its match can precede
+              ;; the requested offset if the text is shorter than that offset.
+              start (if (zero? width) (min start minimum) start)
+              end (min (or limit Integer/MAX_VALUE) (-' (or maximum Integer/MAX_VALUE) width))]
+          (if (> start end) t/nil-t (t/union t/nil-t (search-index-range start end))))
+        fallback))))
+
 (defn- string-search-member [operator source needle from fallback]
   (let [text (:val source)
         value (or (:val needle) (t/character-value needle))
@@ -18942,14 +18967,7 @@
         (if (nil? result) t/nil-t (t/lit result)))
 
       (or (string? text) (= :string (:name source)))
-      (if-let [upper (second (string-member-bounds source))]
-        (let [minimum (or (first (string-member-bounds needle)) 0)
-              last-start (-' upper minimum)]
-          (cond
-            (neg? last-start) t/nil-t
-            (zero? last-start) (t/union t/nil-t (t/lit 0))
-            :else (t/union t/nil-t (t/fixed-int-range 0 (inc' last-start)))))
-        fallback)
+      (bounded-string-index operator source needle from fallback)
 
       :else fallback)))
 

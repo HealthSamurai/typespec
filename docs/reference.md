@@ -834,6 +834,12 @@ no additional keys, a related location points to the `true` in
 and an element of a collection. An open map may satisfy the schema at
 runtime even when its declared type cannot prove it.
 
+Use `--code TSP8001 --reason unhandled-nil` for a non-exhaustive `case`
+or equality-based `condp` that can receive nil. Use `--reason unhandled-value`
+for missing non-nil values. A diagnostic can have both reasons. JSON and
+SARIF result properties include `missing-cases` as a list of printed Clojure
+literals. The list distinguishes nil from the string `"nil"`.
+
 Use `--code TSP2345 --reason parameter-hint` for arguments that conflict
 with a parameter type hint. A related location points to the hint on the
 selected arity. For example, `0.1` is a Double and conflicts with

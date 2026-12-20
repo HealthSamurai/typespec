@@ -15644,7 +15644,7 @@
                             (or (count-equality-contexts active test size) [active active]))
                           false))
 
-(defn- case-dispatch-details [ctx test]
+(defn- case-dispatch-details [ctx test operator]
   (when-not (:synthetic test)
     (let [direct (plain-local ctx test)
           subject (when-not direct
@@ -15653,16 +15653,27 @@
           local (or direct (when (and (seq path) (every? keyword? path)) (:local subject)))]
       (if local
         (local-value-details ctx local (if (seq path)
-                                         (str "case reads " (pr-str path) " from this binding")
-                                         "case input bound here"))
+                                         (str operator " reads " (pr-str path) " from this binding")
+                                         (str operator " input bound here")))
         (when-let [site (source-call-site ctx test)]
           {:related [site]})))))
+
+(defn- report-missing-cases! [ctx node operator test missing]
+  (let [literals (mapv pr-str missing)
+        reasons (cond-> #{}
+                  (some nil? missing) (conj :unhandled-nil)
+                  (some some? missing) (conj :unhandled-value))]
+    (report! ctx node "TSP8001"
+             (str operator " is not exhaustive: " (str/join ", " literals)
+                  (if (next literals) " are" " is") " not handled")
+             (assoc (case-dispatch-details ctx test operator)
+                    :missing-cases literals :reasons reasons))))
 
 (defn- report-impossible-case-labels! [ctx test type labels members]
   (doseq [label labels :when (not (some #(= (:val label) (:val %)) members))]
     (report! ctx label "TSP2678" (str (pr-str (:val label)) " is not a possible value of " (show-ref ctx type)
                                     (hint-suffix (:val label) (map :val members)))
-             (case-dispatch-details ctx test))))
+             (case-dispatch-details ctx test "case"))))
 
 (defn- check-case-labels! [ctx node test type labels members closed?]
   (if (and *case-observations* (:pos node))
@@ -15749,9 +15760,7 @@
                             :message "first occurrence of this case constant"}])))
     (check-case-labels! ctx node test tty labels members closed?)
     (when (and closed? (not default?) (seq missing))
-      (report! ctx node "TSP8001" (str "case is not exhaustive: " (str/join ", " (map #(pr-str (:val %)) missing))
-                                      (if (next missing) " are" " is") " not handled")
-               (case-dispatch-details ctx test)))
+      (report-missing-cases! ctx node "case" test (map :val missing)))
     (apply t/union
            (concat
             (for [[c branch] pairs
@@ -16092,8 +16101,7 @@
         (nil? test) (if default
                       (apply t/union (conj out (infer ctx default)))
                       (do (when-let [missing (and finite? (seq (literal-domain ctx expr)))]
-                            (report! ctx node "TSP8001" (str "condp is not exhaustive: " (str/join ", " (map pr-str missing))
-                                                            (if (next missing) " are" " is") " not handled")))
+                            (report-missing-cases! ctx node "condp" expr missing))
                           (apply t/union out)))
         :else (let [test-type (infer ctx test)
                     regex-clause? (and regex? (empty? (:directives test)) (not (env/tag-node test)))

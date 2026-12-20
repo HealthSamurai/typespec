@@ -1030,6 +1030,7 @@
            :range (position->range (:pos d))
            :message (:message d)}
     (:reasons d) (assoc :reasons (vec (sort (map name (:reasons d)))))
+    (:missing-cases d) (assoc :missing-cases (:missing-cases d))
     (:type-path d) (assoc :type-path (type-path->json (:type-path d)))
     (:binding-path d) (assoc :binding-path (type-path->json (:binding-path d)))
     (:jvm-candidates d) (assoc :jvm-candidates (:jvm-candidates d))

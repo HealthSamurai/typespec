@@ -6,7 +6,8 @@
             [typespec.check :as check]
             [typespec.edits :as edits]
             [typespec.main :as main]
-            [typespec.parse :as parse]))
+            [typespec.parse :as parse]
+            [typespec.sarif :as sarif]))
 
 (deftest text-diagnostics-show-related-declarations
   (let [specs (parse/parse-string "src/demo/contracts.clj"
@@ -2350,3 +2351,21 @@
     (is (= [4 6 7 9 12] (mapv (comp :row :pos) issues)) (pr-str issues))
     (is (= [3 5 2 8 11] (mapv #(get-in % [:related 0 :pos :row]) issues)) (pr-str issues))
     (is (every? #(= "source.clj" (get-in % [:related 0 :file])) issues))))
+
+(deftest missing-case-values-are-structured
+  (let [file (parse/parse-string "branch.clj" "(ns branch (:require [clojure.spec.alpha :as s]))
+(defn choose {:t/sig '[(s/nilable #{:ok :late}) :-> any?]} [x] (case x :ok 1))
+(defn word {:t/sig '[#{\"yes\" \"nil\"} :-> any?]} [x] (case x \"yes\" 1))
+(defn status {:t/sig '[(s/nilable #{:ok :late}) :-> any?]} [x] (condp = x :late 1 :ok 2))
+(defn handled {:t/sig '[(s/nilable #{:ok :late}) :-> any?]} [x] (case x :ok 1 2))")
+        issues (filterv #(= "TSP8001" (:code %)) (:diagnostics (check/check-files [file] {})))
+        as-json (mapv main/diag->json issues)
+        properties (mapv :properties (get-in (sarif/report "." 1 issues) [:runs 0 :results]))]
+    (is (= [2 3 4] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [#{":late" "nil"} #{"\"nil\""} #{"nil"}] (mapv (comp set :missing-cases) as-json)))
+    (is (= [["unhandled-nil" "unhandled-value"] ["unhandled-value"] ["unhandled-nil"]]
+           (mapv :reasons as-json)))
+    (is (= (mapv :missing-cases as-json) (mapv :missing-cases properties)))
+    (is (= (mapv :reasons as-json) (mapv :reasons properties)))
+    (is (= [2 4] (mapv (comp :row :pos)
+                       (#'main/select-text-diagnostics issues {:diagnostic-reasons #{:unhandled-nil}}))))))

@@ -14056,7 +14056,7 @@
     (bounded-str-result ctx inputs (call-fn ctx node (str (:val head)) type args inputs))))
 
 (def ^:private format-conversion
-  #"%(?:([1-9][0-9]*+)\$|(<))?(?:-?0?[1-9][0-9]*+)?(?:\.[0-9]++)?[bBhHsScCdoxXeEfgGaA]")
+  #"%(?:([1-9][0-9]*+)\$|(<))?(?:-?0?[1-9][0-9]*+)?(?:\.[0-9]++)?([bBhHsScCdoxXeEfgGaA]|[tT][HIklMSLNpzZsQBbhAaCYyjmdeRTrDFc])")
 
 (defn- format-template-info [^String template]
   ;; Explicit indices and reuse (%<s) do not advance ordinary numbering.
@@ -14080,7 +14080,7 @@
                     (when (and position (<= 1 position Integer/MAX_VALUE))
                       (recur (.end matcher) size (if (or explicit reuse) ordinary (inc ordinary))
                              (long position) (max required (long position)) newline?
-                             (conj conversions [position (.charAt template (dec (.end matcher)))])))))))))))))
+                             (conj conversions [position (.group matcher 3)])))))))))))))
 
 (defn- invalid-format-value? [input accepted]
   ;; Formatter accepts null for numeric conversions. A generic Clojure
@@ -14088,22 +14088,32 @@
   (and (not (:platform input)) (not (t/assumption input))
        (case (:t input)
          :lit (and (some? (:val input)) (not (:ambiguous-number-box? input))
-                   (not (contains? accepted (class (:val input)))))
+                   (not-any? #(instance? % (:val input)) accepted))
          :prim (or (contains? #{:string :keyword :boolean :symbol :uuid} (:name input))
                    (when-let [box (known-number-box input)] (not (contains? accepted box))))
+         :class (when (= "java.lang.Character" (:name input))
+                  (not (contains? accepted Character)))
          false)))
 
 (defn- check-format-arguments! [ctx sites inputs conversions]
-  (doseq [[position conversion] conversions
-          :let [accepted (case conversion
-                           (\d \o \x \X) #{Byte Short Integer Long java.math.BigInteger}
-                           (\e \E \f \g \G) #{Float Double java.math.BigDecimal}
-                           (\a \A) #{Float Double}
-                           nil)
-                input (nth inputs position)]
-          :when (and accepted (invalid-format-value? input accepted))]
-    (report! ctx (nth sites position) "TSP2345"
-             (str "format %" conversion " cannot use argument " position " of type " (show-ref ctx input)))))
+  ;; A repeated argument can fail several conversions. Point to its first failure.
+  (loop [[[position conversion] & more] conversions reported #{}]
+    (when position
+      (let [accepted (case (first conversion)
+                      (\d \o \x \X) #{Byte Short Integer Long java.math.BigInteger}
+                      (\e \E \f \g \G) #{Float Double java.math.BigDecimal}
+                      (\a \A) #{Float Double}
+                      (\c \C) #{Byte Short Integer Character}
+                      (\t \T) #{Long java.util.Date java.util.Calendar java.time.temporal.TemporalAccessor}
+                      nil)
+            input (nth inputs position)]
+        (if (and accepted (not (reported position)) (invalid-format-value? input accepted))
+          (do
+            (report! ctx (nth sites position) "TSP2345"
+                     (str "format %" conversion " cannot use argument " position " of type " (show-ref ctx input)
+                          (when-let [box (known-number-box input)] (str " (" (.getName box) ")"))))
+            (recur more (conj reported position)))
+          (recur more reported))))))
 
 (defn- checked-format-result [ctx node sites inputs result]
   (let [template (first inputs)

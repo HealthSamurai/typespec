@@ -1222,3 +1222,26 @@
     (is (= [[7 "TSP2345"] [8 "TSP2554"] [9 "TSP2345"] [11 "TSP2345"]
             [12 "TSP2554"] [13 "TSP2554"]]
            (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))
+
+(deftest character-and-time-formats-respect-jvm-representations
+  (let [r (checked "(format \"%c\" 65)
+(format \"%C\" \"A\")
+(format \"%tF\" \"today\")
+(format \"%2$tY %<tm\" 42 true)
+(apply format \"%TY\" [(int 65)])
+(format \"%tY %<tm\")
+(format \"%c %c\" \\A (int 65))
+(format \"%tF %<tT\" 0)
+(format \"%tY %c\" nil nil)
+(format \"%tY\" #inst \"2020-01-01\")
+(defn dynamic [x] (format \"%c %tY\" x x))
+(format \"%tq\" 1)")
+        errors (filter #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [2 3 4 5 6 7] (mapv (comp :row :pos) errors)) (pr-str (:diagnostics r)))
+    (is (= ["TSP2345" "TSP2345" "TSP2345" "TSP2345" "TSP2345" "TSP2554"]
+           (mapv :code errors)))
+    (is (re-find #"java\.lang\.Long" (or (:message (first errors)) "")))
+    (is (re-find #"%tF" (or (:message (nth errors 2 nil)) ""))))
+  (is (thrown? java.util.IllegalFormatConversionException (format "%c" 65)))
+  (is (thrown? java.util.IllegalFormatConversionException (format "%tY" (int 65))))
+  (is (= "AA" (format "%c%c" (int 65) \A))))

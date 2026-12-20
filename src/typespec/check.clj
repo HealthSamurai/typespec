@@ -1050,8 +1050,9 @@
       (when (or local? call? lookup?)
         (let [parts (group-by #(:status (t/sub-result (:env ctx) % expected)) (:types actual))
               rejected (:mismatch parts)
-              note (when (and (= 1 (count rejected)) (= :class (:t (first rejected))))
-                     (::t/class-origin (meta (first rejected))))]
+              [value & others] (remove #(= :nil (:t %)) rejected)
+              note (when (and (= :class (:t value)) (empty? others))
+                     (::t/class-origin (meta value)))]
           (when (and (seq rejected) (seq (:proved parts)) (empty? (:inconclusive parts)))
             [(str (cond
                     local? (str (parse/unparse node) " can be ")

@@ -4005,3 +4005,20 @@ api/delayed")
     (is (= [[2] [2] [] []] (mapv #(mapv (comp :row :pos) (origins %)) ds)) (pr-str ds))
     (is (every? #(re-find #"can be \(s/nilable string\?\)" (:message %)) (take 2 ds)))
     (is (re-find #"x can be string\?" (or (:message (last ds)) "")))))
+
+(deftest rejected-nullable-regex-fields-retain-both-schema-locations
+  (let [schema (parse/parse-string "schema.clj" "(ns schema)
+(def CardId [:re #\"^card_[0-9]+$\"])
+(def Field [:map [:id {:optional true} [:or :int CardId]]])")
+        api (parse/parse-string "api.clj" "(ns api (:require [schema :as s] [malli.experimental :as m]))
+(m/defn consume [x :- :int] x)
+(m/defn direct [f :- s/Field] (consume (:id f)))
+(m/defn choose [a :- s/Field b :- s/Field flag :- :boolean]
+  (let [id (if flag (:id a) (:id b))] (consume id)))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (filterv #(= "TSP2345" (:code %)) (:diagnostics (check/check-files [schema api] opts)))
+        schema-rows (fn [d] (set (for [note (:related d) :when (= "schema.clj" (:file note))]
+                                  (get-in note [:pos :row]))))]
+    (is (= [3 5] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= #{2 3} (schema-rows (first ds))) (pr-str ds))
+    (is (contains? (schema-rows (second ds)) 2) (pr-str ds))))

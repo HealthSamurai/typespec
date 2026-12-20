@@ -72,7 +72,7 @@
 (defn non-nil-leaf [ty]
   (case (:t ty)
     :nil never
-    :unknown (assoc ty :non-nil? true)
+    (:unknown :any) (assoc ty :non-nil? true)
     ty))
 
 (defn literal-number-class [ty]
@@ -477,7 +477,9 @@
 (defn- finish-single-union [member inputs nullable?]
   (let [result (case (:t member)
                  :never never
-                 :any any
+                 :any (if (and (not nullable?) (:non-nil? member))
+                        (assoc any :non-nil? true)
+                        any)
                  :unknown (if nullable?
                             unknown
                             (unknown-union-type (:upper-bound member) (:non-nil? member) (::truthy? member)))

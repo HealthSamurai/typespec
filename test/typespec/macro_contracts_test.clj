@@ -4028,3 +4028,19 @@ api/delayed")
     (is (= [3 5] (mapv (comp :row :pos) ds)) (pr-str ds))
     (is (= #{2 3} (schema-rows (first ds))) (pr-str ds))
     (is (contains? (schema-rows (second ds)) 2) (pr-str ds))))
+
+(deftest conditional-presence-eliminates-nil-from-explicit-any
+  (let [source (parse/parse-string "app.clj" "(ns app (:require [malli.experimental :as m]))
+(m/defn unsafe [x :- :any] (.getName (class x)))
+(m/defn safe [x :- :any] (when-some [v x] (.getName (class v))))
+(m/defn either [x :- any?] (if-some [v x] (.getName (class v)) :none))
+(m/defn original [x :- :any] (when-some [v x] (.getName (class x))))
+(m/defn negative [x :- :any] (if-some [v x] v (.getName (class x))))
+(m/defn still-false [x :- :any] (when-some [v x] (when (false? v) (inc \"bad\"))))
+(m/defn maybe-nil [x :- :any flag :- :boolean]
+  (when-some [v x] (.getName (class (when flag v)))))
+(m/defn guard [x :- :any] (when (some? x) (.getName (class x))))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (filterv #(= :error (:severity %)) (:diagnostics (check/check-files [source] opts)))]
+    (is (= [[2 "TSP2531"] [6 "TSP2531"] [7 "TSP2345"] [9 "TSP2531"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))

@@ -2671,25 +2671,45 @@
                                   [a (first (:children b))])
             nil)))))
 
+(defn- dictionary-field-path [ctx node]
+  (loop [expr node path ()]
+    (when (and (empty? (:directives expr)) (not (env/tag-node expr))
+               (<= (count path) map-path-budget))
+      (if-let [local (plain-local ctx expr)]
+        (when (seq path) [local path])
+        (when (= :list (:op expr))
+          (if-let [[row field] (single-map-read ctx expr)]
+            (let [key (stable-map-key field)]
+              (when (keyword? key)
+                (recur row (conj path key))))
+            (let [[_ row fields fallback & extra] (:children expr)]
+              (when (and (= :vector (:op fields)) (empty? extra)
+                         (empty? (:directives fields)) (not (env/tag-node fields))
+                         (nil-lookup-default? ctx fallback)
+                         (= 'clojure.core/get-in (stable-proof-head ctx expr))
+                         (stable-get-in-indexing? ctx)
+                         (<= 2 (count (:children fields)) map-path-budget))
+                (let [keys (mapv stable-map-key (:children fields))]
+                  (when (every? keyword? keys)
+                    (recur row (into path (rseq keys)))))))))))))
+
 (defn- dictionary-field-id [ctx node]
-  ;; (:id row) and (get row :id) read the same immutable field. The
-  ;; binding ID distinguishes a later row of the same name and type.
-  (when (and (= :list (:op node)) (empty? (:directives node)) (not (env/tag-node node))
-             (not (:enclosing-source-class ctx)))
-    (let [[row field] (single-map-read ctx node)
-          local (when (and row (not (env/tag-node row))) (plain-local ctx row))
-          id (get (:binding-ids ctx) local)
-          key (when id (stable-map-key field))]
-      (when (keyword? key)
-        (let [env (:env ctx)
-              type (eff ctx (local-type ctx local))]
-          (when (and (not (t/assumption type))
-                     (every? #(and (#{:map :map-of} (:t %))
-                                   (not (or (:record %) (:java-map-classes %) (:jvm-class %))))
-                             (t/members env type)))
-            (when-let [value (projected-map-value ctx type key)]
-              (when (every? stable-dictionary-key? (t/members env value))
-                [::field id key]))))))))
+  ;; Every intermediate lookup must be stable. Keep the full path and
+  ;; binding ID so equal field names on different rows cannot share facts.
+  (when-not (:enclosing-source-class ctx)
+    (when-let [[local path] (dictionary-field-path ctx node)]
+      (when-let [id (get (:binding-ids ctx) local)]
+        (let [env (:env ctx)]
+          (loop [type (eff ctx (local-type ctx local)) [key & more] path]
+            (when (and (not (t/assumption type))
+                       (every? #(and (#{:map :map-of} (:t %))
+                                     (not (or (:record %) (:java-map-classes %) (:jvm-class %))))
+                               (t/members env type)))
+              (when-let [value (projected-map-value ctx type key)]
+                (if more
+                  (recur (eff ctx value) more)
+                  (when (every? stable-dictionary-key? (t/members env value))
+                    [::field id path]))))))))))
 
 (defn- dictionary-index-pair [ctx source key-node]
   (or (local-index-pair ctx source key-node)

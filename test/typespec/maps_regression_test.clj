@@ -4114,3 +4114,26 @@
     (inc (:queries acc))))"
         issues (:diagnostics (check/check-files [(parse/parse-string "path_map.clj" source)] {}))]
     (is (= [[7 "TSP2345"]] (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))
+
+(deftest nested-immutable-fields-as-dictionary-keys
+  (let [file (parse/parse-string "nested.clj" "(ns nested (:require [clojure.spec.alpha :as s]))
+(s/def ::id keyword?)
+(s/def ::owner (s/keys :req-un [::id]))
+(s/def ::other ::owner)
+(s/def ::row (s/keys :req-un [::owner ::other]))
+(s/def ::counts (s/map-of keyword? int?))
+(defn hit {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (contains? m (get-in row [:owner :id])) (inc (get m (:id (:owner row)))) 0))
+(defn nested {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (some? (get m (get (:owner row) :id))) (inc (m (get-in row [:owner :id]))) 0))
+(defn other {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (contains? m (:id (:owner row))) (inc (m (:id (:other row)))) 0))
+(defn shadow {:t/sig '[::counts ::row ::row :-> int?]} [m row b]
+  (if (contains? m (:id (:owner row))) (let [row b] (inc (m (:id (:owner row))))) 0))
+(defn defaulted {:t/sig '[::counts ::row :-> int?]} [m row]
+  (if (contains? m (get-in row [:owner :id] :none)) (inc (m (:id (:owner row)))) 0))
+(defn unstable {:t/sig '[::counts [:-> ::row] :-> int?]} [m fetch]
+  (if (contains? m (get-in (fetch) [:owner :id])) (inc (m (:id (:owner (fetch))))) 0))")]
+    (doseq [strict? [false true]]
+      (let [ds (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [12 14 16 18] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))))

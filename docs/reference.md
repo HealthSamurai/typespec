@@ -874,6 +874,10 @@ The explicit nil check preserves `false`. Computed defaults receive no edit.
 It also covers `get`, keyword lookups and `get-in` with a nonempty vector path
 when the fallback is known to be non-nil. For example, `(get {:n nil} :n 0)`
 returns nil, and `(get {} :n 0)` returns zero.
+Even without a default, a required key, an in-bounds vector index or a
+successful `contains?` check can establish presence. For example,
+`(get [nil] 0)` has reason `stored-nil` and `(get [nil] 1)` has reason
+`nullable-lookup` when passed to `inc`.
 `--reason nullable-default` identifies a default expression that can supply
 nil when the entry is absent. The offline report summary groups
 these diagnostics under `nullable_by_reason`. Older reports and cases

@@ -1077,7 +1077,7 @@
                          (sequence-nil-reason ctx id)))))]
     (cond-> (nullable-sites ctx node actual)
       reason (assoc :reasons #{reason})
-      (and (= :nullable-lookup reason) (::lookup-site (meta actual)))
+      (and (#{:nullable-lookup :stored-nil} reason) (::lookup-site (meta actual)))
       (update :related (fnil conj []) (::lookup-site (meta actual))))))
 
 (defn- exception-message-fix [ctx node expected]
@@ -17161,15 +17161,32 @@
        :else (read-map-get ctx source-type key-node key-type not-found))
      (or (t/assumption source) (t/assumption key-type)))))
 
-(defn- explain-nullable-lookup [ctx selector result]
+(defn- present-lookup? [ctx source key-node source-type key-type]
+  (let [members (t/members (:env ctx) (eff ctx source-type))]
+    (or (and (::present-map-keys ctx) (not (:guards-disabled? ctx))
+             (= :present (dictionary-key-presence ctx (dictionary-index-pair ctx source key-node) members)))
+        (and (= :lit (:t key-type)) (seq members)
+             (every? (fn [member]
+                       (let [key (:val key-type)]
+                         (or (and (= :map (:t member)) (contains? (:req member) key))
+                             (and (vector-member? member) (integer? key)
+                                  (not (unsupported-vector-index-box? key-type))
+                                  (= :present (indexed-get-position (sequence-member-bounds member)
+                                                                   (indexed-get-index member key)))))))
+                     members)))))
+
+(defn- explain-nullable-lookup [ctx selector result present?]
   (if (and (not (::t/nil-reason (meta result)))
            (not (:platform result)) (not (t/assumption result))
            (not (#{:any :unknown :never} (:t result)))
            (t/nilable? (:env ctx) result))
-    (vary-meta result assoc ::t/nil-reason :nullable-lookup
-               ::lookup-site (when (and (:pos selector) (not (:synthetic selector)))
-                               {:file (get-in ctx [:file :file]) :pos (:pos selector)
-                                :message "lookup returns nil if this key, index or path is not found"}))
+    (let [stored? (present?)]
+      (vary-meta result assoc ::t/nil-reason (if stored? :stored-nil :nullable-lookup)
+                 ::lookup-site (when (and (:pos selector) (not (:synthetic selector)))
+                                 {:file (get-in ctx [:file :file]) :pos (:pos selector)
+                                  :message (if stored?
+                                             "this entry is present but its value can be nil"
+                                             "lookup returns nil if this key, index or path is not found")})))
     result))
 
 (defn- explain-lookup-default [ctx fallback result]
@@ -17195,7 +17212,7 @@
           (let [result (checked-get ctx m k mty key-type not-found)]
             (if default
               (explain-lookup-default ctx not-found result)
-              (explain-nullable-lookup ctx k result)))
+              (explain-nullable-lookup ctx k result #(present-lookup? ctx m k mty key-type))))
           t/unknown)))))
 
 (defn- numeric-path-value [ctx members node key]
@@ -17387,7 +17404,12 @@
               (unknown-at ctx key fallback reason
                           (when (= :sym (:op key)) (:val key)))
               (or (untyped-map-spec-result (:env ctx) current not-found) fallback)))))
-      (if missing? (t/union ty not-found) ty))))
+      (cond
+        missing? (t/union ty not-found)
+        (and (= :vector (:op path)) (seq (:children path)) (= :nil (:t not-found))
+             (stable-get-in-indexing? ctx))
+        (explain-nullable-lookup ctx path ty (constantly true))
+        :else ty))))
 
 (defn- path-key-nodes [path]
   (when (and (= :vector (:op path)) (empty? (:directives path)) (not (env/tag-node path)))
@@ -17435,7 +17457,7 @@
         (if (and (= :vector (:op path)) (seq (:children path)) (stable-get-in-indexing? ctx))
           (if default
             (explain-lookup-default ctx fallback result)
-            (explain-nullable-lookup ctx path result))
+            (explain-nullable-lookup ctx path result (constantly false)))
           result)))))
 
 (defn- map-assoc-source? [member]
@@ -31136,7 +31158,10 @@
           (= node (::tag-read ctx))
           (let [{:keys [type optional?]} (literal-path-step ctx (eff ctx source) h (:val h))]
             (t/with-assumption (if optional? (t/union type t/nil-t) type) (t/assumption source)))
-          :else (read-key ctx source (:val h) h)))
+          :else (let [result (read-key ctx source (:val h) h)]
+                  (if (and (= :map (:t source)) (contains? (:req source) (:val h)))
+                    (explain-nullable-lookup ctx h result (constantly true))
+                    result))))
       (not= :sym (:op h))
       (let [partial-callback? (inline-partial-callback? ctx h)
             types (when (or partial-callback? (inline-callback? ctx h)) (mapv #(infer ctx %) args))

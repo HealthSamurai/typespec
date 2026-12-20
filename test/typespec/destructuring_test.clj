@@ -2048,3 +2048,23 @@
             #{:stored-nil} nil nil #{:nullable-lookup}] (mapv :reasons issues)))
     (is (= [3 4 5] (mapv (comp :row :pos last :related) (take 3 issues))))
     (is (every? #(str/includes? (:message (last (:related %))) "not found") (take 3 issues)))))
+
+(deftest present-lookups-can-still-store-nil
+  (let [issues (filterv #(= "TSP2531" (:code %))
+                        (diagnostics "(inc (get {:x nil} :x))
+(inc (:x {:x nil}))
+(inc (get-in {:a {:x nil}} [:a :x]))
+(inc (get-in {:a nil} [:a :x]))
+(inc (get [nil] 0))
+(inc (get [nil] 1))
+(s/def ::scores (s/map-of keyword? (s/nilable int?)))
+(defn score {:t/sig '[::scores keyword? :-> any?]} [m k]
+  (when (contains? m k) (inc (get m k)))
+  (inc (get m k))
+  (when-some [n (get m k)] (inc n)))
+(let [n (:x {:x nil})] (inc n))"))]
+    (is (= [2 3 4 5 6 7 10 11 13] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [:stored-nil :stored-nil :stored-nil :nullable-lookup :stored-nil
+            :nullable-lookup :stored-nil :nullable-lookup :stored-nil]
+           (mapv (comp first :reasons) issues)))
+    (is (every? #(str/includes? (get-in % [:related 0 :message] "") "present") (take 3 issues)))))

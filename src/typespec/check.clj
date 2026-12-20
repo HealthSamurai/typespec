@@ -20074,6 +20074,12 @@
              (apply t/union (map #(append-to-vectors ctx base bases %) members))
              (t/assumption tail))))))))
 
+(defn- opaque-apply-result [target]
+  (if (and (= :unknown (:t target)) (not (t/assumption target))
+           (= :missing-extern-var (:reason (t/unknown-source target))))
+    (located-unknown-result target)
+    t/unknown))
+
 (defn- apply-result [ctx node nodes inputs]
   (let [[f & args] nodes]
     (if (empty? args)
@@ -20218,7 +20224,7 @@
                           :else
                           (or (callable-data-result ctx node f label ty nodes types)
                               (do (when-not (= :any (:t ty)) (check-composable! ctx f ty "apply"))
-                                  t/unknown)))))
+                                  (opaque-apply-result ty))))))
                     known-spreads)))
 
           (and (= 'concat constructor) (every? #(#{:coll :nil} (:t %)) tail-members))
@@ -20271,7 +20277,7 @@
                        :severity (if (:strict (:opts ctx)) :error :warning) :reasons #{:apply-tail}))
             (or (some-> (return-type-without-arity ftype)
                         (t/with-assumption (t/assumption tail-type)))
-                t/unknown)))))))
+                (opaque-apply-result ftype))))))))
 
 (defmethod special 'apply [ctx node _]
   (apply-result ctx node (args-of node) nil))

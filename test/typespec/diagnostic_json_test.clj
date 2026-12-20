@@ -2267,3 +2267,20 @@
     (is (empty? (sites 10)))
     (is (empty? (sites 11)))
     (is (= (repeat 6 :unknown) (map #(get-in % [:unknown-origin :reason]) issues)) (pr-str issues))))
+
+(deftest branching-external-calls-through-apply
+  (let [file (parse/parse-string "calls.clj" "(ns calls (:require [external.repo :as repo]))
+(defn direct [args] (inc (apply repo/id :model args)))
+(defn choose [p args]
+  (inc (if p (repo/id :model 1) (apply repo/id :model args))))
+(inc (apply repo/id [:model 1]))
+(inc (apply repo/id 42))")
+        issues (mapv main/diag->json (:diagnostics (check/check-files [file] {})))
+        at (fn [row] (first (filter #(= row (get-in % [:range :start 0])) issues)))
+        branch (at 4)]
+    (doseq [row [2 5]]
+      (is (= [:missing-extern-var "external.repo/id"]
+             ((juxt :reason :symbol) (:unknown-origin (at row)))) (pr-str issues)))
+    (is (some #(= "TSP2345" (:code %)) issues))
+    (is (= 2 (count (:related branch))) (pr-str issues))
+    (is (= :unknown (get-in branch [:unknown-origin :reason])))))

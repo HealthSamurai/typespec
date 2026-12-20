@@ -209,7 +209,7 @@
               calls (if origin [origin] (external-sites x))
               sym (:symbol (first calls))]
           (when (and sym (or (nil? symbol) (= symbol sym))
-                     (every? #(and (= :missing-extern (:reason %)) (:file %) (:pos %)) calls))
+                     (every? #(and (#{:missing-extern :missing-extern-var} (:reason %)) (:file %) (:pos %)) calls))
             (let [combined (into sites calls)]
               (when (<= (count combined) 4)
                 (recur (next xs) combined sym)))))

@@ -188,6 +188,20 @@
     ;; compared by their printed forms.
     unknown-reader-value))
 
+(defn duplicate-constants
+  "Pairs of [repeated node, first node] for comparable reader constants."
+  [nodes]
+  (loop [[node & more] nodes seen {} duplicates []]
+    (if node
+      (let [value (reader-value node)]
+        (cond
+          (or (identical? unknown-reader-value value) (identical? reader-nan value))
+          (recur more seen duplicates)
+          (contains? seen value)
+          (recur more seen (conj duplicates [node (get seen value)]))
+          :else (recur more (assoc seen value node) duplicates)))
+      duplicates)))
+
 (defn- check-literal-duplicates [children map? scope]
   (let [size (count children)
         scope (when map? scope)]

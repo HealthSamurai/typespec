@@ -15394,6 +15394,11 @@
                                              (some #(contains? labels (:val %)) members) base)]
                           (infer-with-expected branch-ctx branch expected)
                           t/never))]
+    (when (and (not (:quiet ctx)) (not (:synthetic node)) (next labels))
+      (doseq [[label original] (parse/duplicate-constants labels)]
+        (report! ctx label "TSP8003" (str "duplicate case constant " (parse/unparse label))
+                 :related [{:file (get-in ctx [:file :file]) :pos (:pos original)
+                            :message "first occurrence of this case constant"}])))
     (check-case-labels! ctx node test tty labels members closed?)
     (when (and closed? (not default?) (seq missing))
       (report! ctx node "TSP8001" (str "case is not exhaustive: " (str/join ", " (map #(pr-str (:val %)) missing))
@@ -31113,7 +31118,7 @@
     "TSP2531" "TSP2554" "TSP2578" "TSP2678" "TSP2741" "TSP2790" "TSP2791"
     "TSP7010" "TSP7020" "TSP7021" "TSP7022" "TSP7023" "TSP7025" "TSP7031" "TSP7032" "TSP721-01" "TSP722-01"
     "TSP730-01" "TSP730-02" "TSP730-03"
-    "TSP8001" "TSP8002" "TSP820-01" "TSP830-01" "TSP830-02" "TSP9001" "TSP9002" "TSP9003" "TSP9004" "TSP9005" "TSP9006"
+    "TSP8001" "TSP8002" "TSP8003" "TSP820-01" "TSP830-01" "TSP830-02" "TSP9001" "TSP9002" "TSP9003" "TSP9004" "TSP9005" "TSP9006"
     "TSP210-01" "TSP260-02"})
 
 (defn- directive-children

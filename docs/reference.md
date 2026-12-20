@@ -1421,6 +1421,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP722-01` | incompatible spec declarations share a name across files |
 | `TSP8001` | `case` or `condp` is not exhaustive. For `case`, look for a related binding or source function behind the missing value. |
 | `TSP8002` | an assertion tests the predicate function itself and always passes |
+| `TSP8003` | duplicate `case` constant, including a repeated member of a group. A related note points to its first occurrence. |
 | `TSP9001` | form is not a type |
 | `TSP9002` | warning: a spec the checker cannot read (a custom predicate), treated as `t/unknown` |
 | `TSP9005` | source syntax error |

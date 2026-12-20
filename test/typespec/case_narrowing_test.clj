@@ -763,3 +763,25 @@
     (str (inc (:payload event)))
     \"\"))")]
     (is (some #(= "TSP2345" (:code %)) issues) (pr-str issues))))
+
+(deftest duplicate-case-constants-point-to-the-first-occurrence
+  (let [source (parse/parse-string "tags.clj" "(ns tags)
+(defn tag [x]
+  (case x (:a :b) :first
+          :b :second :other)
+  (case x (nil false) :empty nil :none :other)
+  (case x (1 1N) :number :other)
+  (case x ::one 1 :tags/one 2 0)
+  (case x [1 :x] :first [1 :x] :second 0)
+  (case x \\a :a \\a :again 0)
+  (case x :a 1 :b 2 :a)
+  (case x :a :first \"a\" :string a :symbol 0)
+  (case x #\"x\" :first #\"x\" :second 0)
+  (let [case (fn [& args] args)] (case x :a 1 :a 2)))")
+        issues (filterv #(= "TSP8003" (:code %)) (:diagnostics (check/check-files [source] {})))]
+    (is (= [4 5 6 7 8 9] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [3 5 6 7 8 9] (mapv #(get-in % [:related 0 :pos :row]) issues)))
+    (is (= "tags.clj" (get-in issues [0 :related 0 :file])))
+    (is (re-find #":b" (or (:message (first issues)) ""))))
+  (is (thrown? clojure.lang.Compiler$CompilerException
+               (macroexpand-1 '(case x (:a :b) :first :b :second :other)))))

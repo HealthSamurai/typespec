@@ -1078,6 +1078,19 @@
         :edits [{:range {:start [row col] :end [row col]} :text "(clojure.core/or "}
                 {:range {:start [end-row end-col] :end [end-row end-col]} :text " \"\")"}]}])))
 
+(defn- stored-nil-fix [ctx node expected]
+  (when (and (= :sym (:op node)) (not (:synthetic node))
+             (empty? (:directives node)) (empty? (:meta node)))
+    (when-let [fallback (get (::literal-defaults ctx) (get-in ctx [:binding-ids (:val node)]))]
+      (let [{:keys [row col end-row end-col]} (:pos node)
+            local (:val node)]
+        (when (and (every? pos-int? [row col end-row end-col])
+                   (= row end-row) (= (- end-col col) (count (str local)))
+                   (= :proved (:status (t/sub-result (:env ctx) (t/lit (:val fallback)) expected))))
+          [{:risk "review" :title (str "Use the :or default when " local " is nil")
+            :edits [{:range {:start [row col] :end [end-row end-col]}
+                     :text (str "(if (clojure.core/nil? " local ") " (pr-str (:val fallback)) " " local ")")}]}])))))
+
 (defn- report-nullable-local! [ctx node actual message]
   (report! ctx node "TSP2531" message (nullable-details ctx node actual)))
 
@@ -1182,8 +1195,10 @@
            (t/sub? env (t/remove-nil env actual) expected))
       (let [local (when (= :sym (:op node)) (:val node))
             details (nullable-details ctx node actual)
-            fixes (when (= :exception-message (::nil-reason (meta actual)))
-                    (exception-message-fix ctx node expected))
+            fixes (case (::nil-reason (meta actual))
+                    :exception-message (exception-message-fix ctx node expected)
+                    :stored-nil (stored-nil-fix ctx node expected)
+                    nil)
             details (cond-> details fixes (assoc :fixes fixes))
             why (if local (get-in ctx [:why local]) (why-of ctx node actual))]
         [(cond-> ["TSP2531" (str (or (:display node) (parse/unparse node)) " may be nil" (when why (str ": " why)))]
@@ -4612,12 +4627,17 @@
       (report! ctx node "TSP2741" (str ":keys! below requires " key ", but it is optional in " tname)))
     ;; Keep the source location for diagnostics. A default can change the
     ;; value, so its truth must never refine the corresponding map entry.
-    (bind-pattern (note-binding-stop ctx default-type)
-                  (cond-> pattern
-                    (and local default projection) (assoc ::diagnostic-path (:path projection)))
-                  (cond-> bound reason (vary-meta assoc ::nil-reason reason))
-                  why
-                  (when-not (or default bang?) projection))))
+    (let [result (bind-pattern (note-binding-stop ctx default-type)
+                               (cond-> pattern
+                                 (and local default projection) (assoc ::diagnostic-path (:path projection)))
+                               (cond-> bound reason (vary-meta assoc ::nil-reason reason))
+                               why
+                               (when-not (or default bang?) projection))]
+      ;; Repeating a computed default could duplicate effects or capture a different binding.
+      (if (and local (= :stored-nil reason) (literal-node? default)
+               (some? (:val default)) (get-in result [:binding-ids local]))
+        (assoc-in result [::literal-defaults (get-in result [:binding-ids local])] default)
+        result))))
 
 (defn- finite-map-keys
   ([env ty] (finite-map-keys env ty selector-literal-key))

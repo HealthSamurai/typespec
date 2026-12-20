@@ -3251,3 +3251,21 @@
       (is (= [#{:exception-message} nil] (mapv :reasons ds)) (pr-str ds))
       (is (not-any? :fixes ds))))
   (is (thrown? NullPointerException (clojure.string/starts-with? (ex-message (ex-info nil {})) "Too many attempts!"))))
+
+(deftest stored-nil-edit-uses-only-the-current-literal-default
+  (let [source "(ns flow)
+(let [{:keys [n] :or {n 3}} {:n nil}] (inc n))
+(let [{:keys [n] :or {n (rand-int 5)}} {:n nil}] (inc n))
+(let [{:keys [n] :or {n 3}} {:n nil} n nil] (inc n))
+(let [{:keys [n] :or {n true}} {:n nil}] (inc n))
+(let [{:keys [n] :or {n 3}} {:n nil} m n] (inc m))"
+        issues (fn [s] (filterv #(= "TSP2531" (:code %)) (:diagnostics (checked s))))
+        ds (issues source)
+        fix (get-in ds [0 :fixes 0])]
+    (is (= [2 3 4 5 6] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= "review" (:risk fix)))
+    (is (not-any? :fixes (rest ds)))
+    (when fix
+      (let [fixed (edits/apply-edits source (:edits fix))]
+        (is (.contains ^String fixed "(inc (if (clojure.core/nil? n) 3 n))"))
+        (is (= [3 4 5 6] (mapv (comp :row :pos) (issues fixed))))))))

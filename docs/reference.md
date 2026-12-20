@@ -792,6 +792,10 @@ empty strings before applying this edit.
 
 For map destructuring with `:or`,
 `--reason stored-nil` identifies a present entry that may hold nil.
+When the default is a compatible non-nil literal, a review edit can
+reuse it at the failing call. For example, `(take limit)` becomes
+`(take (if (clojure.core/nil? limit) 10 limit))` for `:or {limit 10}`.
+The explicit nil check preserves `false`. Computed defaults receive no edit.
 It also covers `get`, keyword lookups and `get-in` with a nonempty vector path
 when the fallback is known to be non-nil. For example, `(get {:n nil} :n 0)`
 returns nil, and `(get {} :n 0)` returns zero.

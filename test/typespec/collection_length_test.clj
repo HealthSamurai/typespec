@@ -8240,3 +8240,22 @@
       (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
         (is (= [[6 "TSP2554"] [10 "TSP2554"] [13 "TSP2345"] [14 "TSP2345"] [15 "TSP2345"]]
                (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))
+
+(deftest sequence-tests-on-rest-refine-the-input-length
+  (let [result (checked "(defn pair [a b] a)
+(s/fdef scan :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn scan [xs]
+  (when (seq (rest xs)) (reduce pair (rest xs)))
+  (when (not-empty (rest xs)) (reduce pair (rest xs)))
+  (when-not (empty? (rest xs)) (reduce pair (rest xs)))
+  (when (some? (seq (rest xs))) (reduce pair (rest xs)))
+  (when (seq (next xs)) (reduce pair (rest xs)))
+  (when (seq (nnext xs)) (reduce pair (rest (rest xs))))
+  (when (seq xs) (reduce pair (rest xs)))
+  (when (rest xs) (reduce pair (rest xs)))
+  (when (empty? (rest xs)) (reduce pair (rest xs)))
+  (let [rest identity] (when (seq (rest xs)) (reduce pair (clojure.core/rest xs))))
+  (reduce pair xs))")
+        issues (filterv #(= "TSP2554" (:code %)) (:diagnostics result))]
+    (is (= [11 12 13 14 15] (mapv #(get-in % [:pos :row]) issues)) (pr-str (:diagnostics result)))
+    (is (= #{:empty-input} (:reasons (nth issues 2 nil))))))

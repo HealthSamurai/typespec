@@ -3299,20 +3299,32 @@
     [nil nil]
     (guards/count-parts 0 member)))
 
+(defn- sequence-emptiness-contexts [ctx source]
+  ;; rest itself is always truthy. Testing its contents is equivalent to
+  ;; checking whether the input has a second element, even when it is nil.
+  (or (when (and (= :list (:op source)) (= 2 (count (:children source)))
+                 (empty? (:directives source)) (not (env/tag-node source)))
+        (let [[head input] (:children source)
+              op (guard-symbol ctx head)
+              cutoff (case op (clojure.core/rest clojure.core/next) 2 clojure.core/nnext 3 nil)]
+          (when (and cutoff (not (:guards-disabled? ctx)) (stable-collection-callable? ctx op))
+            (refine-path ctx input #(guards/count-order-parts cutoff %)))))
+      (size-contexts ctx source sequence-size-parts 0)))
+
 (defn- emptiness-contexts [ctx node some?]
   (let [[source & extra] (rest (:children node))]
     (when (and source (empty? extra))
       (case (builtin-head ctx node)
         seq (when (stable-collection-callable? ctx 'clojure.core/seq)
-              (some-> (size-contexts ctx source sequence-size-parts 0) rseq vec))
+              (some-> (sequence-emptiness-contexts ctx source) rseq vec))
         not-empty (when (and (stable-collection-callable? ctx 'clojure.core/not-empty)
                              (stable-collection-callable? ctx 'clojure.core/seq))
-                    (some-> (size-contexts ctx source sequence-size-parts 0) rseq vec))
+                    (some-> (sequence-emptiness-contexts ctx source) rseq vec))
         (next nnext) (tail-contexts ctx node)
         peek (peek-contexts ctx node)
         empty? (when (and (not some?) (stable-empty-test? ctx)
                           (= 'clojure.core/empty? (guard-symbol ctx (first (:children node)))))
-                 (size-contexts ctx source sequence-size-parts 0))
+                 (sequence-emptiness-contexts ctx source))
         nil))))
 
 (defn- local-nil-equality-contexts [ctx a b]

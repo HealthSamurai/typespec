@@ -26,6 +26,20 @@ class SavedReportTest(unittest.TestCase):
         self.assertNotIn("secret", json.dumps(summary))
         self.assertEqual(saved_summary({"diagnostics": [d, d]})["shared_notes"], [])
 
+    def test_unchecked_reasons_and_reducer_details_never_copy_free_text(self):
+        issue = {"severity": "warning", "code": "TSP210-01", "reasons": ["accumulator"]}
+        unknown = "the reducer's return type could not be established"
+        budget = "the accumulator type could not be proved stable within the analysis budget"
+        items = [dict(issue, related=[{"message": msg}, {"message": msg}])
+                 for msg in (unknown, budget, "secret", unknown + " secret")]
+        items.extend([dict(issue, reasons=["unknown", "unknown", "secret", "secret2"]),
+                      dict(issue, reasons=[]), dict(issue, code="TSP2531")])
+        summary = saved_summary({"diagnostics": items})
+        self.assertEqual(summary["unchecked_by_reason"], {"accumulator": 4, "unknown": 1, "unclassified": 2})
+        self.assertEqual(summary["accumulator_failures"], {"unknown-return": 1, "analysis-budget": 1,
+                                                           "unclassified": 2})
+        self.assertNotIn("secret", json.dumps(summary))
+
     def test_saved_report_never_starts_java_or_prints_malformed_input(self):
         out = io.StringIO()
         with mock.patch("sys.argv", ["private_check.py", "--summarize-report", "secret.json"]), \
@@ -155,11 +169,11 @@ class PhaseMetricsTest(unittest.TestCase):
 
     def test_preserve_per_call_costs_only_for_measured_checks(self):
         metrics = phase_metrics([b'{"total-ms":1,"wall-ms":{"bodies":1},'
-                                 b'"analysis-ms":{"return-check":0.003,"malli-schema":0,"narrowing":2},'
-                                 b'"analysis-counts":{"return-check":4,"malli-schema":0,"narrowing":2},'
+                                 b'"analysis-ms":{"return-wait":4,"return-check":0.003,"malli-schema":0,"narrowing":2},'
+                                 b'"analysis-counts":{"return-wait":2,"return-check":4,"malli-schema":0,"narrowing":2},'
                                  b'"analysis-us-per-call":{"return-check":0.763,"malli-schema":0,"narrowing":"x",'
                                  b'"private":12,"assignability":33}}'])
-        self.assertEqual(metrics["analysis-us-per-call"], {"return-check": 0.763, "narrowing": 1000})
+        self.assertEqual(metrics["analysis-us-per-call"], {"return-check": 0.763, "narrowing": 1000, "return-wait": 2000})
         changes = compare_phases([dict(variant=v, phases=metrics) for v in "AB"], "analysis-ms")
         row, = [x for x in changes if x["phase"] == "return-check"]
         self.assertEqual(row["b_us_per_call"], 0.763)

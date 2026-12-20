@@ -4044,3 +4044,17 @@ api/delayed")
         ds (filterv #(= :error (:severity %)) (:diagnostics (check/check-files [source] opts)))]
     (is (= [[2 "TSP2531"] [6 "TSP2531"] [7 "TSP2345"] [9 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))
+
+(deftest direct-nilable-call-points-to-the-source-function
+  (let [source (parse/parse-string "source.clj" "(ns source (:require [malli.experimental :as m]))
+(m/defn lookup :- [:maybe :int] [x] (when x 1))")
+        api (parse/parse-string "api.clj" "(ns api (:require [source :refer [lookup] :as s]))
+(defn a [x] (inc (s/lookup x)))
+(defn b [x] (inc (lookup x)))
+(defn shadow [x] (let [lookup (fn [y] (when y 1))] (inc (lookup x))))
+(defn builtin [x] (inc (parse-long x)))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (filterv #(= "TSP2531" (:code %)) (:diagnostics (check/check-files [api source] opts)))
+        refs (fn [d] (filter #(= "source.clj" (:file %)) (:related d)))]
+    (is (= [2 3 4 5] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [[2] [2] [] []] (mapv #(mapv (comp :row :pos) (refs %)) ds)) (pr-str ds))))

@@ -281,6 +281,11 @@ all phases. For example, if a callback checks a Java method argument, the
 argument check temporarily stops the callback timer. Parallel workers can
 accumulate more time than the command takes. These numbers cover only the
 listed operations and overlap with `wall-ms` and `worker-ms`.
+When a worker waits for another worker to infer a return type, the calling
+check's timer pauses. Both `analysis-ms.return-wait` and `worker-ms.return-wait`
+show that same interval summed across workers. Count it once. Older builds
+included this wait in the active check, so a drop in its time alone does
+not demonstrate a speedup.
 
 `analysis-counts` records how often each check ran. Nested calls count as
 separate entries. Resuming the caller after a nested check adds no entry.

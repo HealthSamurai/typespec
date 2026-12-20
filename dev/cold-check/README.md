@@ -35,7 +35,13 @@ python3 dev/cold-check/private_check.py --summarize-report report.json > summary
 Review `summary.json` before sharing it. Keep the original report local.
 The summary contains source coverage, counts by source kind, severity and
 code, and a breakdown of TSP210-01 by known origin categories. Unrecognized
-origin labels fall into `unclassified`. For each code and severity,
+origin labels fall into `unclassified`. The separate `unchecked_by_reason`
+counts each reason once per TSP210-01 diagnostic. An issue can have several
+reasons. For accumulator warnings, `accumulator_failures` separates an
+unknown reducer result from exhaustion of the analysis budget. Older reports
+without a recognizable note use `unclassified`.
+
+For each code and severity,
 `shared_notes` counts notes shared by multiple distinct source ranges
 and shows the size of the largest group. A diagnostic can belong to more
 than one group. The script rebuilds these groups locally from related
@@ -84,6 +90,10 @@ of wall and worker time. `wall_changes` ranks shared phases by absolute
 change in median wall time. Positive `delta_ms` means B took longer than A.
 When a JAR reports `analysis-ms`, the script includes its selected checker
 timings under `runs[].phases.analysis-ms`. Older JARs can omit this field.
+The `return-wait` entry measures time spent waiting for another worker's
+inferred return type. It duplicates the corresponding worker metric.
+Earlier JARs charged this wait to the active check. Compare elapsed time
+before attributing a decrease in that check to faster analysis.
 If both versions report the same checks, `analysis_changes` ranks their
 median worker time changes separately.
 When available, `runs[].phases.analysis-counts` gives the invocation count

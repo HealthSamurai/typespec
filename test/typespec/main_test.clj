@@ -80,9 +80,27 @@
                @(future (timings/measured :callback-inference 2))))))
     (let [report (json/read-str (str out) :key-fn keyword)]
       (is (= {:narrowing 2 :assignability 1 :callback-inference 1 :return-inference 0 :java-overloads 0
-              :return-check 0 :malli-schema 0}
+              :return-check 0 :malli-schema 0 :return-wait 0}
              (:analysis-counts report)))
       (is (= (set (keys (:analysis-ms report))) (set (keys (:analysis-counts report))))))))
+
+(deftest waiting-for-an-inferred-return-pauses-the-calling-check
+  (let [out (java.io.StringWriter.)
+        waits (java.util.IdentityHashMap.)
+        current (Thread/currentThread)
+        ready (java.util.concurrent.CountDownLatch. 0)]
+    (binding [*err* out]
+      (timings/run true
+        #(timings/measured :callback-inference
+           (do (#'check/await-return! waits current current ready)
+               (#'check/await-return! waits current (Object.) ready)))))
+    (let [report (json/read-str (str out) :key-fn keyword)]
+      (is (.isEmpty waits))
+      (is (= 1 (get-in report [:analysis-counts :callback-inference])))
+      (is (= 1 (get-in report [:analysis-counts :return-wait])))
+      (is (number? (get-in report [:analysis-us-per-call :return-wait])))
+      (is (= (get-in report [:worker-ms :return-wait])
+             (get-in report [:analysis-ms :return-wait]))))))
 
 (deftest extended-diagnostics-separate-schema-reading-from-checking-returns
   (let [file (parse/parse-string "sample.clj" "(ns sample (:require [malli.experimental :as m]))
@@ -183,7 +201,7 @@
         (is (not (re-find #"private[-_](client|value)|hidden|\.clj" stats)))
         (is (= [1 1 0] (mapv counts [:files :errors :reused-files])))
         (is (= #{:narrowing :assignability :return-inference :callback-inference :java-overloads
-                 :return-check :malli-schema}
+                 :return-check :malli-schema :return-wait}
                (set (keys analysis-ms))))
         (is (pos? (:assignability analysis-ms)))
         (is (number? (:assignability analysis-us-per-call)))

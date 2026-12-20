@@ -23,7 +23,7 @@ RETURN_COUNTS = ("returns-computed", "returns-reused", "returns-from-guards", "r
                  "return-miss-guards", "return-miss-replay", "return-bypass", "return-empty-repeat",
                  "return-stored", "return-skip-definition", "return-skip-observations")
 ANALYSIS_PHASES = ("assignability", "narrowing", "return-inference", "callback-inference", "java-overloads",
-                   "return-check", "malli-schema")
+                   "return-check", "malli-schema", "return-wait")
 WORKER_PHASES = ("read-decode", "parse", "return-wait")
 PARALLEL_METRICS = ("workers", "chunks", "worker-ms", "longest-chunk-ms", "await-ms", "retry-ms")
 
@@ -128,6 +128,18 @@ ORIGIN_REASONS = frozenset("""
 """.split())
 
 
+UNCHECKED_REASONS = frozenset("""
+    unknown accumulator atom-content java-downcast java-type-arguments unsupported-function
+    integer-range sequence-kind string-length map-entries key-presence
+""".split())
+
+# Older reports distinguish these cases only through the related note.
+ACCUMULATOR_NOTES = {
+    "the reducer's return type could not be established": "unknown-return",
+    "the accumulator type could not be proved stable within the analysis budget": "analysis-budget",
+}
+
+
 def saved_summary(report):
     """Reconstruct shared notes locally, including reports from older JARs."""
     diagnostics = report["diagnostics"]
@@ -135,6 +147,8 @@ def saved_summary(report):
         raise ValueError("Invalid diagnostics")
     counts = collections.Counter()
     origins = collections.Counter()
+    reasons = collections.Counter()
+    accumulators = collections.Counter()
     related = collections.defaultdict(set)
     for item in diagnostics:
         severity = item.get("severity")
@@ -145,6 +159,12 @@ def saved_summary(report):
         if code == "TSP210-01":
             reason = (item.get("unknown-origin") or {}).get("reason")
             origins[reason if reason in ORIGIN_REASONS else "unclassified"] += 1
+            labels = {r if r in UNCHECKED_REASONS else "unclassified" for r in item.get("reasons", [])}
+            reasons.update(labels or {"unclassified"})
+            if "accumulator" in labels:
+                details = {ACCUMULATOR_NOTES[n["message"]] for n in item.get("related", [])
+                           if n.get("message") in ACCUMULATOR_NOTES}
+                accumulators[details.pop() if len(details) == 1 else "unclassified"] += 1
         if item.get("range") and item.get("file"):
             site = (item["file"], json.dumps(item["range"], sort_keys=True))
             for note in item.get("related", []):
@@ -166,6 +186,8 @@ def saved_summary(report):
                 by_code=[dict(severity=level, code=code, count=n)
                          for (level, code), n in sorted(counts.items())],
                 unchecked_by_origin=dict(origins),
+                unchecked_by_reason=dict(reasons),
+                accumulator_failures=dict(accumulators),
                 shared_notes=[dict(severity=level, code=code, groups=len(sizes),
                                    largest_group_sites=max(sizes))
                               for (level, code), sizes in sorted(groups.items())])

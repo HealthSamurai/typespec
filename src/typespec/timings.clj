@@ -34,12 +34,11 @@
 
 (def return-outcomes [:return-stored :return-skip-definition :return-skip-observations])
 
-(defn return-stats! [{:keys [computed reused from-guard waits wait-nanos] :as stats}]
+(defn return-stats! [{:keys [computed reused from-guard waits] :as stats}]
   (counts! (assoc (select-keys stats (into (conj return-misses :return-bypass :return-empty-repeat)
                                            return-outcomes))
                   :returns-computed computed :returns-reused reused
-                  :returns-from-guards from-guard :return-waits waits))
-  (swap! *stats* assoc :return-wait wait-nanos))
+                  :returns-from-guards from-guard :return-waits waits)))
 
 (def ^:private phases
   [[:discovery "Source discovery"] [:inputs "Read and parse"] [:contracts "Load contracts"]
@@ -54,7 +53,7 @@
 ;; Each worker owns one clock. Charge a nested check to its innermost
 ;; category, including recursive calls, then resume the caller's clock.
 (def ^:private checks
-  [:assignability :narrowing :java-overloads :return-inference :callback-inference :return-check :malli-schema])
+  [:assignability :narrowing :java-overloads :return-inference :callback-inference :return-check :malli-schema :return-wait])
 
 (def ^:dynamic *check-clocks* nil)
 
@@ -103,8 +102,8 @@
       {:counts (:counts data)
        :check-ms (ms (reduce + (map wall [:guards :private-inputs :multimethods :bodies :effects])))
        :wall-ms (update-vals (assoc wall :other other) ms)
-       :worker-ms (update-vals (merge {:read-decode 0 :parse 0 :return-wait 0}
-                                      (select-keys data [:read-decode :parse :return-wait])) ms)
+       :worker-ms (update-vals (merge {:read-decode 0 :parse 0 :return-wait (:return-wait nanos)}
+                                      (select-keys data [:read-decode :parse])) ms)
        :analysis-ms (update-vals nanos ms)
        :analysis-counts calls
        :analysis-us-per-call (into {} (for [[k n] calls :when (pos? n)]

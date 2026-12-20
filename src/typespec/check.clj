@@ -995,9 +995,17 @@
                         :message "this expression can produce nil"}])
       message (assoc :related [{:file (:file (:file ctx)) :pos (.-pos binding) :message message}]))))
 
+(defn- source-call-site [ctx node]
+  (when (and (= :list (:op node)) (not (:synthetic node)))
+    (when-let [op (stable-proof-head ctx node)]
+      (let [entry (get-in ctx [:env :vars op])
+            pos (get-in entry [:parts :name :pos])]
+        (when (and pos (:file entry) (not (get-in ctx [:env :macros op])))
+          {:file (:file entry) :pos pos :message "function defined here"})))))
+
 (defn- nullable-details [ctx node actual]
   (let [details (when (= :sym (:op node)) (nullable-binding-details ctx (:val node)))]
-    (if-let [site (::nil-note (meta actual))]
+    (if-let [site (or (::nil-note (meta actual)) (source-call-site ctx node))]
       (update details :related (fnil conj []) site)
       details)))
 
@@ -1043,11 +1051,8 @@
           nil-note (::nil-note (meta actual))
           lookup? (and nil-note (= :list (:op node)) (not (:synthetic node))
                        (keyword? (:val (first (:children node)))))
-          op (when (and (= :list (:op node)) (not (:synthetic node))) (stable-proof-head ctx node))
-          entry (when op (get-in ctx [:env :vars op]))
-          pos (get-in entry [:parts :name :pos])
-          call? (and pos (:file entry) (not (get-in ctx [:env :macros op])))]
-      (when (or local? call? lookup?)
+          site (source-call-site ctx node)]
+      (when (or local? site lookup?)
         (let [parts (group-by #(:status (t/sub-result (:env ctx) % expected)) (:types actual))
               rejected (:mismatch parts)
               [value & others] (remove #(= :nil (:t %)) rejected)
@@ -1062,7 +1067,7 @@
                   ", which is not assignable to " (show-ref ctx expected))
              (cond-> (cond
                        local? (local-union-details ctx node)
-                       call? {:related [{:file (:file entry) :pos pos :message "function defined here"}]})
+                       site {:related [site]})
                (and nil-note (some #(= :nil (:t %)) rejected))
                (update :related (fnil conj []) nil-note)
                note (update :related (fnil conj []) note))]))))))
@@ -7882,7 +7887,7 @@
   (when (begin-return-wait! waits current owner)
     (let [start (when *return-stats* (System/nanoTime))]
       (try
-        (.await ready)
+        (timings/measured :return-wait (.await ready))
         (finally
           (locking waits (.remove waits current))
           (when start

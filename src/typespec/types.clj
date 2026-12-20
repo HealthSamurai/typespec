@@ -248,7 +248,7 @@
                 (#{Byte Short} (literal-number-class ty)))
         :always)))
 
-(defn- merge-member-shape [merged prior x]
+(defn- merge-member-children [merged prior x]
   (cond-> merged
     (and (= :fn (:t x)) (not (identical? (:arities prior) (:arities x))))
     (update :arities join-callable-facts (:arities x))
@@ -263,7 +263,10 @@
     (and (= :map-of (:t x)) (not (identical? (:k prior) (:k x))))
     (update :k join-equal-members (:k x))
     (and (= :map-of (:t x)) (not (identical? (:v prior) (:v x))))
-    (update :v join-equal-members (:v x))
+    (update :v join-equal-members (:v x))))
+
+(defn- merge-member-shape [merged prior x]
+  (cond-> (merge-member-children merged prior x)
     (:platform x) (assoc :platform true)
     (not (:generic-failure x)) (dissoc :generic-failure)
     (and (::exact-jvm-class (meta prior)) (not (::exact-jvm-class (meta x))))
@@ -451,14 +454,25 @@
 
 (defn- merge-union-member [prior member shape]
   (let [tag (:t member)]
-    (if (or (and (= :lit tag) (same-plain-literal-type? prior member))
-            ;; Structurally plain repeated members carry no JVM facts to reconcile.
-            (and (not= :class tag) (identical? shape member) (identical? prior member)
-                 (not (::sampled-spec (meta member))))
-            (and (= :prim tag) (= 2 (count member)) (contains? member :name)
-                 (nil? (meta member)) (nil? (meta prior)) (= prior member)))
+    (cond
+      (or (and (= :lit tag) (same-plain-literal-type? prior member))
+          (and (not= :class tag) (identical? shape member) (identical? prior member)
+               (not (::sampled-spec (meta member))))
+          (and (= :prim tag) (= 2 (count member)) (contains? member :name)
+               (nil? (meta member)) (nil? (meta prior)) (= prior member)))
       prior
-      ;; Equal values can have different JVM types, including inside a collection.
+
+      ;; Unknown origins and assumptions are collected from the original
+      ;; inputs by carry-union-metadata, never from this intermediate member.
+      (and (= :unknown tag) (= 1 (count prior) (count member))) prior
+
+      ;; Without outer JVM facts only the children need reconciliation.
+      ;; Equal children can still have different numeric boxes or metadata.
+      (and (#{:map :coll} tag) (identical? shape member)
+           (nil? (meta member)) (nil? (meta prior)) (identical? prior (strip prior)))
+      (merge-member-children prior prior member)
+
+      :else
       (-> prior
           (merge-member-shape prior member)
           (merge-member-java-type prior member)

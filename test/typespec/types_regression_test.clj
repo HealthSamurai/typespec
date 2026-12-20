@@ -390,3 +390,18 @@
     (doseq [other [y t/unknown (t/union known (t/ref-t :missing/key))
                    {:t :union :types [int-t y]} {:t :union :types [int-t t/unknown]}]]
       (is (nil? (t/unknown-source (t/union known x other)))))))
+
+(deftest plain-unions-merge-evidence-inside-equal-shapes
+  (let [shape (fn [n origin]
+                {:t :map
+                 :req {:numbers {:t :coll :kind :vector :of (t/lit n)}}
+                 :opt {:source (t/with-unknown-source (t/unknown-from origin) {:reason origin})}})
+        a (shape (int 42) :missing-extern)
+        b (shape 42N :untyped-parameter)]
+    (doseq [result [(t/union a b) (t/union b a)
+                    (second (:types (t/union t/nil-t a b)))]]
+      (is (true? (get-in result [:req :numbers :of :ambiguous-number-box?])))
+      (is (= #{:missing-extern :untyped-parameter} (t/unknown-origins (get-in result [:opt :source]))))
+      (is (nil? (t/unknown-source (get-in result [:opt :source])))))
+    (is (:platform (t/union (assoc a :platform true) b)))
+    (is (nil? (t/map-key-presence-source (t/union (t/with-map-key-presence-source a :source {:row 1}) b) :source)))))

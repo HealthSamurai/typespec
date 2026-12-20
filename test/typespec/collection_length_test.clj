@@ -8199,3 +8199,22 @@
         ds (:diagnostics (check/check-files [source] {}))]
     (is (= [[5 "TSP2531"] [7 "TSP2531"] [8 "TSP330-02"]]
            (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))
+
+(deftest empty-reduction-conditions-are-filterable
+  (let [result (checked "(defn pair [a b] a)
+(reduce pair [])
+(reductions pair [])
+(defn fold [xs] (reduce pair xs))
+(defn scan [xs] (reductions pair xs))
+(reductions (fn [x y] x) 0 [])
+(reductions pair [1 2])
+(reductions pair 0 [1])
+(reduce (fn [one] one) [1 2])")
+        ds (filterv #(= "TSP2554" (:code %)) (:diagnostics result))]
+    (is (= [3 4 5 6 10] (mapv #(get-in % [:pos :row]) ds)) (pr-str ds))
+    (is (= [#{:empty-input} #{:empty-input} #{:possibly-empty-input} #{:possibly-empty-input} nil]
+           (mapv :reasons ds)))
+    (is (= [4 18] ((juxt :row :col) (get-in ds [1 :related 0 :pos]))))
+    (is (re-find #"realized" (or (get-in ds [3 :related 0 :message]) ""))))
+  (is (thrown? clojure.lang.ArityException (first (reductions (fn [x y] x) []))))
+  (is (= [0] (vec (reductions (fn [x y] x) 0 [])))))

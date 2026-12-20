@@ -9872,13 +9872,18 @@
                     problem (callback-mismatch-result ctx at label fits arity arg-types sites nil-match)]
                 (if require-match? problem (uncertain-call-return ctx (:ret arity)))))))
       (if (seq (:arities ftype))
-        (let [[input definitely-empty?] (when (empty? arg-types) (::empty-reduce ctx))]
+        (let [[input definitely-empty? lazy?] (when (empty? arg-types) (::empty-reduce ctx))]
           (report! ctx at "TSP2554"
                    (str (or label (parse/unparse at)) " is called with " (count arg-types) " argument(s)"
+                        (when lazy? " when the result is realized")
                         (when input (if definitely-empty? " because the input is empty" " if the input is empty")))
-                   (when (and (:pos input) (not (:synthetic input)))
-                     {:related [{:file (get-in ctx [:file :file]) :pos (:pos input)
-                                 :message "reduce without an initial value calls the reducer with no arguments on empty input"}]}))
+                   (when input
+                     (cond-> {:reasons #{(if definitely-empty? :empty-input :possibly-empty-input)}}
+                       (and (:pos input) (not (:synthetic input)))
+                       (assoc :related [{:file (get-in ctx [:file :file]) :pos (:pos input)
+                                         :message (if lazy?
+                                                    "reductions without an initial value calls the reducer with no arguments when an empty input is realized"
+                                                    "reduce without an initial value calls the reducer with no arguments on empty input")}]))))
           t/unknown)
         (if (= :unknown (:t ftype))
           (located-unknown-result ftype)
@@ -25877,7 +25882,7 @@
           (observe-ordered-reduction
            #(reductions-ordered-items ctx f (or initial (first items)) remaining)))))))
 
-(defn- reductions-sequence [ctx f initial source]
+(defn- reductions-sequence [ctx f initial coll source]
   (let [env (:env ctx)
         source (apply t/union (map #(or (map-entry-sequence %) %) (t/members env source)))
         {:keys [element lower upper]} (sequence-summary ctx source)
@@ -25892,7 +25897,9 @@
         step-args [(or invariant start) element]
         calls (cond-> [] empty-call? (conj []) step? (conj step-args))
         ty (if (seq calls) (reduction-function ctx f calls) (infer-unused-callback ctx f))
-        empty-value (if empty-call? (reduction-result ctx f ty []) t/never)
+        empty-value (if empty-call?
+                      (reduction-result (assoc ctx ::empty-reduce [coll (= 0 upper) true]) f ty [])
+                      t/never)
         [next-value stopped] (if step? (reduction-step ctx f ty step-args) [t/never t/never])
         complete? (and (= t/never initial-stop) (= t/never stopped)
                        (not= :unknown (:t seed))
@@ -25919,7 +25926,7 @@
     (do (infer ctx f) t/unknown)
     :else
     (t/with-assumption (or (positional-reductions ctx f initial source)
-                           (reductions-sequence ctx f initial source))
+                           (reductions-sequence ctx f initial coll source))
                        (or (t/assumption initial) (t/assumption source)))))
 
 (defmethod special 'reductions [ctx node _]

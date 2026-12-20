@@ -3965,3 +3965,24 @@ api/delayed")
     (is (= [3 4 5 7 8 9] (mapv (comp :row :pos) ds)) (pr-str ds))
     (is (= [[3] [3] [3] [] [] [4]] (mapv #(mapv (comp :row :pos) (origins %)) ds)) (pr-str ds))
     (is (= [:driver] (:binding-path (second ds))))))
+
+(deftest malli-collection-length-links-to-the-declared-bounds
+  (let [schema (parse/parse-string "schema.clj" "(ns schema (:require [registry :as r]))
+(r/def ::ids [:sequential {:min 1} :int])
+(def Small [:map-of {:max 1} :keyword :int])
+(def Other [:sequential {:min 1} :int])")
+        caller (parse/parse-string "client.clj" "(ns client (:require [schema :as s] [malli.experimental :as m]))
+(m/defn consume [xs :- ::s/ids] xs)
+(consume [])
+(m/defn empty-result :- ::s/ids [] [])
+(m/defn small [xs :- s/Small] xs)
+(small {:a 1 :b 2})
+(m/defn ambiguous [xs :- [:or s/Other ::s/ids]] xs)
+(ambiguous [])
+(consume [1])")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                         :registry-def registry/def}}}
+        ds (filterv #(= "TSP330-01" (:code %)) (:diagnostics (check/check-files [caller schema] opts)))
+        notes (fn [d] (filter #(= "schema.clj" (:file %)) (:related d)))]
+    (is (= [3 4 6 8] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [[2] [2] [3] []] (mapv #(mapv (comp :row :pos) (notes %)) ds)) (pr-str ds))))

@@ -119,6 +119,9 @@ it lists up to five files with the most errors. It ranks shared notes
 separately for errors and warnings, showing up to five of each.
 For example, if three calls use
 a value that may be `nil`, the shared note can take you to its initializer.
+For collection length errors (`TSP330-01`), a note points to the Malli
+`:min` or `:max` declaration when its source is unambiguous. This groups
+calls that may pass an empty collection to a function requiring `{:min 1}`.
 When notes repeat, `--json` includes all groups in `shared-notes`, ranked
 by distinct use sites within each severity. Each group includes `code`,
 `severity`, `note`, `use-sites` and `diagnostic-ids`. Several diagnostics

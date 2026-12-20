@@ -381,7 +381,13 @@
                      (cond-> {:t :coll :kind kind :of element}
                        (and (= :unknown (:t element)) (not (:non-nil? element)) (map-schema? schema))
                        (assoc :seqable-element (t/non-nil-leaf element)))))]
-        (length/with-bounds type lower upper)))))
+        (let [bounded (length/with-bounds type lower upper)]
+          (cond-> bounded
+            (and (length/constrained? bounded) (::source-file context)
+                 (:pos properties) (not (:synthetic properties)))
+            (vary-meta assoc ::t/length-origin
+                       {:file (::source-file context) :pos (:pos properties)
+                        :message (str "Malli collection length " (length/describe bounded))})))))))
 
 (defn- malli-positional-arrow [alternatives ret]
   (when (and (seq alternatives) ret)

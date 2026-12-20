@@ -895,6 +895,11 @@
        (or (nil? (:kind target)) (= (:kind source) (:kind target))
            (and (= :sequential (:kind target)) (#{:seq :vector :sequential} (:kind source))))))
 
+(defn- length-problem [target message]
+  (let [origin (::t/length-origin (meta target))]
+    (cond-> ["TSP330-01" message]
+      origin (conj {:related [origin]}))))
+
 (defn- collection-union-length-problem [members target]
   (when (and (:items target)
              (every? :items members)
@@ -903,7 +908,7 @@
     (let [bounds (map length/bounds members)
           lower (apply min (map first bounds))
           upper (when (every? second bounds) (apply max (map second bounds)))]
-      ["TSP330-01" (length-message (length/with-bounds {} lower upper) target)])))
+      (length-problem target (length-message (length/with-bounds {} lower upper) target)))))
 
 (defn- collection-length-message [node source target]
   (if (and (= [1 nil] (length/bounds target)) (= [0 nil] (length/bounds source)))
@@ -945,13 +950,13 @@
         (and (compatible-collection-kind? source target)
              (or (length/constrained? target) (and e (length/constrained? source)))
              (not (length/subset? source target)))
-        ["TSP330-01" (collection-length-message node source target)]
+        (length-problem target (collection-length-message node source target))
 
         (length/repeated-item? source target)
         ["TSP2345" "collection must contain distinct elements"]
 
         (and map-source (not (length/subset? map-source target)))
-        ["TSP330-01" (collection-length-message node map-source target)]))))
+        (length-problem target (collection-length-message node map-source target))))))
 
 (defn- possible-java-downcast? [ctx actual expected]
   (let [env (dissoc (:env ctx) :strict-nil)
@@ -28163,8 +28168,9 @@
       nested-error (emit nested-error)
       (seq (fresh-problems ctx actual expected)) (run! emit (fresh-problems ctx actual expected))
       (= :inconclusive (:status result)) (emit (incomplete-problem ctx actual expected result))
-      collection-error (let [[code message] collection-error]
-                    (emit [(if (= "TSP330-01" code) code "TSP2322") message]))
+      collection-error (emit (if (= "TSP330-01" (first collection-error))
+                               collection-error
+                               (assoc collection-error 0 "TSP2322")))
       (and (t/nilable? env actual) (not (t/nilable? env expected)) (t/sub? env (t/remove-nil env actual) expected))
       (let [[origin site] (::parse-branch (meta actual))
             branch? (and origin (= origin (:pos node)) (= (:file site) (:file (:file ctx))))

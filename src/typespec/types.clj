@@ -378,6 +378,8 @@
     (and (= :class (:t x)) (::class-origin (meta prior))
          (not= (::class-origin (meta prior)) (::class-origin (meta x))))
     (vary-meta dissoc ::class-origin)
+    (and (::length-origin (meta prior)) (not= (::length-origin (meta prior)) (::length-origin (meta x))))
+    (vary-meta dissoc ::length-origin)
     (and (:var-symbols prior) (:var-symbols x)) (update :var-symbols into (:var-symbols x))
     (not (:var-symbols x)) (dissoc :var-symbols)
     (not= (literal-number-class prior) (literal-number-class x))

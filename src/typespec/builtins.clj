@@ -142,8 +142,11 @@
               operator operators]
           [operator (update (get core/table operator) :arities
                             #(mapv (fn [arity]
-                                     (assoc arity :deferred-call {:op op :operator operator
-                                                                 :fallback (:ret arity)}))
+                                     ;; Incomplete inputs can bypass specialization and use :ret directly.
+                                     (cond-> (assoc arity :deferred-call {:op op :operator operator
+                                                                         :fallback (:ret arity)})
+                                       (= :string-search op)
+                                       (update :ret vary-meta assoc ::t/nil-reason :search-miss)))
                                    %))])))
 
 (def map-entry-input-type (t/class-type "java.util.Map$Entry"))

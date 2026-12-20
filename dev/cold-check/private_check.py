@@ -131,7 +131,7 @@ def diagnostic_code(item):
 # Only stable checker labels may leave the process. In particular, do not
 # forward the per-project keys from unknown-summary or arbitrary note text.
 NULLABLE_REASONS = frozenset({"optional-key", "parse-failure", "missing-extern", "stored-nil", "nullable-default",
-                              "exception-message"})
+                              "exception-message", "search-miss"})
 ORIGIN_REASONS = frozenset("""
     untyped-parameter untyped-parameter-pattern untyped-destructured-field
     untyped-rest-element missing-extern missing-extern-var missing-contract

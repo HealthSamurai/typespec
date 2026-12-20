@@ -452,6 +452,7 @@
     (pos? i)
     (inc j)))"
         result (check/check-files [(parse/parse-string "missing.clj" source)] {})]
+    (is (= [#{:search-miss} #{:search-miss}] (mapv :reasons (:diagnostics result))))
     (is (= ["i may be nil: text/index-of returns nil when no match is found"
             "j may be nil: text/last-index-of returns nil when no match is found"]
            (mapv :message (:diagnostics result))))))
@@ -2314,3 +2315,27 @@
     (is (every? #(str/includes? (:message %) "IllegalArgumentException") issues)))
   (is (thrown? IllegalArgumentException (str/replace "a" #"a" "$")))
   (is (= "$" (str/replace "a" #"a" "\\$"))))
+
+(deftest bounded-searches-prove-presence-but-can-miss-earlier-matches
+  (let [source "(ns search (:require [clojure.string :as s]))
+(defn split [^String text offset]
+  (when (s/index-of text \":\" 2) (inc (s/last-index-of text \":\")))
+  (when (s/last-index-of text \":\" offset) (inc (s/index-of text \":\")))
+  (when-not (s/index-of text \":\" 2) (inc (s/index-of text \":\")))
+  (when (s/index-of text \":\" 2) (inc (s/index-of text \"!\")))
+  (when (s/index-of text \":\" 2) (inc (s/index-of text \":\" 4)))
+  (when (s/index-of text \":\" 2)
+    (let [text (str text)] (inc (s/index-of text \":\")))))"
+        ds (filterv #(= "TSP2531" (:code %))
+                    (:diagnostics (check/check-files [(parse/parse-string "search.clj" source)] {})))]
+    (is (= [5 6 7 9] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (every? #(= #{:search-miss} (:reasons %)) ds)))
+  (is (nil? (str/index-of ":abc" ":" 2)))
+  (is (zero? (str/index-of ":abc" ":"))))
+
+(deftest search-reason-survives-unknown-inputs
+  (let [ds (diagnostics "(defn split [s] (let [i (s/index-of s \":\")] (subs s 0 i)))
+(defn other [s] (let [i (s/last-index-of s \":\")] (inc i)))
+(defn shadow [s] (let [index-of (fn [_ _] (when s 2)) i (index-of s \":\")] (inc i)))")]
+    (is (= [#{:search-miss} #{:search-miss} nil]
+           (mapv :reasons (filter #(= "TSP2531" (:code %)) ds))) (pr-str ds))))

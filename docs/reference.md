@@ -785,6 +785,11 @@ code, `--reason optional-key` identifies optional Malli fields and
 `--reason missing-extern` identifies a nullable `class` result whose input
 comes from an undeclared external call.
 
+`--reason search-miss` selects potentially missing indices from
+`clojure.string/index-of` and `last-index-of`. A successful search from
+an offset proves that an unrestricted search of the same immutable string
+for the same needle succeeds. A miss can leave earlier or later matches.
+
 `--reason exception-message` selects nullable results of `ex-message`, including
 values saved in locals. For direct calls, the editor can suggest an empty
 string fallback when the expected type accepts it. Review the behavior for

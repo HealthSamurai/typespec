@@ -546,7 +546,7 @@
                         (contains? (:opt shape) k))
                (t/map-key-presence-source shape k))]
     (if (and (::macros/optional-key site) (= :union (:t result)))
-      (vary-meta result assoc ::nil-reason :optional-key ::nil-note
+      (vary-meta result assoc ::t/nil-reason :optional-key ::nil-note
                  (assoc (select-keys site [:file :pos])
                         :message (str "Malli schema marks " (::macros/optional-key site) " as optional")))
       result)))
@@ -1063,7 +1063,7 @@
                   {:related [site]}))))))))
 
 (defn- nullable-details [ctx node actual]
-  (let [reason (::nil-reason (meta actual))]
+  (let [reason (::t/nil-reason (meta actual))]
     (cond-> (nullable-sites ctx node actual)
       reason (assoc :reasons #{reason}))))
 
@@ -1195,7 +1195,7 @@
            (t/sub? env (t/remove-nil env actual) expected))
       (let [local (when (= :sym (:op node)) (:val node))
             details (nullable-details ctx node actual)
-            fixes (case (::nil-reason (meta actual))
+            fixes (case (::t/nil-reason (meta actual))
                     :exception-message (exception-message-fix ctx node expected)
                     :stored-nil (stored-nil-fix ctx node expected)
                     nil)
@@ -3586,22 +3586,26 @@
       ctx)))
 
 (defn- substring-test-contexts [ctx test operator]
-  (when-let [pair (when (and (= 3 (count (:children test)))
-                             (= operator (guard-symbol ctx (first (:children test))))
-                             (stable-collection-callable? ctx operator))
-                    (string-search-operands ctx test))]
-    (let [position (case operator
-                     clojure.string/starts-with? :prefix
-                     clojure.string/ends-with? :suffix
-                     nil)
-          facts (::substring-facts ctx)]
-      [(when-not (contains? facts [pair :absent])
-         (update ctx ::substring-facts (fnil into #{})
-                 (cond-> [[pair :present]] position (conj [pair position]))))
-       (if position
-         (when-not (contains? facts [pair position]) ctx)
-         (when-not (contains? facts [pair :present])
-           (update ctx ::substring-facts (fnil conj #{}) [pair :absent])))])))
+  (let [bounded? (and (= 4 (count (:children test)))
+                      (#{'clojure.string/index-of 'clojure.string/last-index-of} operator))]
+    (when-let [pair (when (and (or bounded? (= 3 (count (:children test))))
+                               (= operator (guard-symbol ctx (first (:children test))))
+                               (stable-collection-callable? ctx operator))
+                      (string-search-operands ctx test))]
+      (let [position (case operator
+                       clojure.string/starts-with? :prefix
+                       clojure.string/ends-with? :suffix
+                       nil)
+            facts (::substring-facts ctx)]
+        [(when-not (contains? facts [pair :absent])
+           (update ctx ::substring-facts (fnil into #{})
+                   (cond-> [[pair :present]] position (conj [pair position]))))
+         ;; A bounded miss cannot rule out matches outside the searched range.
+         (cond
+           bounded? ctx
+           position (when-not (contains? facts [pair position]) ctx)
+           :else (when-not (contains? facts [pair :present])
+                   (update ctx ::substring-facts (fnil conj #{}) [pair :absent])))]))))
 
 (defn- boolean-cast-preserves-truth? [env type]
   (every? (fn [member]
@@ -4630,7 +4634,7 @@
     (let [result (bind-pattern (note-binding-stop ctx default-type)
                                (cond-> pattern
                                  (and local default projection) (assoc ::diagnostic-path (:path projection)))
-                               (cond-> bound reason (vary-meta assoc ::nil-reason reason))
+                               (cond-> bound reason (vary-meta assoc ::t/nil-reason reason))
                                why
                                (when-not (or default bang?) projection))]
       ;; Repeating a computed default could duplicate effects or capture a different binding.
@@ -13857,7 +13861,7 @@
                                          (not (.isAssignableFrom owner actual))))
                                t/nil-t))))]
           (if (and (= :message key) (t/nilable? (:env ctx) refined))
-            (vary-meta refined assoc ::nil-reason :exception-message)
+            (vary-meta refined assoc ::t/nil-reason :exception-message)
             refined))
         result))))
 
@@ -14038,7 +14042,7 @@
         (and parser (contains? (::successful-parses ctx) [id parser]))
         (t/remove-nil (:env ctx) result)
         (and (t/nilable? (:env ctx) result) (unary-string-parser ctx node))
-        (vary-meta result assoc ::nil-reason :parse-failure)
+        (vary-meta result assoc ::t/nil-reason :parse-failure)
         :else result))))
 
 (defn- qualified-name-type [kind qualified?]
@@ -16977,7 +16981,7 @@
            (t/nilable? (:env ctx) result)
            (not (t/assumption fallback))
            (= :proved (:status (t/sub-result (assoc (:env ctx) :strict-nil true) fallback t/some-t))))
-    (vary-meta result assoc ::nil-reason :stored-nil ::lookup-default true)
+    (vary-meta result assoc ::t/nil-reason :stored-nil ::lookup-default true)
     result))
 
 (defmethod special 'get [ctx node _]
@@ -18989,7 +18993,8 @@
                    (if (and full-search? (contains? facts [pair :present]))
                      (t/remove-nil (:env ctx) inferred)
                      inferred)))]
-    (t/with-assumption result (some t/assumption args))))
+    (cond-> (t/with-assumption result (some t/assumption args))
+      (t/nilable? (:env ctx) result) (vary-meta assoc ::t/nil-reason :search-miss))))
 
 (def ^:private transient-builders
   (into {} (for [[kind interface] {:vector "clojure.lang.ITransientVector"
@@ -21693,7 +21698,7 @@
                       (t/assumption input))]
           (cond-> result
             (and (= :missing-extern (:reason origin)) (:pos origin) (:symbol origin) (t/nilable? (:env ctx) result))
-            (vary-meta assoc ::nil-reason :missing-extern ::nil-note
+            (vary-meta assoc ::t/nil-reason :missing-extern ::nil-note
                        (assoc (select-keys origin [:file :pos])
                               :message (str "no external contract for " (:symbol origin)
                                             " establishes a non-nil input to class"))))))

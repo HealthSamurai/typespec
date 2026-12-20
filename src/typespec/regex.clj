@@ -8,7 +8,7 @@
   [pattern]
   (cond
     ;; Positive integers without leading zeroes still have no upper bound.
-    (re-matches #"\[1-9\](?:\\d|\[0-9\])\*" pattern) :may-overflow
+    (re-matches #"\[1-9\](?:\\d|\[0-9\])\*" pattern) :positive-may-overflow
     :else
     (when-let [[_ minimum maximum plus]
                (re-matches #"(?:\\d|\[0-9\])(?:\{([1-9][0-9]*)(?:,([0-9]*))?\}|(\+))?" pattern)]
@@ -19,7 +19,11 @@
 (defn decimal-text
   "Recognize ASCII integer text with at most one sign, without executing the pattern."
   [pattern]
-  (decimal-digits (str/replace-first pattern #"^(?:-|\\\+|\[-\+\]|\[\+-\])\??" "")))
+  (let [unsigned (str/replace-first pattern #"^(?:-|\\\+|\[-\+\]|\[\+-\])\??" "")
+        kind (decimal-digits unsigned)]
+    (if (and (= :positive-may-overflow kind) (not= pattern unsigned))
+      :may-overflow
+      kind)))
 
 (defn- capture-details [^String pattern groups digits?]
   (when (and (pos? groups) (<= groups 64) (<= (count pattern) 2048))

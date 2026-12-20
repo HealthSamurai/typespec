@@ -2251,3 +2251,23 @@
     (is (str/includes? (:message uuid) "invalid UUID text")))
   (is (nil? (parse-double "1.2.3")))
   (is (nil? (parse-boolean "TRUE"))))
+
+(deftest successful-decimal-parses-preserve-positive-capture-bounds
+  (let [file (parse/parse-string "token.clj" "(ns token (:require [clojure.spec.alpha :as s]))
+(s/fdef positive :args (s/cat :n pos-int?))
+(defn positive [n] n)
+(defn read-token [^String text]
+  (when-let [[_ digits] (re-matches #\"^([1-9]\\d*)_.+$\" text)]
+    (positive (Integer/parseInt digits))
+    (positive (Long/parseLong digits))
+    (when-let [n (parse-long digits)] (positive n))
+    (inc (parse-long digits)))
+  (when-let [digits (re-matches #\"-?[1-9][0-9]*\" text)] (positive (Integer/parseInt digits)))
+  (when-let [digits (re-matches #\"[0-9]+\" text)] (positive (Long/parseLong digits)))
+  (when-let [digits (re-matches #\"[1-9][0-9]*\" text)] (positive (Integer/parseInt digits 16))))")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[9 "TSP2531"] [10 "TSP210-01"] [11 "TSP210-01"] [12 "TSP210-01"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))
+    (is (str/includes? (or (:message (first ds)) "") "digits exceed"))
+    (is (nil? (parse-long "9223372036854775808")))
+    (is (thrown? NumberFormatException (Integer/parseInt "2147483648")))))

@@ -8555,7 +8555,7 @@
 (defn- parse-failure-reason [ctx init operator]
   (case operator
     clojure.core/parse-long
-    (if (= :may-overflow (:decimal-text (get (:locals ctx) (plain-local ctx (second (:children init))))))
+    (if (#{:may-overflow :positive-may-overflow} (:decimal-text (get (:locals ctx) (plain-local ctx (second (:children init))))))
       "parse-long can return nil when the digits exceed the signed 64-bit range"
       "parse-long returns nil for invalid integers or values outside the signed 64-bit range")
     clojure.core/parse-double "parse-double returns nil for invalid floating-point text"
@@ -9896,6 +9896,8 @@
                  (cond
                    (= :nil (:t member)) t/never
                    (= :fits-long (:decimal-text member)) t/fixed-integer-type
+                   (= :positive-may-overflow (:decimal-text member))
+                   (t/union (t/fixed-integer-predicate-range 'pos-int?) t/nil-t)
                    :else (parsed-string-member parse-long t/lit member)))
    'parse-double (fn [member]
                    (cond
@@ -11258,6 +11260,17 @@
     (cond
       (java-class-cast? m)
       (runtime-cast-result ctx (first arg-nodes) (or (:class-target m) (:ret m)) (first arg-types))
+
+      ;; Decimal captures with no leading zero have no upper bound. JVM
+      ;; parsers throw on overflow, so only successful results are positive.
+      (and (= :positive-may-overflow (:decimal-text (first arg-types)))
+           (= ["java.lang.String"] (:params m))
+           (or (and (= "java.lang.Integer" (:declaring m)) (= "parseInt" (:name m)))
+               (and (= "java.lang.Long" (:declaring m)) (= "parseLong" (:name m)))))
+      (t/with-assumption
+       (assoc (t/fixed-int-range 1 (inc' (if (= "int" (:ret m)) Integer/MAX_VALUE Long/MAX_VALUE)))
+              :java-boxed-class (:declaring m))
+       (t/assumption (first arg-types)))
 
       reflected-class reflected-class
 

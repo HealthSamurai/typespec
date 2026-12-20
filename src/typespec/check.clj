@@ -14055,34 +14055,54 @@
                :severity :warning))
     (bounded-str-result ctx inputs (call-fn ctx node (str (:val head)) type args inputs))))
 
-(defn- format-literal-bounds [^String template]
-  ;; Count only text that survives formatting. An arbitrary %s may be
-  ;; empty. Leave flags, width, precision and indexed arguments opaque.
-  (loop [start 0 fixed 0 dynamic? false]
-    (let [index (.indexOf template "%" (int start))]
-      (if (neg? index)
-        (let [size (+ fixed (- (.length template) start))]
-          [size (when-not dynamic? size)])
-        (when (< (inc index) (.length template))
-          (let [size (+ fixed (- index start))]
-            (case (.charAt template (inc index))
-              \% (recur (+ index 2) (inc size) dynamic?)
-              (\s \S \d \f \b \B \x \X \n) (recur (+ index 2) size true)
-              nil)))))))
+(def ^:private format-conversion
+  #"%(?:([1-9][0-9]*+)\$|(<))?(?:-?0?[1-9][0-9]*+)?(?:\.[0-9]++)?[bBhHsScCdoxXeEfgGaA]")
 
-(defn- bounded-format-result [ctx inputs result]
-  (let [template (first inputs)]
-    (if-let [[lower upper] (when (and (= :string (:name result)) (not (length/constrained? result))
-                                       (= :lit (:t template)) (string? (:val template))
-                                       (not (t/assumption template)) (not (:guards-disabled? ctx))
-                                       (stable-collection-callable? ctx 'clojure.core/format))
-                              (format-literal-bounds (:val template)))]
-      (length/with-bounds result lower upper)
+(defn- format-template-info [^String template]
+  ;; Explicit indices and reuse (%<s) do not advance ordinary numbering.
+  ;; Stop at an unsupported conversion instead of guessing its arity.
+  (let [matcher (re-matcher format-conversion template)
+        end (.length template)]
+    (loop [start 0 fixed 0 ordinary 0 required 0 newline? false]
+      (let [index (.indexOf template "%" (int start))]
+        (if (neg? index)
+          (let [size (+ fixed (- end start))]
+            [size (when (and (zero? required) (not newline?)) size) required])
+          (when (< (inc index) end)
+            (let [size (+ fixed (- index start))]
+              (case (.charAt template (inc index))
+                \% (recur (+ index 2) (inc size) ordinary required newline?)
+                \n (recur (+ index 2) size ordinary required true)
+                (when (.lookingAt (.region matcher index end))
+                  (cond
+                    (.group matcher 1)
+                    (when-let [position (parse-long (.group matcher 1))]
+                      (when (<= position Integer/MAX_VALUE)
+                        (recur (.end matcher) size ordinary (max required (long position)) newline?)))
+                    (.group matcher 2)
+                    (when (pos? required)
+                      (recur (.end matcher) size ordinary required newline?))
+                    :else
+                    (recur (.end matcher) size (inc ordinary) (max required (inc ordinary)) newline?)))))))))))
+
+(defn- checked-format-result [ctx node inputs result]
+  (let [template (first inputs)
+        info (when (and (= :string (:name result)) (not (length/constrained? result))
+                        (= :lit (:t template)) (string? (:val template))
+                        (not (t/assumption template)) (not (:guards-disabled? ctx))
+                        (stable-collection-callable? ctx 'clojure.core/format))
+               (format-template-info (:val template)))]
+    (if-let [[lower upper required] info]
+      (let [supplied (dec (count inputs))]
+        (when (and (< supplied required) (not (::representative-spread? ctx)))
+          (report! ctx node "TSP2554" (str "format template requires at least " required
+                                           " value(s), got " supplied)))
+        (length/with-bounds result lower upper))
       result)))
 
 (defmethod special 'format [ctx node _]
   (let [[inputs result] (core-call-result ctx node)]
-    (bounded-format-result ctx inputs result)))
+    (checked-format-result ctx node inputs result)))
 
 (defn- substring-bounds [ctx [source start end :as inputs]]
   (when-let [[start-min start-max] (fixed-integer-bounds ctx start)]
@@ -20085,7 +20105,7 @@
                           (let [result (call-fn ctx node label ty nodes types)]
                             (cond
                               (= 'str constructor) (bounded-str-result ctx types result)
-                              (= 'format constructor) (bounded-format-result ctx types result)
+                              (= 'format constructor) (checked-format-result ctx node types result)
                               (and unary-refiner (= 1 (count types)))
                               (refine-unary-result ctx (first types) result unary-refiner)
                               :else result))

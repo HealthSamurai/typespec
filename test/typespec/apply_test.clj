@@ -1159,3 +1159,25 @@
     (apply distinct? positive)))"]
     (is (empty? (codes (checked source))))
     (is (some #{"TSP410-01"} (codes (checked source {:strict true}))))))
+
+(deftest format-requires-a-value-for-each-consuming-conversion
+  (let [r (checked "(format \"%s: %d\" \"count\")
+(apply format [\"%s%n%s\" :one])
+(apply format \"%% %s\" [])
+(format \"%% %n\")
+(format \"%s\" :one :extra)
+(format \"%1$s %1$s\" :one)
+(let [format (fn [x] x)] (format \"%s\"))
+(defn dynamic [fmt] (format fmt))
+(defn unknown-tail [xs] (apply format \"%s\" xs))
+(format \"%2$s\" :one)
+(format \"%1$s %s %<s\" :one)
+(format \"%1$s %s %s\" :one)
+(format \"%03d %.2f\" 2)")
+        errors (filter #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [[2 "TSP2554"] [3 "TSP2554"] [4 "TSP2554"]
+            [11 "TSP2554"] [13 "TSP2554"] [14 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) errors)) (pr-str (:diagnostics r)))
+    (is (re-find #"at least 2 .*got 1" (or (:message (first errors)) ""))))
+  (is (thrown? java.util.MissingFormatArgumentException (format "%s: %d" "count")))
+  (is (= "% x" (format "%% %s" "x" 1))))

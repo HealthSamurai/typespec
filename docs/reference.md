@@ -355,6 +355,7 @@ In strict nil mode, a related location can point to a type hint such as `^String
 |---|---|
 | `as->` | bind the input and each intermediate result using the same `let` pattern, including vector and map destructuring. A step that always throws ends the thread. |
 | `some->`, `some->>` | check steps reached by non-nil values, including `false`. When a step can only return `nil`, skip the remaining steps. When a step throws on every path that reaches it, preserve any earlier `nil` result or infer `t/never`. |
+| `format`, `apply format` | For a known template and exact argument list, report missing values with `TSP2554`. For example, `(format "%2$s" "x")` needs a second value. Explicit indices and reuse via `%<s` leave ordinary numbering unchanged. Extra values are legal. Fixed text contributes to minimum string length. Dynamic templates and unsupported syntax such as date conversions retain ordinary function checking. |
 | `slurp`, `spit` | check the minimum arity and infer `string?` and `nil?` respectively. Sources, targets, and options remain open to `IOFactory` extensions. |
 | `booleans`, `bytes`, `chars`, `shorts`, `ints`, `longs`, `floats`, `doubles` | Cast to the corresponding primitive JVM array. Preserve `nil` and known lengths. A vector or an incompatible array class causes `TSP2345`. |
 | `bytes?`, `char?` | Narrow values to `byte[]` and `java.lang.Character` in branches and filters. |

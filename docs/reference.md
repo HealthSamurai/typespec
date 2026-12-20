@@ -1410,6 +1410,12 @@ to tier 1 slowed repeated requests in our
 
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
+Clients that advertise `textDocument.diagnostic.dataSupport` receive
+`reasons`, `missing-cases`, `type-path` and `binding-path` in
+`Diagnostic.data` when available. Document and workspace pulls use the
+same values as the JSON report. Clients can display these details without
+enabling edits.
+
 The server offers a quick fix when the client supports diagnostic data,
 code action resolution, and versioned workspace edits. Selecting the fix
 rechecks the current project in memory. The editor receives the verified

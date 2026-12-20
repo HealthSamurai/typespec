@@ -91,16 +91,20 @@
     (when-let [range (document-range range)]
       {:uri (str (.toUri path)) :range range})))
 
-(defn- diagnostic [root quickfix? {:keys [id file_sha range severity code message related] :as entry}]
+(defn- diagnostic [root {:keys [quickfix? diagnostic-data?]}
+                   {:keys [id file_sha range severity code message related] :as entry}]
   (when-let [range (document-range range)]
     (let [notes (into [] (keep (fn [note]
                                  (when-let [site (location root note)]
                                    {:location site :message (or (:message note) "")}))) related)
-          fix (when (and quickfix? file_sha) (edits/safe-fix entry))]
+          fix (when (and quickfix? file_sha) (edits/safe-fix entry))
+          data (cond-> (when diagnostic-data?
+                         (select-keys entry [:reasons :missing-cases :type-path :binding-path]))
+                 fix (assoc :id id :sha256 file_sha :title (:title fix)))]
       (cond-> {:range range :severity (get {"error" 1 "warning" 2 "info" 3 "hint" 4} severity 1)
                :source "typespec" :code code :message message}
         (seq notes) (assoc :relatedInformation notes)
-        fix (assoc :data {:id id :sha256 file_sha :title (:title fix)})))))
+        (seq data) (assoc :data data)))))
 
 (def ^:private capabilities
   {:positionEncoding "utf-16"
@@ -222,7 +226,7 @@
       (throw (ex-info "textDocument requires a URI" {::error-code -32602})))
     uri))
 
-(defn- diagnostic-reports [{:keys [root documents quickfix?]}
+(defn- diagnostic-reports [{:keys [root documents] :as state}
                            {:keys [diagnostics diagnostic-data] :or {diagnostic-data identity}}]
   (let [groups (delay
                  (let [resolve-path (memoize #(some-> (source-path root %) str))]
@@ -233,7 +237,7 @@
                     (if path
                       (into [] (keep (fn [entry]
                                        (cancellation/checkpoint!)
-                                       (diagnostic root quickfix? (diagnostic-data entry)))) (get @groups path))
+                                       (diagnostic root state (diagnostic-data entry)))) (get @groups path))
                       [])))}))
 
 (defn- retain-diagnostic-report [{:keys [resultId] :as report} previous]
@@ -444,6 +448,7 @@
                 hover-refinements? (true? (get-in params ["initializationOptions" "hoverRefinements"]))
                 hierarchical? (true? (get-in client ["documentSymbol" "hierarchicalDocumentSymbolSupport"]))]
             [(assoc state :phase :ready :root (initialize-root opts params)
+                          :diagnostic-data? (true? (get-in client ["diagnostic" "dataSupport"]))
                           :quickfix? quickfix? :related-diagnostics? related? :hierarchical-symbols? hierarchical?
                           :hover-refinements? hover-refinements?
                           :label-offsets? (true? (get-in client ["signatureHelp" "signatureInformation"

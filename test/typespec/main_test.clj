@@ -3503,3 +3503,30 @@
     (is (= [base] (#'main/select-text-diagnostics ds opts)))
     (is (str/includes? output "--code TSP2345 --reason malli-regex"))
     (is (str/includes? output "--code TSP2554 --reason callback-arity"))))
+
+(deftest language-server-exposes-diagnostic-details-without-requiring-edits
+  (let [root (.getCanonicalPath (io/file "."))
+        uri (str (.toUri (.toPath (io/file root "src/example.clj"))))
+        entry {:code "TSP8001" :file "src/example.clj" :pos {:row 1 :col 1 :end-row 1 :end-col 3}
+               :message "incomplete" :severity :error :id "opaque"
+               :reasons #{:unhandled-value :unhandled-nil} :missing-cases ["nil" "\"nil\""]}
+        issues (atom [entry])
+        opts {:default-root root :diagnostics (fn [& _] @issues) :diagnostic-data #'main/lsp-diagnostic-data}
+        send-request (fn [state method params]
+                       (#'lsp/message-result state opts {"jsonrpc" "2.0" "method" method "params" params "id" 1}))
+        init (fn [data?] (send-request {:phase :new :documents {}} "initialize"
+                                        {"capabilities" {"textDocument" {"diagnostic" {"dataSupport" data?}}}}))
+        [ready response] (init true)
+        pull (fn [state previous]
+               (:result (second (send-request state "textDocument/diagnostic"
+                                              {"textDocument" {"uri" uri} "previousResultId" previous}))))
+        report (pull ready nil)
+        details {:reasons ["unhandled-nil" "unhandled-value"] :missing-cases ["nil" "\"nil\""]}]
+    (is (nil? (get-in response [:result :capabilities :codeActionProvider])))
+    (is (= details (get-in report [:items 0 :data])))
+    (is (= details (get-in (second (send-request ready "workspace/diagnostic" {}))
+                           [:result :items 0 :items 0 :data])))
+    (is (nil? (get-in (pull (first (init false)) nil) [:items 0 :data])))
+    (is (= "unchanged" (:kind (pull ready (:resultId report)))))
+    (reset! issues [(assoc entry :missing-cases ["nil" ":waiting"])])
+    (is (= "full" (:kind (pull ready (:resultId report)))))))

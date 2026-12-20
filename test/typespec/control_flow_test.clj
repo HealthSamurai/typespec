@@ -3069,3 +3069,39 @@
         issues (:diagnostics result)]
     (is (= (vec (range 2 13)) (mapv (comp :row :pos) issues)) (pr-str issues))
     (is (every? #(= "TSP2554" (:code %)) issues) (pr-str issues))))
+
+(deftest binding-requires-a-dynamic-source-var
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(def setting 1)
+(def ^:dynamic *mode* :normal)
+(defn read-mode [] *mode*)
+(defn flexible {:dynamic true} [] :ok)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(binding [a/setting 2] :bad)
+(binding [a/read-mode (fn [] :test)] :bad)
+(binding [a/*mode* :test] :ok)
+(binding [a/flexible (fn [] :test)] :ok)
+(with-redefs [a/setting 3] :ok)
+(with-local-vars [setting 42] :ok)
+(let [binding (fn [_ x] x)] (binding [a/setting 1] :ok))
+(binding [*out* *err*] :ok)")
+        issues (filterv #(= "TSP420-06" (:code %)) (:diagnostics (check/check-files [client api] {})))]
+    (is (= [2 3] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [2 4] (mapv #(get-in % [:related 0 :pos :row]) issues)))
+    (is (every? #(= "api.clj" (get-in % [:related 0 :file])) issues))))
+
+(deftest dynamic-binding-map-targets-and-explicit-dynamic-vars
+  (let [result (checked "(ns flow)
+(def setting 1)
+(def ^:dynamic *flag* false)
+(def converted 1)
+(.setDynamic #'converted)
+(with-bindings {#'setting 2} :bad)
+(with-bindings* {(var setting) 2} (fn [] :bad))
+(with-bindings {#'*flag* true} :ok)
+(binding [converted 2] :ok)
+(with-redefs-fn {#'setting 2} (fn [] :ok))
+(defn shadow [setting] (binding [setting 3] :bad))")
+        issues (filterv #(= "TSP420-06" (:code %)) (:diagnostics result))]
+    (is (= [6 7 11] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [2 2 2] (mapv #(get-in % [:related 0 :pos :row]) issues)))))

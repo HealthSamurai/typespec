@@ -1401,6 +1401,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP350-04` | `empty` on a known native record throws (opt-in) |
 | `TSP410-01` | the length or positions of an `apply` tail could not be verified |
 | `TSP410-02` | matching overloads have no proved common return, or the implementation exceeds the overload checking budget (opt-in) |
+| `TSP420-06` | `binding`, `with-bindings` or `with-bindings*` targets a source Var declared without `^:dynamic`. The diagnostic links to the declaration. |
 | `TSP420-02` | invalid `try` clauses, `recur` across a cleanup boundary (including `binding`, `locking`, and nonempty `with-open`), or a non-tail `recur` in a condition, binding initializer, intermediate body expression, earlier `and` or `or` operand, `recur` argument, `time`, or `with-out-str` |
 | `TSP430-01` | method or arity conflicts with its protocol declaration |
 | `TSP430-02` | an implementation is missing a protocol method or arity |

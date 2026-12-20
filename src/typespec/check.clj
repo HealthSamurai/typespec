@@ -14356,7 +14356,23 @@
     (do (report! ctx node "TSP2554" "with-in-str expects an input string")
         t/unknown)))
 
+(defn- check-dynamic-binding! [ctx target direct?]
+  (when (and (= :sym (:op target)) (not (:synthetic target)) (not (:quiet ctx)))
+    ;; binding resolves its targets as Vars even if a local has the same name.
+    (let [env (:env ctx)
+          {:keys [sym]} (resolve-var (assoc ctx :var-reference? true) (:val target) target)
+          {:keys [file binding-target-pos]} (env/unique-var-initializer env sym)]
+      (when direct? (record-var-use! ctx sym target :var))
+      (when (and binding-target-pos (not (get-in env [:var-declarations sym :dynamic?])))
+        (report! ctx target "TSP420-06"
+                 (str "Thread binding requires a dynamic Var. " sym " is declared without ^:dynamic")
+                 :related [{:file file :pos binding-target-pos :message "Var declared here"}])))))
+
 (defn- check-thread-binding-keys! [ctx bindings type]
+  (when (= :map (:op bindings))
+    (doseq [[key] (partition 2 (:children bindings))
+            :when (literal-var-reference? ctx key)]
+      (check-dynamic-binding! ctx (last (:children key)) false)))
   (let [env (:env ctx)
         var-type (t/class-type "clojure.lang.Var")]
     (doseq [member (t/members env type)
@@ -16079,7 +16095,10 @@
 (doseq [h '[binding with-redefs with-local-vars]]
   (defmethod special h [ctx node _]
     (let [[bindings & body] (args-of node)
-          inputs (mapv #(infer ctx (second %)) (partition 2 (:children bindings)))
+          pairs (partition 2 (:children bindings))
+          _ (when (= 'binding h)
+              (doseq [[target] pairs] (check-dynamic-binding! ctx target true)))
+          inputs (mapv #(infer ctx (second %)) pairs)
           bound (reduce note-binding-stop (dissoc ctx ::binding-stop) inputs)
           analysis (if (= 'with-redefs h)
                      (thunk-body (assoc bound :guards-disabled? true))
@@ -31124,7 +31143,7 @@
     "TSP271-01" "TSP271-02" "TSP271-03" "TSP272-01" "TSP272-02" "TSP272-03"
     "TSP273-01" "TSP273-02" "TSP273-03"
     "TSP280-01" "TSP280-02" "TSP290-01"
-    "TSP295-01" "TSP295-02" "TSP311-01" "TSP330-01" "TSP330-02" "TSP350-04" "TSP410-01" "TSP410-02" "TSP420-02" "TSP420-03" "TSP420-04" "TSP420-05"
+    "TSP295-01" "TSP295-02" "TSP311-01" "TSP330-01" "TSP330-02" "TSP350-04" "TSP410-01" "TSP410-02" "TSP420-02" "TSP420-03" "TSP420-04" "TSP420-05" "TSP420-06"
     "TSP430-01" "TSP430-02" "TSP430-03" "TSP440-01" "TSP440-02" "TSP440-04"
     "TSP450-01" "TSP450-02" "TSP450-03" "TSP510-01" "TSP510-02"
     "TSP610-01" "TSP610-02"

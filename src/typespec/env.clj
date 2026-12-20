@@ -1012,6 +1012,8 @@
                             (assoc-in entries [name :private-declaration] site)
                             (cond-> entries
                               (get-in entries [name :private-declaration]) (update name dissoc :private-declaration)))
+                    (or (attr-get attr :dynamic) (attr-get final-attr :dynamic))
+                    (assoc-in [name :dynamic?] true)
                     (and capture-references? (:pos target))
                     (update-in [name ::reference-declarations] (fnil conj []) site)))
                 entries))
@@ -1079,6 +1081,8 @@
                                           (not (tag-node value)))
                   initializer (when init?
                                 (cond-> {:file (:file file) :pos (:pos form)}
+                                  (and at-load? (or data-initializer function-init?))
+                                  (assoc :binding-target-pos (:pos target))
                                   hinted-function (assoc :hinted-function hinted-function)
                                   hint (assoc :hint {:type hint :class (hint-class file (tag-node target))})
                                   (and nondynamic-root? (= :class (:t hint)) (#{:list :sym} (:op value))
@@ -1092,6 +1096,11 @@
                                   (and conversion (not constant)) (assoc :conversion-initializer conversion)
                                   memfn-initializer? (assoc :memfn-initializer {:node value :file file})
                                   regex-initializer? (assoc :regex-initializer {:node value :file file})))
+                  by-name (if (or (= '.setDynamic (:val head-node))
+                                  (and (= '. (:val head-node))
+                                       (= 'setDynamic (:val (nth (:children form) 2 nil)))))
+                            (reduce #(assoc-in %1 [%2 :dynamic?] true) by-name (literal-var-names file target))
+                            by-name)
                   by-name (reduce #(assoc-in %1 [%2 :root-may-change?] true) by-name later-writes)
                   by-name (reduce #(assoc-in %1 [%2 :root-rebound?] true) by-name
                                   (literal-root-overrides file operator target))

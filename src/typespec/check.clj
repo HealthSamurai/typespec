@@ -1076,7 +1076,9 @@
                        (when (and (instance? LocatedBinding id) (.-sequence-members ^LocatedBinding id))
                          (sequence-nil-reason ctx id)))))]
     (cond-> (nullable-sites ctx node actual)
-      reason (assoc :reasons #{reason}))))
+      reason (assoc :reasons #{reason})
+      (and (= :nullable-lookup reason) (::lookup-site (meta actual)))
+      (update :related (fnil conj []) (::lookup-site (meta actual))))))
 
 (defn- exception-message-fix [ctx node expected]
   (let [{:keys [row col end-row end-col]} (:pos node)]
@@ -17147,6 +17149,17 @@
        :else (read-map-get ctx source-type key-node key-type not-found))
      (or (t/assumption source) (t/assumption key-type)))))
 
+(defn- explain-nullable-lookup [ctx selector result]
+  (if (and (not (::t/nil-reason (meta result)))
+           (not (:platform result)) (not (t/assumption result))
+           (not (#{:any :unknown :never} (:t result)))
+           (t/nilable? (:env ctx) result))
+    (vary-meta result assoc ::t/nil-reason :nullable-lookup
+               ::lookup-site (when (and (:pos selector) (not (:synthetic selector)))
+                               {:file (get-in ctx [:file :file]) :pos (:pos selector)
+                                :message "lookup returns nil if this key, index or path is not found"}))
+    result))
+
 (defn- explain-lookup-default [ctx fallback result]
   (if (and (not (#{:nil :never} (:t fallback)))
            (not (:platform result)) (not (t/assumption result))
@@ -17167,7 +17180,10 @@
             not-found (if default (infer ctx default) t/nil-t)]
         (if (or (some #{t/never} [mty key-type not-found])
                 (stable-collection-callable? ctx 'clojure.core/get))
-          (explain-lookup-default ctx not-found (checked-get ctx m k mty key-type not-found))
+          (let [result (checked-get ctx m k mty key-type not-found)]
+            (if default
+              (explain-lookup-default ctx not-found result)
+              (explain-nullable-lookup ctx k result)))
           t/unknown)))))
 
 (defn- numeric-path-value [ctx members node key]
@@ -17404,8 +17420,10 @@
       (let [path-type (infer ctx path)
             fallback (if default (infer ctx default) t/nil-t)
             result (get-in-input-types ctx m mty path path-type fallback "get-in")]
-        (if (and default (= :vector (:op path)) (seq (:children path)) (stable-get-in-indexing? ctx))
-          (explain-lookup-default ctx fallback result)
+        (if (and (= :vector (:op path)) (seq (:children path)) (stable-get-in-indexing? ctx))
+          (if default
+            (explain-lookup-default ctx fallback result)
+            (explain-nullable-lookup ctx path result))
           result)))))
 
 (defn- map-assoc-source? [member]

@@ -838,6 +838,11 @@ function. The diagnostic points to its Malli return schema or definition.
 If a `let` saves the result, a direct alias retains both the initializer
 and the declaration location.
 
+`--reason nullable-lookup` selects nullable results of `get` and `get-in`
+without a default. A related location points to the key, index or nonempty
+vector path. A lookup may also return a stored nil. Use `--reason stored-nil`
+to find cases where a non-nil default cannot prevent that.
+
 `--reason search-miss` selects potentially missing indices from
 `clojure.string/index-of` and `last-index-of`. A successful search from
 an offset proves that an unrestricted search of the same immutable string

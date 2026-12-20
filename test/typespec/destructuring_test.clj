@@ -2031,3 +2031,20 @@
   (is (= [] (str/split "," #",")))
   (is (= [] (str/split-lines "\n")))
   (is (= ["" ""] (str/split "," #"," -1))))
+
+(deftest nullable-lookups-without-defaults
+  (let [issues (filterv #(= "TSP2531" (:code %))
+                        (diagnostics "(s/def ::scores (s/map-of keyword? int?))
+(defn score {:t/sig '[::scores keyword? :-> int?]} [m k] (inc (get m k)))
+(defn stored {:t/sig '[::scores keyword? :-> int?]} [m k] (let [v (get m k) y v] (inc y)))
+(defn nested {:t/sig '[::scores :-> int?]} [m] (inc (get-in {:scores m} [:scores :id])))
+(defn safe {:t/sig '[::scores keyword? :-> int?]} [m k] (inc (get m k 0)))
+(inc (get {:x nil} :x 0))
+(inc (get-in nil []))
+(let [get (fn [_ _] nil)] (inc (get {} :x)))
+(inc (get [1 2] 2))"))]
+    (is (= [3 4 5 7 8 9 10] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [#{:nullable-lookup} #{:nullable-lookup} #{:nullable-lookup}
+            #{:stored-nil} nil nil #{:nullable-lookup}] (mapv :reasons issues)))
+    (is (= [3 4 5] (mapv (comp :row :pos last :related) (take 3 issues))))
+    (is (every? #(str/includes? (:message (last (:related %))) "not found") (take 3 issues)))))

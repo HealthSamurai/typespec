@@ -4179,7 +4179,7 @@ api/delayed")
                                                         {:macro-contracts
                                                          '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}})))]
     (is (= [3 5 6 7 8 9] (mapv (comp :row :pos) issues)) (pr-str issues))
-    (is (= [#{:optional-key} #{:parse-failure} #{:parse-failure} #{:missing-extern} nil nil]
+    (is (= [#{:optional-key} #{:parse-failure} #{:parse-failure} #{:missing-extern} #{:nullable-class} nil]
            (mapv :reasons issues)))
     (is (= ["parse-failure"] (:reasons (main/diag->json (second issues)))))))
 

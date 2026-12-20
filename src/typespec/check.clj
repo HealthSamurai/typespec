@@ -1104,8 +1104,8 @@
             :edits [{:range {:start [row col] :end [end-row end-col]}
                      :text (str "(if (clojure.core/nil? " local ") " (pr-str (:val fallback)) " " local ")")}]}])))))
 
-(defn- nullable-parser-fix [ctx arg]
-  (when-let [call (::parser-call ctx)]
+(defn- nil-threading-fix [call arg]
+  (when (= 2 (count (:children call)))
     (let [[head input] (:children call)
           start (juxt :row :col)
           end (juxt :end-row :end-col)
@@ -1232,7 +1232,7 @@
             fixes (case (::t/nil-reason (meta actual))
                     :exception-message (exception-message-fix ctx node expected)
                     :stored-nil (stored-nil-fix ctx node expected)
-                    (nullable-parser-fix ctx node))
+                    (nil-threading-fix (::parser-call ctx) node))
             details (cond-> details fixes (assoc :fixes fixes))
             why (if local (get-in ctx [:why local]) (why-of ctx node actual))]
         [(cond-> ["TSP2531" (str (or (:display node) (parse/unparse node)) " may be nil" (when why (str ": " why)))]
@@ -13240,19 +13240,31 @@
                           (not (t/sub? env (t/remove-nil env actual) hinted))))
                (hinted-value-type env actual hinted) actual))))
 
-(defn- check-nil-receiver! [ctx target ty]
-  (when (and (or (not (::parse/memfn-method target))
-                 (get-in ctx [:contextual-params (:val target)]))
-             (t/nilable? (:env ctx) ty))
-    (report-nullable-local!
-      ctx target ty
-      (str (if (= :nil (:op target)) "Receiver" (parse/unparse target))
-           (if (= :nil (:t ty)) " is nil" " may be nil")
-           (when-let [w (or (:null-return (meta ty))
-                            (when (= :sym (:op target)) (get-in ctx [:why (:val target)]))
-                            (when (and (= :list (:op target)) (not= :nil (:t ty)))
-                              (unary-nil-reason ctx target (stable-proof-head ctx target))))]
-             (str ": " w))))))
+(defn- class-name-fix [ctx call target ty]
+  (when (and (= :nullable-class (::t/nil-reason (meta ty)))
+             (#{'.getName '.getCanonicalName '.getSimpleName '.getTypeName}
+              (:val (first (:children call))))
+             (= 'clojure.core/class (stable-proof-head ctx target)))
+    (nil-threading-fix call target)))
+
+(defn- check-nil-receiver!
+  ([ctx target ty] (check-nil-receiver! ctx target ty nil))
+  ([ctx target ty call]
+   (when (and (or (not (::parse/memfn-method target))
+                  (get-in ctx [:contextual-params (:val target)]))
+              (t/nilable? (:env ctx) ty))
+     (report! ctx target "TSP2531"
+       (str (if (= :nil (:op target)) "Receiver" (parse/unparse target))
+            (if (= :nil (:t ty)) " is nil" " may be nil")
+            (when-let [w (or (:null-return (meta ty))
+                             (when (= :sym (:op target)) (get-in ctx [:why (:val target)]))
+                             (when (and (= :list (:op target)) (not= :nil (:t ty)))
+                               (unary-nil-reason ctx target (stable-proof-head ctx target))))]
+              (str ": " w)))
+       (let [details (nullable-details ctx target ty)]
+         (if-let [fixes (class-name-fix ctx call target ty)]
+           (assoc details :fixes fixes)
+           details))))))
 
 (defn- method-receiver-type [ctx target mname]
   ;; Map views and mutators can expose the receiver after it changes.
@@ -13481,7 +13493,7 @@
           (unknown-java-receiver-result ctx member-node unclassified)))
       :else
       (do
-        (check-nil-receiver! ctx target tty)
+        (check-nil-receiver! ctx target tty node)
         (when (and scoped-hint? hinted-arity? (not (next hinted-methods)) (= hinted cname)
                    (some-> ^Class (t/load-class cname) .getModifiers Modifier/isPublic))
           (check-scoped-method-receiver! ctx target tty (:declaring (first hinted-methods))))
@@ -21905,6 +21917,8 @@
                       (apply t/union (if (some t/may-be-nil-leaf? members) t/nil-t t/never) class-types)
                       (t/assumption input))]
           (cond-> result
+            (and (t/nilable? (:env ctx) result) (stable-collection-callable? ctx 'clojure.core/class))
+            (vary-meta assoc ::t/nil-reason :nullable-class)
             (and (= :missing-extern (:reason origin)) (:pos origin) (:symbol origin) (t/nilable? (:env ctx) result))
             (vary-meta assoc ::t/nil-reason :missing-extern ::nil-note
                        (assoc (select-keys origin [:file :pos])

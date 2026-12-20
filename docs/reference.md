@@ -848,6 +848,12 @@ to find cases where a non-nil default cannot prevent that.
 an offset proves that an unrestricted search of the same immutable string
 for the same needle succeeds. A miss can leave earlier or later matches.
 
+`--reason nullable-class` selects uses of `(class x)` where `x` may be nil.
+For direct calls to `.getName`, `.getCanonicalName`, `.getSimpleName` or
+`.getTypeName`, the editor can suggest `(clojure.core/some-> (class x) .getName)`
+with the corresponding method. Review whether the caller can handle nil.
+The edit evaluates the input once.
+
 `--reason exception-message` selects nullable results of `ex-message`, including
 values saved in locals. For direct calls, the editor can suggest an empty
 string fallback when the expected type accepts it. Review the behavior for

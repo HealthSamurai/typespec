@@ -2,6 +2,7 @@
   (:require [clojure.test :refer :all]
             [clojure.string :as str]
             [typespec.check :as check]
+            [typespec.edits :as edits]
             [typespec.main :as main]
             [typespec.parse :as parse]
             [typespec.externs-regression-test :refer [project]]))
@@ -2443,3 +2444,24 @@
     (is (every? #(= "TSP330-02" (:code %)) ds))
     (is (= ["\"\"" "\"bc\"" "char" "\"b\"" "\"😀\""]
            (mapv #(main/type-at result "java-string.clj" % 1) [7 8 9 10 18])))))
+
+(deftest nullable-class-name-edits
+  (let [source "(ns class-name)
+(defn render [x] (.getCanonicalName ; keep
+                    (class (identity x))))
+(defn simple [x] (.getSimpleName (class x)))
+(defn saved [x] (let [k (class x)] (.getName k)))
+(defn unsafe [x] (.getDeclaredField (class x) \"secret\"))
+(defn guarded [x] (when (some? x) (.getName (class x))))
+(defn threaded [x] (-> x class .getName))"
+        issues (fn [body]
+                 (filterv #(= "TSP2531" (:code %))
+                          (:diagnostics (check/check-files [(parse/parse-string "class-name.clj" body)] {}))))
+        ds (issues source)
+        fixes (mapcat :fixes ds)
+        changed (if (seq fixes) (edits/apply-edits source (mapcat :edits fixes)) source)]
+    (is (= [3 4 5 6 8] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (every? #(= #{:nullable-class} (:reasons %)) ds))
+    (is (= ["review" "review"] (mapv :risk fixes)))
+    (is (str/includes? changed "(clojure.core/some-> ; keep\n                    (class (identity x)) .getCanonicalName)"))
+    (is (= [5 6 8] (mapv (comp :row :pos) (issues changed))))))

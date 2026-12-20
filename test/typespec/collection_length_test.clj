@@ -8307,3 +8307,21 @@
       (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
         (is (= [[5 "TSP2345"] [6 "TSP2345"] [7 "TSP2554"] [8 "TSP2554"] [9 "TSP2554"] [10 "TSP2554"] [11 "TSP2554"]]
                (mapv (juxt (comp :row :pos) :code) issues)))))))
+
+(deftest nullable-reads-in-some-threading
+  (let [file (parse/parse-string "reads.clj" "(ns reads (:require [clojure.spec.alpha :as s]))
+(s/fdef via-thread :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn via-thread [xs]
+  (or (some-> (first xs) inc) (inc :bad))
+  (or (some->> xs first inc) (inc :bad))
+  (inc (some-> xs first inc))
+  (inc (some-> [1] first inc))
+  (when (seq xs) (inc (some-> xs first inc)))
+  (inc (or (some-> xs first inc) 0))
+  (inc (some-> (when (seq xs) 1) inc)))")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= (cond-> [[4 "TSP2345"] [5 "TSP2345"]]
+                 strict? (conj [6 "TSP2531"])
+                 true (conj [10 "TSP2531"]))
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))

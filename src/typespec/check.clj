@@ -14140,7 +14140,25 @@
     (bounded-str-result ctx inputs (call-fn ctx node (str (:val head)) type args inputs))))
 
 (def ^:private format-conversion
-  #"%(?:([1-9][0-9]*+)\$|(<))?(?:-?0?[1-9][0-9]*+)?(?:\.[0-9]++)?([bBhHsScCdoxXeEfgGaA]|[tT][HIklMSLNpzZsQBbhAaCYyjmdeRTrDFc])")
+  #"%(?:([1-9][0-9]*+)\$)?([-#+ 0,(<]{0,8}+)([1-9][0-9]*+)?(\.[0-9]++)?([bBhHsScCdoxXeEfgGaA]|[tT][HIklMSLNpzZsQBbhAaCYyjmdeRTrDFc])")
+
+(defn- supported-format-flags? [flags width precision conversion]
+  ;; Leave unsupported flag combinations to Formatter. In particular,
+  ;; sign flags for hex/octal depend on the argument's numeric class.
+  (let [allowed (case (first conversion)
+                  \d "-+ 0,(<"
+                  (\o \x \X) "-#0<"
+                  \f "-#+ 0,(<"
+                  (\e \E) "-#+ 0(<"
+                  (\g \G) "-+ 0,(<"
+                  (\a \A) "-#+ 0<"
+                  "-<")]
+    (and (= (count flags) (count (set flags)))
+         (every? #(str/includes? allowed (str %)) flags)
+         (not (and (str/includes? flags "+") (str/includes? flags " ")))
+         (not (and (str/includes? flags "-") (str/includes? flags "0")))
+         (or width (not (some #{\- \0} flags)))
+         (or (nil? precision) (not (str/includes? "cdoxXCtT" (str (first conversion))))))))
 
 (defn- format-template-info [^String template]
   ;; Explicit indices and reuse (%<s) do not advance ordinary numbering.
@@ -14159,12 +14177,16 @@
                 \n (recur (+ index 2) size ordinary last-index required true conversions)
                 (when (.lookingAt (.region matcher index end))
                   (let [explicit (.group matcher 1)
-                        reuse (.group matcher 2)
+                        flags (.group matcher 2)
+                        conversion (.group matcher 5)
+                        reuse (str/includes? flags "<")
                         position (cond explicit (parse-long explicit) reuse last-index :else (inc ordinary))]
-                    (when (and position (<= 1 position Integer/MAX_VALUE))
+                    (when (and position (<= 1 position Integer/MAX_VALUE)
+                               (not (and explicit reuse))
+                               (supported-format-flags? flags (.group matcher 3) (.group matcher 4) conversion))
                       (recur (.end matcher) size (if (or explicit reuse) ordinary (inc ordinary))
                              (long position) (max required (long position)) newline?
-                             (conj conversions [position (.group matcher 3)])))))))))))))
+                             (conj conversions [position conversion])))))))))))))
 
 (defn- invalid-format-value? [input accepted]
   ;; Formatter accepts null for numeric conversions. A generic Clojure
@@ -15806,13 +15828,19 @@
   (let [[x & steps] (args-of node) env (:env ctx)
         [tracked present] (::saved-thread ctx)
         proof (when (and some? (identical? tracked node)) present)]
-    (loop [ty (infer ctx x) prev x steps steps maybe-nil? false n 0]
+    (loop [ty (infer ctx x) prev x steps steps maybe-nil? false platform? false n 0]
       (if (empty? steps)
-        (if maybe-nil? (t/union ty t/nil-t) ty)
-        (let [in (if some? (t/remove-nil env ty) ty)
+        (cond
+          maybe-nil? (t/union ty t/nil-t)
+          platform? (if (= t/never ty) t/nil-t (indexed ty))
+          :else ty)
+        ;; A platform read can short-circuit without promoting the result
+        ;; to an explicitly nullable type in permissive mode.
+        (let [platform? (or platform? (and some? (:platform ty)))
+              in (if some? (t/remove-nil env (dissoc ty :platform)) ty)
               maybe-nil? (or maybe-nil? (and some? (t/nilable? env ty)))]
           (if (and some? (never-type? env in))
-            (if maybe-nil? t/nil-t t/never)
+            (if (or maybe-nil? platform?) t/nil-t t/never)
             (let [step (first steps)
                   display (threaded-input-form node x (+ 2 n))
                   hinted? (if (and (pos? n) (= :sym (:op prev)))
@@ -15827,7 +15855,7 @@
                                       (every? #(and (not (t/may-be-nil-leaf? %))
                                                     (= :proved (:status (t/sub-result strict % t/some-t))))
                                               (t/members strict out))))))
-              (recur out step (rest steps) maybe-nil? (inc n)))))))))
+              (recur out step (rest steps) maybe-nil? platform? (inc n)))))))))
 
 (defn- thread [ctx node first? some?]
   (if (> (count (:children node)) 1)

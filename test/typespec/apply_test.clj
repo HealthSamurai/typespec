@@ -1245,3 +1245,22 @@
   (is (thrown? java.util.IllegalFormatConversionException (format "%c" 65)))
   (is (thrown? java.util.IllegalFormatConversionException (format "%tY" (int 65))))
   (is (= "AA" (format "%c%c" (int 65) \A))))
+
+(deftest flagged-numeric-format-arguments
+  (let [r (checked "(format \"%,d\" :bad)
+(format \"%+08d\" \"bad\")
+(format \"%2$,.2f\" 1)
+(apply format \"%#x\" [false])
+(format \"%s %<,d\" :bad)
+(format \"%(,.2f\" 2)
+(format \"%+08d %,.2f %#x\" 1 1.5 42)
+(format \"%,d %<+d %2$#x\" 1234 10)
+(format \"%,s %d\" 1)
+(format \"%++d\" :bad)
+(format \"%+ d\" :bad)
+(format \"%0d\" :bad)")
+        errors (filter #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [[2 "TSP2345"] [3 "TSP2345"] [4 "TSP2554"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) errors)) (pr-str errors)))
+  (is (thrown? java.util.IllegalFormatConversionException (format "%s %<,d" :bad)))
+  (is (string? (format "%,d %<+d %2$#x" 1234 10))))

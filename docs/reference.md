@@ -653,6 +653,13 @@ When the message is a local variable, the suggested edit wraps both symbols
 in parentheses. It requires review because the change activates the check.
 With assertions disabled, the check still applies to `clojure.test/is`.
 
+For a single direct parser call in `thrown?` or `thrown-with-msg?`, Typespec
+checks the exception class for invalid scalar literals. For example,
+`(parse-long 42)` throws `IllegalArgumentException`, while `(parse-uuid 42)`
+throws `ClassCastException` and `(parse-uuid nil)` throws `NullPointerException`.
+In test code a matching, specific `catch` also handles the diagnostic,
+provided its handler does not rethrow. Production calls keep the diagnostic.
+
 The same diagnostic checks single-argument comparisons. In
 `(is (= expected) actual)`, the comparison always returns true and
 `actual` supplies the failure message. Write `(is (= expected actual))`.

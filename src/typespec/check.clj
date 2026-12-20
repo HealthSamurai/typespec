@@ -170,13 +170,13 @@
 
 (defn- report! [ctx node code msg & {:as extra}]
   (when-not (or (:quiet ctx)
-                (and (= "TSP2345" code) node (identical? node (::expected-parser-nil ctx)))
+                (and (= "TSP2345" code) node (identical? node (::expected-parser-input ctx)))
                 (and (::expected-npe ctx)
                      ;; A literal nil argument is reported as a type mismatch,
                      ;; while an inferred nullable value gets TSP2531.
                      (or (= code "TSP2531")
                          (and (= code "TSP2345") (= :nil (:op node))))))
-    (let [msg (if (and (= "TSP2345" code) (= :nil (:op node)) (::parser-exception ctx))
+    (let [msg (if (and (= "TSP2345" code) (identical? node (::parser-input ctx)) (::parser-exception ctx))
                 (str msg " (" (::parser-exception ctx) ")")
                 msg)
           at (at-type-path node (:type-path extra))
@@ -14514,14 +14514,22 @@
 (defmethod special 'clojure.test/testing [ctx node _]
   (infer-body (assoc ctx ::test-code true) (args-of node)))
 
+(defn- literal-parser-exception ^Class [parser arg]
+  (when (and parser (not= :str (:op arg)) (literal-node? arg))
+    (cond
+      (not= parser 'clojure.core/parse-uuid) IllegalArgumentException
+      (= :nil (:op arg)) NullPointerException
+      :else ClassCastException)))
+
 (defn- assertion-body-context [ctx exception body]
   (let [ctx (try-boundary ctx)
         class-name (when (= :sym (:op exception))
                      (t/resolve-class (get-in ctx [:file :imports]) (:val exception)))
         expr (first body)
         arg (second (:children expr))
-        direct-parser (when (and (not (next body)) (#{:nil :str} (:op arg))) (unary-string-parser ctx expr))
-        parser (when (= :nil (:op arg)) direct-parser)
+        direct-parser (when (and (not (next body)) (literal-node? arg)) (unary-string-parser ctx expr))
+        failure (literal-parser-exception direct-parser arg)
+        ^Class expected (when (and failure class-name) (t/load-class class-name))
         npe? (= "java.lang.NullPointerException" class-name)
         invalid? (= "java.lang.IllegalArgumentException" class-name)]
     (when (and direct-parser (= :str (:op arg)) (empty? (:directives arg)) (not (env/tag-node arg))
@@ -14542,13 +14550,12 @@
       (assoc ::expected-format-arity expr)
       (and (not (next body)) (#{"java.util.IllegalFormatConversionException" "java.util.IllegalFormatException"} class-name))
       (assoc ::expected-format-type expr)
-      (and invalid? parser (not= parser 'clojure.core/parse-uuid))
-      (assoc ::expected-parser-nil arg)
-      (and parser (or npe? invalid?))
-      (assoc ::parser-exception (str (name parser) " throws "
-                                     (if (= parser 'clojure.core/parse-uuid)
-                                       "NullPointerException" "IllegalArgumentException")
-                                     " for nil")))))
+      (and expected (.isAssignableFrom expected failure))
+      (assoc ::expected-parser-input arg)
+      (and expected (not (.isAssignableFrom expected failure)))
+      (assoc ::parser-input arg
+             ::parser-exception (str (name direct-parser) " throws " (.getSimpleName failure)
+                                     " for " (parse/unparse arg))))))
 
 (defn- predicate-call-fix [ctx test message]
   ;; Calling the predicate changes runtime behavior. Only offer this as a
@@ -16006,7 +16013,12 @@
               (report! ctx cleanup "TSP420-02" "finally must be the last clause of try")
               (report! ctx cleanup "TSP420-02" "only catch or finally may follow catch")))
         tested (when (and (::test-code ctx) (not (next body))) (first body))
+        parser-arg (when tested (second (:children tested)))
+        parser-failure (when (literal-node? parser-arg)
+                         (literal-parser-exception (unary-string-parser ctx tested) parser-arg))
         body-ctx (cond-> ctx
+                   (and parser-failure (test-handles-exception? ctx catches parser-failure))
+                   (assoc ::expected-parser-input parser-arg)
                    (test-handles-exception? ctx catches NullPointerException)
                    (assoc ::expected-npe body)
                    (and tested (test-handles-exception? ctx catches java.util.MissingFormatArgumentException))

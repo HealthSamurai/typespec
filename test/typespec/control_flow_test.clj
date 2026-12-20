@@ -3286,3 +3286,26 @@
            (mapv :reasons ds)))
     (is (= [2 3 4] (mapv #(get-in % [:related 0 :pos :row]) (take 3 ds))))
     (is (= 15 (get-in ds [0 :related 0 :pos :col])))))
+
+(deftest intentional-parser-errors-require-a-matching-exception
+  (let [r (checked "(ns flow (:require [clojure.test :as t]))
+(t/deftest parser-inputs
+  (t/is (thrown? IllegalArgumentException (parse-long 42)))
+  (t/is (thrown? IllegalArgumentException (parse-boolean :true)))
+  (t/is (thrown? ClassCastException (parse-uuid false)))
+  (t/is (thrown? RuntimeException (parse-double nil)))
+  (t/is (thrown? IllegalArgumentException (parse-uuid 7)))
+  (t/is (thrown? ClassCastException (parse-uuid nil)))
+  (t/is (thrown? ClassCastException (parse-long false)))
+  (try (parse-long nil) (catch IllegalArgumentException e :ok))
+  (try (parse-uuid 1) (catch ClassCastException e :ok))
+  (try (parse-double 42) (catch IllegalArgumentException e (throw e)))
+  (try (parse-long nil) (catch Exception e :ignored))
+  (t/is (thrown? IllegalArgumentException (fn [] (parse-boolean :bad)))))
+(try (parse-long nil) (catch IllegalArgumentException e :ok))
+(parse-uuid 42)")
+        ds (filterv #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [7 8 9 12 13 14 15 16] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (re-find #"parse-uuid throws ClassCastException" (or (:message (first ds)) ""))))
+  (is (thrown? ClassCastException (parse-uuid 7)))
+  (is (thrown? IllegalArgumentException (parse-long false))))

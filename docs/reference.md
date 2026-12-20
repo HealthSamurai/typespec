@@ -765,6 +765,13 @@ details, source requirements and exit status are unchanged. Choose one
 output mode per check from `--summary`, `--json` and `--sarif`, or omit
 all three for the full text report.
 
+For `TSP2531`, `--summary` shows the number of diagnostics, distinct files
+and diagnostics with suggested edits for each reason. Copy a displayed
+`--reason` filter to inspect that group. Use `--code TSP2531 --reason unclassified`
+when no single cause was established. Each site counts once per diagnostic.
+JSON reports and SARIF run properties expose the same counts under
+`nullable-summary` when the report contains a `TSP2531` diagnostic.
+
 For text output, `--errors-only` selects errors and `--code CODE` selects an
 exact diagnostic code. Repeat `--code` to select any of several codes.
 Use `--focus PATH` to show diagnostics for one file or directory while

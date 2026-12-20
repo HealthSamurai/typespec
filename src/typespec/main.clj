@@ -1311,6 +1311,22 @@
 (defn- unknown-summary->json [summary]
   (update summary :origins (partial mapv positioned->json)))
 
+(defn- nullable-reason [{:keys [code reasons]}]
+  (when (= "TSP2531" code)
+    (if (= 1 (count reasons)) (first reasons) :unclassified)))
+
+(defn- nullable-summary [diagnostics]
+  (let [groups (group-by nullable-reason (filter #(= "TSP2531" (:code %)) diagnostics))]
+    (when (seq groups)
+      {:diagnostics (reduce + (map count (vals groups)))
+       :by-reason (->> groups
+                       (map (fn [[reason entries]]
+                              {:reason (name reason) :count (count entries)
+                               :files (count (into #{} (map :file) entries))
+                               :with-fixes (count (filter #(seq (:fixes %)) entries))}))
+                       (sort-by (juxt (comp - :count) :reason))
+                       vec)})))
+
 (defn- macro-coverage [diagnostics]
   (let [groups (group-by :skipped-macro (filter :skipped-macro diagnostics))]
     (when (seq groups)
@@ -1377,6 +1393,7 @@
 (defn- build-check-report [res collect]
   (let [diagnostics (:diagnostics res)
         summary (unknown-summary diagnostics)
+        nullable (nullable-summary diagnostics)
         shared (shared-notes-json diagnostics)
         macros (macro-coverage diagnostics)]
     (cond-> (merge {:version 1 :diagnostics (collect diag->json diagnostics) :trust (:trust res)
@@ -1384,6 +1401,7 @@
                    (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
       (:source-coverage res) (assoc :source-coverage (source-coverage->json (:source-coverage res)))
       (seq shared) (assoc :shared-notes shared)
+      nullable (assoc :nullable-summary nullable)
       summary (assoc :unknown-summary (unknown-summary->json summary))
       macros (assoc :macro-coverage macros)
       (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
@@ -1474,6 +1492,10 @@
     (doseq [[_ entries] (sort-by (fn [[code entries]] [(- (count entries)) code]) groups)]
       (println (format "  %5d  %s" (count entries) (format-diagnostic (first entries))))))
   (when (seq diagnostics)
+    (when-let [summary (nullable-summary diagnostics)]
+      (println "TSP2531 by reason. Diagnostics, files and sites with suggested edits.")
+      (doseq [{:keys [count files with-fixes reason]} (:by-reason summary)]
+        (println (format "  %5d  %5d  %5d  --reason %s" count files with-fixes reason))))
     (print-shared-notes diagnostics :error)
     (print-shared-notes diagnostics :warning)
     (println (if filtered?
@@ -1514,7 +1536,9 @@
     (filterv #(and (or (not errors-only) (= :error (:severity %)))
                    (or (nil? source-kind) (= source-kind (:source-kind % :source)))
                    (or (nil? codes) (contains? codes (:code %)))
-                   (or (nil? diagnostic-reasons) (some diagnostic-reasons (:reasons %)))
+                   (or (nil? diagnostic-reasons) (some diagnostic-reasons (:reasons %))
+                       (and (contains? diagnostic-reasons :unclassified)
+                            (= :unclassified (nullable-reason %))))
                    (or (nil? origins) (contains? origins (:reason (diagnostic-unknown-origin %))))
                    (or (nil? selected?) (selected? (:file %)))
                    (or (nil? related?) (related? %)))
@@ -1523,10 +1547,12 @@
 (defn- check-sarif [root status res collect]
   (let [ds (:diagnostics res)
         summary (unknown-summary ds)
+        nullable (nullable-summary ds)
         macros (macro-coverage ds)
         properties (cond-> {:source-coverage (source-coverage->json (:source-coverage res))
                             :source-kind-counts (source-kind-counts ds)}
                      summary (assoc :unknown-summary (unknown-summary->json summary))
+                     nullable (assoc :nullable-summary nullable)
                      macros (assoc :macro-coverage macros))]
     (assoc-in (sarif/report root status ds
                             (fn [render entries]

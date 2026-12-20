@@ -3416,3 +3416,24 @@
              :note {:file "contract.clj" :range {:start [3 1] :end [3 5]}
                     :schema-pointer "/foo" :message "Malli callback schema"}}]
            (:shared-notes (report [a b c (assoc (issue "d" "d.clj") :severity :warning)]))))))
+
+(deftest nullable-summary-and-filter-cover-unclassified-sites
+  (let [issue {:id "a" :file "source.clj" :code "TSP2531" :severity :error :message "may be nil"
+               :pos {:row 1 :col 1 :end-row 1 :end-col 2}}
+        other (assoc issue :id "b" :code "TSP2345")
+        reason (assoc issue :id "c" :reasons #{:search-miss})
+        ds [issue other reason (assoc reason :id "d" :file "more.clj" :severity :warning)
+            (assoc issue :id "e" :reasons #{:exception-message} :fixes [{:risk "review" :title "Edit" :edits []}])]
+        report #(#'main/check-report {:diagnostics %})
+        summary (:nullable-summary (report ds))
+        output (with-out-str (#'main/print-diagnostic-summary ds false))
+        [opts] (#'main/parse-args ["--reason" "unclassified"])]
+    (is (= {:diagnostics 4 :by-reason [{:reason "search-miss" :count 2 :files 2 :with-fixes 0}
+                                        {:reason "exception-message" :count 1 :files 1 :with-fixes 1}
+                                        {:reason "unclassified" :count 1 :files 1 :with-fixes 0}]}
+           summary))
+    (is (= summary (:nullable-summary (report (reverse ds)))))
+    (is (= [issue] (#'main/select-text-diagnostics ds opts)))
+    (is (str/includes? output "--reason search-miss"))
+    (is (str/includes? output "--reason unclassified"))
+    (is (not (contains? (report [other]) :nullable-summary)))))

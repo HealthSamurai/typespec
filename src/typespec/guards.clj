@@ -409,6 +409,9 @@
     :prim (if (= :boolean (:name leaf)) [(t/lit true) (t/lit false)] [leaf t/never])
     [leaf t/never]))
 
+(defn boxed-integer? [leaf]
+  (and (= :int (:name leaf)) (= :int (t/class->prim (:java-boxed-class leaf)))))
+
 (defn fixed-integer-parts [{:keys [t name val fixed-int? int-range ambiguous-number-box?] :as leaf}]
   (let [possible [t/fixed-integer-type leaf]
         accepted [leaf t/never]
@@ -423,7 +426,7 @@
              :else rejected)
       :prim (cond
               (#{"java.lang.Float" "java.lang.Double"} (or (:java-boxed-class leaf) (:name leaf))) rejected
-              (or fixed-int? int-range) accepted
+              (or fixed-int? int-range (boxed-integer? leaf)) accepted
               (#{:int :number :inst} name) possible
               :else rejected)
       :class (if-let [^Class cls (t/load-class name)]
@@ -481,10 +484,8 @@
       (if (predicate (:val leaf)) [leaf t/never] [t/never leaf])
       (:floating-sign leaf)
       (if (= sign (:floating-sign leaf)) [leaf t/never] [t/never leaf])
-      (or (:fixed-int? leaf) (:int-range leaf))
+      (or (:fixed-int? leaf) (:int-range leaf) (boxed-integer? leaf))
       (fixed-integer-range-parts leaf range)
-      (and (= :int (:name leaf)) (= :int (t/class->prim (:java-boxed-class leaf))))
-      (fixed-integer-range-parts (assoc leaf :fixed-int? true) range)
       :else [leaf leaf])))
 
 (declare class-split)

@@ -3891,3 +3891,14 @@
         ds (:diagnostics (check/check-files [file] {}))]
     (is (= [[4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"] [7 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))
+
+(deftest ordered-boxed-integers-retain-both-sides-of-the-comparison
+  (let [file (parse/parse-string "ordered.clj" "(ns ordered)
+(defn take-id {:t/sig '[pos-int? :-> string?]} [x] (str x))
+(defn gt [^Integer x] (if (> x 0) (take-id x) (take-id x)))
+(defn rev [^Byte x] (if (< 0 x) (take-id x) (take-id x)))
+(defn pred [^Short x] (if (pos-int? x) (take-id x) (take-id x)))
+(defn java [s] (let [x (Long/parseLong s)] (if (>= x 1) (take-id x) (take-id x))))")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [5 "TSP2345"] [6 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))

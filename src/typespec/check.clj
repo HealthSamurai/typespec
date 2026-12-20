@@ -2388,7 +2388,7 @@
 (defn- fixed-order-local-type [ctx node]
   (when-let [local (when-not (env/tag-node node) (plain-local ctx node))]
     (let [type (local-type ctx local)]
-      (when (every? #(or (:fixed-int? %) (:int-range %) (fixed-literal? %))
+      (when (every? #(or (:fixed-int? %) (:int-range %) (fixed-literal? %) (guards/boxed-integer? %))
                     (t/members (:env ctx) type))
         type))))
 

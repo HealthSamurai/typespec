@@ -610,6 +610,10 @@
           (:fixed-int? leaf) (:int-range leaf) (= :double (:name leaf))
           (and actual (or (::t/exact-jvm-class (meta leaf))
                           (Modifier/isFinal (.getModifiers actual))))) [t/never leaf]
+      ;; Open JVM types such as Number may also implement Seqable. Keep the
+      ;; original type and record the extra capability only on the true branch.
+      (and (= :prim (:t leaf)) (#{:number :int :inst} (:name leaf)))
+      (if (:seqable-element leaf) [leaf t/never] [(assoc leaf :seqable-element t/unknown) leaf])
       (vague-tags (:t leaf)) [t/seqable-type (t/non-nil-leaf leaf)]
       :else [leaf leaf])))
 

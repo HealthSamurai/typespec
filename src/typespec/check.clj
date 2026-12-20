@@ -17577,8 +17577,9 @@
   ([ctx ty] (unsupported-sequence-member ctx ty nil))
   ([ctx ty invalid?]
    (some (fn [member]
-           (when (or (#{:int :double :number :boolean :keyword :symbol :uuid :inst}
-                      (:name (if (= :lit (:t member)) (t/lit-prim (:val member)) member)))
+           (when (or (and (not (:seqable-element member))
+                          (#{:int :double :number :boolean :keyword :symbol :uuid :inst}
+                           (:name (if (= :lit (:t member)) (t/lit-prim (:val member)) member))))
                      (and invalid? (invalid? member)))
              member))
          (t/members (:env ctx) ty))))

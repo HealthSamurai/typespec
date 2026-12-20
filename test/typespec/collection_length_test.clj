@@ -8095,3 +8095,33 @@
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r))))
   (is (= [[1 2] [3]] (mapv vec (partition-all 2 [1 2 3]))))
   (is (empty? (first (partitionv-all 0 [1])))))
+
+(deftest seqable-guards-protect-open-numeric-types-only-in-the-proven-branch
+  (let [r (checked "(s/def ::value (s/or :n number? :s string? :xs (s/coll-of int?)))
+(s/fdef lookup :args (s/cat :value ::value))
+(defn lookup [value]
+  (if (and (not (string? value)) (seqable? value)) (not-empty value) value)
+  (when (clojure.core/seqable? value) (first value) (rest value))
+  (when (seqable? value) (let [value 42] (not-empty value)))
+  (when-not (seqable? value) (not-empty value))
+  (let [seqable? (constantly true)] (when (seqable? value) (not-empty value)))
+  (not-empty value))
+(s/fdef via-for :args (s/cat :entries (s/map-of keyword? ::value)))
+(defn via-for [entries]
+  (for [[k value] entries
+        :let [v (if (and (not (string? value)) (seqable? value)) (not-empty value) value)]]
+    [k v]))")
+        errors (filter #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [7 8 9 10] (mapv (comp :row :pos) errors)) (pr-str errors))
+    (is (every? #(= "TSP2345" (:code %)) errors))))
+
+(deftest seqable-evidence-does-not-escape-a-join
+  (let [r (checked "(defn foo {:t/sig '[number? number? :-> any?]} [x y]
+  (when (seqable? x) (inc x) (rest x))
+  (rest (if (seqable? x) x y))
+  (rest (if (seqable? x) y x)))")]
+    (is (= [[4 "TSP2345"] [5 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r))))
+  (let [n (proxy [Number clojure.lang.Seqable] [] (seq [] (seq [1 2])))]
+    (is (and (number? n) (seqable? n)))
+    (is (= [2] (rest n)))))

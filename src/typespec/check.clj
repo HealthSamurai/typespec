@@ -14356,23 +14356,26 @@
     (do (report! ctx node "TSP2554" "with-in-str expects an input string")
         t/unknown)))
 
-(defn- check-dynamic-binding! [ctx target direct?]
+(defn- check-dynamic-binding! [ctx node target direct?]
   (when (and (= :sym (:op target)) (not (:synthetic target)) (not (:quiet ctx)))
     ;; binding resolves its targets as Vars even if a local has the same name.
     (let [env (:env ctx)
           {:keys [sym]} (resolve-var (assoc ctx :var-reference? true) (:val target) target)
           {:keys [file binding-target-pos]} (env/unique-var-initializer env sym)]
       (when direct? (record-var-use! ctx sym target :var))
-      (when (and binding-target-pos (not (get-in env [:var-declarations sym :dynamic?])))
+      (when (and (not (identical? node (::expected-static-binding ctx)))
+                 (not (get-in env [:var-declarations sym :dynamic?]))
+                 (or binding-target-pos (false? (core/stdlib-dynamic? sym))))
         (report! ctx target "TSP420-06"
                  (str "Thread binding requires a dynamic Var. " sym " is declared without ^:dynamic")
-                 :related [{:file file :pos binding-target-pos :message "Var declared here"}])))))
+                 (when binding-target-pos
+                   {:related [{:file file :pos binding-target-pos :message "Var declared here"}]}))))))
 
-(defn- check-thread-binding-keys! [ctx bindings type]
+(defn- check-thread-binding-keys! [ctx node bindings type]
   (when (= :map (:op bindings))
     (doseq [[key] (partition 2 (:children bindings))
             :when (literal-var-reference? ctx key)]
-      (check-dynamic-binding! ctx (last (:children key)) false)))
+      (check-dynamic-binding! ctx node (last (:children key)) false)))
   (let [env (:env ctx)
         var-type (t/class-type "clojure.lang.Var")]
     (doseq [member (t/members env type)
@@ -14390,7 +14393,7 @@
           expected (t/class-type "clojure.lang.Associative")]
       (when (= :mismatch (:status (t/sub-result env type expected)))
         (assignable! ctx bindings type expected))
-      (check-thread-binding-keys! ctx bindings type)
+      (check-thread-binding-keys! ctx node bindings type)
       (if (= t/never type)
         t/never
         (infer-body (thunk-body ctx) body)))
@@ -14442,6 +14445,8 @@
       npe? (assoc ::expected-npe body)
       (and (not (next body)) (= "java.lang.IndexOutOfBoundsException" class-name))
       (assoc ::expected-bad-group expr)
+      (and (not (next body)) (= "java.lang.IllegalStateException" class-name))
+      (assoc ::expected-static-binding expr)
       (and invalid? (not (next body))) (assoc ::expected-bad-replacement expr)
       (and (not (next body)) (#{"java.util.MissingFormatArgumentException" "java.util.IllegalFormatException"} class-name))
       (assoc ::expected-format-arity expr)
@@ -15906,7 +15911,9 @@
                    (and tested (test-handles-exception? ctx catches IndexOutOfBoundsException))
                    (assoc ::expected-bad-group tested)
                    (and tested (test-handles-exception? ctx catches IllegalArgumentException))
-                   (assoc ::expected-bad-replacement tested))
+                   (assoc ::expected-bad-replacement tested)
+                   (and tested (test-handles-exception? ctx catches IllegalStateException))
+                   (assoc ::expected-static-binding tested))
         normal (apply t/union (infer-body body-ctx body)
                       (catch-result-types ctx catches (direct-thrown-values ctx body)))
         cleanup-type (when finally? (infer-body ctx (args-of cleanup)))]
@@ -16119,7 +16126,7 @@
           _ (when-not (= 'with-redefs h) (check-binding-pairs! ctx node bindings))
           pairs (partition 2 (:children bindings))
           _ (when (= 'binding h)
-              (doseq [[target] pairs] (check-dynamic-binding! ctx target true)))
+              (doseq [[target] pairs] (check-dynamic-binding! ctx node target true)))
           scope (if (= 'with-local-vars h) (bind-local-vars ctx pairs) ctx)
           inputs (mapv #(infer (non-tail scope) (second %)) pairs)
           bound (reduce note-binding-stop (dissoc scope ::binding-stop) inputs)
@@ -30551,7 +30558,7 @@
         (if (= t/never result)
           t/never
           (do
-            (check-thread-binding-keys! ctx bindings bindings-type)
+            (check-thread-binding-keys! ctx node bindings bindings-type)
             (call-typed-value ctx callback callback callable arguments inputs)))))))
 
 (defmethod special 'with-redefs-fn [ctx node _]

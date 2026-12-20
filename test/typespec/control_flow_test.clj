@@ -3139,3 +3139,30 @@
     (is (= [[2 "TSP113-01"] [3 "TSP113-01"] [4 "TSP113-01"]
             [5 "TSP113-01"] [6 "TSP113-01"] [7 "TSP113-01"] [12 "TSP420-02"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))))
+
+(deftest binding-uses-pinned-dynamic-status-for-standard-vars
+  (let [r (checked "(ns flow (:require [clojure.string :as s] [unknown.external :as x]))
+(binding [inc dec] 1)
+(binding [s/join str] 2)
+(with-bindings {#'clojure.core/count identity} 3)
+(binding [*out* *err* *print-length* 3] 4)
+(binding [x/custom true] 5)
+(with-redefs [inc dec] 6)")
+        issues (filterv #(= "TSP420-06" (:code %)) (:diagnostics r))]
+    (is (= [2 3 4] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(nil? (:related %)) issues))))
+
+(deftest expected-non-dynamic-bindings-stay-local-to-the-tested-call
+  (let [r (checked "(ns flow (:require [clojure.test :as t]))
+(def value 1)
+(t/deftest failures
+  (t/is (thrown? IllegalStateException (binding [value 2] :bad)))
+  (t/is (thrown? IllegalStateException (with-bindings {#'value 2} :bad)))
+  (t/is (thrown? IllegalArgumentException (binding [value 2] :bad)))
+  (t/is (thrown? IllegalStateException (fn [] (binding [value 2] :bad))))
+  (try (binding [value 2] :bad) (catch IllegalStateException e :ok))
+  (try (binding [value 2] :bad) (catch IllegalStateException e (throw e)))
+  (binding [value 2] :bad))
+(try (binding [value 2] :bad) (catch IllegalStateException e :ok))")
+        issues (filterv #(= "TSP420-06" (:code %)) (:diagnostics r))]
+    (is (= [6 7 9 10 11] (mapv (comp :row :pos) issues)) (pr-str issues))))

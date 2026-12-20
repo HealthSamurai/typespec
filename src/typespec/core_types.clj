@@ -93,7 +93,7 @@
         private-vars (:private-vars data)]
     (when-not
      (and (= #{:format :provenance :namespaces :private-vars} (set (keys data)))
-          (= 2 (:format data))
+          (= 3 (:format data))
           (= '{org.clojure/clojure "1.12.4"
                org.clojure/spec.alpha "0.5.238"
                org.clojure/core.specs.alpha "0.4.74"} (:provenance data))
@@ -103,7 +103,8 @@
                     (and (map? vars) (seq vars)
                          (every? (fn [[s flags]]
                                    (and (simple-symbol? s) (map? flags)
-                                        (every? #{:macro :tagged :return-class} (keys flags))
+                                        (every? #{:macro :tagged :return-class :dynamic} (keys flags))
+                                        (boolean? (:dynamic flags false))
                                         (boolean? (:macro flags))
                                         (boolean? (:tagged flags))
                                         (or (not (contains? flags :return-class))
@@ -133,6 +134,13 @@
                  [var-sym {:keys [macro tagged] :as flags}] vars
                  :when (or macro tagged)]
              [(symbol (str ns-sym) (name var-sym)) flags])))
+
+(defn stdlib-dynamic?
+  "True or false for a catalogued public Var, nil for unknown names."
+  [sym]
+  (when (qualified-symbol? sym)
+    (when-let [flags (get-in stdlib-metadata [(symbol (namespace sym)) (symbol (name sym))])]
+      (boolean (:dynamic flags)))))
 
 (defn stdlib-tagged?
   "Does a supported standard public var have a return type hint in the pinned

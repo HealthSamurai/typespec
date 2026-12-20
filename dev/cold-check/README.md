@@ -43,6 +43,23 @@ locations, including on older reports. Paths, messages, symbols, IDs and
 content hashes stay out of the summary. Exit 0 means the conversion succeeded
 even if the report contains type errors.
 
+## Comparing saved reports
+
+Run this locally on two full `check --json` reports generated with the
+same source revision, root, configuration and filters. No JAR or source
+checkout is required for this step.
+
+```sh
+python3 dev/cold-check/private_check.py --compare-reports old.json new.json > delta.json
+```
+
+The script checks that both runs read the same nonempty file list completely.
+It cannot verify identical file contents or checker settings. A moved diagnostic
+counts as removed and added. A change to the message, notes, ID or other details
+at the same file, range, severity and code counts as `changed`. Counts include
+duplicates. Exit 0 means comparison succeeded even when counts differ.
+Review `delta.json` before sharing and keep both input files private.
+
 ## Profiling a private project
 
 For a single check, use `check src --json --no-incremental --extended-diagnostics`.

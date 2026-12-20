@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize saved check JSON or compare two cold CLI runs in ABBA order. Only aggregate metrics go to stdout."""
+"""Summarize or compare saved check reports, or compare two cold CLI runs in ABBA order. Only aggregate metrics go to stdout."""
 import argparse
 import collections
 import hashlib
@@ -211,6 +211,37 @@ def compare_reports(reference, observed):
     return result
 
 
+def saved_inventory(path):
+    with path.open(encoding="utf-8") as stream:
+        report = json.load(stream)
+    coverage = report["source-coverage"]
+    files = coverage["files"]
+    diagnostics = report["diagnostics"]
+    if (coverage["status"] != "complete" or not isinstance(files, list) or not files
+            or not all(isinstance(f, str) and f for f in files) or len(set(files)) != len(files)
+            or coverage["read"] != len(files) or coverage["found"] != len(files)
+            or not isinstance(diagnostics, list)):
+        raise ValueError("Incomplete report")
+    for item in diagnostics:
+        if not isinstance(item["file"], str) or not item["file"]:
+            raise ValueError("Missing file")
+        for key in ("start", "end"):
+            point = item["range"][key]
+            if not isinstance(point, list) or len(point) != 2 or not all(type(x) is int for x in point):
+                raise ValueError("Missing location")
+    return sorted(files), diagnostic_inventory(diagnostics), None
+
+
+def compare_saved_reports(before, after):
+    baseline = saved_inventory(before)
+    candidate = saved_inventory(after)
+    if baseline[0] != candidate[0]:
+        raise ValueError("Different source coverage")
+    result = compare_reports(baseline, candidate)
+    del result["same_exit"]  # Saved JSON does not include the process exit code.
+    return dict(files=len(baseline[0]), **result)
+
+
 def run(java, jar, flags, args):
     cp = os.pathsep.join(filter(None, [str(jar), os.getenv("TYPESPEC_CLASSPATH")]))
     # Keep all raw output in a private temporary directory. In particular, JVM
@@ -267,7 +298,10 @@ def run(java, jar, flags, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", nargs="?", type=Path)
-    parser.add_argument("--summarize-report", type=Path, metavar="REPORT.json",
+    offline = parser.add_mutually_exclusive_group()
+    offline.add_argument("--compare-reports", type=Path, nargs=2, metavar=("OLD.json", "NEW.json"),
+                         help="Compare saved reports with identical file coverage without running Java")
+    offline.add_argument("--summarize-report", type=Path, metavar="REPORT.json",
                         help="Print aggregate counts from a saved check --json report without running Java")
     parser.add_argument("source", nargs="?", default="src")
     parser.add_argument("--candidate", type=Path, help="Compare two JARs instead of toggling the JIT flag")
@@ -277,14 +311,17 @@ def main():
                         help="Include aggregate phase timings from both JARs")
     parser.add_argument("--heap", default="8g", type=lambda s: s.lower())
     args = parser.parse_args()
-    if args.summarize_report is not None:
+    if args.summarize_report is not None or args.compare_reports:
         if args.jar or args.candidate or args.config or args.strict_nil or args.extended_diagnostics:
-            parser.error("--summarize-report takes only a saved report")
+            parser.error("Saved report mode takes only report paths")
         try:
-            with args.summarize_report.open(encoding="utf-8") as stream:
-                result = saved_summary(json.load(stream))
+            if args.compare_reports:
+                result = compare_saved_reports(*args.compare_reports)
+            else:
+                with args.summarize_report.open(encoding="utf-8") as stream:
+                    result = saved_summary(json.load(stream))
         except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
-            sys.exit("Cannot summarize report. Check the local check --json output.")
+            sys.exit("Cannot process report. Check JSON and matching complete file coverage locally.")
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     if args.jar is None:

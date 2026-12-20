@@ -40,6 +40,38 @@ class SavedReportTest(unittest.TestCase):
             self.assertNotIn("secret", out.getvalue())
             java.assert_not_called()
 
+    def test_compare_saved_reports_requires_matching_complete_inputs(self):
+        coverage = {"status": "complete", "found": 1, "read": 1, "files": ["secret.clj"]}
+        issue = {"code": "TSP2345", "file": "secret.clj", "severity": "error",
+                 "range": {"start": [1, 2], "end": [1, 3]}, "message": "secret"}
+        before = {"diagnostics": [issue], "source-coverage": coverage}
+        after = {"diagnostics": [dict(issue, message="changed secret"), dict(issue, code="TSP2531")],
+                 "source-coverage": coverage}
+
+        def compare(candidate):
+            streams = [io.StringIO(json.dumps(r)) for r in (before, candidate)]
+            with mock.patch("pathlib.Path.open", side_effect=streams):
+                return main()
+
+        out = io.StringIO()
+        with mock.patch("sys.argv", ["private_check.py", "--compare-reports", "old.json", "new.json"]), \
+                mock.patch("subprocess.check_output") as java, contextlib.redirect_stdout(out):
+            self.assertEqual(compare(after), 0)
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["files"], 1)
+            self.assertEqual((result["added"], result["removed"], result["changed"]), (1, 0, 1))
+            self.assertEqual([x["code"] for x in result["by_code"]], ["TSP2345", "TSP2531"])
+            self.assertNotIn("same_exit", result)
+            for invalid in [dict(coverage, files=["other.clj"]), dict(coverage, status="partial"),
+                            dict(coverage, read=2), dict(coverage, found=2), {}]:
+                with self.assertRaises(SystemExit) as caught:
+                    compare({"source-coverage": invalid, "diagnostics": []})
+                self.assertNotIn("secret", str(caught.exception))
+            with self.assertRaises(SystemExit):
+                compare({"source-coverage": coverage, "diagnostics": [dict(issue, range=None)]})
+            self.assertNotIn("secret", out.getvalue())
+            java.assert_not_called()
+
 
 class DiagnosticComparisonTest(unittest.TestCase):
     def test_source_kind_counts_use_fixed_labels_even_for_legacy_reports(self):

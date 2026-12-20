@@ -14,7 +14,8 @@ class SavedReportTest(unittest.TestCase):
             issue, dict(issue, reasons=["secret"]), dict(issue, reasons=["optional-key"] * 2),
             dict(issue, reasons=["parse-failure"]), dict(issue, reasons=["missing-extern"]),
             dict(issue, reasons=["exception-message"]), dict(issue, reasons=["search-miss"]),
-            dict(issue, reasons=["nullable-return"]),
+            dict(issue, reasons=["nullable-return"]), dict(issue, reasons=["nullable-lookup"]),
+            dict(issue, reasons=["nullable-class"]),
             dict(issue, reasons=["short-sequence"]), dict(issue, reasons=["nil-element"]),
             dict(issue, reasons=["untyped-parameter"]), dict(issue, reasons=["keyword-conversion"]),
             dict(issue, reasons=["optional-key", "parse-failure"]),
@@ -23,6 +24,7 @@ class SavedReportTest(unittest.TestCase):
                          {"unclassified": 3, "optional-key": 1, "parse-failure": 1, "missing-extern": 1,
                           "exception-message": 1, "search-miss": 1,
                           "nullable-return": 1, "short-sequence": 1, "nil-element": 1,
+                          "nullable-class": 1, "nullable-lookup": 1,
                           "untyped-parameter": 1, "keyword-conversion": 1})
         self.assertNotIn("secret", json.dumps(summary))
 
@@ -182,6 +184,39 @@ class DiagnosticComparisonTest(unittest.TestCase):
 
 
 class PhaseMetricsTest(unittest.TestCase):
+    def test_offline_timings_do_not_disclose_locations_or_user_categories(self):
+        data = {"total-ms": 50, "wall-ms": {"bodies": 48}, "slow-forms": [
+            {"file": "secret.clj", "row": 562, "col": 823, "mode": "parallel", "elapsed-ms": 20,
+             "other-ms": 3, "analysis-ms": {"return-wait": 15, "assignability": 2, "secret": 42}},
+            {"file": "secret.clj", "mode": "retry", "elapsed-ms": 10, "other-ms": 8,
+             "analysis-ms": {"assignability": 2, "secret": "value"}},
+            {"file": "secret.clj", "mode": "secret", "elapsed-ms": 6,
+             "analysis-ms": {"narrowing": 6, "return-wait": False}},
+            {"file": "secret.clj", "elapsed-ms": -1}, False, {"elapsed-ms": float("nan")}]}
+        stream = io.BytesIO(b"private log\xff\n" + json.dumps(data).encode() + b"\nsecret")
+        out = io.StringIO()
+        with mock.patch("sys.argv", ["private_check.py", "--summarize-timings", "secret.log"]), \
+                mock.patch("pathlib.Path.open", return_value=stream), \
+                mock.patch("subprocess.check_output") as java, contextlib.redirect_stdout(out):
+            self.assertEqual(0, main())
+        java.assert_not_called()
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["slow-forms"], {
+            "count": 3, "max-ms": 20, "median-ms": 10, "worker-ms": 36,
+            "by-mode": {"parallel": 1, "retry": 1},
+            "dominant": {"return-wait": 1, "other": 1, "narrowing": 1},
+            "analysis-ms": {"assignability": 4, "narrowing": 6, "return-wait": 15}, "other-ms": 11})
+        self.assertNotRegex(out.getvalue(), 'secret|private|562|823|"file"|"row"|"col"')
+
+    def test_cached_and_missing_timing_profiles(self):
+        self.assertEqual({"count": 0}, phase_metrics(io.BytesIO(
+            b'{"total-ms":1,"wall-ms":{"cache":1},"slow-forms":[]}'))["slow-forms"])
+        with mock.patch("sys.argv", ["private_check.py", "--summarize-timings", "secret.log"]), \
+                mock.patch("pathlib.Path.open", return_value=io.BytesIO(b"secret")):
+            with self.assertRaisesRegex(SystemExit, "^Cannot process timing report"):
+                main()
+
+
     def test_process_medians_include_spread_and_avoid_zero_division(self):
         runs = [dict(variant=v, seconds=t, cpu_seconds=0, peak_rss_mib=rss, secret=42)
                 for v, t, rss in zip("ABBA", [12, 8, 7, 8], [100, 108, 112, 100])]
@@ -242,7 +277,8 @@ class PhaseMetricsTest(unittest.TestCase):
 
     def test_only_known_numeric_metrics_leave_the_process(self):
         data = {"total-ms": 15.5, "check-ms": 10, "heap-used-mib": 128,
-                "counts": {"return-miss-empty": 2, "return-miss-mode": "private", "private": 1,
+                "counts": {"files": 5, "errors": 2, "forms": 1.5, "warnings": False,
+                           "return-miss-empty": 2, "return-miss-mode": "private", "private": 1,
                            "return-empty-repeat": 1, "return-skip-definition": 1,
                            "return-skip-observations": 0, "return-stored": 1},
                 "analysis-ms": {"assignability": 5, "private class": 8, "narrowing": "private"},
@@ -259,7 +295,7 @@ class PhaseMetricsTest(unittest.TestCase):
                             json.dumps(data).encode() + b'\nprivate log\n')
         self.assertEqual(phase_metrics(stream), {
             "total-ms": 15.5, "check-ms": 10, "heap-used-mib": 128,
-            "counts": {"return-miss-empty": 2, "return-empty-repeat": 1, "return-skip-definition": 1,
+            "counts": {"files": 5, "errors": 2, "return-miss-empty": 2, "return-empty-repeat": 1, "return-skip-definition": 1,
                        "return-skip-observations": 0, "return-stored": 1},
             "analysis-ms": {"assignability": 5},
             "analysis-us-per-call": {"assignability": 294.118},

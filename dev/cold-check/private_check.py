@@ -25,6 +25,7 @@ RETURN_COUNTS = ("returns-computed", "returns-reused", "returns-from-guards", "r
 ANALYSIS_PHASES = ("assignability", "narrowing", "return-inference", "callback-inference", "java-overloads",
                    "return-check", "malli-schema", "return-wait")
 WORKER_PHASES = ("read-decode", "parse", "return-wait")
+PROJECT_COUNTS = ("files", "reused-files", "forms", "errors", "warnings", "body-workers", "sequential-fallback-forms")
 PARALLEL_METRICS = ("workers", "chunks", "worker-ms", "longest-chunk-ms", "await-ms", "retry-ms")
 
 
@@ -35,12 +36,46 @@ def analysis_costs(phases):
             if counts.get(key)}
 
 
+def numbers(obj, keys):
+    return {k: obj[k] for k in keys if type(obj.get(k)) in (int, float)
+            and 0 <= obj[k] < math.inf}
+
+
+def slow_form_summary(entries):
+    """Reduce the ranked sample without copying locations or arbitrary labels."""
+    durations = []
+    modes = collections.Counter()
+    dominant = collections.Counter()
+    analysis = collections.Counter()
+    other = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        times = numbers(entry, ("elapsed-ms", "other-ms"))
+        if "elapsed-ms" not in times:
+            continue
+        durations.append(times["elapsed-ms"])
+        mode = entry.get("mode")
+        if mode in ("parallel", "sequential", "retry"):
+            modes[mode] += 1
+        raw = entry.get("analysis-ms")
+        costs = numbers(raw, ANALYSIS_PHASES) if isinstance(raw, dict) else {}
+        analysis.update(costs)
+        if "other-ms" in times:
+            costs["other"] = times["other-ms"]
+            other += times["other-ms"]
+        if costs and max(costs.values()) > 0:
+            dominant[max(costs, key=costs.get)] += 1
+    if not durations:
+        return {"count": 0}
+    return {"count": len(durations), "worker-ms": round(sum(durations), 3),
+            "max-ms": max(durations), "median-ms": round(median(durations), 3),
+            "by-mode": dict(modes), "dominant": dict(dominant), "other-ms": round(other, 3),
+            "analysis-ms": {key: round(value, 3) for key, value in analysis.items()}}
+
+
 def phase_metrics(stream):
     """Extract only known numeric metrics. Libraries can also write JSON to stderr."""
-    def numbers(obj, keys):
-        return {k: obj[k] for k in keys if type(obj.get(k)) in (int, float)
-                and 0 <= obj[k] < math.inf}
-
     for line in stream:
         try:
             data = json.loads(line)
@@ -53,12 +88,15 @@ def phase_metrics(stream):
         if "total-ms" not in result or not wall:
             continue
         result["wall-ms"] = wall
+        if isinstance(data.get("slow-forms"), list):
+            result["slow-forms"] = slow_form_summary(data["slow-forms"])
         if isinstance(data.get("worker-ms"), dict):
             result["worker-ms"] = numbers(data["worker-ms"], WORKER_PHASES)
         if isinstance(data.get("parallel-bodies"), dict):
             result["parallel-bodies"] = numbers(data["parallel-bodies"], PARALLEL_METRICS)
         if isinstance(data.get("counts"), dict):
-            result["counts"] = numbers(data["counts"], RETURN_COUNTS)
+            result["counts"] = {key: value for key, value in numbers(data["counts"], RETURN_COUNTS + PROJECT_COUNTS).items()
+                                if type(value) is int}
         if isinstance(data.get("analysis-ms"), dict):
             result["analysis-ms"] = numbers(data["analysis-ms"], ANALYSIS_PHASES)
         if isinstance(data.get("analysis-counts"), dict):
@@ -132,7 +170,7 @@ def diagnostic_code(item):
 # forward the per-project keys from unknown-summary or arbitrary note text.
 NULLABLE_REASONS = frozenset({"optional-key", "parse-failure", "missing-extern", "stored-nil", "nullable-default",
                               "exception-message", "search-miss", "untyped-parameter", "keyword-conversion",
-                              "short-sequence", "nil-element", "nullable-return"})
+                              "short-sequence", "nil-element", "nullable-return", "nullable-lookup", "nullable-class"})
 ORIGIN_REASONS = frozenset("""
     untyped-parameter untyped-parameter-pattern untyped-destructured-field
     untyped-rest-element missing-extern missing-extern-var missing-contract
@@ -395,6 +433,8 @@ def main():
                          help="Compare saved reports with identical file coverage without running Java")
     offline.add_argument("--summarize-report", type=Path, metavar="REPORT.json",
                         help="Print aggregate counts from a saved check --json report without running Java")
+    offline.add_argument("--summarize-timings", type=Path, metavar="STDERR.log",
+                         help="Summarize JSON timing output locally without file paths or raw logs")
     parser.add_argument("source", nargs="?", default="src")
     parser.add_argument("--candidate", type=Path, help="Compare two JARs instead of toggling the JIT flag")
     parser.add_argument("--config")
@@ -403,16 +443,21 @@ def main():
                         help="Include aggregate phase timings from both JARs")
     parser.add_argument("--heap", default="8g", type=lambda s: s.lower())
     args = parser.parse_args()
-    if args.summarize_report is not None or args.compare_reports:
+    if args.summarize_report is not None or args.compare_reports or args.summarize_timings:
         if args.jar or args.candidate or args.config or args.strict_nil or args.extended_diagnostics:
             parser.error("Saved report mode takes only report paths")
         try:
-            if args.compare_reports:
+            if args.summarize_timings:
+                with args.summarize_timings.open("rb") as stream:
+                    result = phase_metrics(stream)
+            elif args.compare_reports:
                 result = compare_saved_reports(*args.compare_reports)
             else:
                 with args.summarize_report.open(encoding="utf-8") as stream:
                     result = saved_summary(json.load(stream))
-        except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+        except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError, OverflowError):
+            if args.summarize_timings:
+                sys.exit("Cannot process timing report. Check for JSON extended diagnostics locally.")
             sys.exit("Cannot process report. Check JSON and matching complete file coverage locally.")
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0

@@ -90,6 +90,22 @@ For a single check, use `check src --json --no-incremental --extended-diagnostic
 Keep stdout local. The timing summary goes to stderr. Review it before sharing
 because other components can also write to stderr.
 
+To share a timing summary without the raw logs, use the following commands.
+
+```sh
+typespec check src --json --no-incremental --slow-forms 20 > report.json 2> timings.log
+python3 /path/to/private_check.py --summarize-timings timings.log > timing-summary.json
+```
+
+Keep both `report.json` and `timings.log` local. The second command runs
+offline and exports only known numeric metrics. It also works with an
+existing JSON `--extended-diagnostics` log. When a slow-form list is present,
+`slow-forms.dominant` counts which category took the most time in each
+sampled body check. The summary includes the maximum and median duration,
+the worker time by category and counts by execution mode. These are
+statistics for the selected sample, not totals for the project. No paths,
+source coordinates or arbitrary labels from the log are copied.
+
 For a comparison, run `python3 /path/to/private_check.py old.jar src --candidate new.jar`
 from the project root on macOS or Linux with Python 3.9+ and a HotSpot JDK.
 Set `TYPESPEC_CLASSPATH` to the project classpath if needed. Use `--heap 8g`

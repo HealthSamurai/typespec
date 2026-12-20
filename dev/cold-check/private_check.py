@@ -66,6 +66,18 @@ def compare_phases(runs, group="wall-ms"):
     return sorted(changes, key=lambda row: abs(row["delta_ms"]), reverse=True)
 
 
+def source_kind_counts(diagnostics):
+    """Count locally so older JARs work and arbitrary labels never leave the process."""
+    counts = {kind: {"errors": 0, "warnings": 0} for kind in ("source", "test", "unclassified")}
+    for item in diagnostics:
+        kind = item.get("source-kind")
+        severity = item.get("severity")
+        if severity in ("error", "warning"):
+            bucket = kind if kind in ("source", "test") else "unclassified"
+            counts[bucket][severity + "s"] += 1
+    return counts
+
+
 def diagnostic_inventory(diagnostics):
     """Local multisets keep repeated diagnostics at one site distinct."""
     def digest(value):
@@ -136,6 +148,7 @@ def run(java, jar, flags, args):
                        peak_rss_mib=round(usage.ru_maxrss / (1048576 if sys.platform == "darwin" else 1024), 1),
                        exit=process.returncode, sub1_jit_seen=bool(compiled),
                        sub1_jit_bytes=max(compiled, default=None), errors_by_code=dict(errors),
+                       source_kind_counts=source_kind_counts(diagnostics),
                        errors=sum(i["severity"] == "error" for i in diagnostics),
                        warnings=sum(i["severity"] == "warning" for i in diagnostics))
         if args.extended_diagnostics:

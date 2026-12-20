@@ -152,6 +152,13 @@ field (`source` or `test`) instead of the text filter. Typespec recognizes
 It also checks `clojure.test/deftest`, `deftest-`, `testing`, `is`, `set-test`
 and the test body of `with-test` in mixed files.
 
+When test diagnostics are present, `--summary` shows separate error and
+warning counts for source code and tests. Text filters narrow this breakdown.
+The JSON report always includes `source-kind-counts` with `errors` and
+`warnings` for both `source` and `test`. SARIF stores the same counts in
+`runs[0].properties.source-kind-counts` and labels each result in
+`properties.source-kind`. The exit status still covers the full check.
+
 Typespec checks each row of `clojure.test/are` as a separate assertion.
 It points to the failing cell when possible. Errors inside the shared expression
 point to the first cell of the failing row and link back to the expression.

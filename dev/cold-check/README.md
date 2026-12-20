@@ -15,6 +15,11 @@ Set `TYPESPEC_CLASSPATH` to the project classpath if needed. Use `--heap 8g`
 With no candidate, the B runs use the same JAR with `-XX:-DontCompileHugeMethods`.
 Use this mode only to investigate a suspected JIT regression.
 
+`runs[].source_kind_counts` splits errors and warnings by `source` and
+`test`. The script counts each diagnostic locally, including test forms
+in source files. The `unclassified` bucket covers missing or unknown labels
+from older reports.
+
 Add `--extended-diagnostics` when both JARs support it. Each run then includes
 `phases` with the check time, total time, end-of-check heap usage and a breakdown
 of wall and worker time. `wall_changes` ranks shared phases by absolute

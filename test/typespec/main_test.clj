@@ -3260,3 +3260,32 @@
   (doseq [parser [parse-long parse-double parse-boolean]]
     (is (thrown? IllegalArgumentException (parser nil))))
   (is (thrown? NullPointerException (parse-uuid nil))))
+
+(deftest check-reports-split-source-and-test-diagnostics-in-mixed-files
+  (let [root (.toFile (Files/createTempDirectory "typespec-kinds" (make-array FileAttribute 0)))
+        file (io/file root "sample.clj")
+        run (fn [opts]
+              (let [status (volatile! nil)
+                    text (with-out-str (vreset! status (#'main/check-cli root ["sample.clj"] opts {} nil)))]
+                (is (= 1 @status))
+                text))]
+    (try
+      (spit file "(ns sample (:require [clojure.test :as t]))
+(inc :bad)
+(t/deftest sample-test
+  (inc :bad)
+  (t/is (thrown? NullPointerException (inc nil)))
+  (t/is (= (dec :bad) 1)))")
+      (let [report (json/read-str (run {:json true}) :key-fn keyword)
+            sarif (first (:runs (json/read-str (run {:sarif true}) :key-fn keyword)))
+            totals {:source {:errors 1 :warnings 0} :test {:errors 2 :warnings 0}}]
+        (is (= totals (:source-kind-counts report) (get-in sarif [:properties :source-kind-counts])))
+        (is (= ["source" "test" "test"] (mapv :source-kind (:diagnostics report))
+               (mapv #(get-in % [:properties :source-kind]) (:results sarif))))
+        (is (str/includes? (run {:summary true})
+                           "1 error(s) and 0 warning(s) in source, 2 error(s) and 0 warning(s) in tests."))
+        (is (str/includes? (run {:summary true :source-kind :test})
+                           "Matched 0 error(s) and 0 warning(s) in source, 2 error(s) and 0 warning(s) in tests."))
+        (is (= {:source {:errors 0 :warnings 1} :test {:errors 0 :warnings 1}}
+               (#'main/source-kind-counts [{:severity :warning} {:source-kind :test :severity :warning}]))))
+      (finally (io/delete-file file true) (io/delete-file root true)))))

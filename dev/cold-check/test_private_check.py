@@ -2,10 +2,21 @@ import io
 import json
 import unittest
 
-from private_check import compare_phases, compare_reports, diagnostic_inventory, phase_metrics
+from private_check import compare_phases, compare_reports, diagnostic_inventory, phase_metrics, source_kind_counts
 
 
 class DiagnosticComparisonTest(unittest.TestCase):
+    def test_source_kind_counts_use_fixed_labels_even_for_legacy_reports(self):
+        result = source_kind_counts([
+            {"source-kind": "source", "severity": "warning"},
+            {"source-kind": "test", "severity": "error"},
+            {"source-kind": "private-project", "severity": "error"},
+            {"file": "private.clj", "severity": "warning"},
+            {"source-kind": "test", "severity": "private-note"}])
+        self.assertEqual(result, {"source": {"errors": 0, "warnings": 1},
+                                  "test": {"errors": 1, "warnings": 0},
+                                  "unclassified": {"errors": 1, "warnings": 1}})
+
     def test_only_counts_leave_the_process(self):
         issue = dict(file="private.clj", range={"start": [4, 2], "end": [4, 3]},
                      severity="error", code="TSP2531", message="private text")

@@ -35,7 +35,7 @@
       {:physicalLocation (cond-> {:artifactLocation (artifact-for file)}
                            span (assoc :region span))})))
 
-(defn- result [artifact-for {:keys [code severity file pos message related]}]
+(defn- result [artifact-for {:keys [code severity file pos message related source-kind]}]
   (let [primary (location artifact-for file pos)
         notes (into []
                     (keep-indexed (fn [index {note-file :file at :pos text :message}]
@@ -43,7 +43,8 @@
                                       (cond-> (assoc site :id (inc index))
                                         (seq text) (assoc :message {:text text})))))
                     related)]
-    (cond-> {:ruleId code :level (get {:error "error" :warning "warning"} severity "note") :message {:text message}}
+    (cond-> {:ruleId code :level (get {:error "error" :warning "warning"} severity "note") :message {:text message}
+             :properties {:source-kind (name (or source-kind :source))}}
       primary (assoc :locations [primary])
       (seq notes) (assoc :relatedLocations notes))))
 

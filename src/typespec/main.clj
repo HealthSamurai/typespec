@@ -1322,11 +1322,21 @@
     (.newLine out)
     (.flush out)))
 
+(defn- source-kind-counts [diagnostics]
+  ;; Mixed files can have both kinds. Count visible diagnostics after ignores.
+  (reduce (fn [counts {:keys [severity source-kind]}]
+            (if-let [field (case severity :error :errors :warning :warnings nil)]
+              (update-in counts [(or source-kind :source) field] inc)
+              counts))
+          {:source {:errors 0 :warnings 0} :test {:errors 0 :warnings 0}}
+          diagnostics))
+
 (defn- build-check-report [res collect]
   (let [diagnostics (:diagnostics res)
         summary (unknown-summary diagnostics)
         macros (macro-coverage diagnostics)]
-    (cond-> (merge {:version 1 :diagnostics (collect diag->json diagnostics) :trust (:trust res)}
+    (cond-> (merge {:version 1 :diagnostics (collect diag->json diagnostics) :trust (:trust res)
+                    :source-kind-counts (source-kind-counts diagnostics)}
                    (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
       (:source-coverage res) (assoc :source-coverage (source-coverage->json (:source-coverage res)))
       summary (assoc :unknown-summary (unknown-summary->json summary))
@@ -1413,6 +1423,11 @@
         (println (format "  %5d  %s  %s" n code (note-text note)))))))
 
 (defn- print-diagnostic-summary [diagnostics filtered?]
+  (when (some #(= :test (:source-kind %)) diagnostics)
+    (let [{:keys [source test]} (source-kind-counts diagnostics)]
+      (println (format "%s%d error(s) and %d warning(s) in source, %d error(s) and %d warning(s) in tests."
+                       (if filtered? "Matched " "")
+                       (:errors source) (:warnings source) (:errors test) (:warnings test)))))
   (let [files (frequencies (keep #(when (= :error (:severity %)) (:file %)) diagnostics))]
     (when (next files)
       (println (format "Errors in %d files. Use --focus PATH to inspect a file or directory." (count files)))
@@ -1474,7 +1489,8 @@
   (let [ds (:diagnostics res)
         summary (unknown-summary ds)
         macros (macro-coverage ds)
-        properties (cond-> {:source-coverage (source-coverage->json (:source-coverage res))}
+        properties (cond-> {:source-coverage (source-coverage->json (:source-coverage res))
+                            :source-kind-counts (source-kind-counts ds)}
                      summary (assoc :unknown-summary (unknown-summary->json summary))
                      macros (assoc :macro-coverage macros))]
     (assoc-in (sarif/report root status ds

@@ -1,8 +1,44 @@
+import contextlib
 import io
 import json
 import unittest
+from unittest import mock
 
-from private_check import compare_phases, compare_reports, diagnostic_inventory, phase_metrics, source_kind_counts
+from private_check import compare_phases, compare_reports, diagnostic_inventory, main, phase_metrics, saved_summary, source_kind_counts
+
+
+class SavedReportTest(unittest.TestCase):
+    def test_legacy_report_counts_distinct_sites_and_filters_names(self):
+        note = {"file": "secret.clj", "range": {"start": [4, 3]}, "message": "secret"}
+        d = {"file": "secret-api.clj", "range": {"start": [2, 4]}, "id": "secret",
+             "code": "TSP210-01", "severity": "warning", "related": [note, note],
+             "unknown-origin": {"reason": "missing-extern", "symbol": "secret"}}
+        other = dict(d, range={"start": [3, 4]}, **{"unknown-origin": {"reason": "secret"}})
+        report = {"diagnostics": [d, d, other, dict(other, code="secret")],
+                  "source-coverage": {"status": "partial", "files": ["secret.clj"]},
+                  "shared-notes": [{"code": "secret", "use-sites": 999}]}
+        summary = saved_summary(report)
+        self.assertEqual(summary["shared_notes"], [
+            dict(code="TSP210-01", severity="warning", groups=1, largest_group_sites=2)])
+        self.assertEqual(summary["unchecked_by_origin"], {"missing-extern": 2, "unclassified": 1})
+        self.assertEqual(summary["diagnostics"], 4)
+        self.assertEqual(summary["source_coverage"], {"status": "partial", "files_read": 1})
+        self.assertNotIn("secret", json.dumps(summary))
+        self.assertEqual(saved_summary({"diagnostics": [d, d]})["shared_notes"], [])
+
+    def test_saved_report_never_starts_java_or_prints_malformed_input(self):
+        out = io.StringIO()
+        with mock.patch("sys.argv", ["private_check.py", "--summarize-report", "secret.json"]), \
+                mock.patch("subprocess.check_output") as java, contextlib.redirect_stdout(out):
+            with mock.patch("pathlib.Path.open", return_value=io.StringIO('{"diagnostics":[]}')):
+                self.assertEqual(main(), 0)
+            self.assertEqual(json.loads(out.getvalue())["diagnostics"], 0)
+            with mock.patch("pathlib.Path.open", return_value=io.StringIO("secret")), \
+                    self.assertRaises(SystemExit) as caught:
+                main()
+            self.assertNotIn("secret", str(caught.exception))
+            self.assertNotIn("secret", out.getvalue())
+            java.assert_not_called()
 
 
 class DiagnosticComparisonTest(unittest.TestCase):

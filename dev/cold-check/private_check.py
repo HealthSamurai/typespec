@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two cold CLI runs in ABBA order. Only aggregate metrics go to stdout."""
+"""Summarize saved check JSON or compare two cold CLI runs in ABBA order. Only aggregate metrics go to stdout."""
 import argparse
 import collections
 import hashlib
@@ -116,6 +116,61 @@ def diagnostic_code(item):
     return code if isinstance(code, str) and re.fullmatch(r"TSP[0-9]+(?:-[0-9]+)?", code) else None
 
 
+# Only stable checker labels may leave the process. In particular, do not
+# forward the per-project keys from unknown-summary or arbitrary note text.
+ORIGIN_REASONS = frozenset("""
+    untyped-parameter untyped-parameter-pattern untyped-destructured-field
+    untyped-rest-element missing-extern missing-extern-var missing-contract
+    missing-source-var-type missing-multimethod-signature unresolved-inferred-return
+    untyped-atom-content untyped-volatile-content unknown-map-key recursive-return
+    unknown-instance-field unsupported-macro unresolved-map-path-key unresolved-call
+    unresolved-malli-schema malli-schema-reading-disabled unknown
+""".split())
+
+
+def saved_summary(report):
+    """Reconstruct shared notes locally, including reports from older JARs."""
+    diagnostics = report["diagnostics"]
+    if not isinstance(diagnostics, list):
+        raise ValueError("Invalid diagnostics")
+    counts = collections.Counter()
+    origins = collections.Counter()
+    related = collections.defaultdict(set)
+    for item in diagnostics:
+        severity = item.get("severity")
+        if severity not in ("error", "warning"):
+            raise ValueError("Invalid severity")
+        code = diagnostic_code(item) or "unclassified"
+        counts[severity, code] += 1
+        if code == "TSP210-01":
+            reason = (item.get("unknown-origin") or {}).get("reason")
+            origins[reason if reason in ORIGIN_REASONS else "unclassified"] += 1
+        if item.get("range") and item.get("file"):
+            site = (item["file"], json.dumps(item["range"], sort_keys=True))
+            for note in item.get("related", []):
+                if note.get("range"):
+                    key = (note.get("file") or item["file"], note["range"],
+                           note.get("message"), note.get("schema-pointer"))
+                    related[severity, code, json.dumps(key, sort_keys=True)].add(site)
+    groups = collections.defaultdict(list)
+    for (level, code, _), sites in related.items():
+        if len(sites) > 1:
+            groups[level, code].append(len(sites))
+    coverage = report.get("source-coverage") or {}
+    status = coverage.get("status")
+    files = coverage.get("files")
+    return dict(source_coverage=dict(status=status if status in ("complete", "empty", "partial") else "unknown",
+                                     files_read=len(files) if isinstance(files, list) else None),
+                source_kind_counts=source_kind_counts(diagnostics),
+                diagnostics=len(diagnostics),
+                by_code=[dict(severity=level, code=code, count=n)
+                         for (level, code), n in sorted(counts.items())],
+                unchecked_by_origin=dict(origins),
+                shared_notes=[dict(severity=level, code=code, groups=len(sizes),
+                                   largest_group_sites=max(sizes))
+                              for (level, code), sizes in sorted(groups.items())])
+
+
 def diagnostic_inventory(diagnostics):
     """Local multisets keep repeated diagnostics at one site distinct."""
     def digest(value):
@@ -211,7 +266,9 @@ def run(java, jar, flags, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("jar", type=Path)
+    parser.add_argument("jar", nargs="?", type=Path)
+    parser.add_argument("--summarize-report", type=Path, metavar="REPORT.json",
+                        help="Print aggregate counts from a saved check --json report without running Java")
     parser.add_argument("source", nargs="?", default="src")
     parser.add_argument("--candidate", type=Path, help="Compare two JARs instead of toggling the JIT flag")
     parser.add_argument("--config")
@@ -220,6 +277,18 @@ def main():
                         help="Include aggregate phase timings from both JARs")
     parser.add_argument("--heap", default="8g", type=lambda s: s.lower())
     args = parser.parse_args()
+    if args.summarize_report is not None:
+        if args.jar or args.candidate or args.config or args.strict_nil or args.extended_diagnostics:
+            parser.error("--summarize-report takes only a saved report")
+        try:
+            with args.summarize_report.open(encoding="utf-8") as stream:
+                result = saved_summary(json.load(stream))
+        except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+            sys.exit("Cannot summarize report. Check the local check --json output.")
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    if args.jar is None:
+        parser.error("provide a JAR or --summarize-report REPORT.json")
     if not re.fullmatch("[1-9][0-9]*[mg]", args.heap) or not (sys.platform.startswith("linux") or sys.platform == "darwin"):
         parser.error("Requires macOS or Linux and --heap like 8g or 512m")
     java = str(Path(os.environ["JAVA_HOME"]) / "bin/java") if os.getenv("JAVA_HOME") else "java"

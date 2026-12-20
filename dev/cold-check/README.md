@@ -17,9 +17,31 @@ The optional [project configuration](metabase-project.edn) checks arguments
 to the JVM translation macros `tru` and `trs` and treats their results as
 strings. It does not validate format placeholders. It also declares
 `metabase.util.performance/some` as a selector in Malli class predicates
-and uses the Toucan2 JDBC update-count contracts. Verify these assumptions
+and treats the two- and three-argument forms of
+`metabase.util.malli/with-api-error-message` as preserving the schema in
+their first argument. It also uses the Toucan2 JDBC update-count contracts. Verify these assumptions
 before using the file with other revisions. The benchmark configuration
 in `metabase.edn` stays separate so previous measurements remain comparable.
+
+## Summarizing a saved private report
+
+Run this locally with Python 3.9+ if you already have a `check --json` report.
+This mode works without a JDK or access to the original project.
+
+```sh
+python3 dev/cold-check/private_check.py --summarize-report report.json > summary.json
+```
+
+Review `summary.json` before sharing it. Keep the original report local.
+The summary contains source coverage, counts by source kind, severity and
+code, and a breakdown of TSP210-01 by known origin categories. Unrecognized
+origin labels fall into `unclassified`. For each code and severity,
+`shared_notes` counts notes shared by multiple distinct source ranges
+and shows the size of the largest group. A diagnostic can belong to more
+than one group. The script rebuilds these groups locally from related
+locations, including on older reports. Paths, messages, symbols, IDs and
+content hashes stay out of the summary. Exit 0 means the conversion succeeded
+even if the report contains type errors.
 
 ## Profiling a private project
 

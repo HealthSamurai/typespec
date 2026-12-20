@@ -14493,6 +14493,21 @@
                         ". Call the predicate in the assertion")
                    (or (predicate-call-fix ctx test message) {})))))))
 
+(defn- check-assertion-shape! [ctx test message]
+  (if (= :sym (:op test))
+    (check-bare-predicate! ctx test message)
+    (when (and (= :list (:op test)) (= 2 (count (:children test)))
+               (not (:synthetic test)) (not (:guards-disabled? ctx)))
+      (let [head (first (:children test))
+            op (guard-symbol ctx head)]
+        (when (and (#{'clojure.core/= 'clojure.core/not= 'clojure.core/==
+                      'clojure.core/< 'clojure.core/<= 'clojure.core/> 'clojure.core/>=} op)
+                   (stable-collection-callable? ctx op))
+          (report! ctx test "TSP8002"
+                   (str (:val head) " with one argument always returns " (not= op 'clojure.core/not=)
+                        (when message ". The second argument to the assertion is the failure message")
+                        ". Put both values inside the comparison")))))))
+
 (defn- check-test-assertion [ctx assertion]
   (let [[operator exception & args] (:children assertion)
         dispatch (:val operator)]
@@ -14507,7 +14522,7 @@
 (defmethod special 'clojure.test/is [ctx node _]
   (let [[assertion & messages] (args-of node)
         ctx (assoc ctx ::test-code true)]
-    (when-not (next messages) (check-bare-predicate! ctx assertion (first messages)))
+    (when-not (next messages) (check-assertion-shape! ctx assertion (first messages)))
     (check-test-assertion ctx assertion)
     (run! #(infer ctx %) messages)
     ;; is catches assertion failures and execution continues with the next test.
@@ -15056,7 +15071,7 @@
 
         :else
         (let [[success failure] (condition-contexts ctx test)]
-          (check-bare-predicate! ctx test message)
+          (check-assertion-shape! ctx test message)
           (when (and message failure)
             (infer failure message))
           (when (and (= :enabled mode) success)
@@ -28789,9 +28804,9 @@
 
 (defn- check-body-preconditions [ctx params pre facts tests post]
   (when (and (or pre post) (not= :disabled (get-in ctx [:opts :assert-mode])))
-    (doseq [test tests] (check-bare-predicate! ctx test nil))
+    (doseq [test tests] (check-assertion-shape! ctx test nil))
     (when (#{:vector :list} (:op post))
-      (doseq [test (:children post)] (check-bare-predicate! ctx test nil))))
+      (doseq [test (:children post)] (check-assertion-shape! ctx test nil))))
   (when (env/malformed-precondition? pre)
     (report! ctx pre "TSP114-04" ":pre must be a sequence of assertions or nil"))
   (let [level (get-in ctx [:opts :levels 'TSP114-03])]

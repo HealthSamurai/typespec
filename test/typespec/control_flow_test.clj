@@ -3210,3 +3210,23 @@
     (is (= [3 4 5 6 15] (mapv (comp :row :pos) issues)) (pr-str issues))
     (is (every? #(= "TSP420-06" (:code %)) issues))
     (is (= 2 (get-in issues [0 :related 0 :pos :row])))))
+
+(deftest unary-comparisons-in-assertions
+  (let [source "(ns flow (:require [clojure.test :as t]))
+(defn checks [x y]
+  (assert (= x) y)
+  (t/is (clojure.core/not= x))
+  (assert (<= x))
+  (assert (= x y))
+  (let [= (fn [a] a)] (assert (= x)))
+  (with-redefs [< (fn [a] a)] (assert (< x)))
+  (= x))
+(defn guarded [x] {:pre [(== x)] :post [(> %)]} x)"
+        flagged (fn [opts] (filterv #(= "TSP8002" (:code %)) (:diagnostics (checked source opts))))
+        issues (flagged {})]
+    (is (= [3 4 5 10 10] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [4] (mapv (comp :row :pos) (flagged {:assert-mode :disabled}))))
+    (is (re-find #"message" (or (:message (first issues)) "")))
+    (is (re-find #"false" (or (:message (second issues)) ""))))
+  (is (every? true? (map #(% 3) [= == < > <= >=])))
+  (is (false? (not= 3))))

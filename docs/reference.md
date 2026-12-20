@@ -649,6 +649,11 @@ When the message is a local variable, the suggested edit wraps both symbols
 in parentheses. It requires review because the change activates the check.
 With assertions disabled, the check still applies to `clojure.test/is`.
 
+The same diagnostic checks single-argument comparisons. In
+`(is (= expected) actual)`, the comparison always returns true and
+`actual` supplies the failure message. Write `(is (= expected actual))`.
+With one argument, `not=` returns false and `==`, `<`, `<=`, `>` and `>=` return true.
+
 Set `:assert-mode :enabled` when the application compiles standard `assert` calls with `*assert* true`. Their successful paths then refine subsequent expressions. Set `:assert-mode :disabled` when the compiler elides assertions. The default checks the expressions inside `assert` and makes no assumption about whether assertion failure can terminate control flow. [Control flow](../features/F420-control-flow.md)
 
 With `:baseline` configured, `check --json` reports the CI result in
@@ -1422,7 +1427,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP721-01` | the root of a declared Var may be unbound at this read |
 | `TSP722-01` | incompatible spec declarations share a name across files |
 | `TSP8001` | `case` or `condp` is not exhaustive. For `case`, look for a related binding or source function behind the missing value. |
-| `TSP8002` | an assertion tests the predicate function itself and always passes |
+| `TSP8002` | an assertion tests a predicate function itself or compares a single value |
 | `TSP8003` | duplicate `case` constant, including a repeated member of a group. A related note points to its first occurrence. |
 | `TSP9001` | form is not a type |
 | `TSP9002` | warning: a spec the checker cannot read (a custom predicate), treated as `t/unknown` |

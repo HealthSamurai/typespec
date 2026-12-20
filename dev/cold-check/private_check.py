@@ -154,6 +154,28 @@ ACCUMULATOR_NOTES = {
 }
 
 
+def shared_dependencies(located):
+    """Group qualified external calls across locations without exporting names."""
+    sites = collections.defaultdict(collections.Counter)
+    for (reason, symbol, location), count in located.items():
+        if not isinstance(symbol, str) or symbol.find("/") <= 0:
+            continue
+        if reason in ("missing-extern", "missing-extern-var"):
+            kind = "external-declaration"
+        elif reason == "unsupported-macro":
+            kind = "unsupported-macro"
+        else:
+            continue
+        sites[kind, symbol][location] += count
+    groups = collections.defaultdict(list)
+    for (kind, _), counts in sites.items():
+        if len(counts) > 1:
+            groups[kind].append((sum(counts.values()), len(counts)))
+    return [dict(kind=kind, symbols=len(entries), diagnostics=sum(n for n, _ in entries),
+                 largest_group=max(n for n, _ in entries), max_locations=max(k for _, k in entries))
+            for kind, entries in sorted(groups.items())]
+
+
 def saved_summary(report):
     """Reconstruct shared notes locally, including reports from older JARs."""
     diagnostics = report["diagnostics"]
@@ -177,8 +199,8 @@ def saved_summary(report):
             label = reason if reason in ORIGIN_REASONS else "unclassified"
             origins[label] += 1
             if origin.get("file") and origin.get("range") and reason in ORIGIN_REASONS:
-                key = (origin["file"], origin["range"], origin.get("symbol"))
-                located[label, json.dumps(key, sort_keys=True)] += 1
+                location = json.dumps((origin["file"], origin["range"]), sort_keys=True)
+                located[label, origin.get("symbol"), location] += 1
             labels = {r if r in UNCHECKED_REASONS else "unclassified" for r in item.get("reasons", [])}
             reasons.update(labels or {"unclassified"})
             if "accumulator" in labels:
@@ -197,7 +219,7 @@ def saved_summary(report):
         if len(sites) > 1:
             groups[level, code].append(len(sites))
     repeated = collections.defaultdict(list)
-    for (reason, _), count in located.items():
+    for (reason, _, _), count in located.items():
         if count > 1:
             repeated[reason].append(count)
     coverage = report.get("source-coverage") or {}
@@ -210,6 +232,7 @@ def saved_summary(report):
                 by_code=[dict(severity=level, code=code, count=n)
                          for (level, code), n in sorted(counts.items())],
                 unchecked_by_origin=dict(origins),
+                shared_dependencies=shared_dependencies(located),
                 shared_origins=[dict(reason=reason, groups=len(sizes), diagnostics=sum(sizes),
                                      largest_group=max(sizes))
                                 for reason, sizes in sorted(repeated.items())],

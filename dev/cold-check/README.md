@@ -48,6 +48,13 @@ and the largest group size are exported. To inspect a group locally, find
 its location in the original report's `unknown-summary.origins` and run
 `typespec check --related FILE:LINE:COLUMN` on the same project.
 
+The `shared_dependencies` list groups missing external declarations and
+unsupported macros by qualified symbol across at least two distinct origin
+locations. A direct external call and a reference to the same external var
+count together. Each category gives the number of symbols and warnings, the
+most warnings for one symbol and the most locations for one symbol. The two
+maxima can refer to different symbols. Names and locations stay local.
+
 For each code and severity,
 `shared_notes` counts notes shared by multiple distinct source ranges
 and shows the size of the largest group. A diagnostic can belong to more

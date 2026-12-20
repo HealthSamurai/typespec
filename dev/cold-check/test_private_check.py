@@ -43,6 +43,23 @@ class SavedReportTest(unittest.TestCase):
             dict(reason="unresolved-java", groups=1, diagnostics=2, largest_group=2)])
         self.assertNotIn("secret", json.dumps(summary))
 
+    def test_shared_external_dependencies_require_distinct_sites_and_qualified_symbols(self):
+        def issue(symbol, row, reason="missing-extern"):
+            origin = {"symbol": symbol, "file": "secret.clj", "range": {"start": [row, 1]},
+                      "reason": reason}
+            return {"code": "TSP210-01", "severity": "warning", "unknown-origin": origin}
+
+        items = [issue("secret/load", 1), issue("secret/load", 1),
+                 issue("secret/load", 2, "missing-extern-var"), issue("secret/other", 3),
+                 issue("secret/other", 3), issue("secret/load", 4, "untyped-parameter")]
+        items += [issue(sym, row, "unsupported-macro") for row in (1, 2)
+                  for sym in ("secret/run", "secret", None)]
+        summary = saved_summary({"diagnostics": items})
+        self.assertEqual(summary["shared_dependencies"], [
+            dict(kind="external-declaration", symbols=1, diagnostics=3, largest_group=3, max_locations=2),
+            dict(kind="unsupported-macro", symbols=1, diagnostics=2, largest_group=2, max_locations=2)])
+        self.assertNotIn("secret", json.dumps(summary))
+
     def test_unchecked_reasons_and_reducer_details_never_copy_free_text(self):
         issue = {"severity": "warning", "code": "TSP210-01", "reasons": ["accumulator"]}
         unknown = "the reducer's return type could not be established"

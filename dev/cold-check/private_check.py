@@ -168,7 +168,8 @@ def diagnostic_code(item):
 
 # Only stable checker labels may leave the process. In particular, do not
 # forward the per-project keys from unknown-summary or arbitrary note text.
-ARGUMENT_REASONS = frozenset({"parameter-hint", "malli-instance", "malli-regex"})
+ARGUMENT_REASONS = frozenset({"parameter-hint", "malli-instance", "malli-regex",
+                              "nullable-element", "collection-element"})
 ARITY_REASONS = frozenset({"empty-input", "possibly-empty-input", "callback-arity"})
 NULLABLE_REASONS = frozenset({"optional-key", "parse-failure", "missing-extern", "stored-nil", "nullable-default",
                               "exception-message", "search-miss", "untyped-parameter", "keyword-conversion",

@@ -1220,6 +1220,51 @@
         actual))
     (or (callback-var-type ctx node actual expected) actual)))
 
+(defn- element-mismatch-note [ctx node items index value element nullable?]
+  (let [env (:env ctx)
+        nested (when (and (not nullable?) (= :map (:t (t/resolve-t env value)))
+                          (= :map (:t (t/resolve-t env element))))
+                 (t/structural-mismatch-path env value element nil))
+        child (when (and (some? index) (= :vector (:op node)) (not (:synthetic node))
+                         (= (count items) (count (:children node))))
+                (at-type-path (get (:children node) index) (:path nested)))
+        site (or (when (and (:pos child) (not (:synthetic child)))
+                   {:pos (:pos child) :file (get-in ctx [:file :file])})
+                 (source-call-site ctx node)
+                 (when (= :sym (:op node))
+                   (first (:related (local-value-details ctx (:val node) nil))))
+                 {:pos (:pos node) :file (get-in ctx [:file :file])})
+        label (if (some? index) (str "element " index) "collection element")]
+    (when (:pos site)
+      (assoc site :message
+             (cond
+               (contains? nested :missing-key)
+               (str label " does not guarantee required path " (pr-str (:path nested)))
+               nested (str label " " (second (nested-type-problem ctx "TSP2345" nested)))
+               nullable? (str label " may be nil, expected " (show-ref ctx element))
+               :else (str label " has type " (show-ref ctx value) ", expected " (show-ref ctx element)))))))
+
+(defn- collection-element-details [ctx node actual expected]
+  (let [env (:env ctx)
+        [source & others] (t/members env actual)]
+    (when (and (nil? others) (= :coll (:t source)))
+      (let [[target & more] (remove #(= :nil (:t %)) (t/members env expected))]
+        ;; Relax only the element contract. A wrong kind or count still fails.
+        (when (and (nil? more) (= :coll (:t target)) (:of target) (not (:items target))
+                   (= :proved (:status (t/sub-result env source (assoc target :of t/any)))))
+          (let [element (:of target)
+                optional (t/union element t/nil-t)
+                nullable? (= :proved (:status (t/sub-result env source (assoc target :of optional))))
+                contract (if nullable? element optional)
+                items (:items source)
+                mismatch (fn [item] (= :mismatch (:status (t/sub-result env item contract))))
+                index (first (keep-indexed (fn [i item] (when (mismatch item) i)) items))
+                value (if items (get items index) (:of source))]
+            (when (and value (or (some? index) (mismatch value)))
+              (let [note (element-mismatch-note ctx node items index value element nullable?)]
+                (cond-> {:reasons #{(if nullable? :nullable-element :collection-element)}}
+                  note (assoc :related [note]))))))))))
+
 (defn- raw-problems*
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
   [ctx node actual expected]
@@ -1269,7 +1314,8 @@
               [mismatch origin] (when-not entry (union-mismatch ctx node actual expected))
               details (if note (update origin :related #(into [note] %)) origin)
               reason (some #(get (meta %) ::macros/argument-reason) (:related details))
-              details (cond-> details reason (assoc :reasons #{reason}))]
+              details (cond-> details reason (assoc :reasons #{reason}))
+              details (or details (collection-element-details ctx node actual expected))]
           [(cond-> ["TSP2345" (or entry mismatch
                                   (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected)))]
              (seq details) (conj details))])))))

@@ -1906,3 +1906,51 @@
             [16 "TSP330-01"] [19 "TSP330-01"] [20 "TSP330-01"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))))
+
+(deftest collection-argument-errors-isolate-element-contracts
+  (let [source "(sp/def ::names (sp/coll-of string? :kind sequential?))
+(sp/fdef names :args (sp/cat :xs ::names))
+(defn names [xs] xs)
+(names [\"ok\" nil])
+(names [\"ok\" nil 12])
+(names #{\"ok\" nil})
+(sp/fdef read-names :args (sp/cat) :ret (sp/coll-of (sp/nilable string?) :kind vector?))
+(defn read-names [] [])
+(names (read-names))
+(let [xs (read-names)] (names xs))
+(sp/fdef pair :args (sp/cat :xs (sp/coll-of string? :kind vector? :count 2)))
+(defn pair [xs] xs)
+(pair [nil])
+(names [\"ok\"])"
+        ds (:diagnostics (checked source))
+        rows (into {} (map (juxt (comp :row :pos) identity)) ds)]
+    (is (= [5 6 7 10 11 14] (sort (keys rows))) (pr-str ds))
+    (is (= [#{:nullable-element} #{:collection-element} nil #{:nullable-element} #{:nullable-element} nil]
+           (mapv #(get-in rows [% :reasons]) [5 6 7 10 11 14])))
+    (is (= "TSP330-01" (:code (rows 14))))
+    (is (some #(= 14 (get-in % [:pos :col])) (:related (rows 5))))
+    (is (some #(= 18 (get-in % [:pos :col])) (:related (rows 6))))
+    (is (some #(= 9 (get-in % [:pos :row])) (:related (rows 10))))
+    (is (some #(str/includes? (:message %) "element may be nil") (:related (rows 11))))))
+
+(deftest collection-argument-errors-point-to-nested-fields
+  (let [ds (:diagnostics (checked "(sp/def ::id int?)
+(sp/def ::user (sp/keys :req-un [::id]))
+(sp/fdef store :args (sp/cat :users (sp/coll-of ::user :kind vector?)))
+(defn store [users] users)
+(store [{:id 1} {:id \"bad\"}])"))
+        note (first (:related (first ds)))]
+    (is (= ["TSP2345"] (mapv :code ds)) (pr-str ds))
+    (is (= #{:collection-element} (:reasons (first ds))))
+    (is (= 22 (get-in note [:pos :col])) (pr-str note))
+    (is (str/includes? (str (:message note)) "element 1 at [:id]"))))
+
+(deftest collection-argument-errors-distinguish-optional-keys-from-absent-values
+  (let [ds (:diagnostics (checked "(sp/def ::id int?)
+(sp/fdef store :args (sp/cat :users (sp/coll-of (sp/keys :req-un [::id]))))
+(defn store [users] users)
+(sp/fdef save :args (sp/cat :users (sp/coll-of (sp/keys :opt-un [::id]))))
+(defn save [users] (store users))"))]
+    (is (= ["TSP2345"] (mapv :code ds)))
+    (is (= "collection element does not guarantee required path [:id]"
+           (get-in ds [0 :related 0 :message])))))

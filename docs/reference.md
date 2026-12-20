@@ -855,6 +855,14 @@ selected arity. For example, `0.1` is a Double and conflicts with
 `^Float` even though Clojure's `float?` accepts both. Review the signature
 and any Java calls before deciding whether to convert a value.
 
+Use `--code TSP2345 --reason nullable-element` when a collection would
+match if its elements could be nil. For a collection of strings this
+includes `["ok" nil]`. Use `--reason collection-element` for incompatible
+non-nil elements such as `12` in `["ok" nil 12]`. A related location
+points to an example in a literal vector or to the source of the
+collection when available. The original diagnostic stays on the argument.
+These filters require a compatible collection kind and size.
+
 Use `--code TSP2554 --reason callback-arity` to find calls and function
 arguments that disagree with a Malli callback schema. For example,
 `[:=> [:cat :any] :int]` requires one argument. If the parameter is

@@ -12,11 +12,13 @@ class SavedReportTest(unittest.TestCase):
         issue = dict(code="TSP2345", severity="error", file="private.clj")
         call = dict(issue, code="TSP2554")
         summary = saved_summary({"diagnostics": [
+            dict(issue, reasons=["nullable-element"]), dict(issue, reasons=["collection-element"]),
             dict(issue, reasons=["parameter-hint"]), dict(issue, reasons=["malli-instance"]),
             dict(issue, reasons=["malli-regex"]), dict(issue, reasons=["private"]), issue,
             dict(call, reasons=["callback-arity"]), dict(call, reasons=["possibly-empty-input"]),
             dict(call, reasons=["empty-input"]), dict(call, reasons=["private"])]})
         self.assertEqual(summary["argument_by_reason"], {"parameter-hint": 1, "malli-regex": 1,
+                                                         "nullable-element": 1, "collection-element": 1,
                                                          "malli-instance": 1, "unclassified": 2})
         self.assertEqual(summary["arity_by_reason"], {"callback-arity": 1, "empty-input": 1,
                                                       "possibly-empty-input": 1, "unclassified": 1})

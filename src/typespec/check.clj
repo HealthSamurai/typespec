@@ -31378,6 +31378,12 @@
         files (cond->> source-files
                 (true? (:brands opts)) (mapv #(assoc % :brands true))
                 (seq validations) (mapv #(assoc % :validated-specs validations)))
+        wrappers (get opts :malli-schema-wrappers {})
+        valid-wrappers? (and (map? wrappers)
+                             (every? (fn [[sym arities]]
+                                       (and (qualified-symbol? sym) (set? arities)
+                                            (seq arities) (every? pos-int? arities)))
+                                     wrappers))
         instance-selectors (get opts :malli-instance-selectors #{})
         valid-selectors? (and (set? instance-selectors) (every? qualified-symbol? instance-selectors))
         configured (:macro-contracts opts)
@@ -31392,7 +31398,8 @@
                                (merge lint-declarations (when (map? configured) configured))
                                configured)
         {:keys [files malli-registries]} (macros/prepare-files files definition-contracts
-                                                             (when valid-selectors? instance-selectors))
+                                                             (when valid-selectors? instance-selectors)
+                                                             (when valid-wrappers? wrappers))
         _ (timings/elapsed! :macro-preparation prepare-start)
         env-start (timings/start)
         [env0 env-diags] (env/build files (:extern-contracts opts)
@@ -31423,6 +31430,9 @@
         env-diags (concat (::reader-diagnostics opts) env-diags (:diagnostics compiled) (::lint-as-diagnostics opts) (:diagnostics lint-as)
                           (map (fn [message] {:code "TSP9004" :file "typespec.edn" :pos externs/position
                                               :message message}) (:issues java-returns))
+                          (when-not valid-wrappers?
+                            [{:code "TSP9004" :file "typespec.edn" :pos externs/position
+                              :message ":malli-schema-wrappers must map qualified symbols to nonempty sets of positive arities"}])
                           (when-not valid-selectors?
                             [{:code "TSP9004" :file "typespec.edn" :pos externs/position
                               :message ":malli-instance-selectors must be a set of qualified symbols"}]))

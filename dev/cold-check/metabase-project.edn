@@ -1,4 +1,5 @@
 {:malli-instance-selectors #{metabase.util.performance/some}
+ :malli-schema-wrappers {metabase.util.malli/with-api-error-message #{2 3}}
  :extern-resources ["typespec/externs/toucan2.edn"]
  :macro-contracts
  {metabase.util.malli/defn {:shape :malli-defn :read-schemas? true :registry-def metabase.util.malli.registry/def}

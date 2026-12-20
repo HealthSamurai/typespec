@@ -600,11 +600,23 @@
   [file]
   (assoc (env/type-ctx file nil)
          ::source-file (:file file)
+         ::schema-wrappers (::schema-wrappers file)
          :locals (:locals file)
          ::unstable-enum-operators (::unstable-enum-operators file)
          ::unstable-map-utilities (::unstable-map-utilities file)
          ::instance-schema-builders (::instance-schema-builders file)
          ::literal-schema-vars (::literal-schema-vars file)))
+
+(defn- wrapped-schema [context node]
+  ;; These are explicit project contracts. Only read the first argument,
+  ;; never evaluate the wrapper or its other arguments.
+  (when (and (seq (::schema-wrappers context)) (= :list (:op node))
+             (empty? (:directives node)) (not (env/tag-node node)))
+    (let [[head schema] (:children node)]
+      (when (and (= :sym (:op head)) (empty? (:directives head)) (not (env/tag-node head))
+                 (contains? (get (::schema-wrappers context) (source-schema-symbol context (:val head)))
+                            (dec (count (:children node)))))
+        schema))))
 
 (defn- instance-schema-call [context node]
   (when (seq (::instance-schema-builders context))
@@ -729,7 +741,9 @@
                                (when-let [key (source-schema-symbol context (:val node))]
                                  (read-named key seen depth)))
                       :regex malli-regex-contract
-                      :list (or (malli-literal-enum context node) (instance-schema-call context node)
+                      :list (or (when-let [schema (wrapped-schema context node)]
+                                  (read-schema context schema seen (inc depth)))
+                                (malli-literal-enum context node) (instance-schema-call context node)
                                 (malli-map-utility context #(read-schema context % seen (inc depth)) node))
                       :vector (let [read-child #(read-schema context % seen (inc depth))
                                     map-schema? #(when (pos? @shallow-budget)
@@ -1276,6 +1290,8 @@
                           [initializer #{}])]
       (when (and (empty? (:directives node)) (not (env/tag-node node))
                  (or (#{:kw :regex :sym} (:op node))
+                     (and (= :list (:op node)) (seq (::schema-wrappers file))
+                          (wrapped-schema (assoc (malli-type-context file) :locals locals) node))
                      (seq (literal-map-keys node))
                      (and (= :num (:op node)) (integer? (:val node)))
                      (and (#{:vector :set} (:op node))
@@ -1352,7 +1368,7 @@
 
 (defn prepare-files
   "Normalize top-level declarations and index source Malli schemas before building the Var index."
-  [files config selectors]
+  [files config selectors & [wrappers]]
   (let [definitions (when (map? config)
                       (into {} (filter (fn [[sym contract]]
                                          (and (qualified-symbol? sym)
@@ -1373,6 +1389,9 @@
                     (mapv #(update % :defined-symbols (fnil into #{}) (get defined-names (:ns %))) files)
                     files)
             namespace-env (when defined-names (env/namespace-vars files #{}))
+            wrappers (when (and read-schemas? (seq wrappers))
+                       (into {} (remove #(mutable-source-var? namespace-env (key %))) wrappers))
+            files (if (seq wrappers) (mapv #(assoc % ::schema-wrappers wrappers) files) files)
             files (if read-settings?
                     (let [operators (stable-integer-setting-operators namespace-env)]
                       (mapv #(assoc % ::integer-setting-operators operators) files))

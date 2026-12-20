@@ -3890,3 +3890,36 @@ api/delayed")
     (is (= ["TSP2322"] (mapv :code ds)) (pr-str ds))
     (is (= [:body] (:type-path (first ds))) (pr-str ds))
     (is (re-find #"does not guarantee required key :id" (:message (first ds))))))
+
+(deftest schema-wrappers-preserve-only-configured-malli-contracts
+  (let [helpers (parse/parse-string "helpers.clj" "(ns helpers)
+(defn describe ([schema _] schema) ([schema _ _] schema) ([schema] :any))")
+        types (parse/parse-string "types.clj" "(ns types (:require [helpers :as h]))
+(def Name (h/describe [:string {:min 1}] \"name\"))
+(def Other (h/describe :int))
+(def Shadow (let [describe (constantly :any)] (describe :int \"ignored\")))
+(def Loop (h/describe Loop \"recursive\"))")
+        source (parse/parse-string "client.clj" "(ns client (:require [helpers :as h] [types :as t] [malli.experimental :as m]))
+(m/defn label [v :- t/Name] v)
+(m/defn inline [v :- (h/describe (h/describe :int \"x\") \"n\" \"y\")] v)
+(m/defn other [v :- t/Other] v)
+(m/defn shadow [v :- t/Shadow] v)
+(label 12)
+(label \"ok\")
+(inline :oops)
+(other :unknown)
+(shadow :unknown)
+(m/defn recursive [v :- t/Loop] v)
+(recursive 1)")
+        override (parse/parse-string "override.clj" "(ns override (:require [helpers :as h]))
+(alter-var-root #'h/describe (constantly (constantly :any)))")
+        files [source types helpers]
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        configured (assoc opts :malli-schema-wrappers '{helpers/describe #{2 3}})
+        errors (fn [files opts] (filterv #(= :error (:severity %)) (:diagnostics (check/check-files files opts))))]
+    (is (empty? (errors files opts)))
+    (is (= [[6 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) (errors files configured))) (pr-str (errors files configured)))
+    (is (empty? (errors (conj files override) configured)))
+    (doseq [bad ['{describe #{2}} '{helpers/describe #{0}} '{helpers/describe #{}} ['helpers/describe]]]
+      (is (= ["TSP9004"] (mapv :code (errors files (assoc opts :malli-schema-wrappers bad))))))))

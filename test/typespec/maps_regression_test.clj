@@ -4137,3 +4137,18 @@
     (doseq [strict? [false true]]
       (let [ds (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
         (is (= [12 14 16 18] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))))
+
+(deftest sequential-path-writes-explain-the-associative-requirement
+  (let [file (parse/parse-string "grid.clj" "(ns grid (:require [clojure.spec.alpha :as s]))
+(defn write-cell {:t/sig '[(s/coll-of int? :kind sequential?) :-> any?]} [xs]
+  (assoc-in xs [0] 1))
+(defn update-cell {:t/sig '[(s/coll-of int? :kind sequential?) :-> any?]} [xs]
+  (update-in {:row xs} [:row 0] inc))
+(assoc-in [[0]] [0 0] 1)")
+        issues (filterv #(= "TSP2339" (:code %)) (:diagnostics (check/check-files [file] {})))]
+    (is (= [3 5] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (re-find #"path index 0" (or (:message (first issues)) "")))
+    (is (re-find #"path index 1" (or (:message (second issues)) "")))
+    (is (every? #(re-find #"sequential\?.*list.*vector" (:message %)) issues)))
+  (is (= [[1]] (assoc-in [[0]] [0 0] 1)))
+  (is (thrown? ClassCastException (assoc-in '((0)) [0 0] 1))))

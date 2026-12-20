@@ -2319,3 +2319,16 @@
     (is (= [["TSP8001" "client.clj" 2] ["TSP8001" "domain.clj" 2]
             ["TSP2678" "client.clj" 5] ["TSP8001" "client.clj" 8]]
            rows) (pr-str diagnostics))))
+
+(deftest case-diagnostics-locate-the-dispatch-field
+  (let [file (parse/parse-string "events.clj" "(ns events (:require [clojure.spec.alpha :as s]))
+(s/def ::kind #{:read :write})
+(s/def ::event (s/keys :req-un [::kind]))
+(defn handle {:t/sig '[::event :-> any?]} [e]
+  (case (keyword (:kind e)) :read 1))
+(defn direct {:t/sig '[::event :-> any?]} [e]
+  (case (:kind e) :read 1 :write 2 :never 3))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= ["TSP8001" "TSP2678"] (mapv :code issues)) (pr-str issues))
+    (is (= [4 6] (mapv #(get-in % [:related 0 :pos :row]) issues)))
+    (is (every? #(re-find #":kind" (or (get-in % [:related 0 :message]) "")) issues))))

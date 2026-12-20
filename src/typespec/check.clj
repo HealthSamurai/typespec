@@ -15187,14 +15187,21 @@
 
 (defn- case-dispatch-details [ctx test]
   (when-not (:synthetic test)
-    (if-let [local (plain-local ctx test)]
-      (let [id (get-in ctx [:binding-ids local])]
-        (if (instance? DeclaredBinding id)
-          {:related [{:file (get-in ctx [:file :file]) :pos (.-pos ^DeclaredBinding id)
-                      :message "case input bound here"}]}
-          (local-union-details ctx test)))
-      (when-let [site (source-call-site ctx test)]
-        {:related [site]}))))
+    (let [direct (plain-local ctx test)
+          subject (when-not direct
+                    (or (stable-path ctx test) (keyword-dispatch-subject ctx test)))
+          path (:path subject)
+          local (or direct (when (and (seq path) (every? keyword? path)) (:local subject)))]
+      (if local
+        (let [id (get-in ctx [:binding-ids local])]
+          (if (instance? DeclaredBinding id)
+            {:related [{:file (get-in ctx [:file :file]) :pos (.-pos ^DeclaredBinding id)
+                        :message (if (seq path)
+                                   (str "case reads " (pr-str path) " from this binding")
+                                   "case input bound here")}]}
+            (local-union-details ctx {:op :sym :val local})))
+        (when-let [site (source-call-site ctx test)]
+          {:related [site]})))))
 
 (defn- report-impossible-case-labels! [ctx test type labels members]
   (doseq [label labels :when (not (some #(= (:val label) (:val %)) members))]
@@ -17152,7 +17159,12 @@
                                  (and unresolved-key? (vector-member? member))
                                  (= (t/prim :map) (t/strip member))) [unchecked]
                              :else
-                             (do (report! ctx key "TSP2339" (str "cannot write " (or k (t/show key-type)) " into " (t/show member)))
+                             (do (report! ctx key "TSP2339"
+                                          (if (and (= :coll (:t member)) (= :sequential (:kind member)))
+                                            (str "path index "
+                                                 (- (count keys) (count more) 1)
+                                                 " requires an associative target. sequential? allows lists. Use a vector for indexed writes")
+                                            (str "cannot write " (or k (t/show key-type)) " into " (t/show member))))
                                  [])))
                         members)))))]
       (walk root keys))))

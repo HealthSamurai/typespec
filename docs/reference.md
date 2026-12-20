@@ -1333,7 +1333,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP231-01` | invalid or unresolved generic upper bound |
 | `TSP232-01` | invalid associated type, receiver, slot, or method declaration |
 | `TSP2322` | value is not assignable to the declared type (also: hint contradicts the type) |
-| `TSP2339` | key does not exist on the type |
+| `TSP2339` | missing key or unsupported path write. For `assoc-in` and `update-in`, a zero-based path index identifies the step where `sequential?` still permits a list. |
 | `TSP2345` | argument is not assignable to the parameter |
 | `TSP2353` | unknown key in a map literal |
 | `TSP2531` | value may be nil |

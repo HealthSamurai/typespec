@@ -4,6 +4,16 @@ Start at [`check-files`](../src/typespec/check.clj). It accepts parsed files
 and options. [`modules.clj`](../src/typespec/check/modules.clj) lists the
 rule files in evaluation order.
 
+## Follow a project check
+
+| Stage | Responsibility |
+|---|---|
+| [Preparation](../src/typespec/check/project/preparation.clj) | Expand source forms, build declarations, validate guards and select bodies. Dependency files supply declarations even when their bodies are excluded. |
+| [Analysis](../src/typespec/check.clj) | Bind the per-check observations and counters. Each invocation starts with its own return cache. |
+| [Body checks](../src/typespec/check/project/bodies.clj) | Select parallel or sequential execution, apply namespace strictness and reuse cached results. |
+| [File analysis](../src/typespec/check/project/file_analysis.clj) | Walk forms in source order, prepare editor queries and publish worker results. |
+| [Results](../src/typespec/check/project/results.clj) | Combine diagnostics, apply ignores and assemble coverage, editor and CLI output. |
+
 ## Follow one expression
 
 For `(if (some? x) (inc x) 0)`, follow these calls.

@@ -81,4 +81,7 @@
    "check/project/directives"
    "check/project/expression_inference"
    "check/project/private_inputs"
-   "check/project/file_analysis"])
+   "check/project/file_analysis"
+   "check/project/preparation"
+   "check/project/bodies"
+   "check/project/results"])

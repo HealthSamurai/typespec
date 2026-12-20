@@ -15635,8 +15635,9 @@
   (or (= :nil t)
       (and (= :lit t)
            (or (ident? val) (string? val) (boolean? val)
-               ;; Hash-based case can distinguish equal numbers by JVM representation.
-               (and int-mode? (case-int? val))))))
+               ;; In hash mode nonnegative int-sized keys have the same
+               ;; hashCode across integer boxes. Long -1 and Integer -1 do not.
+               (and (case-int? val) (or int-mode? (not (neg? val))))))))
 
 (defn- case-count-contexts [ctx test sizes]
   (short-circuit-contexts ctx sizes

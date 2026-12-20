@@ -785,3 +785,19 @@
     (is (re-find #":b" (or (:message (first issues)) ""))))
   (is (thrown? clojure.lang.Compiler$CompilerException
                (macroexpand-1 '(case x (:a :b) :first :b :second :other)))))
+
+(deftest mixed-case-labels-handle-nonnegative-int-keys
+  (let [file (parse/parse-string "mixed.clj" "(ns mixed (:require [clojure.spec.alpha :as s]))
+(defn missing {:t/sig '[#{0 1 :unknown} :-> any?]} [x] (case x :unknown nil 0 :zero))
+(defn no-nil {:t/sig '[(s/nilable #{1 2}) :-> any?]} [x] (case x nil :none 2 :two))
+(defn impossible {:t/sig '[#{0 1 :unknown} :-> any?]} [x] (case x (0 1) :ok :unknown nil 2 :other))
+(defn default {:t/sig '[#{0 1 :unknown} :-> any?]} [x] (case x (0 1) :ok :unknown nil (inc \"unreachable\")))
+(defn negative {:t/sig '[#{-1 :unknown} :-> any?]} [x] (case x -1 :ok :unknown nil (inc \"possible\")))
+(defn decimal {:t/sig '[#{1M :unknown} :-> any?]} [x] (case x 1M :ok :unknown nil (inc \"possible\")))")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[2 "TSP8001"] [3 "TSP8001"] [4 "TSP2678"] [6 "TSP2345"] [7 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))
+    (is (= [["1"] ["1"]] (mapv :missing-cases (take 2 ds)))))
+  (doseq [v [1 (int 1) (byte 1) (short 1) 1N (biginteger 1)]]
+    (is (= :ok (case v :unknown nil 1 :ok :other))))
+  (is (= :other (case (int -1) :unknown nil -1 :ok :other))))

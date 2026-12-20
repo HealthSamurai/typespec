@@ -839,6 +839,11 @@ or equality-based `condp` that can receive nil. Use `--reason unhandled-value`
 for missing non-nil values. A diagnostic can have both reasons. JSON and
 SARIF result properties include `missing-cases` as a list of printed Clojure
 literals. The list distinguishes nil from the string `"nil"`.
+Mixed `case` labels can include nonnegative integers through 2147483647.
+For example, `(case x 0 :zero :unknown nil)` misses `1` when the domain
+is `#{0 1 :unknown}`. For mixed labels with negative integers the JVM
+can dispatch equal Long and Integer values differently. Typespec keeps
+the default branch reachable in that situation.
 
 Use `--code TSP2345 --reason parameter-hint` for arguments that conflict
 with a parameter type hint. A related location points to the hint on the

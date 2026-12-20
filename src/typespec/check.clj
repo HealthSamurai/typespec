@@ -4444,7 +4444,8 @@
     (assoc ctx :recur-target {:non-tail? true})))
 
 (defn- condition-contexts [ctx test]
-  (let [ty (eff ctx (infer (non-tail ctx) test))
+  ;; Permissive platform reads do not prove a false branch unreachable.
+  (let [ty (t/allow-platform-nil (infer (non-tail ctx) test))
         [tc fc] (tested-branch-contexts ctx test)]
     [(when-not (= :never (:t (truth-part (:env ctx) ty true))) tc)
      (when-not (= :never (:t (truth-part (:env ctx) ty false))) fc)]))
@@ -14906,7 +14907,7 @@
 
 (doseq [h '[some? nil?]]
   (defmethod special h [ctx node head]
-    (let [[ty :as types] (mapv #(eff ctx (infer ctx %)) (args-of node))]
+    (let [[ty :as types] (mapv #(t/allow-platform-nil (infer ctx %)) (args-of node))]
       (cond
         (not= 1 (count types))
         (do (report! ctx node "TSP2554" (str head " expects one argument")) t/unknown)

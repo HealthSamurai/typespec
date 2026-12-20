@@ -8218,3 +8218,25 @@
     (is (re-find #"realized" (or (get-in ds [3 :related 0 :message]) ""))))
   (is (thrown? clojure.lang.ArityException (first (reductions (fn [x y] x) []))))
   (is (= [0] (vec (reductions (fn [x y] x) 0 [])))))
+
+(deftest platform-access-does-not-prove-branch-reachability
+  (let [file (parse/parse-string "reads.clj" "(ns reads (:require [clojure.spec.alpha :as s]))
+(defn pair [a b] a)
+(s/fdef check-first :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn check-first [xs]
+  (when (first xs) (reduce pair xs))
+  (reduce pair xs))
+(s/fdef check-some :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn check-some [xs]
+  (when (some? (first xs)) (reduce pair xs))
+  (reduce pair xs))
+(s/fdef check-else :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn check-else [xs]
+  (if (first xs) :ok (inc :bad))
+  (when (nil? (first xs)) (inc :bad))
+  (when-not (some? (first xs)) (inc :bad))
+  (when (nil? (first [1])) (inc :bad)))")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [[6 "TSP2554"] [10 "TSP2554"] [13 "TSP2345"] [14 "TSP2345"] [15 "TSP2345"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))

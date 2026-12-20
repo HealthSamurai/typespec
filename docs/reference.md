@@ -468,6 +468,7 @@ Clojure on the JVM already has a type system — Java's. Typespec uses it fully 
 - Class names are part of the type language: `{:t/sig '[String long :-> (s/nilable java.time.Instant)]}`, `(s/coll-of java.util.UUID)`, `(t/class java.util.List String)` for Java generics.
 - `t/class` accepts concrete reference class names and nested `t/class` forms as type arguments for Java generic classes and interfaces. The checker checks arity and erased upper bounds. Known arguments are invariant at contract boundaries. A raw or wildcard source yields an incomplete compatibility check.
 - A `^String` hint produces a platform type, as in Kotlin's `String!`. Coverage tracks its nil flow. With `:strict-nil`, the checker treats it as `String | nil` and requires narrowing before `(.length s)`. Primitive hints such as `^long` and `^double` exclude nil.
+- A permissive element read does not make the fallback branch unreachable. For example, `(if (first xs) :ok (inc :invalid))` still checks the last expression for a vector of integers that may be empty, even with `:strict-nil false`.
 - Strict nil checks also apply to platform values stored in maps, tuples and collections. The same value can satisfy a non-nil contract after a local guard such as `when-let` or `some?`. [Nil and platform types](../features/F320-nil-and-platform.md)
 - `t/sig` and hints must agree: `^long` in the code and `string?` in the signature give `TSP2322`.
 

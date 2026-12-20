@@ -7980,3 +7980,39 @@
     (is (= "(class x) is nil" (:message (first errors))))
     (is (= Boolean (class false)))
     (is (nil? (class nil)))))
+
+(deftest nonempty-vectors-across-mapv-and-filtering-transducers
+  (let [source "(ns siblings (:require [clojure.spec.alpha :as s]))
+(s/def ::xs (s/coll-of string? :kind vector?))
+(s/fdef need :args (s/cat :v (s/coll-of string? :kind vector? :min-count 1)) :ret any?)
+(defn need [v] v)
+(s/fdef check-xs :args (s/cat :xs ::xs))
+(defn check-xs [xs]
+  (let [ids (mapv identity xs)
+        names (into [] (comp (mapcat vector) (map identity) (distinct)) xs)
+        subset (filterv empty? xs)]
+    (when (seq names) (need xs) (need ids))
+    (when (seq ids) (need xs))
+    (when (seq xs) (need ids))
+    (when (seq subset) (need ids))
+    (when (seq xs) (need subset))))
+(s/fdef other :args (s/cat :xs ::xs :ys ::xs :xf any?))
+(defn other [xs ys xf]
+  (let [ids (mapv identity xs)
+        pair (mapv str xs ys)
+        out (into [] xf xs)
+        seeded (into [1] (map identity) xs)]
+    (when (seq out) (need ids))
+    (when (seq seeded) (need ids))
+    (when (seq xs) (need pair))
+    (when (seq ys) (need ids))
+    (let [ids ys] (when (seq xs) (need ids)))
+    (let [xs ys] (when (seq xs) (need ids)))))
+(s/fdef shadow :args (s/cat :xs ::xs))
+(defn shadow [xs]
+  (let [mapv (fn [_ _] []) ids (mapv identity xs)]
+    (when (seq xs) (need ids))))"
+        result (check/check-files [(parse/parse-string "siblings.clj" source)] {})
+        errors (filter #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [14 21 22 23 24 25 26 30] (mapv (comp :row :pos) errors)) (pr-str errors))
+    (is (every? #(= "TSP330-01" (:code %)) errors) (pr-str errors))))

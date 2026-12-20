@@ -2064,25 +2064,34 @@
   (update (or branches [ctx ctx]) hit
           #(when % (update % ::substring-facts (fnil conj #{}) [pair :present]))))
 
+(defn- require-nonempty-binding [ctx [local id]]
+  (if (and ctx (identical? id (get-in ctx [:binding-ids local])))
+    (if-let [parts (refine-path ctx {:op :sym :val local}
+                                (partial measured-count-parts true (partial guards/count-parts 0) 0))]
+      (second parts)
+      ctx)
+    ctx))
+
+(defn- require-nonempty-inputs [ctx source-id]
+  ;; Walk back through earlier bindings only. Unlike filterv, a unary mapv
+  ;; also preserves non-emptiness in the forward direction.
+  (loop [c ctx, id source-id]
+    (let [c (reduce require-nonempty-binding c (get (::mapped-vectors c) id))
+          [local parent :as input] (get (::nonempty-inputs c) id)]
+      (if (and c input (identical? parent (get-in c [:binding-ids local])))
+        (recur (require-nonempty-binding c input) parent)
+        c))))
+
 (defn- size-contexts [ctx source split zero-branch]
   (let [branches (refine-path ctx source split)
         branches (if-let [pair (when (some? zero-branch)
                                  (character-match ctx source '#{clojure.core/filter clojure.core/filterv}))]
                    (record-character-match branches ctx pair (- 1 zero-branch))
                    branches)]
-    (if-let [input (when (and branches (some? zero-branch) (::nonempty-inputs ctx)
-                              (not (:guards-disabled? ctx)))
-                     (get (::nonempty-inputs ctx) (get (:binding-ids ctx) (plain-local ctx source))))]
-      ;; Only the branch excluding zero proves anything about earlier inputs.
-      ;; Saved bindings point backwards. A shadowed name cannot inherit a fact.
-      (update branches (- 1 zero-branch)
-              (fn [branch]
-                (loop [c branch, [local id :as link] input]
-                  (if (and c link (identical? id (get-in c [:binding-ids local])))
-                    (let [parts (refine-path c {:op :sym :val local}
-                                             (partial measured-count-parts true (partial guards/count-parts 0) 0))]
-                      (recur (if parts (second parts) c) (get (::nonempty-inputs ctx) id)))
-                    c))))
+    (if-let [id (when (and branches (some? zero-branch) (::nonempty-inputs ctx)
+                           (not (:guards-disabled? ctx)))
+                  (get (:binding-ids ctx) (plain-local ctx source)))]
+      (update branches (- 1 zero-branch) require-nonempty-inputs id)
       branches)))
 
 (defn- stable-counted-vector [ctx source]
@@ -8989,12 +8998,20 @@
             (when (and a (stable-collection-callable? ctx op)
                        (stable-collection-callable? ctx 'clojure.core/disj))
               (recur a))
+            (clojure.core/mapv clojure.core/filterv)
+            (when (and (= 2 (count args)) (stable-counted-vector ctx b)
+                       (if (= op 'clojure.core/mapv)
+                         (stable-mapv? ctx)
+                         (every? #(stable-collection-callable? ctx %)
+                                 '[clojure.core/filterv clojure.core/reduce clojure.core/transient
+                                   clojure.core/conj! clojure.core/persistent!])))
+              (recur b))
             clojure.core/into
             (when (and (#{:vector :set} (:op a)) (empty? (:children a))
                        (empty? (:directives a)) (not (env/tag-node a))
                        (or (= 2 (count args))
-                           (and (= 3 (count args)) (= 'clojure.core/map (stable-proof-head ctx b))
-                                (= 1 (count (args-of b))) (stable-map? ctx)))
+                           (and (= 3 (count args)) (empty? (:directives b)) (not (env/tag-node b))
+                                (known-transducer-form? ctx b)))
                        (every? #(stable-collection-callable? ctx %)
                                '[clojure.core/into clojure.core/reduce clojure.core/transduce
                                  clojure.core.protocols/coll-reduce clojure.core/conj clojure.core/conj!
@@ -9077,6 +9094,8 @@
                 when-inputs (assoc-in [::when-test-bindings binding-id] when-inputs)
                 (and seq-input @when-result) (assoc-in [::seq-callbacks binding-id] seq-input)
                 input (assoc-in [::nonempty-inputs binding-id] input)
+                (and input (= 'clojure.core/mapv (stable-proof-head ctx init)))
+                (update-in [::mapped-vectors (second input)] (fnil conj []) [sym binding-id])
                 disjunction (assoc-in [::disjunctions binding-id] disjunction)
                 count-id (update-in [::repeated-vector-counts count-id] (fnil conj #{}) binding-id)
                 axes (assoc-in [::rectangular-vector-axes binding-id] axes)

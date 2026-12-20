@@ -983,6 +983,25 @@ location. Each entry has a diagnostic `count` and a count of distinct
 For example, a macro that evaluates its arguments and returns a string can
 use `{:shape :expression-args :sig [string? & any? :-> string?]}` when it
 requires a string as its first argument.
+
+For a logging macro that delegates to Clojure `format`, configure the
+zero-based index of the template in its arguments. For example, the level
+comes first in `(app.log/logf :info "%d" n)`.
+
+```clojure
+{:macro-contracts
+ {app.log/logf {:shape :expression-args :evaluation :conditional
+                :format {:index 1 :literal-message? true}}}}
+```
+
+This checks the template against the remaining arguments when the template
+is known. With `:literal-message? true`, a lone string literal at that
+position is logged verbatim. Omit the flag for macros that always format
+the string. A wrapper that prepends a constant level inherits the adjusted
+index. If the wrapper supplies the template itself, only the caller's
+expressions are checked. Use `:ret` to describe the return value if known.
+The `:format` option cannot be combined with `:sig`.
+
 The text report prints notes at known origins and lists up to five repeated
 origins, five missing external declarations, and five skipped macros in the summary. SARIF
 includes the origin as a related location and

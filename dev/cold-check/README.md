@@ -16,7 +16,9 @@ java -Xmx3g -jar target/typespec.jar check --root /path/to/metabase src \
 The optional [project configuration](metabase-project.edn) checks arguments
 to the JVM translation macros `tru` and `trs` and treats their results as
 strings. It checks arguments to `logp` and `logf` and their level-specific
-wrappers conditionally because logging can be disabled. It does not validate
+wrappers conditionally because logging can be disabled. For `logf` the
+template follows the level. A lone literal is logged verbatim. Calls with
+a throwable in that slot retain expression checking only. It does not validate
 translation placeholders. It also declares
 `metabase.util.performance/some` as a selector in Malli class predicates
 and treats the two- and three-argument forms of

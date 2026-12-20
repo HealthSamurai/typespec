@@ -29981,11 +29981,24 @@
         (infer-body body-ctx args))
       (or ret t/unknown))))
 
-(defn- check-macro-expressions [ctx node sym args {:keys [sig ret evaluation]}]
+(defn- check-macro-expressions [ctx node sym args {:keys [sig ret evaluation format]}]
   (when coverage/*state* (coverage/trusted! ctx :macro-contract))
   (let [ctx (dissoc ctx :load-time? :recur-target)
         active (cond
                  sig (call-fn ctx node (str sym) sig args)
+                 format
+                 (let [types (mapv #(infer ctx %) args)
+                       index (:index format)]
+                   (if (some #(= :never (:t %)) types)
+                     t/never
+                     (do
+                       (when (and (< index (count args))
+                                  (not (and (:literal-message? format)
+                                            (= index (dec (count args)))
+                                            (= :str (:op (nth args index))))))
+                         (checked-format-result ctx node (subvec (vec args) index)
+                                                (subvec types index) (t/prim :string)))
+                       (or ret t/unknown))))
                  evaluation (let [types (mapv #(infer ctx %) args)]
                               (if (some #(= :never (:t %)) types) t/never (or ret t/unknown)))
                  :else (do (run! #(infer ctx %) args) (or ret t/unknown)))]
@@ -30040,7 +30053,7 @@
 
 (defn- forwarded-expression-contract [ctx macro-sym forwarder argc]
   (let [env (:env ctx)]
-    (loop [{:keys [target arity variadic? prefix direct-call?]} forwarder, argc argc,
+    (loop [{:keys [target arity variadic? prefix direct-call?]} forwarder, argc argc, offset 0,
            unchanged? true, direct? (and (not (:guards-disabled? ctx))
                                         (stable-collection-callable? ctx macro-sym)), seen #{}]
       (when (and target (not (contains? seen target))
@@ -30053,7 +30066,15 @@
                            (or (not origin) (stable-collection-callable? ctx origin)))]
           (cond
             contract
-            (when (and (= :expression-args (:shape contract)) (or unchanged? (not (:sig contract)))) contract)
+            (when (and (= :expression-args (:shape contract)) (or unchanged? (not (:sig contract))))
+              (if-let [index (get-in contract [:format :index])]
+                (let [added (+ offset prefix)]
+                  ;; A fixed prefix may itself contain the template. Only
+                  ;; check a template supplied at this call site.
+                  (if (< index added)
+                    (dissoc contract :format)
+                    (assoc-in contract [:format :index] (- index added))))
+                contract))
 
             (and direct? (get-in env [:vars resolved :parts])
                  (not (get-in env [:vars resolved :private?]))
@@ -30063,7 +30084,7 @@
 
             :else
             (recur (get-in env [:expression-argument-forwarders resolved])
-                   (+ argc prefix) unchanged? direct? (conj seen target))))))))
+                   (+ argc prefix) (+ offset prefix) unchanged? direct? (conj seen target))))))))
 
 (defn- check-spec-macro [ctx node sym {:keys [spec index arity]} args]
   (if (= arity (count args))

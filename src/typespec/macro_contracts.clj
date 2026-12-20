@@ -86,7 +86,13 @@
 
 (defn- expression-args-definition? [contract]
   (and (map? contract) (= :expression-args (:shape contract))
-       (every? #{:shape :ret :sig :evaluation} (keys contract))
+       (every? #{:shape :ret :sig :evaluation :format} (keys contract))
+       (or (not (contains? contract :format))
+           (let [options (:format contract)]
+             (and (not (contains? contract :sig)) (map? options)
+                  (every? #{:index :literal-message?} (keys options))
+                  (nat-int? (:index options))
+                  (boolean? (:literal-message? options false)))))
        (#{:eager :conditional} (get contract :evaluation :eager))
        (not (and (contains? contract :ret) (contains? contract :sig)))))
 
@@ -1554,7 +1560,8 @@
                                    " :malli? boolean :read-schemas? boolean :registry-def qualified/symbol},"
                                    " {:shape :literal-codepoint}, {:shape :codepoint-case :label-groups {keyword [integers]}},"
                                    " or {:shape :expression-args :ret type} / {:shape :expression-args :sig signature},"
-                                   " with optional :evaluation :eager or :conditional") {})))
+                                   " with optional :evaluation :eager or :conditional"
+                                   " and :format {:index n :literal-message? boolean} without :sig") {})))
             (catch Exception e
               (error! (str "macro contract " (pr-str sym) ": " (.getMessage e)))
               acc))) {} config))

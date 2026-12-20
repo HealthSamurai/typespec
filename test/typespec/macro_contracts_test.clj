@@ -4074,3 +4074,29 @@ api/delayed")
     (is (= [[5 "TSP210-01"] [6 "TSP210-01"] [7 "TSP210-01"]
             [8 "TSP2345"] [9 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))
+
+(deftest formatted-expression-macros-track-literal-prefixes
+  (let [lib (parse/parse-string "logger.clj" "(ns logger)
+(defmacro logf [level & xs] `(str ~level ~@xs))
+(defmacro infof [& xs] `(logf :info ~@xs))
+(defmacro prefixed [& xs] `(infof \"fixed\" ~@xs))
+(defmacro passthrough [& xs] `(infof ~@xs))")
+        client (parse/parse-string "caller.clj" "(ns caller (:require [logger :as l]))
+(l/logf :info \"%d\" \"wrong\")
+(l/infof \"%2$s\" 1)
+(l/passthrough \"%d\" :bad)
+(l/infof \"100%% complete %d\")
+(l/prefixed \"%d\" \"ignored\")
+(l/infof \"%d\" 2)
+(l/infof \"%s\" (inc :bad))
+(defn dynamic [s] (l/infof s \"x\"))")
+        run (fn [options]
+              (check/check-files [client lib]
+                                 {:macro-contracts {'logger/logf
+                                                    {:shape :expression-args :evaluation :conditional
+                                                     :format options}}}))
+        issues (:diagnostics (run {:index 1 :literal-message? true}))]
+    (is (= [[2 "TSP2345"] [3 "TSP2554"] [4 "TSP2345"] [8 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (doseq [options [{:index -1} {:index 1 :literal-message? :yes} {:index 1 :extra true} {}]]
+      (is (some #(= "TSP9004" (:code %)) (:diagnostics (run options)))))))

@@ -4,6 +4,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [typespec.check :as check]
+            [typespec.check.diagnostics :as diagnostics]
             [typespec.edits :as edits]
             [typespec.main :as main]
             [typespec.parse :as parse]
@@ -1835,11 +1836,11 @@
         strict (assoc unknown :severity :error)
         diagnostics [base unknown mixed strict]]
     (is (= [[base mixed strict] 1]
-           (#'check/filter-warnings diagnostics {'TSP210-01 #{:unknown}})))
+           (diagnostics/filter-warnings diagnostics {'TSP210-01 #{:unknown}})))
     (is (= [[base strict] 2]
-           (#'check/filter-warnings diagnostics {'TSP210-01 #{:unknown :depth}})))
+           (diagnostics/filter-warnings diagnostics {'TSP210-01 #{:unknown :depth}})))
     (is (= [[strict] 3]
-           (#'check/filter-warnings diagnostics {'TSP210-01 :all})))))
+           (diagnostics/filter-warnings diagnostics {'TSP210-01 :all})))))
 
 
 (deftest growing-loop-reports-the-shared-analysis-limit

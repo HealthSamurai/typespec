@@ -739,6 +739,8 @@ Typespec takes the reading model from clj-kondo, the type system core from Typed
 
 ## Documents
 
+- [Checker internals](docs/checker.md) — trace an expression and locate the rule to change.
+
 - [Feature cards](features/README.md) — accepted Flow-inspired proposals, examples, implementation status and open questions.
 
 - [docs/reference.md](docs/reference.md) — type language, sources of types, type system rules, hints and Java, externs, escape hatches, configuration, CLI and JSON, optional extensions, error codes.

@@ -22,7 +22,7 @@ The milestones below retain the original estimates and acceptance goals.
 |---|---|---|
 | Reader | `parse.clj`, `source_tree.clj` | Source positions, `#_(t/...)` directives, and the `:clj` reader branch |
 | Declarations | `env.clj`, `externs.clj` | `s/def`, `s/fdef`, `t/sig`, hints, and EDN from paths or classpath resources |
-| Checker | `check.clj`, `types.clj` | Inference, narrowing, Clojure and JVM contracts, and diagnostics |
+| Checker | [`check.clj` and rule files](docs/checker.md), `types.clj` | Inference, narrowing, Clojure and JVM contracts, and diagnostics |
 | JVM | `java.clj`, `java_bytecode.clj` | Reflected signatures and selected bytecode proofs |
 | Incremental checks | `incremental.clj`, `watch.clj` | Cached body results, cached reports for matching inputs, and checks after changes |
 | CLI and editor | `main.clj`, `lsp.clj` | Source coverage, text/JSON/SARIF, baselines, fixes, and editor requests |
@@ -61,7 +61,7 @@ The first end-to-end slice lived in `src/typespec` (about 2,100 lines of Clojure
 | Reader | `parse.clj` | rewrite-clj → a small AST with positions; `#_(t/...)` directives are kept; reader conditionals take the `:clj` branch |
 | Types | `types.clj` | representation, the type language (read and print), subtyping, Java class subtyping |
 | Declarations | `env.clj` | `s/def`, `s/fdef`, `{:t/sig}`, type hints, `:pre`, destructuring patterns → one environment, from text only |
-| Checker | `check.clj` | inference, narrowing, map and collection operations, Clojure 1.13 destructuring, Java calls, diagnostics |
+| Checker | [`check.clj` and rule files](docs/checker.md) | inference, narrowing, map and collection operations, Clojure 1.13 destructuring, Java calls, diagnostics |
 | Java | `java.clj` | members by reflection on classes that are loaded but not initialized |
 | Core signatures | `core_types.clj` | about 70 signatures of `clojure.core` and `clojure.string`, in the same notation as externs |
 | CLI | `main.clj` | `check` (text and JSON), `sig`, `type-at` |

@@ -43,8 +43,10 @@
   ;; Classify new namespaces explicitly so that a source-only change cannot
   ;; silently reuse obsolete diagnostics in an incremental check.
   (let [presentation #{"key_completion.clj" "lsp.clj" "sarif.clj" "signature_help.clj" "timings.clj" "watch.clj"}
-        sources (->> (.listFiles (io/file "src/typespec"))
-                     (map #(.getName %))
+        root (io/file "src/typespec")
+        sources (->> (file-seq root)
+                     (filter #(.isFile %))
+                     (map #(str/replace (str (.relativize (.toPath root) (.toPath %))) "\\" "/"))
                      (filter #(str/ends-with? % ".clj"))
                      (remove presentation))]
     (is (= (sort (conj sources "stdlib-metadata.edn")) @#'baseline/checker-resources)))
@@ -53,7 +55,8 @@
                     (#'baseline/compute-checker-version)))
         original (version nil)]
     (is (= original (version "lsp.clj")))
-    (doseq [resource ["regex.clj" "syntax.clj" "java_bytecode.clj" "java_generics.clj"]]
+    (doseq [resource ["check/infer/arithmetic.clj" "check/return_waits.clj"
+                      "regex.clj" "syntax.clj" "java_bytecode.clj" "java_generics.clj"]]
       (is (not= original (version resource)) resource))))
 
 (deftest checker-version-distinguishes-resource-bytes

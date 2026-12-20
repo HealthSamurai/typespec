@@ -3,6 +3,8 @@
             [typespec.baseline :as baseline]
             [typespec.parse :as parse]
             [typespec.check :as check]
+            [typespec.check.diagnostics :as diagnostics]
+            [typespec.check.suggestions :as suggestions]
             [typespec.main :as main]))
 
 (defn result [source & [opts]]
@@ -52,7 +54,7 @@
     (is (= ds (:diagnostics (check/check-files files {})))))
   (let [base {:code "TSP2345" :file "a.clj" :message "same"
               :pos {:row 1 :col 1 :end-row 1 :end-col 3}}
-        id #'check/diag-id]
+        id baseline/diagnostic-id]
     (doseq [key [:row :col :end-row :end-col]]
       (is (not= (id base) (id (update-in base [:pos key] inc)))))))
 
@@ -62,7 +64,7 @@
         same? (fn [{:keys [code file pos message] :as d}]
                 (= (subs (baseline/fingerprint
                           [code (str file) (mapv pos [:row :col :end-row :end-col]) message]) 0 32)
-                   (#'check/diag-id d)))]
+                   (baseline/diagnostic-id d)))]
     (binding [*print-length* 1 *print-level* 1 *print-readably* false]
       (is (same? base))
       (is (same? (assoc base :pos {} :message nil)))
@@ -72,7 +74,7 @@
         (is (same? (update base field str ch "tail")))))))
 
 (deftest suggestions-preserve-precedence-and-distance
-  (let [suggest #'check/hint-suffix]
+  (let [suggest suggestions/hint-suffix]
     (is (= ". Did you mean :tone?" (suggest :bone [:tone :cone])))
     (is (= ". Did you mean 🐱-name?" (suggest "🐱_Name" ["🐱namer" "🐱-name"])))
     (is (= ". Did you mean keeps?" (suggest "keep" ["keep" "keeps" nil])))
@@ -116,7 +118,7 @@
     (is (= 1 (get-in ignored [:trust :ignore])))))
 
 (deftest exact-range-boundaries
-  (let [inside? #'check/inside?
+  (let [inside? diagnostics/inside?
         outer {:row 1 :col 3 :end-row 1 :end-col 10}]
     (is (inside? outer outer))
     (is (not (inside? {:row 1 :col 10 :end-row 1 :end-col 11} outer)))

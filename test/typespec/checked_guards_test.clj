@@ -1,6 +1,7 @@
 (ns typespec.checked-guards-test
   (:require [clojure.test :refer [deftest is testing]]
             [typespec.check :as check]
+            [typespec.check.return-waits :as return-waits]
             [typespec.guards :as guards]
             [typespec.main :as main]
             [typespec.parse :as parse]
@@ -964,7 +965,7 @@
           entry (volatile! nil)
           computes (atom 0)
           ctx {:env {} :opts {::check/parallel-bodies true}}
-          register (deref #'check/begin-return-wait!)
+          register (deref #'return-waits/begin-return-wait!)
           compute (fn [_]
                     (when (= 1 (swap! computes inc))
                       (.countDown entered)
@@ -974,7 +975,7 @@
                 (with-bindings {#'check/*return-waits* waits
                                 #'check/*rets* (atom {'lib/input (t/prim name)})}
                   (#'check/memoized-return entry ctx compute pending)))]
-      (with-redefs [check/begin-return-wait!
+      (with-redefs [return-waits/begin-return-wait!
                     (fn [graph current owner]
                       (let [started? (register graph current owner)]
                         (when started? (.countDown waiting))
@@ -995,7 +996,7 @@
         a (Object.)
         b (Object.)
         c (Object.)
-        wait! #'check/begin-return-wait!]
+        wait! #'return-waits/begin-return-wait!]
     (is (wait! waits a b))
     (is (wait! waits b c))
     (is (false? (wait! waits c a)))

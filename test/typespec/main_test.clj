@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is]]
             [typespec.cancellation :as cancellation]
             [typespec.check :as check]
+            [typespec.check.return-waits :as return-waits]
             [typespec.edits :as edits]
             [typespec.incremental :as incremental]
             [typespec.lsp :as lsp]
@@ -92,8 +93,8 @@
     (binding [*err* out]
       (timings/run true
         #(timings/measured :callback-inference
-           (do (#'check/await-return! waits current current ready)
-               (#'check/await-return! waits current (Object.) ready)))))
+           (do (#'return-waits/await-return! waits current current ready nil)
+               (#'return-waits/await-return! waits current (Object.) ready nil)))))
     (let [report (json/read-str (str out) :key-fn keyword)]
       (is (.isEmpty waits))
       (is (= 1 (get-in report [:analysis-counts :callback-inference])))

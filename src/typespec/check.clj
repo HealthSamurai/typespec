@@ -546,7 +546,7 @@
                         (contains? (:opt shape) k))
                (t/map-key-presence-source shape k))]
     (if (and (::macros/optional-key site) (= :union (:t result)))
-      (vary-meta result assoc ::nil-note
+      (vary-meta result assoc ::nil-reason :optional-key ::nil-note
                  (assoc (select-keys site [:file :pos])
                         :message (str "Malli schema marks " (::macros/optional-key site) " as optional")))
       result)))
@@ -1046,7 +1046,7 @@
       {:related [{:file (get-in ctx [:file :file]) :pos (.-pos ^DeclaredBinding id) :message message}]}
       (local-union-details ctx {:op :sym :val local}))))
 
-(defn- nullable-details [ctx node actual]
+(defn- nullable-sites [ctx node actual]
   (let [local (when (and (= :sym (:op node)) (not (:synthetic node))) (:val node))
         details (when local (nullable-binding-details ctx local))]
     (if-let [site (or (::nil-note (meta actual)) (source-call-site ctx node))]
@@ -1061,6 +1061,11 @@
                 (local-value-details ctx (:val receiver) "lookup input bound here")
                 (when-let [site (source-call-site ctx receiver)]
                   {:related [site]}))))))))
+
+(defn- nullable-details [ctx node actual]
+  (let [reason (::nil-reason (meta actual))]
+    (cond-> (nullable-sites ctx node actual)
+      reason (assoc :reasons #{reason}))))
 
 (defn- report-nullable-local! [ctx node actual message]
   (report! ctx node "TSP2531" message (nullable-details ctx node actual)))
@@ -13966,9 +13971,12 @@
   (defmethod special head [ctx node _]
     (let [result (core-unary-result ctx node (unary-callback-refiners head))
           [_ id parser] (when (::successful-parses ctx) (guarded-input ctx node))]
-      (if (and parser (contains? (::successful-parses ctx) [id parser]))
+      (cond
+        (and parser (contains? (::successful-parses ctx) [id parser]))
         (t/remove-nil (:env ctx) result)
-        result))))
+        (and (t/nilable? (:env ctx) result) (unary-string-parser ctx node))
+        (vary-meta result assoc ::nil-reason :parse-failure)
+        :else result))))
 
 (defn- qualified-name-type [kind qualified?]
   (cond-> (t/prim kind) (some? qualified?) (assoc :qualified? qualified?)))
@@ -21482,7 +21490,7 @@
                       (t/assumption input))]
           (cond-> result
             (and (= :missing-extern (:reason origin)) (:pos origin) (:symbol origin) (t/nilable? (:env ctx) result))
-            (vary-meta assoc ::nil-note
+            (vary-meta assoc ::nil-reason :missing-extern ::nil-note
                        (assoc (select-keys origin [:file :pos])
                               :message (str "no external contract for " (:symbol origin)
                                             " establishes a non-nil input to class"))))))

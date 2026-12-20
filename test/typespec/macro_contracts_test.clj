@@ -4163,3 +4163,22 @@ api/delayed")
     (is (= ["TSP2322" "TSP2531"] (mapv :code issues)) (pr-str issues))
     (is (= [[3] [5 6]] (mapv #(mapv (comp :row :pos) (:related %)) issues)) (pr-str issues))
     (is (every? #(= "Malli return schema" (get-in % [:related 0 :message])) issues))))
+
+(deftest nullable-reasons-distinguish-optional-fields-parsing-and-unknown-externs
+  (let [source (parse/parse-string "client.clj" "(ns client (:require [malli.experimental :as m] [ext.lib :as ext]))
+(m/defn read-count [m :- [:map [:count {:optional true} :int]]]
+  (inc (:count m)))
+(m/defn read-text [s :- :string]
+  (inc (parse-long s))
+  (let [n (parse-long s)] (inc n)))
+(defn external [] (.getName (class (ext/load-object))))
+(defn local [x] (.getName (class x)))
+(defn other [x] (let [parse-long (fn [_] (when x 1))] (inc (parse-long x))))")
+        issues (filterv #(= "TSP2531" (:code %))
+                        (:diagnostics (check/check-files [source]
+                                                        {:macro-contracts
+                                                         '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}})))]
+    (is (= [3 5 6 7 8 9] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [#{:optional-key} #{:parse-failure} #{:parse-failure} #{:missing-extern} nil nil]
+           (mapv :reasons issues)))
+    (is (= ["parse-failure"] (:reasons (main/diag->json (second issues)))))))

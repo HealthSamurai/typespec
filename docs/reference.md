@@ -757,6 +757,14 @@ to include either reason. A well-formed label absent from the report
 matches zero diagnostics. Combine `--reason unknown --origin missing-extern`
 to narrow compatibility gaps to those attributed to undeclared external calls.
 
+Use `--code TSP2531 --reason parse-failure` for nullable results of
+`parse-long`, `parse-double`, `parse-boolean` and `parse-uuid`. With the same
+code, `--reason optional-key` identifies optional Malli fields and
+`--reason missing-extern` identifies a nullable `class` result whose input
+comes from an undeclared external call. The offline report summary groups
+these diagnostics under `nullable_by_reason`. Older reports and cases
+without a specific reason count as `unclassified`.
+
 For `TSP210-01`, `--origin REASON` selects an exact `unknown-origin.reason`.
 For example, `--origin missing-extern --origin missing-extern-var` selects
 external calls and Var reads without declarations. Use `--origin unknown`

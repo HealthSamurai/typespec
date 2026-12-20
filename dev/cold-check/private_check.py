@@ -130,6 +130,7 @@ def diagnostic_code(item):
 
 # Only stable checker labels may leave the process. In particular, do not
 # forward the per-project keys from unknown-summary or arbitrary note text.
+NULLABLE_REASONS = frozenset({"optional-key", "parse-failure", "missing-extern"})
 ORIGIN_REASONS = frozenset("""
     untyped-parameter untyped-parameter-pattern untyped-destructured-field
     untyped-rest-element missing-extern missing-extern-var missing-contract
@@ -197,6 +198,7 @@ def saved_summary(report):
     origins = collections.Counter()
     located = collections.Counter()
     reasons = collections.Counter()
+    nullable = collections.Counter()
     accumulators = collections.Counter()
     related = collections.defaultdict(set)
     for item in diagnostics:
@@ -205,6 +207,9 @@ def saved_summary(report):
             raise ValueError("Invalid severity")
         code = diagnostic_code(item) or "unclassified"
         counts[severity, code] += 1
+        if code == "TSP2531":
+            known = NULLABLE_REASONS.intersection(item.get("reasons", []))
+            nullable[next(iter(known)) if len(known) == 1 else "unclassified"] += 1
         if code == "TSP210-01":
             origin = item.get("unknown-origin") or {}
             reason = origin.get("reason")
@@ -249,6 +254,7 @@ def saved_summary(report):
                                      largest_group=max(sizes))
                                 for reason, sizes in sorted(repeated.items())],
                 unchecked_by_reason=dict(reasons),
+                nullable_by_reason=dict(nullable),
                 accumulator_failures=dict(accumulators),
                 shared_notes=[dict(severity=level, code=code, groups=len(sizes),
                                    largest_group_sites=max(sizes))

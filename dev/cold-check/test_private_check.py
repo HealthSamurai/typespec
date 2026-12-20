@@ -8,6 +8,17 @@ from private_check import compare_process, compare_phases, compare_reports, diag
 
 
 class SavedReportTest(unittest.TestCase):
+    def test_nullable_reasons_count_each_site_once_and_hide_private_labels(self):
+        issue = dict(code="TSP2531", severity="error", file="secret.clj")
+        summary = saved_summary({"diagnostics": [
+            issue, dict(issue, reasons=["secret"]), dict(issue, reasons=["optional-key"] * 2),
+            dict(issue, reasons=["parse-failure"]), dict(issue, reasons=["missing-extern"]),
+            dict(issue, reasons=["optional-key", "parse-failure"]),
+            dict(issue, code="TSP2345", reasons=["parse-failure"])]})
+        self.assertEqual(summary["nullable_by_reason"],
+                         {"unclassified": 3, "optional-key": 1, "parse-failure": 1, "missing-extern": 1})
+        self.assertNotIn("secret", json.dumps(summary))
+
     def test_legacy_report_counts_distinct_sites_and_filters_names(self):
         note = {"file": "secret.clj", "range": {"start": [4, 3]}, "message": "secret"}
         d = {"file": "secret-api.clj", "range": {"start": [2, 4]}, "id": "secret",

@@ -14367,7 +14367,10 @@
                  (not (get-in env [:var-declarations sym :dynamic?]))
                  (or binding-target-pos (false? (core/stdlib-dynamic? sym))))
         (report! ctx target "TSP420-06"
-                 (str "Thread binding requires a dynamic Var. " sym " is declared without ^:dynamic")
+                 (str (case (builtin-head ctx node)
+                        (set! var-set) "Changing a Var with set! or var-set requires a thread binding. "
+                        "Thread binding requires a dynamic Var. ")
+                      sym " is declared without ^:dynamic")
                  (when binding-target-pos
                    {:related [{:file file :pos binding-target-pos :message "Var declared here"}]}))))))
 
@@ -21688,6 +21691,15 @@
       (let [{^Class field-type :type :keys [final? nullness generic argument-bounds] :as field} (field-assignment-target ctx target)
             nullness (or nullness (:nullness generic))
             value-type (infer ctx value)]
+        (if-let [local (plain-local ctx target)]
+          (let [field (get (::type-fields ctx) (get-in ctx [:binding-ids local]))]
+            (when-not (and field (env/mutable-field? field))
+              (report! ctx target "TSP2345"
+                       (str "Cannot assign to " (if field "final field " "immutable local ") local)
+                       (local-value-details ctx local (if field "field declared here" "local declared here")))))
+          (when (and (= :sym (:op target)) (empty? (:directives target))
+                     (not (java-static? ctx (:val target))))
+            (check-dynamic-binding! ctx node target true)))
         (when field-type
           (record! ctx target (java-field-type field))
           (cond
@@ -28469,7 +28481,10 @@
 (defmethod special 'var-set [ctx node _]
   (let [[inputs result] (core-call-result ctx node)]
     (if (and (= 2 (count inputs)) (not= t/never result))
-      (peek inputs)
+      (let [target (first (args-of node))]
+        (when (literal-var-reference? ctx target)
+          (check-dynamic-binding! ctx node (last (:children target)) false))
+        (peek inputs))
       result)))
 
 (defmethod special 'vreset! [ctx node _]
@@ -29572,13 +29587,15 @@
 (defn- bind-type-fields [ctx fields]
   (reduce (fn [c field]
             (let [class-name (env/hint-class (:file c) (env/tag-node field))
-                  primitive? (t/primitives class-name)]
-              (bind c (:val field)
-                    (if primitive?
-                      (java-implementation-input class-name)
-                      (unknown-at c field t/unknown :unknown-instance-field (:val field)))
-                    :compiler-class class-name
-                    :hinted (and class-name (not primitive?)) :declaration field)))
+                  primitive? (t/primitives class-name)
+                  bound (bind c (:val field)
+                              (if primitive?
+                                (java-implementation-input class-name)
+                                (unknown-at c field t/unknown :unknown-instance-field (:val field)))
+                              :compiler-class class-name
+                              :hinted (and class-name (not primitive?)) :declaration field)]
+              ;; A local shadowing a mutable field has its own binding identity.
+              (assoc-in bound [::type-fields (get-in bound [:binding-ids (:val field)])] field)))
           ctx (:children fields)))
 
 (doseq [[head kind] {'defrecord :record 'deftype :deftype}]

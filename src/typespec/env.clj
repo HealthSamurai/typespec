@@ -400,7 +400,7 @@
          (assoc extended :params (into params ["java.lang.Object" "java.lang.Object" "int" "int"]))])
       [{:params params}])))
 
-(defn- mutable-field? [field]
+(defn mutable-field? [field]
   (let [attributes (reduce (fn [attributes node]
                              (case (:op node)
                                :kw (assoc attributes (:val node) true)

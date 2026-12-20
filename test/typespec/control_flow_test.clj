@@ -3166,3 +3166,47 @@
 (try (binding [value 2] :bad) (catch IllegalStateException e :ok))")
         issues (filterv #(= "TSP420-06" (:code %)) (:diagnostics r))]
     (is (= [6 7 9 10 11] (mapv (comp :row :pos) issues)) (pr-str issues))))
+
+(deftest set-rejects-immutable-locals-and-final-type-fields
+  (let [r (checked "(ns flow)
+(defn change [x] (set! x 2))
+(let [x 1] (set! x 2))
+(loop [x 1] (set! x 2))
+(def ^:dynamic *flag* false)
+(binding [*flag* false] (set! *flag* true))
+(deftype Mutable [^:unsynchronized-mutable n ^:volatile-mutable v]
+  Object
+  (toString [_]
+    (set! n 2)
+    (set! v 3)
+    (let [n 1] (set! n 2))
+    (str n v)))
+(deftype Fixed [n]
+  Object
+  (toString [_] (set! n 3) (str n)))")
+        issues (filterv #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [2 3 4 12 16] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= "TSP2345" (:code %)) issues))
+    (is (re-find #"immutable local" (or (:message (first issues)) "")))
+    (is (re-find #"final.*field" (or (:message (last issues)) "")))))
+
+(deftest writes-to-non-dynamic-vars
+  (let [r (checked "(ns flow (:require [clojure.test :as t]))
+(def value 1)
+(set! value 2)
+(var-set #'value 2)
+(let [value 0] (var-set (var value) 2))
+(var-set #'clojure.core/inc identity)
+(set! *warn-on-reflection* true)
+(def ^:dynamic *flag* false)
+(binding [*flag* true] (var-set #'*flag* false))
+(with-local-vars [v 1] (var-set v 2))
+(with-redefs [value 2] value)
+(t/deftest expected
+  (t/is (thrown? IllegalStateException (set! value 2)))
+  (try (var-set #'value 3) (catch IllegalStateException e :ok))
+  (t/is (thrown? IllegalArgumentException (var-set #'value 2))))")
+        issues (filterv #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [3 4 5 6 15] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= "TSP420-06" (:code %)) issues))
+    (is (= 2 (get-in issues [0 :related 0 :pos :row])))))

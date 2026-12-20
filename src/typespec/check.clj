@@ -8726,6 +8726,11 @@
 (defn- why-of [ctx init ty]
   (cond
     (= :sym (:op init)) (get-in ctx [:why (:val init)])
+    (and (::lookup-default (meta ty)) (= :list (:op init))
+         (or (= :kw (:op (first (:children init))))
+             (#{'clojure.core/get 'clojure.core/get-in} (stable-proof-head ctx init))))
+    (str (parse/unparse (first (:children init))) " returns " (t/show ty)
+         ". The default replaces a missing key but preserves a stored nil")
     (and (= :list (:op init)) (= :kw (:op (first (:children init)))) (second (:children init))
          (t/nilable? (:env ctx) ty))
     (let [k (:val (first (:children init)))
@@ -16819,6 +16824,15 @@
        :else (read-map-get ctx source-type key-node key-type not-found))
      (or (t/assumption source) (t/assumption key-type)))))
 
+(defn- explain-lookup-default [ctx fallback result]
+  (if (and (not (#{:nil :never} (:t fallback)))
+           (not (:platform result)) (not (t/assumption result))
+           (t/nilable? (:env ctx) result)
+           (not (t/assumption fallback))
+           (= :proved (:status (t/sub-result (assoc (:env ctx) :strict-nil true) fallback t/some-t))))
+    (vary-meta result assoc ::nil-reason :stored-nil ::lookup-default true)
+    result))
+
 (defmethod special 'get [ctx node _]
   (let [[m k default & extra :as arguments] (args-of node)
         mty (infer-lookup-target ctx m)]
@@ -16830,7 +16844,7 @@
             not-found (if default (infer ctx default) t/nil-t)]
         (if (or (some #{t/never} [mty key-type not-found])
                 (stable-collection-callable? ctx 'clojure.core/get))
-          (checked-get ctx m k mty key-type not-found)
+          (explain-lookup-default ctx not-found (checked-get ctx m k mty key-type not-found))
           t/unknown)))))
 
 (defn- numeric-path-value [ctx members node key]
@@ -17064,7 +17078,12 @@
       (do (run! #(infer ctx %) (rest arguments))
           (report! ctx node "TSP2554" (str "get-in is called with " (count arguments) " argument(s)"))
           t/unknown)
-      (get-in-input-types ctx m mty path (infer ctx path) (if default (infer ctx default) t/nil-t) "get-in"))))
+      (let [path-type (infer ctx path)
+            fallback (if default (infer ctx default) t/nil-t)
+            result (get-in-input-types ctx m mty path path-type fallback "get-in")]
+        (if (and default (= :vector (:op path)) (seq (:children path)) (stable-get-in-indexing? ctx))
+          (explain-lookup-default ctx fallback result)
+          result)))))
 
 (defn- map-assoc-source? [member]
   (or (#{:map :map-of :nil} (:t member)) (= (t/prim :map) (t/strip member))))
@@ -30716,7 +30735,7 @@
           (not (#{1 2} (count inputs))) (apply-arity! ctx node (parse/unparse h) [1 2] (count inputs))
           (some #(= :never (:t %)) inputs) t/never
           (invalid-sorted-probe? ctx (parse/unparse h) source h (t/lit (:val h))) t/never
-          default (read-key ctx source (:val h) h default t/unknown)
+          default (explain-lookup-default ctx default (read-key ctx source (:val h) h default t/unknown))
           (= node (::tag-read ctx))
           (let [{:keys [type optional?]} (literal-path-step ctx (eff ctx source) h (:val h))]
             (t/with-assumption (if optional? (t/union type t/nil-t) type) (t/assumption source)))

@@ -1979,3 +1979,21 @@
 (let [{:keys [n] :or {n nil}} {:n nil}] (inc n))")]
     (is (= [[2 "TSP2531"] [3 "TSP2531"] [6 "TSP2531"] [7 "TSP2531"]] (locations issues)) (pr-str issues))
     (is (= [#{:stored-nil} #{:nullable-default} nil #{:stored-nil}] (mapv :reasons issues)))))
+
+(deftest lookup-defaults-preserve-explicit-nil
+  (let [issues (diagnostics "(inc (get {:n nil} :n 0))
+(inc (:n {:n nil} 0))
+(inc (get-in {:a {:n nil}} [:a :n] 0))
+(inc (get-in {:a nil} [:a :n] 0))
+(inc (get {} :n 0))
+(inc (:n {} 0))
+(inc (get-in nil [] 0))
+(let [n (get {:n nil} :n 0)] (inc n))
+(let [get (fn [m k fallback] nil)] (inc (get {} :n 0)))
+(inc (get {:n nil} :n nil))")]
+    (is (= [2 3 4 8 9 10 11] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [#{:stored-nil} #{:stored-nil} #{:stored-nil} nil #{:stored-nil} nil nil]
+           (mapv :reasons issues)))
+    (is (every? #(str/includes? (:message %) "stored nil") (take 3 issues))))
+  (is (nil? (get-in {:a {:n nil}} [:a :n] 0)))
+  (is (= 0 (get-in {:a nil} [:a :n] 0))))

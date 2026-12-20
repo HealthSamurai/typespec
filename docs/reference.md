@@ -771,6 +771,9 @@ code, `--reason optional-key` identifies optional Malli fields and
 `--reason missing-extern` identifies a nullable `class` result whose input
 comes from an undeclared external call. For map destructuring with `:or`,
 `--reason stored-nil` identifies a present entry that may hold nil.
+It also covers `get`, keyword lookups and `get-in` with a nonempty vector path
+when the fallback is known to be non-nil. For example, `(get {:n nil} :n 0)`
+returns nil, and `(get {} :n 0)` returns zero.
 `--reason nullable-default` identifies a default expression that can supply
 nil when the entry is absent. The offline report summary groups
 these diagnostics under `nullable_by_reason`. Older reports and cases

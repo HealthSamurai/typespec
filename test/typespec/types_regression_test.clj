@@ -11,6 +11,16 @@
 (defn ft [& ars] {:t :fn :arities (vec ars)})
 (defn rest-ar [ps rest-t ret] (assoc (ar ps ret) :rest rest-t))
 
+(deftest callable-interfaces-leave-signatures-unchecked
+  (let [target (ft (ar [int-t] int-t))]
+    (doseq [source [(t/class-type "clojure.lang.IFn")
+                    (t/class-type "clojure.lang.Fn")
+                    (assoc (t/class-type "clojure.lang.IPending") :interfaces ["clojure.lang.IFn"])]]
+      (is (= {:status :inconclusive :reasons #{:unsupported-function}}
+             (t/sub-result {} source target))))
+    (is (= :mismatch (:status (t/sub-result {} (ft (ar [] int-t)) target))))
+    (is (= :mismatch (:status (t/sub-result {} (t/class-type "java.lang.Thread") target))))))
+
 (deftest completeness-follows-nested-aliases-within-the-proof-budget
   (let [env {:specs {:proof/text {:type string-t}
                     :proof/alias {:type (t/ref-t :proof/text)}

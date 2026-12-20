@@ -4182,3 +4182,22 @@ api/delayed")
     (is (= [#{:optional-key} #{:parse-failure} #{:parse-failure} #{:missing-extern} nil nil]
            (mapv :reasons issues)))
     (is (= ["parse-failure"] (:reasons (main/diag->json (second issues)))))))
+
+(deftest malli-interface-intersections-require-both-capabilities
+  (let [source (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(defn instance-schema [c] [:fn (partial instance? c)])
+(m/defn send-a [p :- [:and (instance-schema clojure.lang.IPending) ifn?]]
+  (realized? p) (deliver p 42))
+(m/defn send-b [p :- [:and ifn? (instance-schema clojure.lang.IPending)]]
+  (realized? p) (deliver p 42))
+(send-a (promise))
+(send-b (promise))
+(send-a (delay 1))
+(send-b (delay 1))
+(send-a inc)
+(send-b inc)")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        errors (filterv #(= :error (:severity %)) (:diagnostics (check/check-files [source] opts)))]
+    (is (= [9 10 11 12] (mapv (comp :row :pos) errors)) (pr-str errors))
+    (is (every? #(and (str/includes? (:message %) "IPending")
+                      (str/includes? (:message %) "IFn")) errors))))

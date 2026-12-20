@@ -1589,6 +1589,9 @@
 
 (defn- class-source-sub? [env s t]
   (case (:t t)
+    ;; A callable interface alone gives no arity or return contract.
+    :fn (when (some #{"clojure.lang.IFn" "clojure.lang.Fn"} (cons (:name s) (:interfaces s)))
+          (inconclusive! :unsupported-function))
     :class (or (modeled-class-sub? env (:name s) (:name t))
                (some #(class-sub? % (:name t)) (:interfaces s))
                (and (:java-random-access-list? s) (= "java.util.RandomAccess" (:name t)))

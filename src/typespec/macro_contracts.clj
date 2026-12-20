@@ -211,9 +211,21 @@
   (or (-> type meta ::map-prefix)
       (when (-> type meta ::plain-map) type)))
 
+(defn- conjoin-interfaces [left right]
+  (when (and (= :class (:t left) (:t right))
+             (not (:java-type-args left)) (not (:java-type-args right))
+             (every? #(some-> ^Class (t/load-class (:name %)) .isInterface) [left right]))
+    (let [names (into (sorted-set (:name left) (:name right))
+                      (concat (:interfaces left) (:interfaces right)))]
+      (when (next names)
+        (assoc (if (::t/class-origin (meta left)) left right)
+               :name (first names) :interfaces (vec (rest names))
+               :as (str "(s/and " (str/join " " names) ")"))))))
+
 (defn- malli-and-types [first-type more]
   (-> (reduce (fn [left right]
                 (or (t/conjoin-open-map-rows left right)
+                    (conjoin-interfaces left right)
                     (t/predicate-intersection [left right])))
               first-type more)
       (vary-meta dissoc ::plain-map ::map-prefix ::and-constraints)
@@ -636,7 +648,7 @@
   (let [predicate (t/core-name context sym)]
     (case predicate
       (any? some? nil? true? false? string? keyword? symbol? boolean? uuid? int? integer? number? decimal? ratio? rational?
-        pos-int? nat-int? neg-int? char? bytes? map? vector? set? sequential? seq? coll? list?)
+        pos-int? nat-int? neg-int? char? bytes? map? vector? set? sequential? seq? coll? list? ifn? fn?)
       (t/builtin-predicate-type predicate)
       (t/qualification-target predicate))))
 

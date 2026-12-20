@@ -9462,6 +9462,41 @@
             (when (and (= 1 (count args)) (returns-input-or-nil? ctx op))
               (recur a))))))))
 
+(defn- position-vector-id [ctx init]
+  ;; A vector runs out of keys before the zero-argument range can
+  ;; promote to BigInt. Duplicate keys replace a position, never remove it.
+  (when (and (not (:guards-disabled? ctx)) (= 3 (count (:children init)))
+             (= 'clojure.core/zipmap (stable-proof-head ctx init)))
+    (let [[keys positions] (args-of init)]
+      (when (and (= 1 (count (:children positions)))
+                 (= 'clojure.core/range (stable-proof-head ctx positions))
+                 (every? #(stable-collection-callable? ctx %)
+                         '[clojure.core/zipmap clojure.core/range clojure.core/iterate clojure.core/inc']))
+        (stable-counted-vector ctx keys)))))
+
+(defn- subset-vector-id [ctx source]
+  ;; Only follow sets built from the vector, and only the left operand
+  ;; of difference. Non-emptiness alone does not imply key provenance.
+  (when-not (or (:guards-disabled? ctx) (::opaque-root-redefs? ctx))
+    (loop [form source]
+      (if-let [local (plain-local ctx form)]
+        (when-not (env/tag-node form)
+          (get (::vector-subsets ctx) (get-in ctx [:binding-ids local])))
+        (let [[a & more] (args-of form)]
+          (case (stable-proof-head ctx form)
+            clojure.core/set
+            (when (and a (empty? more)
+                       (every? #(stable-collection-callable? ctx %)
+                               '[clojure.core/set clojure.core/reduce clojure.core/seq clojure.core/conj!
+                                 clojure.core/transient clojure.core/persistent!]))
+              (stable-counted-vector ctx a))
+            clojure.set/difference
+            (when (and a (every? #(stable-collection-callable? ctx %)
+                                 '[clojure.set/difference clojure.core/disj clojure.core/reduce
+                                   clojure.core/contains? clojure.core/seq]))
+              (recur a))
+            nil))))))
+
 (defn- bind-pairs [ctx bindings & [on-init]]
   (reduce (fn [ctx [p init]]
             (let [sym (when (= :sym (:op p)) (:val p))
@@ -9521,6 +9556,11 @@
                                          (and (not (env/tag-node init))
                                               (contains? (::compiler-receiver-hints ctx) (plain-local ctx init)))))
                   input (when (and plain-binding? (#{:coll :union} (:t ty))) (nonempty-input ctx init))
+                  positions (when (and plain-binding? (= :map-of (:t ty))) (position-vector-id ctx init))
+                  ;; (if valid? (filterv ...) []) can produce a union of set shapes.
+                  subset (when (and plain-binding? (or (= :set (:kind ty)) (= :union (:t ty)))
+                                    (or (= :list (:op init)) (::vector-subsets ctx)))
+                           (subset-vector-id ctx init))
                   disjunction (when plain-binding? (disjunction-inputs ctx init))
                   count-id (when (and plain-binding? (= :coll (:t ty)) (= :vector (:kind ty)))
                              (repeated-vector-count-id ctx init))
@@ -9535,6 +9575,8 @@
                   alias (when (and plain-binding? (::transient-kind ty)) (builder-source-id ctx init))]
               (when-not callback (record! ctx p (get-in ctx' [:locals (:val p)] ty)))
               (cond-> ctx'
+                positions (update-in [::position-maps positions] (fnil conj #{}) binding-id)
+                subset (assoc-in [::vector-subsets binding-id] subset)
                 alias (assoc-in [::builder-aliases binding-id] alias)
                 (and transducer (not= t/never ty)) (assoc-in [:local-transducers sym] transducer)
                 captured (assoc-in [:conditions sym] captured)
@@ -9586,6 +9628,20 @@
                           (symbol "clojure.core" (name head))))
         receiver))))
 
+(defn- bind-position-key [ctx bound head p init element]
+  (if-let [source-id (when (and (::position-maps ctx) (#{'for 'doseq} head)
+                                 (= :sym (:op p)) (empty? (:directives p)) (not (env/tag-node p))
+                                 (not (:guards-disabled? ctx))
+                                 (every? stable-dictionary-key? (t/members (:env ctx) element))
+                                 (every? #(stable-collection-callable? ctx %)
+                                         '[clojure.core/seq clojure.core/first clojure.core/next
+                                           clojure.core/chunk-first clojure.core/chunk-rest clojure.core/nth]))
+                        (or (stable-counted-vector ctx init) (subset-vector-id ctx init)))]
+    (let [key-id (get-in bound [:binding-ids (:val p)])]
+      (reduce #(update %1 ::present-map-keys (fnil conj #{}) [%2 key-id])
+              bound (get (::position-maps ctx) source-id)))
+    bound))
+
 (defn- bind-seq-pairs [ctx head bindings & [eager? deferred-for?]]
   (reduce (fn [{:keys [ctx lower upper assumption] :as state} [p init]]
             (if (= :kw (:op p))
@@ -9619,6 +9675,7 @@
                         receiver-id (when receiver (get-in ctx [:binding-ids (:val receiver)]))
                         bound (bind-pattern (cond-> ctx receiver (counted-vector-body receiver)) p
                                             (t/with-assumption element (t/assumption source)))
+                        bound (bind-position-key ctx bound head p init element)
                         index-id (when receiver-id (get-in bound [:binding-ids (:val p)]))]
                     {:ctx (cond-> bound index-id (update ::index-below-count (fnil conj #{}) [receiver-id index-id]))
                      :lower (*' lower lo)
@@ -25606,7 +25663,10 @@
   (let [args (args-of node)
         types (mapv #(infer ctx %) args)]
     (if (= 2 (count types))
-      (zipmap-result ctx args types)
+      (let [result (zipmap-result ctx args types)]
+        (if (and (= :map-of (:t result)) (position-vector-id ctx node))
+          (assoc result :v (t/fixed-int-range 0 Integer/MAX_VALUE))
+          result))
       (do (report! ctx node "TSP2554" "zipmap expects two arguments") t/unknown))))
 
 (defn- literal-collection-count [node]

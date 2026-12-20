@@ -289,6 +289,13 @@ after `(contains? m (:id row))`, the lookup `(m (get row :id) :missing)`
 cannot select the fallback. The stored value may still be nil. Rebinding
 `row` or calling an arbitrary function to compute the key loses this guarantee.
 
+For a vector of stable keys such as strings or integers, the position map
+`(zipmap ids (range))` contains every key in `ids`. In a `for` or `doseq`
+over `ids`, `(set ids)` or `(set/difference (set ids) removed)`, a lookup
+of the iteration variable in that map returns a nonnegative integer.
+Duplicate keys keep the last position. A bounded range can run out of
+positions, and a union can introduce new keys, so neither gets this guarantee.
+
 For a function whose body is a literal `case`, an earlier comparison
 can rule out a returned function with a different arity. For example,
 if `(choose op)` selects a binary function only for `:two`, then

@@ -8325,3 +8325,69 @@
                  strict? (conj [6 "TSP2531"])
                  true (conj [10 "TSP2531"]))
                (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))
+
+(deftest zipmap-range-covers-comprehension-keys
+  (let [file (parse/parse-string "positions.clj"
+               "(ns positions (:require [clojure.spec.alpha :as s] [clojure.set :as set]))
+(s/def ::ids (s/coll-of pos-int? :kind vector?))
+(s/fdef position :args (s/cat :n nat-int?))
+(defn position [n] n)
+(s/fdef process :args (s/cat :ids ::ids :other ::ids))
+(defn process [ids other]
+  (let [keys (set ids)
+        additions (set/difference keys (set other))
+        indexes (zipmap ids (range))
+        partial-index (zipmap ids (range 1))]
+    (doseq [id ids] (position (get indexes id)))
+    (for [id additions] (position (get indexes id)))
+    (doseq [id other] (position (get indexes id)))
+    (doseq [id additions] (position (get partial-index id)))
+    (doseq [id ids :let [id (first other)]] (position (get indexes id)))
+    (let [ids other] (doseq [id ids] (position (get indexes id))))
+    (let [indexes (zipmap other (range))] (doseq [id additions] (position (get indexes id))))
+    (doseq [id (set/difference (set other) keys)] (position (get indexes id)))))")
+        ds (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= (mapv #(vector % "TSP2531") (range 13 19)) (mapv (juxt (comp :row :pos) :code) ds))
+        (pr-str (mapv (juxt (comp :row :pos) :code :message) ds)))))
+
+(deftest zipmap-range-follows-conditional-vector-through-set-difference
+  (let [file (parse/parse-string "updates.clj"
+               "(ns updates (:require [clojure.spec.alpha :as s] [clojure.set :as set]))
+(s/def ::ids (s/coll-of pos-int? :kind vector?))
+(s/def ::position nat-int?)
+(s/fdef save :args (s/cat :rows (s/coll-of (s/keys :req-un [::position]) :kind sequential?)))
+(defn save [rows] rows)
+(s/fdef update-rows :args (s/cat :ids ::ids :other ::ids))
+(defn update-rows [ids other]
+  (let [eligible (when (seq ids) (set ids))
+        selected (if eligible (filterv eligible ids) [])
+        chosen (set selected)
+        additions (set/difference chosen (set other))
+        indexes (zipmap selected (range))]
+    (when (seq additions)
+      (save (for [id additions] {:position (get indexes id)})))
+    (save (for [id (set/difference (set other) chosen)] {:position (get indexes id)}))))")
+        ds (:diagnostics (check/check-files [file] {:strict-nil true}))]
+    (is (= [[15 "TSP2345" #{:collection-element}]]
+           (mapv (juxt (comp :row :pos) :code :reasons) ds)) (pr-str ds))))
+
+(deftest zipmap-range-requires-the-original-keys-and-counter
+  (let [source "(ns example (:require [clojure.spec.alpha :as s] [clojure.set :as set]))
+(s/fdef position :args (s/cat :n nat-int?))
+(defn position [n] n)
+(s/fdef process :args (s/cat :ids (s/coll-of string? :kind vector?) :k string?))
+(defn process [ids k]
+  (let [indexes (zipmap ids (range))]
+    (doseq [id (set ids)] (position (get indexes id)))
+    (doseq [id (conj (set ids) k)] (position (get indexes id)))
+    (doseq [id (set/union (set ids) #{k})] (position (get indexes id)))
+    (doseq [id (set/difference (set ids) #{k})] (position (get indexes id)))
+    (let [range (fn [] [0]) short (zipmap ids (range))]
+      (doseq [id ids] (position (get short id))))))"
+        analyze (fn [text] (check/check-files [(parse/parse-string "positions.clj" text)] {:strict-nil true}))
+        original (analyze source)
+        rebound (analyze (str source "\n(with-redefs [clojure.core/range (fn [] [0])] (process [\"a\" \"b\"] \"b\"))"))
+        lookup #(main/type-at % "positions.clj" 7 37)]
+    (is (= [8 9 12] (->> (:diagnostics original) (filter #(= :error (:severity %))) (mapv (comp :row :pos)))))
+    (is (= "(s/int-in 0 2147483647)" (lookup original)))
+    (is (= "t/unknown" (lookup rebound)))))

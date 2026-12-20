@@ -3846,3 +3846,30 @@ api/delayed")
     (is (empty? (errors [source] opts)))
     (is (= [8] (errors [source] configured)))
     (is (empty? (errors [source override] configured)))))
+
+(deftest malli-instance-mismatches-point-to-the-declared-class
+  (let [schema (parse/parse-string "schema.clj" "(ns schema (:require [registry :as r]))
+(defn instance-schema [c] [:fn (partial instance? c)])
+(r/def ::pending (instance-schema clojure.lang.IPending))")
+        caller (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [schema :as s]))
+(m/defn send-result [p :- ::s/pending] (deliver p 42))
+(m/defn maybe-send [{:keys [p]} :- [:map [:p {:optional true} [:maybe ::s/pending]]]]
+  (some-> p (deliver 42)))
+(send-result 42)")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                         :registry-def registry/def}}}
+        ds (filter #(= "TSP2345" (:code %)) (:diagnostics (check/check-files [caller schema] opts)))]
+    (is (= [2 4 5] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= (repeat 3 ["schema.clj" 3 "Malli instance schema for clojure.lang.IPending"])
+           (map (comp (juxt :file (comp :row :pos) :message) first :related) ds)) (pr-str ds)))
+  (let [p (delay 1)]
+    (is (instance? clojure.lang.IPending p))
+    (is (thrown? ClassCastException (deliver p 42)))))
+
+(deftest merged-class-evidence-needs-a-single-source-location
+  (let [klass (t/class-type "clojure.lang.IPending")
+        left (vary-meta klass assoc ::t/class-origin {:file "left.clj" :pos {:row 1 :col 1}})
+        right (vary-meta klass assoc ::t/class-origin {:file "right.clj" :pos {:row 2 :col 4}})]
+    (is (= (::t/class-origin (meta left)) (::t/class-origin (meta (t/union left left)))))
+    (doseq [inputs [[left right] [right left] [left klass] [klass left]]]
+      (is (nil? (::t/class-origin (meta (apply t/union inputs))))))))

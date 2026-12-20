@@ -614,7 +614,14 @@
       (when (and mode (seq classes) (or (= :variadic mode) (= 1 (count classes)))
                  (every? #(= :sym (:op %)) classes)
                  (every? #(and (empty? (:directives %)) (not (env/tag-node %))) (list* node head classes)))
-        (let [types (mapv #(t/instance-predicate-type context (:val %)) classes)]
+        (let [types (mapv (fn [form]
+                            (let [type (t/instance-predicate-type context (:val form))]
+                              (cond-> type
+                                (and (= :class (:t type)) (::source-file context) (:pos form))
+                                (vary-meta assoc ::t/class-origin
+                                           {:file (::source-file context) :pos (:pos form)
+                                            :message (str "Malli instance schema for " (:name type))}))))
+                          classes)]
           (when (every? some? types) (apply t/union types)))))))
 
 (defn- shallow-map-schema? [registry literals context node seen budget]

@@ -770,6 +770,11 @@
                  :message (str "at " (pr-str path) ": " (show-ref ctx value)
                                " is not assignable to " (show-ref ctx contract))}))))))))
 
+(defn- mismatch-note [ctx actual expected result]
+  (or (when (= :class (:t actual)) (::t/class-origin (meta actual)))
+      (when (= :class (:t expected)) (::t/class-origin (meta expected)))
+      (spec-field-note ctx actual expected result)))
+
 (defn- fresh-field-problems [ctx actual fields]
   (for [[k v] (:req actual)
         :let [expected (get fields k)
@@ -1051,7 +1056,7 @@
         [["TSP2741" (str (if tag (tagged-key-message k tag false)
                                (str "required key " (show-map-key k) " is missing in " (t/show actual)))
                          (when opt? " (it is optional there)"))]]
-        (let [note (spec-field-note ctx actual expected result)
+        (let [note (mismatch-note ctx actual expected result)
               entry (when-let [path (::atom-assoc-path ctx)] (atom-entry-mismatch env path actual expected))
               [mismatch origin] (when-not entry (union-mismatch ctx node actual expected))
               details (if note (update origin :related #(into [note] %)) origin)]
@@ -28044,7 +28049,7 @@
                 (emit ["TSP2741" (str (if tag (tagged-key-message k tag true)
                                          (str "the returned map has no required key " k " of " (t/show expected)))
                                      (when opt? " (it is optional in the returned map)"))])
-                (let [note (spec-field-note ctx actual expected result)]
+                (let [note (mismatch-note ctx actual expected result)]
                   (emit (cond-> ["TSP2322" (str "returns " (show-ref ctx actual) ", but the signature says "
                                               (show-ref ctx expected))]
                           note (conj {:related (into [note] (::return-origins ctx))})))))))))

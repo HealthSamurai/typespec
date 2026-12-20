@@ -405,3 +405,17 @@
       (is (nil? (t/unknown-source (get-in result [:opt :source])))))
     (is (:platform (t/union (assoc a :platform true) b)))
     (is (nil? (t/map-key-presence-source (t/union (t/with-map-key-presence-source a :source {:row 1}) b) :source)))))
+
+(deftest unknown-comparisons-preserve-proof-reasons
+  (doseq [env [{} {:strict-nil true ::t/track-bypasses? true}]
+          source [t/unknown (t/unknown-from :missing-contract)
+                  (assoc t/unknown :non-nil? true) (assoc t/unknown :upper-bound int-t)
+                  (assoc t/unknown :platform true)]
+          target [t/nil-t t/never t/some-t int-t (t/lit 1) (t/class-type "java.lang.String")
+                  {:t :coll :kind :vector :of int-t} {:t :map :req {} :opt {}}
+                  {:t :map-of :k string-t :v int-t} (ft (ar [] int-t))
+                  {:t :brand :id 'user/id :base int-t} (t/union t/nil-t int-t)]]
+    (is (= (#'t/ordinary-proof-result env source target) (t/sub-result env source target))
+        (pr-str [source target env])))
+  (binding [t/*depth* 13]
+    (is (= #{:depth} (:reasons (t/sub-result {} t/unknown int-t))))))

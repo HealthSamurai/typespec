@@ -171,11 +171,22 @@
 (def ^:private supported-heads #{:ref :union :map :coll :class :prim :nil :lit :any :unknown :never})
 
 (defn contains-structural? [pred & types]
-  (some pred (mapcat #(tree-seq (comp seq structural-children) structural-children %) types)))
+  ;; Stop at the first match without building a lazy tree or inspecting
+  ;; a node's structural children twice. Keep siblings in traversal order.
+  (loop [nodes (seq types), pending nil]
+    (when nodes
+      (let [node (first nodes)]
+        (or (pred node)
+            (if-let [children (seq (structural-children node))]
+              (recur children (if-let [siblings (next nodes)] (cons siblings pending) pending))
+              (if-let [siblings (next nodes)]
+                (recur siblings pending)
+                (recur (first pending) (next pending)))))))))
 
 (defn candidate? [env a b]
-  (let [recursive (get-in env [:recursive-types :reachable])]
+  (let [recursive (:reachable (:recursive-types env))]
     (and (seq recursive)
+         (or (#{:ref :map :coll :union} (:t a)) (#{:ref :map :coll :union} (:t b)))
          (contains-structural? #(and (= :ref (:t %)) (contains? recursive (:name %))) a b))))
 
 (def ^:private proved {:status :proved})

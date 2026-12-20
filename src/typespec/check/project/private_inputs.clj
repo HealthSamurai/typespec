@@ -301,12 +301,13 @@
       (second data))))
 
 (defn- resolved-extension-reference [ctx names node]
-  (let [[head ns-node name-node & extra] (:children node)]
-    (when (and (= :list (:op node)) (= :sym (:op head))
-               (= "ns-resolve" (name (:val head))) (empty? extra)
+  (let [children (:children node)
+        head (first children)]
+    (when (and (= 3 (count children)) (= :sym (:op head))
+               (= "ns-resolve" (name (:val head)))
                (= 'clojure.core/ns-resolve (proofs/guard-symbol ctx head)))
-      (let [ns-sym (quoted-extension-name ns-node)
-            target (quoted-extension-name name-node)]
+      (let [ns-sym (quoted-extension-name (nth children 1))
+            target (quoted-extension-name (nth children 2))]
         (when (and ns-sym target (contains? names (name target)))
           (symbol (str ns-sym) (name target)))))))
 
@@ -396,19 +397,25 @@
                                          targets))
                                      targets))
                                  {} (:vars env))
+        ;; Realize the lazy traversal inside each worker. Keep source order
+        ;; for union construction, then check references across all files.
+        file-sites (parallel/ordered-mapv
+                    (fn [file]
+                      (cancellation/checkpoint!)
+                      (let [ctx (context file)
+                            candidates (get lexical-targets (:file file))]
+                        (into [] (mapcat #(private-argument-sites ctx % candidates)) (:forms file))))
+                    files)
         sites (reduce (fn [sites [target site]] (update sites target (fnil conj []) site))
-                      {} (mapcat (fn [file]
-                                   (let [ctx (context file)
-                                         candidates (get lexical-targets (:file file))]
-                                     (mapcat #(private-argument-sites ctx % candidates) (:forms file))))
-                                 files))]
+                      {} (mapcat identity file-sites))]
     (when (seq sites)
       (let [names (into #{} (map name) (keys sites))
-            uses (reduce
-                  (fn [uses file]
-                    (cancellation/checkpoint!)
-                    (collect-private-argument-uses uses (context file) names sites))
-                  {} files)]
+            file-uses (parallel/ordered-mapv
+                       (fn [file]
+                         (cancellation/checkpoint!)
+                         (collect-private-argument-uses {} (context file) names sites))
+                       files)
+            uses (reduce #(merge-with into %1 %2) {} file-uses)]
         (reduce-kv (fn [proved target sites]
                      (let [entry (get-in env [:vars target])
                            file (:file entry)

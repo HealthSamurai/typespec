@@ -157,3 +157,18 @@
         ds (:diagnostics (check/check-files [(parse/parse-string "schema.clj" source)] {:strict-nil true}))]
     (is (= ["TSP2322"] (mapv :code ds)) (pr-str ds))
     (is (= :value (peek (:type-path (first ds)))))))
+
+(deftest structural-search-preserves-siblings-and-stops-at-first-match
+  (let [ref {:t :ref :name ::node}
+        leaf {:t :coll :of ref}
+        tree {:t :union :types [t/nil-t {:t :map :req {:x leaf}} t/any]}
+        visits (atom [])
+        env {:recursive-types {:reachable #{::node}}}]
+    (is (= ::node (recursive/contains-structural?
+                   (fn [ty] (swap! visits conj (:t ty)) (when (= :ref (:t ty)) (:name ty)))
+                   t/unknown tree t/never)))
+    (is (= [:unknown :union :nil :map :coll :ref] @visits))
+    (is (recursive/candidate? env t/unknown tree))
+    (is (recursive/candidate? env {:t :map :map-index {:k t/any :v ref}} t/unknown))
+    (is (not (recursive/candidate? env t/unknown t/any)))
+    (is (recursive/candidate? env (nth (iterate #(hash-map :t :coll :of %) ref) 5000) t/any))))

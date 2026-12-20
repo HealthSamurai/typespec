@@ -390,6 +390,11 @@ The demo contains intentional errors. This check reads seven files and exits
 with status 1.
 You can also run the commands from source.
 
+The `:check` alias uses direct linking and limits HotSpot compilation to
+tier 1 for short-lived CLI runs. For a long-running editor session or a
+JVM without that option, use `clojure -M -m typespec.main lsp` or replace
+`lsp` with the desired command. The test alias keeps normal Var dispatch.
+
 ```
 git clone https://github.com/HealthSamurai/typespec && cd typespec
 clojure -M:check check --root demo        # a small clinic app with 23 planted mistakes

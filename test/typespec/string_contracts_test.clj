@@ -2485,3 +2485,17 @@
         issues (filterv #(= :error (:severity %)) (:diagnostics (check/check-files [file] {})))]
     (is (= [2 3 4 5 6 10] (mapv (comp :row :pos) issues)) (pr-str issues))
     (is (= (conj (vec (repeat 5 "TSP420-05")) "TSP330-02") (mapv :code issues)))))
+
+(deftest private-input-census-includes-references-in-other-batches
+  (let [source (parse/parse-string "names.clj" "(ns names (:require [clojure.string :as str]))
+(defn- scope [k] (str/upper-case (namespace k)))
+(defn scope-of [] (scope :example/key))")
+        fillers (mapv #(parse/parse-string (str "f" % ".clj") (str "(ns f" % ")")) (range 126))
+        rows (fn [tail]
+               (let [files (into [source] (conj fillers (parse/parse-string "last.clj" tail)))
+                     result (check/check-files files {:strict-nil true ::check/parallel-bodies true
+                                                      ::check/diagnostics-only true})]
+                 (into [] (comp (filter #(= "TSP2531" (:code %))) (map (comp :row :pos)))
+                       (:diagnostics result))))]
+    (is (= [] (rows "(ns last-file) (ns-resolve 'other 'scope)")))
+    (is (= [2] (rows "(ns last-file) (ns-resolve 'names 'scope)")))))

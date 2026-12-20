@@ -2032,6 +2032,15 @@
                               (not *contract-subtyping*) (not *bypasses*) (<= *depth* 12)
                               (not (expands-members? env s)) (not (expands-members? env t)))
                      {:status :proved :reasons #{}})
+                   ;; An unbounded unknown cannot prove a concrete target.
+                   ;; Keep contract reasons, nested bounds and the depth limit
+                   ;; on the normal proof path.
+                   (when (and (= :unknown (:t s)) (not (:upper-bound s)) (not (:non-nil? s))
+                              (not *contract-subtyping*) (<= *depth* 12)
+                              (not (and (:strict-nil env) (:platform s)))
+                              (not (expands-members? env t))
+                              (#{:nil :never :some :prim :lit :class :coll :map :map-of :fn} (:t t)))
+                     {:status :inconclusive :reasons #{:unknown}})
                    (ordinary-proof-result env s t))]
     (if (and (= #{:map-entries} (:reasons result)) (nilable? env s) (not (nilable? env t)))
       {:status :mismatch :reasons #{}}

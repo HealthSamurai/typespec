@@ -12,6 +12,7 @@
             [typespec.comparison :as comparison]
             [typespec.baseline :as baseline]
             [typespec.cancellation :as cancellation]
+            [typespec.parallel :as parallel]
             [typespec.parse :as parse]
             [typespec.types :as t]
             [typespec.timings :as timings]

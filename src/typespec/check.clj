@@ -1037,27 +1037,34 @@
 
 (defn- union-mismatch [ctx node actual expected]
   ;; Only isolate alternatives when every member has a decisive result.
-  (when (and (= :union (:t actual)) (<= (count (:types actual)) 8)
+  (when (and (= :union (:t actual)) (<= (count (:types actual)) 16)
              (empty? (:directives node)) (not (env/tag-node node)))
     (let [local? (and (= :sym (:op node)) (contains? (:locals ctx) (:val node)))
+          nil-note (::nil-note (meta actual))
+          lookup? (and nil-note (= :list (:op node)) (not (:synthetic node))
+                       (keyword? (:val (first (:children node)))))
           op (when (and (= :list (:op node)) (not (:synthetic node))) (stable-proof-head ctx node))
           entry (when op (get-in ctx [:env :vars op]))
           pos (get-in entry [:parts :name :pos])
           call? (and pos (:file entry) (not (get-in ctx [:env :macros op])))]
-      (when (or local? call?)
+      (when (or local? call? lookup?)
         (let [parts (group-by #(:status (t/sub-result (:env ctx) % expected)) (:types actual))
               rejected (:mismatch parts)
               note (when (and (= 1 (count rejected)) (= :class (:t (first rejected))))
                      (::t/class-origin (meta (first rejected))))]
           (when (and (seq rejected) (seq (:proved parts)) (empty? (:inconclusive parts)))
-            [(str (if local? (str (parse/unparse node) " can be ")
-                     (str "the return type of " (parse/unparse (first (:children node))) " includes "))
+            [(str (cond
+                    local? (str (parse/unparse node) " can be ")
+                    lookup? (str "the value of " (:val (first (:children node))) " can be ")
+                    :else (str "the return type of " (parse/unparse (first (:children node))) " includes "))
                   (show-ref ctx (apply t/union rejected))
                   ", which is not assignable to " (show-ref ctx expected))
-             (cond-> (if local?
-                       (local-union-details ctx node)
-                       {:related [{:file (:file entry) :pos pos :message "function defined here"}]})
-               note (update :related #(conj (vec %) note)))]))))))
+             (cond-> (cond
+                       local? (local-union-details ctx node)
+                       call? {:related [{:file (:file entry) :pos pos :message "function defined here"}]})
+               (and nil-note (some #(= :nil (:t %)) rejected))
+               (update :related (fnil conj []) nil-note)
+               note (update :related (fnil conj []) note))]))))))
 
 (defn- callback-var-type [ctx node actual expected]
   (when (and (= :class (:t actual)) (= "clojure.lang.Var" (:name actual))

@@ -3986,3 +3986,22 @@ api/delayed")
         notes (fn [d] (filter #(= "schema.clj" (:file %)) (:related d)))]
     (is (= [3 4 6 8] (mapv (comp :row :pos) ds)) (pr-str ds))
     (is (= [[2] [2] [3] []] (mapv #(mapv (comp :row :pos) (notes %)) ds)) (pr-str ds))))
+
+(deftest mixed-optional-field-mismatches-explain-only-rejected-alternatives
+  (let [schema (parse/parse-string "schema.clj" "(ns schema)
+(def Config [:map [:id {:optional true} [:maybe [:or :int :string]]]])")
+        api (parse/parse-string "api.clj" "(ns api (:require [schema :as s] [malli.experimental :as m]))
+(m/defn consume [x :- :int] x)
+(m/defn accept-nil [x :- [:maybe :int]] x)
+(m/defn direct [opts :- s/Config] (consume (:id opts)))
+(m/defn unpack [{:keys [id]} :- s/Config] (consume id))
+(m/defn nil-ok [{:keys [id]} :- s/Config] (accept-nil id))
+(m/defn consume-key [x :- :keyword] x)
+(m/defn wide [x :- [:or [:= :a] [:= :b] [:= :c] [:= :d] [:= :e] [:= :f] [:= :g] [:= :h] :string]] (consume-key x))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (filterv #(= "TSP2345" (:code %)) (:diagnostics (check/check-files [schema api] opts)))
+        origins (fn [d] (filter #(= "schema.clj" (:file %)) (:related d)))]
+    (is (= [4 5 6 8] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [[2] [2] [] []] (mapv #(mapv (comp :row :pos) (origins %)) ds)) (pr-str ds))
+    (is (every? #(re-find #"can be \(s/nilable string\?\)" (:message %)) (take 2 ds)))
+    (is (re-find #"x can be string\?" (or (:message (last ds)) "")))))

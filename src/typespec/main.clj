@@ -1241,6 +1241,11 @@
                        (throw (ex-info "--code expects a diagnostic code such as TSP2345 or TSP210-01"
                                        {::usage-error true})))
                      (recur (drop 2 args) (update opts :codes (fnil conj #{}) code) rest-args))
+          "--slow-forms"
+          (let [limit (parse-long (option-value args))]
+            (when-not (and limit (<= 1 limit 100))
+              (throw (ex-info "--slow-forms expects an integer from 1 to 100" {::usage-error true})))
+            (recur (drop 2 args) (assoc opts :slow-forms limit :extended-diagnostics true) rest-args))
           ("--extended-diagnostics" "--extendedDiagnostics")
           (recur (rest args) (assoc opts :extended-diagnostics true) rest-args)
           "--summary" (recur (rest args) (assoc opts :summary true) rest-args)
@@ -1681,7 +1686,17 @@
                                 (cond-> (assoc copts ::cli-report true)
                                   (:audit-ignores opts) (assoc :audit-ignores true)
                                   stdin? (assoc ::source-buffers {file (edits/source-snapshot (.readAllBytes input))})))]
-      (if (:extended-diagnostics opts) (timings/run (:json opts) run) (run)))))
+      (if (:extended-diagnostics opts)
+        (timings/run (:json opts) run
+                     (when-let [limit (:slow-forms opts)]
+                       (let [relative (project-relative root)]
+                         {:limit limit
+                          :display-file (fn [file]
+                                          (let [path (relative file)]
+                                            (if (.isAbsolute (io/file path))
+                                              (str "<external>/" (.getName (io/file path)))
+                                              path)))})))
+        (run)))))
 
 (defn- type-at-report [root paths opts file row col]
   (let [result (when (and file (pos-int? row) (pos-int? col))
@@ -2036,7 +2051,8 @@
 
 (defn- dispatch-command [opts cmd more]
   (when (and (:extended-diagnostics opts) (not= "check" cmd))
-    (throw (ex-info "--extended-diagnostics is supported by check" {::usage-error true})))
+    (throw (ex-info (str (if (:slow-forms opts) "--slow-forms" "--extended-diagnostics")
+                         " is supported by check") {::usage-error true})))
   (doseq [[key flag] [[:summary "--summary"] [:source-kind "--source-kind"] [:errors-only "--errors-only"] [:codes "--code"] [:origins "--origin"]
                       [:diagnostic-reasons "--reason"] [:focus "--focus"] [:related-sites "--related"]]
           :when (get opts key)]
@@ -2148,8 +2164,8 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--extended-diagnostics] [--errors-only] [--source-kind source|test] [--code CODE] [--reason REASON] [--origin ORIGIN] [--focus PATH] [--related FILE:LINE:COLUMN] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings] [--audit-ignores]")
-  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--extended-diagnostics] [--errors-only] [--source-kind source|test] [--code CODE] [--reason REASON] [--origin ORIGIN] [--focus PATH] [--related FILE:LINE:COLUMN] [--root dir]")
+  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--extended-diagnostics] [--slow-forms N] [--errors-only] [--source-kind source|test] [--code CODE] [--reason REASON] [--origin ORIGIN] [--focus PATH] [--related FILE:LINE:COLUMN] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings] [--audit-ignores]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--extended-diagnostics] [--slow-forms N] [--errors-only] [--source-kind source|test] [--code CODE] [--reason REASON] [--origin ORIGIN] [--focus PATH] [--related FILE:LINE:COLUMN] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

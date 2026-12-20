@@ -92,6 +92,43 @@
                           [key (reduce + 0 (map #(aget ^longs % (+ i offset)) workers))])
                         checks)))
 
+(def ^:dynamic *slow-forms* nil)
+
+(defn- retain-form [entries limit rank clocks]
+  (let [entries (assoc entries rank clocks)]
+    (if (> (count entries) limit) (dissoc entries (ffirst entries)) entries)))
+
+(defn measure-form [mode infer ctx form]
+  ;; A top-level body starts and ends outside any measured check.
+  ;; Keep only clock snapshots and coordinates, never the syntax tree.
+  (if-let [{:keys [limit entries]} *slow-forms*]
+    (let [^longs clock (.get ^ThreadLocal *check-clocks*)
+          before (aclone clock)
+          start (System/nanoTime)
+          result (infer ctx form)
+          elapsed (- (System/nanoTime) start)
+          {:keys [row col]} (:pos form)
+          file (get-in ctx [:file :file])
+          current @entries]
+      (when (and file row col
+                 (or (< (count current) limit) (>= elapsed (first (ffirst current)))))
+        (swap! entries retain-form limit [elapsed file row col mode] [before (aclone clock)]))
+      result)
+    (infer ctx form)))
+
+(defn- form-report [[[elapsed file row col mode] [^longs before ^longs after]]]
+  (let [delta (fn [slot] (- (aget after slot) (aget before slot)))
+        totals (fn [offset]
+                 (into {} (keep-indexed (fn [i key]
+                                          (let [v (delta (+ i offset))]
+                                            (when (pos? v) [key v])))
+                                        checks)))
+        nanos (totals 2)]
+    {:file ((:display-file *slow-forms*) file) :row row :col col :mode mode :elapsed-ms (ms elapsed)
+     :analysis-ms (update-vals nanos ms)
+     :analysis-counts (totals (+ 2 (count checks)))
+     :other-ms (ms (- elapsed (reduce + 0 (vals nanos))))}))
+
 (defn- report [data total workers]
   (let [wall (into {} (for [[k _] phases] [k (get data k 0)]))
         nanos (check-totals workers 2)
@@ -110,6 +147,8 @@
                                         [k (/ (Math/round (/ (double (nanos k)) n)) 1000.0)]))
        :heap-used-mib (quot (.getUsed heap) 1048576)
        :total-ms (ms total)}
+      *slow-forms*
+      (assoc :slow-forms (mapv form-report (rseq @(:entries *slow-forms*))))
       (:body-chunks data)
       (assoc :parallel-bodies {:workers (get-in data [:counts :body-workers])
                                :chunks (:body-chunks data)
@@ -119,7 +158,7 @@
                                :retry-ms (ms (get data :body-retry 0))}))))
 
 (defn- print-report [{:keys [counts wall-ms worker-ms analysis-ms analysis-counts analysis-us-per-call parallel-bodies
-                             heap-used-mib check-ms total-ms]}]
+                             heap-used-mib check-ms total-ms slow-forms]}]
   (println "Extended diagnostics")
   (doseq [[k n] (sort counts)] (println (format "  %-27s %10d" (name k) n)))
   (println (format "  %-27s %10d MiB" "Heap used at end" heap-used-mib))
@@ -139,9 +178,16 @@
   (doseq [[k n] (sort analysis-ms)]
     (println (str (format "  %-27s %10.3f ms  %10d calls" (name k) n (analysis-counts k))
                   (when-let [cost (analysis-us-per-call k)]
-                    (format "  %10.3f us/call" cost))))))
+                    (format "  %10.3f us/call" cost)))))
+  (when slow-forms
+    (println "Slowest top-level forms (body checks)")
+    (doseq [{:keys [file row col mode elapsed-ms analysis-ms analysis-counts other-ms]} slow-forms]
+      (println (format "  %s:%d:%d  %s  %.3f ms" file row col (name mode) elapsed-ms))
+      (doseq [[k n] (sort-by val > analysis-ms)]
+        (println (format "    %-25s %10.3f ms  %d calls" (name k) n (analysis-counts k))))
+      (println (format "    %-25s %10.3f ms" "other" other-ms)))))
 
-(defn run [json? check]
+(defn- run-measured [json? check]
   (let [workers (atom [])]
     (binding [*stats* (atom {}) *check-clocks* (check-clocks workers)]
       (let [started (System/nanoTime)
@@ -151,3 +197,9 @@
           (if json? (println (json/write-str stats)) (print-report stats))
           (flush))
         result))))
+
+(defn run
+  ([json? check] (run json? check nil))
+  ([json? check {:keys [limit display-file] :or {display-file identity}}]
+   (binding [*slow-forms* (when limit {:limit limit :display-file display-file :entries (atom (sorted-map))})]
+     (run-measured json? check))))

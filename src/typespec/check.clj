@@ -32170,7 +32170,10 @@
           (visit! (if (and without-evidence pos (not (position-covers? pos row col))) without-evidence ctx) form))))))
 
 (defn- check-source-file! [file env opts]
-  (visit-source-forms! file env opts infer))
+  (visit-source-forms! file env opts
+                       (if timings/*slow-forms*
+                         #(timings/measure-form :sequential infer %1 %2)
+                         infer)))
 
 (defn- source-chunks [file env opts]
   (let [forms (java.util.ArrayList.)]
@@ -32184,7 +32187,7 @@
             (cancellation/checkpoint!)
             (binding [*return-events* (java.util.ArrayList.) *diags* (atom [])
                       *trust* (atom {:cast 0 :any 0 :ignore 0})]
-              (infer ctx form)
+              (timings/measure-form :parallel infer ctx form)
               [ctx form *return-events* @*diags* (::escape-sites @*trust*)]))
           chunk)))
 
@@ -32202,7 +32205,7 @@
         ;; Workers can start during the retry. Publish only after recursive
         ;; provisional returns have been replaced by their final values.
         (binding [*rets* returns t/*cur-ns* (get-in ctx [:file :ns])]
-          (timings/timed :body-retry (infer ctx form)))
+          (timings/timed :body-retry (timings/measure-form :retry infer ctx form)))
         (reset! *rets* @returns)))))
 
 (defn- check-files-parallel! [files env opts-for]

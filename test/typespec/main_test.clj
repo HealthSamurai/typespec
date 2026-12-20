@@ -208,6 +208,13 @@
         (is (every? pos? [(:inputs wall-ms) (:environment wall-ms) (:bodies wall-ms)
                           (:parse worker-ms) (:output wall-ms) check-ms total-ms]))
         (is (< (abs (- total-ms (reduce + (vals wall-ms)))) 0.02)))
+      (let [[code out] (run ["--json"] false)
+            [status measured stats] (run ["--json" "--slow-forms" "2"] false)
+            forms (:slow-forms (json/read-str stats :key-fn keyword))]
+        (is (= code status))
+        (is (= out measured))
+        (is (= ["src/private_client.clj" "src/private_client.clj"] (mapv :file forms)))
+        (is (not (re-find #"typespec-timing|private-value|hidden" stats))))
       (let [[code out] (run ["--json"] true)
             [status measured stats] (run ["--json" "--extended-diagnostics"] true)
             {:keys [counts wall-ms worker-ms]} (json/read-str stats :key-fn keyword)]
@@ -216,6 +223,11 @@
                (:diagnostics (json/read-str measured :key-fn keyword))))
         (is (= 1 (:reused-files counts)))
         (is (every? zero? [(:bodies wall-ms) (:parse worker-ms)])))
+      (let [[_ _ stats] (run ["--json" "--slow-forms" "5"] true)]
+        (is (= [] (:slow-forms (json/read-str stats :key-fn keyword)))))
+      (let [[_ _ stats] (run ["--summary" "--slow-forms" "2"] false)]
+        (is (str/includes? stats "Slowest top-level forms"))
+        (is (str/includes? stats "src/private_client.clj:2:1")))
       (spit file "(ns private-client)\n(def answer 42)")
       (let [[status out err] (run ["--extended-diagnostics" "--summary"] false)]
         (is (= 0 status))
@@ -3437,3 +3449,40 @@
     (is (str/includes? output "--reason search-miss"))
     (is (str/includes? output "--reason unclassified"))
     (is (not (contains? (report [other]) :nullable-summary)))))
+
+(deftest slow-form-cli
+  (doseq [arg ["0" "-1" "101" "foo" "99999999999999999999999999"]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--slow-forms" (#'main/parse-args ["--slow-forms" arg]))))
+  (let [[opts args] (#'main/parse-args ["--slow-forms" "2" "--json" "src"])]
+    (is (= 2 (:slow-forms opts)))
+    (is (:extended-diagnostics opts))
+    (is (= ["src"] args))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--slow-forms"
+                          (#'main/dispatch-command opts "coverage" [])))))
+
+(deftest slow-form-breakdown-is-local-to-one-body
+  (let [files (mapv (fn [i]
+                      (parse/parse-string (str "src/sample" i ".clj")
+                                          (str "(ns sample" i ")\n(defn sensitive [x] (inc \"private-value\"))\n(inc 1)")))
+                    (range 32))
+        run (fn [parallel? limit]
+              (let [err (java.io.StringWriter.)]
+                (binding [*err* err]
+                  (timings/run true
+                    #(check/check-files files {::check/parallel-bodies parallel?
+                                               ::check/diagnostics-only true}) {:limit limit}))
+                (is (not (re-find #"sensitive|private-value" (str err))))
+                (json/read-str (str err) :key-fn keyword)))]
+    (doseq [parallel? [true false]]
+      (let [{:keys [slow-forms analysis-counts]} (run parallel? 100)]
+        (is (= 96 (count slow-forms)))
+        (is (apply >= (map :elapsed-ms slow-forms)))
+        (is (every? #(and (str/starts-with? (:file %) "src/sample")
+                          (#{1 2 3} (:row %)) (= 1 (:col %))
+                          (= (if parallel? "parallel" "sequential") (:mode %))
+                          (<= 0 (:other-ms %) (:elapsed-ms %))) slow-forms))
+        (is (pos? (reduce + (keep #(get-in % [:analysis-counts :assignability]) slow-forms))))
+        (doseq [[k n] analysis-counts]
+          (is (<= (reduce + (keep #(get-in % [:analysis-counts k]) slow-forms)) n)))))
+    (is (= 3 (count (:slow-forms (run true 3)))))
+    (is (not (contains? (run false nil) :slow-forms)))))

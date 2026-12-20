@@ -276,6 +276,19 @@ Statistics go to stderr, as a separate JSON object with `--json`. The normal
 report on stdout and the exit code stay unchanged. Inspect stderr for unrelated
 JVM or library messages before sharing it.
 
+Use `check --slow-forms 10 --no-incremental --json` to locate expensive
+top-level forms. This enables extended diagnostics and adds `slow-forms`
+to stderr. Choose a limit from 1 to 100. **This option includes file paths**
+relative to the project root, or a basename for external files. It omits
+source text and function names. Ordinary extended diagnostics omit the list.
+
+Each entry records the starting row and column, elapsed worker time and a
+breakdown by check. `other-ms` covers time outside the measured categories.
+The list ranks body checks, including work on callees, by elapsed time.
+A parallel attempt and its sequential retry can appear separately as
+`parallel` and `retry`. A sequential run uses `sequential`. Cached forms
+are absent. If the entire report is cached, the list is empty.
+
 `total-ms` excludes JVM startup. The phases in `wall-ms` partition that total.
 `check-ms` is the subtotal for guards, private arguments, multimethods,
 bodies and effects. `worker-ms` sums overlapping intervals across threads.

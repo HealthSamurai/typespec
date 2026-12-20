@@ -4271,3 +4271,27 @@ api/delayed")
     (is (= [3 4 5] (mapv (comp :row :pos) issues)) (pr-str issues))
     (is (= (repeat 3 ["api.clj" 2]) (map (juxt :file (comp :row :pos)) sites)) (pr-str issues))
     (is (str/includes? (or (:message (second sites)) "") "callback result"))))
+
+(deftest argument-type-errors-link-to-effective-parameter-hints
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn set-progress! [^Float progress] {:pre [(float? progress)]} progress)
+(defn text [^String x] x)
+(defn many ([x] x) ([x ^Long y] y))
+(defn explicit {:t/sig '[string? :-> string?]} [^String x] x)
+(defn guarded [x] {:pre [(string? x)]} x)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/set-progress! 0.1)
+(a/text 3)
+(a/many 1 :x)
+(a/explicit false)
+(a/guarded 3)
+(a/set-progress! (float 0.1))
+(a/many 1)")
+        ds (filterv #(and (= "client.clj" (:file %)) (= "TSP2345" (:code %)))
+                    (:diagnostics (check/check-files [api client] {})))]
+    (is (= [2 3 4 5 6] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [2 3 4] (mapv (comp :row :pos) (filter #(contains? (:reasons %) :parameter-hint) ds))))
+    (is (= [["api.clj" 2 22] ["api.clj" 3 13] ["api.clj" 4 24]]
+           (mapv (fn [d] (let [{:keys [file pos]} (first (:related d))]
+                           [file (:row pos) (:col pos)])) (take 3 ds))))
+    (is (= "parameter precondition" (get-in (last ds) [:related 0 :message])))))

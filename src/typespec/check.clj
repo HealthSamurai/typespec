@@ -5876,7 +5876,9 @@
                                 :let [related (cond-> (if (#{"TSP2345" "TSP2531"} code) (vec origins) [])
                                                 (::argument-origin ctx) (conj (::argument-origin ctx)))]]
                             [n (if (seq related)
-                                 [code msg (update details :related #(into (vec %) related)) path]
+                                 [code msg (cond-> (update details :related #(into (vec %) related))
+                                             (and (= "TSP2345" code) (::env/parameter-hint (meta origins)))
+                                             (update :reasons (fnil conj #{}) :parameter-hint)) path]
                                  problem)])))))
         k (count params)
         origins (::env/argument-origins (meta a))

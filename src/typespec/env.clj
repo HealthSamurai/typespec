@@ -1876,6 +1876,20 @@
   [call-type]
   (or (::parameter-body-type (meta call-type)) call-type))
 
+(defn- parameter-hint-origins [file params types]
+  (when (some tag-node params)
+    (into {}
+          (keep-indexed
+           (fn [index param]
+             (when-let [tag (tag-node param)]
+               (when (and (= :sym (:op param)) (:pos tag) (not (:synthetic param))
+                          (not (:declared-parameter-type param))
+                          (= (parameter-body-type (nth types index)) (hint-type file param)))
+                 [index (with-meta [{:file (:file file) :pos (:pos tag)
+                                     :message (str "parameter type hint ^" (:val tag))}]
+                          {::parameter-hint true})]))))
+          params)))
+
 (defn- hints-sig [env file parts conflict!]
   (let [delegated-nil (delegated-nil-positions env file parts)
         target (var-name file (:name parts))
@@ -1934,13 +1948,15 @@
                                                        [i [{:file (:file file) :pos pos
                                                             :message "Malli parameter schema"}]]))
                                                    fixed)))
+                               hints (parameter-hint-origins file fixed types)
                                origins (when (seq facts) (precondition-origins env file facts fixed types))]]
                      (cond-> {:params types :ret (or (:declared-return-type (:name parts))
                                                      (:type (return-hint file (:name parts) params))
                                                      (:fallback-return-type (:name parts))
                                                      t/unknown)}
                        (seq origins) (vary-meta assoc ::precondition-origins origins)
-                       (or (seq schemas) (seq origins)) (vary-meta assoc ::argument-origins (merge origins schemas))
+                       (or (seq hints) (seq schemas) (seq origins))
+                       (vary-meta assoc ::argument-origins (merge hints origins schemas))
                        (seq map-parameters) (assoc ::map-parameters map-parameters)
                        (seq conditional-nil) (assoc ::map-callback-requirements conditional-nil)
                        (= :map (:op rest))

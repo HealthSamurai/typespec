@@ -14063,46 +14063,68 @@
   ;; Stop at an unsupported conversion instead of guessing its arity.
   (let [matcher (re-matcher format-conversion template)
         end (.length template)]
-    (loop [start 0 fixed 0 ordinary 0 required 0 newline? false]
+    (loop [start 0 fixed 0 ordinary 0 last-index 0 required 0 newline? false conversions []]
       (let [index (.indexOf template "%" (int start))]
         (if (neg? index)
           (let [size (+ fixed (- end start))]
-            [size (when (and (zero? required) (not newline?)) size) required])
+            [size (when (and (zero? required) (not newline?)) size) required conversions])
           (when (< (inc index) end)
             (let [size (+ fixed (- index start))]
               (case (.charAt template (inc index))
-                \% (recur (+ index 2) (inc size) ordinary required newline?)
-                \n (recur (+ index 2) size ordinary required true)
+                \% (recur (+ index 2) (inc size) ordinary last-index required newline? conversions)
+                \n (recur (+ index 2) size ordinary last-index required true conversions)
                 (when (.lookingAt (.region matcher index end))
-                  (cond
-                    (.group matcher 1)
-                    (when-let [position (parse-long (.group matcher 1))]
-                      (when (<= position Integer/MAX_VALUE)
-                        (recur (.end matcher) size ordinary (max required (long position)) newline?)))
-                    (.group matcher 2)
-                    (when (pos? required)
-                      (recur (.end matcher) size ordinary required newline?))
-                    :else
-                    (recur (.end matcher) size (inc ordinary) (max required (inc ordinary)) newline?)))))))))))
+                  (let [explicit (.group matcher 1)
+                        reuse (.group matcher 2)
+                        position (cond explicit (parse-long explicit) reuse last-index :else (inc ordinary))]
+                    (when (and position (<= 1 position Integer/MAX_VALUE))
+                      (recur (.end matcher) size (if (or explicit reuse) ordinary (inc ordinary))
+                             (long position) (max required (long position)) newline?
+                             (conj conversions [position (.charAt template (dec (.end matcher)))])))))))))))))
 
-(defn- checked-format-result [ctx node inputs result]
+(defn- invalid-format-value? [input accepted]
+  ;; Formatter accepts null for numeric conversions. A generic Clojure
+  ;; number need not have a known Java representation.
+  (and (not (:platform input)) (not (t/assumption input))
+       (case (:t input)
+         :lit (and (some? (:val input)) (not (:ambiguous-number-box? input))
+                   (not (contains? accepted (class (:val input)))))
+         :prim (or (contains? #{:string :keyword :boolean :symbol :uuid} (:name input))
+                   (when-let [box (known-number-box input)] (not (contains? accepted box))))
+         false)))
+
+(defn- check-format-arguments! [ctx sites inputs conversions]
+  (doseq [[position conversion] conversions
+          :let [accepted (case conversion
+                           (\d \o \x \X) #{Byte Short Integer Long java.math.BigInteger}
+                           (\e \E \f \g \G) #{Float Double java.math.BigDecimal}
+                           (\a \A) #{Float Double}
+                           nil)
+                input (nth inputs position)]
+          :when (and accepted (invalid-format-value? input accepted))]
+    (report! ctx (nth sites position) "TSP2345"
+             (str "format %" conversion " cannot use argument " position " of type " (show-ref ctx input)))))
+
+(defn- checked-format-result [ctx node sites inputs result]
   (let [template (first inputs)
         info (when (and (= :string (:name result)) (not (length/constrained? result))
                         (= :lit (:t template)) (string? (:val template))
                         (not (t/assumption template)) (not (:guards-disabled? ctx))
                         (stable-collection-callable? ctx 'clojure.core/format))
                (format-template-info (:val template)))]
-    (if-let [[lower upper required] info]
+    (if-let [[lower upper required conversions] info]
       (let [supplied (dec (count inputs))]
-        (when (and (< supplied required) (not (::representative-spread? ctx)))
-          (report! ctx node "TSP2554" (str "format template requires at least " required
-                                           " value(s), got " supplied)))
+        (when-not (::representative-spread? ctx)
+          (if (< supplied required)
+            (report! ctx node "TSP2554" (str "format template requires at least " required
+                                             " value(s), got " supplied))
+            (check-format-arguments! ctx sites inputs conversions)))
         (length/with-bounds result lower upper))
       result)))
 
 (defmethod special 'format [ctx node _]
   (let [[inputs result] (core-call-result ctx node)]
-    (checked-format-result ctx node inputs result)))
+    (checked-format-result ctx node (args-of node) inputs result)))
 
 (defn- substring-bounds [ctx [source start end :as inputs]]
   (when-let [[start-min start-max] (fixed-integer-bounds ctx start)]
@@ -20105,7 +20127,7 @@
                           (let [result (call-fn ctx node label ty nodes types)]
                             (cond
                               (= 'str constructor) (bounded-str-result ctx types result)
-                              (= 'format constructor) (checked-format-result ctx node types result)
+                              (= 'format constructor) (checked-format-result ctx node nodes types result)
                               (and unary-refiner (= 1 (count types)))
                               (refine-unary-result ctx (first types) result unary-refiner)
                               :else result))

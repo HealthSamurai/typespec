@@ -1022,11 +1022,40 @@
         (when (and pos (:file entry) (not (get-in ctx [:env :macros op])))
           {:file (:file entry) :pos pos :message "function defined here"})))))
 
+(defn- local-union-details [ctx node]
+  (when-not (:synthetic node)
+    (let [id (get-in ctx [:binding-ids (:val node)])
+          pos (cond
+                (instance? ValueInitializer id) (.-pos ^ValueInitializer id)
+                (instance? NullableInitializer id) (.-pos ^NullableInitializer id)
+                (instance? LocatedBinding id) (.-pos ^LocatedBinding id))]
+      (cond
+        (and (instance? LocatedBinding id) (seq (.-path ^LocatedBinding id)))
+        (nullable-binding-details ctx (:val node))
+        pos {:related [{:file (get-in ctx [:file :file]) :pos pos
+                        :message "this expression supplies the local value"}]}))))
+
+(defn- local-value-details [ctx local message]
+  (let [id (get-in ctx [:binding-ids local])]
+    (if (instance? DeclaredBinding id)
+      {:related [{:file (get-in ctx [:file :file]) :pos (.-pos ^DeclaredBinding id) :message message}]}
+      (local-union-details ctx {:op :sym :val local}))))
+
 (defn- nullable-details [ctx node actual]
-  (let [details (when (= :sym (:op node)) (nullable-binding-details ctx (:val node)))]
+  (let [local (when (and (= :sym (:op node)) (not (:synthetic node))) (:val node))
+        details (when local (nullable-binding-details ctx local))]
     (if-let [site (or (::nil-note (meta actual)) (source-call-site ctx node))]
       (update details :related (fnil conj []) site)
-      details)))
+      (or (not-empty details)
+          (when (and local (instance? DeclaredBinding (get-in ctx [:binding-ids local])))
+            (local-value-details ctx local "value bound here"))
+          (when (and (= :list (:op node)) (not (:synthetic node))
+                     (#{'clojure.core/get 'clojure.core/get-in} (stable-proof-head ctx node)))
+            (let [receiver (second (:children node))]
+              (if (= :sym (:op receiver))
+                (local-value-details ctx (:val receiver) "lookup input bound here")
+                (when-let [site (source-call-site ctx receiver)]
+                  {:related [site]}))))))))
 
 (defn- report-nullable-local! [ctx node actual message]
   (report! ctx node "TSP2531" message (nullable-details ctx node actual)))
@@ -1048,19 +1077,6 @@
                                       (entries actual)))]
           (str "assoc-in at " (parse/unparse path)
                " can leave an atom entry without required key " (show-map-key missing)))))))
-
-(defn- local-union-details [ctx node]
-  (when-not (:synthetic node)
-    (let [id (get-in ctx [:binding-ids (:val node)])
-          pos (cond
-                (instance? ValueInitializer id) (.-pos ^ValueInitializer id)
-                (instance? NullableInitializer id) (.-pos ^NullableInitializer id)
-                (instance? LocatedBinding id) (.-pos ^LocatedBinding id))]
-      (cond
-        (and (instance? LocatedBinding id) (seq (.-path ^LocatedBinding id)))
-        (nullable-binding-details ctx (:val node))
-        pos {:related [{:file (get-in ctx [:file :file]) :pos pos
-                        :message "this expression supplies the local value"}]}))))
 
 (defn- union-mismatch [ctx node actual expected]
   ;; Only isolate alternatives when every member has a decisive result.
@@ -15073,7 +15089,7 @@
         ctx (dissoc ctx ::callback-result)
         [bindings then else] (args-of node)
         [p init] (:children bindings)
-        ty (eff ctx (infer (non-tail ctx) init))
+        ty (t/allow-platform-nil (infer (non-tail ctx) init))
         positive (if some? (t/non-nil-leaf (t/remove-nil (:env ctx) ty)) (truth-part (:env ctx) ty true))
         negative (if some? (nil-part (:env ctx) ty) (truth-part (:env ctx) ty false))
         [tc fc] (binding-test-contexts ctx init some?)]
@@ -15089,7 +15105,7 @@
 (defn- when-bound [ctx node p init body some?]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
-        ty (eff ctx (infer (non-tail ctx) init))
+        ty (t/allow-platform-nil (infer (non-tail ctx) init))
         positive (if some? (t/non-nil-leaf (t/remove-nil (:env ctx) ty)) (truth-part (:env ctx) ty true))
         negative (if some? (nil-part (:env ctx) ty) (truth-part (:env ctx) ty false))
         [tc fc] (binding-test-contexts ctx init some?)]
@@ -15193,13 +15209,9 @@
           path (:path subject)
           local (or direct (when (and (seq path) (every? keyword? path)) (:local subject)))]
       (if local
-        (let [id (get-in ctx [:binding-ids local])]
-          (if (instance? DeclaredBinding id)
-            {:related [{:file (get-in ctx [:file :file]) :pos (.-pos ^DeclaredBinding id)
-                        :message (if (seq path)
-                                   (str "case reads " (pr-str path) " from this binding")
-                                   "case input bound here")}]}
-            (local-union-details ctx {:op :sym :val local})))
+        (local-value-details ctx local (if (seq path)
+                                         (str "case reads " (pr-str path) " from this binding")
+                                         "case input bound here"))
         (when-let [site (source-call-site ctx test)]
           {:related [site]})))))
 

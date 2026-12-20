@@ -2991,3 +2991,16 @@
         errors (filter #(= :error (:severity %)) (:diagnostics result))]
     (is (= [3 4 5 7 8] (mapv (comp :row :pos) errors)) (pr-str errors))
     (is (thrown? IllegalArgumentException (empty? true)))))
+
+(deftest nullable-java-result-through-conditional-bindings
+  (let [result (checked "(ns flow (:require [clojure.string :as str]) (:import java.sql.SQLException))
+(defn state [^SQLException e]
+  (loop [ex e]
+    (if-let [s (.getSQLState ex)]
+      s
+      (when-let [next-ex (.getNextException ex)]
+        (recur next-ex)))))
+(defn unsafe [e] (str/starts-with? (state e) \"23\"))
+(defn guarded [e] (when-let [s (state e)] (str/starts-with? s \"23\")))")
+        nullable (filter #(= "TSP2531" (:code %)) (:diagnostics result))]
+    (is (= [8] (mapv (comp :row :pos) nullable)) (pr-str (:diagnostics result)))))

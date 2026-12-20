@@ -8259,3 +8259,20 @@
         issues (filterv #(= "TSP2554" (:code %)) (:diagnostics result))]
     (is (= [11 12 13 14 15] (mapv #(get-in % [:pos :row]) issues)) (pr-str (:diagnostics result)))
     (is (= #{:empty-input} (:reasons (nth issues 2 nil))))))
+
+(deftest platform-reads-in-binding-tests
+  (let [file (parse/parse-string "reads.clj" "(ns reads (:require [clojure.spec.alpha :as s]))
+(defn pair [a b] a)
+(s/fdef via-let :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn via-let [xs]
+  (if-let [n (first xs)] (inc n) (inc :bad))
+  (if-some [n (first xs)] (inc n) (inc :bad))
+  (when-let [n (first xs)] (reduce pair xs))
+  (when-some [n (first xs)] (reduce pair xs))
+  (if-let [n (first [1])] (inc n) (inc :bad))
+  (if-some [v false] v (inc :bad))
+  (reduce pair xs))")]
+    (doseq [strict? [false true]]
+      (let [issues (:diagnostics (check/check-files [file] {:strict-nil strict?}))]
+        (is (= [[5 "TSP2345"] [6 "TSP2345"] [11 "TSP2554"]]
+               (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))))))

@@ -2332,3 +2332,21 @@
     (is (= ["TSP8001" "TSP2678"] (mapv :code issues)) (pr-str issues))
     (is (= [4 6] (mapv #(get-in % [:related 0 :pos :row]) issues)))
     (is (every? #(re-find #":kind" (or (get-in % [:related 0 :message]) "")) issues))))
+
+(deftest nullable-parameters-and-map-reads-link-to-inputs
+  (let [file (parse/parse-string "source.clj" "(ns source (:require [clojure.spec.alpha :as s]))
+(defn load-data {:t/sig '[:-> (s/map-of keyword? int?)]} [] {})
+(defn direct {:t/sig '[(s/nilable int?) :-> any?]} [amount]
+  (inc amount))
+(defn lookup {:t/sig '[(s/map-of keyword? int?) :-> any?]} [m]
+  (inc (get m :k)))
+(inc (get (load-data) :x))
+(defn deep {:t/sig '[(s/map-of keyword? (s/map-of keyword? int?)) :-> any?]} [data]
+  (inc (get-in data [:x :y])))
+(defn shadowed {:t/sig '[(s/map-of keyword? int?) :-> any?]} [m]
+  (let [m (load-data)]
+    (inc (get m :k))))")
+        issues (filterv #(= "TSP2531" (:code %)) (:diagnostics (check/check-files [file] {})))]
+    (is (= [4 6 7 9 12] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [3 5 2 8 11] (mapv #(get-in % [:related 0 :pos :row]) issues)) (pr-str issues))
+    (is (every? #(= "source.clj" (get-in % [:related 0 :file])) issues))))

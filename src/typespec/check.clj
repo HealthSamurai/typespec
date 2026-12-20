@@ -1222,9 +1222,13 @@
 
 (defn- element-mismatch-note [ctx node items index value element nullable?]
   (let [env (:env ctx)
-        nested (when (and (not nullable?) (= :map (:t (t/resolve-t env value)))
-                          (= :map (:t (t/resolve-t env element))))
-                 (t/structural-mismatch-path env value element nil))
+        ;; The mismatch survives accepting nil. Inspect the remaining map
+        ;; only when there is one possible shape on each side.
+        nested (when-not nullable?
+                 (let [actual (t/remove-nil env value)
+                       expected (t/remove-nil env element)]
+                   (when (= :map (:t (t/resolve-t env actual)) (:t (t/resolve-t env expected)))
+                     (t/structural-mismatch-path env actual expected nil))))
         child (when (and (some? index) (= :vector (:op node)) (not (:synthetic node))
                          (= (count items) (count (:children node))))
                 (at-type-path (get (:children node) index) (:path nested)))

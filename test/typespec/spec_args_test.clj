@@ -1954,3 +1954,17 @@
     (is (= ["TSP2345"] (mapv :code ds)))
     (is (= "collection element does not guarantee required path [:id]"
            (get-in ds [0 :related 0 :message])))))
+
+(deftest collection-argument-errors-follow-fields-inside-nilable-elements
+  (let [ds (:diagnostics (checked "(sp/def ::id int?)
+(sp/def ::user (sp/keys :req-un [::id]))
+(sp/def ::entry (sp/nilable ::user))
+(sp/fdef store :args (sp/cat :users (sp/coll-of ::entry :kind vector?)))
+(defn store [users] users)
+(store [nil {:id \"bad\"}])
+(store [nil {:id 42}])"))
+        note (get-in ds [0 :related 0])]
+    (is (= ["TSP2345"] (mapv :code ds)) (pr-str ds))
+    (is (= #{:collection-element} (:reasons (first ds))))
+    (is (= [7 18] ((juxt :row :col) (:pos note))) (pr-str note))
+    (is (str/includes? (str (:message note)) "element 1 at [:id]"))))

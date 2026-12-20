@@ -14893,6 +14893,21 @@
       (odd? (count (:children bindings)))
       (report! ctx (last (:children bindings)) "TSP113-01" "binding is missing its initializer"))))
 
+(declare ^:private fresh-regex-pattern)
+
+(defn- fresh-match-test [ctx bindings branch]
+  ;; Only the final initializer and the first test are adjacent. A later
+  ;; binding or another statement could change the matcher's pattern.
+  (let [test (second (:children branch))]
+    (when (and (#{'.find '.matches '.lookingAt} (get-in test [:children 0 :val]))
+               (#{'clojure.core/if 'clojure.core/when 'clojure.core/cond}
+                (stable-proof-head ctx branch)))
+      (let [[local init] (take-last 2 (:children bindings))
+            receiver (second (:children test))]
+        (when (and (= :sym (:op local)) (= (:val local) (plain-local ctx receiver)))
+          (when-let [groups (:regex-required-groups (fresh-regex-pattern ctx init))]
+            [test groups]))))))
+
 (defmethod special 'let [ctx node _]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -14916,7 +14931,9 @@
                         builder (assoc ::local-builder-init builder)) bindings observe-array)
         probe (lazy-test-probe ctx c bindings body)
         fresh-argument (fresh-let-java-argument c bindings body)
+        match-test (fresh-match-test c bindings (first body))
         analysis (cond-> (dissoc c :pending-callbacks :pending-transducers ::local-builder-init)
+                   match-test (assoc ::fresh-match-test match-test)
                    probe (assoc ::lazy-probe probe)
                    fresh-argument (assoc ::fresh-java-argument fresh-argument)
                    (and read-only-arrays (seq @read-only-arrays))
@@ -15263,10 +15280,16 @@
     (loop [form expression]
       (case (stable-proof-head ctx form)
         clojure.core/.group
-        (if (= group (literal-group-read ctx form)) (assoc ctx ::guarded-group-read form) ctx)
+        (let [[id selector :as read] (literal-group-read ctx form)
+              [match-test groups] (::fresh-match-test ctx)]
+          (if (or (= group read)
+                  (and (identical? match-test test) (= id (first group)) (contains? groups selector)))
+            (assoc ctx ::guarded-group-read form)
+            ctx))
         clojure.core/let
         (recur (get-in form [:children 1 :children 1]))
         (clojure.core/.length clojure.core/conj clojure.core/assoc clojure.core/subs clojure.core/str
+         clojure.core/parse-long clojure.core/parse-double clojure.core/parse-boolean clojure.core/parse-uuid
          clojure.string/trim clojure.string/upper-case clojure.string/lower-case)
         (recur (first (drop-while literal-node? (args-of form))))
         ctx))

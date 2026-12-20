@@ -2369,3 +2369,20 @@
     (is (= [2 3 5] (mapv (comp :row :pos) issues)) (pr-str issues))
     (is (= [#{:short-sequence} #{:short-sequence} #{:nil-element}] (mapv :reasons issues))))
   (is (thrown? IllegalArgumentException (parse-long (second (str/split "card:" #":"))))))
+
+(deftest fresh-match-proves-required-captures-only-for-immediate-reads
+  (let [source "(ns match (:require [clojure.string :as str]))
+(def digits #\"([0-9]+)\")
+(defn read-id [^String s]
+  (let [m (re-matcher #\"a([0-9]+)\" s)] (when (.find m) (parse-long (.group m 1))))
+  (let [m (re-matcher digits s)] (if (.matches m) (str/trim (.group m 1)) nil))
+  (let [m (.matcher #\"(x)\" s)] (when (.lookingAt m) (.length (.group m 1))))
+  (let [m (re-matcher #\"(x)?y\" s)] (when (.find m) (str/trim (.group m 1))))
+  (let [m (re-matcher digits s)] (.usePattern m #\"(x)?y\") (when (.find m) (str/trim (.group m 1))))
+  (let [m (re-matcher digits s)] (when (.find m) (.usePattern m #\"(x)?y\") (str/trim (.group m 1))))
+  (let [m (re-matcher digits s)] (when (.find m) (fn [] (str/trim (.group m 1)))))
+  (let [m (re-matcher digits s)] (when-not (.find m) (str/trim (.group m 1))))
+  (let [m (re-matcher digits s) other (re-matcher #\"(x)?y\" s)]
+    (when (.find m) (parse-long (.group other 1)))))"
+        ds (:diagnostics (check/check-files [(parse/parse-string "match.clj" source)] {}))]
+    (is (= [7 8 9 10 11 13] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) ds))) (pr-str ds))))

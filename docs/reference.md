@@ -236,6 +236,16 @@ through simple eager calls, as in the following example.
 An intervening call such as `(.find m)` can change the match. Use
 `(when-some [text (.group m 1)] ...)` to keep a snapshot for later use.
 
+For a fresh matcher created in the final binding of a `let`, an immediate
+successful `.find`, `.matches` or `.lookingAt` also proves that required
+captures participated. For example, the argument to `parse-long` below
+is a string. An optional capture such as `([0-9]+)?` can still yield nil.
+
+```clojure
+(let [m (re-matcher #"id=([0-9]+)" text)]
+  (when (.find m) (parse-long (.group m 1))))
+```
+
 If `(subs text 0 i)` completes in a statement or a `let` initializer,
 subsequent forms know that the locals `text` and `i` are non-nil.
 Typespec still reports a possibly missing index at the first call.

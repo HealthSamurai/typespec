@@ -9593,10 +9593,10 @@
         expected-result (or declared-return return-hint
                             (when (and contracts (not (identical? t/unknown (:ret single))))
                               (callback-signature ctx (if single (t/union (:ret single)) (apply t/union (map :ret contracts))))))
-        {:keys [forms pre tests]} (env/function-conditions params body)
+        {:keys [forms pre tests post]} (env/function-conditions params body)
         facts (when (seq tests)
                 (env/pre-facts env (assoc file :locals (set (keys (:locals ctx)))) params body))
-        c (check-body-preconditions c params pre facts tests)
+        c (check-body-preconditions c params pre facts tests post)
         c (assoc c :recur-target {:arity (+ (count fixed) (if rest 1 0))})
         result (infer-bound-body c forms expected-result)]
     (when return-hint
@@ -14416,6 +14416,36 @@
                                        "NullPointerException" "IllegalArgumentException")
                                      " for nil")))))
 
+(defn- predicate-call-fix [ctx test message]
+  ;; Calling the predicate changes runtime behavior. Only offer this as a
+  ;; review edit, and preserve comments and whitespace between the symbols.
+  (let [{:keys [row col]} (:pos test)
+        {:keys [end-row end-col]} (:pos message)]
+    (when (and (plain-local ctx message) (not (:synthetic message))
+               (empty? (:meta test)) (empty? (:meta message))
+               (every? pos-int? [row col end-row end-col])
+               (neg? (compare [row col] [end-row end-col])))
+      {:fixes [{:risk "review"
+                :title (str "Call " (:val test) " on " (:val message))
+                :edits [{:range {:start [row col] :end [row col]} :text "("}
+                        {:range {:start [end-row end-col] :end [end-row end-col]} :text ")"}]}]})))
+
+(defn- check-bare-predicate! [ctx test message]
+  (when (and (= :sym (:op test)) (not (:synthetic test)) (not (:guards-disabled? ctx)))
+    (when-let [op (guard-symbol ctx test)]
+      (let [head (symbol (name op))]
+        (when (and (= "clojure.core" (namespace op))
+                   (or (primitive-predicates head) (builtins/jvm-type-predicates head)
+                       (t/collection-interface-predicates head) (guards/exact-number-predicates head)
+                       (#{'nil? 'some? 'true? 'false? 'fn? 'ifn? 'seqable? 'counted? 'empty?
+                          'pos? 'neg? 'zero? 'odd? 'even? 'uuid? 'inst? 'integer? 'coll?} head))
+                   (stable-collection-callable? ctx op))
+          (report! ctx test "TSP8002"
+                   (str "assertion always passes because " (:val test) " is a function"
+                        (when message ". The second argument is the failure message")
+                        ". Call the predicate in the assertion")
+                   (or (predicate-call-fix ctx test message) {})))))))
+
 (defn- check-test-assertion [ctx assertion]
   (let [[operator exception & args] (:children assertion)
         dispatch (:val operator)]
@@ -14430,6 +14460,7 @@
 (defmethod special 'clojure.test/is [ctx node _]
   (let [[assertion & messages] (args-of node)
         ctx (assoc ctx ::test-code true)]
+    (when-not (next messages) (check-bare-predicate! ctx assertion (first messages)))
     (check-test-assertion ctx assertion)
     (run! #(infer ctx %) messages)
     ;; is catches assertion failures and execution continues with the next test.
@@ -14968,6 +14999,7 @@
 
         :else
         (let [[success failure] (condition-contexts ctx test)]
+          (check-bare-predicate! ctx test message)
           (when (and message failure)
             (infer failure message))
           (when (and (= :enabled mode) success)
@@ -28630,7 +28662,11 @@
             (or (first (narrow ctx test)) ctx))
           (apply-preconditions ctx facts) tests))
 
-(defn- check-body-preconditions [ctx params pre facts tests]
+(defn- check-body-preconditions [ctx params pre facts tests post]
+  (when (and (or pre post) (not= :disabled (get-in ctx [:opts :assert-mode])))
+    (doseq [test tests] (check-bare-predicate! ctx test nil))
+    (when (#{:vector :list} (:op post))
+      (doseq [test (:children post)] (check-bare-predicate! ctx test nil))))
   (when (env/malformed-precondition? pre)
     (report! ctx pre "TSP114-04" ":pre must be a sequence of assertions or nil"))
   (let [level (get-in ctx [:opts :levels 'TSP114-03])]
@@ -28732,11 +28768,11 @@
       (check-resolved-hint! (assoc ctx ::expected-origins (contract-origin (:contract v) "result contract")
                                   ::declared-hint? (and (= :hints (:source v)) (not (:sidecar? v))))
                             ret-tag ret-hint expected "signature" :return))
-    (let [{:keys [forms pre tests]} (env/function-conditions params body)
+    (let [{:keys [forms pre tests post]} (env/function-conditions params body)
           facts (when (seq tests)
                   (seq (env/pre-facts env (assoc file :locals (set (keys (:locals ctx)))) params body)))
           _ (check-declared-preconditions! body-ctx v facts)
-          body-ctx (assoc (check-body-preconditions body-ctx params pre facts tests)
+          body-ctx (assoc (check-body-preconditions body-ctx params pre facts tests post)
                           :recur-target {:arity (+ (count fixed) (if rest 1 0))})
           actual (infer-bound-body body-ctx forms expected)]
       (when-let [result (last forms)]
@@ -31036,7 +31072,7 @@
     "TSP2531" "TSP2554" "TSP2578" "TSP2678" "TSP2741" "TSP2790" "TSP2791"
     "TSP7010" "TSP7020" "TSP7021" "TSP7022" "TSP7023" "TSP7025" "TSP7031" "TSP7032" "TSP721-01" "TSP722-01"
     "TSP730-01" "TSP730-02" "TSP730-03"
-    "TSP8001" "TSP820-01" "TSP830-01" "TSP830-02" "TSP9001" "TSP9002" "TSP9003" "TSP9004" "TSP9005" "TSP9006"
+    "TSP8001" "TSP8002" "TSP820-01" "TSP830-01" "TSP830-02" "TSP9001" "TSP9002" "TSP9003" "TSP9004" "TSP9005" "TSP9006"
     "TSP210-01" "TSP260-02"})
 
 (defn- directive-children

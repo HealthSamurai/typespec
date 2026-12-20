@@ -1,6 +1,7 @@
 (ns typespec.control-flow-test
   (:require [clojure.test :refer [deftest is]]
             [typespec.check :as check]
+            [typespec.edits :as edits]
             [typespec.main :as main]
             [typespec.parse :as parse]))
 
@@ -3004,3 +3005,42 @@
 (defn guarded [e] (when-let [s (state e)] (str/starts-with? s \"23\")))")
         nullable (filter #(= "TSP2531" (:code %)) (:diagnostics result))]
     (is (= [8] (mapv (comp :row :pos) nullable)) (pr-str (:diagnostics result)))))
+
+(deftest bare-predicate-assertions-do-not-check-the-message
+  (let [source "(ns flow (:require [clojure.test :as t]))
+(defn check-value [x]
+  (assert boolean? x)
+  (clojure.core/assert clojure.core/string? x)
+  (assert (boolean? x) \"must be boolean\")
+  (let [boolean? x] (assert boolean? \"required\"))
+  (let [assert (fn [a b] a)] (assert string? x))
+  (assert some?)
+  (t/is int? x)
+  (t/is (int? x) \"must be integer\")
+  (t/is false \"ordinary test failure\")
+  (with-redefs [map? false] (assert map? x)))
+(defn misplaced [x] {:pre [string? x] :post [int?]} x)
+(defn shadow [string?] {:pre [string?]} string?)
+(defn good [x] {:pre [(string? x)] :post [(string? %)]} x)"
+        flagged (fn [opts] (filterv #(= "TSP8002" (:code %)) (:diagnostics (checked source opts))))
+        issues (flagged {})]
+    (is (= [3 4 8 9 13 13] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [9] (mapv (comp :row :pos) (flagged {:assert-mode :disabled}))))
+    (is (= :test (:source-kind (nth issues 3 nil))))
+    (is (= 11 (get-in issues [0 :pos :col])))
+    (is (re-find #"message" (or (:message (first issues)) "")))
+    (is (= [] (flagged {:levels {'TSP8002 :off}}))))
+  (is (nil? (assert boolean? nil)))
+  (is (thrown? AssertionError (assert (boolean? nil)))))
+
+(deftest bare-predicate-edit-preserves-comments-and-requires-review
+  (let [source "(ns flow)\n(defn validate [x] (assert boolean? ; check flag\n  x))"
+        issue (first (:diagnostics (checked source)))
+        fix (first (:fixes issue))]
+    (is (= "review" (:risk fix)))
+    (is (nil? (edits/safe-fix issue)))
+    (when fix
+      (let [fixed (edits/apply-edits source (:edits fix))]
+        (is (= "(ns flow)\n(defn validate [x] (assert (boolean? ; check flag\n  x)))" fixed))
+        (is (empty? (:diagnostics (checked fixed))))))
+    (is (nil? (:fixes (first (:diagnostics (checked "(ns flow) (assert string? \"message\")"))))))))

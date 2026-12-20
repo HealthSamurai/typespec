@@ -632,6 +632,14 @@ declared scope and any dependency paths. `:strict-nil` is independent.
 Set `:levels {TSP820-01 :warning}` to flag direct, single-argument calls to
 `clojure.core/str` when the argument type explicitly admits `nil`.
 
+`TSP8002` flags a bare core predicate used as an assertion in `assert`,
+`clojure.test/is`, `:pre` or `:post`. For example, `(assert boolean? active?)`
+always passes because the predicate function is truthy. The second argument
+is the failure message. Write `(assert (boolean? active?))` to check the value.
+When the message is a local variable, the suggested edit wraps both symbols
+in parentheses. It requires review because the change activates the check.
+With assertions disabled, the check still applies to `clojure.test/is`.
+
 Set `:assert-mode :enabled` when the application compiles standard `assert` calls with `*assert* true`. Their successful paths then refine subsequent expressions. Set `:assert-mode :disabled` when the compiler elides assertions. The default checks the expressions inside `assert` and makes no assumption about whether assertion failure can terminate control flow. [Control flow](../features/F420-control-flow.md)
 
 With `:baseline` configured, `check --json` reports the CI result in
@@ -1401,6 +1409,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP721-01` | the root of a declared Var may be unbound at this read |
 | `TSP722-01` | incompatible spec declarations share a name across files |
 | `TSP8001` | `case` or `condp` is not exhaustive. For `case`, look for a related binding or source function behind the missing value. |
+| `TSP8002` | an assertion tests the predicate function itself and always passes |
 | `TSP9001` | form is not a type |
 | `TSP9002` | warning: a spec the checker cannot read (a custom predicate), treated as `t/unknown` |
 | `TSP9005` | source syntax error |

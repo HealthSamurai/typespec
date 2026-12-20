@@ -3771,3 +3771,25 @@ api/delayed")
            (mapv (juxt (comp :row :pos) :code) issues))
         (pr-str issues))
     (is (= "returned map with :kind = :hello requires key :title" (:message (first issues))))))
+
+(deftest private-partition-width-requires-positive-evidence-at-every-call
+  (let [file (parse/parse-string "example.clj" "(ns example (:require [malli.experimental :as m]))
+(def default-size 50)
+(def positive (let [msg \"positive\"] [:int {:min 1 :description msg}]))
+(m/defn store [items :- [:sequential {:min 1} :any]] (count items))
+(defn- batches [items n] (transduce (map #(store (vec %))) + 0 (partition-all n items)))
+(m/defn run
+  ([xs] (batches xs default-size))
+  ([xs n :- positive] (batches xs n)))
+(defn- direct [xs n] (transduce (map #(store (vec %))) + 0 (partition-all n xs)))
+(defn ok [xs] (direct xs 3))
+(defn- unsafe [xs n] (transduce (map #(store (vec %))) + 0 (partition-all n xs)))
+(defn mixed [xs] (unsafe xs 2) (unsafe xs 0))
+(defn- hidden [xs n] (transduce (map #(store (vec %))) + 0 (partition-all n xs)))
+(m/defn shadow [xs n :- positive] (let [n 0] (hidden xs n)))
+(defn- escaped [xs n] (transduce (map #(store (vec %))) + 0 (partition-all n xs)))
+(def saved escaped)
+(defn also [xs] (escaped xs 2))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (:diagnostics (check/check-files [file] opts))]
+    (is (= [11 13 15] (mapv (comp :row :pos) (filter #(= "TSP330-01" (:code %)) ds))) (pr-str ds))))

@@ -22117,7 +22117,7 @@
                 (partition-chunk kind (subvec items (int start) (int (+ start size)))))
               (range 0 (inc (- (count items) size)) step))))))
 
-(defn- partition-all-type [chunk-kind ctx source size step _ [[_ size-upper] [step-lower step-upper]]]
+(defn- partition-all-type [chunk-kind ctx source size step _ [[size-lower size-upper] [step-lower step-upper]]]
   (let [width (or size size-upper)]
     (t/with-assumption
      (apply t/union
@@ -22137,7 +22137,7 @@
                                 positions (apply t/union positions)
                                 (and width (not (pos? width))) (length/with-bounds (coll-of chunk-kind t/never) 0 0)
                                 :else (length/with-bounds (coll-of chunk-kind (elem-type ctx member))
-                                                          (if width 1 0)
+                                                          (if (or width size-lower) 1 0)
                                                           (cond (and width hi) (min width hi) width width :else hi)))]]
               (cond-> (length/with-bounds (coll-of :seq (if (= :seq chunk-kind) (lazy-seq-shape chunk) chunk))
                                          minimum maximum)
@@ -22273,7 +22273,13 @@
                                  (positive-partition-bounds ctx (first types)
                                                             (when (= 3 arity) (second types)) size step))]
                  (bounded-partition-type ctx source partition-type (= 2 arity) bounds)
-                 (partition-type ctx source size step padding nil))
+                 ;; A positive width still guarantees nonempty emitted groups when
+                 ;; the stride is unknown or the width exceeds the enumeration range.
+                 (let [lower (when (and transducer? (nil? size) (not (:guards-disabled? ctx))
+                                        (stable-proof-var? env (symbol "clojure.core" (name head))))
+                               (first (fixed-integer-bounds ctx (first types))))]
+                   (partition-type ctx source size step padding
+                                   (when (and lower (pos? lower)) [[lower nil] nil]))))
                (some t/assumption types)))))))))
 
 (defn- partition-call [ctx node head args types]
@@ -30762,13 +30768,34 @@
                         (= 1 (count (args-of xf))))))
       (coll-of (:op dest) t/unknown))))
 
+(defn- forwarded-keyword-enum [ctx arg]
+  (when-let [ty (get-in ctx [::forwarded-arguments (:val arg)])]
+    (when (every? #(and (= :lit (:t %)) (keyword? (:val %))) (t/members (:env ctx) ty))
+      ty)))
+
+(defn- positive-width-input [ctx arg]
+  ;; Carry only the property needed for partitioning. Different callers may
+  ;; supply unrelated constants, and any unproved use invalidates the fact.
+  (let [sym (:val arg)
+        type (case (:op arg)
+               :num (when (literal-node? arg) (t/lit sym))
+               :sym (if (contains? (:locals ctx) sym)
+                      (get-in ctx [::forwarded-arguments sym])
+                      (when-let [root (guard-symbol ctx arg)]
+                        (let [init (env/stable-var-initializer (:env ctx) root)]
+                          (or (:literal-root init) (get-in init [:constant :type])))))
+               nil)]
+    (when (and type (not (t/assumption type))
+               (some-> (fixed-integer-bounds ctx type) first pos?))
+      (t/fixed-int-range 1 (inc' Long/MAX_VALUE)))))
+
 (defn- private-lexical-argument-sites [ctx params body targets]
   ;; Follow executed bodies of known forms. References under other forms
   ;; still count in the source census, so they can invalidate the proof.
   (let [budget (volatile! 256)
         declare-local (fn [ctx sym] (-> ctx (assoc-in [:locals sym] t/unknown)
                                          (update ::array-arguments dissoc sym)
-                                         (update ::enum-arguments dissoc sym)))]
+                                         (update ::forwarded-arguments dissoc sym)))]
     (letfn [(allocated-array [ctx node]
               (when (and (= :list (:op node)) (= 1 (count (args-of node))))
                 (when-let [operator (stable-proof-head ctx node)]
@@ -30795,26 +30822,28 @@
                     (let [purpose (get targets target)
                           inputs (into {} (keep-indexed (fn [index arg]
                                                           (when (and (empty? (:directives arg)) (not (env/tag-node arg)))
-                                                            (case (:op arg)
-                                                              :sym (when-let [type (or (get-in ctx [::array-arguments (:val arg)])
-                                                                                       (when (contains? (:keywords purpose) index)
-                                                                                         (get-in ctx [::enum-arguments (:val arg)])))]
-                                                                     [index type])
-                                                              :kw (when (and (or (contains? (:dispatch purpose) index)
-                                                                                 (contains? (:named purpose) index))
-                                                                             (literal-node? arg))
-                                                                    [index (t/lit (:val arg))])
-                                                              (:quote :list)
-                                                              (cond
-                                                                (contains? (:named purpose) index)
-                                                                (when-let [sym (plain-proof-symbol (parse/quoted-node arg))]
-                                                                  [index (t/lit sym)])
-                                                                (and (= :sequence purpose) (zero? index) (= :list (:op arg)))
-                                                                (when-let [type (collected-argument ctx arg)]
-                                                                  [index type]))
-                                                              :vector (when (and (= :reduction purpose) (zero? index) (seq (:children arg)))
-                                                                        [index {:t :coll :kind :vector :of t/unknown :min-count 1}])
-                                                              nil))))
+                                                            (if (contains? (:widths purpose) index)
+                                                              (when-let [width (positive-width-input ctx arg)] [index width])
+                                                              (case (:op arg)
+                                                                :sym (when-let [type (or (get-in ctx [::array-arguments (:val arg)])
+                                                                                         (when (contains? (:keywords purpose) index)
+                                                                                           (forwarded-keyword-enum ctx arg)))]
+                                                                       [index type])
+                                                                :kw (when (and (or (contains? (:dispatch purpose) index)
+                                                                                   (contains? (:named purpose) index))
+                                                                               (literal-node? arg))
+                                                                      [index (t/lit (:val arg))])
+                                                                (:quote :list)
+                                                                (cond
+                                                                  (contains? (:named purpose) index)
+                                                                  (when-let [sym (plain-proof-symbol (parse/quoted-node arg))]
+                                                                    [index (t/lit sym)])
+                                                                  (and (= :sequence purpose) (zero? index) (= :list (:op arg)))
+                                                                  (when-let [type (collected-argument ctx arg)]
+                                                                    [index type]))
+                                                                :vector (when (and (= :reduction purpose) (zero? index) (seq (:children arg)))
+                                                                          [index {:t :coll :kind :vector :of t/unknown :min-count 1}])
+                                                                nil)))))
                                        args)]
                       (when-let [site (private-argument-site ctx reference inputs (count args))] [site]))
                     (case op
@@ -30839,16 +30868,14 @@
                       (clojure.core/-> clojure.core/->>) (visit ctx (first args))
                       nil)))))]
       (let [scope (reduce declare-local ctx (env/parameter-bindings params))
-            enums (into {} (keep (fn [param]
-                                   (when-let [ty (:declared-parameter-type param)]
-                                     (when (and (#{:ref :lit :union} (:t ty))
-                                                (plain-proof-symbol param) (not (t/assumption ty))
-                                                (every? #(and (= :lit (:t %)) (keyword? (:val %)))
-                                                        (t/members (:env ctx) ty)))
-                                       [(:val param) ty]))))
-                        (:fixed (env/split-params params)))
-            scope (if (and (seq enums) (not-any? #(source-contains? (fn [n] (= 'recur (:val n))) %) body))
-                    (assoc scope ::enum-arguments enums)
+            declared (into {} (keep (fn [param]
+                                      (when-let [ty (:declared-parameter-type param)]
+                                        (when (and (plain-proof-symbol param) (not (t/assumption ty))
+                                                   (or (:int-range ty) (#{:ref :lit :union} (:t ty))))
+                                          [(:val param) ty]))))
+                           (:fixed (env/split-params params)))
+            scope (if (and (seq declared) (not-any? #(source-contains? (fn [n] (= 'recur (:val n))) %) body))
+                    (assoc scope ::forwarded-arguments declared)
                     scope)]
         (mapcat #(visit scope %) body)))))
 
@@ -30924,11 +30951,17 @@
         {:keys [fixed rest]} (env/split-params params)]
     (when (and (empty? others) (seq fixed))
       (let [positions (into {} (keep-indexed (fn [i p] (when-let [sym (plain-proof-symbol p)] [sym i])) fixed))
+            widths (volatile! #{})
             keys-used (volatile! #{})
             named (volatile! #{})
             forwarded (volatile! #{})
             seq-test? (volatile! false)
             scan (fn [node]
+                   (when (and (= :list (:op node)) (#{3 4} (count (:children node))))
+                     (let [[head width] (:children node)]
+                       (when-let [i (get positions (plain-proof-symbol width))]
+                         (when (#{'partition-all 'partitionv-all} (t/core-name pfile (:val head)))
+                           (vswap! widths conj i)))))
                    (when (and (= :list (:op node)) (= 2 (count (:children node))))
                      (let [[head arg] (:children node)]
                        (when-let [i (get positions (plain-proof-symbol arg))]
@@ -30943,8 +30976,8 @@
         (when-not (some #(source-contains? scan %) body)
           (cond
             (and (not rest) @seq-test?) :sequence
-            (or (seq @named) (and (not rest) (or (seq @keys-used) (seq @forwarded))))
-            {:dispatch @keys-used :named @named :keywords (into @keys-used @forwarded)}))))))
+            (or (seq @named) (and (not rest) (or (seq @widths) (seq @keys-used) (seq @forwarded))))
+            {:widths @widths :dispatch @keys-used :named @named :keywords (into @keys-used @forwarded)}))))))
 
 (defn- private-argument-inputs [files env]
   (let [context #(hash-map :file (env/with-source-class-imports % (:source-class-imports env))

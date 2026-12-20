@@ -8078,3 +8078,20 @@
   (is (= Boolean (class false)))
   (is (nil? (ex-message (Exception.))))
   (is (nil? (keyword 42))))
+
+(deftest partition-all-positive-width-guarantees-nonempty-emitted-groups
+  (let [r (checked "(s/def ::xs (s/coll-of string? :kind vector? :min-count 1))
+(defn store {:t/sig '[::xs :-> int?]} [xs] (count xs))
+(defn batches {:t/sig '[::xs pos-int? int? :-> any?]} [xs width stride]
+  (store (vec (first (partition-all width xs))))
+  (transduce (map #(store (vec %))) + 0 (partition-all width xs))
+  (transduce (map store) + 0 (partitionv-all width xs))
+  (transduce (map store) + 0 (partitionv-all width stride xs)))
+(defn unknown {:t/sig '[::xs int? :-> any?]} [xs width]
+  (transduce (map store) + 0 (partitionv-all width xs)))
+(defn empty-input {:t/sig '[pos-int? :-> any?]} [width]
+  (store (vec (first (partition-all width [])))))")]
+    (is (= [[10 "TSP2345"] [12 "TSP330-01"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r))))
+  (is (= [[1 2] [3]] (mapv vec (partition-all 2 [1 2 3]))))
+  (is (empty? (first (partitionv-all 0 [1])))))

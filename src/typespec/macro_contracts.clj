@@ -205,7 +205,10 @@
                                         key {:file (::source-file context) :pos (:pos entry)
                                              ::optional-key key})))))
                                malli-open-map entries)]
-        (cond-> shape closed (malli-map-closure (:val closed)))))))
+        (cond-> shape
+          closed (malli-map-closure (:val closed))
+          (and (true? (:val closed)) (::source-file context) (:pos closed) (not (:synthetic closed)))
+          (vary-meta assoc ::t/closed-map-site {:file (::source-file context) :pos (:pos closed)}))))))
 
 (defn- malli-map-prefix [type]
   (or (-> type meta ::map-prefix)
@@ -245,7 +248,9 @@
         sites (merge (when (seq left-sites)
                        (reduce dissoc left-sites (concat (keys (:req right)) (keys (:opt right)))))
                      (::t/map-key-presence-sources (meta right)))
-        closure (or (find (meta right) ::closed) (find (meta left) ::closed))]
+        owner (if (contains? (meta right) ::closed) right left)
+        closure (find (meta owner) ::closed)
+        site (::t/closed-map-site (meta owner))]
     (cond-> (reduce (fn [shape [section key right-type]]
                       (let [left-type (or (get-in shape [:req key]) (get-in shape [:opt key]))
                             type (if (and (malli-map-prefix left-type) (malli-map-prefix right-type))
@@ -256,6 +261,7 @@
                     (assoc malli-open-map :req (get left :req {}) :opt (get left :opt {}))
                     fields)
       (seq sites) (vary-meta assoc ::t/map-key-presence-sources sites)
+      site (vary-meta assoc ::t/closed-map-site site)
       closure (malli-map-closure (val closure)))))
 
 (defn- merge-malli-maps [left right]

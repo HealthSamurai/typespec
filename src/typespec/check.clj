@@ -728,17 +728,36 @@
         :union (when structured? (nested-unknown-origin (:env ctx) actual expected))
         nil))))
 
+(defn- closed-map-note [env actual expected]
+  (loop [a actual e expected subject "value" depth 0]
+    (when (and a e (< depth 8))
+      (let [s (t/resolve-t env a) t (t/resolve-t env e)]
+        (when (= (:t s) (:t t))
+          (case (:t s)
+            :map (when (and (:exact-keys? t) (or (not (:complete-keys? s)) (:map-index s)))
+                   (when-let [site (::t/closed-map-site (meta t))]
+                     (assoc site :message
+                            (str "closed Malli map requires proof that the " subject " has no extra keys"))))
+            :fn (when (= 1 (count (:arities s)) (count (:arities t)))
+                  (recur (:ret (first (:arities s))) (:ret (first (:arities t)))
+                         "callback result" (inc depth)))
+            :coll (when-not (:items t)
+                    (recur (:of s) (:of t) "collection element" (inc depth)))
+            nil))))))
+
 (defn- incomplete-problem [ctx actual expected {:keys [reasons]}]
   ["TSP210-01"
    (str "compatibility not checked: " (show-ref ctx actual) " to " (show-ref ctx expected)
         " (" (str/join ", " (sort (map name reasons))) ")")
-   (let [origin (compatibility-unknown-origin ctx actual expected reasons)]
+   (let [origin (compatibility-unknown-origin ctx actual expected reasons)
+         closure (when (contains? reasons :key-presence) (closed-map-note (:env ctx) actual expected))]
      (cond-> {:severity (if (:strict (:opts ctx)) :error :warning) :reasons reasons}
        (::external-sites origin)
        (assoc :related (mapv (fn [{:keys [symbol file pos]}]
                                {:file file :pos pos :message (str "possible source of the unknown type at undeclared external call " symbol)})
                              (::external-sites origin)))
-       (and origin (not (::external-sites origin))) (assoc :unknown-origin origin)))])
+       (and origin (not (::external-sites origin))) (assoc :unknown-origin origin)
+       closure (update :related (fnil conj []) closure)))])
 
 (defn- length-message [actual expected]
   (str "expected collection length " (length/describe expected) ", got " (length/describe actual)))

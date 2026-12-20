@@ -4248,3 +4248,26 @@ api/delayed")
     (is (= (str/replace-first src "[:cat :any]" "[:cat]") changed))
     (is (= [4 5 6 8] (when changed (mapv (comp :row :pos) (issues changed)))))
     (is (= [3 3 4 5 8 2] (mapv (comp :row :pos) (filter #(= #{:callback-arity} (:reasons %)) ds))))))
+
+(deftest malli-closed-map-proof-sites
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m] [demo.registry :as reg]))
+(reg/def ::closed [:map {:closed true} [:id :int]])
+(m/defn accept [row :- ::closed] row)
+(m/defn fetch [thunk :- [:=> [:cat] ::closed]] (thunk))
+(m/defn rows [coll :- [:vector ::closed]] coll)
+(m/defn accept-open [row :- [:map [:id :int]]] row)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a] [malli.experimental :as m]))
+(m/defn caller [row :- [:map [:id :int]]]
+  (a/accept row)
+  (a/fetch (fn [] row))
+  (a/rows [row])
+  (a/accept {:id 1})
+  (a/accept-open row))")
+        opts '{:macro-contracts {malli.experimental/defn {:shape :malli-defn :read-schemas? true
+                                                        :registry-def demo.registry/def}}}
+        issues (filterv #(contains? (:reasons %) :key-presence)
+                        (:diagnostics (check/check-files [api client] opts)))
+        sites (mapv #(first (filter (fn [site] (str/includes? (:message site) "extra keys")) (:related %))) issues)]
+    (is (= [3 4 5] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= (repeat 3 ["api.clj" 2]) (map (juxt :file (comp :row :pos)) sites)) (pr-str issues))
+    (is (str/includes? (or (:message (second sites)) "") "callback result"))))

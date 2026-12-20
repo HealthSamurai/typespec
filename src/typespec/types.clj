@@ -398,6 +398,9 @@
 
 (defn- merge-member-evidence [merged prior x]
   (cond-> merged
+    (and (::closed-map-site (meta prior))
+         (not= (::closed-map-site (meta prior)) (::closed-map-site (meta x))))
+    (vary-meta dissoc ::closed-map-site)
     (::sampled-spec (meta x)) (vary-meta assoc ::sampled-spec true)
     (and (= :map (:t x)) (::map-key-presence-sources (meta prior)))
     (vary-meta update ::map-key-presence-sources

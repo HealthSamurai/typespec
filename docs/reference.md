@@ -817,6 +817,13 @@ to include either reason. A well-formed label absent from the report
 matches zero diagnostics. Combine `--reason unknown --origin missing-extern`
 to narrow compatibility gaps to those attributed to undeclared external calls.
 
+A `key-presence` warning can arise even when both displayed maps list the
+same required keys. If a closed Malli schema requires proof that there are
+no additional keys, a related location points to the `true` in
+`{:closed true}`. The note distinguishes a direct value, a callback result
+and an element of a collection. An open map may satisfy the schema at
+runtime even when its declared type cannot prove it.
+
 Use `--code TSP2554 --reason callback-arity` to find calls and function
 arguments that disagree with a Malli callback schema. For example,
 `[:=> [:cat :any] :int]` requires one argument. If the parameter is

@@ -798,7 +798,12 @@ matches zero diagnostics. Combine `--reason unknown --origin missing-extern`
 to narrow compatibility gaps to those attributed to undeclared external calls.
 
 Use `--code TSP2531 --reason parse-failure` for nullable results of
-`parse-long`, `parse-double`, `parse-boolean` and `parse-uuid`. With the same
+`parse-long`, `parse-double`, `parse-boolean` and `parse-uuid`.
+For a direct call with a possibly nil input, a review edit can wrap
+the input in `some->`. For example, `(parse-long field)` becomes
+`(clojure.core/some-> field parse-long)`. Use this when an absent field
+should yield nil. The caller must still handle the nullable result.
+With the same
 code, `--reason optional-key` identifies optional Malli fields and
 `--reason missing-extern` identifies a nullable `class` result whose input
 comes from an undeclared external call. For a nullable one-argument

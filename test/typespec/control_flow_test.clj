@@ -3309,3 +3309,26 @@
     (is (re-find #"parse-uuid throws ClassCastException" (or (:message (first ds)) ""))))
   (is (thrown? ClassCastException (parse-uuid 7)))
   (is (thrown? IllegalArgumentException (parse-long false))))
+
+(deftest nullable-parser-edits-preserve-comments-and-evaluate-input-once
+  (let [source "(ns flow (:require [clojure.string :as str]))
+(defn card [s] (parse-long ; extract once
+                 (second (str/split s #\":\"))))"
+        issues (fn [s] (filterv #(= "TSP2531" (:code %)) (:diagnostics (checked s))))
+        issue (first (issues source))
+        fix (first (:fixes issue))]
+    (is (= "review" (:risk fix)) (pr-str issue))
+    (is (nil? (edits/safe-fix issue)))
+    (when fix
+      (let [fixed (edits/apply-edits source (:edits fix))]
+        (is (= "(ns flow (:require [clojure.string :as str]))
+(defn card [s] (clojure.core/some-> ; extract once
+                 (second (str/split s #\":\")) parse-long))" fixed))
+        (is (empty? (issues fixed)))))
+    (let [ds (issues "(ns flow)
+(defn read-it {:t/sig '[(s/nilable string?) :-> any?]} [x]
+  (clojure.core/parse-boolean x)
+  (parse-double (subs x 0))
+  (-> x parse-long))")]
+      (is (= [3 4 5] (mapv (comp :row :pos) ds)) (pr-str ds))
+      (is (= [true false false] (mapv (comp boolean seq :fixes) ds))))))

@@ -1102,6 +1102,27 @@
             :edits [{:range {:start [row col] :end [end-row end-col]}
                      :text (str "(if (clojure.core/nil? " local ") " (pr-str (:val fallback)) " " local ")")}]}])))))
 
+(defn- nullable-parser-fix [ctx arg]
+  (when-let [call (::parser-call ctx)]
+    (let [[head input] (:children call)
+          start (juxt :row :col)
+          end (juxt :end-row :end-col)
+          a (start (:pos head))
+          b (end (:pos head))
+          c (start (:pos arg))
+          d (end (:pos arg))]
+      ;; Only move the operator of a direct written call. Threading and
+      ;; macro expansions can supply input from outside this source range.
+      (when (and (identical? input arg)
+                 (every? #(and (not (:synthetic %)) (empty? (:meta %)) (empty? (:directives %)))
+                         [call head arg])
+                 (every? pos-int? (concat a b c d))
+                 (neg? (compare a b)) (not (pos? (compare b c))) (neg? (compare c d))
+                 (neg? (compare d (end (:pos call)))))
+        [{:risk "review" :title (str "Skip " (:val head) " when its input is nil")
+          :edits [{:range {:start a :end b} :text "clojure.core/some->"}
+                  {:range {:start d :end d} :text (str " " (:val head))}]}]))))
+
 (defn- report-nullable-local! [ctx node actual message]
   (report! ctx node "TSP2531" message (nullable-details ctx node actual)))
 
@@ -1209,7 +1230,7 @@
             fixes (case (::t/nil-reason (meta actual))
                     :exception-message (exception-message-fix ctx node expected)
                     :stored-nil (stored-nil-fix ctx node expected)
-                    nil)
+                    (nullable-parser-fix ctx node))
             details (cond-> details fixes (assoc :fixes fixes))
             why (if local (get-in ctx [:why local]) (why-of ctx node actual))]
         [(cond-> ["TSP2531" (str (or (:display node) (parse/unparse node)) " may be nil" (when why (str ": " why)))]
@@ -14075,7 +14096,8 @@
 
 (doseq [head '[parse-long parse-double parse-boolean parse-uuid]]
   (defmethod special head [ctx node _]
-    (let [result (core-unary-result ctx node (unary-callback-refiners head))
+    (let [ctx (cond-> ctx (unary-string-parser ctx node) (assoc ::parser-call node))
+          result (core-unary-result ctx node (unary-callback-refiners head))
           [_ id parser] (when (::successful-parses ctx) (guarded-input ctx node))]
       (cond
         (and parser (contains? (::successful-parses ctx) [id parser]))

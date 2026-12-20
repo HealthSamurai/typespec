@@ -1331,14 +1331,40 @@
           {:source {:errors 0 :warnings 0} :test {:errors 0 :warnings 0}}
           diagnostics))
 
+(defn- shared-notes [diagnostics level]
+  ;; A single use site can produce multiple diagnostics with the same note.
+  ;; Keep their IDs while ranking groups by the number of distinct ranges.
+  (let [entries (for [{:keys [file pos code related severity id]} diagnostics
+                      :when (and (= level severity) pos)
+                      note related
+                      :when (get-in note [:pos :row])]
+                  [[code (assoc note :file (or (:file note) file))] [file pos] id])]
+    (->> (group-by first entries)
+         (keep (fn [[[code note] uses]]
+                 (when (next uses)
+                   (let [n (count (into #{} (map second) uses))]
+                     (when (> n 1)
+                       {:code code :severity (name level) :note note :use-sites n
+                        :diagnostic-ids (into [] (comp (keep peek) (distinct)) uses)})))))
+         (sort-by (fn [{:keys [code use-sites] {:keys [file pos message schema-pointer]} :note}]
+                    [(- use-sites) code file (:row pos) (:col pos) (:end-row pos) (:end-col pos)
+                     schema-pointer message])))))
+
+(defn- shared-notes-json [diagnostics]
+  (mapv (fn [group]
+          (update group :note #(positioned->json (select-keys % [:file :pos :message :schema-pointer]))))
+        (mapcat #(shared-notes diagnostics %) [:error :warning])))
+
 (defn- build-check-report [res collect]
   (let [diagnostics (:diagnostics res)
         summary (unknown-summary diagnostics)
+        shared (shared-notes-json diagnostics)
         macros (macro-coverage diagnostics)]
     (cond-> (merge {:version 1 :diagnostics (collect diag->json diagnostics) :trust (:trust res)
                     :source-kind-counts (source-kind-counts diagnostics)}
                    (select-keys res [:suppressed-warnings :strict-namespaces :incremental :effects]))
       (:source-coverage res) (assoc :source-coverage (source-coverage->json (:source-coverage res)))
+      (seq shared) (assoc :shared-notes shared)
       summary (assoc :unknown-summary (unknown-summary->json summary))
       macros (assoc :macro-coverage macros)
       (:ignore-audit res) (assoc :ignore-audit (ignore-audit->json (:ignore-audit res)))
@@ -1405,22 +1431,11 @@
     (println (format "  %d more macro(s). See --json for all groups." (- (count by-symbol) 5)))))
 
 (defn- print-shared-notes [diagnostics level]
-  ;; Several checks on the same expression can report the same note.
-  ;; Count distinct use sites, preserving JSON pointers and full ranges.
-  (let [sites (for [{:keys [file pos code related severity]} diagnostics
-                    :when (and (= level severity) pos)
-                    note related
-                    :when (get-in note [:pos :row])]
-                [[code (assoc note :file (or (:file note) file))] file pos])
-        repeated (->> sites distinct (map first) frequencies
-                      (filter (fn [[_ n]] (> n 1)))
-                      (sort-by (fn [[[code {:keys [file pos message schema-pointer]}] n]]
-                                 [(- n) code file (:row pos) (:col pos) (:end-row pos) (:end-col pos)
-                                  schema-pointer message])))]
+  (let [repeated (shared-notes diagnostics level)]
     (when (seq repeated)
       (println (str "Shared " (name level) " notes. Use sites, code and location for --related FILE:LINE:COLUMN."))
-      (doseq [[[code note] n] (take 5 repeated)]
-        (println (format "  %5d  %s  %s" n code (note-text note)))))))
+      (doseq [{:keys [code note use-sites]} (take 5 repeated)]
+        (println (format "  %5d  %s  %s" use-sites code (note-text note)))))))
 
 (defn- print-diagnostic-summary [diagnostics filtered?]
   (when (some #(= :test (:source-kind %)) diagnostics)

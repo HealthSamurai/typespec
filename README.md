@@ -119,6 +119,11 @@ it lists up to five files with the most errors. It ranks shared notes
 separately for errors and warnings, showing up to five of each.
 For example, if three calls use
 a value that may be `nil`, the shared note can take you to its initializer.
+When notes repeat, `--json` includes all groups in `shared-notes`, ranked
+by distinct use sites within each severity. Each group includes `code`,
+`severity`, `note`, `use-sites` and `diagnostic-ids`. Several diagnostics
+on one expression count as a single use site. A diagnostic can appear in
+multiple groups if it refers to several shared notes.
 On a large project, start
 with the error groups alone. If you run the JAR directly, replace `./typespec` with
 `java -jar typespec.jar` in the following commands.

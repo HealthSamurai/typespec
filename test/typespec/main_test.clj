@@ -3343,3 +3343,18 @@
   (is (false? (parse-boolean "false")))
   (doseq [parser [parse-long parse-double parse-boolean parse-uuid]]
     (is (nil? (parser "bad")))))
+
+(deftest json-shared-notes-retain-all-ids-and-count-distinct-sites
+  (let [note {:file "contract.clj" :pos {:row 3 :col 1 :end-row 3 :end-col 5}
+              :schema-pointer "/foo" :message "Malli callback schema"}
+        issue (fn [id file] {:id id :file file :pos {:row 9 :col 1 :end-row 9 :end-col 4}
+                             :severity :error :code "TSP2554" :message "arity" :related [note note]})
+        a (issue "a" "a.clj")
+        b (issue "b" "a.clj")
+        c (issue "c" "b.clj")
+        report #(#'main/check-report {:diagnostics %})]
+    (is (not (contains? (report [a b]) :shared-notes)))
+    (is (= [{:severity "error" :code "TSP2554" :use-sites 2 :diagnostic-ids ["a" "b" "c"]
+             :note {:file "contract.clj" :range {:start [3 1] :end [3 5]}
+                    :schema-pointer "/foo" :message "Malli callback schema"}}]
+           (:shared-notes (report [a b c (assoc (issue "d" "d.clj") :severity :warning)]))))))

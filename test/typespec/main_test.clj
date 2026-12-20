@@ -79,9 +79,22 @@
                     (catch Exception _ nil))
                @(future (timings/measured :callback-inference 2))))))
     (let [report (json/read-str (str out) :key-fn keyword)]
-      (is (= {:narrowing 2 :assignability 1 :callback-inference 1 :return-inference 0 :java-overloads 0}
+      (is (= {:narrowing 2 :assignability 1 :callback-inference 1 :return-inference 0 :java-overloads 0
+              :return-check 0 :malli-schema 0}
              (:analysis-counts report)))
       (is (= (set (keys (:analysis-ms report))) (set (keys (:analysis-counts report))))))))
+
+(deftest extended-diagnostics-separate-schema-reading-from-checking-returns
+  (let [file (parse/parse-string "sample.clj" "(ns sample (:require [malli.experimental :as m]))
+(m/defn f :- :string [n :- :int] n)")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        out (java.io.StringWriter.)
+        result (binding [*err* out] (timings/run true #(check/check-files [file] opts)))
+        report (json/read-str (str out) :key-fn keyword)]
+    (is (= ["TSP2322"] (mapv :code (:diagnostics result))))
+    (doseq [k [:malli-schema :return-check]]
+      (is (pos? (get-in report [:analysis-counts k])))
+      (is (number? (get-in report [:analysis-us-per-call k]))))))
 
 (deftest per-call-time-uses-worker-totals-before-rounding
   (let [worker (fn [nanos calls]
@@ -169,7 +182,8 @@
         (is (empty? err))
         (is (not (re-find #"private[-_](client|value)|hidden|\.clj" stats)))
         (is (= [1 1 0] (mapv counts [:files :errors :reused-files])))
-        (is (= #{:narrowing :assignability :return-inference :callback-inference :java-overloads}
+        (is (= #{:narrowing :assignability :return-inference :callback-inference :java-overloads
+                 :return-check :malli-schema}
                (set (keys analysis-ms))))
         (is (pos? (:assignability analysis-ms)))
         (is (number? (:assignability analysis-us-per-call)))

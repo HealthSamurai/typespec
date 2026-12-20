@@ -14,6 +14,7 @@
             [typespec.length :as length]
             [typespec.parse :as parse]
             [typespec.parallel :as parallel]
+            [typespec.timings :as timings]
             [typespec.types :as t]))
 
 (defn- malli-schema-options? [contract]
@@ -684,7 +685,7 @@
     :regex malli-regex-contract
     nil))
 
-(defn- malli-schema-type [registry context root]
+(defn- malli-schema-type* [registry context root]
   (let [budget (volatile! 512)
         conjunct-budget (volatile! 64)
         shallow-budget (volatile! 64)
@@ -751,6 +752,9 @@
                                 (malli-vector-type context read-child (partial read-conjuncts read-child) map-schema? node))
                       nil)))))]
       (read-schema context root #{} 0))))
+
+(defn- malli-schema-type [registry context root]
+  (timings/measured :malli-schema (malli-schema-type* registry context root)))
 
 (defn- prepared-schema-type
   [registry context [cached-registry literals ^java.util.concurrent.ConcurrentHashMap types] node]

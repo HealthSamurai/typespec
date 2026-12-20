@@ -15506,8 +15506,12 @@
                                (map #(symbol (str "__threaded_" %)) (range)))))
               '__threaded)
         acc {:op :sym :val sym :pos (:pos previous) :synthetic true ::parse/display-form display}
+        ;; The synthetic receiver replaces the original expression. A hint
+        ;; on that expression must not leak into later steps.
+        input-class (when (and (identical? previous display) (env/tag-node previous))
+                      (compiler-value-class ctx previous))
         call (threaded-call step first? acc)]
-    (infer (cond-> (bind ctx sym input :why (why-of ctx previous input) :hinted hinted?)
+    (infer (cond-> (bind ctx sym input :why (why-of ctx previous input) :hinted hinted? :compiler-class input-class)
              (and *callables* (selected-editor-node? ctx (first (:children call))))
              (assoc ::thread-slot (if first? :first :last)))
            call)))
@@ -28075,51 +28079,55 @@
 
 ;; ---- defn ----
 
+(defn- check-return-contract! [ctx node actual expected implementation]
+  (let [env (:env ctx) actual (callback-comparison-type ctx node (eff ctx actual) expected)
+        result (t/sub-result env actual expected)
+        nested-error (when (= :mismatch (:status result))
+                       (or (nested-platform-problem ctx "TSP2322" actual expected result)
+                           (nested-type-problem ctx "TSP2322" (or (exact-map-mismatch env actual expected result) result))
+                           (map-of-field-problem ctx "TSP2322" actual expected)))
+        collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))
+        emit (fn [problem]
+               (let [[c m extra location] (annotate-schema-problem ctx expected problem)
+                     site (problem-site node c location)
+                     message (if implementation (str m " (" implementation ")") m)
+                     extra (cond-> extra
+                             (and (seq (::return-origins ctx)) (not (:related extra)))
+                             (assoc :related (::return-origins ctx)))
+                     arguments (mapcat identity extra)]
+                 (if-let [owner (when coverage/*state* (coverage/source-key ctx node))]
+                   (binding [coverage/*owner* owner] (apply report! ctx site c message arguments))
+                   (apply report! ctx site c message arguments))))]
+    (when (and coverage/*state* (= :proved (:status result)))
+      (coverage/checked! ctx node :return))
+    (cond
+      (= :proved (:status result)) (run! emit (raw-problems ctx node actual expected))
+      nested-error (emit nested-error)
+      (seq (fresh-problems ctx actual expected)) (run! emit (fresh-problems ctx actual expected))
+      (= :inconclusive (:status result)) (emit (incomplete-problem ctx actual expected result))
+      collection-error (let [[code message] collection-error]
+                    (emit [(if (= "TSP330-01" code) code "TSP2322") message]))
+      (and (t/nilable? env actual) (not (t/nilable? env expected)) (t/sub? env (t/remove-nil env actual) expected))
+      (let [[origin site] (::parse-branch (meta actual))
+            branch? (and origin (= origin (:pos node)) (= (:file site) (:file (:file ctx))))
+            reason (if (= :sym (:op node)) (get-in ctx [:why (:val node)])
+                       (:message (nullable-parse-site ctx node actual)))]
+        (emit (cond-> ["TSP2322" (str "may return nil, but the signature says " (show-ref ctx expected)
+                                     (when reason (str ": " reason)))]
+                branch? (conj {:related (into [site] (::return-origins ctx))}))))
+      :else (if-let [[k opt? tag] (missing-req ctx actual expected)]
+              (emit ["TSP2741" (str (if tag (tagged-key-message k tag true)
+                                       (str "the returned map has no required key " k " of " (t/show expected)))
+                                   (when opt? " (it is optional in the returned map)"))])
+              (let [note (mismatch-note ctx actual expected result)]
+                (emit (cond-> ["TSP2322" (str "returns " (show-ref ctx actual) ", but the signature says "
+                                            (show-ref ctx expected))]
+                        note (conj {:related (into [note] (::return-origins ctx))}))))))))
+
 (defn- check-return! [ctx node actual expected & [implementation]]
   (when-not (or (:generic-failure actual) (#{:unknown :any} (:t expected)))
-    (let [env (:env ctx) actual (callback-comparison-type ctx node (eff ctx actual) expected)
-          result (t/sub-result env actual expected)
-          nested-error (when (= :mismatch (:status result))
-                         (or (nested-platform-problem ctx "TSP2322" actual expected result)
-                             (nested-type-problem ctx "TSP2322" (or (exact-map-mismatch env actual expected result) result))
-                             (map-of-field-problem ctx "TSP2322" actual expected)))
-          collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))
-          emit (fn [problem]
-                 (let [[c m extra location] (annotate-schema-problem ctx expected problem)
-                       site (problem-site node c location)
-                       message (if implementation (str m " (" implementation ")") m)
-                       extra (cond-> extra
-                               (and (seq (::return-origins ctx)) (not (:related extra)))
-                               (assoc :related (::return-origins ctx)))
-                       arguments (mapcat identity extra)]
-                   (if-let [owner (when coverage/*state* (coverage/source-key ctx node))]
-                     (binding [coverage/*owner* owner] (apply report! ctx site c message arguments))
-                     (apply report! ctx site c message arguments))))]
-      (when (and coverage/*state* (= :proved (:status result)))
-        (coverage/checked! ctx node :return))
-      (cond
-        (= :proved (:status result)) (run! emit (raw-problems ctx node actual expected))
-        nested-error (emit nested-error)
-        (seq (fresh-problems ctx actual expected)) (run! emit (fresh-problems ctx actual expected))
-        (= :inconclusive (:status result)) (emit (incomplete-problem ctx actual expected result))
-        collection-error (let [[code message] collection-error]
-                      (emit [(if (= "TSP330-01" code) code "TSP2322") message]))
-        (and (t/nilable? env actual) (not (t/nilable? env expected)) (t/sub? env (t/remove-nil env actual) expected))
-        (let [[origin site] (::parse-branch (meta actual))
-              branch? (and origin (= origin (:pos node)) (= (:file site) (:file (:file ctx))))
-              reason (if (= :sym (:op node)) (get-in ctx [:why (:val node)])
-                         (:message (nullable-parse-site ctx node actual)))]
-          (emit (cond-> ["TSP2322" (str "may return nil, but the signature says " (show-ref ctx expected)
-                                       (when reason (str ": " reason)))]
-                  branch? (conj {:related (into [site] (::return-origins ctx))}))))
-        :else (if-let [[k opt? tag] (missing-req ctx actual expected)]
-                (emit ["TSP2741" (str (if tag (tagged-key-message k tag true)
-                                         (str "the returned map has no required key " k " of " (t/show expected)))
-                                     (when opt? " (it is optional in the returned map)"))])
-                (let [note (mismatch-note ctx actual expected result)]
-                  (emit (cond-> ["TSP2322" (str "returns " (show-ref ctx actual) ", but the signature says "
-                                              (show-ref ctx expected))]
-                          note (conj {:related (into [note] (::return-origins ctx))})))))))))
+    (timings/measured :return-check
+      (check-return-contract! ctx node actual expected implementation))))
 
 (defn- implementation-plans [ctx bodies contracts coverage]
   (let [runtime (mapv (fn [{:keys [params]}]

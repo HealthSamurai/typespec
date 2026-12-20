@@ -54,7 +54,7 @@
 ;; Each worker owns one clock. Charge a nested check to its innermost
 ;; category, including recursive calls, then resume the caller's clock.
 (def ^:private checks
-  [:assignability :narrowing :java-overloads :return-inference :callback-inference])
+  [:assignability :narrowing :java-overloads :return-inference :callback-inference :return-check :malli-schema])
 
 (def ^:dynamic *check-clocks* nil)
 

@@ -22,14 +22,16 @@ RETURN_COUNTS = ("returns-computed", "returns-reused", "returns-from-guards", "r
                  "return-miss-empty", "return-miss-mode", "return-miss-display",
                  "return-miss-guards", "return-miss-replay", "return-bypass", "return-empty-repeat",
                  "return-stored", "return-skip-definition", "return-skip-observations")
-ANALYSIS_PHASES = ("assignability", "narrowing", "return-inference", "callback-inference", "java-overloads")
+ANALYSIS_PHASES = ("assignability", "narrowing", "return-inference", "callback-inference", "java-overloads",
+                   "return-check", "malli-schema")
 WORKER_PHASES = ("read-decode", "parse", "return-wait")
 PARALLEL_METRICS = ("workers", "chunks", "worker-ms", "longest-chunk-ms", "await-ms", "retry-ms")
 
 
 def analysis_costs(phases):
     counts = phases.get("analysis-counts", {})
-    return {key: ms * 1000 / counts[key] for key, ms in phases.get("analysis-ms", {}).items()
+    costs = phases.get("analysis-us-per-call", {})
+    return {key: costs.get(key, ms * 1000 / counts[key]) for key, ms in phases.get("analysis-ms", {}).items()
             if counts.get(key)}
 
 
@@ -63,7 +65,12 @@ def phase_metrics(stream):
             result["analysis-counts"] = {key: value for key, value in
                                          numbers(data["analysis-counts"], ANALYSIS_PHASES).items()
                                          if type(value) is int}
+            # New JARs average before rounding totals to milliseconds.
+            supplied = data.get("analysis-us-per-call")
+            if isinstance(supplied, dict):
+                result["analysis-us-per-call"] = numbers(supplied, ANALYSIS_PHASES)
             costs = analysis_costs(result)
+            result.pop("analysis-us-per-call", None)
             if costs:
                 result["analysis-us-per-call"] = {k: round(v, 3) for k, v in costs.items()}
         return result

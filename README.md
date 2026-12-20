@@ -292,6 +292,8 @@ and omits checks with zero calls.
 | `java-overloads` | Checking Java method and constructor candidates |
 | `return-inference` | Computing function returns on demand, excluding cache hits |
 | `callback-inference` | Inferring callbacks from their calling context |
+| `return-check` | Comparing inferred results to declared return contracts |
+| `malli-schema` | Reading Malli schema roots, including nested forms, excluding prepared cache hits |
 
 When `return-inference` dominates, inspect `counts`. The five
 `return-miss-*` counters add up to `returns-computed`. Each lookup records

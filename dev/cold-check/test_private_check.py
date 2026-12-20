@@ -85,6 +85,17 @@ class PhaseMetricsTest(unittest.TestCase):
         self.assertEqual(compare_phases([dict(variant="A", phases=old),
                                          dict(variant="B", phases=new)], "analysis-ms"), [])
 
+    def test_preserve_per_call_costs_only_for_measured_checks(self):
+        metrics = phase_metrics([b'{"total-ms":1,"wall-ms":{"bodies":1},'
+                                 b'"analysis-ms":{"return-check":0.003,"malli-schema":0,"narrowing":2},'
+                                 b'"analysis-counts":{"return-check":4,"malli-schema":0,"narrowing":2},'
+                                 b'"analysis-us-per-call":{"return-check":0.763,"malli-schema":0,"narrowing":"x",'
+                                 b'"private":12,"assignability":33}}'])
+        self.assertEqual(metrics["analysis-us-per-call"], {"return-check": 0.763, "narrowing": 1000})
+        changes = compare_phases([dict(variant=v, phases=metrics) for v in "AB"], "analysis-ms")
+        row, = [x for x in changes if x["phase"] == "return-check"]
+        self.assertEqual(row["b_us_per_call"], 0.763)
+
     def test_only_known_numeric_metrics_leave_the_process(self):
         data = {"total-ms": 15.5, "check-ms": 10, "heap-used-mib": 128,
                 "counts": {"return-miss-empty": 2, "return-miss-mode": "private", "private": 1,

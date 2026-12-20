@@ -1224,3 +1224,16 @@
       (is (= "review" (get-in d [:fixes 0 :risk])))
       (is (= {:start [2 16] :end [2 16]} (get-in d [:fixes 0 :edits 0 :range])))
       (is (not (re-find #"receiver__\d+" (:message d)))))))
+
+(deftest threaded-receiver-hints-apply-only-to-the-tagged-input
+  (let [file (parse/parse-string "dates.clj" "(ns dates (:import [java.time OffsetDateTime] [java.time.temporal Temporal]))
+(defn direct [^Temporal t] (.toInstant ^OffsetDateTime t))
+(defn via-thread [^Temporal t] (-> ^OffsetDateTime t .toInstant .toEpochMilli))
+(defn via-some [^Temporal t] (some-> ^OffsetDateTime t .toInstant .toEpochMilli))
+(defn via-last [^Temporal t] (some->> ^OffsetDateTime t .toInstant))
+(defn untouched [^Temporal t] (some-> t .toInstant))
+(defn no-leak [^Temporal t] (some-> ^OffsetDateTime t .toInstant .toLocalDate))
+(defn wrong [^Temporal t] (some-> ^OffsetDateTime t .noSuchMethod))")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[6 "TSP2339"] [7 "TSP2339"] [8 "TSP2339"]]
+           (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) ds))) (pr-str ds))))

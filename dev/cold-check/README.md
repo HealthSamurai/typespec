@@ -31,6 +31,9 @@ median worker time changes separately.
 When available, `runs[].phases.analysis-counts` gives the invocation count
 for each measured check. Compare counts alongside total worker time to see
 whether a slowdown coincides with more calls.
+For parallel checks, `runs[].phases.parallel-bodies` separates worker time,
+the longest batch, waits for ordered results and sequential retries. It
+contains aggregate numbers only.
 For high return inference time, compare the return cache counters under
 `runs[].phases.counts`. The [CLI guide](../../README.md) explains the
 `return-miss-*` reasons, repeated empty reads, storage outcomes and the

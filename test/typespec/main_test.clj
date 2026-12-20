@@ -3303,3 +3303,23 @@
         (is (= {:source {:errors 0 :warnings 1} :test {:errors 0 :warnings 1}}
                (#'main/source-kind-counts [{:severity :warning} {:source-kind :test :severity :warning}]))))
       (finally (io/delete-file file true) (io/delete-file root true)))))
+
+(deftest parallel-body-timings-are-aggregate-and-optional
+  (let [files (mapv (fn [i]
+                      (parse/parse-string (str "sensitive" i ".clj")
+                                          (str "(ns sensitive" i ")\n(inc 1)")))
+                    (range 32))
+        run (fn [parallel?]
+              (let [err (java.io.StringWriter.)]
+                (binding [*err* err]
+                  (timings/run true
+                    #(check/check-files files {::check/parallel-bodies parallel?
+                                               ::check/diagnostics-only true})))
+                (is (not (str/includes? (str err) "sensitive")))
+                (json/read-str (str err) :key-fn keyword)))
+        {:keys [workers chunks worker-ms longest-chunk-ms await-ms retry-ms]} (:parallel-bodies (run true))]
+    (is (<= 1 workers 8))
+    (is (= 32 chunks))
+    (is (<= 0 longest-chunk-ms worker-ms))
+    (is (every? #(<= 0 %) [await-ms retry-ms]))
+    (is (nil? (:parallel-bodies (run false))))))

@@ -256,6 +256,14 @@ JVM or library messages before sharing it.
 bodies and effects. `worker-ms` sums overlapping intervals across threads.
 `heap-used-mib` measures JVM heap in use at the end of the check.
 
+When Typespec checks bodies in parallel, `parallel-bodies` shows the pool size
+(`workers`) and number of batches (`chunks`). `worker-ms` sums the time spent
+checking those batches. `longest-chunk-ms` measures the slowest batch.
+`await-ms` measures how long the coordinator spent retrieving results in
+source order, including time when workers were still checking code.
+`retry-ms` covers forms the coordinator had to check again. These times
+overlap with `wall-ms.bodies`.
+
 `analysis-ms` shows how much worker time went into selected checks across
 all phases. For example, if a callback checks a Java method argument, the
 argument check temporarily stops the callback timer. Parallel workers can

@@ -31004,7 +31004,7 @@
           chunk)))
 
 (defn- publish-chunk! [worker fallback-count]
-  (doseq [[ctx form events diagnostics escapes] (worker-result worker)]
+  (doseq [[ctx form events diagnostics escapes] (timings/timed :body-await (worker-result worker))]
     (if-let [returns (replay-return-events @*rets* events)]
       (do (reset! *rets* returns)
           (swap! *diags* into diagnostics)
@@ -31017,7 +31017,7 @@
         ;; Workers can start during the retry. Publish only after recursive
         ;; provisional returns have been replaced by their final values.
         (binding [*rets* returns t/*cur-ns* (get-in ctx [:file :ns])]
-          (infer ctx form))
+          (timings/timed :body-retry (infer ctx form)))
         (reset! *rets* @returns)))))
 
 (defn- check-files-parallel! [files env opts-for]
@@ -31034,10 +31034,13 @@
           (publish-chunk! (.removeFirst pending) fallback-count))
         (let [^Callable task (bound-fn []
                                 (binding [*return-waits* return-waits]
-                                  (preview-source-chunk chunk @published)))]
+                                  (let [started (timings/start)
+                                        result (preview-source-chunk chunk @published)]
+                                    (timings/body-chunk! started)
+                                    result)))]
           (.addLast pending (.submit pool task))))
       (doseq [worker pending] (publish-chunk! worker fallback-count))
-      (when timings/*stats* (timings/counts! {:sequential-fallback-forms @fallback-count}))
+      (when timings/*stats* (timings/counts! {:sequential-fallback-forms @fallback-count :body-workers threads}))
       (when (Boolean/getBoolean "typespec.profile")
         (binding [*out* *err*] (println "Sequential fallback forms:" @fallback-count)))
       (finally (.shutdownNow pool)))))

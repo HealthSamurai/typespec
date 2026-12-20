@@ -24,6 +24,7 @@ RETURN_COUNTS = ("returns-computed", "returns-reused", "returns-from-guards", "r
                  "return-stored", "return-skip-definition", "return-skip-observations")
 ANALYSIS_PHASES = ("assignability", "narrowing", "return-inference", "callback-inference", "java-overloads")
 WORKER_PHASES = ("read-decode", "parse", "return-wait")
+PARALLEL_METRICS = ("workers", "chunks", "worker-ms", "longest-chunk-ms", "await-ms", "retry-ms")
 
 
 def phase_metrics(stream):
@@ -46,6 +47,8 @@ def phase_metrics(stream):
         result["wall-ms"] = wall
         if isinstance(data.get("worker-ms"), dict):
             result["worker-ms"] = numbers(data["worker-ms"], WORKER_PHASES)
+        if isinstance(data.get("parallel-bodies"), dict):
+            result["parallel-bodies"] = numbers(data["parallel-bodies"], PARALLEL_METRICS)
         if isinstance(data.get("counts"), dict):
             result["counts"] = numbers(data["counts"], RETURN_COUNTS)
         if isinstance(data.get("analysis-ms"), dict):

@@ -761,7 +761,10 @@ Use `--code TSP2531 --reason parse-failure` for nullable results of
 `parse-long`, `parse-double`, `parse-boolean` and `parse-uuid`. With the same
 code, `--reason optional-key` identifies optional Malli fields and
 `--reason missing-extern` identifies a nullable `class` result whose input
-comes from an undeclared external call. The offline report summary groups
+comes from an undeclared external call. For map destructuring with `:or`,
+`--reason stored-nil` identifies a present entry that may hold nil.
+`--reason nullable-default` identifies a default expression that can supply
+nil when the entry is absent. The offline report summary groups
 these diagnostics under `nullable_by_reason`. Older reports and cases
 without a specific reason count as `unclassified`.
 

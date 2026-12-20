@@ -1969,3 +1969,13 @@
     (is (= [[0] [0] [1]] (mapv :binding-path issues)))
     (is (= [2 5 6] (mapv #(get-in % [:related 0 :pos :row]) issues)))
     (is (= "destructured from sequence index 0" (get-in issues [1 :related 0 :message])))))
+
+(deftest destructuring-nil-reasons-keep-defaults-separate
+  (let [issues (diagnostics "(let [{:keys [n] :or {n 3}} {:n nil}] (inc n))
+(let [{:keys [n] :or {n nil}} {}] (inc n))
+(let [{:keys [n] :or {n nil}} {:n 2}] (inc n))
+(let [{:keys [n] :or {n 3}} {}] (inc n))
+(let [{:keys [n] :or {n 3}} {:n nil} n nil] (inc n))
+(let [{:keys [n] :or {n nil}} {:n nil}] (inc n))")]
+    (is (= [[2 "TSP2531"] [3 "TSP2531"] [6 "TSP2531"] [7 "TSP2531"]] (locations issues)) (pr-str issues))
+    (is (= [#{:stored-nil} #{:nullable-default} nil #{:stored-nil}] (mapv :reasons issues)))))

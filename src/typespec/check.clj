@@ -4576,10 +4576,18 @@
         default-type (when default (or (::default-type default) (infer ctx default)))
         bang? (and (not (::inherited-missing? ctx)) (has-bang? pattern))
         tname (when (and declared? (or optional? bang?)) (t/show (t/remove-nil env ty)))
+        reason (when (and default (not bang?))
+                 (cond
+                   (and optional? (t/nilable? env default-type)) :nullable-default
+                   (t/nilable? env type) :stored-nil))
+        bound (cond bang? (t/remove-nil env type)
+                    optional? (if default-type (t/union type default-type)
+                                  (optional-field-value ty key type t/nil-t))
+                    :else type)
         why (cond
-              (and default optional? (t/nilable? env default-type))
+              (= :nullable-default reason)
               (str "the :or default for " key " can be nil when the key is absent")
-              default (when (t/nilable? env type)
+              default (when (= :stored-nil reason)
                         (str key " is " (t/show (t/resolve-t env type))
                              ", and :or applies only when the key is absent"))
               optional? (cond
@@ -4593,10 +4601,7 @@
     (bind-pattern (note-binding-stop ctx default-type)
                   (cond-> pattern
                     (and local default projection) (assoc ::diagnostic-path (:path projection)))
-                  (cond bang? (t/remove-nil env type)
-                        optional? (if default-type (t/union type default-type)
-                                      (optional-field-value ty key type t/nil-t))
-                        :else type)
+                  (cond-> bound reason (vary-meta assoc ::nil-reason reason))
                   why
                   (when-not (or default bang?) projection))))
 

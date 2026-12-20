@@ -785,12 +785,22 @@ details, source requirements and exit status are unchanged. Choose one
 output mode per check from `--summary`, `--json` and `--sarif`, or omit
 all three for the full text report.
 
-For `TSP2531`, `--summary` shows the number of diagnostics, distinct files
+For `TSP2531`, `TSP2345` and `TSP2554`, `--summary` shows the number of diagnostics, distinct files
 and diagnostics with suggested edits for each reason. Copy a displayed
 `--reason` filter to inspect that group. Use `--code TSP2531 --reason unclassified`
 when no single cause was established. Each site counts once per diagnostic.
 JSON reports and SARIF run properties expose the same counts under
-`nullable-summary` when the report contains a `TSP2531` diagnostic.
+`nullable-summary`, `argument-summary` and `arity-summary` respectively.
+Only codes with matches have a summary. Without an explicit `--code`,
+`--reason unclassified` retains its original meaning for `TSP2531`.
+The offline summary uses `nullable_by_reason`, `argument_by_reason` and
+`arity_by_reason`.
+
+Use `--code TSP2345 --reason malli-regex` for mismatches traced to a Malli
+regular expression and `--reason malli-instance` for class contracts.
+A regex accepts a CharSequence, which need not be a String. An IPending
+value may be a delay or a promise, but only the promise supports `deliver`
+out of those two.
 
 For text output, `--errors-only` selects errors and `--code CODE` selects an
 exact diagnostic code. Repeat `--code` to select any of several codes.

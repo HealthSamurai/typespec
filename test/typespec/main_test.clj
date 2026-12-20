@@ -3486,3 +3486,20 @@
           (is (<= (reduce + (keep #(get-in % [:analysis-counts k]) slow-forms)) n)))))
     (is (= 3 (count (:slow-forms (run true 3)))))
     (is (not (contains? (run false nil) :slow-forms)))))
+
+(deftest argument-and-arity-summary-groups
+  (let [base {:id "a" :file "app.clj" :code "TSP2345" :severity :error :message "wrong type"
+              :pos {:row 1 :col 1 :end-row 1 :end-col 2}}
+        ds [base (assoc base :id "b" :reasons #{:malli-regex})
+            (assoc base :id "c" :reasons #{:malli-regex} :file "other.clj")
+            (assoc base :id "d" :code "TSP2554" :reasons #{:callback-arity})]
+        report (#'main/check-report {:diagnostics ds})
+        opts (first (#'main/parse-args ["--reason" "unclassified" "--code" "TSP2345"]))
+        output (with-out-str (#'main/print-diagnostic-summary ds false))]
+    (is (= {:diagnostics 3 :by-reason [{:reason "malli-regex" :count 2 :files 2 :with-fixes 0}
+                                        {:reason "unclassified" :count 1 :files 1 :with-fixes 0}]}
+           (:argument-summary report)))
+    (is (= "callback-arity" (get-in report [:arity-summary :by-reason 0 :reason])))
+    (is (= [base] (#'main/select-text-diagnostics ds opts)))
+    (is (str/includes? output "--code TSP2345 --reason malli-regex"))
+    (is (str/includes? output "--code TSP2554 --reason callback-arity"))))

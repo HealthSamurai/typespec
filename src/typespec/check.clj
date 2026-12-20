@@ -1267,7 +1267,9 @@
         (let [note (mismatch-note ctx actual expected result)
               entry (when-let [path (::atom-assoc-path ctx)] (atom-entry-mismatch env path actual expected))
               [mismatch origin] (when-not entry (union-mismatch ctx node actual expected))
-              details (if note (update origin :related #(into [note] %)) origin)]
+              details (if note (update origin :related #(into [note] %)) origin)
+              reason (some #(get (meta %) ::macros/argument-reason) (:related details))
+              details (cond-> details reason (assoc :reasons #{reason}))]
           [(cond-> ["TSP2345" (or entry mismatch
                                   (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected)))]
              (seq details) (conj details))])))))
@@ -5877,7 +5879,8 @@
                                                 (::argument-origin ctx) (conj (::argument-origin ctx)))]]
                             [n (if (seq related)
                                  [code msg (cond-> (update details :related #(into (vec %) related))
-                                             (and (= "TSP2345" code) (::env/parameter-hint (meta origins)))
+                                             (and (= "TSP2345" code) (empty? (:reasons details))
+                                                  (::env/parameter-hint (meta origins)))
                                              (update :reasons (fnil conj #{}) :parameter-hint)) path]
                                  problem)])))))
         k (count params)

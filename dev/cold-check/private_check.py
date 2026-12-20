@@ -168,6 +168,8 @@ def diagnostic_code(item):
 
 # Only stable checker labels may leave the process. In particular, do not
 # forward the per-project keys from unknown-summary or arbitrary note text.
+ARGUMENT_REASONS = frozenset({"parameter-hint", "malli-instance", "malli-regex"})
+ARITY_REASONS = frozenset({"empty-input", "possibly-empty-input", "callback-arity"})
 NULLABLE_REASONS = frozenset({"optional-key", "parse-failure", "missing-extern", "stored-nil", "nullable-default",
                               "exception-message", "search-miss", "untyped-parameter", "keyword-conversion",
                               "short-sequence", "nil-element", "nullable-return", "nullable-lookup", "nullable-class"})
@@ -239,6 +241,11 @@ def saved_summary(report):
     located = collections.Counter()
     reasons = collections.Counter()
     nullable = collections.Counter()
+    arguments = collections.Counter()
+    arities = collections.Counter()
+    categories = {"TSP2531": (nullable, NULLABLE_REASONS),
+                  "TSP2345": (arguments, ARGUMENT_REASONS),
+                  "TSP2554": (arities, ARITY_REASONS)}
     accumulators = collections.Counter()
     related = collections.defaultdict(set)
     for item in diagnostics:
@@ -247,9 +254,10 @@ def saved_summary(report):
             raise ValueError("Invalid severity")
         code = diagnostic_code(item) or "unclassified"
         counts[severity, code] += 1
-        if code == "TSP2531":
-            known = NULLABLE_REASONS.intersection(item.get("reasons", []))
-            nullable[next(iter(known)) if len(known) == 1 else "unclassified"] += 1
+        if code in categories:
+            bucket, allowed = categories[code]
+            known = allowed.intersection(item.get("reasons", []))
+            bucket[next(iter(known)) if len(known) == 1 else "unclassified"] += 1
         if code == "TSP210-01":
             origin = item.get("unknown-origin") or {}
             reason = origin.get("reason")
@@ -295,6 +303,8 @@ def saved_summary(report):
                                 for reason, sizes in sorted(repeated.items())],
                 unchecked_by_reason=dict(reasons),
                 nullable_by_reason=dict(nullable),
+                argument_by_reason=dict(arguments),
+                arity_by_reason=dict(arities),
                 accumulator_failures=dict(accumulators),
                 shared_notes=[dict(severity=level, code=code, groups=len(sizes),
                                    largest_group_sites=max(sizes))

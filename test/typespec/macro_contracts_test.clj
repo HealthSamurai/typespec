@@ -3867,6 +3867,7 @@ api/delayed")
                                                          :registry-def registry/def}}}
         ds (filter #(= "TSP2345" (:code %)) (:diagnostics (check/check-files [caller schema] opts)))]
     (is (= [2 4 5] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= (repeat 3 #{:malli-instance}) (map :reasons ds)))
     (is (= (repeat 3 ["schema.clj" 3 "Malli instance schema for clojure.lang.IPending"])
            (map (comp (juxt :file (comp :row :pos) :message) first :related) ds)) (pr-str ds)))
   (let [p (delay 1)]
@@ -4027,6 +4028,7 @@ api/delayed")
         schema-rows (fn [d] (set (for [note (:related d) :when (= "schema.clj" (:file note))]
                                   (get-in note [:pos :row]))))]
     (is (= [3 5] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [#{:malli-regex} #{:malli-regex}] (mapv :reasons ds)))
     (is (= #{2 3} (schema-rows (first ds))) (pr-str ds))
     (is (contains? (schema-rows (second ds)) 2) (pr-str ds))))
 

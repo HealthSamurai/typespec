@@ -579,6 +579,7 @@
   (cond-> malli-regex-contract
     (and (::source-file context) (:pos node))
     (vary-meta assoc ::t/class-origin
+               ^{::argument-reason :malli-regex}
                {:file (::source-file context) :pos (:pos node)
                 :message "Malli regex schema accepts java.lang.CharSequence values"})))
 
@@ -694,6 +695,7 @@
                               (cond-> type
                                 (and (= :class (:t type)) (::source-file context) (:pos form))
                                 (vary-meta assoc ::t/class-origin
+                                           ^{::argument-reason :malli-instance}
                                            {:file (::source-file context) :pos (:pos form)
                                             :message (str "Malli instance schema for " (:name type))}))))
                           classes)]

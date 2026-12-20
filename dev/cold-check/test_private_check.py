@@ -8,6 +8,20 @@ from private_check import compare_process, compare_phases, compare_reports, diag
 
 
 class SavedReportTest(unittest.TestCase):
+    def test_argument_and_arity_summaries_allow_only_known_reasons(self):
+        issue = dict(code="TSP2345", severity="error", file="private.clj")
+        call = dict(issue, code="TSP2554")
+        summary = saved_summary({"diagnostics": [
+            dict(issue, reasons=["parameter-hint"]), dict(issue, reasons=["malli-instance"]),
+            dict(issue, reasons=["malli-regex"]), dict(issue, reasons=["private"]), issue,
+            dict(call, reasons=["callback-arity"]), dict(call, reasons=["possibly-empty-input"]),
+            dict(call, reasons=["empty-input"]), dict(call, reasons=["private"])]})
+        self.assertEqual(summary["argument_by_reason"], {"parameter-hint": 1, "malli-regex": 1,
+                                                         "malli-instance": 1, "unclassified": 2})
+        self.assertEqual(summary["arity_by_reason"], {"callback-arity": 1, "empty-input": 1,
+                                                      "possibly-empty-input": 1, "unclassified": 1})
+        self.assertNotIn("private", json.dumps(summary))
+
     def test_nullable_reasons_count_each_site_once_and_hide_private_labels(self):
         issue = dict(code="TSP2531", severity="error", file="secret.clj")
         summary = saved_summary({"diagnostics": [

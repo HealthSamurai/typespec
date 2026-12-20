@@ -191,6 +191,14 @@ to the call. For example, in `(let [n (parse-long s) size n] (inc size))`,
 the note points to `(parse-long s)`. A direct alias keeps that location.
 A new binding of the same name has its own location.
 
+For `clojure.string/replace` and `replace-first` with a regex of known
+capture count, `TSP2345` checks literal replacement strings for invalid
+numeric references, malformed dollar references and dangling backslashes.
+For example, `(str/replace s #"(a)" "$2")` throws if the pattern matches.
+`$0` denotes the entire match. With one capture, `$10` means the first
+capture followed by a zero. The checker skips escaped dollars and does
+not resolve named capture references. String patterns use literal replacements.
+
 For a successful regex match, Typespec recognizes simple decimal captures
 such as `([0-9]{4})` and `(\d{1,2})`. A required capture with one to
 eighteen ASCII digits always fits in a signed 64-bit integer. An optional

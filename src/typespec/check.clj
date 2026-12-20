@@ -13491,6 +13491,19 @@
       (let [values (map #(apply-map-lookup ctx replacement "replacement map" source [(t/lit %)]) keys)]
         {:t :fn :arities [{:params [input] :ret (apply t/union values)}]}))))
 
+(defn- check-replacement-groups! [ctx node operation text pattern groups replacement]
+  (when (and (= :str (:op replacement)) (empty? (:directives replacement))
+             (not (env/tag-node replacement)) (not (:guards-disabled? ctx))
+             (stable-collection-callable? ctx operation))
+    (when-let [[kind reason] (regex/replacement-problem groups (:val replacement))]
+      (let [group? (= :group kind)
+            expected (if group? (::expected-bad-group ctx) (::expected-bad-replacement ctx))
+            matches (regex-replacement-keys ctx operation pattern text)]
+        (when-not (or (identical? node expected) (and (some? matches) (empty? matches)))
+          (report! ctx replacement "TSP2345"
+                   (str reason ". A match would throw "
+                        (if group? "IndexOutOfBoundsException" "IllegalArgumentException"))))))))
+
 (declare ^:private string-transform-bounds)
 
 (defn- equal-width-string-replacement? [match replacement]
@@ -13532,6 +13545,8 @@
                                 (not (:guards-disabled? ctx)) (stable-proof-var? (:env ctx) operation)
                                 (equal-width-string-replacement? pattern replacement))
                        (string-transform-bounds ctx text-type nil))]
+          (when (and groups (not (t/assumption shape)) (not= t/never result))
+            (check-replacement-groups! ctx node operation text-type pattern groups replacement))
           (if-let [[lower upper] bounds]
             (t/with-assumption (length/with-bounds result lower upper)
                                (or (t/assumption result) (t/assumption text-type)))
@@ -14409,6 +14424,9 @@
                       " for this string, so the expected exception is never thrown"))))
     (cond-> ctx
       npe? (assoc ::expected-npe body)
+      (and (not (next body)) (= "java.lang.IndexOutOfBoundsException" class-name))
+      (assoc ::expected-bad-group expr)
+      (and invalid? (not (next body))) (assoc ::expected-bad-replacement expr)
       (and (not (next body)) (#{"java.util.MissingFormatArgumentException" "java.util.IllegalFormatException"} class-name))
       (assoc ::expected-format-arity expr)
       (and (not (next body)) (#{"java.util.IllegalFormatConversionException" "java.util.IllegalFormatException"} class-name))
@@ -15838,7 +15856,11 @@
                    (and tested (test-handles-exception? ctx catches java.util.MissingFormatArgumentException))
                    (assoc ::expected-format-arity tested)
                    (and tested (test-handles-exception? ctx catches java.util.IllegalFormatConversionException))
-                   (assoc ::expected-format-type tested))
+                   (assoc ::expected-format-type tested)
+                   (and tested (test-handles-exception? ctx catches IndexOutOfBoundsException))
+                   (assoc ::expected-bad-group tested)
+                   (and tested (test-handles-exception? ctx catches IllegalArgumentException))
+                   (assoc ::expected-bad-replacement tested))
         normal (apply t/union (infer-body body-ctx body)
                       (catch-result-types ctx catches (direct-thrown-values ctx body)))
         cleanup-type (when finally? (infer-body ctx (args-of cleanup)))]

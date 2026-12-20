@@ -154,3 +154,15 @@
          (total-dotall-pattern? pattern flags) (assoc :regex-total? true)))
      (catch IllegalArgumentException _ nil)
      (catch StackOverflowError _ nil))))
+
+(defn replacement-problem [groups replacement]
+  ;; The JVM consumes more digits only while the resulting group exists.
+  ;; With one capture, $10 means group 1 followed by a literal zero.
+  (some (fn [[token digit]]
+          (cond
+            (= token "\\") [:syntax "replacement ends with an unpaired backslash"]
+            (= token "$") [:syntax "replacement requires a group reference after $"]
+            (and digit (> (parse-long digit) groups))
+            [:group (str "replacement refers to group " digit " but the pattern has "
+                         groups " capture group(s)")]))
+        (re-seq #"\\[\s\S]?|\$(?:([0-9])|\{[A-Za-z][A-Za-z0-9]*\})?" replacement)))

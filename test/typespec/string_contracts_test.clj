@@ -2271,3 +2271,46 @@
     (is (str/includes? (or (:message (first ds)) "") "digits exceed"))
     (is (nil? (parse-long "9223372036854775808")))
     (is (thrown? NumberFormatException (Integer/parseInt "2147483648")))))
+
+(deftest replacement-references-use-the-regex-capture-count
+  (let [source (parse/parse-string "sample_test.clj" "(ns sample-test (:require [clojure.string :as s] [clojure.test :as t]))
+(s/replace \"a\" #\"(a)\" \"$2\")
+(s/replace-first \"a\" #\"a\" \"$1\")
+(s/replace \"a\" #\"(a)\" \"$10\")
+(s/replace \"x\" #\"a\" \"$1\")
+(s/replace \"a\" \"a\" \"$1\")
+(s/replace \"a\" #\"a\" \"$0\")
+(s/replace \"a\" #\"a\" \"\\\\$1\")
+(s/replace \"a\" #\"(?<name>a)\" \"${name}\")
+(defn rewrite [s] (s/replace s #\"(?:foo)(bar)\" \"$1/$2\"))
+(t/deftest negative
+  (t/is (thrown? IndexOutOfBoundsException (s/replace \"a\" #\"a\" \"$1\")))
+  (t/is (thrown? IllegalArgumentException (s/replace \"a\" #\"a\" \"$1\")))
+  (try (s/replace \"a\" #\"a\" \"$1\") (catch IndexOutOfBoundsException e :ok))
+  (try (s/replace \"a\" #\"a\" \"$1\") (catch IndexOutOfBoundsException e (throw e))))")
+        issues (filterv #(= :error (:severity %)) (:diagnostics (check/check-files [source] {})))]
+    (is (= [2 3 10 13 15] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= "TSP2345" (:code %)) issues))
+    (is (re-find #"group 2" (or (:message (first issues)) ""))))
+  (is (= "a0" (str/replace "a" #"(a)" "$10")))
+  (is (thrown? IndexOutOfBoundsException (str/replace-first "a" #"a" "$1"))))
+
+(deftest malformed-replacement-references-are-distinct-from-missing-groups
+  (let [source (parse/parse-string "repl_test.clj" "(ns repl-test (:require [clojure.string :as s] [clojure.test :as t]))
+(s/replace \"a\" #\"a\" \"$\")
+(s/replace-first \"a\" #\"a\" \"$$\")
+(s/replace \"a\" #\"a\" \"\\\\\")
+(s/replace \"a\" #\"a\" \"$x\")
+(s/replace \"a\" #\"a\" \"\\\\$\")
+(s/replace \"a\" #\"a\" \"\\\\\\\\\")
+(s/replace \"a\" \"a\" \"$\")
+(s/replace \"x\" #\"a\" \"$\")
+(t/deftest expected
+  (t/is (thrown? IllegalArgumentException (s/replace \"a\" #\"a\" \"$\")))
+  (t/is (thrown? IndexOutOfBoundsException (s/replace \"a\" #\"a\" \"$\")))
+  (try (s/replace \"a\" #\"a\" \"$$\") (catch IllegalArgumentException e :ok)))")
+        issues (filterv #(= :error (:severity %)) (:diagnostics (check/check-files [source] {})))]
+    (is (= [2 3 4 5 12] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(str/includes? (:message %) "IllegalArgumentException") issues)))
+  (is (thrown? IllegalArgumentException (str/replace "a" #"a" "$")))
+  (is (= "$" (str/replace "a" #"a" "\\$"))))

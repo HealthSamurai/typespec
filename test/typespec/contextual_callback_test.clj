@@ -4111,3 +4111,31 @@
     (into [] (map maybe) ids)))")
         ds (:diagnostics (check/check-files [file] {:strict-nil true}))]
     (is (= [12 13 14 15 16 19 20 21] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) ds))) (pr-str ds))))
+
+(deftest vector-wrappers-use-the-unary-mapper-return
+  (let [result (check/check-files
+                [(parse/parse-string "rows.clj" "(ns rows)
+(defn collect [xs f] (mapv f xs))
+(defn batches [n f ids] (into [] (mapcat (comp f vec)) (partition-all n (sequence (distinct) ids))))
+(defn flatten-one [f xs] (into [] (mapcat f) xs))
+(defn other [f xs] (into [] (mapcat (comp vector f)) xs))
+(defn seeded [f xs] (into [:tag] (mapcat f) xs))")
+                 (parse/parse-string "consumer.clj" "(ns consumer (:require [rows :as r]))
+(r/collect [1] (fn [_] \"row\"))
+(r/batches 2 (fn [_] [\"row\"]) [1 2 3])
+(r/flatten-one (fn [_] [\"row\"]) [1])
+(r/other (fn [_] [\"row\"]) [1])
+(r/seeded (fn [_] [\"row\"]) [1])
+(r/flatten-one (fn [x y] [\"row\"]) [1])
+(r/flatten-one (fn [_] (unresolved)) [1])
+(inc (first (r/batches 2 (fn [_] [\"row\"]) [1 2 3])))
+(inc (first (r/collect [1] (fn [_] 42))))
+(r/collect [] (fn ([x] \"row\") ([x y] 42)))
+(r/flatten-one (fn [_] \"row\") [1])
+(r/flatten-one (fn [_] [[\"row\"]]) [1])")] {})
+        at #(main/type-at result "consumer.clj" % 1)]
+    (doseq [row [2 3 4 11]] (is (re-find #"row|string\?" (at row)) (str row " " (at row))))
+    (doseq [row [5 6 7 8 12]] (is (not (re-find #"row|string\?" (at row))) (str row " " (at row))))
+    (is (re-find #"coll-of .*coll-of" (at 13)) (at 13))
+    (is (= [9] (mapv #(get-in % [:pos :row]) (filter #(= "TSP2345" (:code %)) (:diagnostics result))))
+        (pr-str (:diagnostics result)))))

@@ -8006,6 +8006,29 @@
           body))
       body)))
 
+(defn- mapped-vector-parameter [ctx sym params body arity]
+  ;; The outermost function in (comp f ...) produces each result. An
+  ;; inner mapper, a nonempty seed or an extra transducer changes that fact.
+  (let [form (first body)]
+    (when (and (= 1 (count body)) (#{3 4} (count (:children form)))
+               (= :vector (:kind (:ret arity))) (= :unknown (:t (:of (:ret arity)))))
+      (let [op (stable-proof-head ctx form)
+            [seed xf :as args] (args-of form)
+            mapper (case op
+                     clojure.core/mapv (when (= 2 (count args)) seed)
+                     clojure.core/into (when (and (= 3 (count args)) (= :vector (:op seed))
+                                                 (empty? (:children seed)) (not (env/tag-node seed))
+                                                 (= 'clojure.core/mapcat (stable-proof-head ctx xf))
+                                                 (= 1 (count (args-of xf))))
+                                         (first (args-of xf)))
+                     nil)]
+        (when (and mapper (plain-conditional-return? form))
+          (let [composed? (= 'clojure.core/comp (stable-proof-head ctx mapper))
+                callback (if composed? (first (args-of mapper)) mapper)]
+            (when-some [i (returned-parameter ctx params arity callback)]
+              {:op :parameter-result :guard :mapped-vector :operator sym :index i
+               :consumer op :composed? composed? :fallback (:ret arity)})))))))
+
 (defn- mapped-sum-parameter [ctx sym params body arity]
   ;; A three-argument transduce calls (+) to obtain the initial zero.
   ;; Unseeded reduce can return its first element without calling +.
@@ -8479,6 +8502,7 @@
                                                            (returned-binding c sym params body a)
                                                            (parameter-lookup c sym params body a)
                                                            (parameter-literal c sym params body a)
+                                                           (mapped-vector-parameter c sym params body a)
                                                            (mapped-sum-parameter c sym params body a))))
                                         guarded-result
                                         (when (and shape-candidate? (= :hints (:source v))
@@ -19021,6 +19045,21 @@
             (t/union out value)))))
     fallback))
 
+(defn- mapped-vector-return [ctx {:keys [index fallback composed? consumer]} args]
+  (let [callback (nth args index nil)
+        flatten? (= consumer 'clojure.core/into)
+        arities (when (= :fn (:t callback)) (matching-arities callback 1))
+        returns (mapv :ret arities)]
+    (if (and (seq arities) (not (:platform callback)) (not (t/assumption callback))
+             (stable-collection-callable? ctx consumer)
+             (or (not composed?) (stable-collection-callable? ctx 'clojure.core/comp))
+             (or (not flatten?) (stable-collection-callable? ctx 'clojure.core/mapcat))
+             (every? #(and % (not (#{:never :unknown :any} (:t %)))
+                           (not (:platform %)) (not (t/assumption %))
+                           (or (not flatten?) (and (= :coll (:t %)) (:of %)))) returns))
+      (assoc fallback :of (apply t/union (if flatten? (map :of returns) returns)))
+      fallback)))
+
 (defn- mapped-sum-return [ctx node {:keys [index fallback composed? consumer source-index]} args sites]
   (let [callback (nth args index nil)
         env (:env ctx)
@@ -19607,6 +19646,7 @@
                             (::representative-spread? ctx)
                             (not (stable-proof-var? (:env ctx) operator)))
                         (:fallback descriptor)
+                        (= :mapped-vector (:guard descriptor)) (mapped-vector-return ctx descriptor args)
                         (= :mapped-sum (:guard descriptor)) (mapped-sum-return ctx node descriptor args arg-nodes)
                         (= :choice (:guard descriptor)) (parameter-choice-return ctx descriptor args)
                         (= :logical (:guard descriptor)) (parameter-logical-return ctx descriptor args)

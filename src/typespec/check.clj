@@ -15124,10 +15124,6 @@
         site (or (nullable-parse-site then-ctx then left) (nullable-parse-site else-ctx else right))]
     (if site (vary-meta result assoc ::parse-branch [(:pos node) site]) result)))
 
-(defmethod special 'if [ctx node _] (if-form ctx node false))
-
-(defmethod special 'if-not [ctx node _] (if-form ctx node true))
-
 (defn- when-form [ctx node inverted?]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -15143,9 +15139,6 @@
                          (t/members env success))))
       (vreset! present true))
     (conditional-result ctx node [tc fc] [success (if fc t/nil-t t/never)])))
-
-(defmethod special 'when [ctx node _] (when-form ctx node false))
-(defmethod special 'when-not [ctx node _] (when-form ctx node true))
 
 (defn- binding-test-contexts [ctx init some?]
   (let [branches (or (emptiness-contexts ctx init some?)
@@ -15194,9 +15187,6 @@
                          (if (or (nil? fc) (= :never (:t negative))) t/never
                              (if else (infer-with-expected fc else expected) t/nil-t))])))
 
-(defmethod special 'if-let [ctx node _] (if-let-form ctx node false))
-(defmethod special 'if-some [ctx node _] (if-let-form ctx node true))
-
 (defn- when-bound [ctx node p init body some?]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
@@ -15213,9 +15203,6 @@
   (let [[bindings & body] (args-of node)
         [p init] (:children bindings)]
     (when-bound ctx node p init body some?)))
-
-(defmethod special 'when-let [ctx node _] (when-let-form ctx node false))
-(defmethod special 'when-some [ctx node _] (when-let-form ctx node true))
 
 (defmethod special 'when-first [ctx node _]
   (let [[bindings & body] (args-of node)
@@ -15234,7 +15221,7 @@
       (do (report! ctx node "TSP2554" "when-first expects a two-form binding vector")
           t/unknown))))
 
-(defmethod special 'cond [ctx node _]
+(defn- cond-form [ctx node]
   (let [expected (::callback-result ctx)]
     (loop [ctx (dissoc ctx ::callback-result) pairs (partition 2 (args-of node)) out []]
       (cond
@@ -15339,7 +15326,7 @@
     :lit result
     (inferred-return-type ctx node result)))
 
-(defmethod special 'case [ctx node _]
+(defn- case-form [ctx node]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
         [test & clauses] (args-of node)
@@ -15425,6 +15412,34 @@
                                           (set (map :val missing)) (last clauses) true)]
                 (when results (vreset! (:default capture) (captured-case-type ctx node result)))
                 [result]))))))
+
+(defn- conditional-argument-error [head args]
+  (let [binding (first args)]
+    (cond
+      (and (#{'if 'if-not 'if-let 'if-some} head) (not (<= 2 (count args) 3)))
+      (str head " expects two or three arguments")
+
+      (and (#{'when 'when-not 'case} head) (empty? args))
+      (str head " requires a test expression")
+
+      (and (= 'cond head) (odd? (count args)))
+      "cond requires a result for each test"
+
+      (and (#{'if-let 'if-some 'when-let 'when-some} head)
+           (not (and (= :vector (:op binding)) (= 2 (count (:children binding))))))
+      (str head " expects a two-form binding vector"))))
+
+(doseq [head '[if if-not when when-not if-let if-some when-let when-some cond case]]
+  (defmethod special head [ctx node _]
+    (if-let [message (conditional-argument-error head (args-of node))]
+      (do (report! ctx node "TSP2554" message) t/unknown)
+      (case head
+        (if if-not) (if-form ctx node (= head 'if-not))
+        (when when-not) (when-form ctx node (= head 'when-not))
+        (if-let if-some) (if-let-form ctx node (= head 'if-some))
+        (when-let when-some) (when-let-form ctx node (= head 'when-some))
+        cond (cond-form ctx node)
+        case (case-form ctx node)))))
 
 (defn- literal-domain [ctx expr]
   (when-let [{:keys [type path]} (stable-path ctx expr)]

@@ -8061,3 +8061,20 @@
         ds (:diagnostics (checked source))
         issues (filter #(= "TSP2531" (:code %)) ds)]
     (is (= [10 11 12 13 17] (mapv (comp :row :pos) issues)) (pr-str ds))))
+
+(deftest nullable-unary-operations-explain-receiver-and-argument-failures
+  (let [r (checked "(defn class-name [x] (.getName (class x)))
+(defn saved [x] (let [k (clojure.core/class x)] (.getName k)))
+(defn message [^Throwable t] (subs (ex-message t) 0))
+(defn key-name [x] (name (keyword x)))
+(defn other [x] (let [class (fn [_] (when x String))] (.getName (class x))))")
+        ds (filter #(= "TSP2531" (:code %)) (:diagnostics r))
+        messages (mapv :message ds)]
+    (is (= [2 3 4 5 6] (mapv (comp :row :pos) ds)) (pr-str (:diagnostics r)))
+    (is (= [true true false false false] (mapv #(.contains ^String % "class returns nil") messages)))
+    (is (some #(.contains ^String % "exceptions without a message") messages))
+    (is (some #(.contains ^String % "string, symbol or keyword") messages)))
+  (is (nil? (class nil)))
+  (is (= Boolean (class false)))
+  (is (nil? (ex-message (Exception.))))
+  (is (nil? (keyword 42))))

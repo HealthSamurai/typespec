@@ -8498,6 +8498,15 @@
     clojure.core/parse-uuid "parse-uuid returns nil for invalid UUID text"
     nil))
 
+(defn- unary-nil-reason [ctx form operator]
+  (when (and (= 2 (count (:children form))) (not (:guards-disabled? ctx))
+             (not (::opaque-root-redefs? ctx)))
+    (case operator
+      clojure.core/class "class returns nil when its argument is nil"
+      clojure.core/ex-message "ex-message returns nil for exceptions without a message and for non-throwables"
+      clojure.core/keyword "keyword returns nil unless its argument is a string, symbol or keyword"
+      nil)))
+
 (defn- why-of [ctx init ty]
   (cond
     (= :sym (:op init)) (get-in ctx [:why (:val init)])
@@ -8515,7 +8524,8 @@
         (#{'clojure.string/index-of 'clojure.string/last-index-of} operator)
         (str (parse/unparse (first (:children init))) " returns nil when no match is found")
 
-        :else (str (parse/unparse (first (:children init))) " returns " (t/show ty))))))
+        :else (or (unary-nil-reason ctx init operator)
+                  (str (parse/unparse (first (:children init))) " returns " (t/show ty)))))))
 
 (def ^:private compiler-tagged-fns '#{str subs name format})
 
@@ -12817,7 +12827,10 @@
       ctx target
       (str (if (= :nil (:op target)) "Receiver" (parse/unparse target))
            (if (= :nil (:t ty)) " is nil" " may be nil")
-           (when-let [w (or (:null-return (meta ty)) (when (= :sym (:op target)) (get-in ctx [:why (:val target)])))]
+           (when-let [w (or (:null-return (meta ty))
+                            (when (= :sym (:op target)) (get-in ctx [:why (:val target)]))
+                            (when (and (= :list (:op target)) (not= :nil (:t ty)))
+                              (unary-nil-reason ctx target (stable-proof-head ctx target))))]
              (str ": " w))))))
 
 (defn- method-receiver-type [ctx target mname]

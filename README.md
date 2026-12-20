@@ -434,6 +434,19 @@ declarations in `typespec.edn` with
 It leaves `query` unspecified because its result depends on the SQL statement.
 Omit these declarations if your project overrides the update-count reducer.
 
+Two optional declaration sets cover JSON encoding and character readers.
+Add either resource or both to the existing `:extern-resources` vector.
+
+```clojure
+{:extern-resources ["typespec/externs/cheshire.edn"
+                    "typespec/externs/tools-reader.edn"]}
+```
+
+Cheshire's `generate-string` and `encode` return a string on success and
+accept an optional options map or nil. Serialization can still fail.
+The `tools.reader` functions `read-char` and `peek-char` return a character
+or nil at end of stream. The declarations assume a valid reader.
+
 **Type declarations** use the same EDN format as the built-in signatures under `resources/typespec/types/`. Use `:externs ["types/vendor.edn"]` for local files and `:extern-resources ["vendor/types.edn"]` for resources on the checker's classpath. [Declaration files and distribution](docs/type-declarations.md)
 
 **Regression checks.** `clojure -M:test` runs the checker suites, golden files, CLI checks, and the positive and negative static checks for [context-web-pg](examples/context-web-pg/README.md). With `JAVA_HOME` set to a JDK 25 or newer, run the acceptance checks on pinned upstream sources:

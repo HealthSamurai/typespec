@@ -1,0 +1,4 @@
+;; tools.reader Reader protocol. End of stream yields nil for both operations.
+;; Implementations can be supplied by the consuming project.
+{clojure.tools.reader.reader-types/read-char [any? :-> (s/nilable char?)]
+ clojure.tools.reader.reader-types/peek-char [any? :-> (s/nilable char?)]}

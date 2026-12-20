@@ -1,6 +1,8 @@
 (ns typespec.extern-resources-test
   (:require [clojure.test :refer :all]
             [clojure.java.io :as io]
+            [typespec.check :as check]
+            [typespec.parse :as parse]
             [typespec.externs :as externs]
             [typespec.main :as main])
   (:import (java.net URL URLClassLoader URLStreamHandler)
@@ -800,3 +802,25 @@
       (is (= :int (get-in env [:vars sym :type :arities 0 :ret :name]))))
     (is (not (contains? (:vars (first (externs/merge-contracts {} (externs/load-contracts "." {}))))
                         'toucan2.core/update!)))))
+
+(deftest json-and-reader-contracts-are-explicit-and-check-normal-returns
+  (let [cfg {:extern-resources ["typespec/externs/cheshire.edn" "typespec/externs/tools-reader.edn"]}
+        contracts (externs/load-contracts "." cfg)
+        file (parse/parse-string "sample.clj" "(ns sample (:require [cheshire.core :as json]
+                            [clojure.tools.reader.reader-types :as rdr]))
+(defn emit {:t/sig '[any? :-> string?]} [v] (json/generate-string v))
+(json/encode nil nil)
+(json/generate-string {:id 1} {:pretty true})
+(json/generate-string)
+(json/encode {} 42)
+(inc (json/generate-string {}))
+(defn read-one {:t/sig '[any? :-> char?]} [r] (rdr/read-char r))
+(defn read-maybe {:t/sig '[any? :-> (s/nilable char?)]} [r] (rdr/peek-char r))
+(rdr/peek-char)")
+        result (check/check-files [file] {:extern-contracts contracts :strict-nil true})
+        issues (:diagnostics result)]
+    (is (empty? (:diagnostics contracts)) (pr-str (:diagnostics contracts)))
+    (is (= [[6 "TSP2554"] [7 "TSP2345"] [8 "TSP2345"] [9 "TSP2322"] [11 "TSP2554"]]
+           (mapv (juxt #(get-in % [:pos :row]) :code) issues)) (pr-str issues))
+    (is (empty? (select-keys (:vars (externs/load-contracts "." {}))
+                             '[cheshire.core/generate-string clojure.tools.reader.reader-types/read-char])))))

@@ -281,6 +281,19 @@ Vars и пропущенные макросы затрагивают неско�
 подключаются через `:externs` или `:extern-resources`, поддерживаемые формы
 макросов описываются через `:macro-contracts`. [Настройка](docs/reference.md#7-configuration)
 
+Для Cheshire и tools.reader можно добавить один или оба ресурса в
+`:extern-resources` в файле `typespec.edn`.
+
+```clojure
+{:extern-resources ["typespec/externs/cheshire.edn"
+                    "typespec/externs/tools-reader.edn"]}
+```
+
+При успешной сериализации `generate-string` и `encode` возвращают строку.
+Вторым аргументом можно передать карту настроек или `nil`. Для `read-char`
+и `peek-char` результатом будет символ или `nil` в конце потока. Эти
+декларации предполагают, что объект чтения реализует протокол Reader.
+
 Чтобы проверить Java-типы и декларации из зависимостей проекта, запустите
 скрипт из проекта с его classpath.
 

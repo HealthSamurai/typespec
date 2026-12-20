@@ -815,7 +815,22 @@
     (is (= [["client.clj" 7 "TSP2345"] ["client.clj" 11 "TSP410-01"]]
            (mapv (juxt :file (comp :row :pos) :code) ds))
         (pr-str ds))
+    (is (= "apply total/required needs at least 2 elements in the final argument, which guarantees only 1"
+           (:message (second ds))))
     (is (= ["int?" "int?"] (mapv #(main/type-at r "client.clj" % 16) [5 9])))))
+
+(deftest apply-tail-minimum-discounts-fixed-arguments
+  (let [r (checked "(s/fdef forward :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn forward [xs]
+  (apply max xs)
+  (apply max 0 xs)
+  (apply + xs)
+  (apply quot 1 xs))")
+        issues (:diagnostics r)]
+    (is (= ["TSP410-01" "TSP410-01"] (mapv :code issues)) (pr-str issues))
+    (is (= ["apply max needs at least 1 element in the final argument, which may be empty"
+            "apply quot needs at least 1 element in the final argument, which may be empty"]
+           (mapv :message issues)))))
 
 (deftest homogeneous-spread-includes-the-empty-call-and-fixed-overloads
   (let [r (checked "(defn combine {:t/sig '(t/fn ([:-> string?] [int? :-> keyword?] [int? int? & int? :-> int?]))}

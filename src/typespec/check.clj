@@ -2127,25 +2127,29 @@
              ctx args)
      ctx]))
 
-(defn- applied-equality-source [ctx node]
+(defn- applied-predicate [ctx node]
   (when (and (not (:guards-disabled? ctx)) (= :list (:op node)) (= 3 (count (:children node))))
-    (let [[head equality source] (:children node)]
+    (let [[head predicate source] (:children node)
+          op (guard-symbol ctx predicate)]
       (when (and (= 'clojure.core/apply (guard-symbol ctx head))
-                 (= 'clojure.core/= (guard-symbol ctx equality))
-                 (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head equality source])
+                 (#{'clojure.core/= 'clojure.core/not= 'clojure.core/distinct?} op)
+                 (every? #(and (empty? (:directives %)) (not (env/tag-node %))) [node head predicate source])
                  (stable-collection-callable? ctx 'clojure.core/apply)
-                 (stable-collection-callable? ctx 'clojure.core/=))
+                 (stable-collection-callable? ctx op)
+                 (or (not= op 'clojure.core/not=)
+                     (every? #(stable-collection-callable? ctx %) '[clojure.core/= clojure.core/not])))
         (when-let [local (plain-local ctx source)]
           (when (every? #(or (#{:nil :never} (:t %)) (vector-member? %))
                         (t/members (:env ctx) (get-in ctx [:locals local])))
-            source))))))
+            [op source]))))))
 
-(defn- applied-equality-contexts [ctx source]
-  ;; Equality needs at least one argument, and can only return false with two or more.
-  (or (refine-path ctx source (fn [member]
-                                [(second (guards/count-order-parts 1 member))
-                                 (second (guards/count-order-parts 2 member))]))
-      [ctx ctx]))
+(defn- applied-predicate-contexts [ctx [op source]]
+  ;; All three reject zero arguments. Only not= is false on a singleton.
+  (let [parts (or (refine-path ctx source (fn [member]
+                                           [(second (guards/count-order-parts 1 member))
+                                            (second (guards/count-order-parts 2 member))]))
+                  [ctx ctx])]
+    (if (= op 'clojure.core/not=) (vec (rseq parts)) parts)))
 
 (def ^:private reversed-order '{< > > < <= >= >= <=})
 
@@ -2824,7 +2828,7 @@
                   (and (= 'count head) (count-source ctx node))
                   (and (= 'peek head) (vector-peek-source ctx node))
                   (regex-guard-source ctx node head)
-                  (and (= 'apply head) (applied-equality-source ctx node))
+                  (and (= 'apply head) (applied-predicate ctx node))
                   (literal-set-guard node)
                   (literal-map-guard ctx node)
                   (env/predicate-combination-test (partial builtin-head ctx) node)
@@ -3983,7 +3987,7 @@
         local (plain-local ctx test)
         {captured-test :test captured-head :head} (active-condition ctx local)
         nilable-test? (or (#{'find 'some} captured-head) (regex-test-heads captured-head))
-        equality-source (when (= 'apply h) (applied-equality-source ctx test))
+        applied (when (= 'apply h) (applied-predicate ctx test))
         range-test? (and (= 'clojure.spec.alpha/int-in-range? h) (= 3 (count args)))
         validation-plan (cond
                           range-test? (integer-range-plan ctx nil [a b])
@@ -4075,7 +4079,7 @@
       (= 'and h) (logical-contexts ctx args true)
       (= 'or h) (logical-contexts ctx args false)
 
-      equality-source (applied-equality-contexts ctx equality-source)
+      applied (applied-predicate-contexts ctx applied)
 
       (and (#{'= 'not=} h) (> (count args) 2)
            (not (:guards-disabled? ctx))
@@ -17636,6 +17640,17 @@
     (= :map (:t member)) (length/bounds (t/map-length member))
     :else (sequence-member-bounds member)))
 
+(defn- short-spread-message [ctx f shape prefix-size members spreads]
+  (let [arities (:arities shape)]
+    (when (and (= :fn (:t shape)) (seq arities) (not-any? :kwargs arities)
+               (seq members) (every? spread-seqable? members))
+      (let [required (- (apply min (map t/arity-minimum arities)) prefix-size)
+            lower (apply min (map #(first (spread-length-bounds ctx %1 %2)) members spreads))]
+        (when (< lower required)
+          (str "apply " (parse/unparse f) " needs at least " required
+               (if (= 1 required) " element" " elements") " in the final argument, "
+               (if (zero? lower) "which may be empty" (str "which guarantees only " lower))))))))
+
 (defn- impossible-spread-arity? [ctx shape prefix-size members spreads]
   (let [arities (:arities shape)]
     (and (= :fn (:t shape)) (seq arities) (every? spread-seqable? members)
@@ -19822,7 +19837,9 @@
           :else
           (do (when (or (:strict (:opts ctx))
                         (checkable-spread-contract? ftype (count prefix)))
-                (report! ctx tail "TSP410-01" "apply cannot verify the length or positions of the final argument"
+                (report! ctx tail "TSP410-01"
+                         (or (short-spread-message ctx f shape (count prefix) tail-members spreads)
+                             "apply cannot verify the length or positions of the final argument")
                          :severity (if (:strict (:opts ctx)) :error :warning) :reasons #{:apply-tail}))
               (or (some-> (return-type-without-arity ftype)
                           (t/with-assumption (t/assumption tail-type)))

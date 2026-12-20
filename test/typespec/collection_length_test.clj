@@ -8016,3 +8016,27 @@
         errors (filter #(= :error (:severity %)) (:diagnostics result))]
     (is (= [14 21 22 23 24 25 26 30] (mapv (comp :row :pos) errors)) (pr-str errors))
     (is (every? #(= "TSP330-01" (:code %)) errors) (pr-str errors))))
+
+(deftest applied-predicates-distinguish-singletons-from-longer-vectors
+  (let [r (checked "(s/def ::words (s/coll-of string? :kind vector?))
+(s/fdef unique :args (s/cat :words ::words))
+(defn unique [words]
+  (if (apply distinct? words) (subs (first words) 0) (subs (second words) 0)))
+(s/fdef different :args (s/cat :words ::words))
+(defn different [words]
+  (let [diff? (apply clojure.core/not= words)]
+    (if diff? (subs (second words) 0) (subs (first words) 0))))
+(s/fdef singleton :args (s/cat :words ::words))
+(defn singleton [words]
+  (when (apply distinct? words) (subs (second words) 0))
+  (when-not (apply not= words) (subs (second words) 0))
+  (when (apply distinct? :prefix words) (subs (first words) 0))
+  (let [distinct? (constantly true)]
+    (when (apply distinct? words) (subs (first words) 0))))")
+        issues (filter #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [12 13 14 16] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= "TSP2531" (:code %)) issues))
+    (is (thrown? clojure.lang.ArityException (apply distinct? [])))
+    (is (thrown? clojure.lang.ArityException (apply not= [])))
+    (is (true? (apply distinct? [false])))
+    (is (false? (apply not= [false])))))

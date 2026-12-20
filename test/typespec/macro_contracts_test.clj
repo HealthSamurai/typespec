@@ -2144,7 +2144,9 @@
 (m/defn valid [f :- [:=> [:cat] :int]] (f))
 (m/defn one [f :- ::r/measure] (f 1))
 (m/defn two [f :- ::r/measure] (f 2))
-(m/defn shadow [f :- ::r/measure] (let [f (fn [a b] a)] (f)))")
+(m/defn shadow [f :- ::r/measure] (let [f (fn [a b] a)] (f)))
+(m/defn wrong [f :- ::r/measure] (f))
+(m/defn either [f :- [:or ::r/measure [:=> [:cat :int] :int]]] (f))")
         client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
 (a/invoke (fn [] 1))
 (a/valid (fn [] 1))
@@ -2154,14 +2156,18 @@
         opts '{:macro-contracts {malli.experimental/defn {:shape :malli-defn :read-schemas? true
                                                         :registry-def demo.registry/def}}}
         issues (:diagnostics (check/check-files [client api schemas] opts))]
-    (is (= (repeat 5 "TSP2554") (map :code issues)) (pr-str issues))
-    (is (= [["api.clj" 2 2 22] ["api.clj" 6 nil nil] ["client.clj" 2 2 22]
+    (is (= (repeat 7 "TSP2554") (map :code issues)) (pr-str issues))
+    (is (= [["api.clj" 2 2 22] ["api.clj" 6 nil nil] ["api.clj" 7 7 21] ["api.clj" 8 8 22] ["client.clj" 2 2 22]
             ["client.clj" 4 4 19] ["client.clj" 5 5 19]]
            (mapv (fn [{:keys [file pos related]}]
                    (let [schema (:pos (first related))]
                      [file (:row pos) (:row schema) (:col schema)])) issues)))
-    (is (= (repeat 4 ["api.clj" "Malli callback schema"])
-           (map (juxt :file :message) (mapcat :related issues))))))
+    (is (= (repeat 6 ["api.clj" "Malli callback schema"])
+           (map (juxt :file :message) (keep (comp first :related) issues))))
+    (is (= [nil nil ["rules.clj" 2] nil nil ["rules.clj" 2] ["rules.clj" 2]]
+           (mapv (fn [issue]
+                   (when-let [note (second (:related issue))]
+                     [(:file note) (get-in note [:pos :row])])) issues)) (pr-str issues))))
 
 (deftest malli-and-keeps-small-conjuncts-after-a-large-reference
   (let [slots (apply str (for [i (range 525)] (str " [:slot" i " {:optional true} :int]")))

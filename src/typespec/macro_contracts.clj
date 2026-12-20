@@ -566,6 +566,14 @@
                  (= 2 (count (:children pattern))))
       false)))
 
+(defn- callback-declaration [context node type]
+  (when type
+    (cond-> type
+      (and (::source-file context) (:pos node) (not (:synthetic node)))
+      (vary-meta assoc ::t/callback-declaration
+                 {:file (::source-file context) :pos (:pos node)
+                  :message "Malli callback arity declared here"}))))
+
 (defn- malli-vector-type [context read-schema read-conjuncts map-schema? node]
   (let [[head & args] (:children node)
         kind (:val head)
@@ -593,11 +601,15 @@
                 (malli-regex-type context node)))
         :cat (malli-positional-type read-schema children)
         :catn (malli-positional-type read-schema (malli-named-children children))
-        :=> (malli-arrow-type read-schema children)
-        :-> (when (seq children)
-              (malli-positional-arrow (malli-positional-alternatives read-schema (or (butlast children) []))
-                                      (read-schema (last children))))
-        :function (malli-function-type read-schema children)
+        (:=> :-> :function)
+        (callback-declaration
+         context node
+         (case kind
+           :=> (malli-arrow-type read-schema children)
+           :-> (when (seq children)
+                 (malli-positional-arrow (malli-positional-alternatives read-schema (or (butlast children) []))
+                                         (read-schema (last children))))
+           :function (malli-function-type read-schema children)))
         :fn (malli-predicate-schema context children)
         :maybe (when (= 1 (count children))
                  (when-let [type (read-schema (first children))]

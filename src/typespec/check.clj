@@ -5650,13 +5650,20 @@
 
 (declare compared-arguments)
 
+(defn- callback-sites [type origin]
+  (let [declaration (::t/callback-declaration (meta type))]
+    (cond-> [origin]
+      (and declaration (= origin (::macros/callback-origin (meta type)))
+           (not= (select-keys origin [:file :pos]) (select-keys declaration [:file :pos])))
+      (conj declaration))))
+
 (defn- arg-problems [ctx {:keys [params rest kwargs keyword-regex?] :as a} arg-nodes arg-types call-node]
   (let [check-arg (fn [n at pt origins]
                     (when at
                       (if-let [[expected actual] (::callback-arity-error (meta at))]
                         (let [origin (or (::macros/callback-origin (meta pt)) (::argument-origin ctx))]
                           [[n (cond-> ["TSP2554" (str "callback expects " expected " parameter(s) in this call, got " actual)]
-                                origin (conj {:related [origin]}))]])
+                                origin (conj {:related (callback-sites pt origin)}))]])
                         (when-let [issues (seq (problems ctx n at pt))]
                           (for [[code msg details path :as problem] issues
                                 :let [related (cond-> (if (= "TSP2345" code) (vec origins) [])
@@ -6275,7 +6282,7 @@
                                          (str fname " expects " (str/join " or " (distinct (map #(str (t/arity-minimum %) (when (or (:rest %) (:kwargs %)) "+")) ars)))
                                               " argument(s), got " n)
                                          (when-let [site (or origin (callback-parameter-origin ctx node ftype))]
-                                           [:related [site]]))
+                                           [:related (callback-sites ftype site)]))
                         (if stopped? t/never (uncertain-call-return ctx (apply t/union (map :ret ars)))))
       stopped? t/never
       (empty? ars) (or (:ret ftype) t/unknown)

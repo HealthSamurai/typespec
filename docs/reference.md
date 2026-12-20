@@ -783,7 +783,14 @@ Use `--code TSP2531 --reason parse-failure` for nullable results of
 `parse-long`, `parse-double`, `parse-boolean` and `parse-uuid`. With the same
 code, `--reason optional-key` identifies optional Malli fields and
 `--reason missing-extern` identifies a nullable `class` result whose input
-comes from an undeclared external call. For map destructuring with `:or`,
+comes from an undeclared external call.
+
+`--reason exception-message` selects nullable results of `ex-message`, including
+values saved in locals. For direct calls, the editor can suggest an empty
+string fallback when the expected type accepts it. Review the behavior for
+empty strings before applying this edit.
+
+For map destructuring with `:or`,
 `--reason stored-nil` identifies a present entry that may hold nil.
 It also covers `get`, keyword lookups and `get-in` with a nonempty vector path
 when the fallback is known to be non-nil. For example, `(get {:n nil} :n 0)`

@@ -3230,3 +3230,24 @@
     (is (re-find #"false" (or (:message (second issues)) ""))))
   (is (every? true? (map #(% 3) [= == < > <= >=])))
   (is (false? (not= 3))))
+
+(deftest exception-message-fallback-requires-review
+  (let [source "(ns flow (:require [clojure.string :as str]))
+(defn throttle? [^Throwable e] (str/starts-with? (ex-message e) \"Too many attempts!\"))"
+        issues (fn [source] (filterv #(= "TSP2531" (:code %)) (:diagnostics (checked source))))
+        issue (first (issues source))
+        fix (first (:fixes issue))]
+    (is (= #{:exception-message} (:reasons issue)) (pr-str issue))
+    (is (= "review" (:risk fix)))
+    (is (nil? (edits/safe-fix issue)))
+    (when fix
+      (let [fixed (edits/apply-edits source (:edits fix))]
+        (is (.contains ^String fixed "(clojure.core/or (ex-message e) \"\")"))
+        (is (empty? (issues fixed)))))
+    (let [ds (issues "(ns flow)
+(defn saved [^Throwable e] (let [s (ex-message e)] (subs s 1)))
+(defn shadow [x] (let [ex-message (fn [_] (when x \"x\"))] (subs (ex-message x) 0)))
+(defn safe [^Throwable e] (some-> (ex-message e) (subs 0)))")]
+      (is (= [#{:exception-message} nil] (mapv :reasons ds)) (pr-str ds))
+      (is (not-any? :fixes ds))))
+  (is (thrown? NullPointerException (clojure.string/starts-with? (ex-message (ex-info nil {})) "Too many attempts!"))))

@@ -1067,6 +1067,17 @@
     (cond-> (nullable-sites ctx node actual)
       reason (assoc :reasons #{reason}))))
 
+(defn- exception-message-fix [ctx node expected]
+  (let [{:keys [row col end-row end-col]} (:pos node)]
+    (when (and (not (:synthetic node)) (empty? (:meta node))
+               (= 'clojure.core/ex-message (stable-proof-head ctx node))
+               (every? pos-int? [row col end-row end-col])
+               (neg? (compare [row col] [end-row end-col]))
+               (t/sub? (:env ctx) (t/lit "") expected))
+      [{:risk "review" :title "Use an empty string when the exception has no message"
+        :edits [{:range {:start [row col] :end [row col]} :text "(clojure.core/or "}
+                {:range {:start [end-row end-col] :end [end-row end-col]} :text " \"\")"}]}])))
+
 (defn- report-nullable-local! [ctx node actual message]
   (report! ctx node "TSP2531" message (nullable-details ctx node actual)))
 
@@ -1171,6 +1182,9 @@
            (t/sub? env (t/remove-nil env actual) expected))
       (let [local (when (= :sym (:op node)) (:val node))
             details (nullable-details ctx node actual)
+            fixes (when (= :exception-message (::nil-reason (meta actual)))
+                    (exception-message-fix ctx node expected))
+            details (cond-> details fixes (assoc :fixes fixes))
             why (if local (get-in ctx [:why local]) (why-of ctx node actual))]
         [(cond-> ["TSP2531" (str (or (:display node) (parse/unparse node)) " may be nil" (when why (str ": " why)))]
            (seq details) (conj details))])
@@ -13814,13 +13828,17 @@
   (defmethod special head [ctx node _]
     (let [[inputs result] (core-call-result ctx node)]
       (if (and (= 1 (count inputs)) (not= t/never result) (stable-exception-core-var? ctx head))
-        (refine-unary-result ctx (first inputs) result
-                             (fn [member]
-                               (or (get-in member [:java-exception key])
-                                   (when (or (= :nil (:t member))
-                                             (when-let [^Class actual (known-object-class ctx nil member)]
-                                               (not (.isAssignableFrom owner actual))))
-                                     t/nil-t))))
+        (let [refined (refine-unary-result
+                       ctx (first inputs) result
+                       (fn [member]
+                         (or (get-in member [:java-exception key])
+                             (when (or (= :nil (:t member))
+                                       (when-let [^Class actual (known-object-class ctx nil member)]
+                                         (not (.isAssignableFrom owner actual))))
+                               t/nil-t))))]
+          (if (and (= :message key) (t/nilable? (:env ctx) refined))
+            (vary-meta refined assoc ::nil-reason :exception-message)
+            refined))
         result))))
 
 (defmethod special 'instance? [ctx node _]

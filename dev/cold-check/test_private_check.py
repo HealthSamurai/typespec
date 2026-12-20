@@ -26,6 +26,23 @@ class SavedReportTest(unittest.TestCase):
         self.assertNotIn("secret", json.dumps(summary))
         self.assertEqual(saved_summary({"diagnostics": [d, d]})["shared_notes"], [])
 
+    def test_shared_unknown_origins_group_by_location_and_symbol_without_disclosure(self):
+        def issue(symbol, row, reason="unresolved-java"):
+            origin = {"symbol": symbol, "file": "secret.clj", "range": {"start": [row, 1]},
+                      "reason": reason}
+            return {"code": "TSP210-01", "severity": "warning", "unknown-origin": origin,
+                    "reasons": ["apply-tail", "possibly-unbound-var"]}
+
+        items = [issue("secret", 1), issue("secret", 1), issue("secret", 2),
+                 issue("secret2", 1), issue("secret", 1, "secret-reason")]
+        items.extend([dict(items[0], **{"unknown-origin": {"reason": "unresolved-java"}})] * 2)
+        summary = saved_summary({"diagnostics": items})
+        self.assertEqual(summary["unchecked_by_reason"], {"apply-tail": 7, "possibly-unbound-var": 7})
+        self.assertEqual(summary["unchecked_by_origin"], {"unresolved-java": 6, "unclassified": 1})
+        self.assertEqual(summary["shared_origins"], [
+            dict(reason="unresolved-java", groups=1, diagnostics=2, largest_group=2)])
+        self.assertNotIn("secret", json.dumps(summary))
+
     def test_unchecked_reasons_and_reducer_details_never_copy_free_text(self):
         issue = {"severity": "warning", "code": "TSP210-01", "reasons": ["accumulator"]}
         unknown = "the reducer's return type could not be established"

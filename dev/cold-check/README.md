@@ -41,6 +41,13 @@ reasons. For accumulator warnings, `accumulator_failures` separates an
 unknown reducer result from exhaustion of the analysis budget. Older reports
 without a recognizable note use `unclassified`.
 
+The `shared_origins` list counts groups of TSP210-01 warnings with the same
+known origin category, file, range and symbol. Each group has at least two
+warnings. Only category names, group counts, total warnings in those groups
+and the largest group size are exported. To inspect a group locally, find
+its location in the original report's `unknown-summary.origins` and run
+`typespec check --related FILE:LINE:COLUMN` on the same project.
+
 For each code and severity,
 `shared_notes` counts notes shared by multiple distinct source ranges
 and shows the size of the largest group. A diagnostic can belong to more

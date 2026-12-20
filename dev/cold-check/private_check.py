@@ -125,12 +125,26 @@ ORIGIN_REASONS = frozenset("""
     untyped-atom-content untyped-volatile-content unknown-map-key recursive-return
     unknown-instance-field unsupported-macro unresolved-map-path-key unresolved-call
     unresolved-malli-schema malli-schema-reading-disabled unknown
+    unresolved-value unresolved-java untyped-dynamic-var unresolved-setting-getter
+    missing-protocol-return-contract ambiguous-java-return unknown-var-root
+    unknown-keyword-receiver loop-analysis-budget reduction-analysis-budget
+    unchecked-transducer-invocation missing-map-value-type possibly-unbound-var
+    unresolved-map-selection setting-type-reading-disabled unresolved-setting-setter
+    unknown-parameter-contract unknown-rest-contract missing-map-key-type
+    unresolved-vector-path-index java-object-parameter unknown-extern-return
+    unknown-return-contract missing-spec-definition missing-core-function-signature
+    unknown-java-receiver callback-argument-mismatch
 """.split())
 
 
 UNCHECKED_REASONS = frozenset("""
     unknown accumulator atom-content java-downcast java-type-arguments unsupported-function
     integer-range sequence-kind string-length map-entries key-presence
+    analysis-budget apply-tail associated-receiver associated-type close-method
+    collection-elements collection-length deferred-conditional depth function-implementation
+    integer-representation java-type-argument-nullness possibly-unbound-var protocol-dispatch
+    record-empty structural-union tuple-length type-hint unresolved-protocol unresolved-row
+    unresolved-type-hint unresolved-variable unsupported unsupported-macro-shape
 """.split())
 
 # Older reports distinguish these cases only through the related note.
@@ -147,6 +161,7 @@ def saved_summary(report):
         raise ValueError("Invalid diagnostics")
     counts = collections.Counter()
     origins = collections.Counter()
+    located = collections.Counter()
     reasons = collections.Counter()
     accumulators = collections.Counter()
     related = collections.defaultdict(set)
@@ -157,8 +172,13 @@ def saved_summary(report):
         code = diagnostic_code(item) or "unclassified"
         counts[severity, code] += 1
         if code == "TSP210-01":
-            reason = (item.get("unknown-origin") or {}).get("reason")
-            origins[reason if reason in ORIGIN_REASONS else "unclassified"] += 1
+            origin = item.get("unknown-origin") or {}
+            reason = origin.get("reason")
+            label = reason if reason in ORIGIN_REASONS else "unclassified"
+            origins[label] += 1
+            if origin.get("file") and origin.get("range") and reason in ORIGIN_REASONS:
+                key = (origin["file"], origin["range"], origin.get("symbol"))
+                located[label, json.dumps(key, sort_keys=True)] += 1
             labels = {r if r in UNCHECKED_REASONS else "unclassified" for r in item.get("reasons", [])}
             reasons.update(labels or {"unclassified"})
             if "accumulator" in labels:
@@ -176,6 +196,10 @@ def saved_summary(report):
     for (level, code, _), sites in related.items():
         if len(sites) > 1:
             groups[level, code].append(len(sites))
+    repeated = collections.defaultdict(list)
+    for (reason, _), count in located.items():
+        if count > 1:
+            repeated[reason].append(count)
     coverage = report.get("source-coverage") or {}
     status = coverage.get("status")
     files = coverage.get("files")
@@ -186,6 +210,9 @@ def saved_summary(report):
                 by_code=[dict(severity=level, code=code, count=n)
                          for (level, code), n in sorted(counts.items())],
                 unchecked_by_origin=dict(origins),
+                shared_origins=[dict(reason=reason, groups=len(sizes), diagnostics=sum(sizes),
+                                     largest_group=max(sizes))
+                                for reason, sizes in sorted(repeated.items())],
                 unchecked_by_reason=dict(reasons),
                 accumulator_failures=dict(accumulators),
                 shared_notes=[dict(severity=level, code=code, groups=len(sizes),

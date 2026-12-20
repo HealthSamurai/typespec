@@ -95,6 +95,8 @@
 
 (defn- report [data total workers]
   (let [wall (into {} (for [[k _] phases] [k (get data k 0)]))
+        nanos (check-totals workers 2)
+        calls (check-totals workers (+ 2 (count checks)))
         other (- total (reduce + (vals wall)))
         heap (.getHeapMemoryUsage (ManagementFactory/getMemoryMXBean))]
     (cond->
@@ -103,8 +105,10 @@
        :wall-ms (update-vals (assoc wall :other other) ms)
        :worker-ms (update-vals (merge {:read-decode 0 :parse 0 :return-wait 0}
                                       (select-keys data [:read-decode :parse :return-wait])) ms)
-       :analysis-ms (update-vals (check-totals workers 2) ms)
-       :analysis-counts (check-totals workers (+ 2 (count checks)))
+       :analysis-ms (update-vals nanos ms)
+       :analysis-counts calls
+       :analysis-us-per-call (into {} (for [[k n] calls :when (pos? n)]
+                                        [k (/ (Math/round (/ (double (nanos k)) n)) 1000.0)]))
        :heap-used-mib (quot (.getUsed heap) 1048576)
        :total-ms (ms total)}
       (:body-chunks data)
@@ -115,7 +119,7 @@
                                :await-ms (ms (get data :body-await 0))
                                :retry-ms (ms (get data :body-retry 0))}))))
 
-(defn- print-report [{:keys [counts wall-ms worker-ms analysis-ms analysis-counts parallel-bodies
+(defn- print-report [{:keys [counts wall-ms worker-ms analysis-ms analysis-counts analysis-us-per-call parallel-bodies
                              heap-used-mib check-ms total-ms]}]
   (println "Extended diagnostics")
   (doseq [[k n] (sort counts)] (println (format "  %-27s %10d" (name k) n)))
@@ -134,7 +138,9 @@
         (println (format "  %-27s %10.3f ms" label n)))))
   (println "Selected checks (worker time, nested checks counted once)")
   (doseq [[k n] (sort analysis-ms)]
-    (println (format "  %-27s %10.3f ms  %10d calls" (name k) n (analysis-counts k)))))
+    (println (str (format "  %-27s %10.3f ms  %10d calls" (name k) n (analysis-counts k))
+                  (when-let [cost (analysis-us-per-call k)]
+                    (format "  %10.3f us/call" cost))))))
 
 (defn run [json? check]
   (let [workers (atom [])]

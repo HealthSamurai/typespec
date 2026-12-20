@@ -281,8 +281,9 @@ listed operations and overlap with `wall-ms` and `worker-ms`.
 
 `analysis-counts` records how often each check ran. Nested calls count as
 separate entries. Resuming the caller after a nested check adds no entry.
-For a nonzero count, divide `analysis-ms` by the matching count to get the
-average worker time per call in milliseconds, excluding nested checks.
+`analysis-us-per-call` gives the average worker time per invocation in
+microseconds, excluding nested checks. It uses unrounded worker totals
+and omits checks with zero calls.
 
 | Field | Work measured |
 |---|---|

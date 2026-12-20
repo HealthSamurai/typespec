@@ -83,6 +83,18 @@
              (:analysis-counts report)))
       (is (= (set (keys (:analysis-ms report))) (set (keys (:analysis-counts report))))))))
 
+(deftest per-call-time-uses-worker-totals-before-rounding
+  (let [worker (fn [nanos calls]
+                 (doto (.get ^ThreadLocal (#'timings/check-clocks (atom [])))
+                   (aset-long 2 nanos)
+                   (aset-long (+ 2 (count @#'timings/checks)) calls)))
+        report (#'timings/report {} 20000 [(worker 500 1) (worker 2550 3)])
+        out (with-out-str (#'timings/print-report report))]
+    (is (= {:assignability 0.763} (:analysis-us-per-call report)))
+    (is (re-find #"assignability.*4 calls.*us/call" out))
+    (is (not (re-find #"narrowing.*us/call" out)))
+    (is (= {} (:analysis-us-per-call (#'timings/report {} 0 []))))))
+
 (deftest analysis-timers-are-local-to-a-worker-and-restored-on-throw
   (let [clocks (#'timings/check-clocks (atom []))]
     (binding [timings/*check-clocks* clocks]
@@ -151,7 +163,7 @@
       (spit file "(ns private-client)\n(defn hidden [] (inc \"private-value\"))")
       (let [[code out err] (run ["--json"] false)
             [status measured stats] (run ["--json" "--extendedDiagnostics"] false)
-            {:keys [counts total-ms wall-ms worker-ms analysis-ms check-ms]} (json/read-str stats :key-fn keyword)]
+            {:keys [counts total-ms wall-ms worker-ms analysis-ms analysis-us-per-call check-ms]} (json/read-str stats :key-fn keyword)]
         (is (= 1 code status))
         (is (= out measured))
         (is (empty? err))
@@ -160,6 +172,7 @@
         (is (= #{:narrowing :assignability :return-inference :callback-inference :java-overloads}
                (set (keys analysis-ms))))
         (is (pos? (:assignability analysis-ms)))
+        (is (number? (:assignability analysis-us-per-call)))
         (is (every? pos? [(:inputs wall-ms) (:environment wall-ms) (:bodies wall-ms)
                           (:parse worker-ms) (:output wall-ms) check-ms total-ms]))
         (is (< (abs (- total-ms (reduce + (vals wall-ms)))) 0.02)))

@@ -3807,3 +3807,42 @@ api/delayed")
         opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
         ds (:diagnostics (check/check-files [file] opts))]
     (is (= [[5 "TSP2345"] [7 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))
+
+(deftest malli-instance-builder-accepts-only-conditional-metadata
+  (let [source (parse/parse-string "types.clj" "(ns types (:require [malli.experimental :as m]))
+(defn- classes [& allowed]
+  [:fn (cond-> {:error/message (str allowed)}
+         (seq allowed) (assoc :json-schema {:type :string})
+         true (assoc :title \"ok\" :description \"label\"))
+   (fn [x] (some (fn [c] (instance? c x)) allowed))])
+(def instance-schema (memoize classes))
+(defn unknown [c] [:fn (cond-> {} true (assoc :min 1)) (partial instance? c)])
+(defn changed [c] [:fn (cond-> {} true (identity)) (partial instance? c)])
+(defn shadow [assoc] [:fn (cond-> {} true (assoc :title \"x\")) (partial instance? assoc)])
+(m/defn accept [x :- (instance-schema Throwable)] x)
+(m/defn opaque [x :- (unknown Throwable) y :- (changed Throwable) z :- (shadow Throwable)] x)
+(accept :bad)
+(opaque :a :b :c)")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (:diagnostics (check/check-files [source] opts))]
+    (is (= [13] (mapv (comp :row :pos) (filter #(= "TSP2345" (:code %)) ds))) (pr-str ds))))
+
+(deftest conditional-instance-builder-needs-an-explicit-selector-and-stable-operations
+  (let [source (parse/parse-string "conditional.clj" "(ns conditional (:require [malli.experimental :as m]))
+(defn choose [p xs] (some p xs))
+(defn- allowed [& classes]
+  [:fn (cond-> {} (seq classes) (assoc :description (str classes)))
+   (fn [x] (choose (fn [c] (instance? c x)) classes))])
+(def schema (memoize allowed))
+(m/defn accept [e :- (schema Throwable)] (str e))
+(accept :wrong)")
+        override (parse/parse-string "override.clj" "(ns override)
+(alter-var-root #'clojure.core/assoc (constantly (fn [& _] {})))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        configured (assoc opts :malli-instance-selectors '#{conditional/choose})
+        errors (fn [files options]
+                 (mapv (comp :row :pos) (filter #(= "TSP2345" (:code %))
+                                               (:diagnostics (check/check-files files options)))))]
+    (is (empty? (errors [source] opts)))
+    (is (= [8] (errors [source] configured)))
+    (is (empty? (errors [source override] configured)))))

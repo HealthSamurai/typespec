@@ -1162,11 +1162,32 @@
                         {:params params :body body})))
     nil))
 
+(defn- conditional-schema-metadata? [file params node]
+  ;; Only inspect the keys. Neither conditions nor property values are evaluated.
+  (let [scope (update file :locals #(into (set %) (map :val (:children params))))
+        [_ initial & clauses] (:children node)]
+    (and (not (::unstable-metadata-ops file))
+         (= 'cond-> (core-form-head scope node))
+         (seq clauses) (even? (count clauses))
+         (when-let [options (schema-options initial)]
+           (every? schema-metadata-key? (keys options)))
+         (every? (fn [step]
+                   (let [fields (next (:children step))]
+                     (and (= 'assoc (core-form-head scope step))
+                          (seq fields) (every? (comp empty? :directives) fields)
+                          (when-let [options (keyword-options fields)]
+                            (every? schema-metadata-key? (keys options))))))
+                 (take-nth 2 (next clauses))))))
+
 (defn- instance-builder-predicate [file form]
   (when-let [{:keys [params body]} (instance-builder-arity file form)]
     (let [[schema & other-body] body
           [kind & children] (:children schema)
-          [predicate & other-predicates] (malli-schema-children (malli-arguments children))]
+          args (malli-arguments children)
+          [predicate & other-predicates] (if (and (= :list (:op (first args))) (next args)
+                                                 (conditional-schema-metadata? file params (first args)))
+                                          (next args)
+                                          (malli-schema-children args))]
       (when (and (= :vector (:op params) (:op schema)) (= :kw (:op kind)) (= :fn (:val kind))
                  predicate (empty? other-body) (empty? other-predicates)
                  (every? (comp empty? :directives) [params schema kind]))
@@ -1270,13 +1291,16 @@
 (defn- source-schema-declarations [files selectors namespace-env]
   (let [mutable? (partial mutable-source-var? namespace-env)
         selectors (into #{} (remove mutable?) selectors)
+        unstable-metadata? (some mutable? '[clojure.core/cond-> clojure.core/assoc])
         unstable-enum-operators (into #{} (filter mutable?) '[clojure.core/into clojure.core/keys])
         unstable-map-utilities (into #{} (filter mutable?) malli-map-utilities)
-        candidates (for [file files, form (:forms file)
+        candidates (for [file files
+                         :let [builder-file (cond-> file unstable-metadata? (assoc ::unstable-metadata-ops true))]
+                         form (:forms file)
                          :let [target (second (:children form))]
                          :when (and (= :sym (:op target)) (simple-symbol? (:val target)))
                          :let [literal (literal-schema-initializer file form)
-                               builder (when-not literal (or (instance-schema-builder file form selectors)
+                               builder (when-not literal (or (instance-schema-builder builder-file form selectors)
                                                              (memoized-instance-source file form)))]
                          :when (or literal builder)]
                      [(symbol (str (:ns file)) (name (:val target))) file (:pos form) literal builder])]

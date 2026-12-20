@@ -15,7 +15,9 @@ java -Xmx3g -jar target/typespec.jar check --root /path/to/metabase src \
 
 The optional [project configuration](metabase-project.edn) checks arguments
 to the JVM translation macros `tru` and `trs` and treats their results as
-strings. It does not validate format placeholders. It also declares
+strings. It checks arguments to `logp` and `logf` and their level-specific
+wrappers conditionally because logging can be disabled. It does not validate
+translation placeholders. It also declares
 `metabase.util.performance/some` as a selector in Malli class predicates
 and treats the two- and three-argument forms of
 `metabase.util.malli/with-api-error-message` as preserving the schema in

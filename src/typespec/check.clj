@@ -540,6 +540,17 @@
       :not-map (do (report! ctx node "TSP2339" (str "cannot read " k " from " (t/show ty)))
                    {:type t/unknown :optional? false :declared? false :invalid? true}))))
 
+(defn- optional-field-value [shape k value fallback]
+  (let [result (t/union value fallback)
+        site (when (and (= :nil (:t fallback)) (= :map (:t shape))
+                        (contains? (:opt shape) k))
+               (t/map-key-presence-source shape k))]
+    (if (and (::macros/optional-key site) (= :union (:t result)))
+      (vary-meta result assoc ::nil-note
+                 (assoc (select-keys site [:file :pos])
+                        :message (str "Malli schema marks " (::macros/optional-key site) " as optional")))
+      result)))
+
 (defn- read-key
   ([ctx ty k node] (read-key ctx ty k node t/unknown))
   ([ctx ty k node invalid-result]
@@ -548,7 +559,7 @@
    (let [{:keys [type optional? invalid?]} (key-info ctx ty k node nil (#{:unknown :any} (:t default-type)))]
      ;; A default replaces absence, never a nil value stored at the key.
      (cond invalid? invalid-result
-           optional? (t/union type default-type)
+           optional? (optional-field-value ty k type default-type)
            :else type))))
 
 ;; ---- assignability ----
@@ -979,9 +990,14 @@
                         :message "this expression can produce nil"}])
       message (assoc :related [{:file (:file (:file ctx)) :pos (.-pos binding) :message message}]))))
 
-(defn- report-nullable-local! [ctx node message]
-  (report! ctx node "TSP2531" message
-           (if (= :sym (:op node)) (nullable-binding-details ctx (:val node)) {})))
+(defn- nullable-details [ctx node actual]
+  (let [details (when (= :sym (:op node)) (nullable-binding-details ctx (:val node)))]
+    (if-let [site (::nil-note (meta actual))]
+      (update details :related (fnil conj []) site)
+      details)))
+
+(defn- report-nullable-local! [ctx node actual message]
+  (report! ctx node "TSP2531" message (nullable-details ctx node actual)))
 
 (defn- atom-entry-mismatch [env path actual expected]
   ;; assoc-in can create a partial entry when the outer key is absent.
@@ -1091,7 +1107,7 @@
       (and (not (#{:nil :map} (:op node))) (t/nilable? env actual) (not (t/nilable? env expected))
            (t/sub? env (t/remove-nil env actual) expected))
       (let [local (when (= :sym (:op node)) (:val node))
-            details (when local (nullable-binding-details ctx local))
+            details (nullable-details ctx node actual)
             why (if local (get-in ctx [:why local]) (why-of ctx node actual))]
         [(cond-> ["TSP2531" (str (or (:display node) (parse/unparse node)) " may be nil" (when why (str ": " why)))]
            (seq details) (conj details))])
@@ -4480,7 +4496,8 @@
                   (cond-> pattern
                     (and local default projection) (assoc ::diagnostic-path (:path projection)))
                   (cond bang? (t/remove-nil env type)
-                        optional? (t/union type (or default-type t/nil-t))
+                        optional? (if default-type (t/union type default-type)
+                                      (optional-field-value ty key type t/nil-t))
                         :else type)
                   why
                   (when-not (or default bang?) projection))))
@@ -9702,7 +9719,7 @@
   (let [checked (when-not nil-match (t/sub-result (:env ctx) (eff ctx actual) expected))]
     (cond
       nil-match
-      (do (report-nullable-local! ctx site (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
+      (do (report-nullable-local! ctx site actual (str (or label (parse/unparse at)) " takes " (show-ref ctx expected)
                                                 ", but may get nil: " (show-ref ctx actual)))
           (unknown-at ctx site t/unknown :callback-argument-mismatch nil))
       (= :inconclusive (:status checked))
@@ -11463,7 +11480,7 @@
                                                   (get-in % [:generic-inputs i :nullness]))))
                              candidates)
                      (t/nilable? (:env ctx) (eff ctx type)))]
-    (report-nullable-local! ctx arg
+    (report-nullable-local! ctx arg type
                             (str "argument " (inc i) " to " label (if (= t/nil-t type) " is nil" " may be nil")))))
 
 (defn- boxed-numeric-argument? [class-name]
@@ -12915,7 +12932,7 @@
                  (get-in ctx [:contextual-params (:val target)]))
              (t/nilable? (:env ctx) ty))
     (report-nullable-local!
-      ctx target
+      ctx target ty
       (str (if (= :nil (:op target)) "Receiver" (parse/unparse target))
            (if (= :nil (:t ty)) " is nil" " may be nil")
            (when-let [w (or (:null-return (meta ty))
@@ -14857,7 +14874,7 @@
         [bindings then else] (args-of node)
         [p init] (:children bindings)
         ty (eff ctx (infer (non-tail ctx) init))
-        positive (if some? (t/remove-nil (:env ctx) ty) (truth-part (:env ctx) ty true))
+        positive (if some? (t/non-nil-leaf (t/remove-nil (:env ctx) ty)) (truth-part (:env ctx) ty true))
         negative (if some? (nil-part (:env ctx) ty) (truth-part (:env ctx) ty false))
         [tc fc] (binding-test-contexts ctx init some?)]
     (conditional-result ctx node [tc fc]
@@ -14873,7 +14890,7 @@
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
         ty (eff ctx (infer (non-tail ctx) init))
-        positive (if some? (t/remove-nil (:env ctx) ty) (truth-part (:env ctx) ty true))
+        positive (if some? (t/non-nil-leaf (t/remove-nil (:env ctx) ty)) (truth-part (:env ctx) ty true))
         negative (if some? (nil-part (:env ctx) ty) (truth-part (:env ctx) ty false))
         [tc fc] (binding-test-contexts ctx init some?)]
     (conditional-result ctx node [tc fc]
@@ -21106,8 +21123,16 @@
                           (if-let [^Class cls (known-object-class ctx form member)]
                             (class-object-type (.getName cls))
                             (annotated-java-type "java.lang.Class" :non-null nil)))]
-        (t/with-assumption (apply t/union (if (some t/may-be-nil-leaf? members) t/nil-t t/never) class-types)
-                           (t/assumption input)))
+        (let [origin (when (= :unknown (:t input)) (t/unknown-source input))
+              result (t/with-assumption
+                      (apply t/union (if (some t/may-be-nil-leaf? members) t/nil-t t/never) class-types)
+                      (t/assumption input))]
+          (cond-> result
+            (and (= :missing-extern (:reason origin)) (:pos origin) (:symbol origin) (t/nilable? (:env ctx) result))
+            (vary-meta assoc ::nil-note
+                       (assoc (select-keys origin [:file :pos])
+                              :message (str "no external contract for " (:symbol origin)
+                                            " establishes a non-nil input to class"))))))
       result)))
 
 (defn- boxed-java-value-type [ctx form ty]

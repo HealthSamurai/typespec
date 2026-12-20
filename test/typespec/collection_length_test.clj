@@ -8141,3 +8141,20 @@
     (is (re-find #"if the input is empty" (:message (first ds))))
     (is (re-find #"because the input is empty" (:message (second ds))))
     (is (nil? (:related (last ds))))))
+
+(deftest class-nil-risk-distinguishes-untyped-external-results
+  (let [source (parse/parse-string "client.clj" "(ns client (:require [external.temporal :as tm]))
+(defn via-local [x]
+  (let [converted (tm/convert x)]
+    (.getName (class converted))))
+(defn direct [x] (.getName (class (tm/convert x))))
+(defn explicit [x] (.getName (class (when x :ok))))
+(defn safe [x] (when-some [v (tm/convert x)] (.getName (class v))))
+(defn either [x] (if-some [v (tm/convert x)] (.getName (class v)) nil))
+(defn false-is-present [] (when-some [v false] (inc \"bad\")))")
+        issues (:diagnostics (check/check-files [source] {}))
+        ds (filterv #(= "TSP2531" (:code %)) issues)
+        sites (fn [d] (filter #(.contains ^String (:message %) "external.temporal/convert") (:related d)))]
+    (is (= [4 5 6] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (some #(and (= "TSP2345" (:code %)) (= 9 (get-in % [:pos :row]))) issues) (pr-str issues))
+    (is (= [[3] [5] []] (mapv #(mapv (comp :row :pos) (sites %)) ds)) (pr-str ds))))

@@ -3943,3 +3943,25 @@ api/delayed")
     (is (= [4 5 6 7] (mapv (comp :row :pos) ds)) (pr-str ds))
     (is (= [[3] [3] [4] []] (mapv #(mapv (comp :row :pos) (notes %)) ds)) (pr-str ds))
     (is (re-find #"CharSequence" (or (:message (first (notes (first ds)))) "")))))
+
+(deftest optional-malli-field-nil-links-to-the-schema-across-files
+  (let [schema (parse/parse-string "schema.clj" "(ns schema)
+(def Config [:map
+             [:driver {:optional true} :keyword]])
+(def Other [:map [:driver {:optional true} :keyword]])")
+        api (parse/parse-string "api.clj" "(ns api (:require [schema :as s] [malli.experimental :as m]))
+(m/defn use-driver [d :- :keyword] d)
+(m/defn direct [opts :- s/Config] (use-driver (:driver opts)))
+(m/defn unpack [{:keys [driver]} :- s/Config] (use-driver driver))
+(m/defn saved [opts :- s/Config] (let [d (:driver opts)] (use-driver d)))
+(m/defn fallback [opts :- s/Config] (use-driver (:driver opts :default)))
+(m/defn ambiguous [opts :- [:or s/Config s/Other]] (use-driver (:driver opts)))
+(m/defn defaulted [{:keys [driver] :or {driver nil}} :- s/Config] (use-driver driver))
+(m/defn merged [opts :- [:merge s/Config s/Other]] (use-driver (:driver opts)))
+(m/defn required [opts :- [:merge s/Config [:map [:driver :keyword]]]] (use-driver (:driver opts)))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (filterv #(= "TSP2531" (:code %)) (:diagnostics (check/check-files [schema api] opts)))
+        origins (fn [d] (filter #(= "schema.clj" (:file %)) (:related d)))]
+    (is (= [3 4 5 7 8 9] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [[3] [3] [3] [] [] [4]] (mapv #(mapv (comp :row :pos) (origins %)) ds)) (pr-str ds))
+    (is (= [:driver] (:binding-path (second ds))))))

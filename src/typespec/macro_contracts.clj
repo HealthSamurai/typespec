@@ -191,7 +191,12 @@
                                    (when (and shape section
                                               (not (contains? (:req shape) key))
                                               (not (contains? (:opt shape) key)))
-                                     (update shape section assoc key type))))
+                                     (cond-> (update shape section assoc key type)
+                                       (and (= :opt section) (::source-file context) (:pos entry)
+                                            (not (:synthetic entry)))
+                                       (t/with-map-key-presence-source
+                                        key {:file (::source-file context) :pos (:pos entry)
+                                             ::optional-key key})))))
                                malli-open-map entries)]
         (cond-> shape closed (malli-map-closure (:val closed)))))))
 
@@ -217,6 +222,10 @@
   (let [fields (for [section [:req :opt]
                      [key type] (get right section)]
                  [section key type])
+        left-sites (::t/map-key-presence-sources (meta left))
+        sites (merge (when (seq left-sites)
+                       (reduce dissoc left-sites (concat (keys (:req right)) (keys (:opt right)))))
+                     (::t/map-key-presence-sources (meta right)))
         closure (or (find (meta right) ::closed) (find (meta left) ::closed))]
     (cond-> (reduce (fn [shape [section key right-type]]
                       (let [left-type (or (get-in shape [:req key]) (get-in shape [:opt key]))
@@ -227,6 +236,7 @@
                         (-> shape (update other dissoc key) (assoc-in [section key] type))))
                     (assoc malli-open-map :req (get left :req {}) :opt (get left :opt {}))
                     fields)
+      (seq sites) (vary-meta assoc ::t/map-key-presence-sources sites)
       closure (malli-map-closure (val closure)))))
 
 (defn- merge-malli-maps [left right]
@@ -530,7 +540,9 @@
             (when transform
               (let [shape (read-schema source)]
                 (when (-> shape meta ::plain-map)
-                  (-> shape (update :req transform) (update :opt transform)))))))))))
+                  (cond-> (-> shape (update :req transform) (update :opt transform))
+                    (::t/map-key-presence-sources (meta shape))
+                    (vary-meta update ::t/map-key-presence-sources transform)))))))))))
 
 (defn- malli-regex-type [context node]
   (cond-> malli-regex-contract

@@ -1131,12 +1131,25 @@
       (map #(annotate-schema-problem ctx expected %) issues)
       issues)))
 
+(defn- problem-site [node code [role field]]
+  ;; Identical unchecked contracts on different fields otherwise collapse
+  ;; into a single warning on the enclosing map. Keep overload selection
+  ;; on the original argument and move only the emitted diagnostic.
+  (or (when (and (= "TSP210-01" code) (= :value role)
+                 (= :map (:op node)) (not (:synthetic node)))
+        (some (fn [[k v]]
+                (when (and (#{:kw :str} (:op k)) (= field (:val k))
+                           (:pos v) (not (:synthetic v)))
+                  v))
+              (partition 2 (:children node))))
+      node))
+
 (defn- assignable! [ctx node actual expected]
   (let [issues (problems ctx node actual expected)]
     (when (and coverage/*state* (not (:generic-failure actual)) (empty? issues))
       (coverage/checked! ctx nil :assignment))
-    (doseq [[code msg extra] issues]
-      (apply report! ctx node code msg (mapcat identity extra)))))
+    (doseq [[code msg extra location] issues]
+      (apply report! ctx (problem-site node code location) code msg (mapcat identity extra)))))
 
 ;; ---- locals and narrowing ----
 
@@ -5977,8 +5990,8 @@
 (defn- failed-single-result [ctx {:keys [ret] operator ::arithmetic-operator} arg-types issues]
   ;; Removing nil can only change which overload wins or reveal a nil
   ;; boundary on another candidate. Here all issues are already selected.
-  (doseq [[pn [code msg extra]] issues]
-    (apply report! ctx pn code msg (mapcat identity extra)))
+  (doseq [[pn [code msg extra location]] issues]
+    (apply report! ctx (problem-site pn code location) code msg (mapcat identity extra)))
   (or (when (and operator (some #(= "TSP210-01" (first (second %))) issues))
         (floating-arithmetic-result ctx operator arg-types ret))
       ret))
@@ -6004,8 +6017,8 @@
                  (let [domain (apply t/union (map (comp first :params) fits))]
                    (arg-problems ctx {:params [domain]} arg-nodes arg-types node))
                  (nth all i))]
-    (doseq [[pn [code msg extra]] issues]
-      (apply report! ctx pn code msg (mapcat identity extra)))
+    (doseq [[pn [code msg extra location]] issues]
+      (apply report! ctx (problem-site pn code location) code msg (mapcat identity extra)))
     (if unchecked?
       (do
         ;; A merely incomplete candidate must not hide a possible nil boundary
@@ -28036,15 +28049,16 @@
                              (nested-type-problem ctx "TSP2322" (or (exact-map-mismatch env actual expected result) result))))
           collection-error (when (= :mismatch (:status result)) (collection-problem ctx node actual expected))
           emit (fn [problem]
-                 (let [[c m extra] (annotate-schema-problem ctx expected problem)
+                 (let [[c m extra location] (annotate-schema-problem ctx expected problem)
+                       site (problem-site node c location)
                        message (if implementation (str m " (" implementation ")") m)
                        extra (cond-> extra
                                (and (seq (::return-origins ctx)) (not (:related extra)))
                                (assoc :related (::return-origins ctx)))
                        arguments (mapcat identity extra)]
                    (if-let [owner (when coverage/*state* (coverage/source-key ctx node))]
-                     (binding [coverage/*owner* owner] (apply report! ctx node c message arguments))
-                     (apply report! ctx node c message arguments))))]
+                     (binding [coverage/*owner* owner] (apply report! ctx site c message arguments))
+                     (apply report! ctx site c message arguments))))]
       (when (and coverage/*state* (= :proved (:status result)))
         (coverage/checked! ctx node :return))
       (cond

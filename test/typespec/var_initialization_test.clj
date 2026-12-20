@@ -1166,3 +1166,23 @@ p/ignored")
     (is (= [[7 "TSP2322"] [8 "TSP210-01"] [9 "TSP2322"] [10 "TSP210-01"]]
            (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))
     (is (re-find #"\[int\? :-> int\?\]" (:message (first ds))))))
+
+(deftest unchecked-fields-with-the-same-contract-have-distinct-sites
+  (let [file (parse/parse-string "routes.clj" "(ns routes (:require [clojure.spec.alpha :as s]))
+(s/def ::handler (s/fspec :args (s/cat :text string?) :ret int?))
+(s/def ::api ::handler)
+(s/def ::auth ::handler)
+(s/def ::routes (s/keys :req-un [::api ::auth]))
+(def ^:dynamic *f* count)
+(s/fdef serve :args (s/cat :routes ::routes))
+(defn serve [routes] routes)
+(serve {:api #' *f*
+        :auth (var *f*)})
+(s/fdef routes :args (s/cat) :ret ::routes)
+(defn routes [] {:api #'*f*
+                 :auth #'*f*})")
+        ds (:diagnostics (check/check-files [file] {}))]
+    (is (= [[9 14] [10 15] [12 23] [13 24]]
+           (mapv (juxt (comp :row :pos) (comp :col :pos)) ds)) (pr-str ds))
+    (is (every? #(= "TSP210-01" (:code %)) ds))
+    (is (= 4 (count (distinct (map :id ds)))))))

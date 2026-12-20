@@ -7963,3 +7963,20 @@
     (when (seq b) (subs (first xs) 0))))")]
         ds (:diagnostics (check/check-files files {:strict-nil true}))]
     (is (= [7] (mapv (comp :row :pos) (filter #(= :error (:severity %)) ds))) (pr-str ds))))
+
+(deftest class-guards-track-the-original-binding-in-both-branches
+  (let [r (checked "(defn direct [x] (when (class x) (.getName (class x))))
+(defn present [x] (when (some? (class x)) (.getName (class x))))
+(defn absent [x] (if (nil? (class x)) nil (.getName (class x))))
+(defn predicate [x] (when (class? (class x)) (.getName (class x))))
+(defn saved [x] (let [k (clojure.core/class x)] (when k (.getName (class x)))))
+(defn missing [x] (if (class x) nil (.getName (class x))))
+(defn rebound [x] (let [k (class x) x nil] (when k (.getName (class x)))))
+(defn shadow [x class] (when (class x) (.getName (clojure.core/class x))))
+(defn bool [flag] (let [x (when flag false)] (when (class x) (inc x))))")
+        errors (filter #(= :error (:severity %)) (:diagnostics r))]
+    (is (= [[7 "TSP2531"] [8 "TSP2531"] [9 "TSP2531"] [10 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) errors)) (pr-str errors))
+    (is (= "(class x) is nil" (:message (first errors))))
+    (is (= Boolean (class false)))
+    (is (nil? (class nil)))))

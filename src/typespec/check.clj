@@ -2990,9 +2990,20 @@
               ;; Later steps are skipped when the first parser returns nil.
               [local id (stable-string-parser ctx step)]
 
+              (and (nil? step) (= "class" (name op))
+                   (= 'clojure.core/class (stable-proof-head ctx node))
+                   (stable-collection-callable? ctx 'clojure.core/class))
+              [local id :class]
+
               (and (nil? step) (#{"parse-long" "parse-double" "parse-boolean" "parse-uuid"} (name op)))
               (when-let [parser (stable-string-parser ctx head)]
                 [local id parser]))))))))
+
+(defn- nil-presence-parts [leaf]
+  ;; False has a runtime class. Only (class nil) is nil.
+  (let [present (t/non-nil-leaf leaf)]
+    [(when-not (= t/never present) present)
+     (when (t/may-be-nil-leaf? leaf) t/nil-t)]))
 
 (defn- require-guarded-input [branch [local id parser]]
   ;; A non-nil result excludes nil at the start. False passes through
@@ -3009,13 +3020,23 @@
         (and present parser) (update ::successful-parses (fnil conj #{}) [id parser])))
     branch))
 
+(defn- refine-guarded-input [[tc fc :as branches] [local id kind :as input]]
+  (if (= :class kind)
+    (let [split (fn [branch]
+                  (when (and branch (= id (get-in branch [:binding-ids local])) (not (:guards-disabled? branch)))
+                    (refine-path branch {:op :sym :val local} nil-presence-parts)))
+          left (split tc)
+          right (if (identical? tc fc) left (split fc))]
+      [(if left (first left) tc) (if right (second right) fc)])
+    (update branches 0 require-guarded-input input)))
+
 (defn- guarded-input-contexts [ctx node]
   (when-let [input (guarded-input ctx node)]
-    [(require-guarded-input ctx input) ctx]))
+    (refine-guarded-input [ctx ctx] input)))
 
 (defn- require-saved-input [branches ctx local]
   (if-let [input (get (::guarded-inputs ctx) (get (:binding-ids ctx) local))]
-    (update branches 0 require-guarded-input input)
+    (refine-guarded-input branches input)
     branches))
 
 (defn- truth-contexts [ctx node]
@@ -3075,10 +3096,7 @@
                  (regex-contexts ctx node)
                  (some-result-contexts ctx node)
                  (namespace-contexts ctx node)
-                 (refine-present-read ctx node (fn [leaf]
-                                                 (let [present (t/non-nil-leaf leaf)]
-                                                   [(when-not (= t/never present) present)
-                                                    (when (t/may-be-nil-leaf? leaf) t/nil-t)])))
+                 (refine-present-read ctx node nil-presence-parts)
                  (dictionary-read-contexts ctx node ::non-nil-map-keys)
                  (tail-contexts ctx node)
                  (peek-contexts ctx node))]
@@ -3976,6 +3994,11 @@
                                 (emptiness-contexts ctx a true))))]
         (if (= 'some? h) branches (vec (rseq branches)))
         [ctx ctx])
+
+      (and (= 'class? h) (= 1 (count args))
+           (= 'clojure.core/class? (stable-proof-head ctx test))
+           (= :class (nth (guarded-input ctx a) 2 nil)))
+      (guarded-input-contexts ctx a)
 
       (and (#{'true? 'false?} h) (= 1 (count args)) (not (:guards-disabled? ctx)))
       (or (refine-path ctx a #(mapv (fn [part] (when-not (= t/never part) part))

@@ -1203,3 +1203,22 @@
   (is (thrown? java.util.IllegalFormatConversionException (format "%d" "12")))
   (is (thrown? java.util.IllegalFormatConversionException (format "%f" 12)))
   (is (= "null null" (format "%d %e" nil nil))))
+
+(deftest expected-format-failures-are-specific-to-the-tested-call
+  (let [source (parse/parse-string "example_test.clj" "(ns example-test
+  (:require [clojure.test :as t])
+  (:import [java.util MissingFormatArgumentException IllegalFormatConversionException]))
+(t/deftest negative-cases
+  (t/is (thrown? MissingFormatArgumentException (format \"%s\")))
+  (t/is (thrown-with-msg? IllegalFormatConversionException #\"d\" (apply format \"%d\" [\"x\"])))
+  (t/is (thrown? MissingFormatArgumentException (format \"%d\" \"x\")))
+  (t/is (thrown? IllegalFormatConversionException (format \"%s\")))
+  (t/is (thrown? MissingFormatArgumentException (format \"%s %s\" (inc :bad))))
+  (try (format \"%d\" :x) (catch IllegalFormatConversionException e :ok))
+  (try (format \"%d\" :x) (catch IllegalFormatConversionException e (throw e)))
+  (try (format \"%s\") (catch Exception _ :ignore))
+  (format \"%s\"))")
+        ds (filter #(= :error (:severity %)) (:diagnostics (check/check-files [source] {})))]
+    (is (= [[7 "TSP2345"] [8 "TSP2554"] [9 "TSP2345"] [11 "TSP2345"]
+            [12 "TSP2554"] [13 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))

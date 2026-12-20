@@ -14116,9 +14116,11 @@
       (let [supplied (dec (count inputs))]
         (when-not (::representative-spread? ctx)
           (if (< supplied required)
-            (report! ctx node "TSP2554" (str "format template requires at least " required
-                                             " value(s), got " supplied))
-            (check-format-arguments! ctx sites inputs conversions)))
+            (when-not (identical? node (::expected-format-arity ctx))
+              (report! ctx node "TSP2554" (str "format template requires at least " required
+                                               " value(s), got " supplied)))
+            (when-not (identical? node (::expected-format-type ctx))
+              (check-format-arguments! ctx sites inputs conversions))))
         (length/with-bounds result lower upper))
       result)))
 
@@ -14268,6 +14270,10 @@
                       " for this string, so the expected exception is never thrown"))))
     (cond-> ctx
       npe? (assoc ::expected-npe body)
+      (and (not (next body)) (#{"java.util.MissingFormatArgumentException" "java.util.IllegalFormatException"} class-name))
+      (assoc ::expected-format-arity expr)
+      (and (not (next body)) (#{"java.util.IllegalFormatConversionException" "java.util.IllegalFormatException"} class-name))
+      (assoc ::expected-format-type expr)
       (and invalid? parser (not= parser 'clojure.core/parse-uuid))
       (assoc ::expected-parser-nil arg)
       (and parser (or npe? invalid?))
@@ -15612,9 +15618,9 @@
                  (cond-> types reachable? (conj value))))
         types))))
 
-(defn- test-handles-npe? [ctx catches]
+(defn- test-handles-exception? [ctx catches exception]
   ;; Only the first applicable catch can establish intent. A broad catch
-  ;; or a rethrow is not evidence that a nil failure was expected.
+  ;; or a rethrow is not evidence that this specific failure was expected.
   (when (::test-code ctx)
     (loop [[clause & more] catches]
       (when clause
@@ -15623,11 +15629,11 @@
                               (some-> (t/resolve-class (get-in ctx [:file :imports]) (:val class))
                                       t/load-class))]
           (cond
-            (= target NullPointerException)
+            (= target exception)
             (and (= :sym (:op binding)) (simple-symbol? (:val binding)) (seq handler)
                  (not-any? #(source-contains? (fn [n] (and (= :list (:op n))
                                                            (= 'throw (builtin-head ctx n)))) %) handler))
-            (and target (not (.isAssignableFrom target NullPointerException))) (recur more)))))))
+            (and target (not (.isAssignableFrom target exception))) (recur more)))))))
 
 (defmethod special 'try [ctx node _]
   (let [ctx (try-boundary ctx)
@@ -15638,8 +15644,15 @@
             (if finally?
               (report! ctx cleanup "TSP420-02" "finally must be the last clause of try")
               (report! ctx cleanup "TSP420-02" "only catch or finally may follow catch")))
-        expected? (test-handles-npe? ctx catches)
-        normal (apply t/union (infer-body (cond-> ctx expected? (assoc ::expected-npe body)) body)
+        tested (when (and (::test-code ctx) (not (next body))) (first body))
+        body-ctx (cond-> ctx
+                   (test-handles-exception? ctx catches NullPointerException)
+                   (assoc ::expected-npe body)
+                   (and tested (test-handles-exception? ctx catches java.util.MissingFormatArgumentException))
+                   (assoc ::expected-format-arity tested)
+                   (and tested (test-handles-exception? ctx catches java.util.IllegalFormatConversionException))
+                   (assoc ::expected-format-type tested))
+        normal (apply t/union (infer-body body-ctx body)
                       (catch-result-types ctx catches (direct-thrown-values ctx body)))
         cleanup-type (when finally? (infer-body ctx (args-of cleanup)))]
     (doseq [form (cond-> after (and cleanup (not finally?)) (conj cleanup))]

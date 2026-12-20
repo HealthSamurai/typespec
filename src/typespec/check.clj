@@ -30773,6 +30773,13 @@
     (when (every? #(and (= :lit (:t %)) (keyword? (:val %))) (t/members (:env ctx) ty))
       ty)))
 
+(defn- forwarded-sequence [ctx arg]
+  (when-let [ty (get-in ctx [::forwarded-arguments (:val arg)])]
+    (when (every? #(and (= :coll (:t %)) (#{:seq :sequential :vector} (:kind %))
+                        (not (:platform %)) (not (t/assumption %)))
+                  (t/members (:env ctx) ty))
+      ty)))
+
 (defn- positive-width-input [ctx arg]
   ;; Carry only the property needed for partitioning. Different callers may
   ;; supply unrelated constants, and any unproved use invalidates the fact.
@@ -30826,6 +30833,8 @@
                                                               (when-let [width (positive-width-input ctx arg)] [index width])
                                                               (case (:op arg)
                                                                 :sym (when-let [type (or (get-in ctx [::array-arguments (:val arg)])
+                                                                                         (when (contains? (:partition-sources purpose) index)
+                                                                                           (forwarded-sequence ctx arg))
                                                                                          (when (contains? (:keywords purpose) index)
                                                                                            (forwarded-keyword-enum ctx arg)))]
                                                                        [index type])
@@ -30871,7 +30880,7 @@
             declared (into {} (keep (fn [param]
                                       (when-let [ty (:declared-parameter-type param)]
                                         (when (and (plain-proof-symbol param) (not (t/assumption ty))
-                                                   (or (:int-range ty) (#{:ref :lit :union} (:t ty))))
+                                                   (or (:int-range ty) (#{:ref :lit :union :coll} (:t ty))))
                                           [(:val param) ty]))))
                            (:fixed (env/split-params params)))
             scope (if (and (seq declared) (not-any? #(source-contains? (fn [n] (= 'recur (:val n))) %) body))
@@ -30952,6 +30961,7 @@
     (when (and (empty? others) (seq fixed))
       (let [positions (into {} (keep-indexed (fn [i p] (when-let [sym (plain-proof-symbol p)] [sym i])) fixed))
             widths (volatile! #{})
+            partition-sources (volatile! #{})
             keys-used (volatile! #{})
             named (volatile! #{})
             forwarded (volatile! #{})
@@ -30961,7 +30971,9 @@
                      (let [[head width] (:children node)]
                        (when-let [i (get positions (plain-proof-symbol width))]
                          (when (#{'partition-all 'partitionv-all} (t/core-name pfile (:val head)))
-                           (vswap! widths conj i)))))
+                           (vswap! widths conj i)
+                           (when-let [source (get positions (plain-proof-symbol (last (:children node))))]
+                             (vswap! partition-sources conj source))))))
                    (when (and (= :list (:op node)) (= 2 (count (:children node))))
                      (let [[head arg] (:children node)]
                        (when-let [i (get positions (plain-proof-symbol arg))]
@@ -30977,7 +30989,8 @@
           (cond
             (and (not rest) @seq-test?) :sequence
             (or (seq @named) (and (not rest) (or (seq @widths) (seq @keys-used) (seq @forwarded))))
-            {:widths @widths :dispatch @keys-used :named @named :keywords (into @keys-used @forwarded)}))))))
+            {:widths @widths :partition-sources @partition-sources
+             :dispatch @keys-used :named @named :keywords (into @keys-used @forwarded)}))))))
 
 (defn- private-argument-inputs [files env]
   (let [context #(hash-map :file (env/with-source-class-imports % (:source-class-imports env))

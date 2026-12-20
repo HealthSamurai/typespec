@@ -3793,3 +3793,17 @@ api/delayed")
         opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
         ds (:diagnostics (check/check-files [file] opts))]
     (is (= [11 13 15] (mapv (comp :row :pos) (filter #(= "TSP330-01" (:code %)) ds))) (pr-str ds))))
+
+(deftest private-partition-sources-preserve-declared-element-types
+  (let [file (parse/parse-string "batch.clj" "(ns batch (:require [malli.experimental :as m]))
+(m/defn store [xs :- [:sequential {:min 1} :string]] 1)
+(defn- good [xs n] (transduce (map #(store (vec %))) + 0 (partition-all n xs)))
+(m/defn run [xs :- [:sequential :string]] (good xs 3))
+(defn- bad [xs n] (transduce (map #(store (vec %))) + 0 (partition-all n xs)))
+(m/defn invalid [xs :- [:sequential :int]] (bad xs 3))
+(defn- mixed [xs n] (transduce (map #(store (vec %))) + 0 (partition-all n xs)))
+(m/defn typed [xs :- [:sequential :string]] (mixed xs 3))
+(defn opaque [xs] (mixed xs 2))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}
+        ds (:diagnostics (check/check-files [file] opts))]
+    (is (= [[5 "TSP2345"] [7 "TSP210-01"]] (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))

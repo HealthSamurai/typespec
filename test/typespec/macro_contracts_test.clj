@@ -3923,3 +3923,23 @@ api/delayed")
     (is (empty? (errors (conj files override) configured)))
     (doseq [bad ['{describe #{2}} '{helpers/describe #{0}} '{helpers/describe #{}} ['helpers/describe]]]
       (is (= ["TSP9004"] (mapv :code (errors files (assoc opts :malli-schema-wrappers bad))))))))
+
+(deftest malli-regex-class-evidence-survives-wrapping-and-rejected-union-members
+  (let [schema (parse/parse-string "schema.clj" "(ns schema)
+(defn describe [x _] x)
+(def Id (describe [:re #\"[a-z]+\"] \"identifier\"))
+(def Plain #\"[a-z]+\")")
+        caller (parse/parse-string "client.clj" "(ns client (:require [schema :as s] [malli.experimental :as m]))
+(m/defn text [x :- :string] x)
+(m/defn lookup [x :- [:or :int :string]] x)
+(m/defn direct [x :- s/Id] (text x))
+(m/defn union-id [x :- [:or :int s/Id]] (lookup x))
+(m/defn plain [x :- s/Plain] (text x))
+(m/defn ambiguous [x :- [:or s/Plain s/Id]] (text x))")
+        opts {:macro-contracts '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}
+              :malli-schema-wrappers '{schema/describe #{2}}}
+        ds (filterv #(= "TSP2345" (:code %)) (:diagnostics (check/check-files [caller schema] opts)))
+        notes (fn [d] (filter #(= "schema.clj" (:file %)) (:related d)))]
+    (is (= [4 5 6 7] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [[3] [3] [4] []] (mapv #(mapv (comp :row :pos) (notes %)) ds)) (pr-str ds))
+    (is (re-find #"CharSequence" (or (:message (first (notes (first ds)))) "")))))

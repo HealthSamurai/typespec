@@ -760,3 +760,24 @@
     (is (= [[10 "TSP2531"] [11 "TSP2531"] [12 "TSP2531"] [13 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) (filter #(= :error (:severity %)) (:diagnostics result))))
         (pr-str (:diagnostics result)))))
+
+(deftest a-saved-some-thread-result-depends-on-every-step-being-present
+  (let [source (parse/parse-string "thread.clj" "(ns thread (:require [clojure.spec.alpha :as s]))
+(s/def ::text (s/nilable string?))
+(s/fdef use-text :args (s/cat :x string?))
+(defn use-text [x] x)
+(s/fdef check-it :args (s/cat :x ::text))
+(defn check-it [x]
+  (let [direct (some-> x str)
+        multi (some->> x str (str \"p\"))
+        nullable (some-> x parse-long str)
+        final (some-> x not-empty)]
+    (when x (use-text direct))
+    (when (some? x) (use-text multi))
+    (when x (use-text nullable))
+    (when x (use-text final))
+    (use-text direct)
+    (let [x \"another\"] (when x (use-text direct)))))")
+        ds (:diagnostics (check/check-files [source] {:strict-nil true}))]
+    (is (= [13 14 15 16] (mapv #(get-in % [:pos :row]) (filter #(= "TSP2531" (:code %)) ds)))
+        (pr-str ds))))

@@ -532,6 +532,13 @@
                 (when (-> shape meta ::plain-map)
                   (-> shape (update :req transform) (update :opt transform)))))))))))
 
+(defn- malli-regex-type [context node]
+  (cond-> malli-regex-contract
+    (and (::source-file context) (:pos node))
+    (vary-meta assoc ::t/class-origin
+               {:file (::source-file context) :pos (:pos node)
+                :message "Malli regex schema accepts java.lang.CharSequence values"})))
+
 (defn- malli-regex-pattern? [context pattern]
   (when (empty? (:directives pattern))
     (case (:op pattern)
@@ -565,7 +572,7 @@
         :multi (malli-multi-type read-schema args)
         :re (let [[pattern & more] children]
               (when (and (empty? more) (malli-regex-pattern? context pattern))
-                malli-regex-contract))
+                (malli-regex-type context node)))
         :cat (malli-positional-type read-schema children)
         :catn (malli-positional-type read-schema (malli-named-children children))
         :=> (malli-arrow-type read-schema children)
@@ -682,7 +689,7 @@
   (case (:op node)
     :kw (malli-builtin-types (:val node))
     :sym (malli-predicate-type context (:val node))
-    :regex malli-regex-contract
+    :regex (malli-regex-type context node)
     nil))
 
 (defn- malli-schema-type* [registry context root]
@@ -741,7 +748,7 @@
                       :sym (or (malli-predicate-type context (:val node))
                                (when-let [key (source-schema-symbol context (:val node))]
                                  (read-named key seen depth)))
-                      :regex malli-regex-contract
+                      :regex (malli-regex-type context node)
                       :list (or (when-let [schema (wrapped-schema context node)]
                                   (read-schema context schema seen (inc depth)))
                                 (malli-literal-enum context node) (instance-schema-call context node)

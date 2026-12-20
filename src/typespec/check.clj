@@ -1025,15 +1025,18 @@
           call? (and pos (:file entry) (not (get-in ctx [:env :macros op])))]
       (when (or local? call?)
         (let [parts (group-by #(:status (t/sub-result (:env ctx) % expected)) (:types actual))
-              rejected (:mismatch parts)]
+              rejected (:mismatch parts)
+              note (when (and (= 1 (count rejected)) (= :class (:t (first rejected))))
+                     (::t/class-origin (meta (first rejected))))]
           (when (and (seq rejected) (seq (:proved parts)) (empty? (:inconclusive parts)))
             [(str (if local? (str (parse/unparse node) " can be ")
                      (str "the return type of " (parse/unparse (first (:children node))) " includes "))
                   (show-ref ctx (apply t/union rejected))
                   ", which is not assignable to " (show-ref ctx expected))
-             (if local?
-               (local-union-details ctx node)
-               {:related [{:file (:file entry) :pos pos :message "function defined here"}]})]))))))
+             (cond-> (if local?
+                       (local-union-details ctx node)
+                       {:related [{:file (:file entry) :pos pos :message "function defined here"}]})
+               note (update :related #(conj (vec %) note)))]))))))
 
 (defn- callback-var-type [ctx node actual expected]
   (when (and (= :class (:t actual)) (= "clojure.lang.Var" (:name actual))
@@ -9149,11 +9152,18 @@
                                        (= 'clojure.core/seq (stable-proof-head ctx when-test))
                                        (stable-collection-callable? ctx 'clojure.core/seq))
                               (stable-counted-vector ctx (second (:children when-test))))
+                  plain-binding? (and sym (empty? (:directives p)) (not (env/tag-node p)))
+                  input-proof (when plain-binding? (guarded-input ctx init))
+                  thread-result (when (and input-proof (not (::opaque-root-redefs? ctx))
+                                           (#{"some->" "some->>"} (name (:val (first (:children init))))))
+                                  (volatile! false))
                   when-result (when (or direct-when alternatives seq-input) (volatile! false))
                   ty (cond
                        callback (callback-local-type callback)
                        transducer (record! ctx init (:type transducer))
-                       :else (let [analysis (cond-> ctx when-result (assoc ::saved-when [init when-result]))
+                       :else (let [analysis (cond-> ctx
+                                               when-result (assoc ::saved-when [init when-result])
+                                               thread-result (assoc ::saved-thread [init thread-result]))
                                    inferred (infer (non-tail analysis) init)]
                                (stored-value inferred)))
                   _ (when on-init (on-init ctx p init ty))
@@ -9164,14 +9174,14 @@
                                    {::requires-truthy? true ::any-input? (boolean alternatives)})
                                  (when (and sym (#{:union :unknown} (:t ty))
                                             (empty? (:directives p)) (not (env/tag-node p)))
-                                   (conditional-non-nil-dependencies ctx init)))
+                                   (if (and thread-result @thread-result)
+                                     {(first input-proof) (second input-proof)}
+                                     (conditional-non-nil-dependencies ctx init))))
                   compiler-class (when (and sym (not (env/tag-node p))) (compiler-value-class ctx init))
                   scoped-class? (and compiler-class
                                      (or (logical-compiler-form? ctx init)
                                          (and (not (env/tag-node init))
                                               (contains? (::compiler-receiver-hints ctx) (plain-local ctx init)))))
-                  plain-binding? (and sym (empty? (:directives p)) (not (env/tag-node p)))
-                  input-proof (when plain-binding? (guarded-input ctx init))
                   input (when (and plain-binding? (#{:coll :union} (:t ty))) (nonempty-input ctx init))
                   disjunction (when plain-binding? (disjunction-inputs ctx init))
                   count-id (when (and plain-binding? (= :coll (:t ty)) (= :vector (:kind ty)))
@@ -15524,7 +15534,9 @@
     {:op :list :children (take prefix-size (:children node))}))
 
 (defn- thread-steps [ctx node first? some?]
-  (let [[x & steps] (args-of node) env (:env ctx)]
+  (let [[x & steps] (args-of node) env (:env ctx)
+        [tracked present] (::saved-thread ctx)
+        proof (when (and some? (identical? tracked node)) present)]
     (loop [ty (infer ctx x) prev x steps steps maybe-nil? false n 0]
       (if (empty? steps)
         (if maybe-nil? (t/union ty t/nil-t) ty)
@@ -15536,9 +15548,17 @@
                   display (threaded-input-form node x (+ 2 n))
                   hinted? (if (and (pos? n) (= :sym (:op prev)))
                             (or (env/tag-node prev) (compiler-hinted-var-return? ctx prev))
-                            (compiler-knows? ctx prev))]
-              (recur (threaded-step ctx step first? prev display in hinted?)
-                     step (rest steps) maybe-nil? (inc n)))))))))
+                            (compiler-knows? ctx prev))
+                  out (threaded-step ctx step first? prev display in hinted?)]
+              ;; A guard on x excludes only the initial nil path. Never
+              ;; discard nil introduced by a later transformation.
+              (when (and proof (or (zero? n) @proof))
+                (let [strict (assoc env :strict-nil true)]
+                  (vreset! proof (and (not= t/never out) (not (t/assumption out))
+                                      (every? #(and (not (t/may-be-nil-leaf? %))
+                                                    (= :proved (:status (t/sub-result strict % t/some-t))))
+                                              (t/members strict out))))))
+              (recur out step (rest steps) maybe-nil? (inc n)))))))))
 
 (defn- thread [ctx node first? some?]
   (if (> (count (:children node)) 1)

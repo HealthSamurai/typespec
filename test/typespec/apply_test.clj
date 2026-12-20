@@ -1132,3 +1132,29 @@
     (is (= [4 5 6 7 8 9 11 12 13] (mapv (comp :row :pos) (:diagnostics r))) (pr-str (:diagnostics r))))
   (is (= 2 (second (lazy-cat [1] [2] false))))
   (is (thrown? IllegalArgumentException (second (lazy-cat [1] false)))))
+
+(deftest apply-unconstrained-variadic-functions-still-need-a-first-argument
+  (let [source "(s/fdef check-xs :args (s/cat :xs (s/coll-of int? :kind vector?)))
+(defn check-xs [xs]
+  (apply distinct? xs)
+  (apply = xs)
+  (apply not= xs)
+  (when (seq xs) (apply = xs))
+  (apply not= 0 xs)
+  (apply + xs)
+  (let [distinct? (fn [& _] true)] (apply distinct? xs)))"]
+    (doseq [opts [{} {:strict true}]]
+      (let [issues (filter #(= "TSP410-01" (:code %)) (:diagnostics (checked source opts)))]
+        (is (= [4 5 6] (mapv (comp :row :pos) issues)) (pr-str issues))
+        (is (every? #(str/includes? (:message %) "which may be empty") issues))
+        (is (every? #(= (if (:strict opts) :error :warning) (:severity %)) issues))))
+    (is (= ["TSP2554"] (codes (checked "(apply = [])"))))
+    (is (thrown? clojure.lang.ArityException (apply = [])))))
+
+(deftest derived-variadic-spreads-without-element-constraints-stay-strict-only
+  (let [source "(s/fdef compare-tags :args (s/cat :tags (s/coll-of int? :kind vector?)))
+(defn compare-tags [tags]
+  (let [positive (filter pos? tags)]
+    (apply distinct? positive)))"]
+    (is (empty? (codes (checked source))))
+    (is (some #{"TSP410-01"} (codes (checked source {:strict true}))))))

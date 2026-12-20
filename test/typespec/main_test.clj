@@ -3323,3 +3323,23 @@
     (is (<= 0 longest-chunk-ms worker-ms))
     (is (every? #(<= 0 %) [await-ms retry-ms]))
     (is (nil? (:parallel-bodies (run false))))))
+
+(deftest parser-assertions-on-string-literals
+  (let [file (parse/parse-string "parser_test.clj" "(ns parser-test (:require [clojure.test :as t]))
+(t/is (thrown? NumberFormatException (parse-long \"no\")))
+(t/is (thrown-with-msg? IllegalArgumentException #\"bad\" (clojure.core/parse-double \"oops\")))
+(t/are [x] (thrown? Exception (parse-boolean x))
+  \"false\"
+  \"bad\")
+(t/is (thrown? Exception (parse-uuid \"bad\")))
+(t/is (thrown? Exception (throw (Exception.)) (parse-long \"no\")))
+(let [parse-long (fn [_] (throw (Exception.)))] (t/is (thrown? Exception (parse-long \"no\"))))
+(t/is (thrown? Exception (parse-long (throw (Exception.)))))
+(t/is (nil? (parse-long \"no\")))")
+        issues (:diagnostics (check/check-files [file] {}))]
+    (is (= [2 3 5 6 7] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(and (= "TSP420-05" (:code %)) (= :test (:source-kind %))) issues))
+    (is (= [true true false true true] (mapv #(str/includes? (:message %) "returns nil") issues))))
+  (is (false? (parse-boolean "false")))
+  (doseq [parser [parse-long parse-double parse-boolean parse-uuid]]
+    (is (nil? (parser "bad")))))

@@ -8040,3 +8040,24 @@
     (is (thrown? clojure.lang.ArityException (apply not= [])))
     (is (true? (apply distinct? [false])))
     (is (false? (apply not= [false])))))
+
+(deftest unary-map-local-shares-nonempty-vector-evidence
+  (let [source "(s/def ::xs (s/coll-of string? :kind vector?))
+(s/fdef check-xs :args (s/cat :xs ::xs :ys ::xs))
+(defn check-xs [xs ys]
+  (let [names (map identity xs)
+        other (map identity ys)
+        pair (map str xs ys)]
+    (when (seq names) (subs (first xs) 0))
+    (when (< 1 (count xs)) (subs (first names) 0))
+    (when (seq xs) (subs (first other) 0))
+    (when (seq xs) (subs (first pair) 0))
+    (let [xs [1]] (when (seq xs) (subs (first names) 0)))
+    (let [names (map identity ys)] (when (seq xs) (subs (first names) 0)))))
+(s/fdef shadow :args (s/cat :xs ::xs))
+(defn shadow [xs]
+  (let [map (fn [_ _] [1]) names (map identity xs)]
+    (when (seq names) (subs (first xs) 0))))"
+        ds (:diagnostics (checked source))
+        issues (filter #(= "TSP2531" (:code %)) ds)]
+    (is (= [10 11 12 13 17] (mapv (comp :row :pos) issues)) (pr-str ds))))

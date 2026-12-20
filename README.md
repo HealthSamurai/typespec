@@ -172,7 +172,11 @@ type such as `(inc "bad")` is still reported.
 For a direct parser call with a literal `nil`, Typespec checks which
 exception the assertion expects. On the JVM, `parse-long`, `parse-double`
 and `parse-boolean` throw `IllegalArgumentException` for this input.
-`parse-uuid` throws `NullPointerException`.
+`parse-uuid` throws `NullPointerException`. With a string literal, these
+four parsers return normally, even for malformed input. Typespec reports
+`TSP420-05` for assertions such as
+`(is (thrown? NumberFormatException (parse-long "oops")))`. The call
+returns `nil`, so the assertion should use `(is (nil? (parse-long "oops")))`.
 
 A standalone `for` in the protected body evaluates its first collection
 expression immediately. Its loop body runs later, when the sequence is read.

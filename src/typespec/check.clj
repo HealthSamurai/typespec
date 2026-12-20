@@ -2079,19 +2079,21 @@
   (update (or branches [ctx ctx]) hit
           #(when % (update % ::substring-facts (fnil conj #{}) [pair :present]))))
 
-(defn- require-nonempty-binding [ctx [local id]]
+(defn- require-nonempty-binding [ctx [local id mapped-output?]]
   (if (and ctx (identical? id (get-in ctx [:binding-ids local])))
     (if-let [parts (refine-path ctx {:op :sym :val local}
-                                (partial measured-count-parts true (partial guards/count-parts 0) 0))]
+                                ;; A unary map over a persistent vector has a stable length,
+                                ;; even though arbitrary lazy sequences need not.
+                                (partial measured-count-parts (not mapped-output?) (partial guards/count-parts 0) 0))]
       (second parts)
       ctx)
     ctx))
 
 (defn- require-nonempty-inputs [ctx source-id]
-  ;; Walk back through earlier bindings only. Unlike filterv, a unary mapv
+  ;; Walk back through earlier bindings only. Unlike filterv, a unary map or mapv
   ;; also preserves non-emptiness in the forward direction.
   (loop [c ctx, id source-id]
-    (let [c (reduce require-nonempty-binding c (get (::mapped-vectors c) id))
+    (let [c (reduce require-nonempty-binding c (get (::mapped-outputs c) id))
           [local parent :as input] (get (::nonempty-inputs c) id)]
       (if (and c input (identical? parent (get-in c [:binding-ids local])))
         (recur (require-nonempty-binding c input) parent)
@@ -9022,6 +9024,9 @@
             (when (and a (stable-collection-callable? ctx op)
                        (stable-collection-callable? ctx 'clojure.core/disj))
               (recur a))
+            clojure.core/map
+            (when (and (= 2 (count args)) (stable-counted-vector ctx b) (stable-map? ctx))
+              (recur b))
             (clojure.core/mapv clojure.core/filterv)
             (when (and (= 2 (count args)) (stable-counted-vector ctx b)
                        (if (= op 'clojure.core/mapv)
@@ -9118,8 +9123,8 @@
                 when-inputs (assoc-in [::when-test-bindings binding-id] when-inputs)
                 (and seq-input @when-result) (assoc-in [::seq-callbacks binding-id] seq-input)
                 input (assoc-in [::nonempty-inputs binding-id] input)
-                (and input (= 'clojure.core/mapv (stable-proof-head ctx init)))
-                (update-in [::mapped-vectors (second input)] (fnil conj []) [sym binding-id])
+                (and input (#{'clojure.core/map 'clojure.core/mapv} (stable-proof-head ctx init)))
+                (update-in [::mapped-outputs (second input)] (fnil conj []) [sym binding-id true])
                 disjunction (assoc-in [::disjunctions binding-id] disjunction)
                 count-id (update-in [::repeated-vector-counts count-id] (fnil conj #{}) binding-id)
                 axes (assoc-in [::rectangular-vector-axes binding-id] axes)
@@ -14013,9 +14018,17 @@
                      (t/resolve-class (get-in ctx [:file :imports]) (:val exception)))
         expr (first body)
         arg (second (:children expr))
-        parser (when (and (not (next body)) (= :nil (:op arg))) (unary-string-parser ctx expr))
+        direct-parser (when (and (not (next body)) (#{:nil :str} (:op arg))) (unary-string-parser ctx expr))
+        parser (when (= :nil (:op arg)) direct-parser)
         npe? (= "java.lang.NullPointerException" class-name)
         invalid? (= "java.lang.IllegalArgumentException" class-name)]
+    (when (and direct-parser (= :str (:op arg)) (empty? (:directives arg)) (not (env/tag-node arg))
+               class-name (some->> (t/load-class class-name) (.isAssignableFrom Throwable)))
+      (let [refine (get unary-callback-refiners (symbol (name direct-parser)))
+            result (refine (t/lit (:val arg)))]
+        (report! ctx arg "TSP420-05"
+                 (str (name direct-parser) (if (= t/nil-t result) " returns nil" " returns normally")
+                      " for this string, so the expected exception is never thrown"))))
     (cond-> ctx
       npe? (assoc ::expected-npe body)
       (and invalid? parser (not= parser 'clojure.core/parse-uuid))
@@ -19886,15 +19899,18 @@
              (t/assumption tail-type)))
 
           :else
-          (do (when (or (:strict (:opts ctx))
-                        (checkable-spread-contract? ftype (count prefix)))
-                (report! ctx tail "TSP410-01"
-                         (or (short-spread-message ctx f shape (count prefix) tail-members spreads)
-                             "apply cannot verify the length or positions of the final argument")
-                         :severity (if (:strict (:opts ctx)) :error :warning) :reasons #{:apply-tail}))
-              (or (some-> (return-type-without-arity ftype)
-                          (t/with-assumption (t/assumption tail-type)))
-                  t/unknown)))))))
+          (let [short-tail (short-spread-message ctx f shape (count prefix) tail-members spreads)]
+            ;; A typed input may allow zero elements even if the function needs one.
+            ;; Derived sequences can lose length facts, so keep those checks strict-only
+            ;; for variadic functions with no element constraints.
+            (when (or (:strict (:opts ctx)) (checkable-spread-contract? ftype (count prefix))
+                      (and short-tail (= :sym (:op tail)) (contains? (:params ctx) (:val tail))))
+              (report! ctx tail "TSP410-01"
+                       (or short-tail "apply cannot verify the length or positions of the final argument")
+                       :severity (if (:strict (:opts ctx)) :error :warning) :reasons #{:apply-tail}))
+            (or (some-> (return-type-without-arity ftype)
+                        (t/with-assumption (t/assumption tail-type)))
+                t/unknown)))))))
 
 (defmethod special 'apply [ctx node _]
   (apply-result ctx node (args-of node) nil))
@@ -30427,7 +30443,7 @@
     "TSP271-01" "TSP271-02" "TSP271-03" "TSP272-01" "TSP272-02" "TSP272-03"
     "TSP273-01" "TSP273-02" "TSP273-03"
     "TSP280-01" "TSP280-02" "TSP290-01"
-    "TSP295-01" "TSP295-02" "TSP311-01" "TSP330-01" "TSP330-02" "TSP350-04" "TSP410-01" "TSP410-02" "TSP420-02" "TSP420-03" "TSP420-04"
+    "TSP295-01" "TSP295-02" "TSP311-01" "TSP330-01" "TSP330-02" "TSP350-04" "TSP410-01" "TSP410-02" "TSP420-02" "TSP420-03" "TSP420-04" "TSP420-05"
     "TSP430-01" "TSP430-02" "TSP430-03" "TSP440-01" "TSP440-02" "TSP440-04"
     "TSP450-01" "TSP450-02" "TSP450-03" "TSP510-01" "TSP510-02"
     "TSP610-01" "TSP610-02"

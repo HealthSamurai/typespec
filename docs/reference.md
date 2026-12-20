@@ -804,6 +804,11 @@ values saved in locals. For direct calls, the editor can suggest an empty
 string fallback when the expected type accepts it. Review the behavior for
 empty strings before applying this edit.
 
+In vector destructuring, `--reason short-sequence` identifies a binding
+that can be nil because the input may end before its position.
+`--reason nil-element` means the position exists and its element admits nil.
+If both are possible, the checker leaves the cause unspecified.
+
 For map destructuring with `:or`,
 `--reason stored-nil` identifies a present entry that may hold nil.
 When the default is a compatible non-nil literal, a review edit can

@@ -1997,3 +1997,20 @@
     (is (every? #(str/includes? (:message %) "stored nil") (take 3 issues))))
   (is (nil? (get-in {:a {:n nil}} [:a :n] 0)))
   (is (= 0 (get-in {:a nil} [:a :n] 0))))
+
+(deftest sequence-reasons-distinguish-missing-and-present-nil
+  (let [source "(ns sample (:require [clojure.string :as str] [clojure.spec.alpha :as s]))
+(defn minute [s] (let [[sec m] (str/split s #\" +\")] (and (= sec \"0\") (re-matches #\"[0-9]+\" m))))
+(let [[_ x] [1]] (inc x))
+(let [[_ x] [1 nil]] (inc x))
+(defn mixed [flag] (let [[_ x] (if flag [1] [1 nil])] (inc x)))
+(defn present {:t/sig '[(s/coll-of (s/nilable int?) :min-count 1) :-> any?]} [[x]] (inc x))
+(defn safe [s] (let [[_ x] (str/split s #\" +\")] (when x (subs x 0))))
+(defn hidden [s] (let [[_ x] (str/split s #\" +\") x nil] (inc x)))"
+        file (parse/parse-string "sample.clj" source)
+        issues (filterv #(= "TSP2531" (:code %)) (:diagnostics (check/check-files [file] {})))]
+    (is (= [2 3 4 5 6 8] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [#{:short-sequence} #{:short-sequence} #{:nil-element} nil #{:nil-element} nil]
+           (mapv :reasons issues))))
+  (is (thrown? NullPointerException
+               (let [[_ minutes] (str/split "0" #" +")] (re-matches #"[0-9]+" minutes)))))

@@ -988,7 +988,7 @@
 
 ;; Identity (including under shadowing) is the same as for an ordinary
 ;; Object binding ID. Keep lexical evidence independent of flow joins.
-(deftype LocatedBinding [pos path])
+(deftype LocatedBinding [pos path sequence-members])
 (deftype NullableInitializer [pos])
 (deftype DeclaredBinding [pos])
 
@@ -1062,8 +1062,14 @@
                 (when-let [site (source-call-site ctx receiver)]
                   {:related [site]}))))))))
 
+(declare ^:private sequence-nil-reason)
+
 (defn- nullable-details [ctx node actual]
-  (let [reason (::t/nil-reason (meta actual))]
+  (let [reason (or (::t/nil-reason (meta actual))
+                   (when (and (= :sym (:op node)) (not (:synthetic node)))
+                     (let [id (get-in ctx [:binding-ids (:val node)])]
+                       (when (and (instance? LocatedBinding id) (.-sequence-members ^LocatedBinding id))
+                         (sequence-nil-reason ctx id)))))]
     (cond-> (nullable-sites ctx node actual)
       reason (assoc :reasons #{reason}))))
 
@@ -1307,7 +1313,7 @@
         id (cond
              (and (:pos declaration)
                   (or (seq binding-path) (and hinted (:platform ty) (env/tag-node declaration))))
-             (LocatedBinding. (:pos declaration) binding-path)
+             (LocatedBinding. (:pos declaration) binding-path (::sequence-members declaration))
              initializer-pos (if why (NullableInitializer. initializer-pos) (ValueInitializer. initializer-pos))
              (and (:pos declaration) (not (:synthetic declaration)) (not (:quiet ctx)))
              (DeclaredBinding. (:pos declaration))
@@ -5229,6 +5235,23 @@
           (string-character-at (:val member) index)))
       (when (zero? index) (iterate-seed member))))
 
+(defn- sequence-nil-reason [ctx ^LocatedBinding binding]
+  ;; Classify only when a missing slot and a stored nil are distinguishable.
+  (let [step (peek (.-path binding))
+        i (if (map? step) (:seq-index step) step)
+        members (.-sequence-members binding)]
+    (when (and (nat-int? i) (every? #(#{:coll :nil} (:t %)) members))
+      (let [missing? (some #(<= (first (sequence-member-bounds %)) i) members)
+            elements (keep (fn [m]
+                             (let [[_ hi] (sequence-member-bounds m)]
+                               (when (or (nil? hi) (< i hi))
+                                 (or (get (:items m) i) (sequence-prefix-item m i) (member-element m)))))
+                           members)]
+        (cond
+          (and missing? (every? #(= :proved (:status (t/sub-result (assoc (:env ctx) :strict-nil true)
+                                                                  % t/some-t))) elements)) :short-sequence
+          (and (not missing?) (some #(t/nilable? (:env ctx) %) elements)) :nil-element)))))
+
 (defn- positional-type
   ([ctx ty i] (positional-type ctx ty i (t/read-members (:env ctx) ty)))
   ([ctx ty i members]
@@ -5612,6 +5635,8 @@
                              p (if (and (nil? slot) (= :sym (:op p)))
                                  (assoc p ::diagnostic-path (conj (or (:path projection) []) {:seq-index i}))
                                  p)
+                             p (if (and (= :sym (:op p)) (not (:quiet ctx)))
+                                 (assoc p ::sequence-members position-members) p)
                              bound (bind-pattern ctx p (positional-type ctx ty i position-members) nil slot)]
                          (recur bound (inc i) more)))))
      ctx)))

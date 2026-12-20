@@ -9758,8 +9758,14 @@
                     problem (callback-mismatch-result ctx at label fits arity arg-types sites nil-match)]
                 (if require-match? problem (uncertain-call-return ctx (:ret arity)))))))
       (if (seq (:arities ftype))
-        (do (report! ctx at "TSP2554" (str (or label (parse/unparse at)) " is called with " (count arg-types) " argument(s)"))
-            t/unknown)
+        (let [[input definitely-empty?] (when (empty? arg-types) (::empty-reduce ctx))]
+          (report! ctx at "TSP2554"
+                   (str (or label (parse/unparse at)) " is called with " (count arg-types) " argument(s)"
+                        (when input (if definitely-empty? " because the input is empty" " if the input is empty")))
+                   (when (and (:pos input) (not (:synthetic input)))
+                     {:related [{:file (get-in ctx [:file :file]) :pos (:pos input)
+                                 :message "reduce without an initial value calls the reducer with no arguments on empty input"}]}))
+          t/unknown)
         (if (= :unknown (:t ftype))
           (located-unknown-result ftype)
           (or (return-type-without-arity ftype) t/unknown))))))
@@ -25462,7 +25468,9 @@
             [step stopped] (when step? (reduction-step ctx f ty step-args))
             base (if initial
                    (if may-be-empty? initial t/never)
-                   (t/union (if empty-call? (reduction-result ctx f ty []) t/never)
+                   (t/union (if empty-call?
+                              (reduction-result (assoc ctx ::empty-reduce [collection (= 0 upper)]) f ty [])
+                              t/never)
                             (if may-be-singleton? element t/never)))]
         (when (or (and step? (or (nil? invariant) (= :unknown (:t step)))
                        (or (empty? (:arities ty)) (seq (matching-arities ty 2))))

@@ -8125,3 +8125,19 @@
   (let [n (proxy [Number clojure.lang.Seqable] [] (seq [] (seq [1 2])))]
     (is (and (number? n) (seqable? n)))
     (is (= [2] (rest n)))))
+
+(deftest reduce-zero-arity-explains-which-input-can-be-empty
+  (let [ds (:diagnostics (checked "(defn pair [x y] x)
+(s/fdef combine :args (s/cat :items (s/coll-of int?)))
+(defn combine [items] (reduce pair items))
+(reduce pair [])
+(reduce pair 0 [])
+(reduce pair [1 2])
+(reduce (fn [x] x) [1 2])"))]
+    (is (= [[4 "TSP2554"] [5 "TSP2554"] [8 "TSP2554"]]
+           (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))
+    (is (= [[4 36] [5 14]]
+           (mapv #(let [pos (get-in % [:related 0 :pos])] [(:row pos) (:col pos)]) (take 2 ds))))
+    (is (re-find #"if the input is empty" (:message (first ds))))
+    (is (re-find #"because the input is empty" (:message (second ds))))
+    (is (nil? (:related (last ds))))))

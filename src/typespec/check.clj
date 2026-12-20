@@ -1014,13 +1014,18 @@
                         :message "this expression can produce nil"}])
       message (assoc :related [{:file (:file (:file ctx)) :pos (.-pos binding) :message message}]))))
 
+(defn- malli-return-site [entry]
+  (when (and (= :hints (:source entry)) (not (:sidecar? entry)))
+    (when-let [pos (get-in entry [:parts :name :return-schema-pos])]
+      {:file (:file entry) :pos pos :message "Malli return schema"})))
+
 (defn- source-call-site [ctx node]
   (when (and (= :list (:op node)) (not (:synthetic node)))
     (when-let [op (stable-proof-head ctx node)]
       (let [entry (get-in ctx [:env :vars op])
             pos (get-in entry [:parts :name :pos])]
         (when (and pos (:file entry) (not (get-in ctx [:env :macros op])))
-          {:file (:file entry) :pos pos :message "function defined here"})))))
+          (or (malli-return-site entry) {:file (:file entry) :pos pos :message "function defined here"}))))))
 
 (defn- local-union-details [ctx node]
   (when-not (:synthetic node)
@@ -28517,9 +28522,12 @@
                (let [[c m extra location] (annotate-schema-problem ctx expected problem)
                      site (problem-site node c location)
                      message (if implementation (str m " (" implementation ")") m)
+                     sites (or (::return-origins ctx)
+                               (when (and (::malli-result-site ctx) (not= "TSP210-01" c))
+                                 [(::malli-result-site ctx)]))
                      extra (cond-> extra
-                             (and (seq (::return-origins ctx)) (not (:related extra)))
-                             (assoc :related (::return-origins ctx)))
+                             (and (seq sites) (not (:related extra)))
+                             (assoc :related sites))
                      arguments (mapcat identity extra)]
                  (if-let [owner (when coverage/*state* (coverage/source-key ctx node))]
                    (binding [coverage/*owner* owner] (apply report! ctx site c message arguments))
@@ -28722,7 +28730,9 @@
         (if (and (= :hints (:source v)) ret-hint (possible-java-downcast? body-ctx actual expected))
           (let [[code message details] (incomplete-problem body-ctx actual expected {:reasons #{:java-downcast}})]
             (apply report! body-ctx result code message (mapcat identity details)))
-          (check-return! body-ctx result actual expected implementation))))))
+          (let [site (malli-return-site v)]
+            (check-return! (cond-> body-ctx site (assoc ::malli-result-site site))
+                           result actual expected implementation)))))))
 
 (defn- check-overloaded-body! [ctx v name params body contracts]
   (let [all-types *types*

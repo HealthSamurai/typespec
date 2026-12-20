@@ -925,15 +925,17 @@
 (defn- malli-declaration [file form {:keys [private? read-schemas?]} registry root-types]
   (let [[head name & tail] (:children form)
         read-schema (when read-schemas? (partial prepared-schema-type registry (malli-type-context file) root-types))
-        return-type (when (and read-schema (= :- (:val (first tail))))
-                      (read-schema (second tail)))
+        result-schema (when (= :- (:val (first tail))) (second tail))
+        return-type (when (and read-schema result-schema) (read-schema result-schema))
         tail (if (= :- (:val (first tail))) (drop 2 tail) tail)
         [doc tail] (if (= :str (:op (first tail))) [(first tail) (rest tail)] [nil tail])
         [attr tail] (if (= :map (:op (first tail))) [(first tail) (rest tail)] [nil tail])
         arities (malli-arities (parameter-schema-reader file read-schema) tail)]
     (when (and (= :sym (:op name)) (simple-symbol? (:val name)) arities)
       (let [head (assoc head :val (if private? 'clojure.core/defn- 'clojure.core/defn))
-            name (cond-> name return-type (assoc :declared-return-type return-type))
+            name (cond-> name
+                   return-type (assoc :declared-return-type return-type
+                                      :return-schema-pos (:pos result-schema)))
             prefix (cond-> [head name] doc (conj doc) attr (conj attr))]
         (assoc form :children (into prefix arities))))))
 

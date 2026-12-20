@@ -4147,3 +4147,19 @@ api/delayed")
     (is (= [[2 6] [4] [2 7]] (mapv #(mapv (comp :row :pos) (:related %)) issues)) (pr-str issues))
     (is (= [10 10] (mapv #(get-in (last (:related %)) [:pos :col]) (take 2 issues))))
     (is (every? #(= "api.clj" (:file %)) (mapcat :related issues)))))
+
+(deftest malli-result-diagnostics-select-the-declared-schema
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn wrong :-
+  :string [] 1)
+(m/defn load-id :-
+  [:maybe :int] [] nil)
+(m/defn save [n :- :int] n)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/save (a/load-id))")
+        issues (:diagnostics (check/check-files [api client]
+                                                {:macro-contracts
+                                                 '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= ["TSP2322" "TSP2531"] (mapv :code issues)) (pr-str issues))
+    (is (= [[3] [5 6]] (mapv #(mapv (comp :row :pos) (:related %)) issues)) (pr-str issues))
+    (is (every? #(= "Malli return schema" (get-in % [:related 0 :message])) issues))))

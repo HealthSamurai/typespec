@@ -14631,6 +14631,41 @@
       (= :nil (:op arg)) NullPointerException
       :else ClassCastException)))
 
+(defn- literal-lookup-data? [node]
+  (or (literal-node? node)
+      (and (#{:vector :map} (:op node)) (empty? (:directives node))
+           (not (env/tag-node node)) (every? literal-lookup-data? (:children node)))))
+
+(defn- literal-lookup-outcome [ctx expr]
+  (let [[_ source key fallback :as parts] (:children expr)
+        op (stable-proof-head ctx expr)]
+    (when (and (#{'clojure.core/nth 'clojure.core/get 'clojure.core/get-in} op)
+               (#{3 4} (count parts)) (every? literal-lookup-data? (rest parts))
+               (stable-collection-callable? ctx op))
+      (case op
+        clojure.core/get :normal
+        clojure.core/get-in
+        (when (stable-get-in-indexing? ctx)
+          (case (:op key)
+            (:vector :nil) :normal
+            (:num :kw :bool) IllegalArgumentException
+            nil))
+        clojure.core/nth
+        (cond
+          (= :nil (:op key)) NullPointerException
+          (not= :num (:op key)) ClassCastException
+          (int? (:val key))
+          (let [index (checked-int-index (:val key))
+                string? (= :str (:op source))
+                size (count (if string? (:val source) (:children source)))]
+            (cond
+              (nil? index) ArithmeticException
+              (or (= :nil (:op source)) (and fallback (neg? index))) :normal
+              (not (#{:str :vector} (:op source))) UnsupportedOperationException
+              (or fallback (< -1 index size)) :normal
+              string? StringIndexOutOfBoundsException
+              :else IndexOutOfBoundsException)))))))
+
 (defn- assertion-body-context [ctx exception body]
   (let [ctx (try-boundary ctx)
         class-name (when (= :sym (:op exception))
@@ -14640,6 +14675,8 @@
         direct-parser (when (and (not (next body)) (literal-node? arg)) (unary-string-parser ctx expr))
         failure (literal-parser-exception direct-parser arg)
         ^Class expected (when (and class-name (not (next body))) (t/load-class class-name))
+        lookup (when (and expected (.isAssignableFrom Throwable expected))
+                 (literal-lookup-outcome ctx expr))
         npe? (= "java.lang.NullPointerException" class-name)
         invalid? (= "java.lang.IllegalArgumentException" class-name)]
     (when (and direct-parser (= :str (:op arg)) (empty? (:directives arg)) (not (env/tag-node arg))
@@ -14649,7 +14686,13 @@
         (report! ctx arg "TSP420-05"
                  (str (name direct-parser) (if (= t/nil-t result) " returns nil" " returns normally")
                       " for this string, so the expected exception is never thrown"))))
+    (when (= :normal lookup)
+      (report! ctx expr "TSP420-05"
+               (str (:val (first (:children expr)))
+                    " returns normally for these arguments, so the expected exception is never thrown")))
     (cond-> ctx
+      (and (class? lookup) (.isAssignableFrom expected lookup))
+      (assoc ::expected-lookup-failure expr)
       npe? (assoc ::expected-npe body)
       (and (not (next body)) (= "java.lang.IndexOutOfBoundsException" class-name))
       (assoc ::expected-bad-group expr)
@@ -16155,7 +16198,13 @@
         parser-arg (when tested (second (:children tested)))
         parser-failure (when (literal-node? parser-arg)
                          (literal-parser-exception (unary-string-parser ctx tested) parser-arg))
+        lookup (when tested (literal-lookup-outcome ctx tested))
         body-ctx (cond-> ctx
+                   (and (class? lookup)
+                        (or (test-handles-exception? ctx catches lookup)
+                            (and (= lookup StringIndexOutOfBoundsException)
+                                 (test-handles-exception? ctx catches IndexOutOfBoundsException))))
+                   (assoc ::expected-lookup-failure tested)
                    (and parser-failure (test-handles-exception? ctx catches parser-failure))
                    (assoc ::expected-parser-input parser-arg)
                    (test-handles-exception? ctx catches NullPointerException)
@@ -17468,7 +17517,9 @@
           t/unknown)
       (let [path-type (infer ctx path)
             fallback (if default (infer ctx default) t/nil-t)
-            result (get-in-input-types ctx m mty path path-type fallback "get-in")]
+            result (if (identical? node (::expected-lookup-failure ctx))
+                     t/never
+                     (get-in-input-types ctx m mty path path-type fallback "get-in"))]
         (if (and (= :vector (:op path)) (seq (:children path)) (stable-get-in-indexing? ctx))
           (if default
             (explain-lookup-default ctx fallback result)
@@ -21091,7 +21142,9 @@
         ctx (if (and offset (not (neg? offset))) (with-lazy-demand ctx source (inc offset)) ctx)
         inputs (mapv #(infer ctx %) args)]
     (if (#{2 3} (count args))
-      (checked-nth ctx args inputs true)
+      (if (identical? node (::expected-lookup-failure ctx))
+        t/never
+        (checked-nth ctx args inputs true))
       (do (report! ctx node "TSP2554" (str "nth expects 2 or 3 arguments, got " (count args)))
           t/unknown))))
 

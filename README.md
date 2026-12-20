@@ -190,6 +190,11 @@ The same diagnostic covers valid literal indices in `subs`, `.substring`,
 Only `(.charAt "abc" 3)` throws at that index. A computed argument may
 throw before the call, so Typespec skips this check for such arguments.
 
+For literal lookups, `(nth [] 0)` throws `IndexOutOfBoundsException`,
+while `(nth [] 0 nil)`, `(nth nil 0)` and `(get [] 0)` return nil.
+Typespec checks the exception class in a direct `thrown?` assertion and
+recognizes a matching test-only catch. A rethrow keeps the diagnostic.
+
 A standalone `for` in the protected body evaluates its first collection
 expression immediately. Its loop body runs later, when the sequence is read.
 For example, `(is (thrown? NullPointerException (for [x [1]] (inc nil))))`

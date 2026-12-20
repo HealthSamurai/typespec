@@ -1224,6 +1224,11 @@
                       (when (str/blank? path)
                         (throw (ex-info "--focus expects a file or directory" {::usage-error true})))
                       (recur (drop 2 args) (update opts :focus (fnil conj #{}) path) rest-args))
+          "--reason" (let [value (option-value args)]
+                       (when-not (re-matches #"[a-z]+(?:-[a-z]+)*" value)
+                         (throw (ex-info "--reason expects a diagnostic reason such as accumulator or unknown"
+                                         {::usage-error true})))
+                       (recur (drop 2 args) (update opts :diagnostic-reasons (fnil conj #{}) (keyword value)) rest-args))
           "--origin" (let [value (option-value args)
                           reason (when (re-matches #"[a-z]+(?:-[a-z]+)*" value) (keyword value))]
                       (when-not (or (= :unknown reason) (known-origin-description {:reason reason}))
@@ -1503,12 +1508,13 @@
                          (contains? targets [(path (or note-file file)) row col])))]
         (or (and unknown-origin (matches? unknown-origin)) (some matches? related))))))
 
-(defn- select-text-diagnostics [ds {:keys [errors-only codes origins focus related-sites root source-kind]}]
+(defn- select-text-diagnostics [ds {:keys [errors-only codes origins diagnostic-reasons focus related-sites root source-kind]}]
   (let [selected? (when focus (focus-filter root focus))
         related? (when related-sites (related-filter root related-sites))]
     (filterv #(and (or (not errors-only) (= :error (:severity %)))
                    (or (nil? source-kind) (= source-kind (:source-kind % :source)))
                    (or (nil? codes) (contains? codes (:code %)))
+                   (or (nil? diagnostic-reasons) (some diagnostic-reasons (:reasons %)))
                    (or (nil? origins) (contains? origins (:reason (diagnostic-unknown-origin %))))
                    (or (nil? selected?) (selected? (:file %)))
                    (or (nil? related?) (related? %)))
@@ -1566,7 +1572,7 @@
                        (and (:audit-ignores opts) audit)
                        (assoc-in [:runs 0 :properties :ignore-audit] (ignore-audit->json audit))))
       :else
-      (let [filtered? (or (:source-kind opts) (:errors-only opts) (:codes opts) (:origins opts) (:focus opts) (:related-sites opts))
+      (let [filtered? (or (:source-kind opts) (:errors-only opts) (:codes opts) (:diagnostic-reasons opts) (:origins opts) (:focus opts) (:related-sites opts))
             selected (if filtered? (select-text-diagnostics ds (assoc opts :root root)) ds)]
         (when filtered?
           (println (format "Matched %d of %d diagnostic(s). Totals and exit status cover the full check."
@@ -2006,7 +2012,7 @@
   (when (and (:extended-diagnostics opts) (not= "check" cmd))
     (throw (ex-info "--extended-diagnostics is supported by check" {::usage-error true})))
   (doseq [[key flag] [[:summary "--summary"] [:source-kind "--source-kind"] [:errors-only "--errors-only"] [:codes "--code"] [:origins "--origin"]
-                      [:focus "--focus"] [:related-sites "--related"]]
+                      [:diagnostic-reasons "--reason"] [:focus "--focus"] [:related-sites "--related"]]
           :when (get opts key)]
     (when-not (= "check" cmd)
       (throw (ex-info (str flag " is supported by check") {::usage-error true})))
@@ -2116,8 +2122,8 @@
       (throw (ex-info (str "unknown command " cmd) {::usage-error true})))))
 
 (defn- print-usage []
-  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--extended-diagnostics] [--errors-only] [--source-kind source|test] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings] [--audit-ignores]")
-  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--extended-diagnostics] [--errors-only] [--source-kind source|test] [--code CODE] [--origin REASON] [--focus PATH] [--related FILE:LINE:COLUMN] [--root dir]")
+  (println "usage: typespec check [paths] [--json|--sarif|--summary] [--extended-diagnostics] [--errors-only] [--source-kind source|test] [--code CODE] [--reason REASON] [--origin ORIGIN] [--focus PATH] [--related FILE:LINE:COLUMN] [--require-sources] [--require-complete-sources] [--strict] [--strict-nil] [--incremental|--no-incremental] [--effects] [--root dir] [--config file] [--show-suppressed-warnings] [--audit-ignores]")
+  (println "       typespec check <file.clj|file.cljc> [paths] --stdin [--json|--sarif|--summary] [--extended-diagnostics] [--errors-only] [--source-kind source|test] [--code CODE] [--reason REASON] [--origin ORIGIN] [--focus PATH] [--related FILE:LINE:COLUMN] [--root dir]")
   (println "       typespec watch [paths] [--json] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec serve [paths] [--incremental|--no-incremental] [--root dir]")
   (println "       typespec lsp [paths] [--root dir]")

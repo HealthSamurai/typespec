@@ -747,6 +747,13 @@ appears once even if several notes match. Combine with `--focus src/client`
 to see only callers in that directory. Local paths resolve from the project
 root. A `classpath:` resource matches its exact reported name.
 
+`--reason REASON` selects a diagnostic when its `reasons` includes the
+exact label. For example, `--reason accumulator` selects warnings about
+unchecked accumulators. Use `--reason integer-range --reason string-length`
+to include either reason. A well-formed label absent from the report
+matches zero diagnostics. Combine `--reason unknown --origin missing-extern`
+to narrow compatibility gaps to those attributed to undeclared external calls.
+
 For `TSP210-01`, `--origin REASON` selects an exact `unknown-origin.reason`.
 For example, `--origin missing-extern --origin missing-extern-var` selects
 external calls and Var reads without declarations. Use `--origin unknown`

@@ -183,7 +183,16 @@ java -jar typespec.jar check --root path/to/project src --summary
 ./typespec check --root path/to/project src --related src/app/patients.clj:12:9
 ```
 
-Для `TSP210-01` флаг `--origin` выбирает одну причину. Используйте
+Флаг `--reason accumulator` выбирает сообщения о непроверенном типе
+аккумулятора. Например, так можно найти проблемные вызовы `reduce` и
+`reduce-kv`. Повторите флаг для выбора нескольких причин. Имена причин
+можно посмотреть в поле `reasons` диагностики в полном JSON-отчёте.
+
+```sh
+./typespec check --root path/to/project src --reason accumulator --summary
+```
+
+Для `TSP210-01` флаг `--origin` выбирает источник неизвестного типа. Используйте
 `--origin unknown`, чтобы увидеть случаи без установленного источника.
 Добавьте `--summary`, чтобы найти повторные обращения к одному локальному
 значению. Координаты из общего примечания можно передать в `--related`.

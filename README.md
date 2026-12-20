@@ -225,6 +225,10 @@ copy its location from the summary. This includes callers in other files.
 ./typespec check --root path/to/project src --related src/app/patients.clj:12:9
 ```
 
+Use `--reason accumulator` to find reducers whose accumulator type the
+checker could not establish. Repeat `--reason` to match any listed reason.
+The complete JSON report lists these labels under `reasons` on each diagnostic.
+
 For `TSP210-01`, use `--origin` to focus on one cause. Try `--origin unknown`
 for cases with no reliable source. Add `--summary` to find repeated uses
 of the same local value and pass its location to `--related`.

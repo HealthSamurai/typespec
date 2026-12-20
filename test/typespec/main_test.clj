@@ -291,6 +291,17 @@
         (is (str/includes? text "2 error(s), 1 warning(s)."))
         (is (str/includes? text "Sources complete. Found 1, read 1."))
         (is (not (re-find #"Unknown types|by code|TSP" text))))
+      (let [source (str invalid "\n(defn total [f xs] (reduce f 0 xs))")
+            [status text] (run source "--reason" "accumulator")
+            [_ combined] (run source "--summary" "--reason" "unknown" "--reason" "accumulator")
+            [_ filtered] (run source "--reason" "unknown" "--origin" "untyped-parameter")]
+        (is (= 1 status))
+        (is (str/includes? text "Matched 1 of 4") text)
+        (is (str/includes? text "reduce accumulator is not checked"))
+        (is (not (str/includes? text "TSP2345")))
+        (is (str/includes? combined "Matched 2 of 4") combined)
+        (is (str/includes? filtered "Matched 1 of 4"))
+        (is (str/includes? filtered "parameter x has no type")))
       (let [[status text] (run valid "--origin" "untyped-parameter")]
         (is (= 0 status))
         (is (str/includes? text "Matched 1 of 1"))
@@ -316,6 +327,8 @@
 (deftest diagnostic-selection-requires-valid-codes-and-check-text-output
   (doseq [args [["--code"] ["--code" "--summary"] ["--code" "TSP"] ["--code" "TSP210-01x"]]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--code" (#'main/parse-args args))))
+  (doseq [args [["--reason"] ["--reason" "--summary"] ["--reason" ":unknown"] ["--reason" "a/b"]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--reason" (#'main/parse-args args))))
   (doseq [args [["--origin"] ["--origin" "--summary"] ["--origin" "untyped-param"] ["--origin" ":unknown"]]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--origin" (#'main/parse-args args))))
   (doseq [args [["--focus"] ["--focus" "--summary"] ["--focus" " "]]]
@@ -324,10 +337,10 @@
                 ["--related" "a.clj:0:1"] ["--related" "a.clj:1:0"] ["--related" "a.clj:1:-2"]
                 ["--related" "a.clj:1:999999999999999999999"]]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--related" (#'main/parse-args args))))
-  (doseq [flags [["--errors-only"] ["--code" "TSP2345"] ["--origin" "missing-extern"] ["--focus" "src"]
+  (doseq [flags [["--errors-only"] ["--reason" "accumulator"] ["--code" "TSP2345"] ["--origin" "missing-extern"] ["--focus" "src"]
                  ["--related" "a.clj:1:2"]]
           [cmd format] [["coverage" {}] ["check" {:json true}] ["check" {:sarif true}]]]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code|--origin|--focus|--related"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--errors-only|--code|--origin|--reason|--focus|--related"
                           (#'main/dispatch-command (merge (first (#'main/parse-args flags)) format) cmd [])))))
 
 (deftest check-summary-rejects-conflicting-output-modes

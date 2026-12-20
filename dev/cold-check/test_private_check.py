@@ -14,11 +14,13 @@ class SavedReportTest(unittest.TestCase):
             issue, dict(issue, reasons=["secret"]), dict(issue, reasons=["optional-key"] * 2),
             dict(issue, reasons=["parse-failure"]), dict(issue, reasons=["missing-extern"]),
             dict(issue, reasons=["exception-message"]), dict(issue, reasons=["search-miss"]),
+            dict(issue, reasons=["untyped-parameter"]), dict(issue, reasons=["keyword-conversion"]),
             dict(issue, reasons=["optional-key", "parse-failure"]),
             dict(issue, code="TSP2345", reasons=["parse-failure"])]})
         self.assertEqual(summary["nullable_by_reason"],
                          {"unclassified": 3, "optional-key": 1, "parse-failure": 1, "missing-extern": 1,
-                          "exception-message": 1, "search-miss": 1})
+                          "exception-message": 1, "search-miss": 1,
+                          "untyped-parameter": 1, "keyword-conversion": 1})
         self.assertNotIn("secret", json.dumps(summary))
 
     def test_legacy_report_counts_distinct_sites_and_filters_names(self):

@@ -14107,11 +14107,26 @@
       (and (= :lit (:t member)) (or (string? value) (ident? value))) (t/lit (name value))
       (::t/nonempty-name? member) (length/with-bounds (t/prim :string) 1 nil))))
 
+(defn- keyword-call-result [ctx inputs fallback]
+  (let [result (named-constructor-result ctx inputs fallback :keyword keyword keyword-member-result)
+        input (first inputs)]
+    (if (and (= 1 (count inputs)) (t/nilable? (:env ctx) result))
+      (let [origin (when (= :unknown (:t input)) (t/unknown-source input))
+            message (case (:reason origin)
+                      :untyped-parameter "parameter has no declared input type for keyword"
+                      :missing-extern "external call has no declared return type for keyword"
+                      nil)]
+        (if (and message (:pos origin))
+          (vary-meta result assoc ::t/nil-reason (:reason origin)
+                     ::nil-note (assoc (select-keys origin [:file :pos]) :message message))
+          (vary-meta result assoc ::t/nil-reason :keyword-conversion)))
+      result)))
+
 (defn- naming-call-result [ctx operator inputs fallback]
   (case operator
     clojure.core/name (refine-unary-result ctx (first inputs) fallback name-member-result)
     clojure.core/namespace (refine-unary-result ctx (first inputs) fallback namespace-member-result)
-    clojure.core/keyword (named-constructor-result ctx inputs fallback :keyword keyword keyword-member-result)
+    clojure.core/keyword (keyword-call-result ctx inputs fallback)
     clojure.core/symbol (named-constructor-result ctx inputs fallback :symbol symbol symbol-member-result)))
 
 (defmethod special 'do [ctx node _]

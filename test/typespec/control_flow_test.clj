@@ -3269,3 +3269,20 @@
       (let [fixed (edits/apply-edits source (:edits fix))]
         (is (.contains ^String fixed "(inc (if (clojure.core/nil? n) 3 n))"))
         (is (= [3 4 5 6] (mapv (comp :row :pos) (issues fixed))))))))
+
+(deftest keyword-nil-reasons-distinguish-untyped-inputs-from-known-values
+  (let [r (checked "(ns flow (:require [external.lib :as ext]))
+(defn direct [x] (name (keyword x)))
+(defn saved [x] (let [k (keyword x)] (name k)))
+(defn missing [] (name (keyword (ext/load-name))))
+(defn explicit {:t/sig '[(s/nilable string?) :-> any?]} [x] (name (keyword x)))
+(defn bad [] (name (keyword 12)))
+(defn shadow [x] (let [keyword (fn [_] (when x :ok))] (name (keyword x))))
+(defn safe [x] (when (string? x) (name (keyword x))))")
+        ds (filterv #(= "TSP2531" (:code %)) (:diagnostics r))]
+    (is (= [2 3 4 5 6 7] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [#{:untyped-parameter} #{:untyped-parameter} #{:missing-extern}
+            #{:keyword-conversion} #{:keyword-conversion} nil]
+           (mapv :reasons ds)))
+    (is (= [2 3 4] (mapv #(get-in % [:related 0 :pos :row]) (take 3 ds))))
+    (is (= 15 (get-in ds [0 :related 0 :pos :col])))))

@@ -787,7 +787,12 @@ Use `--code TSP2531 --reason parse-failure` for nullable results of
 `parse-long`, `parse-double`, `parse-boolean` and `parse-uuid`. With the same
 code, `--reason optional-key` identifies optional Malli fields and
 `--reason missing-extern` identifies a nullable `class` result whose input
-comes from an undeclared external call.
+comes from an undeclared external call. For a nullable one-argument
+`keyword` conversion, `--reason untyped-parameter` points to a parameter
+without an annotation and `--reason missing-extern` points to an external
+call without a contract. Other nullable conversions use
+`--reason keyword-conversion`. A string, symbol or keyword input always
+produces a keyword.
 
 `--reason search-miss` selects potentially missing indices from
 `clojure.string/index-of` and `last-index-of`. A successful search from

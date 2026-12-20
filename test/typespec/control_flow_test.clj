@@ -3105,3 +3105,37 @@
         issues (filterv #(= "TSP420-06" (:code %)) (:diagnostics result))]
     (is (= [6 7 11] (mapv (comp :row :pos) issues)) (pr-str issues))
     (is (= [2 2 2] (mapv #(get-in % [:related 0 :pos :row]) issues)))))
+
+(deftest local-vars-shadow-outer-bindings-in-initializers-and-body
+  (let [result (checked "(ns flow)
+(let [x 1]
+  (with-local-vars [x 2 y (inc x)]
+    (inc x)
+    (var-get x)
+    (var-set y 4)
+    @x)
+  (inc x))
+(with-local-vars [a 1 b 2] (inc b))
+(let [x :outer] (with-local-vars [x 1] (var-get x)))")
+        issues (filterv #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [[3 "TSP2345"] [4 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues))
+    (is (every? #(re-find #"clojure.lang.Var" (:message %)) issues)))
+  (is (= [true 2 4] (with-local-vars [x 2] [(var? x) (var-get x) (var-set x 4)]))))
+
+(deftest binding-forms-check-pairs-before-dropping-incomplete-entries
+  (let [r (checked "(ns flow)
+(let [x 1 y] x)
+(loop [x] 1)
+(let (x 1) x)
+(binding [*print-length*] 1)
+(with-local-vars [x] x)
+(loop () :ok)
+(let [] :ok)
+(binding [] :ok)
+(loop [] :ok)
+(let [binding identity] (binding [1]))
+(defn invalid [x] (binding [*print-length* (recur x)] 1))")]
+    (is (= [[2 "TSP113-01"] [3 "TSP113-01"] [4 "TSP113-01"]
+            [5 "TSP113-01"] [6 "TSP113-01"] [7 "TSP113-01"] [12 "TSP420-02"]]
+           (mapv (juxt (comp :row :pos) :code) (:diagnostics r))) (pr-str (:diagnostics r)))))

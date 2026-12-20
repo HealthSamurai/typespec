@@ -14737,10 +14737,19 @@
                  (= [(:val flag)] (mapv :val (args-of read-flag))))
         (get-in bound [:binding-ids (:val flag)])))))
 
+(defn- check-binding-pairs! [ctx node bindings]
+  (when-not (:quiet ctx)
+    (cond
+      (not= :vector (:op bindings))
+      (report! ctx (or bindings node) "TSP113-01" "expected a vector of bindings and initializers")
+      (odd? (count (:children bindings)))
+      (report! ctx (last (:children bindings)) "TSP113-01" "binding is missing its initializer"))))
+
 (defmethod special 'let [ctx node _]
   (let [expected (::callback-result ctx)
         ctx (dissoc ctx ::callback-result)
         [bindings & body] (args-of node)
+        _ (check-binding-pairs! ctx node bindings)
         pending (volatile! [])
         transducers (volatile! [])
         reflection-bindings (not-empty (read-only-reflection-bindings ctx bindings body))
@@ -14890,6 +14899,7 @@
 
 (defmethod special 'loop [ctx node _]
   (let [[bindings & body] (args-of node)
+        _ (check-binding-pairs! ctx node bindings)
         pairs (vec (partition 2 (:children bindings)))
         scope (dissoc ctx ::binding-stop)
         bind-local (fn [c p ty compiler-class]
@@ -16092,14 +16102,27 @@
             (run! #(infer ctx %) (take-nth 2 (rest forms))))
           (infer-body ctx body)))))
 
+(defn- bind-local-vars [ctx pairs]
+  ;; The macro creates all the Vars before evaluating any initializer.
+  ;; The value inside each Var can change through var-set.
+  (let [ty (t/class-type "clojure.lang.Var")]
+    (reduce (fn [scope [target]]
+              (if (and (= :sym (:op target)) (simple-symbol? (:val target)))
+                (do (record! scope target ty)
+                    (bind scope (:val target) ty :declaration target :compiler-class "clojure.lang.Var"))
+                scope))
+            ctx pairs)))
+
 (doseq [h '[binding with-redefs with-local-vars]]
   (defmethod special h [ctx node _]
     (let [[bindings & body] (args-of node)
+          _ (when-not (= 'with-redefs h) (check-binding-pairs! ctx node bindings))
           pairs (partition 2 (:children bindings))
           _ (when (= 'binding h)
               (doseq [[target] pairs] (check-dynamic-binding! ctx target true)))
-          inputs (mapv #(infer ctx (second %)) pairs)
-          bound (reduce note-binding-stop (dissoc ctx ::binding-stop) inputs)
+          scope (if (= 'with-local-vars h) (bind-local-vars ctx pairs) ctx)
+          inputs (mapv #(infer (non-tail scope) (second %)) pairs)
+          bound (reduce note-binding-stop (dissoc scope ::binding-stop) inputs)
           analysis (if (= 'with-redefs h)
                      (thunk-body (assoc bound :guards-disabled? true))
                      (try-boundary bound))]

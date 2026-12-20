@@ -1354,7 +1354,7 @@
 (.filter (java.util.Optional/of \"ready\") (fn [_] nil))
 (.map (java.util.Optional/empty) nil)")
         issues (remove #(= "TSP7023" (:code %)) (:diagnostics result))]
-    (is (= ["5" "true" "[:string {:min 5, :max 5}]" ":fallback" ":present" "true" "true"]
+    (is (= ["5" "true" "\"ready\"" ":fallback" ":present" "true" "true"]
            (mapv #(main/type-at result "interop.clj" % 1) [2 3 4 6 7 9 10])))
     (is (= [[8 "TSP2531"] [11 "TSP2345"] [12 "TSP2531"]]
            (mapv (juxt (comp :row :pos) :code) issues))

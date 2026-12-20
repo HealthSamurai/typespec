@@ -2835,7 +2835,7 @@ api/delayed")
 (let [__threaded \"abc\" __threaded_0 \"def\"]
   (->> 1 (subs (str (subs __threaded 0) (subs __threaded_0 0)))))
 (->> \"bad\" (subs (__threaded)))")]
-    (is (= ["string?" "[:string {:min 5, :max 5}]"]
+    (is (= ["string?" "\"bcdef\""]
            (mapv #(main/type-at r "app.clj" % 1) [6 7])))
     (is (= [[9 "TSP2345"]]
            (mapv (juxt (comp :row :pos) :code) (:diagnostics r)))

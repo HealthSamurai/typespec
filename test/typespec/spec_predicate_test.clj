@@ -28,7 +28,7 @@
 (s/valid? (s/spec string? :gen (fn [] nil)) 42)"))))
 
 (deftest predicate-specs-refine-through-functions-and-filters
-  (is (= [[] ["t/unknown" "\"a\"" "(t/or [:string {:min 1, :max 1}] 2)" "\"a\"" ":ok" "t/unknown" "boolean?"]]
+  (is (= [[] ["t/unknown" "\"a\"" "#{\"a\" 2}" "\"a\"" ":ok" "t/unknown" "boolean?"]]
          (predicate-results "(defn word? [x] (s/valid? string? x))
 (first (filter word? [1 \"a\"]))
 (let [x (if (rand-nth [true false]) 1 \"a\")] (if (word? x) (subs x 0) (inc x)))
@@ -38,7 +38,7 @@
 (custom? int? 1)"))))
 
 (deftest named-predicate-specs-refine-both-branches-through-guards
-  (is (= [[] ["t/unknown" "t/unknown" "\"a\"" "\"a\"" "(t/or [:string {:min 1, :max 1}] 2)"]]
+  (is (= [[] ["t/unknown" "t/unknown" "\"a\"" "\"a\"" "#{\"a\" 2}"]]
          (predicate-results "(s/def ::word string?)
 (defn word? [x] (s/valid? ::word x))
 (first (filter word? [1 \"a\"]))
@@ -103,7 +103,7 @@
 (deftest saved-validation-preserves-arity-and-narrows-branches
   (is (= [[[9 "TSP2554"] [10 "TSP2554"]]
           ["t/unknown" "t/unknown" "false" "\"ok\"" "t/unknown" "false" "true" "boolean?"
-           "boolean?" "false" "false" "2" "(t/or [:string {:min 1, :max 1}] 2)"]]
+           "boolean?" "false" "false" "2" "#{\"a\" 2}"]]
          (predicate-results "(s/def ::word string?)
 (def word? (partial s/valid? ::word))
 (word? 1)
@@ -119,7 +119,7 @@
 (let [f (partial s/valid? string?) x (rand-nth [1 \"a\"])] (if (f x) (subs x 0) (inc x)))"))))
 
 (deftest partial-validation-composes-with-boolean-functions
-  (is (= [[] ["t/unknown" "false" "1" "(t/or [:string {:min 1, :max 1}] 2)" "1" "1" "1" "false"]]
+  (is (= [[] ["t/unknown" "false" "1" "#{\"a\" 2}" "1" "1" "1" "false"]]
          (predicate-results "(def positive? (partial s/valid? (s/and int? pos?)))
 (positive? -1)
 (first (filter positive? [-2 1]))
@@ -209,7 +209,7 @@
 (deftest valid-refines-both-branches-for-core-predicates
   (is (= [[[12 "TSP2554"]]
           ["false" "true" "true" "false" "true" "true" "false" "t/unknown" "t/unknown"
-           "(t/or [:string {:min 3, :max 3}] 2)" "boolean?"]]
+           "#{\"yes\" 2}" "boolean?"]]
          (predicate-results "(s/valid? string? 1)
 (s/valid? string? \"ok\")
 (s/valid? int? 1)
@@ -581,7 +581,7 @@
 
 (deftest map-of-checks-every-entry-and-preserves-known-keys
   (is (= [[] ["t/unknown" "true" "false" "false" "false" "false" "{:a \"ok\"}"
-              "[:string {:min 2, :max 2}]" "{:a (s/tuple :num 1), :b (s/tuple :text \"hey\")}"
+              "\"ok\"" "{:a (s/tuple :num 1), :b (s/tuple :text \"hey\")}"
               "2" "false" "false"]]
          (predicate-results "(s/def ::labels (s/map-of keyword? string? :min-count 1))
 (s/valid? ::labels {:a \"ok\"})

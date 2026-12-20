@@ -2417,3 +2417,29 @@
   (is (thrown? StringIndexOutOfBoundsException (subs "abc" 2 1)))
   (is (thrown? ArithmeticException (subs "abc" 4294967296)))
   (is (= "😀" (subs "😀" 0 2))))
+
+(deftest java-string-index-contracts
+  (let [file (parse/parse-string "java-string.clj" "(ns java-string (:require [clojure.test :as t]))
+(.substring \"abc\" 4)
+(. \"abc\" substring 2 1)
+(.subSequence \"abc\" -1 3)
+(.charAt \"abc\" 3)
+(.charAt \"abc\" -1)
+(.substring \"abc\" 3)
+(.subSequence \"abc\" 1 3)
+(.charAt \"abc\" 2)
+(subs \"abc\" 1 2)
+(.substring (StringBuilder. \"abc\") 1)
+(t/deftest negative
+  (t/is (thrown? StringIndexOutOfBoundsException (.charAt \"\" 0)))
+  (t/is (thrown? IndexOutOfBoundsException (.substring \"a\" 2)))
+  (t/is (thrown? ArithmeticException (.subSequence \"a\" 1 0))))
+(.charAt \"😀\" 1)
+(.substring \"😀\" 1)
+(.substring \"😀\" 0 2)")
+        result (check/check-files [file] {})
+        ds (filterv #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [2 3 4 5 6 15] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (every? #(= "TSP330-02" (:code %)) ds))
+    (is (= ["\"\"" "\"bc\"" "char" "\"b\"" "\"😀\""]
+           (mapv #(main/type-at result "java-string.clj" % 1) [7 8 9 10 18])))))

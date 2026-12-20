@@ -256,6 +256,10 @@ index, an end before the start, an index beyond the maximum string length,
 or an index outside the JVM `int` range. Offsets count UTF-16 code units.
 For example, `(subs "😀" 2)` returns the empty string and `(subs "😀" 3)`
 always throws. An index that works for some permitted lengths stays unflagged.
+The same bounds checks apply to Java String methods `.substring` and
+`.subSequence`. For `.charAt` the index must be strictly below the length.
+When the string and offsets are known, Typespec can infer the exact slice.
+For example, `(subs "id:42" 3)` has type `"42"`.
 
 Both branches of `(if (zero? n) ... ...)` require a non-nil `n`, since
 `zero?` throws on nil. The same applies to `pos?`, `neg?` and the local

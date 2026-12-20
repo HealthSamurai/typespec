@@ -2118,7 +2118,7 @@
 (defn opaque [xf xs] (sequence xf xs))")
         result (check/check-files [source] {})
         diagnostics (:diagnostics result)]
-    (is (= ["2" ":b" "0" "[:string {:min 2, :max 2}]" "1" "0" "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
+    (is (= ["2" ":b" "0" "\"ne\"" "1" "0" "(s/coll-of int? :kind seq? :min-count 2 :max-count 2)"
             "t/never" "t/never" "t/never" "t/never"]
            (mapv #(main/type-at result "sequences.clj" % 1) (range 2 13))))
     (is (= [[13 "TSP2554"] [14 "TSP2345"] [15 "TSP2345"] [16 "TSP2345"] [17 "TSP210-01"]]

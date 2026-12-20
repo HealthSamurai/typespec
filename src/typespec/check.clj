@@ -12903,6 +12903,59 @@
 
 (declare ^:private check-string-format-array!)
 
+(defn- substring-index [ctx type]
+  (if (and (= :lit (:t type)) (number? (:val type)))
+    (if-some [n (checked-int-index (:val type))] [n n] :overflow)
+    (when-let [[lo hi :as bounds] (fixed-integer-bounds ctx type)]
+      (cond
+        (or (> lo Integer/MAX_VALUE) (< hi Integer/MIN_VALUE)) :overflow
+        (<= Integer/MIN_VALUE lo hi Integer/MAX_VALUE) bounds))))
+
+(defn- exact-slice [source start end]
+  (when-let [size (literal-string-size source)]
+    (let [^String text (:val source)
+          split? (fn [i] (and (< 0 i size)
+                              (Character/isHighSurrogate (.charAt text (dec i)))
+                              (Character/isLowSurrogate (.charAt text i))))]
+      (when (and (<= 0 start end size) (<= (- end start) 4096)
+                 (not (split? start)) (not (split? end)))
+        (vary-meta (t/lit (subs text start end)) assoc ::bounded-str true)))))
+
+(defn- substring-result [ctx node label nodes [source start end :as inputs] result]
+  (let [a (substring-index ctx start)
+        b (when end (substring-index ctx end))
+        [start-min start-max] (when (vector? a) a)
+        [end-min end-max] (when (vector? b) b)
+        [shortest longest] (string-argument-bounds ctx source)
+        fail (fn [index kind message]
+               (when-not (identical? node (get ctx kind))
+                 (report! ctx (nth nodes (dec index)) "TSP330-02" (str label " " message)))
+               t/never)]
+    (cond
+      (and (not= label "subs") (or (= :overflow a) (= :overflow b))) result
+      (= :overflow a) (fail 1 ::expected-subs-overflow "start cannot be represented as a JVM int")
+      (= :overflow b) (fail 2 ::expected-subs-overflow "end cannot be represented as a JVM int")
+      (and start-max (neg? start-max)) (fail 1 ::expected-subs-bounds "start is negative")
+      (and (= "String.charAt" label) longest start-min (>= start-min longest))
+      (fail 1 ::expected-subs-bounds (str "index must be less than the string length (at most " longest ")"))
+      (= "String.charAt" label) result
+      (and end-max (neg? end-max)) (fail 2 ::expected-subs-bounds "end is negative")
+      (and start-min end-max (> start-min end-max))
+      (fail 2 ::expected-subs-bounds "end is before the start")
+      (and longest start-min (> start-min longest))
+      (fail 1 ::expected-subs-bounds (str "start exceeds the maximum string length " longest))
+      (and longest end-min (> end-min longest))
+      (fail 2 ::expected-subs-bounds (str "end exceeds the maximum string length " longest))
+      :else
+      (let [[lo hi] (if end [end-min end-max] [shortest longest])]
+        (if (and start-min lo hi (<= 0 start-min) (<= 0 lo) (<= start-min hi))
+          (t/with-assumption
+           (or (when (and (= start-min start-max) (= lo hi))
+                 (exact-slice source start-min lo))
+               (length/with-bounds result (max 0 (- lo start-max)) (- hi start-min)))
+           (or (t/assumption result) (some t/assumption inputs)))
+          result)))))
+
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class argument-types unresolved-instance]}]]
   (let [member (when receiver (t/remove-nil (:env ctx) receiver))
@@ -13101,7 +13154,18 @@
                 index-check? (apply t/union rets)
                 (next rets) (unknown-at ctx member-node t/unknown :ambiguous-java-return (str cname "." mname))
                 :else t/unknown))))]
-    (if (some #(= :never (:t %)) (cons receiver arg-types)) t/never result)))
+    (cond
+      (some #(= :never (:t %)) (cons receiver arg-types)) t/never
+      (and (not static?) (= "java.lang.String" cname)
+           (case mname
+             "charAt" (= 1 (count arg-types))
+             "substring" (#{1 2} (count arg-types))
+             "subSequence" (= 2 (count arg-types))
+             false)
+           (not (#{:unknown :never} (:t result)))
+           (not-any? #(t/nilable? (:env ctx) %) (cons receiver arg-types)))
+      (substring-result ctx node label arg-nodes (cons receiver arg-types) result)
+      :else result)))
 
 (defn- immediate-map-content [candidates args]
   (let [source (first args)]
@@ -14400,48 +14464,12 @@
   (let [[inputs result] (core-call-result ctx node)]
     (checked-format-result ctx node (args-of node) inputs result)))
 
-(defn- substring-index [ctx type]
-  (if (and (= :lit (:t type)) (number? (:val type)))
-    (if-some [n (checked-int-index (:val type))] [n n] :overflow)
-    (when-let [[lo hi :as bounds] (fixed-integer-bounds ctx type)]
-      (cond
-        (or (> lo Integer/MAX_VALUE) (< hi Integer/MIN_VALUE)) :overflow
-        (<= Integer/MIN_VALUE lo hi Integer/MAX_VALUE) bounds))))
-
-(defn- substring-result [ctx node [source start end :as inputs] result]
-  (let [a (substring-index ctx start)
-        b (when end (substring-index ctx end))
-        [start-min start-max] (when (vector? a) a)
-        [end-min end-max] (when (vector? b) b)
-        [shortest longest] (string-argument-bounds ctx source)
-        fail (fn [index kind message]
-               (when-not (identical? node (get ctx kind))
-                 (report! ctx (nth (args-of node) index) "TSP330-02" (str "subs " message)))
-               t/never)]
-    (cond
-      (= :overflow a) (fail 1 ::expected-subs-overflow "start cannot be represented as a JVM int")
-      (= :overflow b) (fail 2 ::expected-subs-overflow "end cannot be represented as a JVM int")
-      (and start-max (neg? start-max)) (fail 1 ::expected-subs-bounds "start is negative")
-      (and end-max (neg? end-max)) (fail 2 ::expected-subs-bounds "end is negative")
-      (and start-min end-max (> start-min end-max))
-      (fail 2 ::expected-subs-bounds "end is before the start")
-      (and longest start-min (> start-min longest))
-      (fail 1 ::expected-subs-bounds (str "start exceeds the maximum string length " longest))
-      (and longest end-min (> end-min longest))
-      (fail 2 ::expected-subs-bounds (str "end exceeds the maximum string length " longest))
-      :else
-      (let [[lo hi] (if end [end-min end-max] [shortest longest])]
-        (if (and start-min lo hi (<= 0 start-min) (<= 0 lo) (<= start-min hi))
-          (t/with-assumption (length/with-bounds result (max 0 (- lo start-max)) (- hi start-min))
-                             (or (t/assumption result) (some t/assumption inputs)))
-          result)))))
-
 (defmethod special 'subs [ctx node _]
   (let [[inputs result] (core-call-result ctx node)]
     (if (and (= :string (:name result)) (#{2 3} (count inputs))
              (not (some #(or (= t/never %) (t/nilable? (:env ctx) %)) inputs))
              (stable-collection-callable? ctx 'clojure.core/subs))
-      (substring-result ctx node inputs result)
+      (substring-result ctx node "subs" (rest (args-of node)) inputs result)
       result)))
 
 (doseq [head '[sync dosync]]

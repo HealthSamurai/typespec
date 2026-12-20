@@ -122,7 +122,7 @@
 (counted? (transient #{}))")]
     (is (empty? (codes r)) (pr-str (:diagnostics r)))
     (is (= ["nil?" "false" "true" "false" "true" "true" "true" "true" "false"
-            "(t/or [:string {:min 3, :max 3}] 2)" "2" "false" "false" "true"]
+            "#{\"abc\" 2}" "2" "false" "false" "true"]
            (mapv #(at r %) (range 2 16))))))
 
 (deftest map-entry-sequences-retain-counting-behavior
@@ -184,7 +184,7 @@
 (sorted? (set (sorted-set 2)))
 (sorted? (empty (sorted-map :x 1)))")]
     (is (empty? (codes r)) (pr-str (:diagnostics r)))
-    (is (= ["#{:a 2}" "(t/or 2 [:string {:min 1, :max 1}])" "true" "false"]
+    (is (= ["#{:a 2}" "#{2 \"a\"}" "true" "false"]
            (mapv #(at r %) (range 2 6))))
     (is (= ["false" "true" "true" "true" "false" "true" "true" "true" "false" "true"]
            (mapv #(at r %) (range 6 16))))

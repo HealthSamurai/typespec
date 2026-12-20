@@ -2207,3 +2207,17 @@
         issues (:diagnostics (check/check-files [file] {:strict-nil true}))]
     (is (= [[4 "TSP2531"]] (mapv (juxt (comp :row :pos) :code) issues)))
     (is (nil? (:related (first issues))))))
+
+(deftest terminal-summarizes-long-optional-key-lists-only
+  (let [keys (str/join " " (map #(str ":column-" %) (range 100)))
+        schema (str "(s/keys :req [:id] :opt [" keys "])")
+        message (str "compatibility not checked: " schema " to " schema " (unknown)")
+        d {:id "stable" :file "a.clj" :code "TSP210-01" :severity :warning :message message
+           :pos {:row 1 :col 2 :end-row 1 :end-col 3}}
+        text (main/format-diagnostic d)]
+    (is (= 2 (count (re-seq #":req \[:id\] :opt \[:column-0 :column-1 :column-2 … \+97\]" text))))
+    (is (str/ends-with? text " (unknown)  [warning]"))
+    (is (= {:id "stable" :message message} (select-keys (main/diag->json d) [:id :message])))
+    (doseq [m [(pr-str schema) (str ":opt [" keys "]") "(s/keys :opt [:a :b])"
+               (str "(s/keys :req [" keys "])")]]
+      (is (str/includes? (main/format-diag (assoc d :message m)) m)))))

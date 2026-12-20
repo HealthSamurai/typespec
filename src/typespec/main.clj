@@ -910,8 +910,22 @@
             {:diagnostics [(externs/diagnostic (if file (relative file) "typespec.edn")
                                                (or code "TSP710-04") (ex-message error) pos)]}))))))
 
+(defn- terminal-message [message]
+  ;; Leave machine formats, diagnostic IDs and baselines lossless. Skip
+  ;; quoted literals and keep required keys, surrounding types and reasons.
+  (if (< (count message) 240)
+    message
+    (str/replace message #"\"(?:[^\"\\]++|\\.)*+\"|(\(s/keys(?: :req \[[^\[\]\"\n]*+\])? :opt \[)(:[^\[\]\"\n]{160,}+)\]"
+                 (fn [[whole prefix fields]]
+                   (if fields
+                     (let [names (str/split fields #" ")]
+                       (if (and (> (count names) 4) (every? #(str/starts-with? % ":") names))
+                         (str prefix (str/join " " (take 3 names)) " … +" (- (count names) 3) "]")
+                         whole))
+                     whole)))))
+
 (defn format-diag [d]
-  (format "%s:%d:%d  %s  %s%s" (:file d) (:row (:pos d)) (:col (:pos d)) (:code d) (:message d)
+  (format "%s:%d:%d  %s  %s%s" (:file d) (:row (:pos d)) (:col (:pos d)) (:code d) (terminal-message (:message d))
           (str (when (some? (:schema-pointer d)) (str " (JSON pointer #" (:schema-pointer d) ")"))
                (when (= :warning (:severity d)) "  [warning]")
                (when (= :test (:source-kind d)) "  [test]"))))

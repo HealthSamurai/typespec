@@ -363,6 +363,10 @@ clojure -M:check coverage --root demo --trust
 clojure -M:test                           # compares the output with the expected files
 ```
 
+Terminal output shortens long optional key lists in `s/keys`. For example,
+`… +106` means another 106 keys are available in the full message via
+`--json`. Required keys are always shown in full.
+
 The [demo](demo/README.md) lists every mistake, what it does at run time today, and what Typespec says. Eight of the 23 fail silently at run time: the code returns a wrong value and nothing is thrown.
 
 Run `clojure -M:bench` to measure checker changes on a generated 60-file

@@ -251,6 +251,12 @@ subsequent forms know that the locals `text` and `i` are non-nil.
 Typespec still reports a possibly missing index at the first call.
 If a surrounding `catch` can recover, the index may still be nil afterward.
 
+`TSP330-02` flags a `subs` range that cannot succeed. This includes a negative
+index, an end before the start, an index beyond the maximum string length,
+or an index outside the JVM `int` range. Offsets count UTF-16 code units.
+For example, `(subs "😀" 2)` returns the empty string and `(subs "😀" 3)`
+always throws. An index that works for some permitted lengths stays unflagged.
+
 Both branches of `(if (zero? n) ... ...)` require a non-nil `n`, since
 `zero?` throws on nil. The same applies to `pos?`, `neg?` and the local
 arguments of `clojure.string` searches such as `starts-with?` and `index-of`.

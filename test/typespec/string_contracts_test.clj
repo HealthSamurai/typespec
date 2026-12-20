@@ -2386,3 +2386,34 @@
     (when (.find m) (parse-long (.group other 1)))))"
         ds (:diagnostics (check/check-files [(parse/parse-string "match.clj" source)] {}))]
     (is (= [7 8 9 10 11 13] (mapv (comp :row :pos) (filter #(= "TSP2531" (:code %)) ds))) (pr-str ds))))
+
+(deftest subs-rejects-only-impossible-ranges
+  (let [file (parse/parse-string "slice.clj" "(ns slice (:require [clojure.spec.alpha :as s] [clojure.test :as t]))
+(subs \"abc\" -1)
+(subs \"abc\" 2 1)
+(subs \"abc\" 4)
+(subs \"😀\" 0 3)
+(subs \"😀\" 0 2)
+(subs \"abc\" 3 3)
+(subs \"abc\" 4294967296)
+(s/def ::small (s/and string? #(<= 1 (count %) 3)))
+(defn short {:t/sig '[::small :-> string?]} [s] (subs s 4))
+(defn possible {:t/sig '[::small :-> string?]} [s] (subs s 2))
+(defn reversed {:t/sig '[string? (s/int-in 3 6) :-> string?]} [s i] (subs s i 2))
+(let [subs (fn [_ _] :ok)] (subs \"\" 1))
+(t/deftest negative
+  (t/is (thrown? StringIndexOutOfBoundsException (subs \"\" 1)))
+  (t/is (thrown? IndexOutOfBoundsException (subs \"x\" -1)))
+  (t/is (thrown? ArithmeticException (subs \"x\" 4294967296)))
+  (try (subs \"x\" 2) (catch StringIndexOutOfBoundsException e :ok))
+  (t/is (thrown? ArithmeticException (subs \"x\" 2)))
+  (t/is (thrown? IndexOutOfBoundsException (fn [] (subs \"x\" 2)))))
+(try (subs \"x\" 2) (catch StringIndexOutOfBoundsException e :ok))")
+        result (check/check-files [file] {})
+        ds (filterv #(= :error (:severity %)) (:diagnostics result))]
+    (is (= [2 3 4 5 8 10 12 19 20 21] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (every? #(= "TSP330-02" (:code %)) ds))
+    (is (= "t/never" (main/type-at result "slice.clj" 3 1))))
+  (is (thrown? StringIndexOutOfBoundsException (subs "abc" 2 1)))
+  (is (thrown? ArithmeticException (subs "abc" 4294967296)))
+  (is (= "😀" (subs "😀" 0 2))))

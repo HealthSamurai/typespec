@@ -14400,24 +14400,48 @@
   (let [[inputs result] (core-call-result ctx node)]
     (checked-format-result ctx node (args-of node) inputs result)))
 
-(defn- substring-bounds [ctx [source start end :as inputs]]
-  (when-let [[start-min start-max] (fixed-integer-bounds ctx start)]
-    (when (<= 0 start-min start-max Integer/MAX_VALUE)
-      (when-let [[end-min end-max] (if (= 3 (count inputs))
-                                    (fixed-integer-bounds ctx end)
-                                    (string-argument-bounds ctx source))]
-        (when (and (<= 0 end-min end-max Integer/MAX_VALUE) (<= start-min end-max))
-          [(max 0 (- end-min start-max)) (- end-max start-min)])))))
+(defn- substring-index [ctx type]
+  (if (and (= :lit (:t type)) (number? (:val type)))
+    (if-some [n (checked-int-index (:val type))] [n n] :overflow)
+    (when-let [[lo hi :as bounds] (fixed-integer-bounds ctx type)]
+      (cond
+        (or (> lo Integer/MAX_VALUE) (< hi Integer/MIN_VALUE)) :overflow
+        (<= Integer/MIN_VALUE lo hi Integer/MAX_VALUE) bounds))))
+
+(defn- substring-result [ctx node [source start end :as inputs] result]
+  (let [a (substring-index ctx start)
+        b (when end (substring-index ctx end))
+        [start-min start-max] (when (vector? a) a)
+        [end-min end-max] (when (vector? b) b)
+        [shortest longest] (string-argument-bounds ctx source)
+        fail (fn [index kind message]
+               (when-not (identical? node (get ctx kind))
+                 (report! ctx (nth (args-of node) index) "TSP330-02" (str "subs " message)))
+               t/never)]
+    (cond
+      (= :overflow a) (fail 1 ::expected-subs-overflow "start cannot be represented as a JVM int")
+      (= :overflow b) (fail 2 ::expected-subs-overflow "end cannot be represented as a JVM int")
+      (and start-max (neg? start-max)) (fail 1 ::expected-subs-bounds "start is negative")
+      (and end-max (neg? end-max)) (fail 2 ::expected-subs-bounds "end is negative")
+      (and start-min end-max (> start-min end-max))
+      (fail 2 ::expected-subs-bounds "end is before the start")
+      (and longest start-min (> start-min longest))
+      (fail 1 ::expected-subs-bounds (str "start exceeds the maximum string length " longest))
+      (and longest end-min (> end-min longest))
+      (fail 2 ::expected-subs-bounds (str "end exceeds the maximum string length " longest))
+      :else
+      (let [[lo hi] (if end [end-min end-max] [shortest longest])]
+        (if (and start-min lo hi (<= 0 start-min) (<= 0 lo) (<= start-min hi))
+          (t/with-assumption (length/with-bounds result (max 0 (- lo start-max)) (- hi start-min))
+                             (or (t/assumption result) (some t/assumption inputs)))
+          result)))))
 
 (defmethod special 'subs [ctx node _]
-  (let [[inputs result] (core-call-result ctx node)
-        declaration (get-in ctx [:env :var-declarations 'clojure.core/subs])
-        bounds (when (and (= :string (:name result)) (#{2 3} (count inputs))
-                          (not (or (:root-may-change? declaration) (:root-rebound? declaration))))
-                 (substring-bounds ctx inputs))]
-    (if-let [[lower upper] bounds]
-      (t/with-assumption (length/with-bounds result lower upper)
-                         (or (t/assumption result) (some t/assumption inputs)))
+  (let [[inputs result] (core-call-result ctx node)]
+    (if (and (= :string (:name result)) (#{2 3} (count inputs))
+             (not (some #(or (= t/never %) (t/nilable? (:env ctx) %)) inputs))
+             (stable-collection-callable? ctx 'clojure.core/subs))
+      (substring-result ctx node inputs result)
       result)))
 
 (doseq [head '[sync dosync]]
@@ -14574,6 +14598,10 @@
       npe? (assoc ::expected-npe body)
       (and (not (next body)) (= "java.lang.IndexOutOfBoundsException" class-name))
       (assoc ::expected-bad-group expr)
+      (and (not (next body)) (#{"java.lang.StringIndexOutOfBoundsException" "java.lang.IndexOutOfBoundsException"} class-name))
+      (assoc ::expected-subs-bounds expr)
+      (and (not (next body)) (= "java.lang.ArithmeticException" class-name))
+      (assoc ::expected-subs-overflow expr)
       (and (not (next body)) (= "java.lang.IllegalStateException" class-name))
       (assoc ::expected-static-binding expr)
       (and invalid? (not (next body))) (assoc ::expected-bad-replacement expr)
@@ -16081,6 +16109,11 @@
                    (assoc ::expected-format-type tested)
                    (and tested (test-handles-exception? ctx catches IndexOutOfBoundsException))
                    (assoc ::expected-bad-group tested)
+                   (and tested (or (test-handles-exception? ctx catches StringIndexOutOfBoundsException)
+                                   (test-handles-exception? ctx catches IndexOutOfBoundsException)))
+                   (assoc ::expected-subs-bounds tested)
+                   (and tested (test-handles-exception? ctx catches ArithmeticException))
+                   (assoc ::expected-subs-overflow tested)
                    (and tested (test-handles-exception? ctx catches IllegalArgumentException))
                    (assoc ::expected-bad-replacement tested)
                    (and tested (test-handles-exception? ctx catches IllegalStateException))

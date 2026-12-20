@@ -1339,7 +1339,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP2531` | value may be nil |
 | `TSP2554` | wrong number of arguments. For inline callback arity errors, a note can point to the external declaration or the Malli parameter schema. A direct call to a Malli callback parameter can point to the same schema. |
 | `TSP2578` | unused `t/ignore` |
-| `TSP2678` | a `case` clause that can never match |
+| `TSP2678` | a `case` clause that can never match. A related note identifies the dispatch binding or source function when known. |
 | `TSP2741` | required key is missing |
 | `TSP2790` | two declarations of one signature disagree (`t/sig`, `s/fdef`, sidecar, hints) |
 | `TSP250-01` | truthy result does not prove the declared guard type |
@@ -1380,7 +1380,7 @@ Numbers match TypeScript only where the meaning matches.
 | `TSP7031` | unknown macro. Use a supported `:lint-as` rule or `:macro-contracts` entry. |
 | `TSP721-01` | the root of a declared Var may be unbound at this read |
 | `TSP722-01` | incompatible spec declarations share a name across files |
-| `TSP8001` | `case` or `condp` is not exhaustive |
+| `TSP8001` | `case` or `condp` is not exhaustive. For `case`, look for a related binding or source function behind the missing value. |
 | `TSP9001` | form is not a type |
 | `TSP9002` | warning: a spec the checker cannot read (a custom predicate), treated as `t/unknown` |
 | `TSP9005` | source syntax error |

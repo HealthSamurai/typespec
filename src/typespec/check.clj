@@ -990,6 +990,7 @@
 ;; Object binding ID. Keep lexical evidence independent of flow joins.
 (deftype LocatedBinding [pos path])
 (deftype NullableInitializer [pos])
+(deftype DeclaredBinding [pos])
 
 (defn- nullable-binding-details [ctx local]
   (let [id (get (:binding-ids ctx) local)
@@ -1253,6 +1254,8 @@
                   (or (seq binding-path) (and hinted (:platform ty) (env/tag-node declaration))))
              (LocatedBinding. (:pos declaration) binding-path)
              initializer-pos (if why (NullableInitializer. initializer-pos) (ValueInitializer. initializer-pos))
+             (and (:pos declaration) (not (:synthetic declaration)) (not (:quiet ctx)))
+             (DeclaredBinding. (:pos declaration))
              :else (Object.))
         bound (cond-> (-> (transient (or ctx {}))
                           (assoc! :locals locals)
@@ -15182,12 +15185,24 @@
                             (or (count-equality-contexts active test size) [active active]))
                           false))
 
-(defn- report-impossible-case-labels! [ctx type labels members]
+(defn- case-dispatch-details [ctx test]
+  (when-not (:synthetic test)
+    (if-let [local (plain-local ctx test)]
+      (let [id (get-in ctx [:binding-ids local])]
+        (if (instance? DeclaredBinding id)
+          {:related [{:file (get-in ctx [:file :file]) :pos (.-pos ^DeclaredBinding id)
+                      :message "case input bound here"}]}
+          (local-union-details ctx test)))
+      (when-let [site (source-call-site ctx test)]
+        {:related [site]}))))
+
+(defn- report-impossible-case-labels! [ctx test type labels members]
   (doseq [label labels :when (not (some #(= (:val label) (:val %)) members))]
     (report! ctx label "TSP2678" (str (pr-str (:val label)) " is not a possible value of " (show-ref ctx type)
-                                    (hint-suffix (:val label) (map :val members))))))
+                                    (hint-suffix (:val label) (map :val members)))
+             (case-dispatch-details ctx test))))
 
-(defn- check-case-labels! [ctx node type labels members closed?]
+(defn- check-case-labels! [ctx node test type labels members closed?]
   (if (and *case-observations* (:pos node))
     (when-not (:quiet ctx)
       ;; A label is impossible only if none of the callback invocations can reach it.
@@ -15196,12 +15211,12 @@
                 (cond
                   (or (not closed?) (= ::open previous)) ::open
                   previous (-> previous (update :type t/union type) (update :members into members))
-                  :else {:ctx ctx :type type :labels labels :members (vec members)}))))
-    (when closed? (report-impossible-case-labels! ctx type labels members))))
+                  :else {:ctx ctx :test test :type type :labels labels :members (vec members)}))))
+    (when closed? (report-impossible-case-labels! ctx test type labels members))))
 
 (defn- report-case-observations! [cases]
-  (doseq [{:keys [ctx type labels members]} (filter map? (vals @cases))]
-    (report-impossible-case-labels! ctx type labels (distinct members)))
+  (doseq [{:keys [ctx test type labels members]} (filter map? (vals @cases))]
+    (report-impossible-case-labels! ctx test type labels (distinct members)))
   (vreset! cases {}))
 
 (defn- captured-case-type [ctx node result]
@@ -15265,10 +15280,11 @@
                                              (some #(contains? labels (:val %)) members) base)]
                           (infer-with-expected branch-ctx branch expected)
                           t/never))]
-    (check-case-labels! ctx node tty labels members closed?)
+    (check-case-labels! ctx node test tty labels members closed?)
     (when (and closed? (not default?) (seq missing))
       (report! ctx node "TSP8001" (str "case is not exhaustive: " (str/join ", " (map #(pr-str (:val %)) missing))
-                                      (if (next missing) " are" " is") " not handled")))
+                                      (if (next missing) " are" " is") " not handled")
+               (case-dispatch-details ctx test)))
     (apply t/union
            (concat
             (for [[c branch] pairs

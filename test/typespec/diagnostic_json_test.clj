@@ -2300,3 +2300,22 @@
     (is (= "external.repo/id" (get-in (at 5) [:unknown-origin :symbol])) (pr-str issues))
     (is (empty? (:related (at 5))))
     (is (empty? (:related (at 6))))))
+
+(deftest case-diagnostics-locate-the-dispatch-value
+  (let [library (parse/parse-string "domain.clj" "(ns domain)
+(defn tag {:t/sig '[:-> (s/nilable #{:yes :no})]} [] :yes)")
+        client (parse/parse-string "client.clj" "(ns client (:require [domain :as d]))
+(defn pick {:t/sig '[(s/nilable #{:yes :no}) :-> any?]} [tag]
+  (case tag :yes 1 :no 2))
+(case (d/tag) :yes 1 :no 2)
+(defn label {:t/sig '[#{:yes :no} :-> any?]} [tag]
+  (case tag :yes 1 :no 2 :never 3))
+(defn shadow {:t/sig '[#{:yes :no} :-> any?]} [tag]
+  (let [tag (d/tag)]
+    (case tag :yes 1 :no 2)))")
+        diagnostics (:diagnostics (check/check-files [library client] {}))
+        rows (mapv (fn [d] [(:code d) (get-in d [:related 0 :file])
+                             (get-in d [:related 0 :pos :row])]) diagnostics)]
+    (is (= [["TSP8001" "client.clj" 2] ["TSP8001" "domain.clj" 2]
+            ["TSP2678" "client.clj" 5] ["TSP8001" "client.clj" 8]]
+           rows) (pr-str diagnostics))))

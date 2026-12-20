@@ -5849,7 +5849,9 @@
                       (if-let [[expected actual] (::callback-arity-error (meta at))]
                         (let [origin (or (::macros/callback-origin (meta pt)) (::argument-origin ctx))]
                           [[n (cond-> ["TSP2554" (str "callback expects " expected " parameter(s) in this call, got " actual)]
-                                origin (conj {:related (callback-sites pt origin)}))]])
+                                origin (conj (cond-> {:related (callback-sites pt origin)}
+                                               (::macros/callback-origin (meta pt))
+                                               (assoc :reasons #{:callback-arity}))))]])
                         (when-let [issues (seq (problems ctx n at pt))]
                           (for [[code msg details path :as problem] issues
                                 :let [related (cond-> (if (#{"TSP2345" "TSP2531"} code) (vec origins) [])
@@ -6354,6 +6356,17 @@
     (when (and (contains? (:params ctx) param) (identical? ftype (get (:locals ctx) param)))
       (::macros/callback-origin (meta ftype)))))
 
+(defn- callback-arity-details [ctx node ftype n origin]
+  (if origin
+    {:related (callback-sites ftype origin)}
+    (when-let [site (callback-parameter-origin ctx node ftype)]
+      (let [input (::macros/unary-any-input (meta ftype))]
+        (cond-> {:related (callback-sites ftype site) :reasons #{:callback-arity}}
+          (and input (zero? n) (= 1 (count (:children node)))
+               (= (:file site) (get-in ctx [:file :file])) (not (:synthetic node)))
+          (assoc :fixes [{:risk "review" :title "Declare a zero-argument Malli callback"
+                          :edits [{:range input :text "[:cat]"}]}]))))))
+
 (defn- normalize-binding-args [ctx fits args sites node]
   ;; Only inferred destructuring gets Clojure's sequence conversion. A
   ;; caller of a declared map contract still has to supply a map.
@@ -6464,11 +6477,10 @@
           ars (:arities (call-shape target))
           fits (if (identical? ftype target) initial-fits (matching-arities target n))]
     (cond
-      (and (seq ars) (empty? fits)) (do (apply report! ctx node "TSP2554"
+      (and (seq ars) (empty? fits)) (do (report! ctx node "TSP2554"
                                          (str fname " expects " (str/join " or " (distinct (map #(str (t/arity-minimum %) (when (or (:rest %) (:kwargs %)) "+")) ars)))
                                               " argument(s), got " n)
-                                         (when-let [site (or origin (callback-parameter-origin ctx node ftype))]
-                                           [:related (callback-sites ftype site)]))
+                                         (callback-arity-details ctx node ftype n origin))
                         (if stopped? t/never (uncertain-call-return ctx (apply t/union (map :ret ars)))))
       stopped? t/never
       (empty? ars) (or (:ret ftype) t/unknown)

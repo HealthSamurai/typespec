@@ -923,13 +923,28 @@
                          (mapv #(update-in % [:children 0] attach) arities)))]
         (when (seq children) (into [{:op :sym :val 'clojure.core/fn}] children))))))
 
+(defn- unary-any-input [schema]
+  ;; Only edit the literal input vector of an inline arrow. A reference
+  ;; can be shared by unrelated callbacks or point outside this file.
+  (let [[head args] (:children schema)
+        {:keys [row col end-row end-col]} (:pos args)]
+    (when (and (= :vector (:op schema)) (= :=> (:val head))
+               (= :vector (:op args)) (= [:cat :any] (mapv :val (:children args)))
+               (every? #(and (= :kw (:op %)) (empty? (:directives %))) (:children args))
+               (not (:synthetic schema)) (not (:synthetic args)) (empty? (:directives args))
+               (every? pos-int? [row col end-row end-col]) (= row end-row)
+               (= (- end-col col) (count "[:cat :any]")))
+      {:start [row col] :end [end-row end-col]})))
+
 (defn- parameter-schema-reader [file read-schema]
   (when read-schema
     (fn [schema]
       ;; A registry entry can be shared across files. Attach the use site
       ;; only after reading the cached type.
-      (let [type (read-schema schema)]
+      (let [type (read-schema schema)
+            input (when (= :fn (:t type)) (unary-any-input schema))]
         (cond-> type
+          input (vary-meta assoc ::unary-any-input input)
           (and (= :fn (:t type)) (:pos schema))
           (vary-meta assoc ::callback-origin {:file (:file file) :pos (:pos schema)
                                               :message "Malli callback schema"}))))))

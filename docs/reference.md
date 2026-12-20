@@ -817,6 +817,14 @@ to include either reason. A well-formed label absent from the report
 matches zero diagnostics. Combine `--reason unknown --origin missing-extern`
 to narrow compatibility gaps to those attributed to undeclared external calls.
 
+Use `--code TSP2554 --reason callback-arity` to find calls and function
+arguments that disagree with a Malli callback schema. For example,
+`[:=> [:cat :any] :int]` requires one argument. If the parameter is
+called as `(fallback)`, a review edit can change its inline input schema
+to `[:cat]`. Check that the callers also supply zero-argument functions.
+The edit leaves named schemas, typed parameters and commented input
+vectors alone.
+
 Use `--code TSP2531 --reason parse-failure` for nullable results of
 `parse-long`, `parse-double`, `parse-boolean` and `parse-uuid`.
 For a direct call with a possibly nil input, a review edit can wrap

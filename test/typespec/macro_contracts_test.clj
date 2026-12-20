@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [clojure.test :refer :all]
             [typespec.check :as check]
+            [typespec.edits :as edits]
             [typespec.macro-contracts :as macros]
             [typespec.main :as main]
             [typespec.parse :as parse]
@@ -4221,3 +4222,29 @@ api/delayed")
     (is (= [["client.clj" 3] ["api.clj" 3] ["api.clj" 4]]
            (mapv (juxt :file (comp :row :pos)) (:related (second ds)))))
     (is (not-any? #(= "Malli return schema" (:message %)) (mapcat :related (drop 2 ds))))))
+
+(deftest malli-thunk-arity-review-edits
+  (let [src "(ns api (:require [malli.experimental :as m]))
+(m/defn load-thing [fallback :- [:=> [:cat :any] :int]]
+  (if (zero? (rand-int 2)) (fallback) (fallback)))
+(m/defn typed [f :- [:=> [:cat :int] :int]] (f))
+(m/defn variadic [f :- [:=> [:cat :any :any] :int]] (f))
+(m/defn shadow [f :- [:=> [:cat :any] :int]] (let [f (fn [x] x)] (f)))
+(m/defn annotated [f :- [:=> [:cat ; keep this
+                              :any] :int]] (f))"
+        caller (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/load-thing (fn [] 1))")
+        issues (fn [s] (filterv #(= "TSP2554" (:code %))
+                                (:diagnostics
+                                 (check/check-files [caller (parse/parse-string "api.clj" s)]
+                                                    '{:macro-contracts {malli.experimental/defn
+                                                                        {:shape :malli-defn :read-schemas? true}}}))))
+        ds (issues src)
+        fixes (distinct (mapcat :fixes ds))
+        changed (when-let [fix (first fixes)] (edits/apply-edits src (:edits fix)))]
+    (is (= [3 3 4 5 6 8 2] (mapv (comp :row :pos) ds)) (pr-str ds))
+    (is (= [3 3] (mapv (comp :row :pos) (filter :fixes ds))))
+    (is (= ["review"] (mapv :risk fixes)))
+    (is (= (str/replace-first src "[:cat :any]" "[:cat]") changed))
+    (is (= [4 5 6 8] (when changed (mapv (comp :row :pos) (issues changed)))))
+    (is (= [3 3 4 5 8 2] (mapv (comp :row :pos) (filter #(= #{:callback-arity} (:reasons %)) ds))))))

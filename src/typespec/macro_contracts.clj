@@ -873,7 +873,7 @@
         (when (and pattern (or (not annotated?) (and schema (not (#{'& :as} (:val pattern))))))
           (recur (if annotated? tail more)
                  (conj result (cond-> pattern
-                                type (assoc :declared-parameter-type type)
+                                type (assoc :declared-parameter-type type :parameter-schema-pos (:pos schema))
                                 rest-arity (assoc :declared-rest-arity rest-arity))))))
       (assoc params :children result))))
 

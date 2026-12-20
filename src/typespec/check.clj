@@ -5741,13 +5741,13 @@
                                 origin (conj {:related (callback-sites pt origin)}))]])
                         (when-let [issues (seq (problems ctx n at pt))]
                           (for [[code msg details path :as problem] issues
-                                :let [related (cond-> (if (= "TSP2345" code) (vec origins) [])
+                                :let [related (cond-> (if (#{"TSP2345" "TSP2531"} code) (vec origins) [])
                                                 (::argument-origin ctx) (conj (::argument-origin ctx)))]]
                             [n (if (seq related)
                                  [code msg (update details :related #(into (vec %) related)) path]
                                  problem)])))))
         k (count params)
-        origins (::env/precondition-origins (meta a))
+        origins (::env/argument-origins (meta a))
         fixed (case k
                 0 nil
                 1 (when (seq arg-nodes) (check-arg (first arg-nodes) (first arg-types) (first params) (get origins 0)))

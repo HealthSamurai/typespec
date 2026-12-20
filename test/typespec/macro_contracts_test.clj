@@ -4126,3 +4126,24 @@ api/delayed")
     (is (= [[2 "TSP2345"] [3 "TSP2554"] [8 "TSP2345"] [9 "TSP2345"]] (cases true)))
     (is (= [[9 "TSP2345"]] (cases false)))
     (is (some #(= "TSP9004" (:code %)) (run :yes)))))
+
+(deftest argument-diagnostics-locate-the-selected-parameter-contract
+  (let [api (parse/parse-string "api.clj" "(ns api (:require [malli.experimental :as m]))
+(m/defn load-name :- [:maybe :string] [] nil)
+(m/defn save
+  ([s :- :string] s)
+  ([id :- :int
+    s :- :string] s))
+(defn check-name [s] {:pre [(string? s)]} s)")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(a/save 1 (a/load-name))
+(a/save 123)
+(a/check-name (a/load-name))
+(a/save 1 \"ok\")")
+        issues (:diagnostics (check/check-files [api client]
+                                                {:macro-contracts
+                                                 '{malli.experimental/defn {:shape :malli-defn :read-schemas? true}}}))]
+    (is (= ["TSP2531" "TSP2345" "TSP2531"] (mapv :code issues)) (pr-str issues))
+    (is (= [[2 6] [4] [2 7]] (mapv #(mapv (comp :row :pos) (:related %)) issues)) (pr-str issues))
+    (is (= [10 10] (mapv #(get-in (last (:related %)) [:pos :col]) (take 2 issues))))
+    (is (every? #(= "api.clj" (:file %)) (mapcat :related issues)))))

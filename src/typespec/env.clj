@@ -1918,12 +1918,20 @@
                                                                  (when-let [requirements (map-callback-requirements file params fixed pattern body)]
                                                                    [i requirements]))))
                                                        (map vector (range) fixed types)))
+                               schemas (when (some :parameter-schema-pos fixed)
+                                         (into {} (keep-indexed
+                                                   (fn [i param]
+                                                     (when-let [pos (:parameter-schema-pos param)]
+                                                       [i [{:file (:file file) :pos pos
+                                                            :message "Malli parameter schema"}]]))
+                                                   fixed)))
                                origins (when (seq facts) (precondition-origins env file facts fixed types))]]
                      (cond-> {:params types :ret (or (:declared-return-type (:name parts))
                                                      (:type (return-hint file (:name parts) params))
                                                      (:fallback-return-type (:name parts))
                                                      t/unknown)}
                        (seq origins) (vary-meta assoc ::precondition-origins origins)
+                       (or (seq schemas) (seq origins)) (vary-meta assoc ::argument-origins (merge origins schemas))
                        (seq map-parameters) (assoc ::map-parameters map-parameters)
                        (seq conditional-nil) (assoc ::map-callback-requirements conditional-nil)
                        (= :map (:op rest))

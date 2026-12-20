@@ -416,7 +416,7 @@ In strict nil mode, a related location can point to a type hint such as `^String
 | `last` | uses the final position's type when known. A positive lower length bound guarantees that the last element exists. [F330](../features/F330-tuples-and-nonempty.md) |
 | `drop-last` | subtracts a known non-negative integral drop count from the length bounds, with a floor of zero. The one-argument form drops one element. Fixed positions in the remaining prefix retain their types. [F330](../features/F330-tuples-and-nonempty.md) |
 | `butlast` | removes the final position and preserves the remaining length bounds and fixed positions. Inputs shorter than two elements return `nil`. [F330](../features/F330-tuples-and-nonempty.md) |
-| `clojure.string/split`, `split-lines` | A known string, including a local with one literal value, can give an exact length and up to 64 known positions. For `split` the regex must consist of literal alternatives. For example, `(str/split "a," #",")` drops the trailing empty field and `(str/split "a," #"," -1)` keeps it. The checker limits this analysis to 4096 input characters and 256 pattern characters. |
+| `clojure.string/split`, `split-lines` | A known string, including a local with one literal value, can give an exact length and up to 64 known positions. For `split` the checker recognizes literal alternatives and the whitespace patterns `#"\s"`, `#"\s+"`, `#" +"` and `#"\t+"`. Destructuring can yield nil for missing fields, including the first field when the delimiter consumes the entire input. For example, `(str/split "a," #",")` drops the trailing empty field and `(str/split "a," #"," -1)` keeps it. The checker limits this analysis to 4096 input characters and 256 pattern characters. |
 | `map`, `mapv`, `pmap` | check the callback against input element types and use the shortest input's length for the result. `map` and `pmap` return a sequence. `mapv` returns a vector. [F330](../features/F330-tuples-and-nonempty.md) |
 | `pcalls`, `pvalues` | Check each zero-argument callback or delayed expression. The result sequence preserves order and length. For example, `(second (pvalues 1 "ok"))` returns a string. |
 | `doall` | returns the input collection with its original type, including its bounds and known positions. [F330](../features/F330-tuples-and-nonempty.md) |
@@ -804,8 +804,9 @@ values saved in locals. For direct calls, the editor can suggest an empty
 string fallback when the expected type accepts it. Review the behavior for
 empty strings before applying this edit.
 
-In vector destructuring, `--reason short-sequence` identifies a binding
-that can be nil because the input may end before its position.
+For vector destructuring and positional reads such as `first` and
+`second`, `--reason short-sequence` identifies a value that can be nil
+because the input may end before its position.
 `--reason nil-element` means the position exists and its element admits nil.
 If both are possible, the checker leaves the cause unspecified.
 

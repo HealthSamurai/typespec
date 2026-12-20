@@ -2014,3 +2014,20 @@
            (mapv :reasons issues))))
   (is (thrown? NullPointerException
                (let [[_ minutes] (str/split "0" #" +")] (re-matches #"[0-9]+" minutes)))))
+
+(deftest split-destructuring-can-run-out-of-fields
+  (let [file (parse/parse-string "split.clj" "(ns fields (:require [clojure.string :as str]))
+(defn direct [s] (let [[_ x] (str/split s #\",\")] (subs x 0)))
+(defn lines [s] (let [[_ x] (str/split-lines s)] (subs x 0)))
+(defn first-token [s] (let [[x] (str/split s #\",\" 0)] (subs x 0)))
+(defn safe [s] (let [[_ x] (str/split s #\",\")] (when x (subs x 0))))
+(defn bounded [s] (let [[x] (str/split s #\",\" -1)] (subs x 0)))
+(let [[_ x] (str/split \"x y\" #\"\\s+\")] (subs x 0))
+(let [[_ x] (str/split \"x\" #\"\\s+\")] (subs x 0))
+(defn ordinary {:t/sig '[(s/coll-of string? :kind vector?) :-> any?]} [[_ x]] (subs x 0))")
+        issues (filterv #(= "TSP2531" (:code %)) (:diagnostics (check/check-files [file] {})))]
+    (is (= [2 3 4 8] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= #{:short-sequence} (:reasons %)) issues)))
+  (is (= [] (str/split "," #",")))
+  (is (= [] (str/split-lines "\n")))
+  (is (= ["" ""] (str/split "," #"," -1))))

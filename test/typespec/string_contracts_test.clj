@@ -2359,3 +2359,13 @@
         (pr-str (:diagnostics result))))
   (is (= [0 2 2 nil] (mapv #(str/index-of "ab" %1 %2) ["" "" "" "a"] [-1 2 9 2])))
   (is (= [nil 0 2 2] (mapv #(str/last-index-of "ab" "" %) [-1 0 2 9]))))
+
+(deftest split-accessors-explain-missing-fields
+  (let [ds (diagnostics "(defn card-id [s] (parse-long (second (s/split s #\":\"))))
+(defn label [s] (s/trim (first (s/split s #\",\"))))
+(defn safe [s] (some-> (s/split s #\":\") second parse-long))
+(inc (first [nil]))")
+        issues (filterv #(= "TSP2531" (:code %)) ds)]
+    (is (= [2 3 5] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= [#{:short-sequence} #{:short-sequence} #{:nil-element}] (mapv :reasons issues))))
+  (is (thrown? IllegalArgumentException (parse-long (second (str/split "card:" #":"))))))

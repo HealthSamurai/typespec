@@ -5201,7 +5201,7 @@
       :element (t/with-assumption (apply t/union (map :element parts)) (t/assumption source))})))
 
 (defn- positional-bounds? [member]
-  (or (:items member) (length/constrained? member) (= :nil (:t member))
+  (or (:items member) (length/constrained? member) (::split-fields (meta member)) (= :nil (:t member))
       (some? (:array-length member)) (some? (literal-string-size member))))
 
 (defn- indexed
@@ -5235,22 +5235,23 @@
           (string-character-at (:val member) index)))
       (when (zero? index) (iterate-seed member))))
 
-(defn- sequence-nil-reason [ctx ^LocatedBinding binding]
+(defn- position-nil-reason [ctx members i]
   ;; Classify only when a missing slot and a stored nil are distinguishable.
-  (let [step (peek (.-path binding))
-        i (if (map? step) (:seq-index step) step)
-        members (.-sequence-members binding)]
-    (when (and (nat-int? i) (every? #(#{:coll :nil} (:t %)) members))
-      (let [missing? (some #(<= (first (sequence-member-bounds %)) i) members)
-            elements (keep (fn [m]
-                             (let [[_ hi] (sequence-member-bounds m)]
-                               (when (or (nil? hi) (< i hi))
-                                 (or (get (:items m) i) (sequence-prefix-item m i) (member-element m)))))
-                           members)]
-        (cond
-          (and missing? (every? #(= :proved (:status (t/sub-result (assoc (:env ctx) :strict-nil true)
-                                                                  % t/some-t))) elements)) :short-sequence
-          (and (not missing?) (some #(t/nilable? (:env ctx) %) elements)) :nil-element)))))
+  (when (and (nat-int? i) (seq members) (every? #(#{:coll :nil} (:t %)) members))
+    (let [missing? (some #(<= (first (sequence-member-bounds %)) i) members)
+          env (assoc (:env ctx) :strict-nil true)
+          elements (keep (fn [m]
+                           (let [[_ hi] (sequence-member-bounds m)]
+                             (when (or (nil? hi) (< i hi))
+                               (or (get (:items m) i) (sequence-prefix-item m i) (member-element m)))))
+                         members)]
+      (cond
+        (and missing? (every? #(= :proved (:status (t/sub-result env % t/some-t))) elements)) :short-sequence
+        (and (not missing?) (some #(t/nilable? (:env ctx) %) elements)) :nil-element))))
+
+(defn- sequence-nil-reason [ctx ^LocatedBinding binding]
+  (let [step (peek (.-path binding))]
+    (position-nil-reason ctx (.-sequence-members binding) (if (map? step) (:seq-index step) step))))
 
 (defn- positional-type
   ([ctx ty i] (positional-type ctx ty i (t/read-members (:env ctx) ty)))
@@ -5274,12 +5275,16 @@
     (t/assumption ty))))
 
 (defn- sequence-position-type [ctx ty i]
-  (positional-type ctx ty i
-                   (map (fn [member]
-                          (if-some [items (:java-list-items member)]
-                            (t/tuple items)
-                            (or (map-entry-sequence member) member)))
-                        (t/read-members (:env ctx) ty))))
+  (let [members (map (fn [member]
+                       (if-some [items (:java-list-items member)]
+                         (t/tuple items)
+                         (or (map-entry-sequence member) member)))
+                     (t/read-members (:env ctx) ty))
+        result (positional-type ctx ty i members)]
+    (if-let [reason (when (and (not (::t/nil-reason (meta result))) (t/nilable? (:env ctx) result))
+                      (position-nil-reason ctx members i))]
+      (vary-meta result assoc ::t/nil-reason reason)
+      result)))
 
 (defn- entry-positions [member]
   (if (or (:java-entry-fields member) (:java-entry-items member))
@@ -30819,7 +30824,9 @@
                (= operation (builtin-head ctx node))
                (every? #(and (empty? (:directives %)) (not (env/raw-tag-node %))) (:children node))
                ;; Never execute an arbitrary source regex during analysis.
-               (or lines? (and (= :regex (:op pattern)) (literal-regex-alternatives (:pattern pattern)))))
+               (or lines? (and (= :regex (:op pattern))
+                               (or (#{"\\s+" "\\s" " +" "\\t+"} (:pattern pattern))
+                                   (literal-regex-alternatives (:pattern pattern))))))
       (let [parts (if lines?
                     (str/split-lines (:val text))
                     (str/split (:val text) (Pattern/compile (:pattern pattern)) limit))
@@ -30828,10 +30835,17 @@
           (t/tuple (mapv t/lit parts) (:of result))
           (length/with-bounds result size size))))))
 
+(defn- split-fields [result]
+  ;; A zero limit discards trailing empty strings, possibly all fields.
+  ;; Keep the evidence local to splits instead of changing arbitrary vectors.
+  (if (and (= :coll (:t result)) (= :vector (:kind result)))
+    (vary-meta result assoc ::split-fields true)
+    result))
+
 (defmethod special 'clojure.string/split-lines [ctx node operation]
   (let [[inputs result] (core-call-result ctx node)]
     (or (when (= 1 (count inputs)) (literal-split-result ctx node operation inputs result 0))
-        result)))
+        (split-fields result))))
 
 (defmethod special 'clojure.string/split [ctx node operation]
   (let [[inputs result] (core-call-result ctx node)
@@ -30842,14 +30856,14 @@
       (some? limit)
       (or (literal-split-result ctx node operation inputs result limit)
           (if (or (zero? limit) (not= :coll (:t result)))
-            result
+            (split-fields result)
             (t/with-assumption (length/with-bounds result 1 (when (pos? limit) limit))
                                (or (t/assumption result) (t/assumption (peek inputs))))))
       (and (= :lit t) (number? val))
       (do (report! ctx (peek (args-of node)) "TSP2345"
                    (str "split limit cannot be represented as a JVM int: " (pr-str val)))
           t/never)
-      :else result)))
+      :else (split-fields result))))
 
 (defmethod special 'clojure.string/escape [ctx node _]
   (let [[text mapper :as args] (args-of node)]

@@ -50,6 +50,10 @@ def phase_metrics(stream):
             result["counts"] = numbers(data["counts"], RETURN_COUNTS)
         if isinstance(data.get("analysis-ms"), dict):
             result["analysis-ms"] = numbers(data["analysis-ms"], ANALYSIS_PHASES)
+        if isinstance(data.get("analysis-counts"), dict):
+            result["analysis-counts"] = {key: value for key, value in
+                                         numbers(data["analysis-counts"], ANALYSIS_PHASES).items()
+                                         if type(value) is int}
         return result
     raise ValueError("Missing extended diagnostics")
 

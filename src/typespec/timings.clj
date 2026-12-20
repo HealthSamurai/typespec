@@ -54,7 +54,8 @@
    (reify java.util.function.Supplier
      (get [_]
        ;; Slot 0 stores the active category, slot 1 the last transition.
-       (let [clock (long-array (+ 2 (count checks)))]
+       ;; Separate slots hold elapsed nanoseconds and entry counts per check.
+       (let [clock (long-array (+ 2 (* 2 (count checks))))]
          (swap! workers conj clock)
          clock)))))
 
@@ -71,14 +72,16 @@
     (when (neg? index)
       (throw (IllegalArgumentException. (str "Unknown check " key))))
     `(if-let [^ThreadLocal clocks# *check-clocks*]
-       (let [clock# (.get clocks#)
+       (let [^"[J" clock# (.get clocks#)
+             slot# ~(+ 2 (count checks) index)
              previous# (switch-check! clock# ~(+ index 2) (System/nanoTime))]
+         (aset clock# slot# (unchecked-inc (aget clock# slot#)))
          (try ~expression (finally (switch-check! clock# previous# (System/nanoTime)))))
        ~expression)))
 
-(defn- check-totals [workers]
+(defn- check-totals [workers offset]
   (into {} (map-indexed (fn [i key]
-                          [key (ms (reduce + 0 (map #(aget ^longs % (+ i 2)) workers)))])
+                          [key (reduce + 0 (map #(aget ^longs % (+ i offset)) workers))])
                         checks)))
 
 (defn- report [data total workers]
@@ -90,11 +93,12 @@
      :wall-ms (update-vals (assoc wall :other other) ms)
      :worker-ms (update-vals (merge {:read-decode 0 :parse 0 :return-wait 0}
                                     (select-keys data [:read-decode :parse :return-wait])) ms)
-     :analysis-ms (check-totals workers)
+     :analysis-ms (update-vals (check-totals workers 2) ms)
+     :analysis-counts (check-totals workers (+ 2 (count checks)))
      :heap-used-mib (quot (.getUsed heap) 1048576)
      :total-ms (ms total)}))
 
-(defn- print-report [{:keys [counts wall-ms worker-ms analysis-ms heap-used-mib check-ms total-ms]}]
+(defn- print-report [{:keys [counts wall-ms worker-ms analysis-ms analysis-counts heap-used-mib check-ms total-ms]}]
   (println "Extended diagnostics")
   (doseq [[k n] (sort counts)] (println (format "  %-27s %10d" (name k) n)))
   (println (format "  %-27s %10d MiB" "Heap used at end" heap-used-mib))
@@ -105,7 +109,8 @@
   (println "Worker time (overlaps elapsed time)")
   (doseq [[k n] (sort worker-ms)] (println (format "  %-27s %10.3f ms" (name k) n)))
   (println "Selected checks (worker time, nested checks counted once)")
-  (doseq [[k n] (sort analysis-ms)] (println (format "  %-27s %10.3f ms" (name k) n))))
+  (doseq [[k n] (sort analysis-ms)]
+    (println (format "  %-27s %10.3f ms  %10d calls" (name k) n (analysis-counts k)))))
 
 (defn run [json? check]
   (let [workers (atom [])]

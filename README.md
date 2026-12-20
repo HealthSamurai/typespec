@@ -262,6 +262,11 @@ argument check temporarily stops the callback timer. Parallel workers can
 accumulate more time than the command takes. These numbers cover only the
 listed operations and overlap with `wall-ms` and `worker-ms`.
 
+`analysis-counts` records how often each check ran. Nested calls count as
+separate entries. Resuming the caller after a nested check adds no entry.
+For a nonzero count, divide `analysis-ms` by the matching count to get the
+average worker time per call in milliseconds, excluding nested checks.
+
 | Field | Work measured |
 |---|---|
 | `assignability` | Checking a value against an expected type |

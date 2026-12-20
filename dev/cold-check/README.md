@@ -28,6 +28,9 @@ When a JAR reports `analysis-ms`, the script includes its selected checker
 timings under `runs[].phases.analysis-ms`. Older JARs can omit this field.
 If both versions report the same checks, `analysis_changes` ranks their
 median worker time changes separately.
+When available, `runs[].phases.analysis-counts` gives the invocation count
+for each measured check. Compare counts alongside total worker time to see
+whether a slowdown coincides with more calls.
 For high return inference time, compare the return cache counters under
 `runs[].phases.counts`. The [CLI guide](../../README.md) explains the
 `return-miss-*` reasons, repeated empty reads, storage outcomes and the

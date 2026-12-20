@@ -57,6 +57,8 @@ class PhaseMetricsTest(unittest.TestCase):
                            "return-empty-repeat": 1, "return-skip-definition": 1,
                            "return-skip-observations": 0, "return-stored": 1},
                 "analysis-ms": {"assignability": 5, "private class": 8, "narrowing": "private"},
+                "analysis-counts": {"assignability": 17, "private class": 42, "java-overloads": 0,
+                                    "narrowing": True, "return-inference": 1.5, "callback-inference": -2},
                 "file": "private.clj", "diagnostics": ["private error"],
                 "wall-ms": {"bodies": 10, "other": 0, "inputs": "private path",
                             "private namespace": 42, "guards": True, "output": -1},
@@ -69,6 +71,7 @@ class PhaseMetricsTest(unittest.TestCase):
             "counts": {"return-miss-empty": 2, "return-empty-repeat": 1, "return-skip-definition": 1,
                        "return-skip-observations": 0, "return-stored": 1},
             "analysis-ms": {"assignability": 5},
+            "analysis-counts": {"assignability": 17, "java-overloads": 0},
             "wall-ms": {"bodies": 10, "other": 0}, "worker-ms": {"parse": 4}})
 
     def test_missing_metrics_fail_without_echoing_input(self):

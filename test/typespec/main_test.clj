@@ -69,6 +69,20 @@
     (timings/switch-check! clock idle 140)
     (is (= [0 140 25 15] (vec clock)))))
 
+(deftest analysis-counts-track-entries-across-workers-without-counting-resumes
+  (let [out (java.io.StringWriter.)]
+    (binding [*err* out]
+      (timings/run true
+        #(timings/measured :narrowing
+           (do (timings/measured :narrowing 1)
+               (try (timings/measured :assignability (throw (Exception.)))
+                    (catch Exception _ nil))
+               @(future (timings/measured :callback-inference 2))))))
+    (let [report (json/read-str (str out) :key-fn keyword)]
+      (is (= {:narrowing 2 :assignability 1 :callback-inference 1 :return-inference 0 :java-overloads 0}
+             (:analysis-counts report)))
+      (is (= (set (keys (:analysis-ms report))) (set (keys (:analysis-counts report))))))))
+
 (deftest analysis-timers-are-local-to-a-worker-and-restored-on-throw
   (let [clocks (#'timings/check-clocks (atom []))]
     (binding [timings/*check-clocks* clocks]

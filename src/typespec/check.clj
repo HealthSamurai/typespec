@@ -642,25 +642,34 @@
            :union (#{:map :map-of :coll} (:t member))
            (#{:map :map-of} (:t member))))))
 
+(defn- admit-structured-leaf [type [path _ presence?]]
+  (if presence?
+    (let [parent (pop (pop path))
+          k (peek path)]
+      (if (seq parent)
+        (update-in type parent t/assoc-map-field k t/any)
+        (t/assoc-map-field type k t/any)))
+    (assoc-in type path t/any)))
+
 (defn- structured-origin-proof [env actual expected located]
   (when (and (seq located) (single-structured-target? env actual expected))
     (let [sources (group-by second located)]
       (when (<= (count sources) structured-source-limit)
-        ;; Admit one source at a time, keeping every other constraint in the proof.
-        (let [[origin other] (keep (fn [[site paths]]
-                                     (let [probe (reduce (fn [type [path _ presence?]]
-                                                           (if presence?
-                                                             (let [parent (pop (pop path))
-                                                                   k (peek path)]
-                                                               (if (seq parent)
-                                                                 (update-in type parent t/assoc-map-field k t/any)
-                                                                 (t/assoc-map-field type k t/any)))
-                                                             (assoc-in type path t/any)))
-                                                         actual paths)]
-                                       (when (= :proved (:status (t/sub-result env probe expected)))
-                                         site)))
-                                   sources)]
-          (when-not other origin))))))
+        ;; Keep all constraints except the source under investigation.
+        (let [proved? (fn [paths]
+                        (= :proved (:status (t/sub-result env (reduce admit-structured-leaf actual paths) expected))))
+              [origin other] (keep (fn [[site paths]] (when (proved? paths) site)) sources)]
+          (cond
+            other nil
+            origin origin
+            ;; With two external inputs we have already established that
+            ;; neither suffices alone. Require both together to prove the check.
+            (and (= 2 (count sources))
+                 (every? #(and (#{:missing-extern :missing-extern-var} (:reason %))
+                               (:symbol %) (:file %) (:pos %)) (keys sources))
+                 (proved? located))
+            {::external-sites (sort-by (juxt :file #(get-in % [:pos :row]) #(get-in % [:pos :col]))
+                                       (keys sources))}))))))
 
 (defn- located-structured-leaf [actual path]
   (when-let [origin (compatibility-leaf (get-in actual path))]

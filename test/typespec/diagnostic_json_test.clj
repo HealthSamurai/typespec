@@ -2284,3 +2284,19 @@
     (is (some #(= "TSP2345" (:code %)) issues))
     (is (= 2 (count (:related branch))) (pr-str issues))
     (is (= :unknown (get-in branch [:unknown-origin :reason])))))
+
+(deftest independent-external-inputs-explain-map-checks
+  (let [file (parse/parse-string "fields.clj" "(ns fields (:require [external.repo :as repo] [clojure.spec.alpha :as s]))
+(defn accept {:t/sig '[(s/map-of int? string?) :-> any?]} [m] m)
+(defn keys-only {:t/sig '[(s/map-of int? any?) :-> any?]} [m] m)
+(accept (into {} (map (fn [x] [(repo/id x) (repo/label x)])) [1]))
+(keys-only (into {} (map (fn [x] [(repo/id x) (repo/label x)])) [1]))
+(accept (into {} (map (fn [x] [(repo/id x) 2])) [1]))")
+        issues (mapv main/diag->json (:diagnostics (check/check-files [file] {})))
+        at (fn [row] (first (filter #(= row (get-in % [:range :start 0])) issues)))]
+    (is (= :unknown (get-in (at 4) [:unknown-origin :reason])) (pr-str issues))
+    (is (= ["external.repo/id" "external.repo/label"]
+           (mapv #(last (str/split (:message %) #" ")) (:related (at 4)))) (pr-str issues))
+    (is (= "external.repo/id" (get-in (at 5) [:unknown-origin :symbol])) (pr-str issues))
+    (is (empty? (:related (at 5))))
+    (is (empty? (:related (at 6))))))

@@ -761,7 +761,9 @@ For example, `--origin missing-extern --origin missing-extern-var` selects
 external calls and Var reads without declarations. Use `--origin unknown`
 for checks with no single reliable source. When two to four branch locations
 call the same undeclared external function, related notes can identify those
-calls while the primary origin remains `unknown`. Repeat the option to include any of
+calls while the primary origin remains `unknown`. For a structured value,
+two independent external inputs can also have related notes when the check
+requires both missing types. Repeat the option to include any of
 several reasons. Other filters apply to the resulting set. These options
 also work with `--summary` and `--stdin`. The selected diagnostics determine
 the examples, unknown origins and skipped macro groups shown. The report

@@ -24872,9 +24872,10 @@
 (defn- reduction-step [ctx f ty args]
   (split-reduced ctx (reduction-result ctx f ty args)))
 
-(defn- join-vector-fields [env type]
+(defn- join-collection-fields [env type]
   ;; A common reducer partitions items with (update acc key conj item).
-  ;; Only merge maps that agree everywhere except growing vector fields.
+  ;; Only merge maps that agree everywhere except growing vector or set fields.
+  ;; Freshness belongs to a literal branch, not to the next accumulator.
   (when (= :union (:t type))
     (let [members (t/members env type)
           base (first members)
@@ -24882,19 +24883,26 @@
       (when (and (= :map (:t base)) (:complete-keys? base) (seq ks)
                  (not (or (:map-index base) (:record base) (:jvm-class base)))
                  (<= (* (count ks) (count members)) map-path-budget)
-                 (every? #(and (= (dissoc base :req) (dissoc % :req))
+                 (every? #(and (= (dissoc base :req :fresh) (dissoc % :req :fresh))
                                (= (set ks) (set (keys (:req %))))
                                (not (t/assumption %))) members))
         (when-let [fields
                    (reduce (fn [fields k]
-                             (let [field (apply t/union (map #(get (:req %) k) members))]
+                             (let [field (apply t/union (map #(get (:req %) k) members))
+                                   variants (t/members env field)]
                                (cond
                                  (every? #(= field (get (:req %) k)) members) (assoc fields k field)
-                                 (every? vector-member? (t/members env field))
+                                 (every? vector-member? variants)
                                  (assoc fields k (or (widen-collection-growth env field) field))
+                                 (every? #(and (= :coll (:t %)) (= :set (:kind %))
+                                               (:of %) (not (:platform %))) variants)
+                                 (assoc fields k
+                                        (t/with-assumption
+                                         (coll-of :set (widen (apply t/union (map :of variants))))
+                                         (t/assumption field)))
                                  :else (reduced nil))))
                            {} ks)]
-          (t/with-assumption (assoc base :req fields) (t/assumption type)))))))
+          (t/with-assumption (assoc (dissoc base :fresh) :req fields) (t/assumption type)))))))
 
 (defn- join-indexed-map-growth [env type]
   (when (= :union (:t type))
@@ -24974,7 +24982,7 @@
          (or (when (and align-positions? (or (= :union (:t acc)) (= :union (:t step))))
                (join-tuple-widths ctx joined))
              (widen-collection-growth (:env ctx) joined)
-             (join-vector-fields (:env ctx) joined)
+             (join-collection-fields (:env ctx) joined)
              (join-indexed-map-growth (:env ctx) joined)
              joined))))))
 

@@ -8158,3 +8158,20 @@
     (is (= [4 5 6] (mapv (comp :row :pos) ds)) (pr-str ds))
     (is (some #(and (= "TSP2345" (:code %)) (= 9 (get-in % [:pos :row]))) issues) (pr-str issues))
     (is (= [[3] [5] []] (mapv #(mapv (comp :row :pos) (sites %)) ds)) (pr-str ds))))
+
+(deftest reducers-can-grow-a-seen-set-alongside-an-output-vector
+  (let [source (parse/parse-string "dedup.clj" "(ns dedup (:require [clojure.spec.alpha :as s]))
+(defn unique-values {:t/sig '[(s/coll-of string? :kind vector?) :-> (s/coll-of string? :kind vector?)]} [xs]
+  (:out (reduce (fn [{:keys [seen out]} x]
+                  (if (contains? seen x)
+                    {:seen seen :out out}
+                    {:seen (conj seen x) :out (conj out x)}))
+                {:seen #{} :out []} xs)))
+(defn wrong {:t/sig '[(s/coll-of string? :kind vector?) :-> (s/coll-of int? :kind set?)]} [xs]
+  (:seen (reduce (fn [state x] (update state :seen conj x)) {:seen #{}} xs)))
+(defn wrong-out {:t/sig '[(s/coll-of string? :kind vector?) :-> (s/coll-of int? :kind vector?)]} [xs]
+  (:out (reduce (fn [{:keys [seen out] :as state} x]
+                  (if (contains? seen x) state {:seen (conj seen x) :out (conj out x)}))
+                {:seen #{} :out []} xs)))")
+        ds (:diagnostics (check/check-files [source] {}))]
+    (is (= [[9 "TSP2322"] [11 "TSP2322"]] (mapv (juxt (comp :row :pos) :code) ds)) (pr-str ds))))

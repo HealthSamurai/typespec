@@ -12933,6 +12933,19 @@
                (when-not (identical? node (get ctx kind))
                  (report! ctx (nth nodes (dec index)) "TSP330-02" (str label " " message)))
                t/never)]
+    ;; A computed argument may throw before the index check is reached.
+    (when (and (identical? node (::expected-string-index-throw ctx))
+               (every? literal-node? (rest (:children node)))
+               (every? #(integer? (:val %)) nodes)
+               (literal-string-size source)
+               start-min (<= 0 start-min)
+               (if (= "String.charAt" label)
+                 (< start-max shortest)
+                 (if end
+                   (and end-min (<= start-max end-min end-max shortest))
+                   (<= start-max shortest))))
+      (report! ctx node "TSP420-05"
+               (str label " returns normally for these indices, so the expected exception is never thrown")))
     (cond
       (and (not= label "subs") (or (= :overflow a) (= :overflow b))) result
       (= :overflow a) (fail 1 ::expected-subs-overflow "start cannot be represented as a JVM int")
@@ -14626,11 +14639,11 @@
         arg (second (:children expr))
         direct-parser (when (and (not (next body)) (literal-node? arg)) (unary-string-parser ctx expr))
         failure (literal-parser-exception direct-parser arg)
-        ^Class expected (when (and failure class-name) (t/load-class class-name))
+        ^Class expected (when (and class-name (not (next body))) (t/load-class class-name))
         npe? (= "java.lang.NullPointerException" class-name)
         invalid? (= "java.lang.IllegalArgumentException" class-name)]
     (when (and direct-parser (= :str (:op arg)) (empty? (:directives arg)) (not (env/tag-node arg))
-               class-name (some->> (t/load-class class-name) (.isAssignableFrom Throwable)))
+               expected (.isAssignableFrom Throwable expected))
       (let [refine (get unary-callback-refiners (symbol (name direct-parser)))
             result (refine (t/lit (:val arg)))]
         (report! ctx arg "TSP420-05"
@@ -14640,9 +14653,11 @@
       npe? (assoc ::expected-npe body)
       (and (not (next body)) (= "java.lang.IndexOutOfBoundsException" class-name))
       (assoc ::expected-bad-group expr)
-      (and (not (next body)) (#{"java.lang.StringIndexOutOfBoundsException" "java.lang.IndexOutOfBoundsException"} class-name))
+      (and expected (.isAssignableFrom Throwable expected))
+      (assoc ::expected-string-index-throw expr)
+      (and expected (.isAssignableFrom expected StringIndexOutOfBoundsException))
       (assoc ::expected-subs-bounds expr)
-      (and (not (next body)) (= "java.lang.ArithmeticException" class-name))
+      (and expected (.isAssignableFrom expected ArithmeticException))
       (assoc ::expected-subs-overflow expr)
       (and (not (next body)) (= "java.lang.IllegalStateException" class-name))
       (assoc ::expected-static-binding expr)
@@ -14651,9 +14666,9 @@
       (assoc ::expected-format-arity expr)
       (and (not (next body)) (#{"java.util.IllegalFormatConversionException" "java.util.IllegalFormatException"} class-name))
       (assoc ::expected-format-type expr)
-      (and expected (.isAssignableFrom expected failure))
+      (and failure expected (.isAssignableFrom expected failure))
       (assoc ::expected-parser-input arg)
-      (and expected (not (.isAssignableFrom expected failure)))
+      (and failure expected (not (.isAssignableFrom expected failure)))
       (assoc ::parser-input arg
              ::parser-exception (str (name direct-parser) " throws " (.getSimpleName failure)
                                      " for " (parse/unparse arg))))))

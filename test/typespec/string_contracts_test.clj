@@ -2465,3 +2465,23 @@
     (is (= ["review" "review"] (mapv :risk fixes)))
     (is (str/includes? changed "(clojure.core/some-> ; keep\n                    (class (identity x)) .getCanonicalName)"))
     (is (= [5 6 8] (mapv (comp :row :pos) (issues changed))))))
+
+(deftest string-index-assertions-on-literals
+  (let [file (parse/parse-string "slice_test.clj" "(ns slice-test (:require [clojure.test :as t]))
+(t/is (thrown? Exception (subs \"abc\" 3)))
+(t/is (thrown-with-msg? RuntimeException #\"x\" (clojure.core/subs \"abc\" 1 1)))
+(t/is (thrown? IndexOutOfBoundsException (.charAt \"😀\" 1)))
+(t/is (thrown? Throwable (.substring \"\" 0)))
+(t/is (thrown? Exception (.subSequence \"abc\" 0 3)))
+(t/is (thrown? Exception (subs \"abc\" 4)))
+(t/is (thrown? RuntimeException (.charAt \"abc\" 3)))
+(t/is (thrown? Throwable (subs \"abc\" 4294967296)))
+(t/is (thrown? ArithmeticException (subs \"abc\" -1)))
+(t/is (thrown? Exception (throw (Exception.)) (subs \"abc\" 1)))
+(let [subs (fn [_ _] (throw (Exception.)))] (t/is (thrown? Exception (subs \"abc\" 2))))
+(t/is (thrown? Exception (subs (do (throw (Exception.)) \"abc\") 0)))
+(t/is (thrown? Exception (subs \"abc\" (do (throw (Exception.)) 0))))
+(t/is (thrown? Exception (.charAt \"a\" (Integer/parseInt \"bad\"))))")
+        issues (filterv #(= :error (:severity %)) (:diagnostics (check/check-files [file] {})))]
+    (is (= [2 3 4 5 6 10] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (= (conj (vec (repeat 5 "TSP420-05")) "TSP330-02") (mapv :code issues)))))

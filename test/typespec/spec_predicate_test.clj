@@ -3857,3 +3857,25 @@
     (is (= [4 4 8 9] (mapv #(get-in % [:related 0 :pos :row]) issues)) (pr-str issues))
     (is (= "this expression supplies the local value" (get-in (first issues) [:related 0 :message])))
     (is (= "this expression can produce nil" (get-in (last issues) [:related 0 :message])))))
+
+(deftest union-errors-name-rejected-call-results-and-link-the-definition
+  (let [api (parse/parse-string "api.clj" "(ns api)
+(defn clean {:t/sig '[any? :-> (s/nilable (t/or string? number? boolean?))]} [x]
+  (if (number? x) x (str x)))
+(defn maybe {:t/sig '[any? :-> (t/or int? string?)]} [x] (if x 1 \"bad\"))")
+        client (parse/parse-string "client.clj" "(ns client (:require [api :as a]))
+(defn read-it [x] (count (a/clean x)))
+(defn use-it [x] (inc (a/maybe x)))
+(defn nested [x] (inc (if x 1 \"bad\")))
+(defn shadow [x] (let [maybe (fn [_] (if x 1 \"bad\"))] (inc (maybe x))))")
+        issues (:diagnostics (check/check-files [api client] {}))]
+    (is (= [2 3 4 5] (mapv (comp :row :pos) issues)) (pr-str issues))
+    (is (every? #(= "TSP2345" (:code %)) issues))
+    (is (= "the return type of a/clean includes (t/or number? boolean?), which is not assignable to t/count-input"
+           (:message (first issues))))
+    (is (= "the return type of a/maybe includes string?, which is not assignable to number?" (:message (second issues))))
+    (is (= [["api.clj" 2 7] ["api.clj" 4 7] nil nil]
+           (mapv (fn [issue]
+                   (when-let [{:keys [file pos]} (first (:related issue))]
+                     [file (:row pos) (:col pos)]))
+                 issues)))))

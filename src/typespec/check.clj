@@ -988,17 +988,26 @@
         pos {:related [{:file (get-in ctx [:file :file]) :pos pos
                         :message "this expression supplies the local value"}]}))))
 
-(defn- local-union-mismatch [ctx node actual expected]
-  ;; Explain only small, decisive unions. Preserve the full type if any
-  ;; alternative is unresolved or if none of the alternatives would work.
-  (when (and (= :union (:t actual)) (= :sym (:op node))
-             (contains? (:locals ctx) (:val node)) (empty? (:directives node))
-             (not (env/tag-node node)) (<= (count (:types actual)) 8))
-    (let [parts (group-by #(:status (t/sub-result (:env ctx) % expected)) (:types actual))
-          rejected (:mismatch parts)]
-      (when (and (seq rejected) (seq (:proved parts)) (empty? (:inconclusive parts)))
-        (str (parse/unparse node) " can be " (show-ref ctx (apply t/union rejected))
-             ", which is not assignable to " (show-ref ctx expected))))))
+(defn- union-mismatch [ctx node actual expected]
+  ;; Only isolate alternatives when every member has a decisive result.
+  (when (and (= :union (:t actual)) (<= (count (:types actual)) 8)
+             (empty? (:directives node)) (not (env/tag-node node)))
+    (let [local? (and (= :sym (:op node)) (contains? (:locals ctx) (:val node)))
+          op (when (and (= :list (:op node)) (not (:synthetic node))) (stable-proof-head ctx node))
+          entry (when op (get-in ctx [:env :vars op]))
+          pos (get-in entry [:parts :name :pos])
+          call? (and pos (:file entry) (not (get-in ctx [:env :macros op])))]
+      (when (or local? call?)
+        (let [parts (group-by #(:status (t/sub-result (:env ctx) % expected)) (:types actual))
+              rejected (:mismatch parts)]
+          (when (and (seq rejected) (seq (:proved parts)) (empty? (:inconclusive parts)))
+            [(str (if local? (str (parse/unparse node) " can be ")
+                     (str "the return type of " (parse/unparse (first (:children node))) " includes "))
+                  (show-ref ctx (apply t/union rejected))
+                  ", which is not assignable to " (show-ref ctx expected))
+             (if local?
+               (local-union-details ctx node)
+               {:related [{:file (:file entry) :pos pos :message "function defined here"}]})]))))))
 
 (defn- raw-problems*
   "Why a value of type `actual` (written as `node`) cannot be used as `expected`. Empty when it can."
@@ -1044,8 +1053,7 @@
                          (when opt? " (it is optional there)"))]]
         (let [note (spec-field-note ctx actual expected result)
               entry (when-let [path (::atom-assoc-path ctx)] (atom-entry-mismatch env path actual expected))
-              mismatch (when-not entry (local-union-mismatch ctx node actual expected))
-              origin (when mismatch (local-union-details ctx node))
+              [mismatch origin] (when-not entry (union-mismatch ctx node actual expected))
               details (if note (update origin :related #(into [note] %)) origin)]
           [(cond-> ["TSP2345" (or entry mismatch
                                   (str (show-ref ctx actual) " is not assignable to " (show-ref ctx expected)))]

@@ -12737,6 +12737,8 @@
                      (every? #(contains? (:matched-regex-groups %) group) members)))
         (t/prim :string)))))
 
+(declare ^:private check-string-format-array!)
+
 (defn- java-call [ctx node member-node cname mname static? arg-nodes field-fallback
                   & [{:keys [tags receiver overloads source-class argument-types unresolved-instance]}]]
   (let [member (when receiver (t/remove-nil (:env ctx) receiver))
@@ -12874,6 +12876,9 @@
                                            (and x509? (= "generateCertificates" mname))
                                            (with-java-class-facts {:java-element-upper-bound "java.security.cert.X509Certificate"}))]]
                         result))]
+            (when (and static? (= "format" mname) (= "java.lang.String" cname)
+                       (= 1 (count candidates)) (#{2 3} (count arg-types)))
+              (check-string-format-array! ctx node arg-types))
             (when (and index-check? (every? #{t/never} rets) (not-any? #{t/never} arg-types))
               (report! ctx (first arg-nodes) "TSP330-02"
                        (str "Objects." mname " cannot use [" (str/join " " (map t/show arg-types)) "] as an index or range")))
@@ -20668,6 +20673,23 @@
 (defn- array-component ^Class [member]
   (when (= :class (:t member))
     (some-> ^Class (t/load-class (:name member)) .getComponentType)))
+
+(defn- check-string-format-array! [ctx node inputs]
+  ;; Both overloads end in String, Object[]. A null varargs array
+  ;; supplies null for every position, unlike an empty array.
+  (let [array (last inputs)
+        template (nth inputs (- (count inputs) 2))
+        size (:array-length array)]
+    (when (and size (= :lit (:t template)) (string? (:val template))
+               (not (or (:guards-disabled? ctx) (:platform array)
+                        (t/assumption template) (t/assumption array)
+                        (identical? node (::expected-format-arity ctx))))
+               (when-let [component (array-component array)] (not (.isPrimitive component))))
+      (when-let [[_ _ required] (format-template-info (:val template))]
+        (when (< size required)
+          (report! ctx node "TSP2554"
+                   (str "String/format template requires at least " required
+                        " value(s), got an array of length " size)))))))
 
 (defn- array-read-type [member]
   (case (:t member)

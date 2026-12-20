@@ -44,3 +44,22 @@
            (mapv (juxt :file (comp :row :pos) (comp :col :pos) :code) (:diagnostics result)))
         (pr-str (:diagnostics result)))
     (is (= "String" (main/type-at result "consumer.clj" 2 1)))))
+
+(deftest string-format-checks-an-actual-array-length
+  (let [input (parse/parse-string "java_fmt.clj" "(ns java-fmt)
+(String/format \"%s %s\" (object-array [1]))
+(String/format java.util.Locale/ROOT \"%2$s\" (into-array String [\"x\"]))
+(java.lang.String/format \"%d\" (to-array []))
+(let [a (object-array 1)] (String/format \"%tY %s\" a))
+(String/format \"%% %s %<s\" (object-array [1]))
+(String/format \"%s %s\" nil)
+(String/format \"%s %s\" (int-array 1))
+(String/format \"%s %s\" [1])
+(String/format \"%s\" (object-array 2))
+(defn fmt [template] (String/format template (object-array 0)))")
+        issues (:diagnostics (check/check-files [input] {}))]
+    (is (= [[2 "TSP2554"] [3 "TSP2554"] [4 "TSP2554"] [5 "TSP2554"]
+            [8 "TSP2345"] [9 "TSP2345"]]
+           (mapv (juxt (comp :row :pos) :code) issues)) (pr-str issues)))
+  (is (thrown? java.util.MissingFormatArgumentException (String/format "%s %s" (object-array [1]))))
+  (is (= "null null" (String/format "%s %s" nil))))
